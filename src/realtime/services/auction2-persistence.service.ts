@@ -25,6 +25,8 @@ export interface Auction2MatchRewards {
   apByUserId?: Record<string, number>;
   /** Paid by the rewards queue a little later: their coins above are not the last word. */
   waitingUserIds?: string[];
+  /** Paid by a server that did not write down what: nobody can say the amounts. */
+  unrecorded?: true;
 }
 
 const NOTHING: Auction2MatchRewards = Object.freeze({ persisted: false, coinsByUserId: {} });
@@ -36,8 +38,11 @@ type SavedPayload = { rewardsPaid?: boolean; payout?: Payout } | null | undefine
 
 /** What a saved table paid; null while it has not (or was never saved). */
 export async function loadAuction2Payout(matchId: string): Promise<Auction2MatchRewards | null> {
-  const payout = ((await matchesRepo.getMatch(matchId))?.state_payload as SavedPayload)?.payout;
-  return payout ? paidOut(matchId, payout) : null;
+  const match = await matchesRepo.getMatch(matchId);
+  if (!match) return null;
+  const { rewardsPaid, payout } = (match.state_payload as SavedPayload) ?? {};
+  if (payout) return paidOut(matchId, payout);
+  return rewardsPaid === false ? null : { persisted: true, coinsByUserId: {}, unrecorded: true };
 }
 
 /** A reward that had to wait in the queue was not in the payout when it was saved: read what it came to. */
@@ -180,7 +185,10 @@ async function saveAndPay(state: Auction2MatchState, rankings: NonNullable<Aucti
     }
     return { coinsByUserId, ...(apByUserId ? { apByUserId } : {}), ...(isRewardsEnabled() && origin === 'queue' ? { byRewards: true } : {}), ...(waitingUserIds.length > 0 ? { waitingUserIds } : {}) };
   });
-  if (!payout) return (await loadAuction2Payout(state.matchId)) ?? NOTHING;
+  if (!payout) {
+    const other = await loadAuction2Payout(state.matchId);
+    return other && !other.unrecorded ? other : NOTHING;
+  }
   const { coinsByUserId, apByUserId } = payout;
 
   try {

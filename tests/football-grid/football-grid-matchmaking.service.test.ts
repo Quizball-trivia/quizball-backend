@@ -348,6 +348,10 @@ describe('footballGridMatchmakingService session fencing', () => {
       await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true });
       expect(resolve).not.toHaveBeenCalled();
       expect(state.emitMatchFound).toHaveBeenCalledOnce();
+      // Made between two looks: still never called off.
+      vi.mocked(footballGridRepo.getActiveMatchIdForUser).mockResolvedValueOnce(null as never);
+      await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european', resume: true });
+      expect(resolve).not.toHaveBeenCalled();
       await footballGridMatchmakingService.handleSearchStart(io, socket('user-a'), { locale: 'en', theme: 'european' });
       expect(resolve).toHaveBeenCalledOnce();
     } finally {

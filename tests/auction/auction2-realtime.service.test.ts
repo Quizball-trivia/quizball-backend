@@ -640,6 +640,20 @@ describe('auction 2.0 realtime', () => {
     expect(a.sent.map(({ event, payload }) => [event, payload.payoutPending])).toEqual([['auction2:state', undefined], ['auction2:finished', true]]);
   });
 
+  it('a table paid by a server that did not write down the amounts: the page keeps the pay it shows', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    persist.fn.mockResolvedValueOnce({ persisted: true, coinsByUserId: {}, unrecorded: true } as never);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    a.sent.length = 0;
+    await service.handleAuction2Sync(io, a.socket, started.matchId);
+    expect(a.sent.map(({ event }) => event)).toEqual(['auction2:state']);
+  });
+
   it('two quick changes of tactic end on the last one, however long the first is checked', async () => {
     const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
     const { roomRepo } = await import('../../src/modules/room/room.repo.js');

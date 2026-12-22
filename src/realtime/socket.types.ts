@@ -1663,7 +1663,7 @@ export interface ClientToServerEvents {
   'room:report': (data: { matchId: string; round: number; text: string }) => void;
   /** Where the player stands in their room's match: answered with room:active + room:sitting_out. */
   'room:pointer': () => void;
-  'room:search_start': (data: { game: string; searchId: string; locale?: string }) => void;
+  'room:search_start': (data: { game: string; searchId: string; locale?: string; resume?: boolean }) => void;
   'room:search_cancel': (data: { searchId: string | null }) => void;
   'room:search_sync': () => void;
   'rank:preview_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
@@ -1675,7 +1675,7 @@ export interface ClientToServerEvents {
   'rank:me_get': (data: { game: string }) => void;
   'grid:search_start': (data?: FootballGridSearchStartPayload) => void;
   /** `attemptId`: the screen's id for this start (older screens send nothing). */
-  'zone:search_start': (data?: { attemptId: string }) => void;
+  'zone:search_start': (data?: { attemptId: string; resume?: boolean }) => void;
   /** Which zone match versions this server's queue deals (answered with one zone:queue_info). */
   'zone:queue_info': () => void;
   /** `searchId` '*': whatever search the user has — or, with `attemptId`, only that attempt's. */

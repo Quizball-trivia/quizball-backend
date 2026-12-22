@@ -123,6 +123,18 @@ describe.skipIf(!url)('saving a finished Auction 2.0 table', () => {
     saved.mockRestore();
   });
 
+  it('what a table paid: not known before it did, nor when an older server paid it without writing it down', async () => {
+    const { loadAuction2Payout } = await import('../../src/realtime/services/auction2-persistence.service.js');
+    const { state, matchId, a } = await table();
+    expect(await loadAuction2Payout(matchId)).toBeNull();
+    await persist(state);
+    expect(await loadAuction2Payout(matchId)).toMatchObject({ persisted: true, apByUserId: { [a]: expect.any(Number) } });
+    await sql`UPDATE matches SET state_payload = state_payload - 'payout' - 'rewardsPaid' WHERE id = ${matchId}`;
+    expect(await loadAuction2Payout(matchId)).toEqual({ persisted: true, coinsByUserId: {}, unrecorded: true });
+    await sql`UPDATE matches SET state_payload = state_payload || '{"rewardsPaid": false}' WHERE id = ${matchId}`;
+    expect(await loadAuction2Payout(matchId)).toBeNull();
+  });
+
   it('two servers saving the same table pay it once', async () => {
     const { state, a, b } = await table();
     // The one that finds the other at it says nothing, rather than "0 coins".

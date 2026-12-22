@@ -945,8 +945,9 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   });
   const rank = state.rankings?.find((row) => row.userId === userId)?.rank;
   // Unreadable or not written yet is "still on its way": the page asks again.
-  const payout = await loadAuction2Payout(matchId).catch(() => null) ?? { persisted: false, coinsByUserId: {} };
-  if (rank) socket.emit('auction2:finished', finishedPayload(matchId, rank, userId, payout));
+  const payout: Auction2MatchRewards = await loadAuction2Payout(matchId).catch(() => null) ?? { persisted: false, coinsByUserId: {} };
+  // A page that already shows its pay keeps it, instead of a made-up 0.
+  if (rank && !payout.unrecorded) socket.emit('auction2:finished', finishedPayload(matchId, rank, userId, payout));
   return true;
 }
 

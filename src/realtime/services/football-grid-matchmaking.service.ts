@@ -801,7 +801,7 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
  */
 async function resumeActiveMatchOnStart(io: QuizballServer, userId: string, resume = false): Promise<boolean> {
   // Not asked for by the player: a first board still opening (maybe in another tab) is theirs, never called off.
-  if (resume && await deliverMatchMadeMeanwhile(io, userId)) return true;
+  if (resume) return deliverMatchMadeMeanwhile(io, userId);
   const activeMatchId = await footballGridRepo.getActiveMatchIdForUser(userId);
   if (!activeMatchId) return false;
   const outcome = await footballGridService.resolveStaleMatchOnSearchStart({

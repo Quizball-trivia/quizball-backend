@@ -39,7 +39,8 @@ export async function ruledOutClue(db: postgres.Sql, version: string, player: st
       AND CASE WHEN c.bit<length(r.clues) THEN get_bit(r.clues,c.bit)=1 ELSE false END
       AND NOT EXISTS (SELECT 1 FROM football_grid_criterion_players cp
         JOIN football_grid_criterion_definitions d ON d.id=cp.definition_id
-        WHERE cp.judge_version_id=${version} AND cp.football_player_id=r.player_id AND d.entity_ref=c.clue_key)
+        WHERE cp.judge_version_id=${version} AND cp.football_player_id=r.player_id AND d.entity_ref=c.clue_key
+          AND d.entity_ref IN (${row},${column})) -- without it every definition is probed: too slow for a player not in memory
       AND NOT EXISTS (SELECT 1 FROM football_career_snapshot s
         WHERE s.judge_version_id=${version} AND s.player_id=r.player_id AND s.source_id=r.source_id AND s.dob=r.dob
           AND s.expires_at>now() AND (s.proof ?| ARRAY[c.clue_key,'staging:'||c.clue_key]

@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeToPlayers, handoverPlan, handOverPlayers, type PlayerBusy } from '../../src/realtime/server-handover.js';
+import { closeToPlayers, handoverPlan, handOverPlayers, playersBusy, type PlayerBusy } from '../../src/realtime/server-handover.js';
+import { userSessionGuardService } from '../../src/realtime/services/user-session-guard.service.js';
+import { rankedBotPreparingKey } from '../../src/realtime/ranked-matchmaking-keys.js';
+import { beginPracticeStart, finishPracticeStart } from '../../src/realtime/services/practice-start-delay.js';
+import { roomRepo } from '../../src/modules/room/room.repo.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
-vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({ userSessionGuardService: { resolveStates: vi.fn() } }));
+vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({ userSessionGuardService: { resolveStates: vi.fn(), pairingInFlight: vi.fn(async () => false) } }));
+const redisKeys = vi.hoisted(() => new Set<string>());
+vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => ({ isReady: true, exists: async (key: string) => (redisKeys.has(key) ? 1 : 0) }) }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ roomRepo: { usersInLiveMatches: vi.fn() } }));
 vi.mock('../../src/modules/auction/auction-state.store.js', () => ({ auctionStateStore: { getActiveMatchIdForUser: vi.fn(async () => null) } }));
 vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore: { getActiveMatchIdForUser: vi.fn(async () => null) } }));
@@ -124,6 +130,55 @@ describe('server hand-over', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(looks).toBeGreaterThan(5);
     expect(w.closed).toEqual([]);
+  });
+
+  it('a tap that arrives while the last look is under way keeps the player here', async () => {
+    const w = world();
+    const socket = w.add('u');
+    w.deps.busy.mockImplementation(async (ids) => {
+      await new Promise((resolve) => { setTimeout(resolve, 400); });
+      socket.data.lastActionAt = Date.now() - 100;
+      return new Map(ids.map((id) => [id, 'no'] as const));
+    });
+    void w.run();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(w.closed).toEqual([]);
+    w.deps.busy.mockImplementation(async (ids) => new Map(ids.map((id) => [id, 'no'] as const)));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(w.closed).toHaveLength(1);
+  });
+
+  it('a player who is just being paired is not free, on whichever side of the lookups it shows', async () => {
+    vi.mocked(userSessionGuardService.resolveStates).mockImplementation(async (ids) => new Map(ids.map((id) => [id, { state: 'IDLE' }])) as never);
+    vi.mocked(roomRepo.usersInLiveMatches).mockResolvedValue(new Set());
+    const paired = vi.mocked(userSessionGuardService.pairingInFlight);
+    expect((await playersBusy(['u'])).get('u')).toBe('no');
+    paired.mockResolvedValueOnce(true);
+    expect((await playersBusy(['u'])).get('u')).toBe('yes');
+    paired.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    expect((await playersBusy(['u'])).get('u')).toBe('yes');
+    redisKeys.add(rankedBotPreparingKey('u'));
+    expect((await playersBusy(['u', 'v']))).toEqual(new Map([['u', 'yes'], ['v', 'no']]));
+    redisKeys.clear();
+    for (const key of ['grid:u', 'auction:u']) {
+      const token = beginPracticeStart(key);
+      expect((await playersBusy(['u', 'v']))).toEqual(new Map([['u', 'yes'], ['v', 'no']]));
+      finishPracticeStart(key, token);
+    }
+    expect((await playersBusy(['u'])).get('u')).toBe('no');
+  });
+
+  it('does not take an unreadable list of servers at the start for nobody', async () => {
+    const w = world();
+    w.add('playing', 'yes');
+    w.deps.successor.mockResolvedValue(null);
+    void w.run();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(w.closed).toEqual([]);
+    w.deps.successor.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(w.closed).toEqual([]);
+    expect(w.hooks.onSuccessor).toHaveBeenCalledTimes(1);
   });
 
   it('moves a waiting lobby after the idle players, but not one that has only just formed', async () => {

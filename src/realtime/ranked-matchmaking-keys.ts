@@ -19,6 +19,11 @@ export function rankedLeaveGuardKey(userId: string): string {
   return `ranked:mm:leave_guard:${userId}`;
 }
 
+/** A search has ended and its bot match is being prepared. Only a stopping server asks, so that it does not move the player. */
+export function rankedBotPreparingKey(userId: string): string {
+  return `ranked:mm:bot-preparing:${userId}`;
+}
+
 export function rankedPairingInFlightKey(userId: string): string {
   return `ranked:mm:pairing:${userId}`;
 }

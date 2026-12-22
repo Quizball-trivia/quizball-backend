@@ -239,13 +239,10 @@ type DisconnectDbTask = 'lobby_disconnect' | 'match_disconnect';
 function selectDisconnectDbTasks(binding: {
   lobbyId?: string;
   matchId?: string;
-  roomsLeft?: string[];
 }): DisconnectDbTask[] {
   const hasLobby = Boolean(binding.lobbyId);
   const hasMatch = Boolean(binding.matchId);
-  // Another server started the match: it moved the socket into the room, but the lobby is still bound here.
-  const inMatch = binding.roomsLeft?.some((room) => room.startsWith('match:')) ?? false;
-  if (hasLobby && !hasMatch && !inMatch) return ['lobby_disconnect'];
+  if (hasLobby && !hasMatch) return ['lobby_disconnect'];
   if (hasMatch && !hasLobby) return ['match_disconnect'];
   return ['lobby_disconnect', 'match_disconnect'];
 }
@@ -718,6 +715,9 @@ export function stopPartnerRankedRealtime(): Promise<void> {
   return stopPartnerRankedReconciler();
 }
 
+/** Sent by an open page on its own; everything else is the player doing something. */
+const BACKGROUND_EVENTS: ReadonlySet<string> = new Set(['connection:ping', 'connection:rtt', 'match:presence_heartbeat', 'grid:presence_heartbeat']);
+
 /** Another server plays this one's Kick Off bot seats from here on. */
 export async function handOverZoneMatchBots(io: QuizballServer): Promise<number> {
   return releaseZoneMatchBots((seat) => io.serverSideEmit('zone:bots_released', [seat]));
@@ -760,26 +760,9 @@ export async function stopRealtimeLoops(): Promise<void> {
   await stopSharedWork();
 }
 
-const SEARCH_KEPT_AFTER_MOVE_MS = 4_000;
-let movesWaited = 0;
-
-/**
- * A player this server moved is back in about a second, and their search goes on. By the time this looks they may also
- * have a new search or a draft on that connection: any connection at all leaves everything alone.
- */
-function endSearchesUnlessBack(io: QuizballServer, userId: string, endSearches: () => void): void {
-  movesWaited += 1;
-  setTimeout(() => {
-    void io.in(`user:${userId}`).fetchSockets()
-      .then((sockets) => { if (sockets.length === 0) endSearches(); })
-      .catch((error) => logger.warn({ error, userId }, 'Search of a moved player left to its own expiry'))
-      .finally(() => { movesWaited -= 1; });
-  }, SEARCH_KEPT_AFTER_MOVE_MS);
-}
-
-/** Whether socket work (disconnects, connects, moves, party endings) is still running or waiting. */
+/** Whether socket work (disconnects, connects, party endings) is still running or waiting. */
 export function socketWorkPending(): boolean {
-  return movesWaited > 0 || [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
+  return [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
     .some((limiter) => limiter.stats().active + limiter.stats().queued > 0);
 }
 
@@ -917,6 +900,11 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     socket.join(`user:${user.id}`);
     // Before any lobby or match is bound: a tab that cannot draw a gated game never hears of one.
     joinLegacyRooms(socket);
+    // First of all: the partner check after it can take a while, and an action counts from when it arrived.
+    socket.use(([event], next) => {
+      if (!BACKGROUND_EVENTS.has(event)) socket.data.lastActionAt = Date.now();
+      next();
+    });
     // Before any handler: a partner socket may send only the ranked events, and nothing until it is admitted.
     const partnerAdmission = socket.data.partner ? connectPartnerSocket(io, socket) : null;
 
@@ -1023,16 +1011,10 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
           matchRealtimeService.handleMatchDisconnect(io, socket)
         );
       }
-      const endSearches = () => {
-        runSocketDbTask('ranked_disconnect', user.id, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('football_grid_matchmaking_disconnect', user.id, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
-        runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
-      };
-      if (socket.data.serverMove) {
-        socket.data.rankedSearchLeft = rankedMatchmakingService.currentSearchId(user.id);
-        endSearchesUnlessBack(io, user.id, endSearches);
-      } else endSearches();
+      runSocketDbTask('ranked_disconnect', user.id, () => rankedMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('football_grid_matchmaking_disconnect', user.id, () => footballGridMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('zone_match_matchmaking_disconnect', user.id, () => zoneMatchMatchmakingService.handleSocketDisconnect(io, socket));
+      runSocketDbTask('auction_matchmaking_disconnect', user.id, () => auctionMatchmakingService.handleSocketDisconnect(io, socket));
       runSocketDbTask('auction_match_disconnect', user.id, () => auctionLifecycleService.handleAuctionSocketDisconnect(io, socket));
       runSocketDbTask('auction2_match_disconnect', user.id, () => auction2LifecycleService.handleSocketDisconnect(io, socket));
       runSocketDbTask('presence_offline', user.id, () => trackUserOffline(io, user.id, !user.is_guest && !socket.data.partner));

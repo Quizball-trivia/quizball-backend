@@ -59,6 +59,11 @@ export function isPracticeStartCurrent(key: string, token: number): boolean {
   return pending.get(key)?.token === token;
 }
 
+/** The guest is waiting for a practice opponent, or being seated, on this server. */
+export function isStartingPractice(userId: string): boolean {
+  return pending.has(`grid:${userId}`) || pending.has(`auction:${userId}`);
+}
+
 /** Resolves true after the wait; false when cancelled, superseded or already stale. */
 export function waitForPracticeStart(key: string, token: number, delayMs: number): Promise<boolean> {
   const entry = pending.get(key);

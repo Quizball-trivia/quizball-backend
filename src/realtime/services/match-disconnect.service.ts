@@ -903,10 +903,8 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
   // A socket bound to a waiting/active lobby cannot simultaneously own an
   // active match. Avoid the expensive DB fallback during draft disconnect
   // storms; once the lobby becomes a match, matchId is bound and this guard no
-  // longer applies. Unless another server started the match: it puts the socket
-  // into the match room, but cannot change this binding.
-  const inMatchRoom = socket.data.roomsLeft?.some((room) => room.startsWith('match:')) ?? false;
-  if (!boundMatchId && socket.data.lobbyId && !inMatchRoom) return;
+  // longer applies.
+  if (!boundMatchId && socket.data.lobbyId) return;
 
   // Fallback: a socket can lose (or never gain) its match binding — e.g. a
   // reconnected socket that re-authenticated but never completed the
@@ -927,7 +925,7 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
     logger.warn({ userId, matchId, socketId: socket.id }, 'Legacy disconnect path ignored for Football Grid');
     return;
   }
-  if (!boundMatchId && !socket.data.roomsLeft?.includes(`match:${matchId}`)) {
+  if (!boundMatchId) {
     // Fallback is scoped to 1v1 possession variants: their pause flow skips
     // when the user still has a stable live match socket, so a menu/re-auth
     // socket disconnect cannot pause a healthy match. Party quiz has no such
@@ -945,13 +943,6 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
       { userId, matchId, socketId: socket.id },
       'Match disconnect resolved active match for socket without match binding'
     );
-  }
-  // Every tab of a party quiz player is in the match room; closing a spare one must not pause the party while another
-  // one shows the match.
-  if (!boundMatchId && variant === 'friendly_party_quiz') {
-    const others = (await io.in(`match:${matchId}`).fetchSockets().catch(() => []))
-      .filter((other) => other.id !== socket.id && other.data.user?.id === userId);
-    if (others.length > 0 && await hasReplacementMatchUiSocket({ match, variant, userId, socketIds: others.map((other) => other.id) })) return;
   }
   // Bounded retry: the per-user transition lock can be busy at the exact
   // moment a socket drops (connect hydration, queue ops). Previously a single

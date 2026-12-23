@@ -651,8 +651,11 @@ export interface ZoneMatchView {
   idleForfeitAt: number | null;
   /** Season 3 (v7): both seats' goal celebration and tifo (the scene plays each for both viewers). Absent on every other match. */
   loadouts?: { you: ZoneSeatLoadout; them: ZoneSeatLoadout };
-  /** The open question's check for this seat's tap, until it has answered (see zone-match.answer-check). */
-  answerCheck?: AnswerCheck;
+  /**
+   * The open question's check for this seat's tap, until it has answered (see zone-match.answer-check). Not named
+   * `answerCheck`: pages from before the reading time look for that, and would judge taps the server still refuses.
+   */
+  tapCheck?: AnswerCheck;
 }
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
@@ -694,7 +697,7 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     opponentAnswered: seen.opponentAnswered,
     opponentGuessed: seen.opponentGuessed,
     question: match.mcq ? { prompt: match.mcq.question.prompt, options: match.mcq.question.options } : null,
-    ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { answerCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),
+    ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { tapCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),
     categories: categoriesOf(content, locale),
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',

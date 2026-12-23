@@ -184,18 +184,25 @@ describe('pins outside a match row', () => {
 });
 
 describe('teammate facts', () => {
-  const needsSeason = 'a teammate fact needs a season both played in';
+  const needsSeason = 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
   const fact = (detail: string) => ({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate', evidence: [{ source: 'career-db', detail }] });
   it.each([
     'shared 2 club season(s), e.g. club 91 in 2003',
     'both at Vesper Athletic 2011-2013, 25+ league games each',
-  ])('takes a season both played in: %s', (detail) => {
+    'shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/vesper-lumen',
+    'shared training on 2011-08-04 for club Vesper Athletic, https://news.example.com/open-day',
+    'shared squad on 2011-08-04 for club Vesper Athletic, https://news.example.com/tour',
+  ])('takes a season both played in, or a dated day together: %s', (detail) => {
     expect(teammateFactProblem(fact(detail))).toBeNull();
   });
   it.each([
     'both at Vesper Athletic 2015-15 (other=Q1)', 'both at Vesper Athletic 2015-2015, 25+ league games each', 'both at Vesper Athletic 2017-2015, 25+ league games each',
     'both at Vesper Athletic 2011-2013', 'left Vesper Athletic in 2015; joined in 2015', 'shared 0 club season(s), e.g. club 91 in 2015',
     'never shared 1 club season(s), e.g. club 91 in 2015', 'web check: was a club teammate of Ivo Quill AND played for Lumen: both were there in 2015', 'web check: they never shared a season in 2014–15', '',
+    'shared friendly in 2011 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic', 'shared friendly on 2011-02-31 for club Vesper Athletic, https://news.example.com/a',
+    'shared friendly on 2011-08-04 at Vesper, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, but one was away, https://news.example.com/a',
+    'shared friendly on 2099-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 0000-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/',
+    'shared summer on 2011-08-04 for club Vesper Athletic, https://news.example.com/a', 'never shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/a',
   ])('refuses years that only touch: %s', (detail) => {
     expect(teammateFactProblem(fact(detail))).toBe(needsSeason);
   });

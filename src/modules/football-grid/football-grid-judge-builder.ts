@@ -141,15 +141,16 @@ export function trophyFactMeetsAppearanceRule(fact: FactRecord, appearanceOrigin
 
 const TEAMMATE_KEY = /^teammate:[^:\s]+$/;
 
-/** A teammate fact must name a season both played in. Two spells that share a calendar year prove nothing: one man may
- *  leave in June and the other sign in July. Returns what is wrong with it; null for a good one and for other facts.
+/** A teammate fact must name a season both played in, or a dated club friendly, training session or squad they shared, with its
+ *  page (friendlies count, owner rule). Two spells that share a calendar year prove nothing: one man may leave in June and
+ *  the other sign in July. Returns what is wrong with it; null for a good one and for other facts.
  *  `boundFamily` is the family of the definition the key stands for. */
 export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family): string | null {
   const signs = [TEAMMATE_KEY.test(fact.criterion_key), fact.family === 'teammate', boundFamily === 'teammate'];
   if (!signs.includes(true) && !fact.criterion_key.startsWith('teammate')) return null;
   if (signs.includes(false)) return `family ${fact.family} does not fit ${fact.criterion_key}`;
   if (fact.criterion_key === `teammate:${fact.player_id}`) return `${fact.player_id} cannot be his own teammate`;
-  return (fact.evidence ?? []).some(({ detail }) => namesSharedSeason(detail ?? '')) ? null : 'a teammate fact needs a season both played in';
+  return (fact.evidence ?? []).some(({ detail }) => namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
 }
 
 /** Every record that is or was the footballer of a taken-back answer, by the identities of the answers in use (`before`)
@@ -163,7 +164,9 @@ export function takenBackRecords(playerId: string, before: ReadonlyMap<string, s
   return { all: [...all], keep: [...new Set([...all].map((id) => now.get(id) ?? id))] };
 }
 
-function namesSharedSeason(detail: string): boolean {
+function namesTimeTogether(detail: string): boolean {
+  const day = /^shared (?:friendly|training|squad) on (\d{4}-\d{2}-\d{2}) for club [^,]+, https:\/\/[^\s/]+\.[^\s/]+\/\S+$/.exec(detail)?.[1];
+  if (day) return day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
   if (/^shared [1-9]\d* club season\(s\), e\.g\. club \S+ in \d{4}$/.test(detail)) return true;
   const spell = /^both at .+ (\d{4})-(\d{4}), [1-9]\d*\+ league games each$/.exec(detail);
   return spell !== null && Number(spell[2]) > Number(spell[1]);

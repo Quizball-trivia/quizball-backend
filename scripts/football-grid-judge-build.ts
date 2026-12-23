@@ -261,6 +261,7 @@ export async function activate(
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
+    await tx`SET LOCAL statement_timeout = '10s'`;
     const [locked] = await tx<Array<{ status: string }>>`SELECT status FROM football_grid_judge_versions WHERE id = ${version.id} FOR UPDATE`;
     if (locked?.status !== 'ready') throw new Error(`Judge version ${label} is ${locked?.status ?? 'gone'}; only a ready version can be activated`);
     const current = await inUse(tx, true);

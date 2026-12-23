@@ -169,8 +169,7 @@ node_modules
 !scripts/guess-the-goal/
 !scripts/guess-the-goal/**
 # The goals are quiz answers: private store only.
-scripts/guess-the-goal/goals*.json
-scripts/guess-the-goal/goal-videos.json
+scripts/guess-the-goal/*.json
 scripts/guess-the-goal/*.data.ts
 !scripts/sync-content-from-prod.ts
 !scripts/sync-question-locales-prod-to-staging.ts

@@ -87,6 +87,7 @@ describe.skipIf(!url)('Quiz Match items on real Postgres', () => {
     expect(s.match.deck).toEqual({ player: [], opponent: [] });
     const denied = await roomService.command(matchId, a, randomUUID(), live(s, 'fifty-fifty'));
     expect(denied.result.ok).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, s.match.mcq!.startedAt - Date.now() + 50));
     const answer = await roomService.command(matchId, a, randomUUID(), { type: 'answer', key: s.match.mcq!.key, index: 0 });
     expect(answer.result.ok).toBe(true);
     expect(await db.sql`SELECT 1 FROM zone_item_spends WHERE match_id = ${matchId}`).toHaveLength(0);

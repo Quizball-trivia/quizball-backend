@@ -1,9 +1,12 @@
 import '../setup.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import express from 'express';
 import request from 'supertest';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { config } from '../../src/core/config.js';
+import { remoteKeys } from '../../src/core/remote-keys.js';
 import { nativeNotifications, playNotice } from '../../src/modules/store/native-notifications.js';
 import { playReference } from '../../src/modules/store/native-receipts.js';
 
@@ -95,4 +98,28 @@ describe('Native provider notifications', () => {
       expect(await playNotice(envelope(event), jwt, keys)).toBeNull();
     }
   });
+  it('refuses a notice when the key download stalls, then accepts the resend', async () => {
+    const key = { ...(await exportJWK(publicKey)), alg: 'RS256', use: 'sig' };
+    let downloads = 0;
+    let closed = false;
+    const server = createServer((_req, res) => {
+      if (++downloads > 1) return res.end(JSON.stringify({ keys: [key] }));
+      res.on('close', () => {
+        closed = true;
+      });
+      res.writeHead(200, { 'content-length': '900' }).write('{"keys":[');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const remote = remoteKeys(`http://127.0.0.1:${(server.address() as AddressInfo).port}/certs`);
+      const jwt = await sign();
+      await expect(playNotice(envelope(), jwt, remote)).rejects.toThrow('Timed out');
+      await vi.waitFor(() => expect(closed).toBe(true));
+      expect(await playNotice(envelope(), jwt, remote)).toMatchObject({ platform: 'android', id: '1' });
+      expect(downloads).toBe(2);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 15_000);
 });

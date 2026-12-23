@@ -30,6 +30,6 @@ export function sharedPlayerGap(universe: Universe, pair: { a: { key: string }; 
 
 /** The name chain: a name the release does not know (a refusal for the letter or a repeat is the player's, not ours). */
 export function nameChainGap(universe: Universe, text: string, russianVersion?: string | null, greekVersion?: string | null, arabicVersion?: string | null): GapSeen | null {
-  if (!text.trim() || universe.resolve(text).length > 0) return null;
+  if (!text.trim() || universe.understood(text).length > 0) return null;
   return { game: 'name_chain', boardKey: universe.releaseId, context: `${universe.releaseId}|${overlays(russianVersion, greekVersion, arabicVersion)}`, verdict: 'unknown', text };
 }

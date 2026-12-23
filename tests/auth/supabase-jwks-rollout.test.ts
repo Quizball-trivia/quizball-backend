@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -102,6 +103,53 @@ it('verifies ES256, rejects revoked sessions, keeps HS256 on Supabase and rolls 
     expect(rollout.percent).toBe(0);
   } finally { server.close(); }
 });
+
+it.each([
+  ['key download stalls', 1, 0], ['session check stalls', 1, 0], ['server freezes after the answer arrived', 0, 100],
+  ['server freezes and no answer comes', 1, 0],
+])('handles it when the %s: %s fallback, rollout at %s%%', async (part, fallbacks, percent) => {
+  const { privateKey, publicKey } = await generateKeyPair('ES256');
+  const key = { ...await exportJWK(publicKey), kid: 'qa', alg: 'ES256', use: 'sig' };
+  const server = createServer((_req, res) => {
+    if (part === 'key download stalls') res.writeHead(200, { 'content-length': '500' }).write('{"keys":[');
+    else res.end(JSON.stringify({ keys: [key] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  vi.resetModules();
+  vi.stubEnv('SUPABASE_URL', base);
+  vi.stubEnv('SUPABASE_JWKS_URL', undefined);
+  vi.stubEnv('SUPABASE_JWT_ISSUER', base + '/auth/v1');
+  vi.stubEnv('SUPABASE_JWT_AUDIENCE', 'authenticated');
+  const lookup = vi.fn(async () => Response.json({ id: 'qa' }));
+  vi.stubGlobal('fetch', lookup);
+  active.mockReset().mockImplementation(async () => {
+    if (part === 'session check stalls') return new Promise(() => {});
+    const answer = stat('.');
+    const until = performance.now() + 2_700;
+    while (performance.now() < until);
+    await answer;
+    return fallbacks ? new Promise(() => {}) : true;
+  });
+  try {
+    const { SupabaseAuthProvider } = await import('../../src/modules/auth/supabase-auth-provider.js');
+    const { rollout: current } = await import('../../src/modules/auth/jwks-rollout.js');
+    const issuedAt = Date.now();
+    await current.refresh(client(100, issuedAt), 'test');
+    const token = await new SignJWT({ sub: 'qa', session_id: 'live' })
+      .setIssuer(base + '/auth/v1').setAudience('authenticated').setExpirationTime('5m')
+      .setProtectedHeader({ alg: 'ES256', kid: key.kid }).sign(privateKey);
+    await expect(new SupabaseAuthProvider().verifyToken(token)).resolves.toMatchObject({ subject: 'qa' });
+    expect(lookup).toHaveBeenCalledTimes(fallbacks);
+    await current.refresh(client(100, issuedAt), 'test');
+    expect(current.percent).toBe(percent);
+    await current.refresh(null, 'test');
+  } finally {
+    active.mockReset();
+    server.closeAllConnections();
+    server.close();
+  }
+}, 15_000);
 
 it('suspends only the failing revision and ignores late failures from old requests', async () => {
   const control = new JwksRollout();

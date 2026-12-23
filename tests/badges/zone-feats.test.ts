@@ -42,7 +42,7 @@ function play(answer: Answer, limit = 4000): ZoneMatchState {
         asked[seat]! += 1;
         if (right !== null) {
           const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
-          r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index: right ? q.correctIndex : (q.correctIndex + 1) % 4 }, now + 200 + seat * 100);
+          r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index: right ? q.correctIndex : (q.correctIndex + 1) % 4 }, s.match.mcq!.startedAt + 200 + seat * 100);
         }
       } else if (m.numeric && !m.numeric.result && m.numeric.guesses.player.value === null) {
         r = applyCommand(s, content, seat, { type: 'guess', key: m.numeric.key, value: 20 + seat }, now);

@@ -7,7 +7,7 @@
  * the whole run. Upserts by slug so re-running is safe and edits propagate.
  *
  * The goals are quiz answers, so they live in the private store, never here:
- * --dir is the folder with goals.json and (optional) goal-videos.json.
+ * --dir is the folder with goals.json and goal-videos.json.
  *
  * Dry-run by default. Pass --apply to write, --draft to seed as drafts.
  *
@@ -26,17 +26,15 @@ import { contentDir } from './content-dir.js';
 const dir = contentDir();
 const GOALS = JSON.parse(readFileSync(join(dir, 'goals.json'), 'utf8')) as ChoreographyContent[];
 
-// Researched YouTube links (optional file, slug -> url|null); goals without an
-// entry seed with video_url NULL and the UI simply hides the watch button.
-// A MISSING file is fine; a present-but-unreadable one aborts — a swallowed
-// parse error here would silently NULL every stored link on the next --apply.
+// Researched YouTube links (slug -> url|null); a goal without an entry seeds with video_url NULL and the UI hides
+// the watch button. The upsert overwrites stored links, so --apply refuses a folder without the file.
 const VIDEO_LINKS: Record<string, string | null> = (() => {
   const path = join(dir, 'goal-videos.json');
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    console.error(`✗ ${path} exists but could not be read/parsed: ${(error as Error).message}`);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !process.argv.includes('--apply')) return {};
+    console.error(`✗ ${path} could not be read/parsed: ${(error as Error).message}`);
     process.exit(1);
   }
 })();
@@ -55,6 +53,7 @@ const ALL_GOALS = GOALS.map((goal) => ({
 }));
 
 let failed = 0;
+const validGoals: ChoreographyContent[] = [];
 for (const slug of Object.keys(VIDEO_LINKS)) {
   if (!ALL_GOALS.some((g) => g.slug === slug)) {
     console.error(`✗ goal-videos.json entry '${slug}' matches no seed goal`);
@@ -71,6 +70,7 @@ for (const goal of ALL_GOALS) {
     }
     continue;
   }
+  validGoals.push(parsed.data);
   const timings = buildTimings(goal.steps);
   console.log(
     `✓ ${goal.slug} — ${timings.mainStarts.length} moves, ${timings.duration.toFixed(1)}s, ${goal.difficulty}`
@@ -88,7 +88,7 @@ if (failed > 0) {
   process.exit(1);
 }
 
-console.log(`\n${ALL_GOALS.length} goals valid.`);
+console.log(`\n${ALL_GOALS.length} goals valid, ${ALL_GOALS.filter((g) => !g.video_url).length} without a video link.`);
 
 if (!shouldApply) {
   console.log('Dry run (pass --apply to write).');
@@ -108,7 +108,7 @@ try {
   let inserted = 0;
   let updated = 0;
   await sql.begin(async (sql) => {
-    for (const goal of ALL_GOALS) {
+    for (const goal of validGoals) {
       const rows = await sql`
         INSERT INTO goal_choreographies (
           slug, status, difficulty, title, options, fun_fact, bonus,

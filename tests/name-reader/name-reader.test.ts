@@ -291,6 +291,29 @@ describe('a Latin name written in Georgian by ear', () => {
     expect(readName(list, 'Tomaz', star).kind).not.toBe('one');
   });
 
+  it('a one-word name with a longer one beside it is that man, not the others called just that', () => {
+    const marvos = footballerNamesOf(buildUniverse('marvos', [
+      man('gaspo', 'Marvo Gaspo', 90, ['Marvo', 'მარვო გასპო']), man('one', 'Marvo', 10, ['Marvo Pinnel Trusk']), man('two', 'Marvo', 34, ['Marvo Ollan Brelk', 'მარვო ოლანი']),
+    ]));
+    const listed = (...aliases: string[]) => nameList([{ names: ['Marvo'], aliases }], { people: true });
+    for (const text of ['Marvo', 'Gaspo', 'Marvo Gaspo', 'მარვო გასპო']) expect(readName(listed('Marvo Gaspo'), text, marvos).kind, text).toBe('one');
+    for (const text of ['Marvo Pinnel Trusk', 'Marvo Ollan Brelk', 'მარვო ოლანი']) expect(readName(listed('Marvo Gaspo'), text, marvos).kind, text).not.toBe('one');
+  });
+
+  it('a list that does not say which name it shows still knows him by his whole one', () => {
+    const vans = footballerNamesOf(buildUniverse('vans', [man('pim', 'Pim van Dorsel', 30, ['ვან დორსელი', 'პიმ ვან დორსელი']), man('olo', 'Olo van Dorsel', 90, ['ვან დორსელი', 'ოლო ვან დორსელი'])]));
+    const list = nameList([{ names: [], aliases: ['pim van dorsel', 'van dorsel', 'ვან დორსელი'] }], { people: true });
+    expect(readName(list, 'პიმ ვან დორსელი', vans).kind).toBe('one');
+    expect(readName(list, 'ოლო ვან დორსელი', vans).kind).not.toBe('one');
+  });
+
+  it('a surname-first name of somebody else is no slip, and a long run of one letter is no name', () => {
+    const keans = footballerNamesOf(buildUniverse('turned', [man('roy', 'Roy Pinnel', 60), man('rob', 'Rop Pinnel', 50)]));
+    const list = nameList([{ names: ['Roy Pinnel'], aliases: ['Pinnel Roy'], pid: 'roy' }], { people: true });
+    expect(readName(list, 'Pinnel Rop', keans).kind).not.toBe('one');
+    expect(readName(list, 'ა'.repeat(60), keans).kind).toBe('unknown');
+  });
+
   it('is found among all footballers when nobody is spelt so', () => {
     expect(universe.understood('ჰინგერა')).toEqual(['hinguera']);
     expect(universe.understood('დზორბო')).toEqual(['dzorbo']);

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -103,6 +103,15 @@ describe('switching the answers in use', () => {
 
   it('refuses a version that judges no board of a pack where every board is dealt', () => {
     expect(emptiedPacks([pack('lumen', 1, 1, 0, 0), pack('vesper', 4, 4, 2, 2)], false)).toEqual(['lumen']);
+  });
+
+  it('stops before building, dry run or not, on a teammate without a season both played in', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grid-night-'));
+    const facts = (...details: string[]) => writeFileSync(join(dir, 'facts.jsonl'), details.map((detail) => JSON.stringify({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate', evidence: [{ detail }] })).join('\n'));
+    facts('shared 1 club season(s), e.g. club 91 in 2003');
+    expect(badTeammates(dir)).toBeNull();
+    facts('shared 1 club season(s), e.g. club 91 in 2003', 'both at Vesper Athletic 2015-15');
+    expect(badTeammates(dir)).toMatch(/^1 teammate facts cannot go in/);
   });
 });
 

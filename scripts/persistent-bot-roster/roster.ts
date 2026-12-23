@@ -15,7 +15,7 @@
  */
 
 import type { RosterPatterns, ScheduleArchetype } from './patterns.js';
-import { COUNTRY_CITIES } from './pools.js';
+import { COUNTRY_CITIES, type NamePools } from './pools.js';
 import { buildCandidate } from './name-generator.js';
 import { exclusionMembership, nfcLower } from './exclusion.js';
 import {
@@ -69,6 +69,7 @@ export interface GenerateOptions {
   seed: number;
   count: number;
   patterns: RosterPatterns;
+  names: NamePools;
 }
 
 const MAX_NAME_ATTEMPTS = 40;
@@ -85,12 +86,13 @@ function generateName(
   masterSeed: number,
   index: number,
   patterns: RosterPatterns,
+  names: NamePools,
   isExcluded: (name: string) => boolean,
   emitted: Set<string>,
 ): { nickname: string; attempts: number } {
   const rng = fieldRng(masterSeed, index, 'name');
   for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
-    const candidate = buildCandidate({ rng, patterns: patterns.name, attempt });
+    const candidate = buildCandidate({ rng, patterns: patterns.name, names, attempt });
     const key = normalizeForExclusion(candidate);
     // Reject if empty, already emitted (mutual uniqueness), or in the frozen
     // exclusion set (tested against the salted-hash membership set — no plaintext).
@@ -170,7 +172,7 @@ function sampleSchedule(rng: Rng, archetypes: ScheduleArchetype[]): ScheduleArch
 }
 
 export function generateRoster(options: GenerateOptions): GeneratedBot[] {
-  const { seed, count, patterns } = options;
+  const { seed, count, patterns, names } = options;
   // Finding #5: affinities key on the FROZEN real category slugs from
   // patterns.json (hyphenated live slugs), never invented underscore names.
   const categories = patterns.categorySlugs ?? [];
@@ -181,14 +183,14 @@ export function generateRoster(options: GenerateOptions): GeneratedBot[] {
     );
   }
 
-  // Frozen exclusion set: membership-tested against the committed SALTED HASHES
+  // Frozen exclusion set: membership-tested against the SALTED HASHES
   // (no plaintext). `emitted` tracks names produced so far for mutual uniqueness.
   const { has: isExcluded } = exclusionMembership(patterns.exclusion);
   const emitted = new Set<string>();
   const bots: GeneratedBot[] = [];
 
   for (let i = 0; i < count; i++) {
-    const { nickname, attempts } = generateName(seed, i, patterns, isExcluded, emitted);
+    const { nickname, attempts } = generateName(seed, i, patterns, names, isExcluded, emitted);
 
     // Finding #7: EVERY attribute draws from its OWN sub-seeded stream, so
     // adding a draw to one attribute can never shift another (of this bot or any

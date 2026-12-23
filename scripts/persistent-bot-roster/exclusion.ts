@@ -1,8 +1,8 @@
 /**
- * Salted-hash exclusion set (CodeRabbit privacy fix). The committed artifact
+ * Salted-hash exclusion set (CodeRabbit privacy fix). The stored artifact
  * never contains plaintext nicknames — only sha256(salt + nfcLower(name)). The
  * generator and the creation script test membership by hashing a candidate the
- * same way and looking it up. A random salt is committed alongside; it only
+ * same way and looking it up. A random salt is stored alongside; it only
  * prevents casual bulk reading (targeted membership testing IS the feature).
  */
 
@@ -28,13 +28,13 @@ export function exclusionDigest(sortedHashes: string[]): string {
 }
 
 /**
- * Build the committed exclusion object from plaintext names (measure-time only;
+ * Build the stored exclusion object from plaintext names (measure-time only;
  * plaintext stays in memory here and is never returned). Names are NFC-lowered,
  * hashed, deduped, and sorted.
  */
 /**
  * `hexLength` < 64 stores truncated hashes: the localized set holds ~90k names and 64 bits keep a false "taken" at
- * ~1e-10 per candidate while cutting the committed file to a quarter. create* still re-checks every name in the DB.
+ * ~1e-10 per candidate while cutting the file to a quarter. create* still re-checks every name in the DB.
  */
 export function buildExclusion(names: string[], salt: string, hexLength = 64): RosterPatterns['exclusion'] {
   const set = new Set<string>();
@@ -52,7 +52,7 @@ export function buildExclusion(names: string[], salt: string, hexLength = 64): R
   };
 }
 
-/** A membership tester over the committed hashed exclusion set. */
+/** A membership tester over the hashed exclusion set. */
 export function exclusionMembership(exclusion: RosterPatterns['exclusion']): {
   has: (name: string) => boolean;
   set: Set<string>;

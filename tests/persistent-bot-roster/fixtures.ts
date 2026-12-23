@@ -1,9 +1,27 @@
 import type { RosterPatterns } from '../../scripts/persistent-bot-roster/patterns.js';
+import type { NamePools } from '../../scripts/persistent-bot-roster/pools.js';
 import { buildExclusion } from '../../scripts/persistent-bot-roster/exclusion.js';
+import type { LocalePatterns } from '../../scripts/persistent-bot-roster/locale-patterns.js';
+import { LOCALE_COUNTRIES } from '../../scripts/persistent-bot-roster/locales/index.js';
 
 /** Build a hashed exclusion block (fixed salt for hermetic tests). */
 export function makeExclusion(names: string[] = []): RosterPatterns['exclusion'] {
   return buildExclusion(names, 'testsalt00000000');
+}
+
+const syllables = (heads: string[], tails: string[]) => heads.flatMap((head) => tails.map((tail) => head + tail));
+
+/** Invented name lists; the real ones are private. */
+export function makeNamePools(): NamePools {
+  const heads = ['Bal', 'Dor', 'Fen', 'Kel', 'Lom', 'Mar', 'Nor', 'Rin', 'Sol', 'Tam', 'Vel', 'Zor'];
+  return {
+    firstNamesM: syllables(heads, ['an', 'en', 'in', 'on', 'ur', 'ik', 'el', 'or']),
+    firstNamesF: syllables(heads, ['ia', 'ela']),
+    surnameStems: syllables(heads, ['mand', 'vast', 'gor', 'lind', 'tark', 'bern']),
+    georgianScript: ['ბალანი', 'დორენი', 'ველორი'],
+    athleteTokens: ['starone', 'startwo', 'starthree'],
+    footballTokens: ['winger', 'keeper', 'captain'],
+  };
 }
 
 /**
@@ -16,17 +34,17 @@ export function makePatterns(overrides: Partial<RosterPatterns> = {}): RosterPat
     schemaVersion: 1,
     generatedAt: '2026-07-27T00:00:00.000Z',
     measuredAgainst: 'test',
-    cohort: { realWithIdentity: 11245, namedUsers: 152, namedAndPlayed: 122, everPlayed: 6190 },
+    cohort: { realWithIdentity: 5000, namedUsers: 400, namedAndPlayed: 300, everPlayed: 2000 },
     exclusion: makeExclusion([]),
     name: {
-      cohortSize: 122,
-      namedCohortSize: 152,
-      singleWordRate: 0.625,
-      twoWordRate: 0.375,
-      digitRate: 0.105,
-      separators: { underscore: 0.007, dot: 0.013, dash: 0, space: 0.375 },
-      casing: { allLower: 0.336, allUpper: 0.033, titleCase: 0.59 },
-      georgianScriptRate: 0.013,
+      cohortSize: 300,
+      namedCohortSize: 400,
+      singleWordRate: 0.5,
+      twoWordRate: 0.5,
+      digitRate: 0.2,
+      separators: { underscore: 0.02, dot: 0.02, dash: 0, space: 0.5 },
+      casing: { allLower: 0.25, allUpper: 0.05, titleCase: 0.7 },
+      georgianScriptRate: 0.01,
       trailingDigitTokens: [
         { value: '14', weight: 2 },
         { value: '23', weight: 2 },
@@ -61,39 +79,23 @@ export function makePatterns(overrides: Partial<RosterPatterns> = {}): RosterPat
     country: {
       source: 'overridden',
       rationale: 'test override',
-      distribution: [
-        { value: 'GE', weight: 85 },
-        { value: 'US', weight: 3 },
-        { value: 'GB', weight: 3 },
-        { value: 'TR', weight: 2 },
-        { value: 'GR', weight: 2 },
-        { value: 'DE', weight: 2 },
-        { value: 'ES', weight: 3 },
-      ],
-      rawMeasured: [{ value: 'FI', weight: 10863 }, { value: 'GE', weight: 297 }],
+      distribution: [{ value: 'GE', weight: 5 }, { value: 'US', weight: 3 }, { value: 'TR', weight: 2 }],
+      rawMeasured: [{ value: 'GE', weight: 10 }, { value: 'US', weight: 10 }],
       cities: [],
     },
     club: {
       source: 'measured',
-      nonNullRate: 0.0085,
-      distribution: [
-        { value: 'FC Barcelona', weight: 19 },
-        { value: 'Real Madrid', weight: 12 },
-        { value: 'Dinamo Tbilisi', weight: 4 },
-      ],
+      nonNullRate: 0.1,
+      distribution: [{ value: 'Invented Rovers', weight: 2 }, { value: 'Invented Athletic', weight: 1 }],
     },
     activity: {
       source: 'overridden',
-      usersClustered: 6091,
-      hourlyHistogram: [
-        5872, 700, 4072, 1802, 989, 977, 2998, 1066, 0, 101, 106, 112,
-        1692, 2018, 4819, 2192, 3007, 2350, 4394, 6017, 1007, 1660, 2254, 2892,
-      ],
+      usersClustered: 1000,
+      hourlyHistogram: Array.from({ length: 24 }, (_, hour) => 100 + hour),
       scheduleArchetypes: [
-        { key: 'evening', weight: 55, startHour: 17, endHour: 25.38, sessionLength: [1, 3], dailyCapQuantiles: [[0.5, 2], [0.75, 4], [0.9, 8], [0.99, 12], [1.0, 20]] },
-        { key: 'daytime', weight: 30, startHour: 11, endHour: 17, sessionLength: [1, 4], dailyCapQuantiles: [[0.5, 2], [0.75, 3], [0.9, 6], [0.99, 12], [1.0, 21]] },
-        { key: 'morning', weight: 12, startHour: 7, endHour: 11, sessionLength: [1, 2], dailyCapQuantiles: [[0.5, 2], [0.75, 3], [0.9, 5], [0.99, 8], [1.0, 10]] },
-        { key: 'night_owl', weight: 3, startHour: 0, endHour: 5, sessionLength: [1, 2], dailyCapQuantiles: [[0.5, 2], [0.75, 3], [0.9, 5], [0.99, 8], [1.0, 8]] },
+        { key: 'evening', weight: 4, startHour: 18, endHour: 24, sessionLength: [1, 3], dailyCapQuantiles: [[0.5, 3], [1.0, 9]] },
+        { key: 'daytime', weight: 3, startHour: 10, endHour: 16, sessionLength: [1, 2], dailyCapQuantiles: [[0.5, 2], [1.0, 7]] },
+        { key: 'night_owl', weight: 1, startHour: 0, endHour: 4, sessionLength: [1, 2], dailyCapQuantiles: [[0.5, 1], [1.0, 5]] },
       ],
     },
     categorySlugs: [
@@ -101,7 +103,7 @@ export function makePatterns(overrides: Partial<RosterPatterns> = {}): RosterPat
       'ballon-dor', 'champios-leage', 'arsenal', 'barcelona', 'real-madrid', 'juventus',
       'argentina', 'brazil', 'england', 'france', 'germany', 'portugal',
     ],
-    rename: { source: 'overridden', lifetimeRate: 0.12, rawMeasuredRate: 0.0002 },
+    rename: { source: 'overridden', lifetimeRate: 0.2, rawMeasuredRate: 0.01 },
     skill: {
       bandWeights: [20, 30, 30, 15, 5],
       bandRanges: [
@@ -114,4 +116,43 @@ export function makePatterns(overrides: Partial<RosterPatterns> = {}): RosterPat
     },
   };
   return { ...base, ...overrides };
+}
+
+const flat = (values: string[]) => values.map((value) => ({ value, weight: 1 }));
+
+/** Invented locale-patterns.json covering every locale country: made-up shares, clubs and name templates. */
+export function makeLocalePatterns(takenNames: string[] = []): LocalePatterns {
+  const exclusion = makeExclusion(takenNames);
+  // Asleep 02:00-07:59, awake otherwise.
+  const localHourShare = Array.from({ length: 24 }, (_, hour) => (hour >= 2 && hour < 8 ? 0 : 1 / 18));
+  const affixes = { suffixes: [{ value: 'ito|1', weight: 3 }, { value: 'ax|0', weight: 2 }], prefixes: [] };
+  return {
+    schemaVersion: 1,
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    measuredAgainst: 'test',
+    countries: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, {
+      name: {
+        sample: 100, twoWord: 0.2, digit: 0.25, allLower: 0.5, allUpper: 0.05, underscore: 0.05, dot: 0.05, accent: 0.05, yearSuffix: 0.01,
+      },
+      clubs: flat(['Invented Rovers', 'Invented Athletic']),
+      localHourShare,
+      languages: flat(['en', 'es']),
+    }])),
+    trailingDigitTokens: flat(['1', '7', '10', '22', '99']),
+    exclusion: { ...exclusion, measuredCount: exclusion.count, measuredSha256: exclusion.sha256 },
+    nameTemplates: {
+      generatedAt: '2026-12-01T00:00:00.000Z',
+      languageGroup: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, 'test'])),
+      countries: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, {
+        sample: 100,
+        explained: 50,
+        templates: flat(['F', 'F#', 'F S', 'FS', 'IS', 'D#', 'F+', 'F~', 'I*#']),
+        roots: { F: [], S: [], D: [] },
+        initialsLength: flat(['2', '3']),
+        stretchExtra: flat(['1', '2']),
+        ...affixes,
+      }])),
+      groups: { test: affixes },
+    },
+  };
 }

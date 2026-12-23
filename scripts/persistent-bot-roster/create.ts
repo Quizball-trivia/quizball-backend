@@ -35,6 +35,7 @@ import path from 'node:path';
 import postgres from 'postgres';
 
 import type { RosterPatterns } from './patterns.js';
+import { readNamePools } from './pools.js';
 import type { SqlLike, Tx } from './db-types.js';
 import { rosterDigest, sha256, type RosterManifest } from './manifest.js';
 import { generateRoster, normalizeForExclusion, type GeneratedBot } from './roster.js';
@@ -150,7 +151,7 @@ export function verifyAndRegenerate(cfg: {
   }
 
   // (c) regenerate and match the roster digest bit-for-bit.
-  const bots = generateRoster({ seed: manifest.seed, count: manifest.count, patterns });
+  const bots = generateRoster({ seed: manifest.seed, count: manifest.count, patterns, names: readNamePools(cfg.patternsPath) });
   if (bots.length !== manifest.count) {
     throw new Error(`Regenerated ${bots.length} bots but manifest.count is ${manifest.count}. Refusing.`);
   }

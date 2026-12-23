@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { RosterPatterns } from './patterns.js';
+import { readNamePools, type NamePools } from './pools.js';
 import { generateRoster } from './roster.js';
 import { buildCandidate } from './name-generator.js';
 import { fieldRng } from './prng.js';
@@ -40,11 +41,11 @@ function requireSafeSeed(raw: string | undefined): number {
 }
 
 /** Probe effective name space by drawing many independent candidates. */
-function probeEffectiveSpace(patterns: RosterPatterns, sampleSize = 5000): { distinctSampled: number; sampleSize: number } {
+function probeEffectiveSpace(patterns: RosterPatterns, names: NamePools, sampleSize = 5000): { distinctSampled: number; sampleSize: number } {
   const seen = new Set<string>();
   for (let i = 0; i < sampleSize; i++) {
     const rng = fieldRng(999983, i, 'probe');
-    const name = buildCandidate({ rng, patterns: patterns.name, attempt: 0 });
+    const name = buildCandidate({ rng, patterns: patterns.name, names, attempt: 0 });
     seen.add(name.normalize('NFC').toLowerCase());
   }
   return { distinctSampled: seen.size, sampleSize };
@@ -65,11 +66,12 @@ function main() {
   const patternsRaw = readFileSync(patternsPath, 'utf8');
   const patterns = JSON.parse(patternsRaw) as RosterPatterns;
   const patternsSha = sha256(patternsRaw);
+  const names = readNamePools(patternsPath);
 
-  const bots = generateRoster({ seed, count, patterns });
+  const bots = generateRoster({ seed, count, patterns, names });
 
   // Sanity: all mutually unique (case-insensitive) and none in the exclusion set
-  // (membership-tested against the committed salted hashes — no plaintext).
+  // (membership-tested against the salted hashes — no plaintext).
   const keys = new Set<string>();
   const { has: isExcluded } = exclusionMembership(patterns.exclusion);
   for (const b of bots) {
@@ -80,7 +82,7 @@ function main() {
   }
 
   const rosterSha = rosterDigest(bots);
-  const effectiveSpaceProbe = probeEffectiveSpace(patterns);
+  const effectiveSpaceProbe = probeEffectiveSpace(patterns, names);
   const report = renderReport({ seed, count, patterns, bots, effectiveSpaceProbe, rosterSha });
   const reportSha = sha256(report);
   const csv = renderCsv(bots);

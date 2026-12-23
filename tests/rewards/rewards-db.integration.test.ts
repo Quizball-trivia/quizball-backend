@@ -78,31 +78,94 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     const u = await newUser();
     await db.sql`INSERT INTO user_achievements (user_id, achievement_id, progress, unlocked_at) VALUES (${u}, 'debut_match', 1, '2026-03-01')`;
     const first = await rewards.recordFinish(finish(u));
-    expect(first?.receipts.map((r) => r.kind)).toEqual(['matchday', 'first_finish']);
+    expect(first?.receipts.map((r) => r.kind)).toEqual(['first_finish']);
   });
 
-  it('first finish of the day: Matchday 1 (100) + first finish 75 + Debut; the replay pays nothing', async () => {
+  it('first finish of the day: Matchday 1 (no coins) + first finish 25 + Debut; the replay pays nothing', async () => {
     const u = await newUser();
     const first = await rewards.recordFinish(finish(u));
     expect(first?.outcome).toBe('counted');
     expect(first?.matchday).toMatchObject({ number: 1, step: 1, isNew: true, day: '2026-12-01' });
-    expect(first?.receipts.map((r) => [r.kind, r.coins])).toEqual([['matchday', 100], ['debut', 0], ['first_finish', 75]]);
-    expect(await coinsOf(u)).toBe(175);
+    expect(first?.receipts.map((r) => [r.kind, r.coins])).toEqual([['debut', 0], ['first_finish', 25]]);
+    expect(await coinsOf(u)).toBe(25);
     const [debut] = await db.sql<Array<{ unlocked_at: Date | null }>>`SELECT unlocked_at FROM user_achievements WHERE user_id = ${u} AND achievement_id = 'debut_match'`;
     expect(debut?.unlocked_at).toBeTruthy();
 
     const replay = await rewards.recordFinish(finish(u, { finishedAt: new Date('2026-12-01T16:00:00Z') }));
     expect(replay).toMatchObject({ outcome: 'replay', reason: 'replay', coins: 0 });
     expect(replay?.matchday).toMatchObject({ number: 1, isNew: false });
-    expect(await coinsOf(u)).toBe(175);
+    expect(await coinsOf(u)).toBe(25);
   });
 
-  it('a good result pays +25; a daily pays 100 (+50 perfect)', async () => {
+  it('a good result pays no more, and a daily pays the same token 25', async () => {
     const u = await newUser();
-    await rewards.recordFinish(finish(u, { good: true }));
+    const game = await rewards.recordFinish(finish(u, { good: true }));
+    expect(game?.receipts.find((r) => r.kind === 'first_finish')).toMatchObject({ coins: 25, detail: { base: 25, bonus: 0 } });
     const daily = await rewards.recordFinish(finish(u, { source: 'x', game: 'daily:countdown', kind: 'daily', good: true }));
-    expect(daily?.receipts.find((r) => r.kind === 'first_finish')?.coins).toBe(150);
-    expect(await coinsOf(u)).toBe(100 + 100 + 150);
+    expect(daily?.receipts.find((r) => r.kind === 'first_finish')?.coins).toBe(25);
+    expect(await coinsOf(u)).toBe(50);
+  });
+
+  it('the daily Sky Shot pays its streak and no first finish; a rated ranked result pays nothing here (the rank layer pays it)', async () => {
+    const u = await newUser();
+    const sky = await rewards.recordFinish(finish(u, { source: 'sky_shot', game: 'sky_shot', kind: 'daily', online: undefined }));
+    expect(sky?.receipts.map((r) => [r.kind, r.coins])).toEqual([['streak', 300], ['debut', 0]]);
+    expect(sky).toMatchObject({ outcome: 'counted', reason: null, coins: 300, streak: { days: 1, extended: true, coins: 300 } });
+    const ranked = await rewards.recordFinish(finish(u, { source: 'rank:zone', game: 'ranked:zone_match', kind: 'ranked', finishedAt: new Date('2026-12-01T16:00:00Z') }));
+    expect(ranked).toMatchObject({ outcome: 'replay', reason: null, coins: 0, receipts: [] });
+    expect(await coinsOf(u)).toBe(300);
+    // Neither took one of the day's four paid first finishes.
+    const [day] = await db.sql<Array<{ games: number }>>`SELECT games FROM reward_days WHERE user_id = ${u}`;
+    expect(day!.games).toBe(0);
+  });
+
+  it('Auction and unrated Tic Tac Toe queue matches pay 100 each inside the ranked allowance shared with rated results: three a day', async () => {
+    const u = await newUser();
+    const at = (hour: number) => new Date(`2026-12-01T${String(hour).padStart(2, '0')}:00:00Z`);
+    // One rated result already paid 100 today (the rank layer's own write).
+    await db.sql`INSERT INTO ranked_coin_days (user_id, utc_day, matches, coins) VALUES (${u}, '2026-12-01', 1, 100)`;
+    const auction = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction', finishedAt: at(10) }));
+    expect(auction?.receipts.filter((r) => r.kind === 'first_finish')).toEqual([{ kind: 'first_finish', coins: 100, game: 'auction', detail: { base: 100, bonus: 0, kind: 'ranked_game' } }]);
+    // A loss pays the same as a win.
+    const grid = await rewards.recordFinish(finish(u, { source: 'ttt', game: 'tic_tac_toe', finishedAt: at(11), good: false, online: { win: false } }));
+    expect(grid).toMatchObject({ outcome: 'counted', coins: 100 });
+    const fourth = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction', finishedAt: at(12) }));
+    expect(fourth).toMatchObject({ outcome: 'capped', reason: 'ranked_limit', coins: 0 });
+    expect(await coinsOf(u)).toBe(200);
+    const [day] = await db.sql<Array<{ matches: number; coins: number }>>`SELECT matches, coins FROM ranked_coin_days WHERE user_id = ${u} AND utc_day = '2026-12-01'`;
+    expect(day).toEqual({ matches: 4, coins: 300 });
+    // A retry of a paid match pays nothing more, and the next UTC day pays again.
+    const again = await rewards.recordFinish({ ...finish(u, { source: 'auction', game: 'auction', finishedAt: at(10) }), ref: auction!.ref });
+    expect(again?.coins).toBe(100);
+    expect(await coinsOf(u)).toBe(200);
+    expect((await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction', finishedAt: new Date('2026-12-02T10:00:00Z') })))?.coins).toBe(100);
+    expect(await rewards.finishCoinsByUser('auction', auction!.ref, [u])).toEqual({ [u]: 100 });
+  });
+
+  it('who paid a finish is read from what was recorded, not from the switch as it stands now', async () => {
+    const u = await newUser();
+    const other = await newUser();
+    const paid = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction' }));
+    // Recorded by the rewards: theirs, also once they are switched off again; a seat with no receipt was paid nothing.
+    expect(await rewards.finishPayout('auction', paid!.ref, [u, other], new Date('2026-12-01T15:00:00Z'))).toEqual({ [u]: 100 });
+    rewards.setRewardsEnabledForTests(false);
+    expect(await rewards.finishPayout('auction', paid!.ref, [u], new Date('2026-12-01T15:00:00Z'))).toEqual({ [u]: 100 });
+    // Nothing recorded and the rewards off: the game's own amounts apply.
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date())).toBeNull();
+    rewards.setRewardsEnabledForTests(true);
+    // Nothing recorded with the rewards on: theirs (a friend room, or still queued) when it ended after they were
+    // switched on; a match from before that was paid by the game itself.
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date())).toEqual({});
+    expect(await rewards.finishPayout('auction', randomUUID(), [u], new Date('2025-06-01T00:00:00Z'))).toBeNull();
+    // Queued for the rewards and not recorded yet: theirs, with nothing paid so far, whenever it ended.
+    const waiting = finish(u, { source: 'auction', game: 'auction', finishedAt: new Date('2025-06-01T00:00:00Z') });
+    await db.sql`INSERT INTO reward_pending (source, ref, user_id, input, next_attempt_at) VALUES (${waiting.source}, ${waiting.ref}, ${u}, ${db.sql.json({ ...waiting, finishedAt: waiting.finishedAt.toISOString() })}, now() + interval '1 day')`;
+    expect(await rewards.finishPayout('auction', waiting.ref, [u], waiting.finishedAt)).toEqual({});
+    await db.sql`DELETE FROM reward_pending WHERE ref = ${waiting.ref}`;
+    // A friend room is recorded as "the rewards paid nothing", so its replay never depends on when they were switched on.
+    const room = await rewards.recordFinish(finish(u, { source: 'auction', game: 'auction', played: false, reason: 'friend_room', finishedAt: new Date('2025-06-01T00:00:00Z') }));
+    expect(room).toMatchObject({ outcome: 'not_eligible', reason: 'friend_room', coins: 0 });
+    expect(await rewards.finishPayout('auction', room!.ref, [u], new Date('2025-06-01T00:00:00Z'))).toEqual({});
   });
 
   it('retries and two tabs at once pay one finish once', async () => {
@@ -110,7 +173,7 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     const same = finish(u);
     const results = await Promise.all([rewards.recordFinish(same), rewards.recordFinish(same), rewards.recordFinish(same)]);
     expect(results.every((r) => r?.outcome === 'counted')).toBe(true);
-    expect(await coinsOf(u)).toBe(175);
+    expect(await coinsOf(u)).toBe(25);
     // Two different games finished at the same moment in two tabs: one Matchday, two first finishes.
     await Promise.all([
       rewards.recordFinish(finish(u, { source: 'ultimo', game: 'ultimo' })),
@@ -118,20 +181,21 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     ]);
     const [md] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_matchdays WHERE user_id = ${u}`;
     expect(md!.n).toBe(1);
-    expect(await coinsOf(u)).toBe(175 + 75 + 75);
+    expect(await coinsOf(u)).toBe(75);
   });
 
-  it('caps: 6 games a UTC day, 3 of them dailies; the Matchday still counts', async () => {
+  it('cap: 4 paid first finishes a UTC day, dailies and games alike; the Matchday still counts', async () => {
     const u = await newUser();
-    for (let i = 0; i < 4; i += 1) await rewards.recordFinish(finish(u, { source: 'd', game: `daily:t${i}`, kind: 'daily' }));
+    for (let i = 0; i < 3; i += 1) await rewards.recordFinish(finish(u, { source: 'd', game: `daily:t${i}`, kind: 'daily' }));
+    await rewards.recordFinish(finish(u, { source: 'g', game: 'g0' }));
     const [d] = await db.sql<Array<{ dailies: number; games: number }>>`SELECT dailies, games FROM reward_days WHERE user_id = ${u}`;
-    expect(d).toMatchObject({ dailies: 3, games: 3 });
-    for (let i = 0; i < 4; i += 1) await rewards.recordFinish(finish(u, { source: 'g', game: `g${i}` }));
-    const seventh = await rewards.recordFinish(finish(u, { source: 'g', game: 'g9' }));
-    expect(seventh).toMatchObject({ outcome: 'capped', reason: 'games_cap' });
+    expect(d).toMatchObject({ dailies: 3, games: 4 });
+    const fifth = await rewards.recordFinish(finish(u, { source: 'd', game: 'daily:t9', kind: 'daily' }));
+    expect(fifth).toMatchObject({ outcome: 'capped', reason: 'games_cap' });
+    expect(fifth?.matchday).toMatchObject({ number: 1, isNew: false });
     const [after] = await db.sql<Array<{ games: number }>>`SELECT games FROM reward_days WHERE user_id = ${u}`;
-    expect(after!.games).toBe(6);
-    expect(await coinsOf(u)).toBe(100 + 3 * 100 + 3 * 75);
+    expect(after!.games).toBe(4);
+    expect(await coinsOf(u)).toBe(4 * 25);
   });
 
   it('too short or not played: no Matchday, no pay', async () => {
@@ -150,34 +214,19 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await coinsOf(g)).toBe(0);
   });
 
-  it('calendar: 7 Matchdays pay 1,225 and no helpline; a missed day pauses it, never resets', async () => {
+  it('calendar: Matchdays keep their number and step but pay nothing; a missed day pauses it, never resets', async () => {
     const u = await newUser({ zone: 'UTC' });
     await playDays(u, '2026-12-01', 3);
     await playDays(u, '2026-12-06', 4); // two days missed
-    const steps = await db.sql<Array<{ coins: number }>>`SELECT coins FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' ORDER BY local_day`;
-    expect(steps.map((s) => s.coins)).toEqual([100, 100, 100, 100, 125, 150, 550]);
-    expect(await helplinesOf(u)).toBe(0); // helplines are no longer rewards: step 7 and the 7-day streak pay coins
-    await playDays(u, '2026-12-10', 1);
-    const [eighth] = await db.sql<Array<{ coins: number; detail: { step: number } }>>`SELECT coins, detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday' AND local_day = '2026-12-10'`;
-    expect(eighth).toMatchObject({ coins: 100, detail: { step: 1 } });
-  });
-
-  it('streak milestones are paid once per season; restarting a streak never pays them again', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-12-01', 14);
-    const streak = await db.sql<Array<{ coins: number; detail: { days: number } }>>`SELECT coins, detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY coins`;
-    expect(streak.map((s) => [s.detail.days, s.coins])).toEqual([[3, 100], [7, 550], [14, 600]]);
-    expect(await helplinesOf(u)).toBe(0);
-    await playDays(u, '2026-12-20', 7); // broken, restarted to 7 days
-    const [again] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak'`;
-    expect(again!.n).toBe(3);
-  });
-
-  it('every 30 consecutive days pays 1,500', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-10-01', 31);
-    const rows = await db.sql<Array<{ coins: number; local_day: string }>>`SELECT coins, local_day::text FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak_30'`;
-    expect(rows).toEqual([{ coins: 1500, local_day: '2026-10-30' }]);
+    const days = await db.sql<Array<{ number: number }>>`SELECT number FROM reward_matchdays WHERE user_id = ${u} ORDER BY local_day`;
+    expect(days.map((d) => d.number)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    const [paid] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'matchday'`;
+    expect(paid!.n).toBe(0);
+    // One game a day: the token first finish each day and nothing else.
+    expect(await coinsOf(u)).toBe(7 * 25);
+    const state = await rewardsState(u, undefined, new Date('2026-12-09T13:00:00Z'));
+    expect(state?.calendar).toMatchObject({ matchdays: 7 });
+    expect(state?.calendar.steps.every((step) => step.coins === 0)).toBe(true);
   });
 
   it('late settlement across midnight in the player zone: dated by the finish, streak still right', async () => {
@@ -189,9 +238,6 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(late?.matchday).toMatchObject({ day: '2026-12-02', isNew: true });
     const days = await db.sql<Array<{ d: string }>>`SELECT local_day::text AS d FROM reward_matchdays WHERE user_id = ${u} ORDER BY local_day`;
     expect(days.map((r) => r.d)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
-    // The run is 3 long now: the 3-day milestone is paid by the late day.
-    const [m3] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak'`;
-    expect(m3!.n).toBe(1);
   });
 
   it('zone change abuse: hopping east cannot open a second Matchday in one sitting, and changes are rate-limited', async () => {
@@ -240,21 +286,30 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(await setTimeZone(u, 'Not/AZone')).toBeNull();
   });
 
-  it('state: calendar, streak, caps, what one finish counted for and one next goal', async () => {
+  it('state: calendar, streak pay, caps, what one finish counted for and one next goal', async () => {
     const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-12-01', 2);
+    // The streak days are the release zone's (Buenos Aires, UTC-3): noon UTC is the same date there.
+    const sky = (day: string) => rewards.recordFinish(finish(u, { source: 'sky_shot', game: 'sky_shot', kind: 'daily', online: undefined, finishedAt: new Date(`${day}T12:00:00Z`) }));
+    await sky('2026-12-01');
+    await sky('2026-12-02');
     const f = finish(u, { source: 'conexiones', game: 'conexiones', finishedAt: new Date('2026-12-02T13:00:00Z'), good: true });
     await rewards.recordFinish(f);
     const state = await rewardsState(u, { source: f.source, ref: f.ref }, new Date('2026-12-02T18:00:00Z'));
-    expect(state?.today).toMatchObject({ day: '2026-12-02', counted: true });
+    expect(state?.today).toMatchObject({ day: '2026-12-02', counted: true, gamesCounted: 1, gamesCap: 4 });
     expect(state?.calendar.matchdays).toBe(2);
-    expect(state?.calendar.steps.filter((s) => s.done).length).toBe(2);
-    expect(state?.streak).toMatchObject({ days: 2, countedToday: true });
-    expect(state?.finish).toMatchObject({ outcome: 'counted', coins: 100 });
-    expect(state?.nextGoal).toEqual({ kind: 'streak', days: 3, coins: 100, helplines: 0, inDays: 1 });
+    expect(state?.streak).toMatchObject({ days: 2, countedToday: true, every: { days: 30, coins: 0 } });
+    // Milestones pay no coins any more (the day's pay grows instead).
+    expect(state?.streak.milestones).toEqual([3, 7, 14].map((days) => ({ days, coins: 0, paid: false })));
+    expect(state?.streak.pay).toEqual({
+      today: 300, todayDays: 2, next: { days: 3, coins: 400, inDays: 1 },
+      tiers: [{ from: 1, coins: 300 }, { from: 3, coins: 400 }, { from: 7, coins: 500 }, { from: 14, coins: 650 }, { from: 30, coins: 800 }, { from: 60, coins: 1_000 }],
+    });
+    expect(state?.finish).toMatchObject({ outcome: 'counted', coins: 25 });
+    expect(state?.nextGoal).toEqual({ kind: 'streak_next', days: 3, coins: 400, inDays: 1 });
     const tomorrow = await rewardsState(u, undefined, new Date('2026-12-03T09:00:00Z'));
     expect(tomorrow?.today.counted).toBe(false);
-    expect(tomorrow?.nextGoal).toEqual({ kind: 'matchday_today', number: 3, coins: 100 });
+    expect(tomorrow?.streak.pay).toMatchObject({ today: 400, todayDays: 3 });
+    expect(tomorrow?.nextGoal).toEqual({ kind: 'streak_today', days: 3, coins: 400 });
   });
 
   it('ranked: counted once from the settlement receipt (listener and catch-up racing), dated by the match end', async () => {
@@ -270,7 +325,8 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
       VALUES ('room', ${matchId}, ${u}, ${u}, 'user', 'tenable', ${seasonId}, 'win', false, 1000, 1010, 0, 10, 10, 1, 'bot', 1000, 300, 'paid', 1, ${endedAt})`;
     await Promise.all([countRankedMatch('room', matchId), catchUpRankedFinishes(u), countRankedMatch('room', matchId)]);
     const rows = await db.sql<Array<{ kind: string; coins: number }>>`SELECT kind, coins FROM reward_receipts WHERE user_id = ${u} AND finish_ref = ${matchId} ORDER BY kind`;
-    expect(rows.map((r) => [r.kind, r.coins])).toEqual([['debut', 0], ['first_finish', 100], ['matchday', 100]]);
+    // The rank layer paid this result its coins; here it opens the Matchday and Debut only.
+    expect(rows.map((r) => [r.kind, r.coins])).toEqual([['debut', 0]]);
     const state = await rewardsState(u, { source: 'rank:room', ref: matchId });
     expect(state?.finish?.game).toBe('ranked:tenable');
     expect(state?.nextGoal).toEqual({ kind: 'placement', left: 2 });
@@ -294,30 +350,6 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     expect(w?.outcome).toBe('not_eligible');
   });
 
-  it('every-30 award is not paid twice when a late day joins two runs (Codex #5)', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await playDays(u, '2026-09-01', 1); // day 1
-    await playDays(u, '2026-09-03', 30); // days 3–32: one award (30 in a row)
-    await playDays(u, '2026-09-02', 1); // the late day 2 joins them: 32 in a row
-    const [n] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak_30'`;
-    expect(n!.n).toBe(1);
-  });
-
-  it('a helpline owed while its product is off sale is granted once it is on sale', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await db.sql`UPDATE store_products SET is_active = false WHERE slug = 'zm_helpline_fifty'`;
-    try {
-      await playDays(u, '2026-08-01', 7);
-      expect(await helplinesOf(u)).toBe(0);
-    } finally {
-      await db.sql`UPDATE store_products SET is_active = true WHERE slug = 'zm_helpline_fifty'`;
-    }
-    await playDays(u, '2026-08-08', 1);
-    expect(await helplinesOf(u)).toBe(2); // calendar step 7 + the 7-day streak, both owed
-    const [owed] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_receipts WHERE user_id = ${u} AND items @> '[{"granted": false}]'::jsonb`;
-    expect(owed!.n).toBe(0);
-  });
-
   it('a rewards error inside a game transaction never fails the game: the finish is queued and counted later', async () => {
     const u = await newUser({ zone: 'UTC' });
     const bad = finish(u, { kind: 'bogus' as never });
@@ -333,33 +365,20 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     await rewards.drainPendingFinishes();
     const [left] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM reward_pending WHERE ref = ${good.ref}`;
     expect(left!.n).toBe(0);
-    expect(await coinsOf(u)).toBe(175);
+    expect(await coinsOf(u)).toBe(25);
     const [failed] = await db.sql<Array<{ attempts: number }>>`SELECT attempts FROM reward_pending WHERE ref = ${bad.ref}`;
     expect(failed!.attempts).toBe(1);
     // The failed row would stay due forever and crowd later runs out of the worker's batch.
     await db.sql`DELETE FROM reward_pending WHERE ref = ${bad.ref}`;
   });
 
-  it('streak milestones count from the season start: a carried streak pays 3/7/14 again only inside the new season', async () => {
-    const u = await newUser({ zone: 'UTC' });
-    await db.sql`INSERT INTO seasons (number, status, starts_at, ends_at) VALUES ((SELECT COALESCE(MAX(number), 0) + 1 FROM seasons), 'closed', '2027-03-10T00:00:00Z', '2027-03-31T00:00:00Z')`;
-    await playDays(u, '2027-03-05', 5); // Mar 5–9, before the season: 3 paid (season 0)
-    await playDays(u, '2027-03-10', 2); // Mar 10–11: run 7 long, but 2 in the season
-    let rows = await db.sql<Array<{ detail: { days: number; season: number } }>>`SELECT detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY created_at`;
-    expect(rows.map((r) => r.detail.days)).toEqual([3]);
-    await playDays(u, '2027-03-12', 1); // 3 Matchdays in the season
-    rows = await db.sql`SELECT detail FROM reward_receipts WHERE user_id = ${u} AND kind = 'streak' ORDER BY created_at`;
-    expect(rows.map((r) => r.detail.days)).toEqual([3, 3]);
-    expect(rows[1]!.detail.season).not.toBe(rows[0]!.detail.season);
-  });
-
-  it('guest tray: a guest earns Matchday 1, Debut and first-finish coins, claimed once by a new account', async () => {
+  it('guest tray: a guest earns the welcome 100, Debut and first-finish coins, claimed once by a new account', async () => {
     const guestId = randomUUID();
     await db.sql.begin(async (tx) => {
       await guest.recordGuestFinishInTx(tx as never, { guestId, source: 'pistas', ref: randomUUID(), game: 'pistas', kind: 'daily', finishedAt: new Date('2026-12-01T15:00:00Z'), good: true });
       await guest.recordGuestFinishInTx(tx as never, { guestId, source: 'ggt', ref: randomUUID(), game: 'guess_the_goal', kind: 'game', finishedAt: new Date('2026-12-01T16:00:00Z'), good: false });
     });
-    expect(await guest.guestTray(guestId)).toMatchObject({ matchday: true, debut: true, coins: 100 + 150 + 75, claimed: false });
+    expect(await guest.guestTray(guestId)).toMatchObject({ matchday: true, debut: true, coins: 100 + 25 + 25, claimed: false });
     // A closed (archive) day counts for Matchday 1 / Debut only: no first-finish coins.
     const archive = randomUUID();
     await db.sql.begin((tx) => guest.recordGuestFinishInTx(tx as never, { guestId: archive, source: 'pistas', ref: randomUUID(), game: 'pistas', kind: 'daily', trayOnly: true, finishedAt: new Date('2026-12-01T15:00:00Z'), good: true }));
@@ -367,7 +386,7 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     const m = await newUser({ zone: 'UTC' });
     const claimed = await db.sql.begin((tx) => guest.claimGuestTrayTx(tx as never, guestId, m, null));
     expect(claimed).toBe(true);
-    expect(await coinsOf(m)).toBe(325);
+    expect(await coinsOf(m)).toBe(150);
     const [md] = await db.sql<Array<{ number: number; d: string }>>`SELECT number, local_day::text AS d FROM reward_matchdays WHERE user_id = ${m}`;
     expect(md).toEqual({ number: 1, d: '2026-12-01' });
     const [debut] = await db.sql<Array<{ unlocked_at: Date | null }>>`SELECT unlocked_at FROM user_achievements WHERE user_id = ${m} AND achievement_id = 'debut_match'`;
@@ -378,7 +397,7 @@ describe.skipIf(!url)('Season 3 rewards on real Postgres', { timeout: 30_000 }, 
     const other = randomUUID();
     await db.sql.begin((tx) => guest.recordGuestFinishInTx(tx as never, { guestId: other, source: 'pistas', ref: randomUUID(), game: 'pistas', kind: 'daily', finishedAt: new Date('2026-12-02T15:00:00Z'), good: false }));
     expect(await db.sql.begin((tx) => guest.claimGuestTrayTx(tx as never, other, m, null))).toBe(false);
-    expect(await coinsOf(m)).toBe(325);
+    expect(await coinsOf(m)).toBe(150);
     // The account's next finish is Matchday 2 (the tray's day was its first).
     const next = await rewards.recordFinish(finish(m, { finishedAt: new Date('2026-12-02T12:00:00Z') }));
     expect(next?.matchday).toMatchObject({ number: 2, isNew: true });

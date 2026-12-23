@@ -284,6 +284,13 @@
                     "auction"
                   ]
                 },
+                "game": {
+                  "type": "string",
+                  "nullable": true,
+                  "enum": [
+                    "football_grid"
+                  ]
+                },
                 "status": {
                   "type": "string",
                   "enum": [
@@ -1171,6 +1178,7 @@
           },
           "rpChangesArchived": {
             "type": "integer",
+            "nullable": true,
             "minimum": 0
           }
         },
@@ -1640,7 +1648,8 @@
                     "type": {
                       "type": "string",
                       "enum": [
-                        "cosmetic"
+                        "cosmetic",
+                        "avatar"
                       ]
                     },
                     "quantity": {
@@ -19041,6 +19050,13 @@
                               "auction"
                             ]
                           },
+                          "game": {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              "football_grid"
+                            ]
+                          },
                           "status": {
                             "type": "string",
                             "enum": [
@@ -23496,7 +23512,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -23761,7 +23778,8 @@
                                     "type": {
                                       "type": "string",
                                       "enum": [
-                                        "cosmetic"
+                                        "cosmetic",
+                                        "avatar"
                                       ]
                                     },
                                     "quantity": {
@@ -23943,7 +23961,8 @@
                                           "type": {
                                             "type": "string",
                                             "enum": [
-                                              "cosmetic"
+                                              "cosmetic",
+                                              "avatar"
                                             ]
                                           },
                                           "quantity": {
@@ -24264,7 +24283,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {
@@ -24372,7 +24392,8 @@
                               "type": {
                                 "type": "string",
                                 "enum": [
-                                  "cosmetic"
+                                  "cosmetic",
+                                  "avatar"
                                 ]
                               },
                               "quantity": {

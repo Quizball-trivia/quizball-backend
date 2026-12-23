@@ -14,6 +14,7 @@ import { comedian, type Reaction } from './harness.comedian.js';
 import { reports } from './harness.reports.js';
 import { buildingConnected, gameBuilds } from './harness.game-builds.js';
 import { feedbackInbox } from './harness.feedback.js';
+import { outreach, type DecideReplyBody, type OutreachSettings, type SetInvestorBody } from './harness.outreach.js';
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
@@ -550,6 +551,31 @@ export const harnessService = {
     const me = await hqService.actingMember(userId);
     requireFounder(me, 'put back a Day Builder goal');
     return dayBuilder.restoreRound(game, id, version, who(me));
+  },
+
+  /** Investor outreach from the owner's mailbox: founders only, reading included (it is their email). */
+  async outreach(userId: string | null | undefined) {
+    requireFounder(await hqService.actingMember(userId), 'see investor outreach');
+    return outreach.overview();
+  },
+  async outreachMessages(id: string, userId: string | null | undefined) {
+    requireFounder(await hqService.actingMember(userId), 'read investor emails');
+    return outreach.messages(id);
+  },
+  async updateOutreach(body: OutreachSettings, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'change investor outreach');
+    return outreach.updateSettings(body, who(me));
+  },
+  async setInvestor(id: string, body: SetInvestorBody, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'change an investor');
+    return outreach.setInvestor(id, body, who(me));
+  },
+  async decideInvestorReply(id: string, body: DecideReplyBody, userId: string | null | undefined) {
+    const me = await hqService.actingMember(userId);
+    requireFounder(me, 'answer an investor');
+    return outreach.decideReply(id, body, who(me));
   },
 
   /** What players wrote to us. Reading is open to every admin; asking for a fresh read or for past emails is for the team. */

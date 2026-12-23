@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { AuthenticationError, ConflictError, NotFoundError } from '../../core/errors.js';
+import { isLegacyApp } from '../../http/legacy-app.js';
 import { verifiedDailies } from './verified/flag.js';
 import { dailyChallengesService } from './daily-challenges.service.js';
 import { dailyChallengeAttempts, type AttemptAction } from './verified/attempt.service.js';
@@ -67,7 +68,7 @@ export const dailyChallengesController = {
 
   async createSession(req: Request, res: Response): Promise<void> {
     const { challengeType } = req.validated.params as DailyChallengeParam;
-    if (verifiedDailies()) {
+    if (verifiedDailies() && !isLegacyApp(req)) {
       assertVerifiable(challengeType);
       res.json(await dailyChallengeAttempts.start({ kind: 'member', userId: req.user!.id }, challengeType, getRequestLocale(req)));
       return;
@@ -88,7 +89,7 @@ export const dailyChallengesController = {
   },
 
   async complete(req: Request, res: Response): Promise<void> {
-    if (verifiedDailies()) attemptRequired();
+    if (verifiedDailies() && !isLegacyApp(req)) attemptRequired();
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const body = req.validated.body as CompleteDailyChallengeBody;
     const result = await dailyChallengesService.completeChallenge(req.user!.id, challengeType, body.score, body.outcomes);

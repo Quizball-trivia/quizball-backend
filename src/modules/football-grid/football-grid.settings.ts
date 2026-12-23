@@ -7,7 +7,7 @@ import type {
 
 export const FOOTBALL_GRID_DEFAULT_TURN_MS = 40_000;
 export const FOOTBALL_GRID_TURN_SECONDS = [20, 40, 60] as const;
-/** Finished games during which a player is a newcomer: easy boards, an easier bot, four answers to pick from. */
+/** Finished games during which a player is a newcomer: easy boards and an easier bot. */
 export const FOOTBALL_GRID_STARTER_GAMES = 3;
 /** Newcomers are dealt boards scoring at least this share of right answers while any are left unseen. */
 export const FOOTBALL_GRID_STARTER_MIN_SCORE = 0.7;
@@ -20,7 +20,6 @@ export const DEFAULT_FOOTBALL_GRID_SETTINGS: FootballGridSettings = Object.freez
 
 const storedSettingsSchema = z.object({
   turnSeconds: z.number().int().min(10).max(120).optional(),
-  answerMode: z.enum(['type', 'choice']).optional(),
   boardDifficulty: z.enum(['easy', 'normal', 'hard']).nullable().optional(),
 });
 
@@ -30,7 +29,7 @@ export function parseFootballGridSettings(raw: unknown): FootballGridSettings {
   if (!parsed.success) return DEFAULT_FOOTBALL_GRID_SETTINGS;
   return {
     turnMs: parsed.data.turnSeconds ? parsed.data.turnSeconds * 1_000 : FOOTBALL_GRID_DEFAULT_TURN_MS,
-    answerMode: parsed.data.answerMode ?? 'type',
+    answerMode: 'type',
     boardDifficulty: parsed.data.boardDifficulty ?? null,
   };
 }
@@ -39,7 +38,6 @@ export function parseFootballGridSettings(raw: unknown): FootballGridSettings {
 export function storedFootballGridSettings(settings: FootballGridSettings): Record<string, unknown> | null {
   const stored: Record<string, unknown> = {};
   if (settings.turnMs !== FOOTBALL_GRID_DEFAULT_TURN_MS) stored.turnSeconds = Math.round(settings.turnMs / 1_000);
-  if (settings.answerMode !== 'type') stored.answerMode = settings.answerMode;
   if (settings.boardDifficulty) stored.boardDifficulty = settings.boardDifficulty;
   return Object.keys(stored).length > 0 ? stored : null;
 }
@@ -84,7 +82,8 @@ export function footballGridSeriesMaxGames(format: FootballGridSeriesFormat): nu
 export const footballGridRoomOptionsSchema = z.object({
   rounds: z.enum(['bo3', 'bo5', 'bo7']).default('bo3'),
   turnSeconds: z.union([z.literal(20), z.literal(40), z.literal(60)]).default(40),
-  answers: z.enum(['type', 'choice']).default('type'),
+  // Old clients can still submit a choice preference. Keep their other room settings.
+  answers: z.enum(['type', 'choice']).default('type').transform(() => 'type' as const),
   difficulty: z.enum(['mixed', 'easy', 'normal', 'hard']).default('mixed'),
 }).strict();
 

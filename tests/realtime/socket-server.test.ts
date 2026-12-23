@@ -89,4 +89,11 @@ describe('socket disconnect DB task routing', () => {
       matchId: 'match-1',
     })).toEqual(['lobby_disconnect', 'match_disconnect']);
   });
+
+  it('still ends a match another server started while the lobby is bound here', () => {
+    expect(__socketServerInternals.selectDisconnectDbTasks({ lobbyId: 'lobby-1', roomsLeft: ['user:u', 'match:m1'] }))
+      .toEqual(['lobby_disconnect', 'match_disconnect']);
+    expect(__socketServerInternals.selectDisconnectDbTasks({ lobbyId: 'lobby-1', roomsLeft: ['user:u', 'lobby:lobby-1'] }))
+      .toEqual(['lobby_disconnect']);
+  });
 });

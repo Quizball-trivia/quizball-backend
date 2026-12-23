@@ -19,6 +19,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_profile_te
 const { config } = await import('../../src/core/config.js');
 const { setBadgesModeForTests } = await import('../../src/modules/badges/badges.definitions.js');
 const { resetOwnedSharesForTests } = await import('../../src/modules/items/items.ownership.js');
+const { setRoadEnabledForTests } = await import('../../src/modules/season-road/season-road.flags.js');
 const { collectionFor, playStatsResponse, setProfileSettings, getProfileSettings, resetCollectionCacheForTests } = await import('../../src/modules/profile-items/profile-collection.service.js');
 const { rebuildPlayTime, playStatsFor, resetPlayStatsCacheForTests } = await import('../../src/modules/play-time/play-time.service.js');
 const { playTimeRepo } = await import('../../src/modules/play-time/play-time.repo.js');
@@ -121,6 +122,46 @@ describe.skipIf(!url)('Season 3 profile: collection, play time (real Postgres)',
       const text = JSON.stringify(everything);
       for (const word of ['acquired', 'quantity', 'purchase', 'coins_spent', 'zm_helpline', 'avatar_jersey_liverpool']) expect(text).not.toContain(word);
     }, 20_000); // the first read loads the catalogue and the badge tables cold
+
+    // Owner 12-21: the Season Road and Pass are hidden until finished. Nothing of the Road is offered while it is off.
+    it('Road off: its items and titles are not listed unless already held; Road live: they are', async () => {
+      const owner = await newUser();
+      const holder = await newUser();
+      await give(holder, 'zm_ball_season3_road');
+      const all = async (userId: string) => {
+        resetCollectionCacheForTests();
+        return (await collectionFor(userId, userId, { filter: 'all', scope: 'all', offset: 0, limit: 200 })).items;
+      };
+      const roadTitles = ['tl:season_regular', 'tl:halfway_hero', 'tl:road_finisher'];
+      const off = await all(owner);
+      expect(off.filter((e) => e.path?.source === 'road')).toEqual([]);
+      expect(off.filter((e) => roadTitles.includes(e.key))).toEqual([]);
+      expect(JSON.stringify(off)).not.toContain('road_title');
+      // A Road item a member already holds is theirs: it stays, and only that one.
+      expect((await all(holder)).filter((e) => e.path?.source === 'road').map((e) => [e.key, e.owned])).toEqual([['p:zm_ball_season3_road', true]]);
+      setRoadEnabledForTests(true);
+      config.SEASON3_REWARDS_ENABLED = true;
+      try {
+        const on = await all(owner);
+        expect(on.some((e) => e.key === 'p:zm_ball_season3_road' && !e.owned && e.path?.source === 'road')).toBe(true);
+        expect(on.filter((e) => roadTitles.includes(e.key)).map((e) => e.key).sort()).toEqual([...roadTitles].sort());
+      } finally {
+        setRoadEnabledForTests(null);
+        config.SEASON3_REWARDS_ENABLED = false;
+        resetCollectionCacheForTests();
+      }
+    });
+
+    it('tier frames are listed only for a member who already holds one (frames are not tied to rank)', async () => {
+      const holder = await newUser();
+      const other = await newUser();
+      await give(holder, 'avatar_frame_season_captain');
+      const tierFrames = async (id: string) =>
+        (await collectionFor(id, id, { filter: 'all', slot: 'frame', scope: 'all', offset: 0, limit: 60 })).items
+          .filter((e) => e.path?.source === 'season_tier').map((e) => [e.key, e.owned]);
+      expect(await tierFrames(other)).toEqual([]);
+      expect(await tierFrames(holder)).toEqual([['p:avatar_frame_season_captain', true]]);
+    });
 
     it('pages a slot and keeps the header read small', async () => {
       const owner = await newUser();
@@ -379,7 +420,7 @@ describe.skipIf(!url)('Season 3 profile: collection, play time (real Postgres)',
       const me = await newUser();
       await db.sql`
         INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, placement_played, games, wins, draws, losses, peak_rp)
-        VALUES ('user', ${me}, 'tenable', 1, 1000, 300, 3, 5, 3, 0, 2, 650), ('user', ${me}, 'pistas', 1, 1000, 900, 2, 2, 2, 0, 0, 900)`;
+        VALUES ('user', ${me}, 'tenable', 1, 880, 880, 3, 5, 3, 0, 2, 1010), ('user', ${me}, 'pistas', 1, 1250, 1250, 2, 2, 2, 0, 0, 1250)`;
       const [batch] = await db.sql<Array<{ id: string }>>`INSERT INTO ranked_reset_batches (season_number) VALUES (${1000 + Math.floor(Math.random() * 1e6)}) RETURNING id`;
       await db.sql`
         INSERT INTO ranked_profiles_archive (reset_batch_id, user_id, rp, tier, placement_status, placement_required, placement_played, placement_wins,

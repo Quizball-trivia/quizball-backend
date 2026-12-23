@@ -95,6 +95,11 @@ export const footballGridRematchService = {
     void run().catch(() => {});
   },
 
+  stopRecovery(): void {
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  },
+
   async accept(io: QuizballServer, socket: QuizballSocket, input: {
     matchId: string;
     commandId: string;

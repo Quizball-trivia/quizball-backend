@@ -161,6 +161,8 @@ export interface OpponentInfo {
   ballId?: string;
   /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
   items?: { ball?: string; celebration?: string; tifo?: string };
+  /** Season 3 Tic Tac Toe: the frame, title, badges and stadium the opponent wears. */
+  flair?: Flair;
   id: string;
   username: string;
   avatarUrl: string | null;
@@ -757,16 +759,21 @@ export interface RoomSearchStatePayload {
  * A rated match's result for the player asking: still being worked out, no contest (nobody's rank moved), or the
  * player's own change. Nothing about the opponent beyond what the match already showed.
  */
+import type { RankStakes } from '../modules/rank/rank.service.js';
+export type { RankStakes };
+
 export interface RankResultPayload {
-  source: 'room' | 'grid' | 'zone';
+  source: 'room' | 'grid' | 'zone' | 'auction';
   matchId: string;
   game: string;
   state: 'pending' | 'no_contest' | 'settled' | 'unrated';
   cause?: string;
   result?: 'win' | 'loss' | 'draw';
   forfeit?: boolean;
+  /** Finishing place, at a table of more than two (Auction). */
+  place?: number;
   /** Placement: games played of the games needed; RP and tier are shown once placed. */
-  placement?: { played: number; needed: number };
+  placement?: { played: number; needed: number; waiting?: number };
   placed?: boolean;
   rp?: number;
   deltaRp?: number;
@@ -956,6 +963,12 @@ export interface AuctionQueuedPlayerSummary {
   displayName: string;
   /** Saved layered avatar so every waiting-room client renders the same outfit. */
   avatarCustomization?: AvatarCustomization | null;
+  /** What the card over his head says while the table fills; the same facts the match state carries. */
+  country?: string | null;
+  favoriteClub?: string | null;
+  tier?: string | null;
+  rp?: number | null;
+  ballId?: string | null;
 }
 
 export interface AuctionMatchBotSummary {
@@ -1535,6 +1548,7 @@ export interface DuelCommandResultPayload {
 }
 
 export interface ClientToServerEvents {
+  'presence:idle': (data: { idle: boolean }) => void;
   'friends:command': (command: import('./friend-chat.types.js').FriendsCommand, ack: (result: import('./friend-chat.types.js').FriendsResult) => void) => void;
   'wl:subscribe': (
     data: { tournament_id: string; role: 'player' | 'spectator'; last_seq?: number },
@@ -1553,7 +1567,7 @@ export interface ClientToServerEvents {
     ack?: (result:
       /** carry: money-drop only — the amount that survived this question. */
       | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number }
-      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'locked'; lock_ms?: number }
+      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
   'lobby:resync': () => void;
@@ -1642,7 +1656,9 @@ export interface ClientToServerEvents {
   'room:search_sync': () => void;
   'rank:preview_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
   /** The asker's own result of a rated match: answered with rank:result. */
-  'rank:result_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
+  'rank:result_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
+  /** What a rated match is worth to the asker, for the versus screen: answered with rank:stakes. */
+  'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
   'grid:search_start': (data?: FootballGridSearchStartPayload) => void;
@@ -1728,11 +1744,16 @@ export interface InterServerEvents {
     matchId: string,
     phase: MatchUiReadyPhase,
   ) => void;
+  'match:next_question_ack': (userId: string, matchId: string, qIndex: number) => void;
   'grid:socket_transition': (
     payload: import('./football-grid-socket-transition.js').FootballGridSocketTransitionPayload,
   ) => void;
   'lobby:sockets_left': (
     payload: import('./services/lobby-membership.helpers.js').LobbySocketsLeftPayload,
+  ) => void;
+  /** Kick Off bot seats a stopping server let go of: the others take them over at once. */
+  'zone:bots_released': (
+    seats: Array<{ matchId: string; botUserId: string }>,
   ) => void;
 }
 
@@ -1931,6 +1952,7 @@ export interface ServerToClientEvents {
   'room:search_state': (data: RoomSearchStatePayload) => void;
   'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;
+  'rank:stakes': (data: RankStakes) => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;
   'room:command_result': (data: { matchId: string; commandId: string; ok: boolean; code?: string }) => void;
   'room:error': (data: ErrorPayload & { matchId?: string }) => void;

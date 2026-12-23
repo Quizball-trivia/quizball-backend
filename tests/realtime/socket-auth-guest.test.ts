@@ -45,6 +45,17 @@ describe('socketAuthMiddleware — guest tokens', () => {
     expect(getOrCreateGuest).toHaveBeenCalledWith(expect.anything(), 'US', { allowCreate: true });
   });
 
+  it('uses the trusted address for guest country even with conflicting forwarding headers', async () => {
+    flags.GUEST_LOBBIES_PROVISIONING_ENABLED = true;
+    flags.GUEST_LOBBIES_RECONNECT_ENABLED = true;
+    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
+    const socket = socketFor(GUEST_TOKEN);
+    socket.handshake.address = '::ffff:8.8.8.8';
+    socket.handshake.headers = { 'cf-ipcountry': 'BR', 'x-forwarded-for': '1.2.3.4' };
+    await socketAuthMiddleware(socket as never, vi.fn());
+    expect(getOrCreateGuest).toHaveBeenCalledWith(expect.anything(), 'US', { allowCreate: true });
+  });
+
   it('provisions a guest through the guest provider, never the Supabase one', async () => {
     flags.GUEST_LOBBIES_PROVISIONING_ENABLED = true;
     flags.GUEST_LOBBIES_RECONNECT_ENABLED = true;

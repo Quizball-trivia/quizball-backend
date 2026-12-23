@@ -126,8 +126,11 @@ describe.skipIf(!url)('streak: Auction and unranked Tic Tac Toe finish paths on 
       await persistFinishedAuctionMatch(auction([{ userId: u, rank: 1, profit: 500 }, { userId: null, rank: 2, profit: 100, bot: true }], { origin: 'lobby' }));
       expect(await streakDays(u)).toEqual([]);
       expect(await streakDays(other)).toEqual([]);
-      // The lobby match is not a finish at all (friend rooms don't count).
-      expect(await finishes(u)).toHaveLength(2);
+      // The lobby match counts for nothing: it is recorded only as "the rewards paid this nothing" (a replayed result
+      // screen reads it), never as a played finish.
+      const all = await finishes(u);
+      expect(all).toHaveLength(3);
+      expect(all.filter((f) => f.outcome === 'not_eligible' && f.reason === 'friend_room')).toHaveLength(1);
     });
 
     it('play rule: a really-played Auction loss opens the day; a forfeiter is paid nothing and counts nothing', async () => {

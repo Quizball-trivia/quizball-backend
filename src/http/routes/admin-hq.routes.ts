@@ -33,6 +33,7 @@ import {
   declineProposalBodySchema,
   analyticsQuerySchema,
 } from '../../modules/hq/index.js';
+import { moneyQuerySchema, purchasesQuerySchema } from '../../modules/hq-money/index.js';
 
 // Admin-only: the CMS "HQ" section — people + AI agent employees on one task
 // board. Reads/writes the hq schema; the VPS `hq-worker` executes agent tasks
@@ -59,6 +60,9 @@ router.get('/analytics/main', hqController.mainNumbers);
 router.get('/analytics/posthog', validate({ query: analyticsQuerySchema }), hqController.posthog);
 router.get('/analytics/website', validate({ query: analyticsQuerySchema }), hqController.posthog);
 router.get('/partners/table-derby', hqController.tableDerby);
+router.get('/money', validate({ query: moneyQuerySchema }), hqController.money);
+router.get('/money/purchases', validate({ query: purchasesQuerySchema }), hqController.moneyPurchases);
+router.get('/money/stripe', validate({ query: moneyQuerySchema }), hqController.moneyStripe);
 router.get('/pulse', validate({ query: pulseQuerySchema }), hqController.pulse);
 
 // members (team)

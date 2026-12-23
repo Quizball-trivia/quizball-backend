@@ -1,3 +1,4 @@
+import { footballGridLocalNames } from './football-grid-roster-names.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
 import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
@@ -28,7 +29,7 @@ import {
 } from './football-grid.engine.js';
 import { config } from '../../core/config.js';
 import { footballGridBotGovernorService } from './football-grid-bot-governor.service.js';
-import { pinGridRankSeasonTx } from './football-grid.rank.js';
+import { pinGridRankSeasonTx, type GridRankPlayer } from './football-grid.rank.js';
 import { parseFootballGridBotStrengthAdjustment } from './football-grid-bot-governor.js';
 import {
   DEFAULT_FOOTBALL_GRID_SETTINGS,
@@ -59,6 +60,7 @@ async function closeFinishedGridLobby(tx: TransactionSql, lobbyId: string | null
 }
 
 interface GridMatchRow {
+  judge_version_id?: string | null;
   match_id: string;
   board_id: string;
   content_release_id: string;
@@ -106,6 +108,7 @@ interface GridClaimRow {
   cell_index: number;
   football_player_id: string;
   display_name: string;
+  names?: { nameKa?: string | null; nameRu?: string | null; nameEl?: string | null; nameAr?: string | null };
   image_url: string | null;
   claimant_user_id: string;
   turn_number: number;
@@ -233,6 +236,7 @@ const RESULT_SAMPLES_PER_CELL = 5;
 // already been used, so a lower-ranked candidate cannot beat every one of
 // the first 45 distinct candidates in a cell.
 const RESULT_CANDIDATES_PER_CELL = 9 * RESULT_SAMPLES_PER_CELL;
+const RESULT_PORTRAIT_WAIT_MS = 500;
 
 /**
  * Select result examples across the whole board instead of independently per
@@ -428,6 +432,7 @@ async function loadStateRecordWithExecutor(
              'cell_index', c.cell_index,
              'football_player_id', c.football_player_id,
              'display_name', fp.name,
+             'names', jsonb_build_object('nameKa', jp.name_ka, 'nameRu', jp.name_ru, 'nameEl', jp.name_el, 'nameAr', arn.name_ar),
              'image_url', fp.image_url,
              'claimant_user_id', c.claimant_user_id,
              'turn_number', c.turn_number${challengeOn ? `,
@@ -435,9 +440,11 @@ async function loadStateRecordWithExecutor(
            ) ORDER BY c.created_at, c.cell_index)
              FROM football_grid_claims c
              JOIN football_players fp ON fp.id = c.football_player_id
+             LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = $2::uuid AND jp.football_player_id = c.football_player_id
+             LEFT JOIN football_grid_ar_names arn ON arn.football_player_id = c.football_player_id
             WHERE c.match_id = $1
          ), '[]'::jsonb) AS claims`,
-      [matchId],
+      [matchId, match.judge_version_id ?? null],
     ),
     loadBoard(executor, match.board_id),
   ]);
@@ -470,6 +477,7 @@ async function loadStateRecordWithExecutor(
       cellIndex: claim.cell_index,
       footballPlayerId: claim.football_player_id,
       displayName: claim.display_name,
+      ...footballGridLocalNames(claim.football_player_id, claim.names),
       imageUrl: claim.image_url,
       claimantUserId: claim.claimant_user_id,
       ...(challengeOn && claim.turn_number === match.turn_number - 1 && claim.subject
@@ -1979,7 +1987,7 @@ export const footballGridRepo = {
     lobbyId: string | null;
     origin: FootballGridOrigin;
     theme?: string;
-    players: Array<{ userId: string; seat: 1 | 2; isBot?: boolean }>;
+    players: Array<GridRankPlayer & { seat: 1 | 2 }>;
     openerUserId: string;
     seriesId?: string | null;
     rematchOfMatchId?: string | null;
@@ -2091,7 +2099,7 @@ export const footballGridRepo = {
           [input.origin, input.lobbyId, theme, seriesFormat, sql.json(storedFootballGridSettings(settings) as Json)],
         );
         seriesId = created[0].id;
-        await pinGridRankSeasonTx(tx, seriesId, input.origin);
+        await pinGridRankSeasonTx(tx, seriesId, input.origin, input.players);
       }
       const usedBoardIds = (await tx.unsafe<Array<{ board_id: string }>>(
         `SELECT board_id FROM football_grid_matches WHERE series_id = $1`,
@@ -2164,10 +2172,11 @@ export const footballGridRepo = {
       const bot = input.players.find((player) => player.isBot);
       const botModelVersion = bot ? input.botModelVersion ?? 1 : null;
       const botConfigVersion = bot ? input.botConfigVersion ?? 1 : null;
-      const botTier = bot && botModelVersion === 2 && botConfigVersion === 1
+      const botTier = bot && botModelVersion === 2
         ? input.botTier ?? 'Reserve'
         : input.botTier ?? null;
-      const botStrengthAdjustment = bot && botModelVersion === 2 && botConfigVersion === 1
+      const trimmed = bot && botModelVersion === 2 && botConfigVersion === 1;
+      const botStrengthAdjustment = trimmed
         ? await footballGridBotGovernorService.pinStrengthAdjustmentInTx(tx, {
             modelVersion: botModelVersion,
             configVersion: botConfigVersion,
@@ -2549,7 +2558,7 @@ export const footballGridRepo = {
         || claim.turnNumber !== input.acceptedClaim.turnNumber) {
         throw new Error('Grid claim does not match the resolved turn');
       }
-      const [player] = await tx.unsafe<Array<{ name: string; image_url: string | null }>>(
+      const [player] = await tx.unsafe<Array<{ name: string; image_url: string | null; names: Parameters<typeof footballGridLocalNames>[1] }>>(
         `WITH claimed AS (
          INSERT INTO football_grid_claims (
            match_id, cell_index, football_player_id, claimant_user_id,
@@ -2562,8 +2571,11 @@ export const footballGridRepo = {
              FROM football_grid_matches gm WHERE gm.match_id = $1
          RETURNING football_player_id
          )
-         SELECT fp.name, fp.image_url
-           FROM claimed c JOIN football_players fp ON fp.id = c.football_player_id`,
+         SELECT fp.name, fp.image_url, jsonb_build_object('nameKa', jp.name_ka, 'nameRu', jp.name_ru, 'nameEl', jp.name_el, 'nameAr', arn.name_ar) AS names
+           FROM claimed c JOIN football_players fp ON fp.id = c.football_player_id
+           LEFT JOIN football_grid_matches gm ON gm.match_id = $1
+           LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = gm.judge_version_id AND jp.football_player_id = c.football_player_id
+           LEFT JOIN football_grid_ar_names arn ON arn.football_player_id = c.football_player_id`,
         [
           next.matchId,
           input.acceptedClaim.cellIndex,
@@ -2576,6 +2588,7 @@ export const footballGridRepo = {
       );
       if (!player) throw new Error('Missing player for persisted Grid claim');
       claim.displayName = player.name;
+      Object.assign(claim, footballGridLocalNames(input.acceptedClaim.footballPlayerId, player.names));
       claim.imageUrl = player.image_url;
     }
     const terminal = next.phase === 'terminal';
@@ -3370,15 +3383,6 @@ ${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
     };
   },
 
-  /** The active judge version when it certified this board, else null. */
-  async activeJudgeVersionFor(boardId: string): Promise<string | null> {
-    const [row] = await sql<Array<{ id: string }>>`
-      SELECT v.id FROM football_grid_judge_versions v
-        JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = ${boardId} AND c.status = 'certified'
-       WHERE v.status = 'active'`;
-    return row?.id ?? null;
-  },
-
   async getCuratedResultSamples(matchId: string): Promise<Array<{
     cellIndex: number;
     players: Array<{ playerId: string; name: string; imageUrl: string | null; imageAssetKey: string | null }>;
@@ -3392,15 +3396,22 @@ ${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
       // A portrait may be stored only with a board's own answer rows: the shown footballers keep it.
       const ids = [...new Set(samples.flatMap((cell) => cell.players.filter((player) => !player.imageUrl).map((player) => player.playerId)))];
       if (ids.length === 0) return samples;
-      const assets = new Map((await sql<Array<{ id: string; key: string }>>`
-        SELECT DISTINCT ON (a.football_player_id) a.football_player_id::text AS id, a.image_asset_key AS key
-          FROM football_grid_board_answers a
-          JOIN football_grid_boards b ON b.id = a.board_id
-          JOIN football_grid_content_releases r ON r.id = b.release_id
-         WHERE a.football_player_id = ANY(${ids}::uuid[]) AND a.image_asset_key IS NOT NULL AND a.image_asset_key <> 'players/unknown.webp'
-           AND (a.board_id = ${pin.board_id} OR r.status = 'published')
-         -- This match's board first, then any published one.
-         ORDER BY a.football_player_id, (a.board_id = ${pin.board_id}) DESC, a.image_asset_key`).map((row) => [row.id, row.key]));
+      // This board's own rows only, and never at the cost of the result: without it a footballer shows no portrait.
+      const read = sql<Array<{ id: string; key: string }>>`
+        SELECT DISTINCT ON (football_player_id) football_player_id::text AS id, image_asset_key AS key
+          FROM football_grid_board_answers
+         WHERE board_id = ${pin.board_id} AND football_player_id = ANY(${ids}::uuid[])
+           AND image_asset_key IS NOT NULL AND image_asset_key <> 'players/unknown.webp'
+         ORDER BY football_player_id, image_asset_key`.catch((error: unknown) => {
+        logger.warn({ err: error, matchId }, 'Football Grid result portraits not read');
+        return [];
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const rows = await Promise.race([
+        read,
+        new Promise<[]>((resolve) => { timer = setTimeout(() => resolve([]), RESULT_PORTRAIT_WAIT_MS); }),
+      ]).finally(() => clearTimeout(timer));
+      const assets = new Map(rows.map((row) => [row.id, row.key]));
       return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));
     }
     const rows = await sql<Array<{

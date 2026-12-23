@@ -9,6 +9,9 @@ import { dealFor, seatTable } from '../../modules/online/online-formation.js';
 import { seatOnlineTable } from '../../modules/online/online-tables.js';
 import { onlineQueueRepo, type Bucket, type RoomSearchRow } from '../../modules/online/online-queue.repo.js';
 import { BOT_RETRY_MS, humanOnlyMs, onlineGame, onlineTable, sampleBotJoinMs, SEARCH_OFFLINE_GRACE_MS, TABLE_QUEUE, type OnlineGame, type OnlineTable } from '../../modules/online/online.registry.js';
+import { closestTo, elosOf } from '../../modules/matchmaking/opponent-pick.js';
+import { START_MMR } from '../../modules/rank/rank.formula.js';
+import type { RatedSource } from '../../modules/rank/rank.types.js';
 import { isRankedAdmissionOn } from '../../modules/rank/rank.games.js';
 import { rankLayerKnown, rankLayerReady } from '../../modules/rank/rank.db.js';
 import { rankRepo } from '../../modules/rank/rank.repo.js';
@@ -263,14 +266,17 @@ async function formBucket(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): 
   }
   const done = new Set<string>();
   const waiting = () => open.filter((r) => !done.has(r.id));
-  // People first, oldest first; a pair with no content both can play is left for other partners (or their bots).
+  // People first: whoever waited longest gets the closest Elo among those waiting. A pair with no content both can play
+  // is left for other partners (or their bots).
+  const elos = open.length > 2 ? await elosOf(open.map((r) => r.user_id), cfg.rankKey).catch(() => new Map<string, number>()) : new Map<string, number>();
+  const eloOf = (r: RoomSearchRow) => elos.get(r.user_id) ?? START_MMR;
   for (let guard = 0; guard < 40 && inBudget(); guard += 1) {
     const queue = waiting();
     let pair: [RoomSearchRow, RoomSearchRow] | null = null;
     for (let i = 0; i < queue.length && !pair; i += 1) {
-      for (let j = i + 1; j < queue.length; j += 1) {
-        if (!areIncompatible(queue[i].id, queue[j].id)) { pair = [queue[i], queue[j]]; break; }
-      }
+      const partners = queue.slice(i + 1).filter((r) => !areIncompatible(queue[i].id, r.id));
+      const closest = closestTo(eloOf(queue[i]), partners.map((row) => ({ row, elo: eloOf(row) })));
+      if (closest) pair = [queue[i], closest.row];
     }
     if (!pair) break;
     const result = await form(io, cfg, bucket, pair, false, new Set());
@@ -547,8 +553,13 @@ export const onlineQueueService = {
   },
 
   /** The asker's own result of a rated match (pending until settled). */
-  async handleResultGet(socket: QuizballSocket, data: { source: 'room' | 'grid'; matchId: string }): Promise<void> {
+  async handleResultGet(socket: QuizballSocket, data: { source: RatedSource; matchId: string }): Promise<void> {
     socket.emit('rank:result', await rankService.resultFor(socket.data.user.id, data.source, data.matchId));
+  },
+
+  /** What a rated match is worth to the asker (fixed when it formed), for the versus screen. */
+  async handleStakesGet(socket: QuizballSocket, data: { source: RatedSource; matchId: string }): Promise<void> {
+    socket.emit('rank:stakes', await rankService.stakesFor(socket.data.user.id, data.source, data.matchId));
   },
 
   async formGame(io: QuizballServer, cfg: OnlineGame, bucket: Bucket): Promise<void> {
@@ -629,6 +640,12 @@ export const onlineQueueService = {
           .catch((error) => logger.warn({ err: error, matchId: settled.matchId }, 'Rank result could not be delivered (the screen asks again)'));
       }
     });
+  },
+
+  /** Seats no more players from the shared queue; rank results of games that end here still go out. */
+  stopTaking(): void {
+    if (passTimer) clearInterval(passTimer);
+    passTimer = null;
   },
 
   stop(): void {

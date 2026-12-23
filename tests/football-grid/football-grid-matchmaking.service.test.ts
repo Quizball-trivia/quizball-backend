@@ -274,10 +274,10 @@ describe('footballGridMatchmakingService session fencing', () => {
       await experienceOf({});
     });
 
-    it('lets two newcomers pick from four', async () => {
+    it('keeps typed answers for two newcomers', async () => {
       await setRules(true);
       await experienceOf({ 'user-a': 0, 'user-b': 2 });
-      expect(await pair()).toMatchObject({ answerMode: 'choice' });
+      expect(await pair()).toBeUndefined();
     });
 
     it('keeps the standard rules when one of them is experienced', async () => {

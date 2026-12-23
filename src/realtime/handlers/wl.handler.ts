@@ -260,7 +260,7 @@ export function registerWlHandlers(_io: QuizballServer, socket: QuizballSocket):
         userId,
         answer: parsed.data.answer ?? null,
       });
-      if (!result.accepted && result.reason !== 'wrong' && result.reason !== 'locked') {
+      if (!result.accepted && result.reason !== 'wrong' && result.reason !== 'unsure' && result.reason !== 'locked') {
         wlLogAnswerReject({
           tournament_id: parsed.data.tournament_id,
           attempt_id: parsed.data.attempt_id,

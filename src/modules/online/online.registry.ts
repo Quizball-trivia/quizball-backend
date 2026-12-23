@@ -1,3 +1,4 @@
+import { skillAtElo } from '../matchmaking/opponent-pick.js';
 import { config } from '../../core/config.js';
 import { APROXIMADO_BOT_MODEL, aproximadoOnlineEngine } from '../room/games/aproximado/aproximado.bot.js';
 import { DARTS501_BOT_MODEL, darts501OnlineEngine } from '../room/games/darts501/darts501.bot.js';
@@ -38,12 +39,11 @@ export interface OnlineGame {
   guests: boolean;
   bot: {
     model: string;
-    /** The bot seat's strength (the engine's own scale) from its MMR in this game and the governor's trim. */
-    skill(mmr: number, adjustment: number): number;
+    /** The bot seat's strength (the engine's own scale) from the Elo it plays at. */
+    skill(elo: number): number;
   };
 }
 
-const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
 
 export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
   tenable: {
@@ -55,8 +55,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'tenable-3-lists-3-lives',
     searchTtlMs: 180_000,
     guests: true,
-    // Calibrated by simulation (scripts/online-bot-sim.ts): 0.5 at the ladder's middle, about 0.1 per 100 MMR.
-    bot: { model: TENABLE_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: TENABLE_BOT_MODEL, skill: skillAtElo },
   },
   shared_player: {
     game: 'shared_player',
@@ -69,7 +68,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     searchTtlMs: 180_000,
     guests: true,
     // Checked by simulation (scripts/online-bot-sim-shared-player.ts): 0.5 at the ladder's middle, about 0.1 per 100 MMR.
-    bot: { model: SHARED_PLAYER_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: SHARED_PLAYER_BOT_MODEL, skill: skillAtElo },
   },
   draft: {
     game: 'draft',
@@ -83,7 +82,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     get ruleset() { return `draft-duel-budget-${config.ONLINE_DRAFT_LEAGUE}-433`; },
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: DRAFT_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: DRAFT_BOT_MODEL, skill: skillAtElo },
   },
   darts501: {
     game: 'darts501',
@@ -94,7 +93,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'darts501-duel-first-to-2',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: DARTS501_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: DARTS501_BOT_MODEL, skill: skillAtElo },
   },
   aproximado: {
     game: 'aproximado',
@@ -105,7 +104,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'aproximado-duel-10-rounds-closest',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: APROXIMADO_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: APROXIMADO_BOT_MODEL, skill: skillAtElo },
   },
   minuto: {
     game: 'minuto',
@@ -116,7 +115,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'minuto-duel-10-goals',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: MINUTO_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: MINUTO_BOT_MODEL, skill: skillAtElo },
   },
   buscaminas: {
     game: 'buscaminas',
@@ -127,7 +126,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'buscaminas-duel-10-rounds',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: BUSCAMINAS_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: BUSCAMINAS_BOT_MODEL, skill: skillAtElo },
   },
   dato_falso: {
     game: 'dato_falso',
@@ -138,7 +137,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'dato-falso-duel-10-cards',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: DATO_FALSO_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: DATO_FALSO_BOT_MODEL, skill: skillAtElo },
   },
   name_chain: {
     game: 'name_chain',
@@ -149,7 +148,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'name-chain-duel-first-to-3',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: NAME_CHAIN_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: NAME_CHAIN_BOT_MODEL, skill: skillAtElo },
   },
   conexiones: {
     game: 'conexiones',
@@ -160,7 +159,7 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'conexiones-duel-5-boards',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: CONEXIONES_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: CONEXIONES_BOT_MODEL, skill: skillAtElo },
   },
   football_race: {
     game: 'football_race',
@@ -172,27 +171,27 @@ export const ONLINE_GAMES: Readonly<Partial<Record<RoomGameId, OnlineGame>>> = {
     ruleset: 'football-race-duel',
     searchTtlMs: 180_000,
     guests: true,
-    bot: { model: FOOTBALL_RACE_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: FOOTBALL_RACE_BOT_MODEL, skill: skillAtElo },
   },
   pistas: {
     game: 'pistas', rankKey: 'pistas', engine: pistasOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
     ruleset: 'pistas-duel-10-rounds', searchTtlMs: 180_000, guests: true,
-    bot: { model: PISTAS_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: PISTAS_BOT_MODEL, skill: skillAtElo },
   },
   ultimo: {
     game: 'ultimo', rankKey: 'ultimo', engine: ultimoOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
     ruleset: 'ultimo-duel-first-to-3', searchTtlMs: 180_000, guests: true,
-    bot: { model: ULTIMO_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: ULTIMO_BOT_MODEL, skill: skillAtElo },
   },
   countdown: {
     game: 'countdown', rankKey: 'countdown', engine: countdownOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
     ruleset: 'countdown-duel-3-lists', searchTtlMs: 180_000, guests: true,
-    bot: { model: COUNTDOWN_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: COUNTDOWN_BOT_MODEL, skill: skillAtElo },
   },
   career_path: {
     game: 'career_path', rankKey: 'career_path', engine: careerPathOnlineEngine as unknown as AnyRoomEngine, options: null, optionsKey: 'standard',
     ruleset: 'career-path-duel-10-careers', searchTtlMs: 180_000, guests: true,
-    bot: { model: CAREER_PATH_BOT_MODEL, skill: (mmr, adjustment) => clamp(0.5 + (mmr - 1000) / 1000 + adjustment * 0.2, 0.05, 0.95) },
+    bot: { model: CAREER_PATH_BOT_MODEL, skill: skillAtElo },
   },
 };
 

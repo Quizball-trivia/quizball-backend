@@ -1,3 +1,4 @@
+import type { GridRankPlayer } from './football-grid.rank.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   AppError,
@@ -478,7 +479,7 @@ async function liveChecked(
   const accepted = await runFootballGridLiveCheck({
     commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
     cellIndex: leased.cell_index!, footballPlayerId: playerId, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
-    typed: leased.submitted_text ?? '',
+    typed: leased.submitted_text ?? '', reviews: context.reviews, locale: leased.locale,
     resolvedExactly: resolution.diagnostics.method === 'exact' || resolution.diagnostics.method === 'orthographic',
     sameFootballer: async (name) => {
       const read = await judgeAnswer(content, leased.cell_index!, name, null, async () => []);
@@ -650,7 +651,7 @@ export const footballGridService = {
     lobbyId?: string | null;
     origin: FootballGridOrigin;
     theme?: string;
-    players: Array<{ userId: string; seat: 1 | 2; isBot?: boolean }>;
+    players: Array<GridRankPlayer & { seat: 1 | 2 }>;
     openerUserId: string;
     seriesId?: string | null;
     rematchOfMatchId?: string | null;

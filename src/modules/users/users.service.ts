@@ -16,7 +16,7 @@ import { logger } from '../../core/logger.js';
 import { tbilisiDay } from '../partner-stats/partner-days.js';
 import { readPartnerSnapshot } from '../partner-stats/partner-totals.js';
 import { getRequestId } from '../../core/request-context.js';
-import { getCachedUser, invalidateByUserId, setCachedUser, updateCachedUser } from './user-cache.js';
+import { getCachedUser, invalidateByUserId, invalidateUser, setCachedUser, updateCachedUser } from './user-cache.js';
 import { disconnectUserSockets } from '../../realtime/services/auth-realtime.service.js';
 import { rankedRepo } from '../ranked/ranked.repo.js';
 import { tierFromRp } from '../ranked/ranked.service.js';
@@ -225,6 +225,19 @@ async function applyNicknameChange(
   return updated;
 }
 
+async function confirmedPhoneTime(identity: AuthIdentity): Promise<string | null> {
+  // A missing confirmation is not proof. A failed optional lookup must not block gameplay.
+  try {
+    const at = identity.resolvePhoneConfirmation
+      ? await identity.resolvePhoneConfirmation()
+      : identity.phoneVerifiedAt;
+    return at && Number.isFinite(Date.parse(at)) ? at : null;
+  } catch {
+    logger.warn('Phone confirmation lookup failed, skipping phone update');
+    return null;
+  }
+}
+
 async function buildIdentityBackfill(
   user: User,
   identity: AuthIdentity,
@@ -236,18 +249,16 @@ async function buildIdentityBackfill(
   if (!user.country && detectedCountryCode) {
     backfill.country = detectedCountryCode;
   }
-  if (phoneNumber) {
+  if (phoneNumber && (user.phone_number !== phoneNumber || !user.phone_verified_at)) {
     if (user.phone_number !== phoneNumber) {
-      // Skip the phone backfill if the number is already held by another active
-      // user — writing it would violate uq_users_phone_number_active and break
-      // an otherwise-valid login. Explicit linking handles conflicts separately.
       const existing = await usersRepo.getActiveByPhoneNumber(phoneNumber);
-      if (!existing || existing.id === user.id) {
-        backfill.phoneNumber = phoneNumber;
-        backfill.phoneVerifiedAt = identity.phoneVerifiedAt ?? new Date().toISOString();
-      }
-    } else if (!user.phone_verified_at) {
-      backfill.phoneVerifiedAt = identity.phoneVerifiedAt ?? new Date().toISOString();
+      if (existing && existing.id !== user.id) return backfill;
+    }
+    const verifiedAt = await confirmedPhoneTime(identity);
+    if (verifiedAt) {
+      backfill.expectedPhoneNumber = user.phone_number ?? null;
+      backfill.phoneNumber = phoneNumber;
+      backfill.phoneVerifiedAt = verifiedAt;
     }
   }
   return backfill;
@@ -463,35 +474,35 @@ export const usersService = {
     const country = normalizeSupportedCountryCode(detectedCountry);
     const returningGuest = async (user: User, fromCache: boolean) => {
       assertUserAccountActive(user);
-      let result = user;
       if (country && user.is_guest && !user.country) {
-        let filled: boolean | undefined;
+        let filled: boolean;
         try {
           filled = await usersRepo.fillGuestCountry(user.id, identity.subject, country);
         } catch {
           logger.warn('Could not save guest country, will retry on a later visit');
+          return { user, created: false };
         }
-        if (filled) {
-          result = { ...user, country };
-        } else if (filled === false) {
-          // Another request may have filled the country or the identity may have expired.
-          const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
-          if (current?.user?.id !== user.id || !current.user.is_guest) {
-            throw new AuthenticationError('Guest identity is no longer active');
-          }
-          assertUserAccountActive(current.user);
-          result = current.user;
+        // A concurrent profile edit may have refreshed Redis during the fill,
+        // even on an initial cache miss. Never write our earlier snapshot back.
+        await invalidateUser(identity.provider, identity.subject, user.id);
+        if (filled) return { user: { ...user, country }, created: false };
+
+        // Another request may have filled the country or the identity may have expired.
+        const current = await identitiesRepo.getByProviderSubject(identity.provider, identity.subject);
+        if (current?.user?.id !== user.id || !current.user.is_guest) {
+          throw new AuthenticationError('Guest identity is no longer active');
         }
+        assertUserAccountActive(current.user);
+        return { user: current.user, created: false };
       }
-      if (!fromCache || result !== user) {
+      if (!fromCache) {
         try {
-          if (fromCache) await updateCachedUser(user.id, result);
-          else await setCachedUser(identity.provider, identity.subject, result);
+          await setCachedUser(identity.provider, identity.subject, user);
         } catch (err) {
           logger.warn({ err, userId: user.id }, 'Cache population failed (non-fatal)');
         }
       }
-      return { user: result, created: false };
+      return { user, created: false };
     };
     const cached = await getCachedUser(identity.provider, identity.subject);
     if (cached) return returningGuest(cached, true);
@@ -562,7 +573,7 @@ export const usersService = {
           } catch (err) {
             logger.warn({ err, userId: cached.id }, 'Cache update failed (non-fatal)');
           }
-          logger.info({ userId: cached.id, ...backfill }, 'Backfilled user fields');
+          logger.info({ userId: cached.id, fields: Object.keys(backfill) }, 'Backfilled user fields');
           return updated;
         }
       }
@@ -590,7 +601,7 @@ export const usersService = {
           } catch (err) {
             logger.warn({ err, userId: existingUser.id }, 'Cache update failed (non-fatal)');
           }
-          logger.info({ userId: existingUser.id, ...backfill }, 'Backfilled user fields');
+          logger.info({ userId: existingUser.id, fields: Object.keys(backfill) }, 'Backfilled user fields');
           return updated;
         }
       }
@@ -610,6 +621,7 @@ export const usersService = {
     );
 
     const phoneNumber = normalizeOptionalText(identity.phoneNumber);
+    const phoneVerifiedAt = phoneNumber ? await confirmedPhoneTime(identity) : null;
     const normalizedIdentityNickname = normalizeOptionalText(identity.name);
     const proposedNickname =
       normalizedIdentityNickname && isNicknameAllowed(normalizedIdentityNickname)
@@ -631,11 +643,9 @@ export const usersService = {
     const creation = await usersRepo.createWithIdentity(
       {
         email: identity.email,
-        phoneNumber,
+        phoneNumber: phoneVerifiedAt ? phoneNumber : null,
         signupPlatform: opts?.accountCreation?.clientPlatform,
-        phoneVerifiedAt: phoneNumber
-          ? identity.phoneVerifiedAt ?? new Date().toISOString()
-          : null,
+        phoneVerifiedAt,
         nickname: proposedNickname,
         country: detectedCountryCode ?? undefined,
       },

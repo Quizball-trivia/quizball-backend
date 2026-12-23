@@ -15,6 +15,7 @@ import type { QuizballServer } from '../../src/realtime/socket-server.js';
 // non-goal rounds keep the plain timer path.
 
 const openMock = vi.fn();
+const acknowledgeMock = vi.fn();
 
 vi.mock('../../src/core/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -76,7 +77,7 @@ vi.mock('../../src/realtime/services/match-entry.service.js', () => ({
 vi.mock('../../src/realtime/ready-gate.js', () => ({
   createReadyGateRegistry: () => ({
     open: (...args: unknown[]) => openMock(...args),
-    acknowledge: vi.fn(),
+    acknowledge: (...args: unknown[]) => acknowledgeMock(...args),
     clear: vi.fn(),
     reset: vi.fn(),
   }),
@@ -178,5 +179,16 @@ describe('penalty rounds and the ready-ack gate', () => {
     expect(params.ceilingMs).toBe(
       FRONTEND_RESULT_HOLD_MS + FRONTEND_TRANSITION_DELAY_MS + FRONTEND_GOAL_CELEBRATION_MS + 2000,
     );
+  });
+
+  it('passes a ready ack on to the other servers only when the gate is not here', async () => {
+    const { handlePossessionReadyForNextQuestion } = await import('../../src/realtime/possession-question-dispatch.js');
+    const peers = { serverSideEmit: vi.fn() };
+    acknowledgeMock.mockReturnValueOnce(true);
+    handlePossessionReadyForNextQuestion(peers as never, 'user-1', 'match-gate', 11);
+    expect(peers.serverSideEmit).not.toHaveBeenCalled();
+    acknowledgeMock.mockReturnValueOnce(false);
+    handlePossessionReadyForNextQuestion(peers as never, 'user-1', 'match-gate', 11);
+    expect(peers.serverSideEmit).toHaveBeenCalledWith('match:next_question_ack', 'user-1', 'match-gate', 11);
   });
 });

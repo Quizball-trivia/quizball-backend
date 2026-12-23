@@ -106,6 +106,12 @@ const configSchema = z.object({
   DB_WATCHDOG_INTERVAL_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   DB_WATCHDOG_TIMEOUT_MS: z.coerce.number().int().min(500).max(15_000).default(4_000),
   DB_WATCHDOG_FAILURES: z.coerce.number().int().min(1).max(10).default(3),
+  // On a deploy the old server moves its players over gradually and lets their games finish. Off: it closes at once,
+  // in the same safe order. How long it may take is RAILWAY_DEPLOYMENT_DRAINING_SECONDS.
+  DEPLOY_HANDOVER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val !== "false" && val !== "0"),
 
   // Redis
   REDIS_URL: z.string().url().optional(),
@@ -316,9 +322,12 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   FOOTBALL_CAREER_PILOT: z.enum(["on", "off", "shadow"]).default("on"),
-  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce"]).default("off"),
+  FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
+  /** Refuse a clue the footballer's dated career rules out, instead of asking the model. */
+  FOOTBALL_GRID_RULED_OUT: z.enum(["off", "on"]).default("off"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
   FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
+  FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),
   FOOTBALL_GRID_CHALLENGE_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
@@ -382,6 +391,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /** Football Chess (played in the browser): its question sets. Off by default: hidden for launch (owner 2026-12-21). */
+  SEASON3_FOOTBALL_CHESS_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   /** Season 3 unlock feed (new items / badges / titles announced once). Off by default. */
   SEASON3_UNLOCKS_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
@@ -415,6 +429,14 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * On: a lower-price checkout is charged only for a card issued in a lower-price country, else its hold is voided.
+   * Off (owner 2026-12-21): any card pays the price the page showed.
+   */
+  STORE_CARD_COUNTRY_CHECK_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
    * PLACEHOLDER PRICE (owner 12-03: "will work on pricing later"). The Season 3 Season Pass in USD cents, standard and
    * reduced tier; the Season Set's numbers until the owner sets the real ones. The pass's quote reads these, not its
    * store_products row.
@@ -424,9 +446,14 @@ const configSchema = z.object({
   SEASON_PASS_PRICE_CENTS: z.coerce.number().int().min(99).default(799),
   SEASON_PASS_REDUCED_PRICE_CENTS: z.coerce.number().int().min(99).default(449),
   /**
-   * Season 3 ranked 1v1 per game: the games whose ranked queue admits new matches, comma-separated rank keys (e.g.
-   * "tenable"). Empty = no ranked admission anywhere (today's product). Admitted matches finish and settle either way.
+   * Season 3 ranked Elo: on = every ranked game is rated (Kick Off, Tic Tac Toe, Auction and the room games), no list.
+   * Off = no ranked admission anywhere (the product before Season 3). Admitted matches finish and settle either way.
    */
+  SEASON3_RANKED_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Old per-game list (rank keys, comma-separated), still read so a deploy before SEASON3_RANKED_ENABLED changes nothing. */
   SEASON3_RANKED_GAMES: z
     .string()
     .default('')
@@ -694,7 +721,7 @@ const configSchema = z.object({
     (value) => value === '' ? undefined : value,
     z.string().min(1).optional(),
   ),
-  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-5'),
+  ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-6'),
   /** The longest a player waits for a verdict; a web search that takes longer finishes without them. */
   ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
   /** Checks a day per game, over all servers: what the model knows, and web searches (the costly ones). */
@@ -955,8 +982,13 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
 
   return {
     ...result.data,
+    FOOTBALL_GRID_CONTRADICTIONS: result.data.FOOTBALL_GRID_CONTRADICTIONS ??
+      (result.data.NODE_ENV === "local" ? "off" as const : "verified" as const),
     DOCS_ENABLED: docsEnabled,
   };
 }
 
 export const config = parseConfig(process.env);
+
+/** Some ranked game admits matches: the switch on, or a game left in the old list. */
+export const rankedLayerConfigured = (): boolean => config.SEASON3_RANKED_ENABLED || config.SEASON3_RANKED_GAMES.length > 0;

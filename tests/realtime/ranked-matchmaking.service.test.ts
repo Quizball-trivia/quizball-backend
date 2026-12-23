@@ -444,6 +444,58 @@ describe('ranked-matchmaking.service queue behavior', () => {
     }
   });
 
+  describe('Kick Off replaced this quiz on the website', () => {
+    const configure = async (values: Record<string, unknown>) => {
+      const { config } = await import('../../src/core/config.js');
+      Object.assign(config, values);
+    };
+    const WEB = { legacyClient: false, games: ['zone_match'] };
+    const join = async (data: Record<string, unknown>, reason: 'initial' | 'recovery_retry' = 'initial', click?: string) => {
+      const service = await loadService();
+      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown>; emit: ReturnType<typeof vi.fn> };
+      Object.assign(socket.data, data);
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'play_again', reason, ...(click ? { clientRequestId: click } : {}) });
+      return socket.emit.mock.calls.some(([ev, p]) => ev === 'error' && (p as { code?: string })?.code === 'INSUFFICIENT_TICKETS');
+    };
+    beforeEach(() => configure({ ZONE_MATCH_QUEUE_ENABLED: true }));
+    afterEach(() => configure({ ZONE_MATCH_QUEUE_ENABLED: false, ROOM_GAMES_DISABLED: [] }));
+
+    it.each(['initial', 'recovery_retry'] as const)('refuses the website (%s) and queues nothing', async (reason) => {
+      expect(await join(WEB, reason)).toBe(true);
+      expect(redisMock!.multi).not.toHaveBeenCalled();
+    });
+
+    it('stays refused while Kick Off is paused', async () => {
+      await configure({ ROOM_GAMES_DISABLED: ['zone_match'] });
+      expect(await join(WEB)).toBe(true);
+    });
+
+    it('a refused join leaves the room the player waits in alone', async () => {
+      listOpenLobbiesForUserMock.mockResolvedValue([{ ...makeOpenLobby('lobby-friend'), mode: 'friendly' }]);
+      expect(await join(WEB, 'initial', '5f0c1c36-6b0e-4c39-9d0e-0e6a3f6f1f10')).toBe(true);
+      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
+      expect(deleteLobbyMock).not.toHaveBeenCalled();
+    });
+
+    it('a match or draft already going is answered as before, and nothing new is queued', async () => {
+      listOpenLobbiesForUserMock.mockResolvedValue([makeOpenLobby('lobby-draft', 'active')]);
+      expect(await join(WEB)).toBe(false);
+      expect(removeLobbyMemberMock).not.toHaveBeenCalled();
+      expect(redisMock!.multi).not.toHaveBeenCalled();
+    });
+
+    it('still searches for the store app', async () => {
+      expect(await join({ legacyClient: true, games: [] })).toBe(false);
+      expect(redisMock!.multi).toHaveBeenCalled();
+    });
+
+    it('still searches from the website where Kick Off never replaced it', async () => {
+      await configure({ ZONE_MATCH_QUEUE_ENABLED: false });
+      expect(await join(WEB)).toBe(false);
+      expect(redisMock!.multi).toHaveBeenCalled();
+    });
+  });
+
   describe('abandoned waiting lobby heal on an explicit ranked join', () => {
     const STALE_MS = 31 * 60_000;
     function staleFriendlyLobby(id: string, ageMs = STALE_MS) {

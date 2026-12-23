@@ -72,7 +72,6 @@ const dbUrl = envVar('DATABASE_URL') ?? '';
 // locale at a time, and only rows that do not have it in their prompt yet are read (the rest came from staging).
 const PRODUCTION = process.argv.includes('--production');
 if (PRODUCTION && LOCALES.includes('ar') && mode === 'apply' && !DRY_RUN) throw new Error('Arabic production writes disabled');
-if (PRODUCTION && LOCALES.includes('id') && mode === 'apply' && !DRY_RUN) throw new Error('Indonesian production writes disabled');
 if (PRODUCTION) {
   const u = new URL(dbUrl);
   if (decodeURIComponent(u.username) !== `postgres.${PROD_REF}` || !u.hostname.endsWith('.pooler.supabase.com') || [...u.searchParams.keys()].some((k) => k !== 'sslmode')) { console.error(`ABORT: --production needs the production pooler user postgres.${PROD_REF}`); process.exit(1); }
@@ -395,6 +394,7 @@ async function main() {
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }
         if (touched.size === 0) { failed += chunkFailed; skipped += chunkSkipped; break; }
+        // An editor may have filled a choice since preflight. Validate the merged payload before locking it.
         if (arabic) {
           for (const row of touched.values()) {
             if (arabicChoiceCollisions(row.payload, arabic).length) {

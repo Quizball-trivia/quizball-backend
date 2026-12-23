@@ -2,7 +2,11 @@
  * Sky Shot inside a show night: one question with many right answers, typed. A wrong answer is not stored (the
  * player types again after a short lock); the first right one is, and is worth its rarity tier's points.
  *
- * evaluation: { people: boolean, answers: [{ n: { ka, en, ... }, a: [other spellings], t: tier 0..4 }] }
+ * evaluation: { people: boolean, answers: [{ n: { ka, en, ... }, a: [other spellings], t: tier 0..4 }],
+ *   kind?, rule?, open?: what the live check reads (wl-sky-check.ts) }
+ *
+ * The answer of record is the listed answer's index ("12"), or "j:<tier>:<name>" for one the check accepted that the
+ * list does not hold.
  */
 
 import { surnameOf, withinEdits } from '../footballers/footballers.text.js';
@@ -96,13 +100,23 @@ export function wlSkyScore(evaluation: Record<string, unknown>, answer: unknown)
   return { correct: true, points: WL_SKY_TIER_POINTS[tier]!, index };
 }
 
-export function wlSkyAnswerName(evaluation: Record<string, unknown>, index: number): { name: Record<string, string>; tier: number } | null {
-  const a = answersOf(evaluation)[index];
+const JUDGED = /^j:([0-4]):(.+)$/s;
+/** A model wrote the name: whatever Postgres would refuse in JSON (control characters, half a surrogate pair) must not reach it. */
+const cleanName = (name: string): string => [...name.replace(/[\p{Cc}\p{Cs}]/gu, ' ')].slice(0, 80).join('').replace(/\s+/g, ' ').trim() || '?';
+export const wlSkyJudgedAnswer = (name: string, tier: number): string => `j:${Math.max(0, Math.min(4, Math.trunc(tier) || 0))}:${cleanName(name)}`;
+
+/** The answer of record as it is shown: its name and tier; null when it is neither a listed nor a checked one. */
+export function wlSkyAnswerName(evaluation: Record<string, unknown>, answer: string): { name: Record<string, string>; tier: number } | null {
+  const judged = JUDGED.exec(answer);
+  if (judged) return { name: { en: judged[2]! }, tier: Number(judged[1]) };
+  const a = answersOf(evaluation)[Number(answer)];
   if (!a) return null;
   const name: Record<string, string> = {};
   for (const [k, v] of Object.entries(a.n ?? {})) if (typeof v === 'string') name[k] = v;
   return { name, tier: a.t };
 }
+
+export const wlSkyTierPoints = (tier: number): number => WL_SKY_TIER_POINTS[Math.max(0, Math.min(WL_SKY_TIER_POINTS.length - 1, Math.trunc(tier) || 0))]!;
 
 /**
  * The reveal's answer key: the answers players named most, and the rarest ones nobody found. Never the full list
@@ -110,22 +124,30 @@ export function wlSkyAnswerName(evaluation: Record<string, unknown>, index: numb
  */
 export function wlSkyRevealEvaluation(evaluation: Record<string, unknown>, distribution: Record<string, number>): Record<string, unknown> {
   const answers = answersOf(evaluation);
-  const row = (i: number, count: number) => ({ id: String(i), name: answers[i]!.n, tier: answers[i]!.t, points: WL_SKY_TIER_POINTS[answers[i]!.t] ?? 0, count });
-  const indexOf = (k: string): number => Number(k.replace(/"/g, ''));
-  const found = Object.entries(distribution)
-    .map(([k, count]) => ({ i: indexOf(k), count }))
-    .filter((f) => Number.isInteger(f.i) && answers[f.i])
-    .sort((x, y) => y.count - x.count || answers[y.i]!.t - answers[x.i]!.t)
-    .slice(0, 5)
-    .map((f) => row(f.i, f.count));
-  const foundIds = new Set(Object.keys(distribution).map((k) => String(indexOf(k))));
+  const row = (id: string, name: Record<string, string | undefined>, tier: number, count: number) => ({ id, name, tier, points: wlSkyTierPoints(tier), count });
+  // One row for an answer, however the check spelled its name each time.
+  const byAnswer = new Map<string, { id: string; count: number }>();
+  for (const [stored, count] of Object.entries(distribution)) {
+    const id = stored.replace(/^"(\d+)"$/, '$1');
+    const judged = JUDGED.exec(id);
+    const key = judged ? `j:${answerKey(judged[2]!) || judged[2]!}` : id;
+    const held = byAnswer.get(key);
+    if (held) held.count += count; else byAnswer.set(key, { id, count });
+  }
+  const named = [...byAnswer.values()];
+  const found = named
+    .flatMap(({ id, count }) => { const a = wlSkyAnswerName(evaluation, id); return a ? [row(id, a.name, a.tier, count)] : []; })
+    .sort((x, y) => y.count - x.count || y.tier - x.tier)
+    .slice(0, 5);
+  const foundIds = new Set(named.map((n) => n.id));
   const missed = answers
     .map((a, i) => ({ a, i }))
     .filter(({ i }) => !foundIds.has(String(i)))
     .sort((x, y) => y.a.t - x.a.t || x.i - y.i)
     .slice(0, 3)
-    .map(({ i }) => row(i, 0));
-  return { sky_found: found, sky_missed: missed };
+    .map(({ a, i }) => row(String(i), a.n, a.t, 0));
+  // An open question has more right answers than the list: its size would say something untrue.
+  return { sky_found: found, sky_missed: missed, ...(evaluation['open'] === false ? { sky_total: answers.length } : {}) };
 }
 
 /** A weak bot names a well-known answer (tier 0-1), picked by its own seed; a wrong bot says nothing. */

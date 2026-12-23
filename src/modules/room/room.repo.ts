@@ -391,6 +391,11 @@ export const roomRepo = {
     }
   },
 
+  /** The result of an ended match, completed later (its online table's coins, when the finish could not pay them). */
+  async saveResult(tx: TransactionSql, id: string, result: RoomResult): Promise<void> {
+    await exec(tx)`UPDATE room_matches SET result = ${exec(tx).json(result as never)} WHERE id = ${id}`;
+  },
+
   async setPhase(tx: TransactionSql, id: string, deadlineAt: Date): Promise<{ phase_token: number; phase_deadline_at: Date }> {
     const [row] = await exec(tx)<Array<{ phase_token: number; phase_deadline_at: Date }>>`
       UPDATE room_matches SET phase_token = phase_token + 1, phase_deadline_at = ${deadlineAt}::timestamptz, state_version = state_version + 1
@@ -475,6 +480,16 @@ export const roomRepo = {
       WHERE s.user_id = ${userId} AND s.active AND m.status IN ('ready', 'active') LIMIT 1
     `;
     return row ? { matchId: row.match_id, gen: row.presence_gen } : null;
+  },
+
+  /** Which of these users sit in a live match right now. */
+  async usersInLiveMatches(userIds: string[]): Promise<Set<string>> {
+    if (userIds.length === 0) return new Set();
+    const rows = await sql<Array<{ user_id: string }>>`
+      SELECT s.user_id FROM room_seats s JOIN room_matches m ON m.id = s.match_id
+      WHERE s.user_id = ANY(${userIds}::uuid[]) AND s.active AND m.status IN ${sql(LIVE_ROOM_STATUSES as RoomStatus[])}
+    `;
+    return new Set(rows.map((row) => row.user_id));
   },
 
   async liveMatchForUser(userId: string): Promise<{ id: string; game: RoomGameId; lobby_id: string | null } | null> {

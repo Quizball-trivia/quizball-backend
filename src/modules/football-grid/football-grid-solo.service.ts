@@ -19,6 +19,7 @@ import {
 } from './football-grid-options.js';
 import { footballGridRepo } from './football-grid.repo.js';
 import { footballGridJudge, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { sql } from '../../db/index.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { getAliasesByPlayerForRelease } from './football-grid.service.js';
 import type {
@@ -402,7 +403,7 @@ export const footballGridSoloService = {
     // The answers in use once they judge every daily run and cover the board; while some runs are still judged by the
     // board's own list (a partial rollout or a rollback), that list. The review is one public page for everyone.
     const judging = (await footballGridEligibilityRepo.getRollout()).daily >= 100;
-    const versionId = judging ? await footballGridRepo.activeJudgeVersionFor(boardId) : null;
+    const versionId = judging ? await footballGridEligibilityRepo.getActiveVersionForBoard(sql, boardId, false) : null;
     const judged = versionId ? await footballGridJudge.getBoardAnswers(boardId, versionId) : null;
     let players: FootballGridBoardPlayers;
     if (judged) players = judged;

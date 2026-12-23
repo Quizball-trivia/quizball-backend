@@ -15,6 +15,8 @@ import { usersRepo } from '../users/users.repo.js';
 import { isPersistentBot, isUserAccountFinalized } from '../users/ai-classification.js';
 import { isProgressionEligible } from '../users/capabilities.js';
 import { governorService } from '../bots/governor/governor.service.js';
+import { RANKED_GAME_COINS } from '../rank/rank.games.js';
+import { isRewardsEnabled, rewardsReady } from '../rewards/rewards.service.js';
 import { storeRepo } from '../store/store.repo.js';
 import type { Json } from '../../db/types.js';
 import { rankedRepo } from './ranked.repo.js';
@@ -274,9 +276,10 @@ export const rankedService = {
     batchId: string;
     profilesReset: number;
     profilesArchived: number;
-    rpChangesArchived: number;
+    /** null: the reset stands, the archive copy failed and can be run again. */
+    rpChangesArchived: number | null;
   }> {
-    const result = await rankedRepo.resetLeaderboard(
+    const reset = await rankedRepo.resetLeaderboard(
       options.actorId,
       options.notes ?? null,
       options.seasonNumber ?? null
@@ -289,12 +292,21 @@ export const rankedService = {
       reason: options.notes ?? 'Leaderboard reset for event',
       requestId: getRequestId(),
       metadata: {
-        batchId: result.batchId,
-        profilesReset: result.profilesReset,
-        profilesArchived: result.profilesArchived,
-        rpChangesArchived: result.rpChangesArchived,
+        batchId: reset.batchId,
+        profilesReset: reset.profilesReset,
+        profilesArchived: reset.profilesArchived,
       } as unknown as Json,
+    }).catch((error: unknown) => {
+      // The reset is committed (its batch row names the admin): a failed audit row must not stop the copy below.
+      logger.error({ error, actorId: options.actorId, batchId: reset.batchId }, 'Leaderboard reset done, but its audit row could not be written');
     });
+
+    // The board is already reset: a failed copy must not read as a failed reset (someone would reset twice).
+    const rpChangesArchived = await rankedRepo.archiveRpChanges(reset.batchId).catch((error: unknown) => {
+      logger.error({ error, batchId: reset.batchId }, 'Leaderboard reset done, but copying its RP changes to the archive failed: run season-reset.ts --archive-changes');
+      return null;
+    });
+    const result = { ...reset, rpChangesArchived };
 
     logger.info(
       { actorId: options.actorId, ...result },
@@ -563,9 +575,15 @@ export const rankedService = {
         calculationMethod: 'placement_seed' | 'ranked_formula';
       };
       coinsAwarded: number;
+      allowanceCoins?: number;
       qpAwarded: number;
       outcome: RankedUserOutcome;
     }> = [];
+    // Season 3 pay: the flat ranked amount inside the day's allowance shared with Kick Off, Tic Tac Toe and Auction,
+    // whatever the result; whoever walked out earns nothing (a flat amount would pay for quitting).
+    // (Right after a restart the rewards tables are not checked yet; recovery may settle before that.)
+    if (config.SEASON3_REWARDS_ENABLED) await rewardsReady();
+    const flatPay = isRewardsEnabled();
 
     for (const player of missingPlayers) {
       const profile = profileByUser.get(player.user_id);
@@ -672,7 +690,8 @@ export const rankedService = {
           placementPerfScore: settlement.placementPerfScore,
           calculationMethod: settlement.calculationMethod,
         },
-        coinsAwarded: settlement.coinsAwarded,
+        coinsAwarded: flatPay ? 0 : settlement.coinsAwarded,
+        ...(flatPay && playerIsHuman && (isWin || winnerDecisionMethod !== 'forfeit') ? { allowanceCoins: RANKED_GAME_COINS } : {}),
         qpAwarded: config.WL_PAUSED ? 0 : settlement.qpAwarded,
         outcome: {
           userId: player.user_id,
@@ -680,7 +699,8 @@ export const rankedService = {
           newRp: settlement.newRp,
           deltaRp: settlement.deltaRp,
           result: settlement.result,
-          coinsAwarded: settlement.coinsAwarded,
+          // (Under the flat pay the settlement's transaction fills in what the day's allowance let through.)
+          coinsAwarded: flatPay ? 0 : settlement.coinsAwarded,
           qpAwarded: config.WL_PAUSED ? 0 : settlement.qpAwarded,
           qpWeekTotal: 0,
           oldTier: settlement.oldTier,
@@ -709,10 +729,14 @@ export const rankedService = {
       profile: entry.profile,
       change: entry.change,
       coinsAwarded: entry.coinsAwarded,
+      ...(entry.allowanceCoins ? { allowanceCoins: entry.allowanceCoins } : {}),
       qpAwarded: entry.qpAwarded,
       qpWeekKey,
       qpEndedAt,
-    })), occurredAt);
+    })), occurredAt, (userId, coins) => {
+      const entry = settlementEntries.find((candidate) => candidate.outcome.userId === userId);
+      if (entry) entry.outcome.coinsAwarded = coins;
+    });
     // The already-settled side of a partial settlement never re-enters
     // applySettlement — give it the same idempotent QP repair.
     if (existing.length > 0) {

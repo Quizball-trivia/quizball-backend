@@ -16,6 +16,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 db.sql = postgres(url ?? 'postgresql://skipped@127.0.0.1:1/skipped', { max: 6, onnotice: () => undefined });
 
 const { playService } = await import('../../src/modules/play/play.service.js');
+const { config } = await import('../../src/core/config.js');
 const { PLAY_GAME_SLUGS, MAX_FAVOURITES } = await import('../../src/modules/play/play.games.js');
 const { releaseDay, addDays, dayEndsAt } = await import('../../src/modules/daily/daily.calendar.js');
 
@@ -69,7 +70,7 @@ describe.skipIf(!url)('Play favourites and done-today on real Postgres', () => {
     });
 
     it('every allowed game key round-trips through the database (mixed case included)', async () => {
-      const all = [...PLAY_GAME_SLUGS];
+      const all = [...PLAY_GAME_SLUGS].filter((game) => game !== 'football-chess');
       expect(all).toContain('daily-moneyDrop');
       for (let start = 0; start < all.length; start += MAX_FAVOURITES) {
         const me = await user();
@@ -93,6 +94,28 @@ describe.skipIf(!url)('Play favourites and done-today on real Postgres', () => {
       await playService.saveFavourites(me, ['minuto']);
       await db.sql`INSERT INTO user_favourite_games (user_id, game, position) VALUES (${me}, 'retired-game', 1)`;
       expect((await playService.favourites(me)).games).toEqual(['minuto']);
+    });
+
+    it('a hidden game (Football Chess) is not handed back, and saving the list without it keeps the stored pin', async () => {
+      const me = await user();
+      config.SEASON3_FOOTBALL_CHESS_ENABLED = true;
+      try {
+        await playService.saveFavourites(me, ['football-chess', 'minuto', 'pistas']);
+        config.SEASON3_FOOTBALL_CHESS_ENABLED = false;
+        expect((await playService.favourites(me)).games).toEqual(['minuto', 'pistas']);
+        expect(await stored(me)).toEqual(['0:football-chess', '1:minuto', '2:pistas']);
+
+        expect((await playService.saveFavourites(me, ['pistas'])).games).toEqual(['pistas']);
+        expect((await playService.favourites(me)).games).toEqual(['pistas']);
+        expect(await stored(me)).toEqual(['0:pistas', '1:football-chess']);
+
+        config.SEASON3_FOOTBALL_CHESS_ENABLED = true;
+        expect((await playService.favourites(me)).games).toEqual(['pistas', 'football-chess']);
+        await playService.saveFavourites(me, ['pistas']);
+        expect(await stored(me)).toEqual(['0:pistas']);
+      } finally {
+        config.SEASON3_FOOTBALL_CHESS_ENABLED = false;
+      }
     });
 
     it('the database refuses a 31st position and a malformed slug', async () => {

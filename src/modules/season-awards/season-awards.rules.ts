@@ -6,14 +6,15 @@ import { createHash } from 'node:crypto';
  * the job freezes it, the owner approves its digest, then it is granted and published.
  *
  * - Everyone who played: the season badge + title; 5+ days: the season frame; 20+ days: its animated version, the
- *   "Regular" title and a story (the login recap); placed in ranked Quiz Match: their final tier's frame, stamped.
+ *   "Regular" title and a story (the login recap); placed in ranked Quiz Match: their final tier, stamped (no frame).
  * - Trophies: the podium (No. 1–3 of ranked Quiz Match), People's Champion, Invincible, Record Breaker, Breakthrough,
  *   Team of the Season. Cups: No. 1 of each game. Medals: one-line feats, some shared (Explorer, Ever-present).
  * - Spread: some awards skip members who already hold the podium or another spread award, so more people win.
  * - Copy rules (owner 10 Dec): only real numbers. Stories exist only for active players (20+ days).
  */
 
-export const SEASON_AWARDS_RULES_VERSION = 1;
+/** 2: no frame for the final tier. A run frozen under another version is neither approved nor granted. */
+export const SEASON_AWARDS_RULES_VERSION = 2;
 export const HOME_COUNTRY = 'GE';
 
 export const FRAME_MIN_DAYS = 5;

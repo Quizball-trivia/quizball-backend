@@ -31,6 +31,8 @@ export interface SocketAuthData {
   lobbyId?: string;
   /** Room games this tab can draw (handshake `auth.games`); see client-games.ts. */
   games?: string[];
+  /** The client declares no games at all: the store app from before Auction 2.0, which can only draw the legacy auction. */
+  legacyClient?: boolean;
   /** Counts this socket's Ready / Un-ready commands: one that waited for the room lock gives way to a later one. */
   lobbyReadySeq?: number;
   matchId?: string;
@@ -48,6 +50,10 @@ export interface SocketAuthData {
   partner?: PartnerPrincipal;
   /** Set once the connect-time session check admitted this partner socket. */
   partnerAdmitted?: boolean;
+  /** This server closed the connection to hand the player over before it stops: not a disconnect of theirs. */
+  serverMove?: boolean;
+  /** The rooms the socket was in when its connection ended; `rooms` is empty by the time that is handled. */
+  roomsLeft?: string[];
 }
 
 function safeDecode(value: string): string {
@@ -96,6 +102,22 @@ function extractToken(socket: Socket): string | null {
     return header.replace(/^Bearer\s+/i, '').trim() || null;
   }
   return null;
+}
+
+/**
+ * A refusal through `next(error)` is final for a socket.io client: it never tries again by itself, and the player sits
+ * on "reconnecting" until a page reload. A closed connection it retries, always after about a second, so the growing
+ * pause between attempts has to come from here: the more are waiting, the longer each one waits.
+ */
+let turnedAway = 0;
+function sendAwayToRetry(socket: Socket, next: (err?: Error) => void): void {
+  turnedAway += 1;
+  setTimeout(() => {
+    turnedAway -= 1;
+    socket.conn.close();
+    // The connection is closed, so no refusal is sent; socket.io only lets go of the waiting socket when this is called.
+    next(new Error('Busy'));
+  }, 2_000 + Math.random() * Math.min(25_000, 4_000 + turnedAway * 50)).unref?.();
 }
 
 export async function socketAuthMiddleware(
@@ -201,6 +223,7 @@ export async function socketAuthMiddleware(
         identity,
         currentCountry: detectedCountry ?? cached?.country ?? user.country ?? null,
         games: declaredGames(socket.handshake.auth?.games),
+        legacyClient: !Array.isArray(socket.handshake.auth?.games),
       };
       socket.data = { ...(socket.data ?? {}), ...data };
 
@@ -227,26 +250,11 @@ export async function socketAuthMiddleware(
       next(bannedError);
       return;
     }
-    if (error instanceof DbOverloadedError) {
-      const overloadedError = new Error('Server busy; retry connection');
-      (overloadedError as Error & { data?: unknown }).data = {
-        code: 'DB_OVERLOADED',
-        retryable: true,
-        reason:
-          (error as DbOverloadedError & { reason?: unknown }).reason ??
-          'overloaded',
-      };
-      next(overloadedError);
-      return;
-    }
-    // An unavailable auth/database service says nothing about this token's
-    // validity. Keep credentials intact and let the native client retry.
-    if ((error instanceof AppError && error.statusCode >= 500) || isPoolAuthenticationProtocolError(error)) {
-      const unavailableError = new Error('Server temporarily unavailable; retry connection');
-      (unavailableError as Error & { data?: unknown }).data = {
-        code: 'AUTH_SERVICE_UNAVAILABLE', retryable: true,
-      };
-      next(unavailableError);
+    // Busy, or the auth or database service is away: that says nothing about this token.
+    if (error instanceof DbOverloadedError
+      || (error instanceof AppError && error.statusCode >= 500)
+      || isPoolAuthenticationProtocolError(error)) {
+      sendAwayToRetry(socket, next);
       return;
     }
     next(new Error('Invalid token'));

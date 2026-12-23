@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { finishPayout, isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { type AuctionEngineContext } from '../../modules/auction/auction-context.js';
 import { advanceTurnOrResolveRound, finishMatch, getTurnMs, stripSeatBidLeadership } from '../../modules/auction/auction-engine.js';
@@ -52,6 +53,7 @@ import {
   getAuctionDisconnectedUser,
   getAuctionPause,
   hasReplacementAuctionMatchSocket,
+  getAuctionDisconnectCount,
   incrementAuctionDisconnectCount,
   markAuctionUserDisconnected,
   MAX_AUCTION_DISCONNECTS,
@@ -107,8 +109,7 @@ export async function handleAuctionSocketDisconnect(
   const userId = socket.data.user?.id;
   if (!userId) return;
 
-  const boundMatchId = socket.data.matchId;
-  const matchId = boundMatchId ?? await auctionStateStore.getActiveMatchIdForUser(userId);
+  const matchId = socket.data.matchId ?? await auctionStateStore.getActiveMatchIdForUser(userId);
   if (!matchId) return;
 
   const state = await auctionStateStore.load(matchId);
@@ -117,14 +118,21 @@ export async function handleAuctionSocketDisconnect(
   const seat = findAuctionSeatByUserId(state, userId);
   if (!seat || seat.isBot) return;
 
-  await armAuctionDisconnectGrace(io, state, userId, socket.id);
+  const { serverMove, roomsLeft } = socket.data;
+  // Moved by this server: only the tab at the table stands for an absence, so another tab of theirs, moved in the same
+  // moment, cannot turn it into a counted one. By room, not by socket.data.matchId: a table started by another server
+  // joins the room but cannot set that here.
+  if (serverMove && !roomsLeft?.includes(`match:${matchId}`)) return;
+
+  await armAuctionDisconnectGrace(io, state, userId, socket.id, serverMove === true);
 }
 
 export async function armAuctionDisconnectGrace(
   io: QuizballServer,
   state: AuctionMatchState,
   userId: string,
-  ignoreSocketId?: string
+  ignoreSocketId?: string,
+  serverMove = false
 ): Promise<boolean> {
   const seat = findAuctionSeatByUserId(state, userId);
   if (!seat || seat.isBot || seat.forfeited || state.phase === 'finished') return false;
@@ -161,6 +169,7 @@ export async function armAuctionDisconnectGrace(
       userId,
       seatId: seat.seatId,
       disconnectedAt,
+      ...(serverMove ? { serverMove } : {}),
     },
   );
   return true;
@@ -188,7 +197,10 @@ export async function runAuctionDisconnectDebounceTimer(
   const seat = findAuctionSeatByUserId(state, payload.userId);
   if (!seat || seat.isBot || seat.forfeited) return;
 
-  const disconnectCount = await incrementAuctionDisconnectCount(payload.matchId, payload.userId);
+  // 0 marks a provisional absence, so an uncounted one still shows as at least the first.
+  const disconnectCount = payload.serverMove
+    ? Math.max(1, await getAuctionDisconnectCount(payload.matchId, payload.userId))
+    : await incrementAuctionDisconnectCount(payload.matchId, payload.userId);
   const pauseUntil = disconnected.pauseUntil;
   const graceMs = getAuctionDisconnectGraceMs();
   await markAuctionUserDisconnected({ ...disconnected, disconnectCount });
@@ -197,7 +209,9 @@ export async function runAuctionDisconnectDebounceTimer(
   await scheduleAuctionDisconnectGraceTimer(payload.matchId, payload.userId, payload.seatId, disconnectCount, pauseUntil);
 
   const reason = disconnectCount > MAX_AUCTION_DISCONNECTS ? 'reconnect_limit' : 'disconnect';
-  const remainingReconnects = toRemainingAuctionReconnects(disconnectCount);
+  const remainingReconnects = toRemainingAuctionReconnects(
+    payload.serverMove ? await getAuctionDisconnectCount(payload.matchId, payload.userId) : disconnectCount
+  );
   const opponentPayload = buildOpponentDisconnectedPayload({
     matchId: payload.matchId,
     userId: payload.userId,
@@ -490,7 +504,7 @@ export async function handleAuctionRejoin(
   // rejoining live play is blocked for them below.
   if (state.phase === 'finished') {
     if (!state.rankings) return false;
-    emitAuctionMatchFinishedReplay(socket, state);
+    await emitAuctionMatchFinishedReplay(socket, state);
     return true;
   }
 
@@ -536,17 +550,24 @@ export async function handleAuctionRejoin(
  * persistence used when it paid out — so the replayed results screen shows the
  * coins/AP that were actually granted. Forfeiters earned nothing and show 0.
  */
-function emitAuctionMatchFinishedReplay(socket: QuizballSocket, state: AuctionMatchState): void {
+async function emitAuctionMatchFinishedReplay(socket: QuizballSocket, state: AuctionMatchState): Promise<void> {
   const rankings = state.rankings ?? [];
   const publicState = toPublicAuctionMatchState(state);
   const awardsAuctionPoints = auctionMatchOrigin(state) === 'queue';
   const coinsByUserId: Record<string, number> = {};
   const apByUserId: Record<string, number> | undefined = awardsAuctionPoints ? {} : undefined;
+  // What was granted depends on who paid this match when it was settled, not on the rewards switch as it stands now:
+  // the rewards (their receipts: the day's allowance decided each amount), or the placement amounts.
+  const finishedAt = Number.isFinite(Date.parse(String(state.updatedAt))) ? new Date(state.updatedAt) : new Date();
+  const paidByRewards = await finishPayout('auction', state.matchId, rankings.flatMap((r) => (r.isBot || !r.userId ? [] : [r.userId])), finishedAt)
+    // The lookup failed: unknown is not "paid by placement". With the rewards on, show no coins rather than an amount
+    // that may never have been credited (the wallet is right either way).
+    .catch((error) => { logger.warn({ err: error, matchId: state.matchId }, 'Auction replay could not read what the match paid'); return isRewardsEnabled() ? {} as Record<string, number> : null; });
   for (const ranking of rankings) {
     if (ranking.isBot || !ranking.userId) continue;
     const rankedSeat = state.seats.find((s) => s.seatId === ranking.seatId);
     const earned = rankedSeat && !rankedSeat.forfeited && !rankedSeat.isGuest;
-    coinsByUserId[ranking.userId] = earned ? auctionCoinsForPlacement(ranking.rank) : 0;
+    coinsByUserId[ranking.userId] = !earned ? 0 : paidByRewards ? paidByRewards[ranking.userId] ?? 0 : auctionCoinsForPlacement(ranking.rank);
     if (apByUserId) apByUserId[ranking.userId] = earned ? auctionPointsForPlacement(ranking.rank) : 0;
   }
   socket.emit('auction:state', {

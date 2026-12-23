@@ -3,9 +3,11 @@ import { sql } from '../../db/index.js';
 import { BADGE_BY_KEY, BADGE_DEFS, CLASSIC_IDS, badgesVisible } from '../badges/badges.definitions.js';
 import { earnedRecords, ownedTitles, publicBadgesFor } from '../badges/badges.compose.js';
 import { nameCategories, type BadgeSummary } from '../badges/badges.flair.js';
+import { familyOffered } from '../badges/badges.offered.js';
 import { TITLE_DEFS, type TitleSeal } from '../badges/badges.titles.js';
 import { coinBuyable, itemMetaOf, type ItemAcquire, type ItemRarity } from '../items/items.meta.js';
 import { ownedShares, type OwnedShare } from '../items/items.ownership.js';
+import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
 
 /**
@@ -207,6 +209,7 @@ function lockableBadges(): Array<{ badge: string; family: BadgeSummary['family']
  */
 export async function buildCollection(userId: string, opts: { isAi: boolean }): Promise<CollectionEntry[]> {
   const itemsOn = isSeason3ItemsEnabled();
+  const roadLive = roadItemsLive();
   const [all, ownedRows] = await Promise.all([
     catalogue(),
     sql<ProductRow[]>`
@@ -232,6 +235,10 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
     const meta = itemMetaOf(p.metadata);
     const earnedOnly = meta.acquire === 'earn';
     const owned = ownedIds.has(p.id) && !(earnedOnly && opts.isAi);
+    // The Road's items are listed while the Road is live (as in the Earn row); one already held stays listed.
+    if (meta.earn?.source === 'road' && !roadLive && !owned) continue;
+    // Frames are not tied to rank (owner 2026-12-20): a tier's frame is never offered as a rank reward.
+    if (meta.earn?.source === 'season_tier' && !owned) continue;
     const buyable = coinBuyable(meta) && p.is_active;
     const rarity = meta.rarity ?? ((place.slot === 'jersey' || place.slot === 'kit') && coinBuyable(meta) ? rarityOfPrice(p.price_cents) : null);
     const share = earnedOnly ? shares.get(p.id) ?? null : null;
@@ -272,8 +279,9 @@ export async function buildCollection(userId: string, opts: { isAi: boolean }): 
     }
     const heldTitles = new Set(titles.map((t) => t.id));
     for (const def of TITLE_DEFS) {
-      // Not offered while it can't be earned: no source yet, a one-off event that is over, or a past season's award.
-      if (def.source.kind === 'pending' || (def.source.kind === 'event' && def.source.event === 'world_cup') || def.group === 'season' || heldTitles.has(def.id)) continue;
+      // Not offered while it can't be earned: no source yet, a one-off event that is over, a past season's award, or
+      // its feature is switched off (the Season Road's titles).
+      if (def.source.kind === 'pending' || (def.source.kind === 'event' && def.source.event === 'world_cup') || def.group === 'season' || !familyOffered(def.group) || heldTitles.has(def.id)) continue;
       entries.push({ key: `tl:${def.id}`, kind: 'title', slot: 'title', owned: false, rarity: null, earnedOnly: true, title: { id: def.id, seal: def.seal, params: {} }, path: titlePath(def) });
     }
     for (const b of badges) entries.push({ key: `b:${b.ref}`, kind: 'badge', slot: 'badge', owned: true, rarity: null, earnedOnly: true, badge: b });

@@ -1,7 +1,7 @@
 import type { RatedResult } from './rank.formula.js';
 
 /** Which runtime produced a rated match (exactly one producer per contest). */
-export type RatedSource = 'room' | 'grid' | 'zone';
+export type RatedSource = 'room' | 'grid' | 'zone' | 'auction';
 export type SubjectKind = 'user' | 'guest' | 'bot';
 /**
  * 'paid': in full; 'daily_limit': the day's ranked coins were used up (rank still counts); 'participation': not enough
@@ -14,8 +14,16 @@ export type CoinRule = 'paid' | 'daily_limit' | 'participation' | 'forfeit' | 'h
 export interface AdmittedSeat {
   userId: string;
   kind: SubjectKind;
-  /** The seat's MMR in this game when the table formed (what the pairing saw; settlement reads the live value). */
+  /** The seat's Elo in this game when the table formed. */
   mmr: number;
+  /** What each finishing place is worth to this seat, fixed when the table formed and applied as shown. */
+  stakes?: number[];
+  /** Placement games this player had behind them when the table formed. */
+  placementPlayed?: number;
+  /** Of those, the ones already settled: the Elo shows once these reach the placement games (others may still be playing). */
+  placementSettled?: number;
+  /** Below 1: this pair met again and again, the match is worth less. */
+  repeat?: number;
   /** A computer seat's pinned strength (the game's own scale), and the model and governor trim it came from. */
   botSkill?: number;
   botModel?: string;
@@ -45,6 +53,8 @@ export interface RatedAdmissionRow {
 
 export interface RatedSide {
   userId: string; result: RatedResult; forfeit: boolean; points: number;
+  /** Finishing place (1 = first) at a table of more than two; level seats share the better one. */
+  place?: number;
   /** Turns this side had and attempted, when the game's engine reports them (for a participation rule on payouts). */
   turns?: { attempted: number; total: number } | null;
   /** At least one right answer or point (absent: judged by `points`). */
@@ -87,6 +97,8 @@ export interface RatingChangeRow {
   game_key: string;
   season_id: number;
   result: RatedResult;
+  /** Finishing place at a table of more than two (null at two: `result` says it). */
+  place?: number | null;
   forfeit: boolean;
   old_mmr: number;
   new_mmr: number;

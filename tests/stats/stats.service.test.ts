@@ -9,6 +9,10 @@ vi.mock('../../src/modules/stats/stats.repo.js', () => ({
   },
 }));
 
+vi.mock('../../src/modules/stats/kick-off.repo.js', () => ({
+  kickOffStatsRepo: { closedSeasons: vi.fn(async () => []), totals: vi.fn(async () => []), otherGames: vi.fn(async () => []), recent: vi.fn(async () => []) },
+}));
+
 vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
   rankedRepo: {
     listRecentCompletedSeasonResets: vi.fn(),
@@ -16,6 +20,7 @@ vi.mock('../../src/modules/ranked/ranked.repo.js', () => ({
 }));
 
 import { statsRepo } from '../../src/modules/stats/stats.repo.js';
+import { kickOffStatsRepo } from '../../src/modules/stats/kick-off.repo.js';
 import { rankedRepo } from '../../src/modules/ranked/ranked.repo.js';
 import {
   _resetSeasonBoundaryCacheForTests,
@@ -73,6 +78,45 @@ describe('statsService.getUserStatsSummary', () => {
     expect(summary.rankedSeasons.currentSeasonNumber).toBe(2);
     expect(summary.rankedSeasons.previousSeasonNumber).toBe(1);
     expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', completedAt, '1970-01-01T00:00:00Z');
+  });
+
+  it('adds Kick Off: ranked to the season and ranked records, friend matches to friendly, both to the total', async () => {
+    (statsRepo.getUserModeStats as Mock).mockResolvedValue([{ mode: 'ranked', games_played: 4, wins: 1, losses: 3, draws: 0 }]);
+    (statsRepo.getRankedStatsSplitAtBoundary as Mock).mockResolvedValue({ ...EMPTY_SPLIT, previous_wins: 1, previous_losses: 3 });
+    (kickOffStatsRepo.totals as Mock).mockResolvedValueOnce([
+      { ranked: true, season: 'current', result: 'win', played: 2 },
+      { ranked: true, season: 'current', result: 'loss', played: 1 },
+      { ranked: true, season: 'previous', result: 'draw', played: 1 },
+      { ranked: false, season: 'current', result: 'win', played: 2 },
+      { ranked: false, season: 'older', result: 'loss', played: 1 },
+    ]);
+
+    const summary = await statsService.getUserStatsSummary('user-1');
+
+    expect(summary.rankedSeasons.current).toEqual({ gamesPlayed: 3, wins: 2, losses: 1, draws: 0, winRate: 66.67 });
+    expect(summary.rankedSeasons.previous).toEqual({ gamesPlayed: 5, wins: 1, losses: 3, draws: 1, winRate: 20 });
+    expect(summary.ranked).toMatchObject({ gamesPlayed: 8, wins: 3, losses: 4, draws: 1 });
+    expect(summary.friendly).toMatchObject({ gamesPlayed: 3, wins: 2, losses: 1, draws: 0 });
+    expect(summary.overall).toEqual({ gamesPlayed: 11, wins: 5, losses: 5, draws: 1, winRate: 45.45 });
+  });
+
+  it('follows the shared season calendar once it closes a season the old ladder never reset', async () => {
+    (statsRepo.getUserModeStats as Mock).mockResolvedValue([]);
+    (rankedRepo.listRecentCompletedSeasonResets as Mock).mockResolvedValue([{ seasonNumber: 2, completedAt: '2026-12-12T00:00:00.000Z' }]);
+    (kickOffStatsRepo.closedSeasons as Mock).mockResolvedValueOnce([{ seasonNumber: 3, completedAt: '2027-02-28T00:00:00.000Z' }]);
+
+    const summary = await statsService.getUserStatsSummary('user-1');
+
+    expect(summary.rankedSeasons).toMatchObject({ currentSeasonNumber: 4, previousSeasonNumber: 3 });
+    expect(kickOffStatsRepo.totals).toHaveBeenCalledWith('user-1', 4);
+    expect(statsRepo.getRankedStatsSplitAtBoundary).toHaveBeenCalledWith('user-1', '2027-02-28T00:00:00.000Z', '2026-12-12T00:00:00.000Z');
+  });
+
+  it('counts Tic Tac Toe and the room games in lifetime totals only', async () => {
+    (kickOffStatsRepo.otherGames as Mock).mockResolvedValueOnce([{ result: 'win', played: 3 }, { result: 'loss', played: 1 }]);
+    const summary = await statsService.getUserStatsSummary('user-1');
+    expect(summary.overall).toEqual({ gamesPlayed: 4, wins: 3, losses: 1, draws: 0, winRate: 75 });
+    expect(summary.ranked.gamesPlayed + summary.friendly.gamesPlayed + summary.rankedSeasons.current.gamesPlayed).toBe(0);
   });
 
   it('counts Auction in lifetime totals without replacing friendly results', async () => {
@@ -214,6 +258,43 @@ describe('statsService.getRecentMatchesForUser', () => {
     ]);
   });
 
+  it('labels Tic Tac Toe queue games ranked or placement, not friendly', async () => {
+    const base = {
+      mode: 'friendly', status: 'completed', winner_user_id: null, ended_at: '2026-12-20T10:00:00.000Z',
+      started_at: '2026-12-20T09:55:00.000Z', player_score: 0, opponent_score: 0, player_goals: 0, player_penalty_goals: 0,
+      opponent_goals: 0, opponent_penalty_goals: 0, winner_decision_method: null, ranked_delta_rp: null, ranked_is_placement: null,
+      opponent_id: null, opponent_username: 'Rival', opponent_avatar_url: null, opponent_is_ai: false,
+    };
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      { ...base, match_id: 'a', grid_ranked: true, grid_placement: false },
+      { ...base, match_id: 'b', grid_ranked: true, grid_placement: true },
+      { ...base, match_id: 'c', grid_ranked: false, grid_placement: false },
+    ]);
+
+    const matches = await statsService.getRecentMatchesForUser('00000000-0000-0000-0000-000000000061', 10);
+
+    expect(matches.map((m) => [m.competition, m.rpDelta])).toEqual([['ranked', null], ['placement', null], ['friendly', null]]);
+  });
+
+  it('reads Auction history like form: 1st wins, a shared 1st with no winner draws, below it loses', async () => {
+    const base = {
+      mode: 'auction', status: 'completed', ended_at: '2026-12-20T10:00:00.000Z', started_at: '2026-12-20T09:55:00.000Z',
+      player_score: 0, opponent_score: 0, player_goals: 0, player_penalty_goals: 0, opponent_goals: 0, opponent_penalty_goals: 0,
+      winner_decision_method: null, ranked_delta_rp: null, ranked_is_placement: null, opponent_id: null, opponent_username: 'Rival',
+      opponent_avatar_url: null, opponent_is_ai: false, grid_ranked: null, grid_placement: null,
+    };
+    const me = '00000000-0000-0000-0000-000000000071';
+    (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
+      { ...base, match_id: 'a', winner_user_id: me, player_placement: 1 },
+      { ...base, match_id: 'b', winner_user_id: null, player_placement: 1 },
+      { ...base, match_id: 'c', winner_user_id: null, player_placement: 4 },
+    ]);
+
+    const matches = await statsService.getRecentMatchesForUser(me, 10);
+
+    expect(matches.map((m) => m.result)).toEqual(['win', 'draw', 'loss']);
+  });
+
   it('maps cancelled no-contest abandoned matches', async () => {
     const userId = '00000000-0000-0000-0000-000000000051';
     (statsRepo.listRecentMatchesForUser as Mock).mockResolvedValue([
@@ -262,9 +343,9 @@ describe('statsService.getRecentFormsForUsers', () => {
 
   it('maps wins, losses, and draws for every requested user', async () => {
     (statsRepo.listRecentFormsForUsers as Mock).mockResolvedValue([
-      { user_id: 'u1', winner_user_id: 'u1', ended_at: '2026-07-19T10:00:00Z' },
-      { user_id: 'u1', winner_user_id: null, ended_at: '2026-07-18T10:00:00Z' },
-      { user_id: 'u2', winner_user_id: 'u1', ended_at: '2026-07-19T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: 'u1', mode: 'ranked', placement: null, ended_at: '2026-07-19T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: null, mode: 'ranked', placement: null, ended_at: '2026-07-18T10:00:00Z' },
+      { user_id: 'u2', winner_user_id: 'u1', mode: 'ranked', placement: null, ended_at: '2026-07-19T10:00:00Z' },
     ]);
 
     const forms = await statsService.getRecentFormsForUsers(['u1', 'u2', 'u3', 'u1'], 3);
@@ -275,5 +356,16 @@ describe('statsService.getRecentFormsForUsers', () => {
       ['u3', []],
     ]));
     expect(statsRepo.listRecentFormsForUsers).toHaveBeenCalledWith(['u1', 'u2', 'u3'], 3);
+  });
+
+  it('counts an Auction without a winner as a loss below first place (everyone walked out)', async () => {
+    (statsRepo.listRecentFormsForUsers as Mock).mockResolvedValue([
+      { user_id: 'u1', winner_user_id: null, mode: 'auction', placement: 4, ended_at: '2026-12-20T10:00:00Z' },
+      { user_id: 'u1', winner_user_id: null, mode: 'auction', placement: 1, ended_at: '2026-12-19T10:00:00Z' },
+    ]);
+
+    const forms = await statsService.getRecentFormsForUsers(['u1'], 3);
+
+    expect(forms.get('u1')).toEqual(['L', 'D']);
   });
 });

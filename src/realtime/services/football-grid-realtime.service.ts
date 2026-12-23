@@ -1,4 +1,4 @@
-import { stageItems, type StageItems } from '../../modules/badges/badges.flair.js';
+import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -10,6 +10,8 @@ import {
 } from '../../core/analytics/game-events.js';
 import { usersRepo } from '../../modules/users/users.repo.js';
 import { guestKitFor, guestNameCandidates } from '../../modules/guest/guest-identity.js';
+import { GRID_RANK_KEY } from '../../modules/football-grid/football-grid.rank.js';
+import { rankService } from '../../modules/rank/rank.service.js';
 import { rankedService } from '../../modules/ranked/ranked.service.js';
 
 import { resolveTrustedClientIp } from '../../http/client-ip.js';
@@ -550,11 +552,12 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
  */
 export function opponentIdentity(input: {
   opponent: { userId: string; isBot?: boolean };
-  opponentUser: { nickname: string | null; avatar_url: string | null; avatar_customization: unknown } | undefined;
+  opponentUser: { nickname: string | null; avatar_url: string | null; avatar_customization: unknown; country?: string | null; favorite_club?: string | null } | undefined;
   viewerUserId: string;
   viewerIsGuest: boolean;
   ballId?: string;
   items?: StageItems;
+  flair?: Flair;
   rp: number | undefined;
 }): OpponentInfo {
   const { opponent, opponentUser, viewerUserId, viewerIsGuest, rp } = input;
@@ -574,6 +577,9 @@ export function opponentIdentity(input: {
     avatarCustomization: (opponentUser?.avatar_customization as OpponentInfo['avatarCustomization']) ?? null,
     ...(input.ballId ? { ballId: input.ballId } : {}),
     ...(input.items ? { items: input.items } : {}),
+    ...(input.flair ? { flair: input.flair } : {}),
+    ...(opponentUser?.country ? { countryCode: opponentUser.country } : {}),
+    ...(opponentUser?.favorite_club ? { favoriteClub: opponentUser.favorite_club } : {}),
     ...(rp !== undefined ? { rp } : {}),
   };
 }
@@ -712,10 +718,17 @@ export const footballGridRealtimeService = {
     recoveryTimer.unref?.();
     void runRecovery().catch(() => {});
   },
-  emitError(socket: QuizballSocket, error: unknown): void {
+
+  stopCommandRecovery(): void {
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  },
+
+  /** `commandId`: the answer the error is about, so a late one is not taken for the player's next answer. */
+  emitError(socket: QuizballSocket, error: unknown, commandId?: string): void {
     const payload = gridError(error);
     logger.warn({ error, userId: socket.data.user.id, code: payload.code }, 'Football Grid realtime command failed');
-    socket.emit('grid:error', payload);
+    socket.emit('grid:error', commandId ? { ...payload, meta: { ...payload.meta, commandId } } : payload);
   },
 
   /**
@@ -730,12 +743,14 @@ export const footballGridRealtimeService = {
     state = current;
     const ids = state.players.map((player) => player.userId);
     // One read for the portrait ball and the 3D set, so the two always agree.
-    const [users, items] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids)]);
+    const [users, items, flair] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids)]);
     const series = await footballGridRepo.getSeriesInfoForMatch(state.matchId).catch(() => null);
     // Ranked points feed the tier frames on the HUD and kickoff gate, same as
     // ranked/auction; a profile miss must never block the match handoff.
     const rpByUserId = new Map<string, number>();
-    await Promise.all(state.players.map(async (player) => {
+    const badges = await rankService.badges(GRID_RANK_KEY, ids).catch(() => null);
+    for (const [id, badge] of badges ?? []) if (badge.rp !== undefined) rpByUserId.set(id, badge.rp);
+    if (!badges) await Promise.all(state.players.map(async (player) => {
       try {
         const profile = await rankedService.ensureProfile(player.userId);
         rpByUserId.set(player.userId, profile.rp);
@@ -779,6 +794,7 @@ export const footballGridRealtimeService = {
         opponent: opponentIdentity({
           ballId: items.get(opponent.userId)?.ball,
           items: items.get(opponent.userId),
+          flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: player.userId,
@@ -786,7 +802,8 @@ export const footballGridRealtimeService = {
           rp: rpByUserId.get(opponent.userId),
         }),
         capabilities: {
-          canAddFriend: !opponent.isBot,
+          // Anyone met in a match can be added: a button that showed only for people would say who was a computer player.
+          canAddFriend: true,
           canChallenge: !opponent.isBot,
         },
         serverNow: new Date().toISOString(),
@@ -1146,9 +1163,12 @@ export const footballGridRealtimeService = {
       // example, the next BO3 game started while it was offline). Rejoin must
       // explicitly establish this match before ordinary snapshots are applied.
       const opponent = state.players.find((player) => player.userId !== socket.data.user.id)!;
-      const [users, items] = await Promise.all([usersRepo.getByIds([opponent.userId]), stageItems([opponent.userId])]);
+      const [users, items, flair, badges] = await Promise.all([
+        usersRepo.getByIds([opponent.userId]), stageItems([opponent.userId]), flairForMatch(matchId, [opponent.userId]),
+        rankService.badges(GRID_RANK_KEY, [opponent.userId]).catch(() => null),
+      ]);
       const opponentUser = users.get(opponent.userId);
-      const profile = await rankedService.ensureProfile(opponent.userId).catch(() => null);
+      const rp = badges ? badges.get(opponent.userId)?.rp : (await rankedService.ensureProfile(opponent.userId).catch(() => null))?.rp;
       // Commit the binding only after bootstrap data is available, so a
       // temporary lookup failure still retries this handoff on the next resync.
       socket.data.matchId = matchId;
@@ -1158,13 +1178,14 @@ export const footballGridRealtimeService = {
         opponent: opponentIdentity({
           ballId: items.get(opponent.userId)?.ball,
           items: items.get(opponent.userId),
+          flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
           viewerUserId: socket.data.user.id,
           viewerIsGuest: socket.data.user.is_guest === true,
-          rp: profile?.rp,
+          rp,
         }),
-        capabilities: { canAddFriend: !opponent.isBot, canChallenge: !opponent.isBot },
+        capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
       });
     }
     // Looked up before the board is sent, so the check follows it at once and no move can slip in between.

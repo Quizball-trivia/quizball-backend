@@ -112,13 +112,15 @@ export const footballGridHqRepo = {
 
   /**
    * When the nightly update last ran, whatever it found; null when it never ran here. Before run records, only a night
-   * that switched on a nightly set is surely the nightly update's (a big update writes the same kind of row).
+   * that switched on a nightly set is surely the nightly update's (a big update writes the same kind of row), so on
+   * such a server the newest night of any kind counts: a quiet morning is not reported as a missed one.
    */
   async lastNightly(): Promise<string | null> {
     const [row] = await sql<Array<{ at: string | null }>>`
-      SELECT to_json(GREATEST(
+      SELECT to_json(COALESCE(
         (SELECT max(ran_at) FROM football_grid_answer_runs WHERE kind = 'nightly'),
-        (SELECT max(ran_at) FROM football_grid_answer_nights WHERE status = 'updated' AND version_label LIKE 'nightly-%')
+        (SELECT max(ran_at) FROM football_grid_answer_nights
+          HAVING bool_or(status = 'updated' AND version_label LIKE 'nightly-%'))
       )) #>> '{}' AS at`;
     return row?.at ?? null;
   },
@@ -168,7 +170,7 @@ export const footballGridHqRepo = {
               count(*) FILTER (WHERE outcome = 'unsure')::int AS unsure, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
               count(*) FILTER (WHERE outcome = 'timeout')::int AS timeout, count(*) FILTER (WHERE outcome = 'unavailable')::int AS unavailable,
               count(*) FILTER (WHERE by = 'model')::int AS "byModel", count(*) FILTER (WHERE by = 'career')::int AS "byCareer",
-              count(*) FILTER (WHERE by = 'cache')::int AS cached, count(*) FILTER (WHERE by = 'model' AND searched)::int AS searched,
+              count(*) FILTER (WHERE by = 'cache')::int AS cached, count(*) FILTER (WHERE (by = 'model' AND searched) OR check_details @? '$.search.searches ? (@ > 0)')::int AS searched,
               count(*) FILTER (WHERE policy = 'ranked')::int AS ranked,
               count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted')::int AS "modelYes",
               count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted' AND review = 'pending')::int AS "awaitingReview",
@@ -326,7 +328,7 @@ export const footballGridHqRepo = {
               count(*)::int AS times, count(DISTINCT actor_user_id)::int AS people
          FROM held h JOIN football_grid_judge_players jp ON jp.judge_version_id = $1 AND jp.football_player_id = h.player_id
         WHERE has_row <> has_col
-        GROUP BY 1, 2, 3, 5 ORDER BY people DESC, times DESC, player`,
+        GROUP BY 1, 2, 3, 5 ORDER BY people DESC, times DESC, player LIMIT 2000`,
       [versionId, days],
     );
   },

@@ -113,6 +113,8 @@ interface NameRecord { player_id: string; ka?: string; ru?: string; el?: string 
 interface NewPlayerRecord {
   player_id: string; name_en: string; name_ka: string; name_ru: string; name_el: string; name_ar: string;
   transfermarkt_id?: string | null; wikidata_id?: string | null; date_of_birth?: string | null;
+  /** Accepted when typed, never suggested while typing, and credited last when several share a name. */
+  little_known?: boolean;
 }
 interface IdentityRecord { stub_player_id: string; identified_player_id: string }
 
@@ -825,15 +827,20 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
         OR transfermarkt_id = ANY(${newPlayers.flatMap((player) => player.transfermarkt_id ?? [])}::text[])
         OR wikidata_id = ANY(${newPlayers.flatMap((player) => player.wikidata_id ?? [])}::text[])`;
   const recordOf = new Map<string, string>();
+  const byNumber = new Map<string, string[]>();
+  for (const row of records) {
+    for (const key of [`id:${row.id}`, row.tm && `tm:${row.tm}`, row.wd && `wd:${row.wd}`]) if (key) byNumber.set(key, [...(byNumber.get(key) ?? []), canonical(row.id)]);
+  }
   for (const player of newPlayers) {
-    const found = new Set(records.filter((row) => row.id === player.player_id || (row.tm && row.tm === player.transfermarkt_id) || (row.wd && row.wd === player.wikidata_id)).map((row) => canonical(row.id)));
+    const found = new Set([`id:${player.player_id}`, `tm:${player.transfermarkt_id}`, `wd:${player.wikidata_id}`].flatMap((key) => byNumber.get(key) ?? []));
     if (found.size > 1) throw new Error(`${player.player_id}: his numbers belong to ${found.size} different records`);
     recordOf.set(player.player_id, [...found][0] ?? player.player_id);
   }
   for (const entry of [...newPlayers, ...facts, ...aliases, ...names]) entry.player_id = recordOf.get(entry.player_id) ?? entry.player_id;
-  const joining = newPlayers.filter((player, i) => !known.has(player.player_id) && newPlayers.findIndex((other) => other.player_id === player.player_id) === i);
-  for (const player of joining) known.add(player.player_id);
-  const unplaced = joining.filter((player) => !facts.some((fact) => fact.player_id === player.player_id));
+  const joining: NewPlayerRecord[] = [];
+  for (const player of newPlayers) if (!known.has(player.player_id)) { known.add(player.player_id); joining.push(player); }
+  const placed = new Set(facts.map((fact) => fact.player_id));
+  const unplaced = joining.filter((player) => !placed.has(player.player_id));
   if (unplaced.length > 0) throw new Error(`${unplaced[0].player_id}: a new footballer without a fact`);
   for (const fact of facts) {
     if (fact.op === 'retract') throw new Error('--extend only adds facts; a retraction needs a full build');
@@ -893,7 +900,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
       })) as never)} ON CONFLICT (id) DO NOTHING`;
       await tx`INSERT INTO football_grid_ar_names ${tx(chunk.map((player) => ({ football_player_id: player.player_id, name_ar: player.name_ar })))} ON CONFLICT DO NOTHING`;
       await tx`INSERT INTO football_grid_judge_players ${tx(chunk.map((player) => ({
-        judge_version_id: version.id, football_player_id: player.player_id, rank_score: 0, name_en: player.name_en, name_ka: player.name_ka, name_ru: player.name_ru, name_el: player.name_el,
+        judge_version_id: version.id, football_player_id: player.player_id, rank_score: player.little_known ? -1 : 0, name_en: player.name_en, name_ka: player.name_ka, name_ru: player.name_ru, name_el: player.name_el,
       })))}`;
       await tx`INSERT INTO football_grid_judge_namesakes ${tx(chunk.map((player) => ({
         judge_version_id: version.id, football_player_id: player.player_id, normalized_name: normalizeFootballGridAnswer(player.name_en).slice(0, 200),

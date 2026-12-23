@@ -20,6 +20,8 @@ export interface AuthIdentity {
   email?: string;
   phoneNumber?: string;
   phoneVerifiedAt?: string | null;
+  /** Recheck a token-derived number with Supabase only before persisting it. */
+  resolvePhoneConfirmation?: () => Promise<string | null>;
   name?: string;
   avatarUrl?: string;
   claims: Record<string, unknown>;

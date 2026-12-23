@@ -33,8 +33,13 @@ import {
   startAuctionMatchInCurrentMode,
 } from './auction-mode.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
+import { AUCTION_RANK_KEY, auctionRankedOn, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
+import { closestTable } from '../../modules/matchmaking/opponent-pick.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
+import { isRetired } from '../serving-servers.js';
+import { resolveHumanAvatars } from './auction-realtime.service.js';
 import type {
+  AuctionQueuedPlayerSummary,
   AuctionSearchCancelledPayload,
   AuctionSearchStartedPayload,
   AuctionSearchStatusPayload,
@@ -80,7 +85,11 @@ function randomFallbackDelayMs(): number {
     1_000
   );
 }
+/** How long joining the queue waits for the card's stats beyond its own checks. */
+const QUEUED_CARD_WAIT_MS = 150;
 const AUCTION_SEARCH_CANCEL_TIMER_KEY_PREFIX = 'auction:mm:fill:';
+
+type QueuedCard = Pick<AuctionQueuedPlayerSummary, 'country' | 'favoriteClub' | 'tier' | 'rp' | 'ballId'>;
 
 interface QueuedAuctionSearch {
   searchId: string;
@@ -88,6 +97,8 @@ interface QueuedAuctionSearch {
   displayName: string;
   /** Database-backed layered avatar shown to every player in the waiting room. */
   avatarCustomization?: AvatarCustomization | null;
+  /** Auction 2.0: the stats shown over his head while the table fills. */
+  card?: QueuedCard;
   locale: AuctionContentLocale;
   formation?: FormationName;
   queuedAt: number;
@@ -97,6 +108,8 @@ interface QueuedAuctionSearch {
   startFailures?: number;
   /** A near-deadline human arrival can extend this search once, never more. */
   humanWaitExtended?: boolean;
+  /** Searched from a client that can only draw the legacy auction: seated with others like it, at a legacy table. */
+  legacyClient?: boolean;
 }
 
 interface ClaimedAuctionGroup {
@@ -160,6 +173,17 @@ export const auctionMatchmakingService = {
     logger.info({ concurrency: AUCTION_MM_MAX_CONCURRENT_STARTS }, 'Auction matchmaking drain started');
   },
 
+  /** Takes no more groups from the shared queue, and waits for the ones already taken to start. */
+  async stopTaking(): Promise<void> {
+    if (drainTimer) clearInterval(drainTimer);
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    drainTimer = null;
+    recoveryTimer = null;
+    while (drainRunning || activeClaimStarts + pendingClaimStarts.length > 0) {
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+  },
+
   stop(): void {
     if (drainTimer) clearInterval(drainTimer);
     if (recoveryTimer) clearInterval(recoveryTimer);
@@ -181,6 +205,7 @@ export const auctionMatchmakingService = {
     rawInput: AuctionSearchStartServiceInput
   ): Promise<void> {
     const input = { ...rawInput };
+    const legacyClient = socket.data.legacyClient === true;
     if (socket.data.user) assertCapability(socket.data.user, 'queueEntry');
     const user = socket.data.user;
     if (!user?.id) {
@@ -238,7 +263,7 @@ export const auctionMatchmakingService = {
       // Resolved only once the guards pass: a refused request reads nothing, and a failure answers as a content error.
       input.locale = await auctionContentService.resolveContentLocale(rawInput.locale);
       // Auction 2.0 plays from packs: clue cards and prices in the player's language are not needed, a playable pack is.
-      if (isAuction2Enabled()) await auction2ContentService.pickRankedPool();
+      if (isAuction2Enabled() && !legacyClient) await auction2ContentService.pickRankedPool();
       else try {
         await auctionContentService.assertPublishedAuctionContentAvailable(input.locale);
       } catch (error) {
@@ -267,6 +292,9 @@ export const auctionMatchmakingService = {
       return;
     }
 
+    // It only dresses the waiting room: read alongside the queue checks, and dropped if it is not ready with them.
+    const cardRead = isAuction2Enabled() && !legacyClient ? loadQueuedCard(user.id, user.nickname ?? 'Player') : Promise.resolve(undefined);
+
     const completed = await userSessionGuardService.runWithUserTransitionLock(
       io,
       socket,
@@ -283,6 +311,10 @@ export const auctionMatchmakingService = {
           return;
         }
 
+        const card = await Promise.race([
+          cardRead,
+          new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), QUEUED_CARD_WAIT_MS); }),
+        ]);
         const lockOutcome = await withAuctionMatchmakingLock(async () => {
           // The pre-lock guards are STALE by now (the bounded wait can be
           // seconds; a previous search may have committed into a match in the
@@ -316,6 +348,8 @@ export const auctionMatchmakingService = {
               // the search could wait forever. Re-arm it relative to now.
               const rearmed: QueuedAuctionSearch = {
                 ...existing,
+                // Searching on two devices: the auction both of them can draw.
+                legacyClient: existing.legacyClient || legacyClient,
                 fallbackAt: Date.now() + randomFallbackDelayMs(),
               };
               await writeSearch(redis, rearmed);
@@ -336,10 +370,12 @@ export const auctionMatchmakingService = {
             userId: user.id,
             displayName: user.nickname ?? 'Player',
             avatarCustomization: parseStoredAvatarCustomization(user.avatar_customization),
+            ...(card ? { card } : {}),
             locale: input.locale,
             formation: input.formation,
             queuedAt: now,
             fallbackAt: now + randomFallbackDelayMs(),
+            ...(legacyClient ? { legacyClient } : {}),
           };
           await writeSearch(redis, search);
           const queued = await listQueuedSearches(redis);
@@ -538,13 +574,14 @@ export const auctionMatchmakingService = {
       if (anchor.fallbackAt > Date.now() + 500) return { kind: 'none' };
 
       const queued = await listQueuedSearches(redis);
-      const fillGroup = queued.slice(0, auctionQueueSeatCount());
-      if (!fillGroup.some((entry) => entry.searchId === anchor.searchId)) return { kind: 'none' };
+      const own = queued.find((entry) => entry.searchId === anchor.searchId);
+      if (!own) return { kind: 'none' };
+      const fillGroup = await tableOf(queued, own);
       if (fillGroup.length === 0) return { kind: 'none' };
 
       // Enough real humans to run a pure-human match — start it now.
-      if (fillGroup.length >= auctionQueueSeatCount()) {
-        const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, auctionQueueSeatCount()));
+      if (fillGroup.length >= seatsFor(own)) {
+        const claim = await claimSearchGroupLocked(redis, fillGroup.slice(0, seatsFor(own)));
         return claim ? { kind: 'claimed', claim } : { kind: 'none' };
       }
 
@@ -589,7 +626,7 @@ export const auctionMatchmakingService = {
       await scheduleRealtimeTimer(
         'auction_matchmaking_fill',
         fillTimerKey(payload.searchId),
-        new Date(Date.now() + 2_000),
+        new Date(Math.max(Date.now() + 2_000, stillQueued.fallbackAt)),
         { kind: 'auction_matchmaking_fill', searchId: payload.searchId }
       );
       return;
@@ -606,15 +643,38 @@ export const auctionMatchmakingService = {
   },
 };
 
+/** Table size of the auction this search plays. */
+const seatsFor = (search: QueuedAuctionSearch | undefined): number => auctionQueueSeatCount(search?.legacyClient);
+
+/** Both searches can share a table: with Auction 2.0 on, legacy clients only meet each other. */
+const sameAuction = (a: QueuedAuctionSearch, b: QueuedAuctionSearch): boolean =>
+  !isAuction2Enabled() || Boolean(a.legacyClient) === Boolean(b.legacyClient);
+
+/** The queue split by the auction each search plays (one group while everyone plays the same). */
+const byAuction = (searches: readonly QueuedAuctionSearch[]): QueuedAuctionSearch[][] =>
+  (isAuction2Enabled()
+    ? [searches.filter((search) => !search.legacyClient), searches.filter((search) => search.legacyClient)]
+    : [[...searches]]).filter((group) => group.length > 0);
+
+/** Who sits together when more people wait than one table seats: the anchor and those closest in Elo (unrated: the queue's order). */
+async function tableOf(waiting: readonly QueuedAuctionSearch[], anchor: QueuedAuctionSearch): Promise<QueuedAuctionSearch[]> {
+  const seats = seatsFor(anchor);
+  const queued = waiting.filter((search) => sameAuction(search, anchor));
+  if (auctionRankedOn() && !anchor.legacyClient) return closestTable(queued, seats, AUCTION_RANK_KEY, anchor);
+  return [anchor, ...queued.filter((search) => search !== anchor)].slice(0, seats);
+}
+
 async function claimFullHumanMatchesLocked(
   redis: NonNullable<ReturnType<typeof getRedisClient>>,
   maxGroups = Math.min(AUCTION_MM_MAX_GROUPS_PER_DRAIN, availableClaimStartSlots()),
 ): Promise<ClaimedAuctionGroup[]> {
   const claims: ClaimedAuctionGroup[] = [];
+  // A new table's first round waits in this process: a server that is stopping leaves the queue to the others.
+  if (isRetired()) return claims;
   while (claims.length < maxGroups) {
-    const queued = await listQueuedSearches(redis);
-    if (queued.length < auctionQueueSeatCount()) break;
-    const claim = await claimSearchGroupLocked(redis, queued.slice(0, auctionQueueSeatCount()));
+    const queued = byAuction(await listQueuedSearches(redis)).find((group) => group.length >= seatsFor(group[0]));
+    if (!queued) break;
+    const claim = await claimSearchGroupLocked(redis, await tableOf(queued, queued[0]));
     if (!claim) break;
     claims.push(claim);
   }
@@ -725,7 +785,7 @@ async function startClaimedGroup(
           prepared.roomIntro,
         );
       },
-    });
+    }, oldest.legacyClient);
     await completeClaim(claim, 'completed');
     const botPlayers = botPlayerSummaries(match.seats);
     const humanSeatShare = humans.length / Math.max(1, match.seats.length);
@@ -1294,13 +1354,13 @@ function emitSearchStarted(
   group: readonly QueuedAuctionSearch[]
 ): void {
   const botCount = 0;
-  const queuedUserCount = Math.min(auctionQueueSeatCount(), group.length);
+  const queuedUserCount = Math.min(seatsFor(search), group.length);
   const queuedPlayers = queuePlayerSummaries(group);
   io.to(`user:${search.userId}`).emit('auction:search_start', {
     searchId: search.searchId,
     locale: search.locale,
     queuedUserCount,
-    seatsNeeded: Math.max(0, auctionQueueSeatCount() - queuedUserCount),
+    seatsNeeded: Math.max(0, seatsFor(search) - queuedUserCount),
     fallbackAt: new Date(search.fallbackAt).toISOString(),
     queuedPlayers,
     botCount,
@@ -1315,13 +1375,13 @@ function emitSearchStatuses(
   if (group.length === 0) return;
   const queuedPlayers = queuePlayerSummaries(group);
   const botCount = 0;
-  const queuedUserCount = Math.min(auctionQueueSeatCount(), group.length);
+  const queuedUserCount = Math.min(seatsFor(group[0]), group.length);
   for (const search of group) {
     io.to(`user:${search.userId}`).emit('auction:search_status', {
       searchId: search.searchId,
       locale: search.locale,
       queuedUserCount,
-      seatsNeeded: Math.max(0, auctionQueueSeatCount() - queuedUserCount),
+      seatsNeeded: Math.max(0, seatsFor(search) - queuedUserCount),
       fallbackAt: new Date(search.fallbackAt).toISOString(),
       queuedPlayers,
       botCount,
@@ -1333,25 +1393,47 @@ function emitAllQueueStatuses(
   io: QuizballServer,
   searches: readonly QueuedAuctionSearch[]
 ): void {
-  const size = auctionQueueSeatCount();
-  for (let index = 0; index < searches.length; index += size) {
-    emitSearchStatuses(io, searches.slice(index, index + size));
+  for (const group of byAuction(searches)) {
+    const size = seatsFor(group[0]);
+    for (let index = 0; index < group.length; index += size) {
+      emitSearchStatuses(io, group.slice(index, index + size));
+    }
   }
 }
 
 function queueGroupForSearch(
-  searches: readonly QueuedAuctionSearch[],
+  waiting: readonly QueuedAuctionSearch[],
   searchId: string
 ): QueuedAuctionSearch[] {
-  const index = searches.findIndex((search) => search.searchId === searchId);
-  if (index < 0) return [];
-  const size = auctionQueueSeatCount();
+  const own = waiting.find((search) => search.searchId === searchId);
+  if (!own) return [];
+  const searches = waiting.filter((search) => sameAuction(search, own));
+  const index = searches.indexOf(own);
+  const size = seatsFor(own);
   const start = Math.floor(index / size) * size;
   return searches.slice(start, start + size);
 }
 
-function queuePlayerSummaries(group: readonly QueuedAuctionSearch[]) {
+async function loadQueuedCard(userId: string, displayName: string): Promise<QueuedCard | undefined> {
+  try {
+    // The rank shown is their Auction Elo, as at the table: none while it is hidden or ranked is off, never the old ladder's.
+    const [player] = await withAuctionRank(await resolveHumanAvatars([{ userId, displayName }]));
+    return {
+      country: player.country ?? null,
+      favoriteClub: player.favoriteClub ?? null,
+      tier: player.tier ?? null,
+      rp: player.rp ?? null,
+      ballId: player.ballId ?? null,
+    };
+  } catch (error) {
+    logger.warn({ error, userId }, 'Auction search: failed to load the manager card');
+    return undefined;
+  }
+}
+
+function queuePlayerSummaries(group: readonly QueuedAuctionSearch[]): AuctionQueuedPlayerSummary[] {
   return group.map((search) => ({
+    ...search.card,
     userId: search.userId,
     displayName: search.displayName,
     ...(search.avatarCustomization
@@ -1406,12 +1488,14 @@ async function readSearch(
     userId: row.userId,
     displayName: row.displayName,
     avatarCustomization: parseQueuedAvatarCustomization(row.avatarCustomization),
+    card: parseQueuedCard(row.card),
     locale: row.locale,
     formation: isFormationName(row.formation) ? row.formation : undefined,
     queuedAt,
     fallbackAt,
     startFailures: Number.isFinite(Number(row.startFailures)) ? Number(row.startFailures) : 0,
     humanWaitExtended: row.humanWaitExtended === '1',
+    ...(row.legacyClient === '1' ? { legacyClient: true } : {}),
   };
 }
 
@@ -1426,6 +1510,7 @@ function searchHashFields(
     avatarCustomization: search.avatarCustomization
       ? JSON.stringify(search.avatarCustomization)
       : '',
+    card: search.card ? JSON.stringify(search.card) : '',
     locale: search.locale,
     formation: search.formation ?? '',
     status,
@@ -1433,7 +1518,17 @@ function searchHashFields(
     fallbackAt: String(search.fallbackAt),
     startFailures: String(search.startFailures ?? 0),
     humanWaitExtended: search.humanWaitExtended ? '1' : '0',
+    legacyClient: search.legacyClient ? '1' : '0',
   };
+}
+
+function parseQueuedCard(value: string | undefined): QueuedCard | undefined {
+  if (!value) return undefined;
+  try {
+    return JSON.parse(value) as QueuedCard;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseQueuedAvatarCustomization(value: string | undefined): AvatarCustomization | null {

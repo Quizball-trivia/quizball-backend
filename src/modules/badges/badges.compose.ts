@@ -9,6 +9,7 @@ import {
 } from './badges.definitions.js';
 import { distinctBadgeCount, gameDays, refreshDerived, streakFacts } from './badges.derived.js';
 import { nameCategories, scopeParams, summarize, titleMatches, type BadgeSummary } from './badges.flair.js';
+import { familyOffered } from './badges.offered.js';
 import { badgesRepo, db, type BadgeGrantRow } from './badges.repo.js';
 import { TITLE_DEFS, type TitleSeal } from './badges.titles.js';
 
@@ -269,11 +270,11 @@ export async function cabinetFor(userId: string): Promise<Cabinet> {
   return {
     enabled: true,
     badges,
-    coming: [...new Set(BADGE_DEFS.filter((d) => d.source === 'hook').map((d) => d.key))],
+    coming: [...new Set(BADGE_DEFS.filter((d) => d.source === 'hook' && familyOffered(d.family)).map((d) => d.key))],
     tier: { grade: tierGrade, count: distinct, next: CABINET_TIERS[tierGrade] ?? null },
     streak: { current: rewards?.streak.days ?? 0, best: streak.best },
     almostThere,
-    titles: { owned, locked: TITLE_DEFS.filter((t) => t.source.kind !== 'pending' && !ownedIds.has(t.id)).map((t) => ({ id: t.id, seal: t.seal })) },
+    titles: { owned, locked: TITLE_DEFS.filter((t) => t.source.kind !== 'pending' && familyOffered(t.group) && !ownedIds.has(t.id)).map((t) => ({ id: t.id, seal: t.seal })) },
     pins: effectivePins(loadout[0]?.pinned_badges ?? null, records),
   };
 }

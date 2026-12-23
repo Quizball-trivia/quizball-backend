@@ -7,6 +7,7 @@
  * orchestrator only ever talks to this interface.
  */
 
+import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyChecksPending } from './wl-sky-check.js';
 import { WL_SKY_REVEAL_HOLD_MS } from './wl-sky-shot.js';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
@@ -437,6 +438,9 @@ export const wlEngineLive: WlEngine = {
       if (frontier.status === 'dispatched') {
         const deadline = Number(frontier.deadline_at_ms);
         if (Number.isFinite(deadline) && redisNow >= deadline) {
+          // Sky Shot: an answer sent in time may still be with the live check. It is waited for, never for long.
+          if (redisNow < deadline + WL_SKY_CLOSE_MS && await wlLiveEngineInternals.kindOf(frontier.question_id) === 'sky_shot'
+            && (redisNow < deadline + WL_SKY_GRACE_MS || await wlSkyChecksPending(t.id, frontier.attempt_id, redisNow))) return;
           // Freeze ONLY a question players actually received: the dispatch
           // event must be terminally delivered. An undelivered stale
           // dispatch belongs to the deliverer, which voids it to a reserve —

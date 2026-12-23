@@ -1,14 +1,13 @@
 import { z } from 'zod';
 import { sql } from '../../db/index.js';
+import { trackFriendMessageSent } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
-import { lobbyCapacityForGameMode } from '../../modules/lobbies/lobby-capacity.js';
 import { isPartnerOrStaff } from '../../modules/users/account-kind.js';
 import { friendPresets, type FriendActivity, type FriendsResult } from '../friend-chat.types.js';
-import { declares, declaresRoomOptions } from '../client-games.js';
+import { forgetIdle, friendActivities, lastSeen, recordIdle } from '../friend-presence.js';
 import { getRedisClient } from '../redis.js';
 import { allowDuelOperation } from '../services/duel-rate-limit.service.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
-import type { LobbyGameMode } from '../socket.types.js';
 
 const friendId = z
   .string()
@@ -34,56 +33,6 @@ async function memberships(viewer: string, target?: string) {
       AND other.deleted_at IS NULL AND other.pending_deletion_at IS NULL AND other.partner_slug IS NULL AND other.role <> 'partner_staff'
       AND NOT (other.is_ai AND other.ai_kind IS NOT DISTINCT FROM 'staged')
   `;
-}
-
-async function activities(ids: string[], socket: QuizballSocket) {
-  if (!ids.length) return new Map<string, FriendActivity>();
-  const rows = await sql<
-    {
-      user_id: string;
-      playing: boolean;
-      game_mode: LobbyGameMode;
-      room_game: string | null;
-      room_options: unknown;
-      duel_game: string | null;
-      invite_code: string | null;
-      occupied: number;
-    }[]
-  >`
-    WITH busy AS (
-      SELECT mp.user_id, true AS playing, m.lobby_id, 0 AS priority
-      FROM match_players mp JOIN matches m ON m.id = mp.match_id
-      WHERE mp.user_id = ANY(${sql.array(ids)}::uuid[]) AND m.status = 'active'
-      UNION ALL
-      SELECT lm.user_id, l.status = 'active', l.id, CASE WHEN l.status = 'active' THEN 1 ELSE 2 END
-      FROM lobby_members lm JOIN lobbies l ON l.id = lm.lobby_id
-      WHERE lm.user_id = ANY(${sql.array(ids)}::uuid[]) AND l.status IN ('active','waiting')
-    )
-    SELECT DISTINCT ON (b.user_id) b.user_id, b.playing, l.game_mode, l.room_game, l.room_options, l.duel_game,
-      CASE WHEN NOT b.playing AND l.is_public AND l.mode = 'friendly' AND l.status = 'waiting'
-             AND l.host_user_id = b.user_id THEN l.invite_code END AS invite_code,
-      (SELECT count(*)::int FROM lobby_members seats WHERE seats.lobby_id = l.id) AS occupied
-    FROM busy b LEFT JOIN lobbies l ON l.id = b.lobby_id ORDER BY b.user_id, b.priority, l.updated_at DESC
-  `;
-  const result = new Map<string, FriendActivity>();
-  for (const row of rows) {
-    const game = row.room_game ?? row.duel_game ?? row.game_mode;
-    if (row.invite_code && declares(socket.data, row.room_game) && declaresRoomOptions(socket.data, row)) {
-      const full = row.occupied >= lobbyCapacityForGameMode(row.game_mode, row.room_game);
-      result.set(row.user_id, {
-        friendId: row.user_id,
-        status: 'hosting',
-        game,
-        inviteCode: full ? undefined : row.invite_code,
-      });
-    } else {
-      // A waiting seat is online, but cannot accept another room invitation.
-      result.set(row.user_id, row.playing
-        ? { friendId: row.user_id, status: 'playing', game }
-        : { friendId: row.user_id, status: 'online', canInvite: false });
-    }
-  }
-  return result;
 }
 
 // Serialize writes and read receipts across API replicas. Only acknowledge messages actually displayed.
@@ -137,17 +86,18 @@ async function run(io: QuizballServer, socket: QuizballSocket, cmd: z.infer<type
     if (!links.length) return { ok: true, friends: [] };
     const ids = links.map((link) => link.friend_id);
     // node-redis pipelines concurrent HGETs in the same tick. Skip loading entire histories.
-    const [active, summaries] = await Promise.all([
-      redis.smIsMember('presence:online_users', ids).then(async (flags) => {
+    const [[active, seen], summaries] = await Promise.all([
+      redis.smIsMember('presence:online_users', ids).then(async (flags): Promise<[Map<string, FriendActivity>, Map<string, number>]> => {
         const online = ids.filter((_, i) => Number(flags[i]) === 1);
-        const states = await activities(online, socket);
-        for (const friendId of online) if (!states.has(friendId)) states.set(friendId, { friendId, status: 'online' });
-        return states;
+        return Promise.all([
+          friendActivities(online, socket),
+          lastSeen(ids.filter((_, i) => Number(flags[i]) !== 1)),
+        ]);
       }),
       Promise.all(links.map((link) => redis.hGet(key(link.id), viewer))),
     ]);
     const friends = ids.map((id, i): FriendActivity => ({
-      ...(active.get(id) ?? { friendId: id, status: 'offline' }),
+      ...(active.get(id) ?? { friendId: id, status: 'offline', lastSeenAt: seen.get(id) }),
       unread: summaries[i] ? JSON.parse(summaries[i]) : undefined,
     }));
     return { ok: true, friends };
@@ -173,12 +123,39 @@ async function run(io: QuizballServer, socket: QuizballSocket, cmd: z.infer<type
   });
   if (changed) {
     io.to('user:' + viewer).emit('friends:changed', { friendId: cmd.friendId, read: cmd.op === 'read' });
-    if (cmd.op === 'send') io.to('user:' + cmd.friendId).emit('friends:changed', { friendId: viewer });
+    if (cmd.op === 'send') {
+      io.to('user:' + cmd.friendId).emit('friends:changed', { friendId: viewer });
+      trackFriendMessageSent(viewer, cmd.preset);
+    }
   }
   return { ok: true, updated: true };
 }
 
 export function registerFriendsHandlers(io: QuizballServer, socket: QuizballSocket) {
+  let idle: boolean | null = null;
+  let idleSentAt = 0;
+  let idleTimer: NodeJS.Timeout | null = null;
+  const sendIdle = (userId: string) => {
+    idleTimer = null;
+    idleSentAt = Date.now();
+    void recordIdle(userId, socket.id, idle!).catch((err) => logger.debug({ err }, 'Idle report failed'));
+  };
+  socket.on('presence:idle', (payload) => {
+    const user = socket.data.user;
+    if (!user || user.is_guest || socket.data.partner || typeof payload?.idle !== 'boolean') return;
+    // At most one write a second per tab; the latest state is always written, a repeat inside the second is noise.
+    const changed = payload.idle !== idle;
+    idle = payload.idle;
+    if (idleTimer) return;
+    const wait = idleSentAt + 1000 - Date.now();
+    if (wait <= 0) sendIdle(user.id);
+    else if (changed) idleTimer = setTimeout(() => sendIdle(user.id), wait);
+  });
+  socket.on('disconnect', () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (idle === null || !socket.data.user) return;
+    void forgetIdle(socket.data.user.id, socket.id).catch(() => undefined);
+  });
   socket.on('friends:command', async (payload, ack) => {
     if (typeof ack !== 'function') return;
     const user = socket.data.user;

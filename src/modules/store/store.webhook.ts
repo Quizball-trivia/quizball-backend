@@ -69,7 +69,7 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
           case 'checkout.session.completed':
           case 'checkout.session.async_payment_succeeded': {
             const session = event.data.object as Stripe.Checkout.Session;
-            // Reduced tier: the session only authorized the card; captured here for a reduced-tier card, else voided.
+            // Reduced tier: the session only authorized the card; captured here, or voided when it may not pay this price.
             if (session.metadata?.tier === 'reduced') {
               const captured = await realMoneyService.settleReducedTier(event, session);
               if (captured) await storeService.fulfillCheckout(session.id, captured.paymentIntentId, { id: event.id, type: event.type, session, captured });
@@ -91,7 +91,7 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
           case 'charge.refunded': {
             const charge = event.data.object as Stripe.Charge;
             const paymentIntentId = idOf(charge.payment_intent);
-            // A voided authorization (reduced tier, card from a standard-tier country) was never captured or paid.
+            // A voided authorization (reduced tier) was never captured or paid.
             if (!paymentIntentId || charge.captured === false) break;
             await realMoneyService.reconcileReversals(event, paymentIntentId);
             break;

@@ -1,4 +1,4 @@
-/** Analytics-only client declaration. Never use it for authorization. */
+/** Client declaration for analytics and for the shape of an answer. Never use it for authorization. */
 export const CLIENT_PLATFORM_HEADER = 'x-quizball-platform';
 export type ClientPlatform = 'web' | 'android' | 'ios' | 'unknown';
 

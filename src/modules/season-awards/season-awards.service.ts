@@ -5,7 +5,7 @@
  *   freeze   — the same read, stored once (season_award_runs + recaps + awards + team) in that one transaction.
  *   approve  — the owner's sign-off: `--approve <digest>` must equal the frozen digest (recomputed from the stored rows).
  *   grant    — per member, in one transaction under their row lock: the season badge, each award's title, the frames,
- *              the final tier's stamp + frame; a receipt per reward. Resumable; a rerun writes nothing.
+ *              the final tier's stamp; a receipt per reward. Resumable; a rerun writes nothing.
  *   publish  — the API starts showing the recap: opens now, closes after RECAP_DAYS.
  * The season's window comes from the legacy ladder's reset batches: [reset of season n−1, reset of season n). The
  * reset of season n must be complete (it archives the final standings this reads).
@@ -14,7 +14,7 @@ import { dbPoolStats, sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { badgesMode } from '../badges/badges.definitions.js';
 import { badgesRepo } from '../badges/badges.repo.js';
-import { SEASON_TIER_BADGE, grantEarnedItemInTx, seasonTierKey } from '../items/items.grants.js';
+import { SEASON_TIER_BADGE, grantEarnedItemInTx } from '../items/items.grants.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
 import { AWARD_BY_KEY, SEASON_AWARDS_RULES_VERSION, computeSeason, digestOf, itemSlug, titleScope, type AwardRow, type Recap, type SeasonResult } from './season-awards.rules.js';
 import { MEMBER_SQL as GRANT_ELIGIBLE_SQL, readSeason } from './season-awards.sources.js';
@@ -27,7 +27,7 @@ export const SEASON_BADGE = 'season_member';
 export const SEASON_TITLE_BADGE = 'season_title';
 
 export class SeasonAwardsRefused extends Error {
-  constructor(readonly code: 'not_closed' | 'not_migrated' | 'frozen' | 'not_frozen' | 'digest' | 'not_approved' | 'not_granted' | 'flags_off' | 'catalogue', message: string) {
+  constructor(readonly code: 'not_closed' | 'not_migrated' | 'frozen' | 'not_frozen' | 'digest' | 'not_approved' | 'not_granted' | 'flags_off' | 'catalogue' | 'rules', message: string) {
     super(message);
   }
 }
@@ -136,9 +136,16 @@ export interface RunRow {
   approved_digest: string | null; approved_at: Date | null; granted_at: Date | null; published_at: Date | null; opens_at: Date | null; closes_at: Date | null;
 }
 
+/** What a digest pays out depends on the rules that read it: approved under one version, it is never paid under another. */
+function assertCurrentRules(run: RunRow): void {
+  if (run.rules_version === SEASON_AWARDS_RULES_VERSION) return;
+  throw new SeasonAwardsRefused('rules', `Season ${run.season} was frozen under awards rules v${run.rules_version}; this code pays v${SEASON_AWARDS_RULES_VERSION}. Nothing approved or granted: it needs a new freeze and approval`);
+}
+
 export async function approveSeason(season: number, digest: string): Promise<void> {
   await migrated();
   const { run, digest: recomputed } = await storedResult(season);
+  assertCurrentRules(run);
   if (recomputed !== run.digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches its digest; nothing approved`);
   if (run.digest !== digest) throw new SeasonAwardsRefused('digest', `Digest does not match the frozen result of season ${season} (frozen: ${run.digest})`);
   await sql`UPDATE season_award_runs SET approved_digest = ${digest}, approved_at = now() WHERE season = ${season} AND digest = ${digest}`;
@@ -157,10 +164,8 @@ export function rewardsOf(season: number, recap: Pick<Recap, 'tier'>, awards: Aw
     }
   }
   const grade = recap.tier ? TIER_NAMES.indexOf(recap.tier as (typeof TIER_NAMES)[number]) + 1 : 0;
-  if (grade >= 1) {
-    out.push({ key: 'tier', kind: 'tier', grade });
-    out.push({ key: `item:avatar_frame_season_${seasonTierKey(grade)}`, kind: 'item', slug: `avatar_frame_season_${seasonTierKey(grade)}` });
-  }
+  // The final tier is stamped; it earns no frame (frames are not tied to rank, owner 2026-12-20).
+  if (grade >= 1) out.push({ key: 'tier', kind: 'tier', grade });
   return out;
 }
 
@@ -202,7 +207,7 @@ export async function grantMemberInTx(tx: TransactionSql, season: number, userId
     }
   }
   // The recap reveals these rewards: the ordinary unlock notices they created are marked seen, so nothing plays twice.
-  // An item a badge grant hands over by itself (e.g. the tier frame) carries the source `grant:<grant id>`.
+  // An item a badge grant hands over by itself carries the source `grant:<grant id>`.
   itemRefs.push(...grantIds.map((id) => `grant:${id}`));
   if (grantIds.length || itemRefs.length) {
     await q`
@@ -217,6 +222,7 @@ export async function grantSeason(season: number, opts: { limit?: number; concur
   await migrated();
   if (badgesMode() === 'off') throw new SeasonAwardsRefused('flags_off', 'SEASON3_BADGES_ENABLED is off: the badges and titles would not be written');
   const { result, digest, run } = await storedResult(season);
+  assertCurrentRules(run);
   if (run.approved_digest !== run.digest) throw new SeasonAwardsRefused('not_approved', `Season ${season} is not approved (run with --approve ${run.digest} after checking the list)`);
   if (digest !== run.approved_digest) throw new SeasonAwardsRefused('digest', `The frozen result of season ${season} no longer matches the approved digest; nothing granted`);
 

@@ -196,6 +196,7 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
     refusal: engine.refusal ? (state, content, round, text) => engine.refusal!(state.game, content, round, text) : undefined,
     gaps: engine.gaps ? (before, after, content, seat, command) => engine.gaps!(before.game, after.game, content, seat, command) : undefined,
     categoryStats: engine.categoryStats ? (state) => engine.categoryStats!(state.game) : undefined,
+    itemAnswers: engine.itemAnswers ? (state) => engine.itemAnswers!(state.game) : undefined,
     badgeFacts: engine.badgeFacts ? (state) => engine.badgeFacts!(state.game) : undefined,
   };
 }

@@ -35,6 +35,7 @@ import type {
   DirectorChatQuery,
 } from './hq.schemas.js';
 import { getTableDerbyDashboard } from '../partner-stats/index.js';
+import { hqMoneyService, type MoneyQuery, type PurchasesQuery } from '../hq-money/index.js';
 
 // Admin controller for the CMS "HQ" section. Thin HTTP ↔ service layer.
 const id = (req: Request) => (req.validated.params as IdParam).id;
@@ -112,6 +113,17 @@ export const hqController = {
   /** Table Derby's dashboard for HQ → Partners: integers per Tbilisi day only, read from partner_daily_stats. */
   async tableDerby(_req: Request, res: Response): Promise<void> {
     res.json(await getTableDerbyDashboard());
+  },
+  /** Real-money sales (HQ → Money): who bought what, from our own records. */
+  async money(req: Request, res: Response): Promise<void> {
+    res.json(await hqMoneyService.sales(req.validated.query as MoneyQuery));
+  },
+  async moneyPurchases(req: Request, res: Response): Promise<void> {
+    res.json(await hqMoneyService.purchases(req.validated.query as PurchasesQuery));
+  },
+  /** Balance, payouts and fees, read from Stripe. */
+  async moneyStripe(req: Request, res: Response): Promise<void> {
+    res.json(await hqMoneyService.stripe(req.validated.query as MoneyQuery));
   },
   async posthog(req: Request, res: Response): Promise<void> {
     const { days, fresh } = req.validated.query as AnalyticsQuery;

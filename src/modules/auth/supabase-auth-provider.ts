@@ -24,6 +24,8 @@ const INTROSPECTION_CACHE_MAX_ENTRIES = 5000;
 const INTROSPECTION_DEADLINE_MS = 5_000;
 const INTROSPECTION_FIRST_ATTEMPT_MS = 2_500;
 const JWKS_DEADLINE_MS = 2_500;
+const FREEZE_LATE_MS = 50;
+const FREEZE_GRACE_MS = 250;
 
 type IntrospectedUser = {
   id?: string;
@@ -48,11 +50,17 @@ class BudgetExceededError extends Error {
 async function withinBudget<T>(budgetMs: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
+  const endsAt = performance.now() + budgetMs;
   const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
+    const expire = () => {
       const error = new BudgetExceededError(budgetMs);
       reject(error);
       controller.abort(error);
+    };
+    timer = setTimeout(() => {
+      // After a freeze Node runs overdue timers before it reads answers that already arrived.
+      if (performance.now() - endsAt < FREEZE_LATE_MS) expire();
+      else timer = setTimeout(expire, FREEZE_GRACE_MS);
     }, budgetMs);
   });
   try {
@@ -237,6 +245,7 @@ export class SupabaseAuthProvider implements AuthProvider {
     return withSpan('auth.verify_token.jwks', {
       'quizball.auth_provider': 'supabase',
     }, async () => {
+      let stage = 'keys';
       try {
         // One budget for the key download and the session query, so the fallback still answers in time.
         const { payload, subject } = await withinBudget(JWKS_DEADLINE_MS, async () => {
@@ -249,6 +258,7 @@ export class SupabaseAuthProvider implements AuthProvider {
           const subject = payload.sub;
           if (!subject || typeof subject !== 'string') throw new AuthenticationError('Invalid subject');
           if (checkSession) {
+            stage = 'session';
             const { sessionActive } = await import('./jwks-session.js');
             if (!await sessionActive(subject, payload.session_id)) throw new AuthenticationError('Invalid session');
           }
@@ -267,7 +277,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         if (error instanceof AuthenticationError) throw error;
         const code = (error as { code?: string } | null)?.code;
         if (!code || !INVALID_TOKEN_CODES.has(code)) {
-          logger.warn({ code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
+          logger.warn({ stage, code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
           throw authUnavailable();
         }
         throw new AuthenticationError('Invalid or expired token');

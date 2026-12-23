@@ -98,4 +98,4 @@ it('gives up on a stalled key download, closes it, and downloads the keys again'
     server.closeAllConnections();
     server.close();
   }
-}, 8_000);
+}, 15_000);

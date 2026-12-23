@@ -1,5 +1,8 @@
 import { rejected } from '../daily/daily.errors.js';
-import type { DayBoard, PublicRunState, RunFlip, RunState } from './codenames.types.js';
+import type { DayBoard, DayKind, PublicRunState, RunFlip, RunState } from './codenames.types.js';
+
+/** What the rules need of a board, picture or word: whose each card is and how many cards each clue means. */
+export interface RulesBoard { cards: ReadonlyArray<{ kind: DayKind }>; clues: ReadonlyArray<{ count: number }> }
 
 /**
  * The daily board, pure: the bot gives the day's clues in order; you flip cards. Your card lets you go on (up to the
@@ -14,15 +17,15 @@ export const found = (s: RunState) => s.flips.filter((f) => f.kind === 'mine').l
 export const misses = (s: RunState) => s.flips.filter((f) => f.kind !== 'mine').length;
 /** Your cards on every board (a finished run whose day was corrected since has no board, but still had eight). */
 const MINE = 8;
-const total = (day: DayBoard | null) => (day ? day.cards.filter((c) => c.kind === 'mine').length : MINE);
-export const guessesLeft = (s: RunState, day: DayBoard) => (s.done ? 0 : day.clues[s.clue].count + 1 - onClue(s));
+const total = (day: RulesBoard | null) => (day ? day.cards.filter((c) => c.kind === 'mine').length : MINE);
+export const guessesLeft = (s: RunState, day: RulesBoard) => (s.done ? 0 : day.clues[s.clue].count + 1 - onClue(s));
 
-function nextClue(s: RunState, day: DayBoard): RunState {
+function nextClue(s: RunState, day: RulesBoard): RunState {
   const clue = s.clue + 1;
   return clue >= day.clues.length ? { ...s, done: true, end: 'clues' } : { ...s, clue };
 }
 
-export function flip(s: RunState, day: DayBoard, card: number): RunState {
+export function flip(s: RunState, day: RulesBoard, card: number): RunState {
   if (s.done) throw rejected('run_done');
   const target = day.cards[card];
   if (!target) throw rejected('unknown_card');
@@ -35,7 +38,7 @@ export function flip(s: RunState, day: DayBoard, card: number): RunState {
   return next;
 }
 
-export function stop(s: RunState, day: DayBoard): RunState {
+export function stop(s: RunState, day: RulesBoard): RunState {
   if (s.done) throw rejected('run_done');
   if (onClue(s) === 0) throw rejected('no_flip');
   return nextClue(s, day);

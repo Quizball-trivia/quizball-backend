@@ -24,10 +24,10 @@ function replyLimitMs(text: string): number | undefined {
  *
  * Supavisor hands a server back at its first idle answer and drops what follows, so a statement sent behind another one
  * waits forever (production 2026-12-23, Table Derby 2026-09-30). `pool_pipelining: false` never sends one; a
- * transaction's own statements still travel together. `reply_watch` covers a reply lost any other way: the database
- * ends a statement at 30 s (the role's and every transaction's limit), so a connection silent for longer than
- * DB_REPLY_TIMEOUT_MS is dropped, its callers get CONNECTION_CLOSED (never replayed: a lost COMMIT may have happened)
- * and the pool opens a new one.
+ * transaction's own statements still travel together. `reply_watch` covers a reply lost any other way: a statement waits
+ * at most 60 s for a server and runs at most 30 s (the role's limit, unless its transaction sets another), so a
+ * connection silent for longer than DB_REPLY_TIMEOUT_MS is dropped, its callers get CONNECTION_CLOSED (never replayed:
+ * a lost COMMIT may have happened) and the pool opens a new one.
  */
 export const DRIVER_SAFETY: object = {
   pool_pipelining: false,

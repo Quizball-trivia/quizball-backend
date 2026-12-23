@@ -26,7 +26,7 @@ import {
   BLUFF_FAKES,
 } from './zoneMatch.cards.js';
 import { ENERGY_MAX, ENERGY_START, RULES } from './zoneMatch.playtest.js';
-import { answerPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTiebreak, shootoutWinner, type Kick, type ShootoutDecider } from './zoneMatch.shootout.js';
+import { kickPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTiebreak, shootoutWinner, type Kick, type ShootoutDecider } from './zoneMatch.shootout.js';
 
 // ── Timings ──────────────────────────────────────────────────────────────────
 
@@ -54,12 +54,14 @@ export const CARD_PICK_MS = 8000;
 /** Face-up cards: long enough to read what each one does to you. */
 export const CARD_REVEAL_MS = 4500;
 export const HOME_PICK_MS = 6000;
+/** The question alone on the sheet, before its four answers show and the clock starts. */
+export const MCQ_READ_MS = 2_000;
 export const MCQ_MS = 7_000;
 /** Penalty shootout: the countdown, the points' bar battle, the kick (the 3D shot plays it), the final result. */
 export const SHOOTOUT_INTRO_MS = 3600;
-export const SHOOTOUT_BATTLE_MS = 4200;
+export const SHOOTOUT_BATTLE_MS = 1800;
 export const SHOOTOUT_KICK_MS = 3000;
-export const SHOOTOUT_DONE_MS = 3200;
+export const SHOOTOUT_DONE_MS = 600;
 /** Who picked what, before anything else moves. */
 export const MCQ_REVEAL_MS = 3000;
 /** With REASON_MS: the move (at most MOVE_S, zoneMatch3d.director) and a beat to read the result card. */
@@ -121,6 +123,7 @@ export interface Mcq {
   answeredAt: Record<DuelSide, number | null>;
   /** Wrong answers already used up by Second Ball. */
   firstMiss: Record<DuelSide, number | null>;
+  /** When the answers show and the clock starts: the question alone is up for MCQ_READ_MS before it. */
   startedAt: number;
   deadline: number;
   /** Options hidden by each side's 50/50. */
@@ -815,8 +818,8 @@ function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 
       answers: both(null),
       answeredAt: both(null),
       firstMiss: both(null),
-      startedAt: now,
-      deadline: now + MCQ_MS,
+      startedAt: now + MCQ_READ_MS,
+      deadline: now + MCQ_READ_MS + MCQ_MS,
       hidden: both([]),
       hiddenAt: both(null),
     },
@@ -867,8 +870,8 @@ function advanceShootout(s: MatchState, content: Content, now: number): MatchSta
       const mcq = s.mcq!;
       const shooter = s.possession.attacker;
       const timeOf = (side: DuelSide) => (mcq.answers[side] === mcq.question.correctIndex && mcq.answeredAt[side] !== null ? mcq.answeredAt[side]! - mcq.startedAt : null);
-      const pointsOf = (side: DuelSide) => answerPoints(timeOf(side) !== null, timeOf(side), questionMs(mcq));
-      const kick = resolveKick(shooter, { player: pointsOf('player'), opponent: pointsOf('opponent') }, { player: timeOf('player'), opponent: timeOf('opponent') });
+      const times = { player: timeOf('player'), opponent: timeOf('opponent') };
+      const kick = resolveKick(shooter, kickPoints(times, questionMs(mcq)), times);
       const kicks = [...so.kicks, kick];
       const keeper = otherZoneSide(shooter);
       const outcome: BattleOutcome =
@@ -1284,6 +1287,8 @@ export function reducer(s: MatchState, action: Action): MatchState {
       const mcq = s.mcq;
       if ((s.stage !== 'play' && s.stage !== 'shootout') || s.battleStep !== 'mcq' || !mcq || mcq.answers[action.side] !== null) return s;
       if (action.questionId !== undefined && action.questionId !== mcq.question.id) return s;
+      // The answers aren't showing yet.
+      if (action.now < mcq.startedAt) return s;
       // Time Wasting: their time ran out early.
       if (action.now > mcq.deadline - (mcq.squeeze?.[action.side] ?? 0)) return s;
       if (mcq.hidden[action.side].includes(action.index) || mcq.firstMiss[action.side] === action.index) return s;
@@ -1382,7 +1387,8 @@ export function reducer(s: MatchState, action: Action): MatchState {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
         // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
         const swapped = newMcq(paid, action.content, action.now);
-        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt } }, swapped.mcq!.deadline);
+        const deadline = action.now + MCQ_MS;
+        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline } }, deadline);
       }
       return paid;
     }

@@ -3,7 +3,7 @@
  * The penalty shootout that decides a drawn match, with Ranked 1.0's rules (backend `possession-resolution.ts`):
  * kicks alternate (the side that kicked off shoots first, the other keeps goal), both answer the same question, and the
  * kick is a goal when the shooter is right and the keeper wrong, or both are right and the shooter was faster (more
- * points). Level points is a save, both wrong a miss. Five kicks each, ending early once one side can't catch up; level
+ * points, see kickPoints). Exactly level is a save, both wrong a miss. Five kicks each, ending early once one side can't catch up; level
  * after that, sudden death in pairs until one scores and the other doesn't — at most SHOOTOUT_SUDDEN_DEATH_PAIRS of
  * them. Still level then, the side that answered right faster across the whole shootout wins. Pure.
  */
@@ -34,6 +34,22 @@ export function answerPoints(correct: boolean, timeMs: number | null, questionMs
   const clamped = Math.min(Math.max(timeMs, 0), questionMs);
   const remaining = Math.max(0, questionMs - Math.max(0, clamped - GRACE_MS));
   return Math.ceil(remaining / 1000) * 10;
+}
+
+/**
+ * Both sides' points for a kick from their right answers' times (null: wrong or none). Two right answers inside the
+ * same second still differ: the slower one gets a step less, so the numbers always say who was faster.
+ */
+export function kickPoints(timeMs: Record<DuelSide, number | null>, questionMs: number): Record<DuelSide, number> {
+  const points = {
+    player: answerPoints(timeMs.player !== null, timeMs.player, questionMs),
+    opponent: answerPoints(timeMs.opponent !== null, timeMs.opponent, questionMs),
+  };
+  if (timeMs.player === null || timeMs.opponent === null || timeMs.player === timeMs.opponent || points.player !== points.opponent) return points;
+  const faster: DuelSide = timeMs.player < timeMs.opponent ? 'player' : 'opponent';
+  if (points[faster] > 10) points[other(faster)] -= 10;
+  else points[faster] += 10;
+  return points;
 }
 
 /** One kick: who shot, and how it went given both answers' points. */

@@ -44,7 +44,7 @@ function play(s0: ZoneMatchState, answers: (seat: number, correct: boolean) => b
         // The view hides the right answer: a seat that "knows" uses the pack (as a test oracle only).
         const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
         const index = answers(seat, true) ? q.correctIndex : (q.correctIndex + 1) % 4;
-        const r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index }, now + 200 + seat * 100);
+        const r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index }, m.mcq.startedAt + 200 + seat * 100);
         if (!r.error) { s = r.state; acted = true; }
       } else if (m.numeric && !m.numeric.result && m.numeric.guesses.player.value === null) {
         const r = applyCommand(s, content, seat, { type: 'guess', key: m.numeric.key, value: 20 + seat }, now);
@@ -85,7 +85,7 @@ describe('zone match room engine', () => {
       s = tick(s, content, now);
     }
     expect(s.match.battleStep).toBe('mcq');
-    s = applyCommand(s, content, 1, { type: 'answer', key: s.match.mcq!.key, index: 2 }, now + 100).state;
+    s = applyCommand(s, content, 1, { type: 'answer', key: s.match.mcq!.key, index: 2 }, s.match.mcq!.startedAt + 100).state;
     for (const seat of [0, 1]) {
       const v = viewOf(s, content, seat, 'en');
       expect(v.match.mcq!.answers.opponent).toBeNull();
@@ -210,6 +210,16 @@ describe('zone match room engine: Kick Off', () => {
     const m = s.match;
     const used = applyCommand(s, content, 0, { type: 'live', duel: m.duelNo, key: m.mcq!.key, card: 'fifty-fifty' }, now + 100);
     expect(used.error).toBeDefined();
-    expect(applyCommand(s, content, 0, { type: 'answer', key: m.mcq!.key, index: 0 }, now + 200).error).toBeUndefined();
+    expect(applyCommand(s, content, 0, { type: 'answer', key: m.mcq!.key, index: 0 }, m.mcq!.startedAt + 200).error).toBeUndefined();
+  });
+
+  it('gives two seconds to read the question, then the whole seven to answer it', () => {
+    const { s, now } = toQuestion(startMatch(2, content, 0));
+    const { key, startedAt, deadline } = s.match.mcq!;
+    expect([startedAt - now, deadline - startedAt]).toEqual([2_000, 7_000]);
+    expect(applyCommand(s, content, 0, { type: 'answer', key, index: 0 }, startedAt - 1).error).toBe('rejected');
+    expect(applyCommand(s, content, 0, { type: 'answer', key, index: 0 }, startedAt).error).toBeUndefined();
+    expect(applyCommand(s, content, 0, { type: 'answer', key, index: 0 }, deadline).error).toBeUndefined();
+    expect(afterOutage(s, startedAt - 500)).toBe(s);
   });
 });

@@ -93,6 +93,8 @@ describe('a little-known footballer one letter from a much better-known right an
   it('still when the footballer of another square shares the right answer\'s very name', () => {
     names.twin = { playerId: 'twin', nameEn: 'Dorvo Luiz', nameKa: null };
     expect(resolve('Dorvo Luis', { board: ['star', 'twin'], near: ['minor'], renown: { twin: 60 } })).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    expect(resolve('Dorvo Luis', { board: ['star', 'twin'], near: ['minor'], aliases: [['twin', 'Luiz Dorvo']], renown: { twin: 60 } }))
+      .toMatchObject({ outcome: 'correct', playerId: 'star' });
   });
 
   it('never when only a published spelling of that footballer is as near, and credits nobody by such a spelling', () => {

@@ -19,6 +19,46 @@ const INVALID_TOKEN_CODES = new Set([
 
 const INTROSPECTION_CACHE_MAX_TTL_MS = 60_000;
 const INTROSPECTION_CACHE_MAX_ENTRIES = 5000;
+const INTROSPECTION_DEADLINE_MS = 5_000;
+const INTROSPECTION_FIRST_ATTEMPT_MS = 2_500;
+
+type IntrospectedUser = {
+  id?: string;
+  email?: string;
+  phone?: string;
+  phone_confirmed_at?: string | null;
+  app_metadata?: Record<string, unknown>;
+  user_metadata?: Record<string, unknown>;
+};
+
+class BudgetExceededError extends Error {
+  constructor(budgetMs: number) {
+    super(`Timed out after ${budgetMs} ms`);
+    this.name = 'BudgetExceededError';
+  }
+}
+
+/**
+ * Settles within the budget even if the work ignores its abort signal. On Node 20 a signal made with
+ * AbortSignal.any() can be garbage-collected while a request is stalled, so its timeout never fires.
+ */
+async function withinBudget<T>(budgetMs: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new BudgetExceededError(budgetMs);
+      reject(error);
+      controller.abort(error);
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([work(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const authUnavailable = () => new AppError('Authentication service temporarily unavailable', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
 
 function normalizeOptionalText(value: unknown): string | undefined {
@@ -285,42 +325,40 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async (span) => {
       try {
-        // Retry a reset or stalled connection once for this read-only GET.
-        // Share the original deadline. Never replay a refresh or OTP request.
-        const deadline = AbortSignal.timeout(5_000);
-        const firstAttempt = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
-        const readUser = (signal: AbortSignal) => fetch(`${this.baseUrl}/auth/v1/user`, {
-          signal,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            apikey: this.anonKey,
-          },
+        // Retry a reset or stalled read once for this read-only GET, inside one shared deadline.
+        // Never replay a refresh or OTP request.
+        const endsAt = performance.now() + INTROSPECTION_DEADLINE_MS;
+        const readUser = (budgetMs: number) => withinBudget(budgetMs, async (signal) => {
+          const response = await fetch(`${this.baseUrl}/auth/v1/user`, {
+            signal,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              apikey: this.anonKey,
+            },
+          });
+          if (response.ok) return { ok: true as const, status: response.status, user: (await response.json()) as IntrospectedUser };
+          await response.body?.cancel().catch(() => undefined);
+          return { ok: false as const, status: response.status };
         });
 
-        const response = await readUser(firstAttempt).catch((error: unknown) => {
+        const result = await readUser(INTROSPECTION_FIRST_ATTEMPT_MS).catch((error: unknown) => {
           const failure = error as { code?: string; cause?: { code?: string } };
-          const code = failure?.cause?.code ?? failure?.code;
-          if (deadline.aborted || (!firstAttempt.aborted && code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
-          logger.warn({ code: firstAttempt.aborted ? 'TIMEOUT' : code }, 'Retrying interrupted token introspection');
-          return readUser(deadline);
+          const timedOut = error instanceof BudgetExceededError;
+          const code = timedOut ? 'TIMEOUT' : failure?.cause?.code ?? failure?.code;
+          const remainingMs = endsAt - performance.now();
+          if (remainingMs <= 0 || (!timedOut && code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
+          logger.warn({ code }, 'Retrying interrupted token introspection');
+          return readUser(remainingMs);
         });
-        span.setAttribute('http.response.status_code', response.status);
-        if (!response.ok) {
-          await response.body?.cancel().catch(() => undefined);
-          logger.warn({ status: response.status }, 'Token introspection failed');
-          if (response.status === 429 || response.status === 408 || response.status >= 500) throw authUnavailable();
+        const { status } = result;
+        span.setAttribute('http.response.status_code', status);
+        if (!result.ok) {
+          logger.warn({ status }, 'Token introspection failed');
+          if (status === 429 || status === 408 || status >= 500) throw authUnavailable();
           throw new AuthenticationError('Invalid or expired token');
         }
 
-        const user = (await response.json()) as {
-          id?: string;
-          email?: string;
-          phone?: string;
-          phone_confirmed_at?: string | null;
-          app_metadata?: Record<string, unknown>;
-          user_metadata?: Record<string, unknown>;
-        };
-
+        const { user } = result;
         if (!user.id) {
           throw new AuthenticationError('Invalid token: no user ID');
         }

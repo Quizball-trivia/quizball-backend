@@ -1387,7 +1387,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
         // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
         const swapped = newMcq(paid, action.content, action.now);
-        const deadline = action.now + MCQ_MS;
+        const deadline = Math.max(action.now, mcq.startedAt) + MCQ_MS;
         return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline } }, deadline);
       }
       return paid;

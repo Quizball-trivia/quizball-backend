@@ -1,3 +1,4 @@
+import { foldArabic } from '../../../lib/arabic-fold.js';
 /**
  * The classic dailies' answer matching, ported 1:1 from the web (frontend `src/lib/answerMatching.ts` and
  * `src/features/mini-games/lib/matching.ts`): the browser judged these games until Season 3, so the server judges them
@@ -13,7 +14,7 @@ interface Match {
 }
 
 export function normalizeAnswer(value: string): string {
-  return value
+  return foldArabic(value)
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')

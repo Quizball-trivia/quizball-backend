@@ -1,3 +1,4 @@
+import { foldArabic } from '../lib/arabic-fold.js';
 import type { MatchQuestionEvaluation } from '../modules/matches/matches.service.js';
 import { foldLatin } from '../lib/latin-fold.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../modules/footballers/footballers.names.js';
@@ -27,7 +28,7 @@ interface CountdownCandidate {
 }
 
 export function normalizeAnswer(value: string): string {
-  return foldLatin(value
+  return foldLatin(foldArabic(value)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase())

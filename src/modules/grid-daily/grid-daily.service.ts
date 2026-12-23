@@ -36,7 +36,7 @@ export interface GridDailyDeps {
   pinJudgeVersion?: (input: { boardId: string; runId: string }) => Promise<string | null>;
   samples: (boardId: string, perCell: number) => Promise<ReviewResponse['samples']>;
   /** What a refused name was, read the way the guess was judged; null when the square accepts it (nothing to report). */
-  refusal: (input: { boardId: string; cellIndex: number; text: string; judgeVersionId?: string | null }) => Promise<{ recognizedPlayerId: string | null } | null>;
+  refusal: (input: { boardId: string; cellIndex: number; text: string; usedPlayerIds?: readonly string[]; judgeVersionId?: string | null }) => Promise<{ recognizedPlayerId: string | null } | null>;
   reports: Pick<typeof wordgameReportsService, 'file'>;
   /** Diagnostics only: how a refused name was read (content-gap log). */
   diagnose?: (input: { boardId: string; cellIndex: number; text: string; usedPlayerIds?: readonly string[]; judgeVersionId?: string | null }) => Promise<{ reason: string; playerId: string | null; candidatePlayerIds: string[]; revision: string }>;
@@ -159,7 +159,9 @@ export function createGridDailyService(deps: GridDailyDeps) {
         if (!state.boardId || (state.startedAt === null && !state.done)) return;
         const ownRun = await deps.repo.getRun(player, input.day);
         const judgeVersionId = ownRun?.id === current.run.id ? ownRun.state.jv ?? null : null;
-        const refusal = await deps.refusal({ boardId: state.boardId, cellIndex: input.cellIndex, text: input.text, ...(judgeVersionId && { judgeVersionId }) });
+        // Read with the footballers already placed, as the guess was: one of them can be why the name was refused.
+        const usedPlayerIds = state.cells.flatMap((cell) => (cell ? [cell.playerId] : []));
+        const refusal = await deps.refusal({ boardId: state.boardId, cellIndex: input.cellIndex, text: input.text, usedPlayerIds, ...(judgeVersionId && { judgeVersionId }) });
         if (!refusal) return;
         const board = await deps.board(state.boardId);
         const row = board.rows[Math.floor(input.cellIndex / 3)];

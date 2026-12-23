@@ -478,28 +478,38 @@ export function resolveFootballGridAnswer(input: {
     const { renown } = input;
     if (!renown || input.exactOnly || input.universe?.pending?.() || matchKey.length < SLIP_MIN_LENGTH) return [];
     const renownOf = (alias: FootballGridAliasRecord): number => renown.get(alias.playerId) ?? 0;
-    // Everybody outside the square whom the text names counts, however he is spelt: one well-known footballer among them and it stands as typed.
+    // Everybody outside the square whom the text names, in any spelling: one well-known man among them and it stands as typed.
     const known = Math.max(0, ...[...folded, ...inOtherOrders()].filter((alias) => !validRank.has(alias.playerId)).map(renownOf));
     if (known > LITTLE_KNOWN) return [];
     const texts = [matchKey, ...(matchKey.split(' ').length <= 3 ? otherWordOrders(matchKey) : [])];
     const names = input.boardPlayerNames ?? input.validPlayerNames;
+    const isWholeName = (alias: FootballGridAliasRecord): boolean => names.some((player) => player.playerId === alias.playerId
+      && [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
+        .some((name) => name && normalizeFootballGridAnswer(name) === alias.normalizedAlias));
     let distance = 1;
     let nearest: FootballGridAliasRecord[] = [];
     for (let length = Math.max(SLIP_MIN_LENGTH, matchKey.length - 1); length <= matchKey.length + 1; length += 1) {
-      for (const [key, entries] of indexes[1].byLength.get(length) ?? []) {
-        const away = Math.min(...texts.map((text) => slipDistance(text, key)));
-        if (away > distance) continue;
-        // Whole names only: a surname alone sits one letter from too many other footballers.
-        const whole = entries.map((entry) => entry.alias).filter((alias) => renownOf(alias) > LITTLE_KNOWN && names.some((player) =>
-          player.playerId === alias.playerId && [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
-            .some((name) => name && normalizeFootballGridAnswer(name) === alias.normalizedAlias)));
-        if (whole.length === 0) continue;
-        nearest = away < distance ? whole : [...nearest, ...whole];
-        distance = away;
+      for (const [source, index] of indexes.entries()) {
+        for (const [key, entries] of index.byLength.get(length) ?? []) {
+          const away = Math.min(...texts.map((text) => slipDistance(text, key)));
+          if (away > distance) continue;
+          const near = entries.map((entry) => entry.alias).filter((alias) => (validRank.has(alias.playerId)
+            // Whole names only: a surname alone sits one letter from too many other footballers.
+            ? source === 1 && (away === 0 || renownOf(alias) > LITTLE_KNOWN) && isWholeName(alias)
+            // Of the board's other footballers any published spelling counts, to stop the credit.
+            : renownOf(alias) > LITTLE_KNOWN && (source === 0 || isWholeName(alias))));
+          if (near.length === 0) continue;
+          nearest = away < distance ? near : [...nearest, ...near];
+          distance = away;
+        }
       }
     }
-    // As for any typo: a footballer of another square just as near may be the one meant.
-    return nearest.every((alias) => validRank.has(alias.playerId)) ? nearest.filter((alias) => renownOf(alias) >= 2 * known) : [];
+    // As for any typo: a footballer of another square just as near may be the one meant. One of the very same name is
+    // no other reading: there the square decides.
+    const listed = nearest.filter((alias) => validRank.has(alias.playerId));
+    const listedNames = new Set(listed.map((alias) => footballGridMatchKey(alias.normalizedAlias)));
+    if (nearest.some((alias) => !listedNames.has(footballGridMatchKey(alias.normalizedAlias)))) return [];
+    return distance === 0 ? listed : listed.filter((alias) => renownOf(alias) >= 2 * known);
   };
   const identify = (named: FootballGridAliasRecord[], method: Method): FootballGridResolvedAnswer => {
     const read = classify(named, method);

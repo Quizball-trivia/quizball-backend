@@ -26,12 +26,14 @@ const universeOf = (ids: string[]) => footballGridNameUniverse([new Map(ids.map(
   id: `a:${id}`, playerId: id, alias: outside[id], normalizedAlias: normalizeFootballGridAnswer(outside[id]), locale: 'en', acceptancePolicy: 'exact',
 }]]))]);
 
-const resolve = (text: string, input: { valid?: string[]; board?: string[]; used?: string[]; near?: string[]; renown?: Record<string, number> | null; pending?: boolean; exactOnly?: boolean } = {}) => {
+const resolve = (text: string, input: { valid?: string[]; board?: string[]; used?: string[]; near?: string[]; aliases?: Array<[string, string]>; renown?: Record<string, number> | null; pending?: boolean; exactOnly?: boolean } = {}) => {
   const valid = input.valid ?? ['star'];
   const board = input.board ?? valid;
+  const aliases = (input.aliases ?? []).map(([playerId, alias]): FootballGridAliasRecord => ({
+    id: `b:${playerId}`, playerId, alias, normalizedAlias: normalizeFootballGridAnswer(alias), locale: 'en', acceptancePolicy: 'exact' }));
   const universe = universeOf(input.near ?? Object.keys(outside).filter((id) => !['namesake', 'folded', 'turned'].includes(id)));
   return resolveFootballGridAnswer({
-    submittedText: text, aliases: [], validPlayerIds: valid, boardPlayerIds: board, usedPlayerIds: input.used ?? [],
+    submittedText: text, aliases, validPlayerIds: valid, boardPlayerIds: board, usedPlayerIds: input.used ?? [],
     validPlayerNames: valid.map((id) => names[id]), boardPlayerNames: board.map((id) => names[id]),
     universe: input.pending ? { ...universe, pending: () => true } : universe,
     renown: input.renown === null ? undefined : new Map(Object.entries({ ...baseRenown, ...input.renown })), exactOnly: input.exactOnly,
@@ -88,6 +90,22 @@ describe('a little-known footballer one letter from a much better-known right an
     expect(resolve('Dorvo Luis', { board: ['star', 'rival'], near: ['minor'], renown: { rival: 2 } }).outcome).toBe('correct');
   });
 
+  it('still when the footballer of another square shares the right answer\'s very name', () => {
+    names.twin = { playerId: 'twin', nameEn: 'Dorvo Luiz', nameKa: null };
+    expect(resolve('Dorvo Luis', { board: ['star', 'twin'], near: ['minor'], renown: { twin: 60 } })).toMatchObject({ outcome: 'correct', playerId: 'star' });
+  });
+
+  it('never when only a published spelling of that footballer is as near, and credits nobody by such a spelling', () => {
+    names.long = { playerId: 'long', nameEn: 'Dorvo Luit Santeros', nameKa: null };
+    const aliases: Array<[string, string]> = [['long', 'Dorvo Luit']];
+    expect(resolve('Dorvo Luis', { board: ['star', 'long'], near: ['minor'], aliases, renown: { long: 60 } }).outcome).toBe('wrong');
+    expect(resolve('Dorvo Luis', { valid: ['long'], near: ['minor'], aliases, renown: { long: 60 } }).outcome).toBe('wrong');
+  });
+
+  it('takes a listed footballer of that very name in another letter, however little known', () => {
+    expect(resolve('Dorvo Luis', { valid: ['star', 'close'], near: ['minor'], renown: { close: 2 } })).toMatchObject({ outcome: 'correct', playerId: 'close' });
+  });
+
   it('takes the nearest right answer, not the best known', () => {
     expect(resolve('Dorvo Luis', { valid: ['star', 'close'], near: ['minor'], renown: { close: 15 } })).toMatchObject({ outcome: 'correct', playerId: 'close' });
   });
@@ -106,6 +124,8 @@ describe('a little-known footballer one letter from a much better-known right an
   it('works in training and daily games too', () => {
     const content = { aliases: [], validPlayerIdsByCell: new Map([[0, ['star']]]), boardPlayerIds: ['star'], boardPlayerNames: [names.star],
       namesById: new Map([['star', { ...names.star, imageUrl: null }]]), universe: universeOf(['minor']), renown: new Map(Object.entries(baseRenown)) };
-    expect(resolveInCell(content as unknown as Parameters<typeof resolveInCell>[0], 0, 'Dorvo Luis')).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    const read = (used?: string[]) => resolveInCell(content as unknown as Parameters<typeof resolveInCell>[0], 0, 'Dorvo Luis', used);
+    expect(read()).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    expect(read(['star']).outcome).toBe('wrong');
   });
 });

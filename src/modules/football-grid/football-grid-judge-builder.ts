@@ -164,9 +164,11 @@ export function takenBackRecords(playerId: string, before: ReadonlyMap<string, s
   return { all: [...all], keep: [...new Set([...all].map((id) => now.get(id) ?? id))] };
 }
 
+const NOT_A_SENIOR_CLUB = /\b(?:national|under[- ]?\d+|u-?\d{2}|youth|academy|legends|against|versus|vs?)\b/i;
+
 function namesTimeTogether(detail: string): boolean {
-  const day = /^shared (?:friendly|training|squad) on (\d{4}-\d{2}-\d{2}) for club [^,]+, https:\/\/[^\s/]+\.[^\s/]+\/\S+$/.exec(detail)?.[1];
-  if (day) return day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
+  const [, day, club = ''] = /^shared (?:friendly|training|squad) on (\d{4}-\d{2}-\d{2}) for club (\S[^,]{0,39}), https:\/\/[^\s/]+\.[^\s/]+\/\S+$/.exec(detail) ?? [];
+  if (day) return !NOT_A_SENIOR_CLUB.test(club) && day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
   if (/^shared [1-9]\d* club season\(s\), e\.g\. club \S+ in \d{4}$/.test(detail)) return true;
   const spell = /^both at .+ (\d{4})-(\d{4}), [1-9]\d*\+ league games each$/.exec(detail);
   return spell !== null && Number(spell[2]) > Number(spell[1]);

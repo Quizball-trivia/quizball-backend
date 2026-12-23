@@ -353,7 +353,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const spelled = TEAM_KINDS.has(kind) ? [] : key.split(' ');
     for (const at of spelled.length > 1 ? new Set([1, spelled.length - 1]) : []) {
       const turned = names.get([...spelled.slice(at), ...spelled.slice(0, at)].join(' '));
-      if (turned) return { tier: 'held', holders: turned };
+      // Not when it is a slip from somebody far better known ("Simon Davi" is Simon Davis, not Davi Simon).
+      const top = turned ? Math.max(...turned.map((i) => all[i].fame)) : 0;
+      const slip = found?.tier === 'near' && [...found.near].some((i) => all[i].fame >= MISSPELT_MIN_FAME && all[i].fame * DOMINANT_RATIO >= top);
+      if (turned && !slip) return { tier: 'held', holders: turned };
     }
     const stripped = stripFiller(key);
     const again = stripped ? lookupKey(stripped, stripped, veto) : null;
@@ -382,8 +385,9 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       const others = kind === 'player' && tailHolders(text).some((eid) => !surnames.has(surnameOf(all[byEid.get(eid)!].name)));
       if (nearest.length > 0 && !others) {
         const identity = decide(nearest);
-        // Written just as it sounds it is his surname, so a listed namesake has it too, as in Latin.
-        return { identity, held: heard[0].cost === 0 && identity.kind === 'entity' ? nearest.map((i) => all[i].eid) : [], nearby: [], veto };
+        // One man is meant, by a name his namesakes have too: a listed one of them counts, as in Latin.
+        const form = identity.kind === 'entity' ? heard.find((man) => all[man.i].eid === identity.eid)!.form : '';
+        return { identity, held: form ? (words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
       }
     }
     if (found.tier === 'held') return { identity: decide(found.holders), held: [...new Set(found.holders)].map((i) => all[i].eid), nearby: [], veto };

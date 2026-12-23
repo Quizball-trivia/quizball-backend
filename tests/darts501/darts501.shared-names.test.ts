@@ -288,9 +288,16 @@ describe('Darts 501: a short Latin typo with one dominant near spelling reads as
   });
 
   it('a Georgian surname by sound is a listed namesake\'s too, as in Latin', () => {
-    const family = buildDirectory('player', 'rel', [N('uri', 'Uri Tellok', 60), N('ben', 'Ben Tellok', 20)]);
-    const board = (entries: Array<[string, number]>): Board => ({ directory: family, coverage: new Set(['uri', 'ben']), entries: new Map(entries) });
-    for (const text of ['Tellok', 'ტელოკი']) expect(read(board([['ben', 14]]), text), text).toMatchObject({ free: false, verdict: 'score', eid: 'ben' });
+    for (const fame of [25, 15]) {
+      const family = buildDirectory('player', 'rel', [N('uri', 'Uri Tellok', 60), N('ben', 'Ben Tellok', fame)]);
+      const board = (entries: Array<[string, number]>): Board => ({ directory: family, coverage: new Set(['uri', 'ben']), entries: new Map(entries) });
+      for (const text of ['Tellok', 'ტელოკი', 'ტელოყი']) expect(read(board([['ben', 14]]), text), text).toMatchObject({ free: false, verdict: 'score', eid: 'ben' });
+    }
+  });
+
+  it('a slip in a famous man\'s name is not a little-known one typed surname first', () => {
+    const swap = buildDirectory('player', 'rel', [N('davis', 'Simon Davis', 30), N('simon', 'Davi Simon', 2)]);
+    expect(read({ directory: swap, coverage: new Set(['davis', 'simon']), entries: new Map([['davis', 9]]) }, 'Simon Davi')).toMatchObject({ verdict: 'score', eid: 'davis' });
   });
 
   it('never the sound of one man when it is another man\'s surname on file', () => {

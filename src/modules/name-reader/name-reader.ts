@@ -220,16 +220,16 @@ function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex
  */
 const identity = (names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> => {
   if (entry.pid) return new Set([entry.pid]);
-  const shown = entry.names.filter((name) => scriptOf(name) === 'latin').map(normalizeAnswer);
-  const full = new Set(shown.filter((name) => name.includes(' ') && !emptyWord(name.slice(0, name.indexOf(' ')))));
+  const shown = entry.names.filter((name) => scriptOf(name) === 'latin' && normalizeAnswer(name));
+  const full = shown.filter((name) => { const words = normalizeAnswer(name).split(' '); return words.length > 1 && !emptyWord(words[0]); });
   // One word says who he is only when it is all of a footballer's name.
-  const alone = full.size === 0 ? new Set(shown) : full;
+  const alone = full.length === 0 ? shown : full;
   const called = [...holdersOf(names, alone)];
   // (Also the other way round: "Min-jae Varn", "Varn Min-jae".)
-  const spelled = new Set([...alone].map(sorted));
+  const spelled = new Set(alone.map((name) => sorted(normalizeAnswer(name))));
   const exactly = called.filter((pid) => spelled.has(sorted(normalizeAnswer(names.player?.(pid)?.name ?? ''))));
   if (exactly.length > 0) return new Set(exactly);
-  if (full.size > 0 && called.length > 0) return new Set(called);
+  if (full.length > 0 && called.length > 0) return new Set(called);
   const forms = [...entry.names, ...(entry.aliases ?? [])];
   const script = scriptOf(text);
   const inScript = script === 'latin' || forms.some((form) => scriptOf(form) === script && form.trim().includes(' '));
@@ -292,7 +292,7 @@ function listedAs(list: NameList, names: FootballerNames, text: string): Map<str
     const meant = [...identity(names, text, entry)];
     const best = fameOf(names, meant);
     // Listed by a surname alone, he is only the man it makes everybody think of; two men of one full name are both him.
-    const sure = new Set(meant.map((pid) => normalizeAnswer(names.player?.(pid)?.name ?? ''))).size < 2;
+    const sure = new Set(meant.map((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? '')))).size < 2;
     const clear = sure || meant.filter((pid) => fameOf(names, [pid]) * 2 > best).length === 1;
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }

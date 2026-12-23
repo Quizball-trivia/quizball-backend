@@ -102,6 +102,7 @@ type FootballGridBoardAnswerContent = {
   checksum: string;
   /** Versioned matches: folded duplicate records (stub id -> canonical record). */
   canonicalOf?: ReadonlyMap<string, string>;
+  renown?: ReadonlyMap<string, number>;
 };
 const BOARD_ANSWER_CACHE_TTL_MS = 10 * 60_000;
 const BOARD_ANSWER_CACHE_MAX_ENTRIES = 512;
@@ -228,6 +229,7 @@ function versionedAnswerContent(board: FootballGridJudgedBoard, settings: Footba
     boardPlayers: board.boardPlayers,
     checksum: board.checksum,
     canonicalOf: board.canonicalOf,
+    renown: board.renown,
   };
 }
 
@@ -492,6 +494,8 @@ async function liveChecked(
   const state = await footballGridRepo.loadState(leased.match_id);
   if (!state || state.players.some((player) => player.isBot && player.userId === leased.actor_user_id)) return resolution;
   const cellIndex = leased.cell_index!;
+  // Names a model or our records give are spelt as meant: one letter apart is another footballer there.
+  const asSpelt = { ...content, renown: undefined };
   const legal = (move: { outcome: 'correct' | 'wrong'; footballPlayerId: string | null }): boolean => {
     try {
       applyResolvedAnswer(state, { userId: leased.actor_user_id, expectedStateVersion: leased.expected_state_version, cellIndex, ...move, nowMs: Date.now() });
@@ -516,7 +520,7 @@ async function liveChecked(
     const finding = await findNamedFootballer({
       resolution, typed, actorUserId: leased.actor_user_id, judgeVersionId, row, column,
       isUsed: (id) => taken.has(canonical(id)),
-      judge: (name) => judgeAnswer(content, cellIndex, name, null, async () => used),
+      judge: (name) => judgeAnswer(asSpelt, cellIndex, name, null, async () => used),
       onRead: () => liveCheckReading(state, { actorUserId: leased.actor_user_id, cellIndex, typed }, until!),
     });
     if (!finding) return resolution;
@@ -538,7 +542,7 @@ async function liveChecked(
     sameFootballer: async (given) => {
       const name = nameJudged(given, found?.born ?? null);
       if (!name) return false;
-      const read = await judgeAnswer(content, cellIndex, name, null, async () => []);
+      const read = await judgeAnswer(asSpelt, cellIndex, name, null, async () => []);
       if (read.playerId) return read.playerId === checked;
       const { candidatePlayerIds, candidateCount, candidatesTruncated } = read.diagnostics;
       // Asked by his birth year, he may share his name; otherwise it must be his alone.

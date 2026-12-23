@@ -46,7 +46,7 @@ describe('daily grid: "think this is right?" reports', () => {
     const state = started();
     const { service, file, refuse, row } = setup(state);
     await service.report(member, { day: DAY, cellIndex: 0, text: 'Júlio Baptista' });
-    expect(refuse).toHaveBeenCalledWith({ boardId: BOARD, cellIndex: 0, text: 'Júlio Baptista' });
+    expect(refuse).toHaveBeenCalledWith({ boardId: BOARD, cellIndex: 0, text: 'Júlio Baptista', usedPlayerIds: [] });
     expect(file).toHaveBeenCalledWith(
       { game: 'grid_daily', source: 'daily', contextId: RUN, round: 0, reporter: { userId: 'user-a' } },
       { release: BOARD, subject: 'club:as-roma|league:la-liga', resolvedPid: 'baptista' },
@@ -56,6 +56,13 @@ describe('daily grid: "think this is right?" reports', () => {
     expect(row.state).toBe(state);
     expect(row.state.left).toBe(7);
     expect(row.state_version).toBe(3);
+  });
+
+  it('reads the name with the footballers already placed, as the guess was', async () => {
+    const placed = { playerId: 'star', name: 'Dorvo Luiz', nameKa: null, imageUrl: null } as unknown as Parameters<typeof rules.fill>[2];
+    const { service, refuse } = setup(rules.fill(started(), 4, placed, 3_000));
+    await service.report(member, { day: DAY, cellIndex: 0, text: 'Dorvo Luis' });
+    expect(refuse).toHaveBeenCalledWith(expect.objectContaining({ usedPlayerIds: ['star'] }));
   });
 
   it('drops a name the square accepts now, a run with no board shown yet, and a player with no run', async () => {

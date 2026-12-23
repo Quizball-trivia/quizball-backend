@@ -202,6 +202,7 @@ describe('teammate facts', () => {
     'shared friendly in 2011 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic', 'shared friendly on 2011-02-31 for club Vesper Athletic, https://news.example.com/a',
     'shared friendly on 2011-08-04 at Vesper, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, but one was away, https://news.example.com/a',
     'shared friendly on 2099-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 0000-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/',
+    ...['Vesper national team', 'Vesper U19', 'Vesper Under-21', 'Vesper Legends', 'Vesper against Lumen', ' '].map((club) => `shared friendly on 2011-08-04 for club ${club}, https://news.example.com/a`),
     'shared summer on 2011-08-04 for club Vesper Athletic, https://news.example.com/a', 'never shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/a',
   ])('refuses years that only touch: %s', (detail) => {
     expect(teammateFactProblem(fact(detail))).toBe(needsSeason);

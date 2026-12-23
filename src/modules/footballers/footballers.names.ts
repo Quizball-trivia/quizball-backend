@@ -1,6 +1,7 @@
 import { normalizeName } from './footballers.text.js';
-import type { NearName, Universe, UniversePlayer } from './footballers.universe.js';
+import type { HeardName, NearName, Universe, UniversePlayer } from './footballers.universe.js';
 import { NAME_RULES } from '../name-reader/name-reader.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 
 /**
  * Every footballer's exact names (name, known name, aliases; Latin and Georgian, and Greek when a Greek version is
@@ -30,6 +31,8 @@ export interface FootballerNames {
   firstNamed?(word: string): readonly string[];
   /** The footballers people have heard of a slip away from this text, nearest first. */
   near?(text: string): readonly NearName[];
+  /** The well-known footballers whose Latin name a Georgian text sounds like, nearest first. */
+  heard?(text: string): readonly HeardName[];
 }
 
 // The release compares Latin and Georgian letters only and drops any other: "Саро Velmar" would read as "velmar".
@@ -43,7 +46,7 @@ const NOT_CYRILLIC_LETTER = /[^\P{L}\p{Script=Cyrillic}]/u;
 /** Written in Greek letters only: read with the Greek names (a text mixing scripts holds nobody). */
 const isGreekOnly = (text: string): boolean => GREEK_LETTER.test(text) && !NOT_GREEK_LETTER.test(text);
 
-type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near'>>;
+type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'heard'>>;
 export interface NameOverlays {
   pendingUntil?: number;
   /** The release's Russian names, while this process holds them. */
@@ -73,6 +76,7 @@ export const footballerNamesOf = (
     surnamed: (text) => readerOf(text)?.surnamed?.(text) ?? [],
     firstNamed: (word) => readerOf(word)?.firstNamed?.(word) ?? [],
     near: (text) => readerOf(text)?.near?.(text) ?? [],
+    heard: (text) => readerOf(text)?.heard?.(text) ?? [],
     ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
     ...(arabic ? { arabic: () => arabic() !== null } : {}),
     // Held back until `pendingUntil` at most, even if no later load replaces these names.
@@ -232,7 +236,19 @@ export function identityOf(names: FootballerNames, text: string, forms: Iterable
   const sameScript = all.filter((form) => scriptOf(form) === script);
   const pool = sameScript.length > 0 ? sameScript : all;
   const whole = pool.filter(isWholeName);
-  const target = holdersOf(names, whole.length > 0 ? whole : pool);
+  // "de Farran" is only the surname of "Pim de Farran": it does not make him every man the release calls just that.
+  const keys = whole.map((form) => ` ${normalizeAnswer(form)}`);
+  const onlySurname = (pid: string, key: string): boolean => {
+    // His whole name is on file in Latin only.
+    if (scriptOf(key) !== 'latin') return true;
+    const full = ` ${normalizeAnswer(names.player?.(pid)?.name ?? '')}`;
+    return full.length > key.length && full.endsWith(key);
+  };
+  const first = new Set(whole.flatMap((form, i) => {
+    const cut = keys.some((key) => key.length > keys[i].length && key.endsWith(keys[i]));
+    return names.holders(form).filter((pid) => !cut || !onlySurname(pid, keys[i]));
+  }));
+  const target = first.size > 0 ? first : holdersOf(names, whole.length > 0 ? whole : pool);
   if (target.size > 0 || whole.length === 0) return target;
   // Whole names the release does not know: a one-word name of its own ("Zinho") still says who it is; a surname cut
   // from a whole name ("Moss" of "Taro Arlan Moss") does not.

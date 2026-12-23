@@ -1,4 +1,6 @@
-import { holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
+import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
+import type { NearName } from '../footballers/footballers.universe.js';
+import { firstSounds, heardAsName, isGeorgian } from './georgian-ear.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -50,7 +52,7 @@ export type Reading =
   | { kind: 'loading' }
   | { kind: 'unknown' };
 
-interface Form { key: string; words: string; letters: number; who: number[] }
+interface Form { key: string; words: string; letters: number; who: number[]; /** The Georgian letters it may start with. */ sounds?: Set<string> }
 type Forms = Map<string, Form>;
 
 interface NameIndex {
@@ -212,9 +214,24 @@ function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex
   return index;
 }
 
-/** Who the release says an entry is, read for a text typed in a given script. */
-const identity = (names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> =>
-  (entry.pid ? new Set([entry.pid]) : identityOf(names, text, [...entry.names, ...(entry.aliases ?? [])]));
+/**
+ * Who the release says an entry is, read for a text typed in a given script. When the list has none of his whole names in
+ * that script, or the release spells him another way there, his Latin names say it: a surname alone is every namesake's.
+ */
+const identity = (names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> => {
+  if (entry.pid) return new Set([entry.pid]);
+  const forms = [...entry.names, ...(entry.aliases ?? [])];
+  const script = scriptOf(text);
+  const inScript = script === 'latin' || forms.some((form) => scriptOf(form) === script && form.trim().includes(' '));
+  for (const read of inScript ? [text, LATIN_TEXT] : [LATIN_TEXT, text]) {
+    const meant = identityOf(names, read, forms);
+    if (meant.size > 0) return meant;
+  }
+  // A bare surname is no proof of who he is.
+  return entry.names.some((name) => name.trim().includes(' ')) ? new Set() : holdersOf(names, entry.names);
+};
+/** Any Latin text: which names are read depends only on the script. */
+const LATIN_TEXT = 'a';
 
 function ofPeople(list: NameList, names: FootballerNames | null): boolean {
   if (list.people !== undefined) return list.people;
@@ -248,6 +265,19 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
   return known >= wellKnown || known * 2 > fameOf(names, meant);
 }
 
+/** Which entries each footballer is, for a text in this script. */
+function listedAs(list: NameList, names: FootballerNames, text: string): Map<string, number[]> {
+  if (list.known?.names !== names) list.known = { names, byScript: new Map() };
+  const script = scriptOf(text);
+  const known = list.known.byScript.get(script);
+  if (known) return known;
+  const entries = new Map<string, number[]>();
+  for (const [i, entry] of list.entries.entries()) for (const pid of identity(names, text, entry)) put(entries, pid, i);
+  // Russian and Arabic names may be loaded later.
+  if (entries.size > 0) list.known.byScript.set(script, entries);
+  return entries;
+}
+
 /**
  * The entries whose footballer the release gives this very name, though the list does not spell it so. Nobody when the
  * name means somebody else first, or when it is only his first name.
@@ -255,15 +285,7 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
 function heldBy(list: NameList, names: FootballerNames, text: string): number[] {
   const own = holdersOfText(names, text);
   if (own.length === 0) return [];
-  if (list.known?.names !== names) list.known = { names, byScript: new Map() };
-  const script = scriptOf(text);
-  let entries = list.known.byScript.get(script);
-  if (!entries) {
-    entries = new Map();
-    for (const [i, entry] of list.entries.entries()) for (const pid of identity(names, text, entry)) put(entries, pid, i);
-    // Russian and Arabic names may be loaded later.
-    if (entries.size > 0) list.known.byScript.set(script, entries);
-  }
+  const entries = listedAs(list, names, text);
   const called = new Set(names.firstNamed?.(text));
   const known = fameOf(names, own);
   return [...new Set(own.filter((pid) => entries.has(pid) && !called.has(pid) && fameOf(names, [pid]) * 2 >= known).flatMap((pid) => entries.get(pid)!))];
@@ -293,6 +315,46 @@ function firstSurname(names: FootballerNames, typed: string, entry: NameEntry): 
   return (word === typed || others(names.holders(typed)).length === 0) && fameOf(names, others([...surnamed, ...names.holders(word)])) < NAME_RULES.household;
 }
 
+/** The same first name and surname, with or without more names between them: one man, not two, when a text fits both. */
+const sameEnds = (a: string, b: string): boolean => {
+  const [x, y] = [a.split(' '), b.split(' ')];
+  return x.length > 1 && y.length > 1 && x[0] === y[0] && x[x.length - 1] === y[y.length - 1];
+};
+
+/**
+ * The entries whose Latin name the Georgian text sounds like ("ფარანი", "Farran"): nobody lists every way a foreign name is
+ * written in Georgian. Not when it is, or sounds more like, the name of somebody known who does not share the Latin one.
+ * `whole`: only names of one word, written just as they sound.
+ */
+function byEar(list: NameList, index: NameIndex, typed: string, names: FootballerNames | null, whole: boolean): number[] {
+  let best = whole ? 0 : Infinity;
+  let found: Array<{ i: number; latin: string }> = [];
+  for (const forms of whole ? [index.whole] : [index.whole, index.endings, index.aliasEndings]) {
+    for (const form of forms.values()) {
+      if (whole && form.words.includes(' ')) continue;
+      if (!(form.sounds ??= firstSounds(form.words)).has(typed[0])) continue;
+      const cost = heardAsName(typed, form.words);
+      if (cost === null || cost > best) continue;
+      if (cost < best) found = [];
+      best = cost;
+      for (const i of form.who) found.push({ i, latin: form.words });
+    }
+  }
+  if (names && found.length > 0) {
+    // (Asked for a whole name, `surnamed` gives everybody with its last word.)
+    const called = [...names.holders(typed), ...(typed.includes(' ') ? [] : names.surnamed?.(typed) ?? [])];
+    const heard = names.heard?.(typed).filter((man) => man.cost < best) ?? [];
+    found = found.filter(({ i, latin }) => {
+      const entry = list.entries[i];
+      const meant = new Set([...identity(names, typed, entry), ...identity(names, latin, entry), ...names.holders(latin), ...(names.surnamed?.(latin) ?? [])]);
+      const others = [...called, ...heard.map((man) => man.pid)].filter((pid) => !meant.has(pid) && !sameEnds(normalizeAnswer(names.player?.(pid)?.name ?? ''), latin));
+      const known = fameOf(names, others);
+      return others.length === 0 || (known < NAME_RULES.wellKnown && known * 2 <= fameOf(names, identity(names, latin, entry)));
+    });
+  }
+  return [...new Set(found.map(({ i }) => i))];
+}
+
 /** Letters often doubled or left single by mistake: such a slip counts once, however many there are. */
 const undoubled = (key: string): string => key.replace(/(.)\1+/gu, '$1');
 
@@ -306,16 +368,19 @@ export function slipsFrom(typed: string, form: string, people = true): { distanc
   if (distance > 1 && shorter >= NAME_RULES.minForm && undoubled(typed) === undoubled(form)) distance = 1;
   if (distance > limit || digitsOf(typed) !== digitsOf(form)) return null;
   const careful = distance > plain;
-  return (careful || distance > 1) && typed[0] !== form[0] ? null : { distance, careful };
+  const opens = typed[0] === form[0] || (!careful && ALIKE.has(typed[0] + form[0]));
+  return (careful || distance > 1) && !opens ? null : { distance, careful };
 }
 
 /** First letters that sound alike, so each is written for the other: Latin, Georgian, Greek, Russian, Arabic. */
 const SOUNDS = ('ck cq kq cs cz sz xs gj jy iy hj vw bv uw fv '
-  + 'კქ კყ ქყ გღ გკ ღხ ყხ ხჰ თტ თდ ტდ ფპ ბპ ბფ ვფ ვბ ვუ ცწ ცძ წძ ცს ძზ სზ ჩჭ ჩშ ჭჯ ჯძ ჯჟ ჟშ ჟზ იე '
+  + 'კქ კყ ქყ გღ გკ ღხ ყხ ხჰ ხჟ ხჯ თტ თდ ტდ ფპ ბპ ბფ ვფ ვბ ვუ ცწ ცძ წძ ცს ძზ სზ ჩჭ ჩშ ჭჯ ჯძ ჯჟ ჟშ ჟზ იე '
   + 'κχ κγ γχ τδ τθ δθ πφ πβ βφ βμ σζ τσ τζ ιη ιυ ηυ γι οω εα οα '
-  + 'иы ий еэ еи эи ея оа ую яа вф ву гх гк кх зс зц сц дт бп шщ шч жш жз дж чц йя йе йю '
+  + 'кч кц аэ ву ия хж иы ий еэ еи эи ея оа ую яа вф ву гх гк кх зс зц сц дт бп шщ шч жш жз дж чц йя йе йю '
   + 'سص سث ثت زذ زظ ضد طت قك قغ كغ حه جغ فب').split(' ');
 const ALIKE = new Set(SOUNDS.flatMap(([a, b]) => [a + b, b + a]));
+/** The same word but for letters that sound alike. */
+const sameSounds = (a: string, b: string): boolean => a.length === b.length && [...a].every((letter, i) => letter === b[i] || ALIKE.has(letter + b[i]));
 
 /**
  * In a name of several words each word is near its own: a short one keeps its first letter and has one slip at most
@@ -325,11 +390,17 @@ const ALIKE = new Set(SOUNDS.flatMap(([a, b]) => [a + b, b + a]));
 function wordByWord(typed: string, form: string): boolean {
   const [a, b] = [typed.split(' '), form.split(' ')];
   if (a.length === 1 || a.length !== b.length) return true;
+  // The surname is right and the first name opens the same: another form of it ("Zorn Varnik", "Zorben Varnik").
+  const surname = a[a.length - 1];
+  const sure = surname === b[b.length - 1] && surname.length >= NAME_RULES.minForm;
   return a.every((word, i) => {
+    if (sure && i === 0 && word.length >= 3 && word.slice(0, 2) === b[i].slice(0, 2)) return true;
     const shorter = Math.min(word.length, b[i].length);
-    return word === b[i] || undoubled(word) === undoubled(b[i]) || (shorter >= 3 && (word.startsWith(b[i]) || b[i].startsWith(word)))
-      || (word[0] === b[i][0] ? boundedTypoDistance(word, b[i], 2) <= (shorter >= NAME_RULES.minForm ? 2 : 1) : shorter > NAME_RULES.minForm && boundedTypoDistance(word, b[i], 1) <= 1)
-      || (shorter >= 3 && ALIKE.has(word[0] + b[i][0]) && word.slice(1) === b[i].slice(1))
+    const slips = Math.min(boundedTypoDistance(word, b[i], 2), boundedTypoDistance(undoubled(word), undoubled(b[i]), 2));
+    if (sure && i === 0 && shorter >= NAME_RULES.minForm && slips <= 2 && ALIKE.has(word[0] + b[i][0])) return true;
+    return slips === 0 || (shorter >= 3 && (word.startsWith(b[i]) || b[i].startsWith(word)))
+      || (word[0] === b[i][0] ? slips <= (shorter >= NAME_RULES.minForm ? 2 : 1) : shorter > NAME_RULES.minForm && slips <= 1)
+      || (shorter >= 3 && sameSounds(word, b[i]))
       || (shorter >= 2 && (word === b[i].slice(1) || (word.length === b[i].length && word === b[i][1] + b[i][0] + b[i].slice(2))));
   });
 }
@@ -367,7 +438,16 @@ export function readName(list: NameList, input: string, names: FootballerNames |
   if (!single) {
     const reordered = index.order.get(sorted(typed))?.filter((i) => !anotherMan(names, typed, list.entries[i], people, false));
     if (reordered?.length) return pick(reordered, 'order');
+    // His first name with another of his surnames ("Tomas Varnik", listed as "Tomas Warnick" and "Varnik").
+    const space = typed.lastIndexOf(' ');
+    const [firstName, other] = [typed.slice(0, space), typed.slice(space + 1)];
+    const both = people && !(names && namesPending(names, text)) && index.first.get(firstName)?.filter((i) => index.trusted[i].has(other) && !index.first.get(other)?.includes(i) && !anotherMan(names, typed, list.entries[i], people, true));
+    if (both && both.length > 0) return pick(both, 'surname');
   }
+  const ear = people && isGeorgian(typed);
+  const pending = !!names && namesPending(names, text);
+  const just = ear && single && !pending ? byEar(list, index, typed, names, true) : [];
+  if (just.length > 0) return pick(just, 'name');
   const run = PARTICLES.has(typed) ? undefined : index.runs.get(key);
   if (run) return pick(run.who, 'surname');
   const middle = people && names ? index.middle.get(typed)?.filter((i) => firstSurname(names, typed, list.entries[i])) ?? [] : [];
@@ -381,10 +461,12 @@ export function readName(list: NameList, input: string, names: FootballerNames |
   const held = people && names ? heldBy(list, names, text) : [];
   if (held.length > 0) return pick(held, 'name');
 
-  if (names && namesPending(names, text)) return { kind: 'loading' };
+  if (pending) return { kind: 'loading' };
   if (!people && countryKeys().has(key)) return { kind: 'unknown' };
   // A first name is somebody's, not a misspelt surname.
   if (single && people && names?.firstNamed?.(typed).length) return { kind: 'unknown' };
+  const sounds = ear ? byEar(list, index, typed, names, false) : [];
+  if (sounds.length > 0) return pick(sounds, 'surname');
   const letters = lettersOf(key);
   let distance = Infinity;
   let careful = false;
@@ -406,10 +488,15 @@ export function readName(list: NameList, input: string, names: FootballerNames |
       }
     }
   }
-  if (near.size === 0) return { kind: 'unknown' };
-  // A slip in the first letter ("Dakar" for "Sakar") is taken for anybody people have heard of first; a text of four
-  // letters, for anybody who is really called that.
-  const blocks = key.length < NAME_RULES.minForm ? 0 : [...forms].some((form) => form[0] === key[0]) ? NAME_RULES.wellKnown : NAME_RULES.heardOf;
+  if (near.size === 0) {
+    // The release may spell a listed man closer than the list does ("Tomasz Varnik", listed as "Tamas Varnic").
+    const meant = people && names ? nearestMan(names, text) : null;
+    const listed = meant && wordByWord(typed, meant.words) ? listedAs(list, names!, text).get(meant.pid) : undefined;
+    return listed ? pick(listed, 'typo') : { kind: 'unknown' };
+  }
+  // Two slips, or one in the first letter ("Dakar" for "Sakar"), are taken for anybody people have heard of first; a text
+  // of four letters, or a whole name two slips away, for anybody who is really called that.
+  const blocks = key.length < NAME_RULES.minForm || (distance > 1 && !single) ? 0 : distance < 2 && [...forms].some((form) => form[0] === key[0]) ? NAME_RULES.wellKnown : NAME_RULES.heardOf;
   const mine = [...near].filter((i) => !anotherMan(names, text, list.entries[i], people, true, blocks));
   if (mine.length === 0) return { kind: 'other' };
   if (people && names?.near) {
@@ -431,7 +518,9 @@ export function readName(list: NameList, input: string, names: FootballerNames |
  * half as known as him, and it is nobody's name or first name as typed. No careful slip: with no list to read it
  * against, a short word is too many people.
  */
-export function nearestKnown(names: FootballerNames, text: string): string | null {
+export const nearestKnown = (names: FootballerNames, text: string): string | null => nearestMan(names, text)?.pid ?? null;
+
+function nearestMan(names: FootballerNames, text: string): NearName | null {
   if (!names.near || namesPending(names, text) || holdersOfText(names, text).length > 0) return null;
   if (!normalizeAnswer(text).includes(' ') && [...names.surnamed?.(text) ?? [], ...names.firstNamed?.(text) ?? []].length > 0) return null;
   const heard = names.near(text);
@@ -439,5 +528,5 @@ export function nearestKnown(names: FootballerNames, text: string): string | nul
   const fame = (man: { pid: string }): number => fameOf(names, [man.pid]);
   const top = nearest.reduce((best, man) => (fame(man) > fame(best) ? man : best), nearest[0]);
   if (!top || top.careful || top.distance === 0 || fame(top) < NAME_RULES.wellKnown) return null;
-  return nearest.every((man) => man === top || fame(man) <= fame(top) / 2) ? top.pid : null;
+  return nearest.every((man) => man === top || fame(man) <= fame(top) / 2) ? top : null;
 }

@@ -2,6 +2,7 @@ import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
+import { EarIndex } from '../name-reader/georgian-ear.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -11,7 +12,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 4;
+export const TENABLE_JUDGE_VERSION = 5;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -210,6 +211,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     if (!top) map.set(prefix, [i]);
     else if (top.length < SUGGEST_LIMIT) top.push(i);
   };
+  // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
+  const ear = new EarIndex();
   const other = new Set<string>();
   for (const [i, e] of all.entries()) {
     if (i % 256 === 0 && all.length > 256) yield;
@@ -219,6 +222,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const own = [normalizeName(e.name), normalizeName(e.known)];
     const aliases = e.aliases.map(normalizeName);
     const whole = new Set([...own, ...aliases].filter(Boolean));
+    if (alphabet === 'latin' && (kind !== 'player' || e.fame >= MISSPELT_MIN_FAME)) ear.add(i, TEAM_KINDS.has(kind) ? whole : own, TEAM_KINDS.has(kind) ? [] : [surnameOf(own[0])]);
     for (const key of whole) {
       const joined = compact(key);
       eager?.add(key, i);
@@ -345,6 +349,12 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const key = normalizeName(text);
     const found = lookupKey(key, text, veto);
     if (found?.tier === 'held') return found;
+    // A person's surname may be typed first ("Varnik Tomas", "van Farran Pim").
+    const spelled = TEAM_KINDS.has(kind) ? [] : key.split(' ');
+    for (const at of spelled.length > 1 ? new Set([1, spelled.length - 1]) : []) {
+      const turned = names.get([...spelled.slice(at), ...spelled.slice(0, at)].join(' '));
+      if (turned) return { tier: 'held', holders: turned };
+    }
     const stripped = stripFiller(key);
     const again = stripped ? lookupKey(stripped, stripped, veto) : null;
     // A name held once its generic words are dropped beats a typo of the whole text ("AS Vellmora" is Vellmora).
@@ -364,6 +374,18 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const readUncached = (text: string, veto: TypoVeto | undefined): Reading => {
     const found = lookup(text, veto);
     if (!found) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
+    if (found.tier === 'near' && found.near.size !== 1) {
+      // Nobody is spelt so in Georgian: whoever the text sounds like, unless it is somebody else's own name.
+      const heard = ear.hear(normalizeName(text));
+      const nearest = heard.filter((man) => man.cost === heard[0].cost && !veto?.(text, all[man.i])).map((man) => man.i);
+      const surnames = new Set(nearest.map((i) => surnameOf(all[i].name)));
+      const others = kind === 'player' && tailHolders(text).some((eid) => !surnames.has(surnameOf(all[byEid.get(eid)!].name)));
+      if (nearest.length > 0 && !others) {
+        const identity = decide(nearest);
+        // Written just as it sounds it is his surname, so a listed namesake has it too, as in Latin.
+        return { identity, held: heard[0].cost === 0 && identity.kind === 'entity' ? nearest.map((i) => all[i].eid) : [], nearby: [], veto };
+      }
+    }
     if (found.tier === 'held') return { identity: decide(found.holders), held: [...new Set(found.holders)].map((i) => all[i].eid), nearby: [], veto };
     // A typo is forgiven only towards exactly one entity: no fame tie-break between near spellings.
     const [only] = found.near;

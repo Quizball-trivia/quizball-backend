@@ -1,5 +1,5 @@
 /**
- * Whether a word typed in Georgian letters sounds like a Latin one: "ფარანი" for "Farran", "ჰიგეირა" for "Higueira".
+ * Whether a word typed in Georgian letters sounds like a Latin one: "ფარანი" for "Farran", "ჰინგერა" for "Hinguera".
  * Georgians write a foreign name as they hear it or letter by letter, so no list of spellings is ever complete. Each
  * Latin letter group has the Georgian ones it may be heard as; a comparison costs nothing for those, half a slip for a rarer
  * reading and a whole one for a letter that fits none.
@@ -16,14 +16,14 @@ const HEARD: Record<string, string> = {
   j: 'ჯ ხ ჟ ი|ჰ - ძ', k: 'კ ქ|ყ ხ', kh: 'ხ კ|ქ ყ', kn: 'ნ კნ|', l: 'ლ|უ ვ', ll: 'ლ ლი ი|იე ჟ ჯ', lh: 'ლ ლი|ი', ł: 'ლ|ვ', m: 'მ|', n: 'ნ|ნი მ', nn: 'ნ|', nh: 'ნ ნი|', ng: 'ნგ ნ|ნჟ ნჯ', nj: 'ნი ნ|ნჯ', mc: 'მაკ მაქ მკ|მა', mb: 'მბ|მ',
   o: 'ო უ|ა ე იო ოუ', oo: 'უ|ო', ou: 'უ აუ|ო ოუ ვ', ow: 'ოუ აუ|ო ოვ', oe: 'ო ე უ|იო ოე ოუ', oi: 'უა ოი|ოა ვა', oa: 'ოა ოუ|ო', oh: 'ო|', oy: 'ოი|უაი', ough: 'ო აფ|უ',
   p: 'პ|ბ', ph: 'ფ|პ', pf: 'ფ პფ|', q: 'კ ქ ყ|', qu: 'კ კვ ქუ კუ ქვ|ქ', que: 'კ კე კუე ქე|', r: 'რ|-', rz: 'ჟ|რზ შ', rh: 'რ|',
-  s: 'ს შ ზ|ჟ ც -', ss: 'ს|ზ შ', sh: 'შ|სჰ', sch: 'შ|სკ სხ', sz: 'შ ს|ზ', szcz: 'ჩ შჩ შ|სჩ ჩეს შეს', sc: 'სკ სც ს შ|', sci: 'ში ჩი|სი', st: 'სტ შტ|სთ', sp: 'სპ შპ|', sk: 'სკ|', skj: 'შ სკი|ხ', sj: 'შ სი|', ssi: 'სი|',
+  s: 'ს შ ზ|ჟ ც', ss: 'ს|ზ შ', sh: 'შ|სჰ', sch: 'შ|სკ სხ', sz: 'შ ს|ზ', szcz: 'ჩ შჩ შ|სჩ ჩეს შეს', sc: 'სკ სც ს შ|', sci: 'ში ჩი|სი', st: 'სტ შტ|სთ', sp: 'სპ შპ|', sk: 'სკ|', skj: 'შ სკი|ხ', sj: 'შ სი|', ssi: 'სი|',
   t: 'ტ თ|- ც დ', tt: 'ტ თ|', th: 'თ ტ ზ|ს დ', ts: 'ც წ|ძ ტს', tz: 'ც|ტზ ძ', tch: 'ჩ ჭ|', tsch: 'ჩ|', ti: 'ტი თი|ცი ჩი', ty: 'ტი|', tj: 'ტი ჩ|ტჯ',
   u: 'უ|ა იუ ი ო ვ ე', ue: 'უ იუ უე|ე', ui: 'უი ვი|ი აუ აი ოი', uy: 'აუ უი აი|ოი', ü: 'უ იუ|ი', v: 'ვ|ფ ბ', w: 'ვ უ|ფ', wh: 'უ|ვ ჰ', wr: 'რ|ვრ',
   x: 'ქს შ კს|ს ჩ ხ ზ ჰ', y: 'ი|აი ჯ ჟ ე უ -', z: 'ზ ს ც|ძ ჟ წ', zz: 'ც ძ|ზ', zh: 'ჟ|ზ შ', zsch: 'ჩ ცშ|',
 };
 /** Groups whose last letters are silent at a word's end. */
 const ENDS: Record<string, string> = {
-  e: 'ე -|ი', es: 'ეს - ს|ის ეშ', ent: 'ენტ ენ ან|', et: 'ეტ ე|', ez: 'ეს ეზ ე|', er: 'ერ ე|ა ერი', d: 'დ|ტ -', t: 'ტ თ -|', s: 'ს შ ზ -|', x: 'ქს კს - შ|ს', z: 'ზ ს ც|ში -', n: 'ნ|', in: 'ინ ან ენ|', ain: 'აინ ენ ან|ინ', aint: 'ენ ან|', on: 'ონ|ენ ან', en: 'ენ|ან ნ', g: 'გ|ჟ კ -', ng: 'ნგ|ნ ნკ', ns: 'ნს ნ|', nd: 'ნდ|ნ ნტ', rd: 'რდ რ|რტ', rt: 'რტ რ რთ|', ts: 'ც ტს|', le: 'ლ ლე|ელი', ll: 'ლ|ი', c: 'კ ჩ ც|ქ ს', ic: 'იჩ იკ იც|', ich: 'იხ იჩ|იშ იკ', y: 'ი|აი ე', ey: 'ი ეი|', o: 'ო უ|', os: 'ოს უშ|უს ოშ', as: 'ას აშ|ა', ão: 'აო აუ ან|', ao: 'აო აუ ან|', ães: 'აეს აიშ|', aes: 'აეს აიშ აესი|', nho: 'ნო ნიო ნიუ ნუ|',
+  e: 'ე -|ი', es: 'ეს ს|- ის ეშ', ent: 'ენტ ენ ან|', et: 'ეტ|ე', ez: 'ეს ეზ|ე', er: 'ერ ე|ა ერი', d: 'დ|ტ -', t: 'ტ თ|-', s: 'ს შ ზ|', x: 'ქს კს შ|- ს', z: 'ზ ს ც|ში -', n: 'ნ|', in: 'ინ ან ენ|', ain: 'აინ ენ ან|ინ', aint: 'ენ ან|', on: 'ონ|ენ ან', en: 'ენ|ან ნ', g: 'გ|ჟ კ -', ng: 'ნგ|ნ ნკ', ns: 'ნს ნ|', nd: 'ნდ|ნ ნტ', rd: 'რდ რ|რტ', rt: 'რტ რ რთ|', ts: 'ც ტს|', le: 'ლ ლე|ელი', ll: 'ლ|ი', c: 'კ ჩ ც|ქ ს', ic: 'იჩ იკ იც|', ich: 'იხ იჩ|იშ იკ', y: 'ი|აი ე', ey: 'ი ეი|', o: 'ო უ|', os: 'ოს უშ|უს ოშ', as: 'ას აშ|', ão: 'აო აუ ან|', ao: 'აო აუ ან|', ães: 'აეს აიშ|', aes: 'აეს აიშ აესი|', nho: 'ნო ნიო ნიუ ნუ|',
 };
 
 interface Rule { sounds: Array<{ text: string; cost: number }> }

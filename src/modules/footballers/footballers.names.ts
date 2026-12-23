@@ -236,9 +236,18 @@ export function identityOf(names: FootballerNames, text: string, forms: Iterable
   const sameScript = all.filter((form) => scriptOf(form) === script);
   const pool = sameScript.length > 0 ? sameScript : all;
   const whole = pool.filter(isWholeName);
-  // "de Farran" is only the surname of "Pim de Farran", and all of a namesake's name in the release.
+  // "de Farran" is only the surname of "Pim de Farran": it does not make him every man the release calls just that.
   const keys = whole.map((form) => ` ${normalizeAnswer(form)}`);
-  const first = holdersOf(names, whole.filter((_, i) => !keys.some((key) => key.length > keys[i].length && key.endsWith(keys[i]))));
+  const onlySurname = (pid: string, key: string): boolean => {
+    // His whole name is on file in Latin only.
+    if (scriptOf(key) !== 'latin') return true;
+    const full = ` ${normalizeAnswer(names.player?.(pid)?.name ?? '')}`;
+    return full.length > key.length && full.endsWith(key);
+  };
+  const first = new Set(whole.flatMap((form, i) => {
+    const cut = keys.some((key) => key.length > keys[i].length && key.endsWith(keys[i]));
+    return names.holders(form).filter((pid) => !cut || !onlySurname(pid, keys[i]));
+  }));
   const target = first.size > 0 ? first : holdersOf(names, whole.length > 0 ? whole : pool);
   if (target.size > 0 || whole.length === 0) return target;
   // Whole names the release does not know: a one-word name of its own ("Zinho") still says who it is; a surname cut

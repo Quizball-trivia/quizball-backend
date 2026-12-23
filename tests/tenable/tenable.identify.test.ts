@@ -31,6 +31,13 @@ describe('identify (list-independent)', () => {
     expect(id('ლუკა ძნელაძე')).toEqual({ kind: 'entity', eid: 'p-geo' });
   });
 
+  it('a person typed surname first', () => {
+    expect(id('Orlen Tarin')).toEqual({ kind: 'entity', eid: 'p-orlen' });
+    expect(id('de Valen Dario')).toEqual({ kind: 'entity', eid: 'p-valen' });
+    expect(id('ძნელაძე ლუკა')).toEqual({ kind: 'entity', eid: 'p-geo' });
+    expect(buildDirectory('club', 'r', [E('c', 'Orlen Tarvo', 'Orlen Tarvo', 50)]).identify('Tarvo Orlen')).not.toEqual({ kind: 'entity', eid: 'c' });
+  });
+
   it('a shared name means its holder only when that one dominates', () => {
     expect(id('Orlen')).toEqual({ kind: 'entity', eid: 'p-orlen' }); // 80 vs 20
     expect(id('Ronda')).toEqual({ kind: 'ambiguous' }); // 100 vs 100

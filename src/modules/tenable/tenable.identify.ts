@@ -349,6 +349,12 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const key = normalizeName(text);
     const found = lookupKey(key, text, veto);
     if (found?.tier === 'held') return found;
+    // A person's surname may be typed first ("Varnik Tomas", "van Farran Pim").
+    const spelled = TEAM_KINDS.has(kind) ? [] : key.split(' ');
+    for (const at of spelled.length > 1 ? new Set([1, spelled.length - 1]) : []) {
+      const turned = names.get([...spelled.slice(at), ...spelled.slice(0, at)].join(' '));
+      if (turned) return { tier: 'held', holders: turned };
+    }
     const stripped = stripFiller(key);
     const again = stripped ? lookupKey(stripped, stripped, veto) : null;
     // A name held once its generic words are dropped beats a typo of the whole text ("AS Vellmora" is Vellmora).
@@ -372,7 +378,13 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       // Nobody is spelt so in Georgian: whoever the text sounds like, unless it is somebody else's own name.
       const heard = ear.hear(normalizeName(text));
       const nearest = heard.filter((man) => man.cost === heard[0].cost && !veto?.(text, all[man.i])).map((man) => man.i);
-      if (nearest.length > 0) return { identity: decide(nearest), held: [], nearby: [], veto };
+      const surnames = new Set(nearest.map((i) => surnameOf(all[i].name)));
+      const others = kind === 'player' && tailHolders(text).some((eid) => !surnames.has(surnameOf(all[byEid.get(eid)!].name)));
+      if (nearest.length > 0 && !others) {
+        const identity = decide(nearest);
+        // Written just as it sounds it is his surname, so a listed namesake has it too, as in Latin.
+        return { identity, held: heard[0].cost === 0 && identity.kind === 'entity' ? nearest.map((i) => all[i].eid) : [], nearby: [], veto };
+      }
     }
     if (found.tier === 'held') return { identity: decide(found.holders), held: [...new Set(found.holders)].map((i) => all[i].eid), nearby: [], veto };
     // A typo is forgiven only towards exactly one entity: no fame tie-break between near spellings.

@@ -287,6 +287,19 @@ describe('Darts 501: a short Latin typo with one dominant near spelling reads as
     }
   });
 
+  it('a Georgian surname by sound is a listed namesake\'s too, as in Latin', () => {
+    const family = buildDirectory('player', 'rel', [N('uri', 'Uri Tellok', 60), N('ben', 'Ben Tellok', 20)]);
+    const board = (entries: Array<[string, number]>): Board => ({ directory: family, coverage: new Set(['uri', 'ben']), entries: new Map(entries) });
+    for (const text of ['Tellok', 'ტელოკი']) expect(read(board([['ben', 14]]), text), text).toMatchObject({ free: false, verdict: 'score', eid: 'ben' });
+  });
+
+  it('never the sound of one man when it is another man\'s surname on file', () => {
+    const rivals = buildDirectory('player', 'rel', [N('ver', 'Olo Verreta', 50), N('fer', 'Ugo Ferreta', 15, ['უგო ფერეტა'])]);
+    for (const entries of [[['fer', 9]], [['ver', 9]]] as Array<Array<[string, number]>>) {
+      expect(read({ directory: rivals, coverage: new Set(['ver', 'fer']), entries: new Map(entries) }, 'ფერეტა')).not.toMatchObject({ eid: 'ver' });
+    }
+  });
+
   it('a Georgian text that sounds like two people alike costs no dart', () => {
     const twins = buildDirectory('player', 'rel', [N('a', 'Uri Tellok', 60), N('b', 'Ola Telok', 55)]);
     for (const entries of [[['kai', 9]], []] as Array<Array<[string, number]>>) {

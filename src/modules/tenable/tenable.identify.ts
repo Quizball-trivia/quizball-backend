@@ -1,7 +1,8 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
-import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
+import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
+import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
  * Who a typed text means, decided against every entity of one kind and never against a hidden list: every verdict a
@@ -10,7 +11,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 3;
+export const TENABLE_JUDGE_VERSION = 4;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -620,6 +621,28 @@ const NAME_SUFFIXES = new Set(['junior', 'jr', 'filho', 'neto', 'ii', 'iii']);
 /** Latin letters only (digits and punctuation aside). */
 const LATIN_TEXT = /^[\p{Script=Latin}\P{L}]*$/u;
 
+const TYPO_MIN_WORD = 5;
+/**
+ * The well-known name of the list that a text misspells by one letter, when all the text is as typed is the name of
+ * people hardly anybody knows. Like boardNamesake it only ever replaces a reading that costs a life.
+ */
+function misspeltStar(directory: Directory, text: string, slots: readonly string[]): string | null {
+  const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
+  const key = normalizeLatin(text);
+  const holders = directory.namesakes(text);
+  // (One letter between two countries or clubs is another country or club.)
+  if (TEAM_KINDS.has(directory.kind) || key.length < TYPO_MIN_WORD || holders.length === 0) return null;
+  const stars = slots.filter((eid) => {
+    const star = directory.entity(eid);
+    return star && star.fame >= DOMINANT_MIN_FAME && holders.every((holder) => fame(holder) <= star.fame * DOMINANT_RATIO && fame(holder) < MISSPELT_MIN_FAME)
+      && [star.name, star.known, surnameOfLatin(star.name), ...star.aliases].some((form) => { const k = normalizeLatin(form); return k.length >= TYPO_MIN_WORD && withinOneEdit(key, k); });
+  });
+  return stars.length === 1 ? stars[0] : null;
+}
+
+/** One slot of a list as the judge reads it: its entity, and the others that are the same answer there. */
+export type ListedSlot = string | { eid: string; also?: readonly string[] };
+
 export type Verdict =
   | { kind: 'right'; slot: number; eid: string }
   | { kind: 'repeat'; slot: number; eid: string }
@@ -652,9 +675,12 @@ export const onlyOne = (onBoard: readonly string[]): readonly string[] => (onBoa
  * repeatWrong keeps a second try free). Either way the verdict is right or a costly wrong, whatever else the list holds:
  * no free answer tells what is on it.
  */
-function judgeShared(directory: Directory, slots: readonly string[], found: ReadonlySet<number>, text: string, paid?: ReadonlySet<string>): Verdict | null {
-  const holders = sharedReadings(directory, text);
-  if (holders.length < 2) return null;
+function judgeShared(directory: Directory, slots: readonly string[], own: (eid: string) => string, found: ReadonlySet<number>, text: string, paid?: ReadonlySet<string>): Verdict | null {
+  const read = sharedReadings(directory, text);
+  if (read.length < 2) return null;
+  const holders = [...new Set(read.map(own))];
+  // All of them are one slot of the list (a country and its earlier name): nobody is left to mistake it for.
+  if (holders.length === 1) return verdictOn(slots, found, holders[0]);
   // Already paid for its best-known holder: the same wrong again (the daily's free repeatWrong), whatever the list holds.
   if (paid?.has(holders[0])) return { kind: 'wrong', eid: holders[0] };
   const listed = isTypoReading(directory, text) ? onlyOne(holders.filter((eid) => slots.includes(eid))) : holders;
@@ -662,18 +688,30 @@ function judgeShared(directory: Directory, slots: readonly string[], found: Read
   return open ? { kind: 'right', slot: slots.indexOf(open), eid: open } : { kind: 'wrong', eid: holders[0] };
 }
 
-export function judge(directory: Directory, slots: readonly string[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
+export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
+  const slots = list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
+  // Whoever a slot also stands for is that slot from here on: shown, counted and repeated as the slot's own entity.
+  const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
+  const own = (eid: string) => standsFor.get(eid) ?? eid;
   const byPick = Boolean(picked && directory.entity(picked));
   const identity: Identity = byPick ? { kind: 'entity', eid: picked! } : directory.identify(text);
-  if (identity.kind === 'ambiguous') return judgeShared(directory, slots, found, text, paid) ?? identity;
+  if (identity.kind === 'ambiguous') {
+    const shared = judgeShared(directory, slots, own, found, text, paid);
+    const star = shared?.kind === 'wrong' && !paid?.has(shared.eid) ? misspeltStar(directory, text, slots) : null;
+    return star && !found.has(slots.indexOf(star)) ? verdictOn(slots, found, star) : shared ?? identity;
+  }
   if (identity.kind !== 'entity') return identity;
-  let eid = identity.eid;
+  let eid = own(identity.eid);
   // Only a costly wrong is rescued, and only to an open slot: a wrong already paid for (the daily's repeatWrong) or a
   // namesake already found keeps the costly reading, so no rescue ever turns into a free verdict.
   if (!byPick && !slots.includes(eid) && !paid?.has(eid)) {
-    const there = boardNamesake(directory, text, eid, (e) => slots.includes(e));
-    if (there && !found.has(slots.indexOf(there))) eid = there;
+    const there = boardNamesake(directory, text, eid, (e) => slots.includes(own(e))) ?? misspeltStar(directory, text, slots);
+    if (there && !found.has(slots.indexOf(own(there)))) eid = own(there);
   }
+  return verdictOn(slots, found, eid);
+}
+
+function verdictOn(slots: readonly string[], found: ReadonlySet<number>, eid: string): Verdict {
   const slot = slots.indexOf(eid);
   if (slot < 0) return { kind: 'wrong', eid };
   return found.has(slot) ? { kind: 'repeat', slot, eid } : { kind: 'right', slot, eid };

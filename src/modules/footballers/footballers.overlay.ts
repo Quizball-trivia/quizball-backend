@@ -144,6 +144,8 @@ export function judgingUniverse(universe: Universe, russian: Universe | null, al
     pickAmong: (text, among) => readerOf(text).pickAmong(text, among),
     named: (text) => readerOf(text).named(text),
     surnamed: (text) => readerOf(text).surnamed(text),
+    near: (text) => readerOf(text).near(text),
+    firstNamed: (word) => readerOf(word).firstNamed(word),
   };
   byAlphabet[alphabet] = view;
   return view;

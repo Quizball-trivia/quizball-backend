@@ -94,6 +94,7 @@ interface OrderItem {
   label?: unknown;
   details?: unknown;
   sort_value?: unknown;
+  value?: unknown;
 }
 
 function validatePutInOrder(payload: Record<string, unknown>, issues: QuestionContentIssue[]): void {
@@ -130,6 +131,20 @@ function validatePutInOrder(payload: Record<string, unknown>, issues: QuestionCo
   items.forEach((item, index) => requireLocales(item.label, `payload.items[${index}].label`, issues));
 
   const ranked = [...items].sort((a, b) => Number(a.sort_value) - Number(b.sort_value));
+  // Questions made before values were stored carry the rank alone.
+  if (ranked.some((item) => item.value !== undefined)) {
+    const sign = payload.direction === 'desc' ? -1 : 1;
+    const values = ranked.map((item) => item.value);
+    if (!values.every((v, i) => typeof v === 'number' && (i === 0 || sign * (v - (values[i - 1] as number)) > 0))) {
+      issues.push({
+        code: 'order-value-mismatch',
+        path: 'payload.items',
+        severity: 'block',
+        message: 'The stored values do not give the ranked order',
+      });
+    }
+  }
+
   const locales = new Set<string>();
   for (const item of ranked) {
     if (isI18nObject(item.label)) for (const key of Object.keys(item.label)) locales.add(key);

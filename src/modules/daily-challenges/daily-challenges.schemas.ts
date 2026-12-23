@@ -399,6 +399,8 @@ export const passChainLinkBodySchema = z.object({
 export const passChainLinkResponseSchema = z.object({
   /** unknown: no such player; noLink: known player who never shared a club with `from`; linked: accepted. */
   status: z.enum(['linked', 'unknown', 'noLink']),
+  /** With unknown: several players share the name, or it is only a first name. */
+  why: z.enum(['which_one', 'surname_needed']).optional(),
   player: passChainPlayerSchema.nullable(),
   viaClub: z.string().nullable(),
   viaKind: passChainLinkKindSchema.nullable(),

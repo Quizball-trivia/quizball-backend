@@ -135,7 +135,7 @@ describe('a match records what its players answered', () => {
       now += 700;
     }
     expect(s.phase).toBe('over');
-    const answers = itemAnswers(s);
+    const answers = itemAnswers(s, content);
     const picks = answers.flatMap((a) => ('pick' in a ? [a] : []));
     expect(picks.length).toBeGreaterThan(8);
     expect(picks.every((a) => a.pick >= 0 && a.pick <= 3 && mcqs.some((q) => q.id === a.itemId))).toBe(true);

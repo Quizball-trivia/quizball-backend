@@ -198,10 +198,11 @@ export const pistasDuelEngine: DuelEngine<PistasDuelContent, PistasDuelState, Pi
   },
 
   gaps(before, after, content, seat, command) {
-    if (command.type !== 'guess' || !after.seats[seat].locked || before.seats[seat].locked) return [];
+    const right = after.results.length > before.results.length && after.results.at(-1)!.winner === seat;
+    if (command.type !== 'guess' || (!right && (!after.seats[seat].locked || before.seats[seat].locked))) return [];
     const round = content.rounds[before.r];
     // Same revision as the daily round: the accepted answers only (display edits judge nothing).
-    return [{ game: 'pistas', boardKey: round.id, context: revisionOf(round.answer, (a: typeof round.answer) => [...a.accepted].sort()), verdict: 'miss', text: command.text }];
+    return [{ game: 'pistas', boardKey: round.id, context: revisionOf(round.answer, (a: typeof round.answer) => [...a.accepted].sort()), verdict: right ? 'accepted' : 'miss', text: command.text }];
   },
 
   view(s, content, _seat, locale) {

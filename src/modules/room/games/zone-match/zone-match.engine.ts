@@ -48,6 +48,18 @@ const mcqSchema = z.object({
 }).strict();
 export type ZoneMcq = z.infer<typeof mcqSchema>;
 
+/**
+ * Each match shows a question's options in an order of its own. An option remembers its place in the stored question,
+ * the order the crowd is counted in. It is kept among the option's texts because servers of the build before this one
+ * refuse a pack with an unknown field, and they still finish matches while a new build is going out.
+ */
+const STORED_PLACE = '#';
+export function withOptionOrder(q: ZoneMcq, order: readonly number[]): ZoneMcq {
+  return { ...q, options: order.map((from) => ({ ...q.options[from], [STORED_PLACE]: String(from) })), correctIndex: order.indexOf(q.correctIndex) };
+}
+/** The stored place of every option on screen (the same place, in a match dealt before options were shuffled). */
+export const optionOrder = (q: Pick<ZoneMcq, 'options'>): number[] => q.options.map((o, i) => (o[STORED_PLACE] === undefined ? i : Number(o[STORED_PLACE])));
+
 /** One number question of the private pool (room_pool, game zone_match), as seeded and as dealt. */
 export const zoneNumericItemSchema = z.object({
   id: z.string().min(1).max(64),
@@ -319,9 +331,11 @@ function answersAfter(answers: ZoneMatchState['answers'], before: MatchState, af
   return { picks: [...(answers?.picks ?? []), ...picks], guesses: [...(answers?.guesses ?? []), ...guesses] };
 }
 
-export function itemAnswers(s: ZoneMatchState): SeatItemAnswer[] {
+/** The answers for the crowd's record, each pick as its place in the stored question. */
+export function itemAnswers(s: ZoneMatchState, content: Pick<ZoneMatchContent, 'mcqs'>): SeatItemAnswer[] {
+  const orders = new Map(content.mcqs.map((q) => [q.id, optionOrder(q)]));
   return [
-    ...(s.answers?.picks ?? []).map(([itemId, seat, pick]) => ({ itemId, seat, pick })),
+    ...(s.answers?.picks ?? []).map(([itemId, seat, pick]) => ({ itemId, seat, pick: orders.get(itemId)?.[pick] ?? pick })),
     ...(s.answers?.guesses ?? []).map(([itemId, seat, off]) => ({ itemId, seat, off })),
   ];
 }

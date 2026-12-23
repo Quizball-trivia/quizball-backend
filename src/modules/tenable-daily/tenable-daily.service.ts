@@ -139,7 +139,7 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
       if (!day) return;
       const run = await deps.repo.getRun(player, dayId);
       if (!run || run.content_version !== day.contentVersion || run.state.k === 0) return;
-      const verdict = judge(day.directory, day.list.slots.map((slot) => slot.eid), new Set(), text);
+      const verdict = judge(day.directory, day.list.slots, new Set(), text);
       if (verdict.kind === 'right') return;
       await deps.reports.file({
         game: 'tenable', source: 'daily', contextId: run.id, round: 0,

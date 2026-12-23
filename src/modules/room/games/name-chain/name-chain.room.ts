@@ -55,11 +55,11 @@ export const nameChainRoomEngine: RoomEngine<NameChainContent, NameChainState, N
   standings: (state) => standings(state),
   view: (state, content, seat) => viewOf(state, content, seat),
 
-  /** A name `seat` just typed that the release does not know, as a content gap. */
+  /** A name `seat` just typed that the release does not know, or took, as a content gap. */
   gaps(before, after, content, seat) {
     const last = after.last;
-    if (!last || last === before.last || last.seat !== seat || last.kind !== 'unknown') return [];
-    const gap = nameChainGap(judgingFor(before, content), last.text, before.ov, before.oe, before.oa);
+    if (!last || last === before.last || last.seat !== seat || (last.kind !== 'unknown' && last.kind !== 'ok')) return [];
+    const gap = nameChainGap(judgingFor(before, content), last.text, before.ov, before.oe, before.oa, last.kind === 'ok');
     return gap ? [gap] : [];
   },
 

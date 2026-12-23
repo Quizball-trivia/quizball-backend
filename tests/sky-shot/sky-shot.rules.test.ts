@@ -1,8 +1,8 @@
 import { FOOTBALLER_NAMES_LOADING, footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { describe, expect, it, vi } from 'vitest';
-import { judge, type JudgeDeps, type JudgeOptions, type NewJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
-import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { judge, standing, type JudgeDeps, type JudgeOptions, type NewJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { answerKey, buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
 import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src/modules/sky-shot/sky-shot.library.js';
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { nextBuildDay, planDays, promptOf } from '../../src/modules/sky-shot/sky-shot.seed.js';
@@ -248,6 +248,7 @@ describe('sky shot judge', () => {
           count(k, had && row.counted ? 0 : 1);
           return rows.get(k)!;
         },
+        named: async (q, name) => standing([...rows].filter(([k, row]) => k.startsWith(`${q}|`) && row.name && !row.answerId && answerKey(row.name) === answerKey(name)).map(([, row]) => row)),
         touch: async (q, key) => { if (rows.has(`${q}|${key}`)) count(`${q}|${key}`, 1); },
       },
       recall: says('yes'), search: never, enabled: () => true, take: async () => true, ...over,
@@ -289,6 +290,32 @@ describe('sky shot judge', () => {
     // Two listed answers of one name: the one whose spelling was meant.
     const twins = [A('first', 'Niko Vale', 0), A('second', 'Niko Vale', 4, { alt: ['Red Falcon'] })];
     expect(await judge({ ...prompt(1), answers: twins }, buildMatcher(twins, true), 'Red Falkon', WAIT, fixture({ recall: says('no', '') }).deps)).toMatchObject({ fits: true, answer: 1, tier: 4 });
+  });
+
+  it('judges an answer once, however it is spelled, when the verdict is a yes or was confirmed', async () => {
+    const yes = fixture({ recall: says('yes', 'Brenmoor FC') });
+    await judge(prompt(0, true), matcher, 'Brenmoor', WAIT, yes.deps);
+    expect(await judge(prompt(0, true), matcher, 'Brenmoor FC', WAIT, { ...yes.deps, recall: says('no', 'Brenmoor FC') })).toMatchObject({ fits: true });
+    const searched = fixture({ recall: says('unsure', 'Brenmoor FC'), search: says('no', 'Brenmoor FC') });
+    await judge(prompt(0, true), matcher, 'Brenmoor', WAIT, searched.deps);
+    expect(await judge(prompt(0, true), matcher, 'Brenmoor FC', WAIT, { ...searched.deps, recall: says('yes', 'Brenmoor FC'), search: never })).toEqual({ fits: false });
+  });
+
+  it('a no from memory alone covers only the text it was given for: another spelling is asked once on its own', async () => {
+    const { deps } = fixture({ recall: says('no', 'Brenmoor FC') });
+    expect(await judge(prompt(0, true), matcher, 'Brenmoor', WAIT, deps)).toEqual({ fits: false });
+    const recall = vi.fn(says('yes', 'Brenmoor FC'));
+    for (let i = 0; i < 3; i += 1) expect(await judge(prompt(0, true), matcher, 'Brenmoor FC', WAIT, { ...deps, recall })).toMatchObject({ fits: true, tier: 3 });
+    expect(recall).toHaveBeenCalledTimes(1);
+    expect(await judge(prompt(0, true), matcher, 'Brenmoor', WAIT, { ...deps, recall: never })).toEqual({ fits: false });
+  });
+
+  it('asks a search when the model says yes to a name the text does not look like', async () => {
+    const search = vi.fn(says('no', 'Unknown Town'));
+    expect(await judge(prompt(0, true), matcher, 'Unknown Town', WAIT, fixture({ recall: says('yes', 'Brenmoor FC'), search }).deps)).toEqual({ fits: false });
+    expect(search).toHaveBeenCalledTimes(1);
+    // Nor is it a listed answer because the model named one.
+    expect(await judge(prompt(0, true), matcher, 'Unknown Town', WAIT, fixture({ recall: says('yes', 'Dunmar Athletic'), search }).deps)).toEqual({ fits: false });
   });
 
   it('never takes a second team or another letter for a typo of a listed club', async () => {

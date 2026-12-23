@@ -34,6 +34,12 @@ describe('played for both, solo', () => {
     expect(() => shared.next(s, 2_000)).toThrow(/pair_open/);
   });
 
+  it('says that a first name alone needs the surname, not that he never played there', () => {
+    const last = (text: string) => shared.answer(open(), pairs[0], universe, text, 3_000).state.last;
+    expect(last('Niko')).toEqual({ n: 0, kind: 'wrong', text: 'Niko', surnameNeeded: true });
+    expect(last('Kato')).toEqual({ n: 0, kind: 'wrong', text: 'Kato' });
+  });
+
   it('a right answer settles the pair with the time left; a wrong one blocks for a moment', () => {
     const wrong = shared.answer(open(), pairs[0], universe, 'Kato', 3_000);
     expect(wrong.result).toBe('wrong');

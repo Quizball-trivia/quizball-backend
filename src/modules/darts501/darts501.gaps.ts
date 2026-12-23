@@ -4,9 +4,9 @@ import { sharedReadings, TENABLE_JUDGE_VERSION, type Directory } from '../tenabl
 import type { D501Category } from './darts501.content.js';
 import { DARTS_JUDGE_REVISION, type DartVerdict } from './darts501.rules.js';
 
-const GAP_OF: Partial<Record<DartVerdict, GapVerdict>> = { unknown: 'unknown', ambiguous: 'ambiguous', uncovered: 'uncovered', miss: 'miss' };
+const GAP_OF: Partial<Record<DartVerdict, GapVerdict>> = { unknown: 'unknown', ambiguous: 'ambiguous', uncovered: 'uncovered', miss: 'miss', score: 'accepted', checkout: 'accepted', bust: 'accepted', over180: 'accepted', bogey: 'accepted' };
 
-/** One judged dart or free answer as a content gap, or null when the verdict is not one (a score, a repeat…). */
+/** One judged dart or free answer as a content gap, or null when the verdict is not one (a repeat, the clock…). */
 export function dartsGap(verdict: DartVerdict, text: string, eid: string | null, category: D501Category, directory: Directory | null): GapSeen | null {
   const gap = GAP_OF[verdict];
   if (!gap) return null;

@@ -5,8 +5,10 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.js';
 import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
+import { currentFootballerNames, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
+import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { answerKey, type Matcher } from './sky-shot.match.js';
-import type { SkyShotPrompt, Verdict } from './sky-shot.rules.js';
+import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
  * The Sky Shot judge. The stored list of a question answers at once; a typed answer it does not know (a spelling in
@@ -210,7 +212,7 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, false, deps);
   const said = await deps.recall(question, typed, Math.max(1_000, left()));
   if (!said) return null;
-  const near = listedTypo(matcher, typed, said);
+  const near = listedTypo(prompt, matcher, typed, said);
   if (near !== null) return saveReading(prompt, matcher, typed, key, { ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, false, deps, near);
   // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it.
   if (said.name && matcher.identify(said.name) !== null) return save({ ...said, verdict: 'yes' }, false);
@@ -227,12 +229,24 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   return within(settled, left());
 }
 
+/** Shorter than this, one letter off is as often another word or surname ("Castro", "Castor") as a slip. */
+const TYPO_MIN_LETTERS = 7;
 /**
- * A typo of one listed answer that the model could not read ("no" or "unsure", naming nobody) is that answer. When it
- * names somebody else, the model is believed: names one letter apart are often two people.
+ * The model said "no" and named nobody: a typo of one listed answer is that answer. Not when the model names somebody,
+ * when the text is another footballer's name, or when a club or a thing is typed with a word more or less ("United B").
+ * A doubt on an open question is searched instead.
  */
-function listedTypo(matcher: Matcher, typed: string, said: Reading): number | null {
-  return said.name.trim() || said.verdict === 'yes' ? null : matcher.find(typed);
+function listedTypo(prompt: SkyShotPrompt, matcher: Matcher, typed: string, said: Reading): number | null {
+  if (said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) || answerKey(typed).length < TYPO_MIN_LETTERS) return null;
+  const near = matcher.find(typed);
+  if (near === null) return null;
+  const forms = [...Object.values(prompt.answers[near].name), ...(prompt.answers[near].alt ?? [])].filter((form): form is string => !!form);
+  if (!isPeople(prompt.kind)) {
+    const count = (text: string) => normalizeAnswer(text).split(' ').length;
+    return forms.some((form) => count(form) === count(typed)) ? near : null;
+  }
+  const names = currentFootballerNames();
+  return namesPending(names, typed) || namesSomeoneElseThan(names, typed, () => forms, { person: true, respace: true }) ? null : near;
 }
 
 /**

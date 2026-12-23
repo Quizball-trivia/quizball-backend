@@ -1,3 +1,4 @@
+import { FOOTBALLER_NAMES_LOADING, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { describe, expect, it, vi } from 'vitest';
 import { judge, type JudgeDeps, type JudgeOptions, type NewJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
@@ -270,19 +271,38 @@ describe('sky shot judge', () => {
     }
   });
 
-  it('takes a typo of a listed answer when the model names nobody, and believes the model when it names another', async () => {
-    for (const isOpen of [false, true]) for (const verdict of ['unsure', 'no'] as const) {
-      const { rows, deps } = fixture({ recall: says(verdict, '') });
+  it('takes a typo of a listed answer when the model says no and names nobody, and believes it when it names another', async () => {
+    for (const isOpen of [false, true]) {
+      const { rows, deps } = fixture({ recall: says('no', '') });
       expect(await judge(prompt(0, isOpen), matcher, 'Dunmar Athletik', WAIT, deps)).toEqual({ fits: true, answer: 4, name: 'Dunmar Athletic', tier: 4 });
       expect([...rows.values()][0]).toMatchObject({ fits: true, answerId: 'dunmar', unsure: false, searched: false });
       const other = fixture({ recall: says('no', 'Dunmar Athletik') });
       expect(await judge(prompt(0, isOpen), matcher, 'Dunmar Athletik', WAIT, other.deps)).toEqual({ fits: false });
+      for (const typed of ['Unknown Town', 'Dunmar Athletic B', 'Ostri']) expect(await judge(prompt(0, isOpen), matcher, typed, WAIT, fixture({ recall: says('no', '') }).deps)).toEqual({ fits: false });
     }
-    const { deps } = fixture({ recall: says('no', '') });
-    expect(await judge(prompt(0, true), matcher, 'Unknown Town', WAIT, deps)).toEqual({ fits: false });
+    // A doubt on an open question is still searched.
+    const doubt = fixture({ recall: says('unsure', ''), search: says('no', '') });
+    expect(await judge(prompt(0, true), matcher, 'Dunmar Athletik', WAIT, doubt.deps)).toEqual({ fits: false });
     // Two listed answers of one name: the one whose spelling was meant.
     const twins = [A('first', 'Niko Vale', 0), A('second', 'Niko Vale', 4, { alt: ['Red Falcon'] })];
-    expect(await judge({ ...prompt(1), answers: twins }, buildMatcher(twins, true), 'Red Falkon', WAIT, deps)).toMatchObject({ fits: true, answer: 1, tier: 4 });
+    expect(await judge({ ...prompt(1), answers: twins }, buildMatcher(twins, true), 'Red Falkon', WAIT, fixture({ recall: says('no', '') }).deps)).toMatchObject({ fits: true, answer: 1, tier: 4 });
+  });
+
+  it('never takes another footballer, or a short surname, for a typo of a listed one', async () => {
+    const answers = [A('mario', 'Mario Veldan', 1), A('ana', 'Ana Silder', 4), A('teo', 'Teo Dimitran', 3)];
+    const people = { ...prompt(0, true), kind: 'footballer' as const, answers };
+    const ask = (typed: string) => judge(people, buildMatcher(answers, true), typed, WAIT, fixture({ recall: says('no', '') }).deps);
+    installFootballerNames({ holders: (text) => ({ 'marco veldan': ['p-marco'], 'mario veldan': ['p-mario'] })[text.toLowerCase()] ?? [] });
+    try {
+      expect(await ask('Marco Veldan')).toEqual({ fits: false });
+      expect(await ask('Maria Veldan')).toMatchObject({ fits: true, answer: 0 });
+      expect(await ask('Silver')).toEqual({ fits: false });
+      expect(await ask('Dimitram')).toMatchObject({ fits: true, answer: 2 });
+      installFootballerNames(FOOTBALLER_NAMES_LOADING);
+      expect(await ask('Maria Veldan')).toEqual({ fits: false });
+    } finally {
+      installFootballerNames(null);
+    }
   });
 
   it('without time for a check only a stored verdict answers, and no model is asked', async () => {

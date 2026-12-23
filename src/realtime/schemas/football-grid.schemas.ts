@@ -14,11 +14,14 @@ export const footballGridSearchStartSchema = z
   .object({
     locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']).optional(),
     theme: z.enum(FOOTBALL_GRID_THEMES).optional(),
+    resume: z.boolean().optional(),
+    searchId: z.string().uuid().optional(),
   })
   .optional()
   .transform((input) => ({
     locale: input?.locale ?? 'en' as const,
     theme: input?.theme ?? 'european' as const,
+    ...(input?.resume ? { resume: true, ...(input.searchId ? { searchId: input.searchId } : {}) } : {}),
   }));
 
 export const footballGridSearchCancelSchema = z.object({
@@ -29,6 +32,13 @@ export const footballGridVersionedCommandSchema = z.object({
   matchId,
   commandId,
   expectedStateVersion,
+});
+
+export const footballGridForfeitSchema = footballGridVersionedCommandSchema.extend({
+  /** The leftover of a cancelled search: call the match off if this player has not opened it, and nothing else. */
+  onlyIfUnopened: z.boolean().optional(),
+  /** With it: the cancelled search. A match made by any other search is left alone. */
+  searchId: z.string().uuid().optional(),
 });
 
 export const footballGridSubmitAnswerSchema = footballGridVersionedCommandSchema.extend({

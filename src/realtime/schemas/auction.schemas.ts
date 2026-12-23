@@ -10,11 +10,14 @@ export const auctionStartAiMatchSchema = z
   .object({
     formation: z.enum(formationNames).optional(),
     locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']).optional(),
+    resume: z.boolean().optional(),
+    searchId: z.string().uuid().optional(),
   })
   .optional()
   .transform((payload) => ({
     formation: payload?.formation,
     locale: payload?.locale ?? 'en',
+    ...(payload?.resume ? { resume: true, ...(payload.searchId ? { searchId: payload.searchId } : {}) } : {}),
   }));
 
 export type AuctionStartAiMatchInput = z.infer<typeof auctionStartAiMatchSchema>;
@@ -23,6 +26,9 @@ export const auctionSearchStartSchema = auctionStartAiMatchSchema;
 
 /** Guest "Play now": an anonymous bot table, same payload as the AI match. */
 export const auctionPracticeBotStartSchema = auctionStartAiMatchSchema;
+
+/** Older pages send none. */
+export const auctionSearchCancelSchema = z.object({ searchId: z.string().uuid() }).optional().catch(undefined);
 
 export type AuctionSearchStartInput = z.infer<typeof auctionSearchStartSchema>;
 

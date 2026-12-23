@@ -44,6 +44,13 @@ const LATE_BOARD_ID = uuid(998_004);
 const LATE_THEME = 'georgia';
 const criterionId = (release: number, axis: 'r' | 'c', i: number) => uuid(999_000 + release * 100 + (axis === 'r' ? 0 : 10) + i);
 
+/** The answer check's model: switched off unless a test plays it. */
+const model = vi.hoisted(() => ({ on: false, names: vi.fn(), recall: vi.fn(), search: vi.fn() }));
+vi.mock('../../src/modules/open-answers/open-answers.check.js', async (original) => ({
+  ...await original<typeof import('../../src/modules/open-answers/open-answers.check.js')>(),
+  checksEnabled: () => model.on, readFootballers: model.names, recall: model.recall, search: model.search,
+}));
+
 let db: postgres.Sql;
 let available = false;
 let setupError: unknown = null;
@@ -818,6 +825,68 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await expect(insertClaim(versioned, 1, ADDED_PLAYER)).rejects.toThrow(/not valid for the cell under the pinned judge version/);
     await expect(insertClaim(legacy, 0, ADDED_PLAYER)).rejects.toThrow(/not valid for the pinned board cell/);
     await expect(insertClaim(legacy, 0, playerOf(0, 1))).rejects.toThrow('rollback');
+  });
+
+  it('settles whom an unrecognised name meant before it costs the move', async (context) => {
+    if (!ready(context)) return;
+    const { config } = await import('../../src/core/config.js');
+    const { onFootballGridLiveCheck } = await import('../../src/modules/football-grid/football-grid-live-check.js');
+    const events: Array<{ typed: string; cellIndex: number }> = [];
+    const claimed = async (matchId: string) => (await db<{ id: string }[]>`SELECT football_player_id AS id FROM football_grid_claims WHERE match_id = ${matchId}`).map((row) => row.id);
+    const before = config.FOOTBALL_GRID_LIVE_CHECK_ENABLED;
+    const [listed, other] = [playerOf(0, 1), playerOf(8, 1)];
+    const nameOf = (id: string) => `Quill Judge ${id.slice(-4)}`;
+    try {
+      await activateVersion(factVersion);
+      await setRollout(100);
+      config.FOOTBALL_GRID_LIVE_CHECK_ENABLED = true;
+      model.on = true;
+      onFootballGridLiveCheck((event) => events.push(event));
+
+      // On the square's list under a spelling we did not know: credited without a check of the facts.
+      model.names.mockResolvedValue([{ name: nameOf(listed), born: null }]);
+      const first = await startMatch();
+      expect(await answer(first, 0, 'Zzyxqva')).toMatchObject({ outcome: 'correct', resolvedPlayerId: listed });
+      expect(await claimed(first.matchId)).toEqual([listed]);
+      expect(events).toMatchObject([{ typed: 'Zzyxqva', cellIndex: 0 }]);
+      expect(model.recall).not.toHaveBeenCalled();
+
+      // Not on it: the live check decides, and its stored decision is what the claim trigger accepts.
+      model.names.mockResolvedValue([{ name: nameOf(other), born: null }]);
+      model.recall.mockResolvedValueOnce({ verdict: 'yes', name: nameOf(other), rarity: 2, source: null });
+      const second = await startMatch();
+      expect(await answer(second, 0, 'Zzyxqvb')).toMatchObject({ outcome: 'correct', resolvedPlayerId: other });
+      expect(await claimed(second.matchId)).toEqual([other]);
+
+      // Ranked: the model's own "no" stands, a "yes" needs a searched page.
+      const third = await startMatch();
+      await db`UPDATE football_grid_matches SET origin = 'random' WHERE match_id = ${third.matchId}`;
+      model.recall.mockResolvedValueOnce({ verdict: 'no', name: nameOf(other), rarity: 2, source: null });
+      expect((await answer(third, 0, 'Zzyxqvb')).outcome).toBe('wrong');
+      expect(model.search).not.toHaveBeenCalled();
+      const fourth = await startMatch();
+      await db`UPDATE football_grid_matches SET origin = 'random' WHERE match_id = ${fourth.matchId}`;
+      model.recall.mockResolvedValueOnce({ verdict: 'yes', name: nameOf(other), rarity: 2, source: null });
+      model.search.mockResolvedValueOnce({ verdict: 'yes', name: nameOf(other), rarity: 2, source: 'https://example.org/quill' });
+      expect((await answer(fourth, 0, 'Zzyxqvb')).outcome).toBe('correct');
+
+      // Interrupted before anything was stored: the player answers again, it is never a miss.
+      const fifth = await startMatch();
+      const inbox = await m.repo.admitCommand({
+        matchId: fifth.matchId, actorUserId: fifth.playerA, commandId: randomUUID(), expectedStateVersion: fifth.stateVersion,
+        commandType: 'answer', cellIndex: 0, locale: 'en', submittedText: 'Zzyxqva', payloadHash: 'names-interrupted',
+      });
+      await expect(m.service.recoverPendingCommand(inbox)).rejects.toBeInstanceOf(m.JudgeUnavailable);
+      expect((await m.repo.loadState(fifth.matchId))?.stateVersion).toBe(fifth.stateVersion);
+
+      // Nobody read out of it: refused as before.
+      model.names.mockResolvedValue([]);
+      expect((await answer(await startMatch(), 0, 'Zzyxqvc')).outcome).toBe('wrong');
+    } finally {
+      config.FOOTBALL_GRID_LIVE_CHECK_ENABLED = before;
+      model.on = false;
+      onFootballGridLiveCheck(null);
+    }
   });
 
   it('refuses rather than falling back when a version cannot judge a board', async (context) => {

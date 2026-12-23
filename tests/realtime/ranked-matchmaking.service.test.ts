@@ -465,6 +465,30 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect(redisMock!.multi).not.toHaveBeenCalled();
     });
 
+    it('tells the refused tab to refresh, once for a click and its retry, and keeps a ticket-era tab from saying "Not enough tickets"', async () => {
+      const service = await loadService();
+      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown>; emit: ReturnType<typeof vi.fn> };
+      Object.assign(socket.data, WEB);
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'initial' });
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'retry' });
+      const sent = (event: string) => socket.emit.mock.calls.filter(([ev]) => ev === event).map(([, payload]) => payload);
+      expect(sent('error')).toEqual([
+        expect.objectContaining({ code: 'INSUFFICIENT_TICKETS', meta: { source: 'ranked_ticket_check' } }),
+        expect.objectContaining({ code: 'INSUFFICIENT_TICKETS', meta: { source: 'ranked_ticket_check' } }),
+      ]);
+      expect(sent('notification:new')).toEqual([
+        expect.objectContaining({ type: 'client_update', title: expect.objectContaining({ en: expect.stringContaining('Refresh the page') }), readAt: null }),
+      ]);
+    });
+
+    it('says nothing about refreshing to the store app', async () => {
+      const service = await loadService();
+      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown>; emit: ReturnType<typeof vi.fn> };
+      Object.assign(socket.data, { legacyClient: true, games: [] });
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'initial' });
+      expect(socket.emit.mock.calls.some(([ev]) => ev === 'notification:new')).toBe(false);
+    });
+
     it('stays refused while Kick Off is paused', async () => {
       await configure({ ROOM_GAMES_DISABLED: ['zone_match'] });
       expect(await join(WEB)).toBe(true);
@@ -1165,6 +1189,25 @@ describe('ranked-matchmaking.service queue behavior', () => {
     });
     expect(getUserByIdMock).toHaveBeenCalledWith('u-fallback');
     expect(storeCallsMock).not.toHaveBeenCalled();
+  });
+
+  it('marks a player while their bot match is prepared, also when that fails', async () => {
+    const service = await loadService();
+    const key = 'ranked:mm:bot-preparing:u-fallback';
+    redisMock.zRangeByScore.mockResolvedValue(['search-1']);
+    redisMock.eval.mockImplementation(async (script: string) => (script === RANKED_MM_CLAIM_FALLBACK_SCRIPT ? ['u-fallback'] : []));
+    const clearedAtPreparation: boolean[] = [];
+    startRankedAiForUserMock.mockImplementation(async () => {
+      clearedAtPreparation.push(redisMock.del.mock.calls.some(([deleted]) => deleted === key));
+      throw new Error('no bot');
+    });
+
+    service.start(createIoMock());
+    await vi.advanceTimersByTimeAsync(120);
+
+    expect(redisMock.set).toHaveBeenCalledWith(key, '1', { EX: 30 });
+    expect(clearedAtPreparation).toEqual([false]);
+    expect(redisMock.del).toHaveBeenCalledWith(key);
   });
 
   it('skips AI fallback without touching queue state when the claimed user has no live socket', async () => {

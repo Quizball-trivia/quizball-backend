@@ -65,7 +65,8 @@ interface QueuedZoneSearch {
 }
 
 /** What a start knows about itself: the screen's attempt id (if it sent one) and when this server received it. */
-export interface ZoneSearchStart { attemptId?: string; receivedAt: number }
+/** `resume`: a reloaded page starts by itself, nobody pressed play. It never takes the player out of a waiting room. */
+export interface ZoneSearchStart { attemptId?: string; receivedAt: number; resume?: boolean }
 
 const searchKey = (searchId: string) => `${SEARCH_PREFIX}${searchId}`;
 const searchExpiresAt = (search: QueuedZoneSearch) => search.queuedAt + MAX_SEARCH_AGE_MS;
@@ -453,7 +454,7 @@ export const zoneMatchMatchmakingService = {
         socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
         return false;
       }
-      const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'zone', { explicitJoin: true });
+      const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'zone', { explicitJoin: !start.resume, preserveWaitingLobbies: start.resume === true });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
           reason: prepared.reason ?? 'ACTIVE_MATCH',

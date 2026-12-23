@@ -196,18 +196,22 @@ export const playHistoryRepo = {
           const origin = mode === 'online' ? tx`fg.origin = 'random'` : tx`fg.origin IS DISTINCT FROM 'random'`;
           reads.push(tx<VersusRow[]>`
             SELECT m.id::text AS id, ${mode}::text AS mode, m.ended_at AS at,
-              CASE WHEN m.winner_user_id = mp.user_id THEN 'win' WHEN m.winner_user_id IS NOT NULL THEN 'loss' ELSE 'draw' END AS outcome,
-              (m.winner_user_id IS NOT NULL AND m.winner_user_id <> mp.user_id AND fg.status = 'forfeited') AS "walkedOut",
-              CASE WHEN m.winner_user_id IS NOT NULL AND m.winner_user_id <> mp.user_id THEN 2 ELSE 1 END AS place,
+              CASE WHEN won.by = mp.user_id THEN 'win' WHEN won.by IS NOT NULL THEN 'loss' ELSE 'draw' END AS outcome,
+              (won.by IS NOT NULL AND won.by <> mp.user_id AND fg.status = 'forfeited') AS "walkedOut",
+              CASE WHEN won.by IS NOT NULL AND won.by <> mp.user_id THEN 2 ELSE 1 END AS place,
               2 AS seats, NULL::int AS points,
               (SELECT o.user_id::text FROM match_players o WHERE o.match_id = m.id AND o.user_id <> mp.user_id ORDER BY o.seat LIMIT 1) AS "opponentId"
             FROM match_players mp
             JOIN matches m ON m.id = mp.match_id
             JOIN football_grid_matches fg ON fg.match_id = m.id
+            LEFT JOIN football_grid_series s ON s.id = fg.series_id AND s.format <> 'single'
+            CROSS JOIN LATERAL (SELECT CASE WHEN s.id IS NULL THEN m.winner_user_id ELSE s.winner_user_id END AS by) won
             WHERE mp.user_id = ${userId} AND m.status = 'completed' AND NOT m.is_dev AND m.partner_pool IS NULL AND m.game_variant = 'football_grid'
               AND m.ended_at IS NOT NULL AND ${origin}
+              -- A series of boards is one match: its last board stands for it, once it is over.
+              AND (s.id IS NULL OR (s.closed_at IS NOT NULL AND s.last_advanced_match_id = m.id))
               -- A match cancelled with no winner was not played by either side.
-              AND NOT (m.winner_user_id IS NULL AND fg.status = 'cancelled')
+              AND NOT (won.by IS NULL AND fg.status = 'cancelled')
             ORDER BY m.ended_at DESC LIMIT ${ROW_LIMIT}`
             .then((rows) => ({ mode, full: rows.length >= ROW_LIMIT, rows })));
         }

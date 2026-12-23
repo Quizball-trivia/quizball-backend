@@ -490,7 +490,8 @@ export async function handleAuctionRejoin(
   const userId = socket.data.user?.id;
   if (!userId) return false;
 
-  const state = await auctionStateStore.load(matchId).catch(() => null);
+  // A failed read throws: "gone" would take the way back from someone still seated.
+  const state = await auctionStateStore.load(matchId);
   if (!state) return false;
 
   const seat = findAuctionSeatByUserId(state, userId);

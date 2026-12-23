@@ -2,7 +2,9 @@ import { logger } from '../core/logger.js';
 import { auctionStateStore } from '../modules/auction/auction-state.store.js';
 import { auction2StateStore } from '../modules/auction/v2/auction2-state.store.js';
 import { roomRepo } from '../modules/room/room.repo.js';
+import { rankedBotPreparingKey } from './ranked-matchmaking-keys.js';
 import { getRedisClient } from './redis.js';
+import { isStartingPractice } from './services/practice-start-delay.js';
 import { userSessionGuardService } from './services/user-session-guard.service.js';
 import { anotherServerIsServing } from './serving-servers.js';
 import type { QuizballServer, QuizballSocket } from './socket-server.js';
@@ -13,6 +15,8 @@ export const HANDOVER_FAST_KEY = 'deploy:handover:fast';
 const TICK_MS = 1_000;
 /** A socket this young may not have its game bound yet. */
 const SETTLED_AFTER_MS = 15_000;
+/** What a player has just done may not show in the lookups yet. */
+const ACTION_SETTLES_MS = 2_000;
 const RECHECK_MS = 5_000;
 /** Still in a match room: the lookup only finds the ones whose match has ended since. */
 const RECHECK_IN_MATCH_MS = 15_000;
@@ -72,8 +76,14 @@ interface HandoverHooks {
   onPlayersGone: () => Promise<void>;
 }
 
+const beingPaired = (userIds: string[]) => Promise.all(userIds.map(async (userId) => (
+  isStartingPractice(userId) || await userSessionGuardService.pairingInFlight(userId) || (await getRedisClient()?.exists(rankedBotPreparingKey(userId))) === 1
+)));
+
 /** The session resolver knows matches, lobbies, duels and searches; online tables and auctions are kept elsewhere. */
-async function playersBusy(userIds: string[]): Promise<Map<string, PlayerBusy>> {
+export async function playersBusy(userIds: string[]): Promise<Map<string, PlayerBusy>> {
+  // Between a search and its match a player is only marked as being paired: asked on both sides of the other lookups.
+  const pairedBefore = await beingPaired(userIds);
   const [states, seated, auctions] = await Promise.all([
     userSessionGuardService.resolveStates(userIds),
     roomRepo.usersInLiveMatches(userIds),
@@ -81,9 +91,10 @@ async function playersBusy(userIds: string[]): Promise<Map<string, PlayerBusy>> 
       await auctionStateStore.getActiveMatchIdForUser(userId) ?? await auction2StateStore.getActiveMatchIdForUser(userId)
     ))),
   ]);
+  const pairedAfter = await beingPaired(userIds);
   return new Map(userIds.map((userId, index) => {
     const state = states.get(userId);
-    if (!state || seated.has(userId) || auctions[index]) return [userId, 'yes'];
+    if (!state || seated.has(userId) || auctions[index] || pairedBefore[index] || pairedAfter[index]) return [userId, 'yes'];
     if (state.state === 'IN_WAITING_LOBBY' && state.primaryLobbyStatus === 'waiting') return [userId, `lobby:${state.waitingLobbyId}`];
     return [userId, state.state === 'IDLE' ? 'no' : 'yes'];
   }));
@@ -159,9 +170,14 @@ export async function handOverPlayers(
 
   // A new server lists itself a moment after it is ready, so one look can be too early.
   const successorWaitMs = Math.min(10_000, plan.forceAtMs * 0.6);
+  let nobodySince: number | null = null;
   for (;;) {
-    summary.successor = await orElse(deps.successor, null, 'successor') === true;
-    if (summary.successor || elapsed() >= successorWaitMs) break;
+    const answer = await orElse(deps.successor, null, 'successor');
+    summary.successor = answer === true;
+    // Unreadable is not "nobody": the games here go on meanwhile.
+    nobodySince = answer === false ? nobodySince ?? elapsed() : null;
+    if (summary.successor || elapsed() >= plan.forceAtMs) break;
+    if (nobodySince !== null && elapsed() - nobodySince >= successorWaitMs) break;
     await wait(TICK_MS);
   }
   const shared = summary.successor
@@ -170,6 +186,11 @@ export async function handOverPlayers(
 
   /** When a socket may be looked at again, and what it was free for the last time. */
   const seen = new Map<string, { nextAt: number; free: PlayerBusy | null }>();
+  /** Whoever was free last time first, then the longest overdue: many running games must not hold up the others. */
+  const turn = (socket: QuizballSocket) => {
+    const last = seen.get(socket.id);
+    return !last || last.free ? 0 : last.nextAt;
+  };
   const idleBy = elapsed() + plan.idleMs;
   let successorSeenAt = Date.now();
   let successorCheckAt = Date.now() + SUCCESSOR_CHECK_MS;
@@ -198,7 +219,7 @@ export async function handOverPlayers(
       && (seen.get(socket.id)?.nextAt ?? 0) <= now
       // A live show has its own seats; nobody is taken out of one early.
       && !inRoom(socket, 'wl:')
-    )) : [];
+    )).sort((a, b) => turn(a) - turn(b)) : [];
     // Even pace: what is left, over the time left for it. Players freed by a finished game later on follow at once.
     const ticksLeft = Math.max(1, Math.ceil((idleBy - elapsed()) / TICK_MS));
     const batch = due.slice(0, Math.min(MAX_CHECKS_PER_TICK, Math.ceil((due.length * 2) / ticksLeft)));
@@ -212,7 +233,8 @@ export async function handOverPlayers(
         const free = found === 'no' || (waiting && lobbiesToo);
         // The same answer twice in a row: a result screen gets its last messages, a tap on Play in between keeps the
         // player here, and a lobby that is about to become a match has done so.
-        if (free && seen.get(socket.id)?.free === found) {
+        const quiet = now - (socket.data.lastActionAt ?? 0) >= ACTION_SETTLES_MS;
+        if (free && quiet && seen.get(socket.id)?.free === found) {
           move(socket);
           if (waiting) summary.movedFromLobby += 1; else summary.movedIdle += 1;
           seen.delete(socket.id);

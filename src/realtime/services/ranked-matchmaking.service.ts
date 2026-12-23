@@ -20,6 +20,7 @@ import { scheduleRealtimeTimer } from '../realtime-timer-scheduler.js';
 import { SESSION_LOCK_WAIT_MS, userSessionGuardService } from './user-session-guard.service.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { oldQuizRetiredFor } from '../../modules/room/room.config.js';
+import { emitRefreshNotice } from '../refresh-notice.js';
 import { withSpan } from '../../core/tracing.js';
 import { appMetrics } from '../../core/metrics.js';
 import {
@@ -42,6 +43,7 @@ import {
   rankedCancelKey,
   rankedJoinDebounceKey,
   rankedLeaveGuardKey,
+  rankedBotPreparingKey,
   rankedPairingInFlightKey,
   rankedSearchKey,
 } from '../ranked-matchmaking-keys.js';
@@ -871,7 +873,18 @@ export async function runRankedDraftStart(
   }
 }
 
-async function startAiFallback(
+async function startAiFallback(...args: Parameters<typeof prepareAiFallback>): Promise<void> {
+  const redis = getRedisClient();
+  const key = rankedBotPreparingKey(args[1]);
+  await redis?.set(key, '1', { EX: PAIRING_IN_FLIGHT_TTL_SEC }).catch(() => null);
+  try {
+    await prepareAiFallback(...args);
+  } finally {
+    await redis?.del(key).catch(() => 0);
+  }
+}
+
+async function prepareAiFallback(
   io: QuizballServer,
   userId: string,
   claimedSearchId?: string,
@@ -1221,7 +1234,10 @@ export const rankedMatchmakingService = {
       )) {
         logger.info({ userId, ...queueClientContext }, 'Ranked queue join refused: the website plays Kick Off');
         span.setAttribute('quizball.queue_block_reason', 'REPLACED_BY_KICK_OFF');
-        socket.emit('error', { code: 'INSUFFICIENT_TICKETS', message: 'Refresh the page to play Kick Off' });
+        // A ticket-era tab reads this code as "Not enough tickets" beside the full wallet every tab is shown. The source
+        // is the one its own toast stays quiet for, and the notice says what to do in words every tab shows.
+        socket.emit('error', { code: 'INSUFFICIENT_TICKETS', message: 'Refresh the page to play Kick Off', meta: { source: 'ranked_ticket_check' } });
+        emitRefreshNotice(socket);
         return;
       }
       // A waiting lobby only gets the heal attempt on an explicit click: a

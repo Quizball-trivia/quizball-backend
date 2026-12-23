@@ -33,6 +33,12 @@ class FakeRedis {
     return Promise.resolve('OK');
   }
 
+  incr(key: string): Promise<number> {
+    const next = Number(this.strings.get(key) ?? 0) + 1;
+    this.strings.set(key, String(next));
+    return Promise.resolve(next);
+  }
+
   sAdd(key: string, value: string): Promise<number> {
     const set = this.sets.get(key) ?? new Set<string>();
     const had = set.has(value);
@@ -251,6 +257,7 @@ const sessionGuardMock = vi.hoisted(() => ({
         resolvedAt: '2026-06-20T10:00:00.000Z',
       },
     })),
+    emitAuctionSearchEnded: vi.fn(),
     renewActivityFences: vi.fn(async () => true),
     releaseActivityFences: vi.fn(async (userIds: string[], fenceToken: string) => {
       for (const userId of userIds) {
@@ -319,6 +326,9 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   startAuctionMatchForHumans: startMatchMock.startAuctionMatchForHumans,
   rejoinAuctionMatch: startMatchMock.rejoinAuctionMatch,
 }));
+
+const roomSeatMock = vi.hoisted(() => ({ liveMatchForUser: vi.fn(async (): Promise<unknown> => null) }));
+vi.mock('../../src/modules/room/room.repo.js', () => ({ roomRepo: roomSeatMock }));
 
 const start2Mock = vi.hoisted(() => vi.fn(async (_io: unknown, input: { humanPlayers: Array<{ userId: string; displayName: string }> }) => ({
   matchId: 'match-v2', formation: '2-2-2', seats: input.humanPlayers.map((player, index) => ({ seatId: `seat-${index}`, displayName: player.displayName, isBot: false })),
@@ -516,8 +526,45 @@ describe('auctionMatchmakingService', () => {
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
         operation: 'auction:search_start',
+        matchStarting: true,
       }),
     );
+  });
+
+  it('a search that another change held up says so on auction:error too', async () => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.runWithUserTransitionLock.mockResolvedValueOnce(false);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_queue_unavailable' }));
+  });
+
+  it.each([[undefined, false], [true, true]])('a start with resume=%s keeps a waiting room: %s', async (resume, kept) => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en', ...(resume ? { resume } : {}) });
+    expect(sessionGuardMock.userSessionGuardService.prepareForQueueJoin).toHaveBeenLastCalledWith(io, 'u1', 'auction', { preserveWaitingLobbies: kept });
+  });
+
+  it('a search refused while its own match is being set up does not send the screen away', async () => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.prepareForQueueJoin.mockResolvedValueOnce({ ok: false, reason: 'ACTIVE_MATCH', matchStarting: true, message: 'no', snapshot: { waitingLobbyId: null, activeMatchId: null } } as never);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', { code: 'auction_search_blocked', message: 'no' });
+    expect(sessionGuardMock.userSessionGuardService.emitBlocked).toHaveBeenCalledWith(player, expect.objectContaining({ matchStarting: true }));
+  });
+
+  it.each([
+    ['a waiting room', { reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'r', primaryLobbyStatus: 'waiting', activeMatchId: null } }, { code: 'auction_search_blocked', meta: { reason: 'lobby' } }],
+    ['a room whose game is running', { reason: 'ACTIVE_MATCH', snapshot: { waitingLobbyId: 'r', primaryLobbyStatus: 'active', activeMatchId: null } }, { code: 'auction_search_blocked', meta: { reason: 'match' } }],
+    ['a check that failed', { reason: 'QUEUE_UNAVAILABLE', snapshot: { waitingLobbyId: null, activeMatchId: null } }, { code: 'auction_queue_unavailable' }],
+  ])('a search refused over %s says so on auction:error too, which is all older clients read', async (_name, refusal, said) => {
+    const { io } = createIo();
+    sessionGuardMock.userSessionGuardService.prepareForQueueJoin.mockResolvedValueOnce({ ok: false, message: 'no', ...refusal } as never);
+    const player = socket('u1');
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining(said));
+    expect(sessionGuardMock.userSessionGuardService.emitBlocked).toHaveBeenCalledWith(player, expect.objectContaining({ operation: 'auction:search_start', reason: refusal.reason }));
   });
 
   it('clears a stale active index when the locked rejoin race loses the match', async () => {
@@ -618,6 +665,120 @@ describe('auctionMatchmakingService', () => {
         locale: 'en',
       })
     );
+  });
+
+  it('a table is never made with someone whose Tic Tac Toe series went on to its next board meanwhile', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(async (ids: string[]) => {
+      const states = await free(ids) as Map<string, { state: string; activeMatchId: string | null }>;
+      if (states.has('u2')) Object.assign(states.get('u2')!, { state: 'IN_ACTIVE_MATCH', activeMatchId: 'board-2' });
+      return states as never;
+    });
+    try {
+      vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+      await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+      const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+      expect(seated).toEqual(['u1']);
+      expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
+      expect(sessionGuardMock.userSessionGuardService.emitAuctionSearchEnded).toHaveBeenCalledWith(io, 'u2', expect.any(String), expect.objectContaining({ activeMatchId: 'board-2' }));
+    } finally {
+      sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(free);
+    }
+  });
+
+  it('no table is made while nobody can say who is already playing; the search waits and is tried again', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const before = scheduledSearchIds().length;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockRejectedValueOnce(new Error('db blip'));
+    const renewed = vi.spyOn(redisMock.client!, 'expire');
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBe(searchId);
+    expect(scheduledSearchIds().length).toBe(before + 1);
+    // However long that lasts, the search does not expire under the player.
+    expect(renewed).toHaveBeenCalledWith(`auction:mm:search:${searchId}`, 120);
+    renewed.mockRestore();
+    vi.setSystemTime(new Date('2026-06-20T10:00:23.000Z'));
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(startMatchMock.startAuctionMatchForHumans).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['long ago', 0], ['a moment ago', 17]])('someone who leaves the queue (joined %s) while the table is checked neither comes back nor strands the other', async (_when, joinedAt) => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date(Date.parse('2026-06-20T10:00:00.000Z') + joinedAt * 1000));
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const other = redisMock.client!.hashes.get('auction:mm:user')!.u2;
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    // As the session guard cancels it: without the Auction lock.
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementationOnce(async (ids: string[]) => {
+      await redisMock.client!.zRem('auction:mm:queue', other);
+      await redisMock.client!.hDel('auction:mm:user', 'u2');
+      await redisMock.client!.del(`auction:mm:search:${other}`);
+      return free(ids);
+    });
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u2).toBeUndefined();
+    const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+    expect(seated).toEqual(['u1']);
+  });
+
+  it('a player who leaves the queue while the claim takes its locks is not seated', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2'), { locale: 'en' });
+    const other = redisMock.client!.hashes.get('auction:mm:user')!.u2;
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const set = redisMock.client!.set.bind(redisMock.client);
+    const locking = vi.spyOn(redisMock.client!, 'set').mockImplementation(async (...args: Parameters<typeof set>) => {
+      if (String(args[0]).includes('u2')) {
+        await redisMock.client!.zRem('auction:mm:queue', other);
+        await redisMock.client!.hDel('auction:mm:user', 'u2');
+        await redisMock.client!.del(`auction:mm:search:${other}`);
+      }
+      return set(...args);
+    });
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    locking.mockRestore();
+    const seated = startMatchMock.startAuctionMatchForHumans.mock.calls.flatMap((call) => (call[1] as { humanPlayers: Array<{ userId: string }> }).humanPlayers.map((p) => p.userId));
+    expect(seated).toEqual([]);
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBe(searchId);
+  });
+
+  it('a claim that fails is tried again: nobody waits without a timer', async () => {
+    const { io } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    vi.setSystemTime(new Date('2026-06-20T10:00:20.000Z'));
+    const before = scheduledSearchIds().length;
+    const set = redisMock.client!.set.bind(redisMock.client);
+    const fenced = vi.spyOn(redisMock.client!, 'set').mockImplementation(async (...args: Parameters<typeof set>) => (String(args[0]).includes('u1') ? null as never : set(...args)));
+    await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId });
+    fenced.mockRestore();
+    expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+    expect(scheduledSearchIds().length).toBe(before + 1);
+  });
+
+  it.each(['auction:user:u1:match', 'auction2:user:u1:match', 'auction:match:live-1'])('a failed read of %s costs nobody the way back to their table', async (key) => {
+    const { io } = createIo();
+    redisMock.client!.strings.set('auction:user:u1:match', 'live-1');
+    redisMock.client!.strings.set('auction:match:live-1', JSON.stringify({ matchId: 'live-1', version: 1, phase: 'bidding', seats: [{ seatId: 's1', userId: 'u1', displayName: 'One', isBot: false }] }));
+    const get = redisMock.client!.get.bind(redisMock.client);
+    const failing = vi.spyOn(redisMock.client!, 'get').mockImplementation(async (asked: string) => { if (asked === key) throw new Error('redis blip'); return get(asked); });
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1'), { locale: 'en' }).catch(() => undefined);
+    failing.mockRestore();
+    expect(redisMock.client!.strings.get('auction:user:u1:match')).toBe('live-1');
+    expect(redisMock.client!.hashes.get('auction:mm:user')?.u1).toBeUndefined();
   });
 
   it('extends a near-deadline two-human group once before bot backfill', async () => {
@@ -832,8 +993,334 @@ describe('auctionMatchmakingService', () => {
     expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'lobby' } }));
   });
 
-  it('cancels a queued search and prevents its fallback from starting a match', async () => {
+  it('says it is a live match, not the room, when that room is already playing', async () => {
     const { io } = createIo();
+    const player = socket('u1', 'One');
+    player.data.lobbyId = 'room-1';
+    roomSeatMock.liveMatchForUser.mockResolvedValueOnce({ id: 'room-match', game: 'zone_match', lobby_id: 'room-1' });
+    await auctionMatchmakingService.handleSearchStart(io, player, { locale: 'en' });
+    expect(player.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_search_blocked', meta: { reason: 'match' } }));
+  });
+
+  it('a page that missed the cancel of its search cannot bring it back; one whose search was only lost can', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSearchCancel(io, socket('u1', 'One'));
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId: '00000000-0000-4000-8000-000000000009' });
+    expect(scheduledSearchIds()).toHaveLength(2);
+  });
+
+  it('a resumed search that is cancelled ends the one it came from too', async () => {
+    const { io } = createIo();
+    const [tabOne, tabTwo] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tabOne, { locale: 'en' });
+    const first = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, tabOne);
+    await auctionMatchmakingService.handleSearchStart(io, tabTwo, { locale: 'en', resume: true, searchId: first });
+    await auctionMatchmakingService.handleSocketDisconnect(io, tabTwo);
+    await auctionMatchmakingService.handleSearchStart(io, tabTwo, { locale: 'en', resume: true, searchId: scheduledSearchIds()[1] });
+    expect(scheduledSearchIds()).toHaveLength(3);
+    await auctionMatchmakingService.handleSearchCancel(io, tabTwo);
+    await auctionMatchmakingService.handleSearchStart(io, tabOne, { locale: 'en', resume: true, searchId: first });
+    expect(scheduledSearchIds()).toHaveLength(3);
+    expect(tabOne.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: first, reason: 'cancelled' });
+  });
+
+  it('two devices that each resumed one search: the cancel on either ends it for both', async () => {
+    const { io } = createIo();
+    const [one, two] = [socket('u1', 'One'), socket('u1', 'One')];
+    const resume = async (tab: typeof one, searchId: string) => {
+      await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+      return scheduledSearchIds().at(-1)!;
+    };
+    await auctionMatchmakingService.handleSearchStart(io, one, { locale: 'en' });
+    const first = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, one);
+    const branch = await resume(one, first);
+    await auctionMatchmakingService.handleSocketDisconnect(io, one);
+    await resume(two, first);
+    await auctionMatchmakingService.handleSearchCancel(io, two, scheduledSearchIds().at(-1));
+    const before = scheduledSearchIds().length;
+    await resume(one, branch);
+    expect(scheduledSearchIds()).toHaveLength(before);
+    expect(one.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: branch, reason: 'cancelled' });
+  });
+
+  it('a cancel pressed while the start is still being prepared stops it; a press after it searches', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    let known!: (locale: string) => void;
+    contentServiceMock.resolveContentLocale.mockReturnValueOnce(new Promise((resolve) => { known = resolve; }) as never);
+    const run = auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    for (let i = 0; i < 50 && !known; i += 1) await Promise.resolve();
+    await auctionMatchmakingService.handleSearchCancel(io, tab);
+    known('en');
+    await run;
+    expect(scheduledSearchIds()).toEqual([]);
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    expect(scheduledSearchIds()).toHaveLength(1);
+  });
+
+  it.each([
+    ['before the page knew its id', undefined],
+    ['of a search being resumed', '00000000-0000-4000-8000-000000000004'],
+  ])('a cancel %s, pressed while the start waits for the queue, stops it', async (_name, searchId) => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const real = vi.mocked(acquireLock).getMockImplementation()!;
+    vi.mocked(acquireLock).mockImplementationOnce(async (...args) => {
+      // The start holds the player's session, so the cancel itself gives up waiting for it.
+      vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+      await auctionMatchmakingService.handleSearchCancel(io, tab, searchId);
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', ...(searchId ? { resume: true, searchId } : {}) });
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(scheduledSearchIds()).toEqual([]);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: searchId ?? null, reason: 'cancelled' });
+  });
+
+  it.each([['by its id', true], ['by a page that knew no id', false]])('a search still queued, cancelled (%s) while its page takes it back, is not taken back', async (_name, named) => {
+    const { io, roomEmit } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    const { acquireLock } = await import('../../src/realtime/locks.js');
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const real = vi.mocked(acquireLock).getMockImplementation()!;
+    vi.mocked(acquireLock).mockImplementationOnce(async (...args) => {
+      vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+      await auctionMatchmakingService.handleSearchCancel(io, tab, named ? queued : undefined);
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId: queued });
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', { searchId: queued, reason: 'cancelled' });
+  });
+
+  describe('a cancel that gave up waiting for the player\'s lock', () => {
+    const queueThenCancel = async (named: boolean) => {
+      const { io, roomEmit } = createIo();
+      const tab = socket('u1', 'One');
+      await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+      const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+      const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+      vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+      await auctionMatchmakingService.handleSearchCancel(io, tab, named ? queued : undefined);
+      return { io, roomEmit, tab, queued };
+    };
+    const inQueue = () => redisMock.client!.hGet('auction:mm:user', 'u1');
+
+    it.each([true, false])('is carried out by whoever resumes it, also a tab that was offline (named: %s)', async (named) => {
+      const { io, queued } = await queueThenCancel(named);
+      await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en', resume: true, searchId: queued });
+      expect(await inQueue()).toBeNull();
+      await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en', resume: true, searchId: queued });
+      expect(await inQueue()).toBeNull();
+    });
+
+    it('and by a reloaded page, which knows no id', async () => {
+      const { io } = await queueThenCancel(true);
+      const tab = socket('u1', 'One');
+      await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true });
+      expect(await inQueue()).toBeNull();
+      expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+    });
+
+    it.each([true, false])('still keeps the player out of a table with computer players (named: %s)', async (named) => {
+      const { io, roomEmit, queued } = await queueThenCancel(named);
+      vi.setSystemTime(new Date('2026-06-20T10:01:00.000Z'));
+      await auctionMatchmakingService.runFillTimer(io, { kind: 'auction_matchmaking_fill', searchId: queued });
+      expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+      expect(await inQueue()).toBeNull();
+      expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', { searchId: queued, reason: 'cancelled' });
+    });
+
+    it.each([true, false])('and out of one with other people, who wait on (named: %s)', async (named) => {
+      const { io } = await queueThenCancel(named);
+      await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+      await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(startMatchMock.startAuctionMatchForHumans).not.toHaveBeenCalled();
+      expect(await inQueue()).toBeNull();
+      expect(await redisMock.client!.hGet('auction:mm:user', 'u2')).not.toBeNull();
+    });
+  });
+
+  it.each([true, false])('cancelled in another tab while a reloaded page asks for its search: nothing is queued (named: %s)', async (named) => {
+    const { io } = createIo();
+    const [tab, reloaded] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const lock = vi.mocked(userSessionGuardService.runWithUserTransitionLock);
+    const real = lock.getMockImplementation()!;
+    lock.mockImplementationOnce(async (...args) => {
+      await auctionMatchmakingService.handleSearchCancel(io, tab, named ? queued : undefined);
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, reloaded, { locale: 'en', resume: true });
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(reloaded.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+  });
+
+  it('a cancel without an id that waited for the lock leaves the search pressed meanwhile', async () => {
+    const { io } = createIo();
+    const [tab, other] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const lock = vi.mocked(userSessionGuardService.runWithUserTransitionLock);
+    const real = lock.getMockImplementation()!;
+    let fresh: string | null = null;
+    lock.mockImplementationOnce(async (...args) => {
+      await auctionMatchmakingService.handleSearchStart(io, other, { locale: 'en' });
+      fresh = await redisMock.client!.hGet('auction:mm:user', 'u1') as string | null;
+      return real(...args);
+    });
+    await auctionMatchmakingService.handleSearchCancel(io, tab);
+    expect(fresh).toBeTruthy();
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBe(fresh);
+  });
+
+  it('a search cancelled while it is being queued leaves the queue at once', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    const zAdd = vi.spyOn(redisMock.client!, 'zAdd' as never);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const cancelled = await import('../../src/realtime/services/cancelled-search.js');
+    const remember = vi.spyOn(cancelled, 'rememberResumedSearch').mockImplementationOnce(async () => {
+      // Too late for the look before the search is written, too early for the cancel to find it.
+      vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+      await auctionMatchmakingService.handleSearchCancel(io, tab);
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    remember.mockRestore(); zAdd.mockRestore();
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBeNull();
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+  });
+
+  it('the people still waiting are never shown at a table with someone who cancelled', async () => {
+    const { io, roomEmit } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+    await auctionMatchmakingService.handleSearchCancel(io, tab, queued);
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+    const shown = roomEmit.mock.calls.filter(([room, event]) => room !== 'user:u1' && (event === 'auction:search_start' || event === 'auction:search_status'))
+      .map(([, , payload]) => (payload as { queuedUserCount: number }).queuedUserCount);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(Math.max(...shown)).toBe(2);
+  });
+
+  it('someone who cancels while their table is being made is not shown at it', async () => {
+    const { io, roomEmit } = createIo();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u1', 'One'), { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    await auctionMatchmakingService.handleSearchStart(io, socket('u2', 'Two'), { locale: 'en' });
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementationOnce(async (ids: string[]) => {
+      await rememberCancelledSearch(queued);
+      return free(ids);
+    });
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchStart(io, socket('u3', 'Three'), { locale: 'en' });
+    for (const room of ['user:u2', 'user:u3']) {
+      const shown = roomEmit.mock.calls.filter(([to, event]) => to === room && /search_(start|status)$/.test(event as string));
+      expect(shown.at(-1)![2]).toMatchObject({ queuedUserCount: 2, queuedPlayers: [{ userId: 'u2' }, { userId: 'u3' }] });
+    }
+  });
+
+  it('nor when another table is made in the same moment', async () => {
+    const { io, roomEmit } = createIo();
+    const free = sessionGuardMock.userSessionGuardService.resolveStates.getMockImplementation()!;
+    // Two tables' worth of people wait: nobody could be checked while they joined.
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(async () => { throw new Error('db blip'); });
+    for (const id of ['u1', 'u2', 'u3', 'u4', 'u5']) await auctionMatchmakingService.handleSearchStart(io, socket(id, id), { locale: 'en' });
+    const leaving = (await redisMock.client!.hGet('auction:mm:user', 'u4'))!;
+    const { rememberCancelledSearch } = await import('../../src/realtime/services/cancelled-search.js');
+    sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(async (ids: string[]) => {
+      if (ids.includes('u1')) await rememberCancelledSearch(leaving);
+      return free(ids);
+    });
+    roomEmit.mockClear();
+    try {
+      await auctionMatchmakingService.handleSearchStart(io, socket('u6', 'u6'), { locale: 'en' });
+    } finally {
+      sessionGuardMock.userSessionGuardService.resolveStates.mockImplementation(free);
+    }
+    const shown = roomEmit.mock.calls.filter(([to, event]) => to === 'user:u6' && /search_(start|status)$/.test(event as string));
+    expect(shown.at(-1)![2]).toMatchObject({ queuedUserCount: 2, queuedPlayers: [{ userId: 'u5' }, { userId: 'u6' }] });
+  });
+
+  it('a new press after such a cancel gets a search of its own', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const queued = (await redisMock.client!.hGet('auction:mm:user', 'u1'))!;
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    vi.mocked(userSessionGuardService.runWithUserTransitionLock).mockResolvedValueOnce(false as never);
+    await auctionMatchmakingService.handleSearchCancel(io, tab, queued);
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const now = await redisMock.client!.hGet('auction:mm:user', 'u1');
+    expect(now).toBeTruthy();
+    expect(now).not.toBe(queued);
+    expect(tab.emit).not.toHaveBeenCalledWith('auction:search_cancelled', expect.anything());
+  });
+
+  it('a late cancel of an old search leaves the one started since', async () => {
+    const { io, roomEmit } = createIo();
+    const [stale, tab] = [socket('u1', 'One'), socket('u1', 'One')];
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const old = '00000000-0000-4000-8000-000000000003';
+    roomEmit.mockClear();
+    await auctionMatchmakingService.handleSearchCancel(io, stale, old);
+    expect(await redisMock.client!.hGet('auction:mm:user', 'u1')).toBe(scheduledSearchIds()[0]);
+    expect(roomEmit).not.toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', expect.anything());
+    expect(stale.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: old, reason: 'cancelled' });
+  });
+
+  it('a cancel pressed before the resumed search is back in the queue still counts', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    await auctionMatchmakingService.handleSocketDisconnect(io, tab);
+    await auctionMatchmakingService.handleSearchCancel(io, tab, searchId);
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+  });
+
+  it('cancelled while the resume waited for the player\'s lock: nothing is queued', async () => {
+    const { io } = createIo();
+    const tab = socket('u1', 'One');
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en' });
+    const searchId = scheduledSearchIds()[0];
+    sessionGuardMock.userSessionGuardService.runWithUserTransitionLock.mockImplementationOnce(async (_io, _socket, work) => {
+      await auctionMatchmakingService.handleSearchCancel(io, socket('u1', 'One'));
+      await work();
+      return true;
+    });
+    await auctionMatchmakingService.handleSearchStart(io, tab, { locale: 'en', resume: true, searchId });
+    expect(scheduledSearchIds()).toHaveLength(1);
+    expect(tab.emit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId, reason: 'cancelled' });
+  });
+
+  it('cancels a queued search and prevents its fallback from starting a match', async () => {
+    const { io, roomEmit } = createIo();
     const firstSocket = socket('u1', 'One');
 
     await auctionMatchmakingService.handleSearchStart(io, firstSocket, { locale: 'en' });
@@ -844,10 +1331,8 @@ describe('auctionMatchmakingService', () => {
       searchId,
     });
 
-    expect(firstSocket.emit).toHaveBeenCalledWith(
-      'auction:search_cancelled',
-      expect.objectContaining({ searchId, reason: 'cancelled' })
-    );
+    // Every tab that shows the search hears it.
+    expect(roomEmit).toHaveBeenCalledWith('user:u1', 'auction:search_cancelled', { searchId, reason: 'cancelled' });
     expect(timerMock.cancelRealtimeTimer).toHaveBeenCalledWith(
       'auction_matchmaking_fill',
       `auction:mm:fill:${searchId}`
@@ -1157,6 +1642,20 @@ describe('auctionMatchmakingService', () => {
       roomSockets.set('user:both', [socket('both'), app('both')]);
       expect(await anyLegacyAuctionClient(io, ['web', 'both'])).toBe(true);
       expect(await anyLegacyAuctionClient({ in: () => ({ fetchSockets: async () => { throw new Error('timeout'); } }) } as never, ['web'])).toBe(true);
+    });
+
+    it('a room too big for the legacy auction: the app open beside a website tab does not stop it, a member with only the app does', async () => {
+      const web = { legacyClient: false, games: ['zone_match'] };
+      const released = { legacyClient: true, games: ['tenable'] };
+      const older = { legacyClient: true, games: [] };
+      const devices: Record<string, object[]> = { web: [web], web2: [web], web3: [web], both: [released, web], app: [released], olderBoth: [older, web] };
+      const io = { in: (room: string) => ({ fetchSockets: async () => (devices[room.slice('user:'.length)] ?? []).map((data) => ({ data })) }) } as never;
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'both'])).toBe(true);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'both'])).toBe(false);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'offline', 'both'])).toBe(false);
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'app'])).toBe(true);
+      // An app that declares nothing was never let into a room it cannot draw, whatever else its player has open.
+      expect(await anyLegacyAuctionClient(io, ['web', 'web2', 'web3', 'olderBoth'])).toBe(true);
     });
 
     it('searching on the app and the web at once keeps the auction both can draw', async () => {

@@ -48,9 +48,42 @@ if claim[1] ~= 'claimed' or claim[2] ~= ARGV[1] or claim[3]
 return redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3], 'NX')
 `;
 
-export async function saveAuctionBlob(key: string, state: { matchId: string }, ttl: number, claimKey?: string) {
+/** The per-match lock a writer took, and the version it read under it. */
+export interface AuctionHeldLock {
+  key: string;
+  token: string;
+  version: number;
+}
+
+// A process that stands still for longer than the lock lives comes back to write over whatever was saved meanwhile.
+// So the write itself checks: still our lock, or a lock that ran out with nobody having changed the match since; and a
+// match deleted meanwhile stays deleted.
+const SAVE_UNDER_LOCK = `
+local owner = redis.call('GET', KEYS[1])
+if owner and owner ~= ARGV[1] then return 0 end
+if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
+if not owner and cjson.decode(redis.call('GET', KEYS[2])).version ~= tonumber(ARGV[2]) then return 0 end
+redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
+return 1
+`;
+
+export async function saveAuctionBlob(
+  key: string,
+  state: { matchId: string },
+  ttl: number,
+  options: { claimKey?: string; heldLock?: AuctionHeldLock } = {}
+) {
   const redis = requireRedis();
   const body = JSON.stringify(state);
+  const { claimKey, heldLock } = options;
+  if (heldLock) {
+    const written = await redis.eval(SAVE_UNDER_LOCK, {
+      keys: [heldLock.key, key],
+      arguments: [heldLock.token, String(heldLock.version), body, String(ttl)],
+    });
+    if (written !== 1) throw new AuctionMatchLockUnavailableError(state.matchId);
+    return;
+  }
   if (!claimKey) {
     await redis.set(key, body, { EX: ttl });
     return;
@@ -64,6 +97,7 @@ export async function saveAuctionBlob(key: string, state: { matchId: string }, t
 
 export interface SaveAuctionMatchStateOptions {
   claimKey?: string;
+  heldLock?: AuctionHeldLock;
   expectedVersion?: number;
   now?: Date;
 }
@@ -131,7 +165,7 @@ export async function saveAuctionMatchState(
     updatedAt: (options.now ?? new Date()).toISOString(),
   };
 
-  await saveAuctionBlob(auctionMatchStateKey(saved.matchId), saved, AUCTION_MATCH_STATE_TTL_SECONDS, options.claimKey);
+  await saveAuctionBlob(auctionMatchStateKey(saved.matchId), saved, AUCTION_MATCH_STATE_TTL_SECONDS, options);
   if (saved.phase === 'finished') {
     await clearAuctionMatchIndexes(saved);
   } else {

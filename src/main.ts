@@ -258,7 +258,7 @@ const bounded = async (step: string, fullMs: number, work: Promise<unknown>, atL
   const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), ms); });
   const result = await Promise.race([work.catch((error) => logger.error({ error, step }, 'Shutdown cleanup step failed')), late]);
   clearTimeout(timer);
-  if (result === 'late') logger.warn({ step, ms }, 'Shutdown step took too long; going on without it');
+  if (result === 'late') logger.warn({ step, ms, socketWork: socketWorkPending(), pool: dbPoolStats() }, 'Shutdown step took too long; going on without it');
 };
 
 const allOf = (work: unknown[]): Promise<void> => Promise.allSettled(work).then((results) => {
@@ -266,6 +266,9 @@ const allOf = (work: unknown[]): Promise<void> => Promise.allSettled(work).then(
     if (result.status === 'rejected') logger.error({ error: result.reason }, 'Shutdown cleanup step failed');
   }
 });
+
+/** Players are gone by then. A request the pooler lost the answer to never ends, and would hold the server until the deadline. */
+const WORK_WAIT_MS = 60_000;
 
 /** Socket work and the database both idle for a second. */
 const workFinished = async (stillWanted: () => boolean): Promise<void> => {
@@ -346,8 +349,6 @@ const shutdown = async (signal: string) => {
   dbWatchdog.stop();
   // A Freecroco ranked reconciliation still running settles through the socket server: let it finish first.
   await bounded('loops', 8_000, allOf([stopPartnerRankedRealtime(), stopRealtimeLoops(), workersStopped]));
-  // It also listens to the results of ranked games that end here: not earlier than this.
-  stopRewards();
   let botSeats = 0;
   await bounded('bots', 2_000, handOverZoneMatchBots(io).then((seats) => { botSeats = seats; }));
 
@@ -355,10 +356,12 @@ const shutdown = async (signal: string) => {
   // Normally nobody is left. Whoever is leaves now, while their disconnect work can still reach the database.
   closeToPlayers(io, true);
   let waiting = true;
-  // Disconnects of players who left in the last seconds: they get all the time the steps after this one do not need.
+  // Disconnects of players who left in the last seconds: they get the time the steps after this one do not need.
   const spareMs = startedAt + SHUTDOWN_GRACE_MS - 3_000 - 18_000 * CLOSE_SCALE - Date.now();
-  await bounded('work', 6_000, workFinished(() => waiting), spareMs);
+  await bounded('work', 6_000, workFinished(() => waiting), Math.min(WORK_WAIT_MS, spareMs));
   waiting = false;
+  // It listens to the results of games that end here: not before the last of that work is done.
+  stopRewards();
   // io.close() closes the HTTP server too and waits for it; idle keep-alive connections would hold that for 75 s.
   const freeIdle = setInterval(() => server.closeIdleConnections(), 200);
   server.closeIdleConnections();

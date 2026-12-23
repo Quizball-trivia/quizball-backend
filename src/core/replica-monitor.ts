@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { createHistogram, monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks';
+import { getHeapStatistics } from 'node:v8';
+import { logger } from './logger.js';
+import { constants, createHistogram, monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks';
 import type { RequestHandler } from 'express';
 
 type Pool = { queued: number; timeouts: number };
@@ -45,6 +47,31 @@ export function stealPercent(a: ReturnType<typeof cpuTicks>, b: ReturnType<typeo
   return Math.round((10000 * (b.stolen - a.stolen)) / (b.total - a.total)) / 100;
 }
 
+// Linux reports cumulative nanoseconds running and runnable but waiting for a CPU
+// for this thread. /proc/stat steal is host-wide and cannot answer that question.
+export function schedulerSample(raw: string) {
+  const [running, waiting] = raw.trim().split(/\s+/).map(Number);
+  if (![running, waiting].every(n => Number.isFinite(n) && n >= 0) || !running) return null;
+  return { running, waiting };
+}
+
+async function readScheduler() {
+  try {
+    return schedulerSample(await readFile('/proc/self/schedstat', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+type Scheduler = ReturnType<typeof schedulerSample>;
+export function schedulerDelta(a: Scheduler, b: Scheduler) {
+  if (!a || !b || b.running < a.running || b.waiting < a.waiting) return null;
+  return {
+    runningMs: Math.round((b.running - a.running) / 1e6),
+    runnableWaitMs: Math.round((b.waiting - a.waiting) / 1e6),
+  };
+}
+
 export function monitorReplicas(client: () => Client | null, pool: () => Pool): RequestHandler {
   const id = process.env.RAILWAY_REPLICA_ID;
   const deploy = process.env.RAILWAY_DEPLOYMENT_ID;
@@ -53,21 +80,32 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
   const http = createHistogram();
   const loop = monitorEventLoopDelay({ resolution: 20 });
   loop.enable();
+  let majorCollections = 0, gcMs = 0;
   let gc = 0,
     startup = 0,
     lastTimeouts = 0,
     busy = false;
   const observer = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) gc = Math.max(gc, Math.round(entry.duration));
+    for (const entry of list.getEntries()) {
+      gc = Math.max(gc, Math.round(entry.duration));
+      gcMs += entry.duration;
+      if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) majorCollections++;
+    }
   });
   observer.observe({ entryTypes: ['gc'] });
   let previous = readCpu();
+  let scheduler = readScheduler();
+  let lastSample = performance.now();
+  let lastLog = -Infinity;
   const publish = async () => {
     const db = client();
     if (!db?.isReady || busy) return;
     busy = true;
     try {
       const cpu = readCpu();
+      const current = readScheduler();
+      const thread = schedulerDelta(await scheduler, await current);
+      scheduler = current;
       const steal = stealPercent(await previous, await cpu);
       previous = cpu;
       const uptime = Math.floor(process.uptime());
@@ -88,6 +126,21 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
         queue: p.queued,
         timeouts: Math.max(0, p.timeouts - lastTimeouts),
       };
+      const now = performance.now();
+      if (sample.http >= 1500 || max >= 250 || now - lastLog >= 60_000) {
+        const heap = getHeapStatistics();
+        logger.info({
+          replica: id.slice(0, 8), windowMs: Math.round(now - lastSample),
+          httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
+          thread, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
+          heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
+          heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
+          queue: sample.queue, timeouts: sample.timeouts,
+        }, 'Replica latency sample');
+        lastLog = now;
+      }
+      lastSample = now;
+      gcMs = majorCollections = 0;
       lastTimeouts = p.timeouts;
       loop.reset();
       http.reset();

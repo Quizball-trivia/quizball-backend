@@ -1,5 +1,5 @@
 import { activeSeat, optionsFor, slotsOf } from '../../../draft/draft.engine.js';
-import { destination, PICK_SECONDS, pickOrder, priceOf, wallet, XI, type DraftPlayer } from '../../../draft/draft.rules.js';
+import { destination, PICK_SECONDS, pickOrder, priceOf, wallet, XI, type DraftPlayer, type Pos } from '../../../draft/draft.rules.js';
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
 import { MIN_TURNS_SHARE } from '../../../rank/rank.games.js';
@@ -20,8 +20,21 @@ const THINK_MAX_MS = 11_000;
 
 const onClock = (s: DraftRoomState): number => pickOrder(s.round + s.firstSeat, s.seats)[s.turn];
 
-/** The chance the computer seat signs the best player on the table (else one further down, the further the weaker it is). */
-export const draftBestPickChance = (skill: number): number => 0.15 + 0.75 * Math.min(1, Math.max(0, skill));
+/**
+ * The chance the computer seat signs the best player on the table (else one further down, the further the weaker it is).
+ * Set against people's ranked drafts (production 2026-12-22, 1,250 of them: a side of 78.1 on average at any Elo, 1.7
+ * points being worth about 100 Elo): strength 0.5 drafts such a side, 0.4 one of about 76.4. From about 0.62 up it never
+ * misses (79.4), about 1080 Elo: the rest is the luck of the squads and the season, so a bot rated higher sinks to there.
+ */
+export const draftBestPickChance = (skill: number): number => Math.min(1, Math.max(0.1, 0.63 + (skill < 0.5 ? 2.2 : 3.2) * (skill - 0.5)));
+
+/** What a point of rating is worth to the side in each line (a line's weight in the overall over its places, average 1). */
+const LINE_COUNTS: Record<Pos, number> = { GK: 1.32, DEF: 0.83, MID: 1.03, FWD: 1.1 };
+/** Rating points a million is worth with an average budget left. */
+const MILLION_COUNTS = 0.18;
+/** An ordinary signing, and what is kept back for each place still open. */
+const ORDINARY_RATING = 75;
+const KEEP_PER_PLACE = 8;
 
 const draftBotPolicy: BotPolicy<DraftRoomState, DraftRoomContent, DraftRoomCommand> = {
   decisionKey: (state, seat) => (state.phase === 'picking' && onClock(state) === seat ? `pick:${state.round}:${state.turn}` : null),
@@ -43,16 +56,22 @@ const draftBotPolicy: BotPolicy<DraftRoomState, DraftRoomContent, DraftRoomComma
     const rated = (p: DraftPlayer) => destination(p, slots, picks)?.rating ?? p.rating;
     let score = rated;
     if (content.setup.variant === 'budget') {
-      // Spend at a pace that lasts all eleven places, and prefer value over the biggest name.
+      // What the player adds to the side, less what his price could buy elsewhere: dearer the less is left per place.
       const { left, open } = wallet(picks, d.budget);
-      const pace = (left / Math.max(1, open)) * 1.7;
-      score = (p) => rated(p) - priceOf(p) * 0.12 - (priceOf(p) > pace ? 100 : 0);
+      // (On the last place money is worth nothing any more.)
+      const million = open === 1 ? 0 : MILLION_COUNTS * (d.budget / slots.length / Math.max(3, left / open));
+      const most = left - (open - 1) * KEEP_PER_PLACE;
+      score = (p) => {
+        const to = destination(p, slots, picks);
+        return LINE_COUNTS[to?.slot.pos ?? p.pos] * (rated(p) - ORDINARY_RATING) - priceOf(p) * million - (priceOf(p) > most ? 100 : 0);
+      };
     }
     const sorted = options.slice().sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id));
     const strength = Math.min(1, Math.max(0, skill ?? DRAFT_BOT_DEFAULT_SKILL));
-    // A miss reaches further down the table the weaker the seat: the next two for the best, up to the next ten.
-    const reach = 2 + Math.round((1 - strength) * 8);
-    const choice = roll < draftBestPickChance(strength) ? sorted[0] : sorted[Math.min(sorted.length - 1, 1 + Math.floor(missAt * reach))];
+    const best = draftBestPickChance(strength);
+    // A miss reaches further down the table the weaker the seat: the next two for the best, up to the next eight.
+    const reach = 2 + Math.round((1 - best) * 7);
+    const choice = roll < best ? sorted[0] : sorted[Math.min(sorted.length - 1, 1 + Math.floor(missAt * reach))];
     return { thinkMs: Math.min(thinkMs, PICK_SECONDS * 1000 - 1_500), command: { type: 'pick', round: state.round, turn: state.turn, playerId: choice.id } };
   },
 };

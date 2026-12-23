@@ -278,10 +278,19 @@ describe('Darts 501: a short Latin typo with one dominant near spelling reads as
     expect(read(at([['hz', 27]]), 'Havren', ['hz'])).toEqual({ free: true, verdict: 'repeat', eid: 'hz' });
   });
 
-  it('never in another script: a transliteration sits a letter from other people\'s names', () => {
+  it('a Georgian text is read by its sound, not by letters it is near to', () => {
+    // Nobody is written "ჰავრენც"; it sounds just like Havrenz, and not like Havrena.
     expect(d.nearby('ჰავრენც')).toEqual([]);
-    for (const entries of [[['hz', 27]], [['ha', 12]], []] as Array<Array<[string, number]>>) {
-      expect(read(at(entries), 'ჰავრენც')).toEqual(ambiguous);
+    expect(read(at([['hz', 27]]), 'ჰავრენც')).toMatchObject({ free: false, verdict: 'score', eid: 'hz', value: 27 });
+    for (const entries of [[['ha', 12]], []] as Array<Array<[string, number]>>) {
+      expect(read(at(entries), 'ჰავრენც')).toMatchObject({ free: false, verdict: 'miss', eid: 'hz' });
+    }
+  });
+
+  it('a Georgian text that sounds like two people alike costs no dart', () => {
+    const twins = buildDirectory('player', 'rel', [N('a', 'Uri Tellok', 60), N('b', 'Ola Telok', 55)]);
+    for (const entries of [[['kai', 9]], []] as Array<Array<[string, number]>>) {
+      expect(read({ directory: twins, coverage: new Set(['a', 'b']), entries: new Map(entries) }, 'ტელოკი')).toEqual(ambiguous);
     }
   });
 

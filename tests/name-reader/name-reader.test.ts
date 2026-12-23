@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { nameList, nearestKnown, readName, slipsFrom, withoutFirstNames, type Reading } from '../../src/modules/name-reader/name-reader.js';
 import { footballerNamesOf } from '../../src/modules/footballers/footballers.names.js';
-import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { buildRussianIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { readCountdown } from '../../src/modules/daily-challenges/verified/countdown.read.js';
 
 // Invented names only (the repository is public).
@@ -56,10 +56,52 @@ describe('the shared name reader', () => {
     for (const [name, text] of [['Cato Bravel', 'Mato Bravel'], ['Olo Vask', 'Olo Task'], ['ქატო ბრაველი', 'მატო ბრაველი'], ['Cato Bravel', 'Katu Bravel']]) expect(reads(name, text), text).not.toBe('one');
   });
 
+  it('takes another form of the first name when the surname is right', () => {
+    const reads = (text: string): string => readName(nameList([{ names: ['Zorben Varnik'] }], { people: true }), text, null).kind;
+    for (const text of ['Zorn Varnik', 'Zoban Varnik']) expect(reads(text), text).toBe('one');
+    for (const text of ['Zarn Varnik', 'Zoban Varnak']) expect(reads(text), text).not.toBe('one');
+  });
+
   it('never takes another well-known footballer\'s name for a slip, but a little-known one hides nobody', () => {
     expect(who('Varnak')).toBe('other');
     expect(who('Rimarrol')).toBe('unknown');
     expect(who('Varnok')).toBe('varnik');
+  });
+
+  it('a surname of two words is not all of a listed man\'s name, though the release calls his namesake just that', () => {
+    const pim: UniversePlayer = { pid: 'pim', name: 'Pim de Farran', game: 'de Farran', fame: 34, aliases: [] };
+    const roald: UniversePlayer = { pid: 'roald', name: 'Roald de Farran', game: 'de Farran', fame: 26, aliases: [] };
+    const names = footballerNamesOf(buildUniverse('brothers', [pim, roald]));
+    const list = nameList([{ names: [], aliases: ['pim de farran', 'de farran', 'farran'] }], { people: true });
+    expect(readName(list, 'Roald de Farran', names).kind).not.toBe('one');
+    for (const text of ['Pim de Farran', 'de Farran', 'Pim Farran']) expect(readName(list, text, names).kind, text).toBe('one');
+  });
+
+  it('the release\'s own spelling of a listed man is his, in an alphabet where the list writes him another way', () => {
+    const russian = buildRussianIndex('ru', [man('varnik', 'Томаш Варник', 80), man('teo1', 'Тео Брава', 60)]);
+    const names = footballerNamesOf(UNIVERSE, null, { russian: () => russian });
+    const list = nameList([{ names: [], aliases: ['Tomas Varnik', 'Varnik', 'Тамас Варнык'] }], { people: true });
+    for (const text of ['Томаш Варник', 'Томош Варник']) expect(readName(list, text, names).kind, text).toBe('one');
+    expect(readName(list, 'Тео Брава', names).kind).not.toBe('one');
+  });
+
+  it('a first name goes with any of his surnames, and may open with a letter of the same sound', () => {
+    const list = nameList([{ names: ['Wando Varnick'], aliases: ['Zornik'] }, { names: ['Olo Marrol'] }], { people: true });
+    for (const text of ['Wando Zornik', 'Vandow Varnick']) expect(readName(list, text, null), text).toMatchObject({ kind: 'one', index: 0 });
+    for (const text of ['Olo Zornik', 'Bandow Varnick']) expect(readName(list, text, null).kind, text).not.toBe('one');
+  });
+
+  it('a surname alone in an alphabet is not all of his name: a namesake written out there is himself', () => {
+    const both = buildUniverse('namesakes', [man('one', 'Kristo Rellan', 100, ['კრისტო რელანი']), man('two', 'Rellan', 100, ['რელანი'])]);
+    const list = nameList([{ names: ['Nazo Rellan', 'Rellan'], aliases: ['რელანი'] }, { names: ['Kristo Rellan'], aliases: [] }], { people: true });
+    expect(readName(list, 'კრისტო რელანი', footballerNamesOf(both))).toMatchObject({ kind: 'one', index: 1 });
+  });
+
+  it('two slips from a listed name do not make him another man people have heard of', () => {
+    const names = footballerNamesOf(buildUniverse('father', [man('son', 'Manuel Rellok', 45), man('father', 'Miguel Rellok', 15), man('nobody', 'Mamuel Rellok', 3)]));
+    const list = nameList([{ names: ['Manuel Rellok'], pid: 'son' }], { people: true });
+    expect(readName(list, 'Miguel Rellok', names).kind).toBe('other');
+    expect(readName(list, 'Mamuel Rellok', names).kind).toBe('one');
   });
 
   it('takes no word that is only a particle, and a first name only from the man everybody means by it', () => {
@@ -125,5 +167,44 @@ describe('Countdown reads with it', () => {
     expect(readCountdown('Marr', groups, [], NAMES)).toBe('a');
     expect(readCountdown('Ma', groups, [], NAMES)).toBeNull();
     expect(readCountdown('Marrol', groups, ['a'], NAMES)).toBeNull();
+  });
+});
+
+describe('a Latin name written in Georgian by ear', () => {
+  const men = [man('higueira', 'Zeno Higueira', 60), man('quarezma', 'Riko Quarezma', 70), man('dzelko', 'Edo Dzelko', 55), man('luismo', 'Luismo', 12), man('dijkmar', 'Vir van Dijkmar', 80),
+    man('perreta', 'Olo Perreta', 40), man('ferreta', 'Ugo Ferreta', 45, ['უგო ფერეტა']), man('moorend', 'Jon Moorend', 3), man('luismostar', 'Luismo Bastar', 90, ['Luismo', 'ლუისმო'])];
+  const universe = buildUniverse('ear', men);
+  const names = footballerNamesOf(universe);
+  const heard = (text: string, ...pids: string[]): string => {
+    const said = readName(nameList(pids.map((pid) => ({ names: [universe.player(pid)!.name, universe.player(pid)!.game], pid })), { people: true }), text, names);
+    return said.kind === 'one' ? pids[said.index] : said.kind;
+  };
+
+  it('is read, letter by letter or as it sounds, joined or not', () => {
+    for (const text of ['ჰიგუეირა', 'ჰიგეირა', 'იგეირა', 'ზენო იგეირა']) expect(heard(text, 'higueira', 'dzelko'), text).toBe('higueira');
+    for (const text of ['ქუარეზმა', 'კვარეზმა', 'კარეზმა', 'რიკო ქუარეჟმა']) expect(heard(text, 'quarezma', 'dzelko'), text).toBe('quarezma');
+    for (const text of ['დზელკო', 'ძელკო', 'ედო ჯელკო']) expect(heard(text, 'quarezma', 'dzelko'), text).toBe('dzelko');
+    for (const text of ['ვან დიკმარი', 'ვანდიკმარი', 'დიჯკმარი']) expect(heard(text, 'dijkmar', 'dzelko'), text).toBe('dijkmar');
+    for (const text of ['ჯონ მურენდი', 'მურენდი', 'მოორენდი']) expect(heard(text, 'moorend', 'dzelko'), text).toBe('moorend');
+  });
+
+  it('is nobody else\'s: another man\'s own name, or one that sounds nearer', () => {
+    expect(heard('ფერეტა', 'perreta')).not.toBe('perreta');
+    expect(heard('უგო ფერეტა', 'perreta')).not.toBe('perreta');
+    expect(heard('კარეტა', 'perreta')).not.toBe('perreta');
+    expect(heard('ბასტარი', 'dzelko', 'perreta')).not.toBe('dzelko');
+  });
+
+  it('a man of one name is known by it, as in Latin, though a better known one shares it', () => {
+    expect(heard('ლუისმო', 'luismo')).toBe('luismo');
+    expect(heard('Luismo', 'luismo')).toBe('luismo');
+  });
+
+  it('is found among all footballers when nobody is spelt so', () => {
+    expect(universe.understood('ჰიგეირა')).toEqual(['higueira']);
+    expect(universe.understood('დზელკო')).toEqual(['dzelko']);
+    // Hardly anybody knows him: a sound alone is too many people.
+    expect(universe.understood('მურენდი')).toEqual([]);
+    expect(universe.understood('არვიცი')).toEqual([]);
   });
 });

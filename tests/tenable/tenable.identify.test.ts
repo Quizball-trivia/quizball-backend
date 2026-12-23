@@ -26,7 +26,8 @@ describe('identify (list-independent)', () => {
     expect(id('tarin orlen')).toEqual({ kind: 'entity', eid: 'p-orlen' });
     expect(id('T. ORLEN')).toEqual({ kind: 'entity', eid: 'p-orlen' });
     expect(id('ozkan ilter')).toEqual({ kind: 'entity', eid: 'p-ilter' });
-    expect(id('ილტერ')).toEqual({ kind: 'unknown' });
+    expect(id('ილტერ')).toEqual({ kind: 'entity', eid: 'p-ilter' }); // no Georgian spelling on file: read by its sound
+    expect(id('ილკერ')).toEqual({ kind: 'unknown' });
     expect(id('ლუკა ძნელაძე')).toEqual({ kind: 'entity', eid: 'p-geo' });
   });
 
@@ -100,11 +101,11 @@ describe('judge', () => {
 });
 
 describe('suggest', () => {
-  it('finds Georgian full-name aliases by surname without changing the pinned typed matcher', () => {
+  it('finds Georgian full-name aliases by surname, and the typed surname by its sound', () => {
     expect(dir.suggest('ძნ').map(s => s.eid)).toContain('p-geo');
     expect(dir.suggest('ძნელ').map(s => s.eid)).toContain('p-geo');
     expect(dir.suggest('ლუკ').map(s => s.eid)).toContain('p-geo');
-    expect(dir.identify('ძნელაძე')).toEqual({ kind: 'unknown' });
+    expect(dir.identify('ძნელაძე')).toEqual({ kind: 'entity', eid: 'p-geo' });
     const pick = dir.suggest('ძნელ')[0];
     expect(judge(dir, ['p-geo'], new Set(), pick.label, pick.eid)).toEqual({ kind: 'right', slot: 0, eid: 'p-geo' });
     expect(judge(dir, [], new Set(), pick.label, pick.eid)).toEqual({ kind: 'wrong', eid: 'p-geo' });

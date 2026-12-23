@@ -5,9 +5,9 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.js';
 import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
-import { currentFootballerNames, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
+import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
-import { answerKey, type Matcher } from './sky-shot.match.js';
+import { answerKey, misspells, type Matcher } from './sky-shot.match.js';
 import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
@@ -212,7 +212,9 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, false, deps);
   const said = await deps.recall(question, typed, Math.max(1_000, left()));
   if (!said) return null;
-  const near = listedTypo(prompt, matcher, typed, said);
+  const near = said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) ? null : listedTypo(prompt, matcher, typed);
+  // Refused for now and not stored: once the names are loaded the same text is read again.
+  if (near === 'names loading') return { fits: false };
   if (near !== null) return saveReading(prompt, matcher, typed, key, { ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, false, deps, near);
   // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it.
   if (said.name && matcher.identify(said.name) !== null) return save({ ...said, verdict: 'yes' }, false);
@@ -231,22 +233,30 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
 
 /** Shorter than this, one letter off is as often another word or surname ("Castro", "Castor") as a slip. */
 const TYPO_MIN_LETTERS = 7;
+/** Footballers' names are only known well enough in these scripts to tell a typo from somebody else's name. */
+const NAMES_UNKNOWN = /[^\P{L}\p{Script=Latin}\p{Script=Georgian}\p{Script=Greek}]/u;
 /**
- * The model said "no" and named nobody: a typo of one listed answer is that answer. Not when the model names somebody,
- * when the text is another footballer's name, or when a club or a thing is typed with a word more or less ("United B").
- * A doubt on an open question is searched instead.
+ * The one listed answer this text misspells, when the model refused it and named nobody. Never another footballer's name
+ * or surname; `names loading` while that cannot be told yet.
  */
-function listedTypo(prompt: SkyShotPrompt, matcher: Matcher, typed: string, said: Reading): number | null {
-  if (said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) || answerKey(typed).length < TYPO_MIN_LETTERS) return null;
+function listedTypo(prompt: SkyShotPrompt, matcher: Matcher, typed: string): number | 'names loading' | null {
+  if (answerKey(typed).length < TYPO_MIN_LETTERS) return null;
   const near = matcher.find(typed);
-  if (near === null) return null;
-  const forms = [...Object.values(prompt.answers[near].name), ...(prompt.answers[near].alt ?? [])].filter((form): form is string => !!form);
-  if (!isPeople(prompt.kind)) {
-    const count = (text: string) => normalizeAnswer(text).split(' ').length;
-    return forms.some((form) => count(form) === count(typed)) ? near : null;
-  }
+  const people = isPeople(prompt.kind);
+  if (near === null || !misspells(typed, prompt.answers[near], people)) return null;
+  if (!people) return near;
+  if (NAMES_UNKNOWN.test(typed)) return null;
   const names = currentFootballerNames();
-  return namesPending(names, typed) || namesSomeoneElseThan(names, typed, () => forms, { person: true, respace: true }) ? null : near;
+  if (!names || namesPending(names, typed)) return 'names loading';
+  if (/\p{Script=Greek}/u.test(typed) && !names.greek) return null;
+  const forms = [...Object.values(prompt.answers[near].name), ...(prompt.answers[near].alt ?? [])].filter((form): form is string => !!form);
+  if (namesSomeoneElseThan(names, typed, () => forms, { person: true, respace: true })) return null;
+  // "Teo Dimitram" is a misspelt Teo Dimitran also when an Ivo Dimitram plays; "Dimitram" alone is not.
+  const whole = misspells(typed, { name: prompt.answers[near].name }, false) && normalizeAnswer(typed).includes(' ');
+  const surnamed = whole ? [] : names.surnamed?.(typed) ?? [];
+  if (surnamed.length === 0) return near;
+  const meant = identityOf(names, typed, forms);
+  return surnamed.some((pid) => meant.has(pid)) ? near : null;
 }
 
 /**

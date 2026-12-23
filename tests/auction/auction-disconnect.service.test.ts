@@ -262,6 +262,32 @@ describe('auction disconnect service', () => {
     );
   });
 
+  it('a player the server moved off itself keeps every reconnect', async () => {
+    const { handleAuctionSocketDisconnect, runAuctionDisconnectDebounceTimer } = await import('../../src/realtime/services/auction-disconnect.service.js');
+    const { getAuctionDisconnectCount, incrementAuctionDisconnectCount } = await import('../../src/realtime/services/auction-disconnect-state.service.js');
+    for (let i = 0; i < 3; i += 1) await incrementAuctionDisconnectCount('match-1', 'user-1');
+    const { io, roomEmit } = createIo();
+    const socket = createSocket();
+    socket.data.serverMove = true;
+    socket.data.roomsLeft = ['match:match-1'];
+    // The table was started by another server: this one never got to know the match id.
+    socket.data.matchId = undefined;
+    await handleAuctionSocketDisconnect(io, socket, { context });
+    // Their second tab, moved right after, must not turn it into an absence of theirs.
+    const tab = createSocket();
+    tab.data.serverMove = true;
+    tab.data.roomsLeft = [];
+    await handleAuctionSocketDisconnect(io, tab, { context });
+    const debounces = schedulerMock.scheduleRealtimeTimer.mock.calls.filter((call: unknown[]) => call[0] === 'auction_disconnect_debounce');
+    expect(debounces).toHaveLength(1);
+    const debounce = debounces[0]![3];
+    expect(debounce).toMatchObject({ serverMove: true });
+    await runAuctionDisconnectDebounceTimer(io, debounce, { context });
+    expect(await getAuctionDisconnectCount('match-1', 'user-1')).toBe(3);
+    expect(roomEmit).toHaveBeenCalledWith('auction:opponent_disconnected', expect.objectContaining({ remainingReconnects: 0 }));
+    expect(roomEmit).not.toHaveBeenCalledWith('auction:player_forfeited', expect.anything());
+  });
+
   it('atomically counts parallel auction disconnects', async () => {
     const { incrementAuctionDisconnectCount } = await import('../../src/realtime/services/auction-disconnect-state.service.js');
 
@@ -664,6 +690,12 @@ describe('auction disconnect service', () => {
     const pauseRaw = redisMock.store.get('auction:pause:match-1');
     expect(pauseRaw).toBeTruthy();
     expect(JSON.parse(pauseRaw!).userId).toBe('user-2');
+  });
+
+  it('a table that could not be read is an error to try again, never a match that is gone', async () => {
+    const { handleAuctionRejoin } = await import('../../src/realtime/services/auction-disconnect.service.js');
+    stateStoreMock.load.mockRejectedValueOnce(new Error('redis blip'));
+    await expect(handleAuctionRejoin(createIo().io, createSocket(), 'match-1')).rejects.toThrow('redis blip');
   });
 
   it('replays the finished match to a rejoining socket that missed the finish broadcast', async () => {

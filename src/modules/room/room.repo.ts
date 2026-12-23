@@ -482,6 +482,16 @@ export const roomRepo = {
     return row ? { matchId: row.match_id, gen: row.presence_gen } : null;
   },
 
+  /** Which of these users sit in a live match right now. */
+  async usersInLiveMatches(userIds: string[]): Promise<Set<string>> {
+    if (userIds.length === 0) return new Set();
+    const rows = await sql<Array<{ user_id: string }>>`
+      SELECT s.user_id FROM room_seats s JOIN room_matches m ON m.id = s.match_id
+      WHERE s.user_id = ANY(${userIds}::uuid[]) AND s.active AND m.status IN ${sql(LIVE_ROOM_STATUSES as RoomStatus[])}
+    `;
+    return new Set(rows.map((row) => row.user_id));
+  },
+
   async liveMatchForUser(userId: string): Promise<{ id: string; game: RoomGameId; lobby_id: string | null } | null> {
     const [row] = await sql<Array<{ id: string; game: RoomGameId; lobby_id: string | null }>>`
       SELECT m.id, m.game, m.lobby_id FROM room_seats s JOIN room_matches m ON m.id = s.match_id

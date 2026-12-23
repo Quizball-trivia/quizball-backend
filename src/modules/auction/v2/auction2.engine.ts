@@ -452,11 +452,12 @@ export function applyClockExpiry(
 export function applyForfeit(
   state: Auction2MatchState,
   seatId: string,
-  contextInput?: AuctionEngineContext
+  contextInput?: AuctionEngineContext,
+  quit = false,
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
   const seats = state.seats.map((seat) => (
-    seat.seatId === seatId ? { ...seat, forfeited: true, isEliminated: true } : seat
+    seat.seatId === seatId ? { ...seat, forfeited: true, isEliminated: true, ...(quit ? { quit: true } : {}) } : seat
   ));
   const next = { ...state, seats };
   const lot = state.currentLot;

@@ -4,7 +4,7 @@ import { matchAnswersRepo } from './match-answers.repo.js';
 import { matchEventsRepo } from './match-events.repo.js';
 import { matchPlayersRepo } from './match-players.repo.js';
 import { matchQuestionsRepo } from './match-questions.repo.js';
-import { sql } from '../../db/index.js';
+import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import type {
   MatchAnswerRow,
@@ -1125,10 +1125,13 @@ export const matchesService = {
       partnerCause?: PartnerRankedCause;
       /** No winner and no draw: everybody lost (a table every player walked out of). */
       allLost?: true;
+      /** Writes made in the same transaction, first: a match only recorded once it is over never shows as a live one. */
+      prepare?: (tx: TransactionSql) => Promise<void>;
     } = {},
   ): Promise<void> {
     let partner = false;
     await partnerBegin(async (tx) => {
+      await options.prepare?.(tx);
       const completed = await matchesRepo.markMatchCompleted(tx, matchId, winnerId, occurredAt);
       if (!completed) {
         // Already completed/abandoned — nothing to do.

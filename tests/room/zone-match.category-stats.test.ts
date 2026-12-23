@@ -86,8 +86,8 @@ describe('zone match category tally', () => {
     expect(categoryTally(end).filter((t) => t.seat === 1)).toEqual([]);
     const kicks = end.match.shootout?.kicks.length ?? 0;
     const logged = end.match.answerLog.player.filter((m) => m !== null).length;
-    // The silent seat is idled out mid-shootout: seat 0's answer already locked on the open question counts too.
-    const open = end.match.battleStep === 'mcq' && end.match.mcq?.answers.player !== null ? 1 : 0;
+    // The silent seat is idled out mid-shootout: seat 0's answer already locked counts too, on the open question or at its reveal.
+    const open = (end.match.battleStep === 'mcq' || end.match.battleStep === 'mcqReveal') && end.match.mcq?.answers.player !== null ? 1 : 0;
     expect(end.end?.reason).toBe('idle');
     expect(totals(end, 0)).toEqual({ answered: logged + kicks + open, correct: 0 });
     expect(kicks).toBeGreaterThan(0);

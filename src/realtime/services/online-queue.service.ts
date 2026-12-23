@@ -425,7 +425,7 @@ const seatedOf = (searchId: string): number | undefined => {
  * Queues the player's search in `spec`'s queue (a reload re-attaches to its own search; a search of another queue is
  * replaced) and tells the screen where it stands. True when a search is waiting or seated: the caller runs a pass.
  */
-async function queueSearch(io: QuizballServer, socket: QuizballSocket, data: { searchId: string; locale?: string }, spec: { bucket: Bucket; optionsKey: string; ttlMs: number }): Promise<boolean> {
+async function queueSearch(io: QuizballServer, socket: QuizballSocket, data: { searchId: string; locale?: string; resume?: boolean }, spec: { bucket: Bucket; optionsKey: string; ttlMs: number }): Promise<boolean> {
   const userId = socket.data.user.id;
   const isGuest = socket.data.user.is_guest === true;
   const refuse = (code: string) => socket.emit('room:error', { code, message: code });
@@ -440,9 +440,14 @@ async function queueSearch(io: QuizballServer, socket: QuizballSocket, data: { s
       await hintSet(userId, existing.id);
       return { row: existing };
     }
-    const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'room', { explicitJoin: true });
+    const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'room', { explicitJoin: !data.resume, preserveWaitingLobbies: data.resume === true });
     if (!prepared.ok) {
       userSessionGuardService.emitBlocked(socket, { reason: prepared.reason ?? 'ACTIVE_MATCH', message: prepared.message ?? 'You are already in an active session', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
+      return { blocked: 'session' as const };
+    }
+    if (existing && data.resume) {
+      // Searched in another tab since: only a press replaces it.
+      userSessionGuardService.emitBlocked(socket, { reason: 'QUEUE_UNAVAILABLE', message: 'You are already searching for another game', operation: 'room:search_start', stateSnapshot: prepared.snapshot });
       return { blocked: 'session' as const };
     }
     if (existing) { await onlineQueueRepo.cancel(userId, existing.id, 'cancelled'); await hintClear(userId, existing.id); }
@@ -480,7 +485,7 @@ let passRunning = false;
 let unsubscribe: (() => void) | null = null;
 
 export const onlineQueueService = {
-  async handleStart(io: QuizballServer, socket: QuizballSocket, data: { game: string; searchId: string; locale?: string }): Promise<void> {
+  async handleStart(io: QuizballServer, socket: QuizballSocket, data: { game: string; searchId: string; locale?: string; resume?: boolean }): Promise<void> {
     const userId = socket.data.user.id;
     const isGuest = socket.data.user.is_guest === true;
     const refuse = (code: string) => socket.emit('room:error', { code, message: code });
@@ -640,6 +645,12 @@ export const onlineQueueService = {
           .catch((error) => logger.warn({ err: error, matchId: settled.matchId }, 'Rank result could not be delivered (the screen asks again)'));
       }
     });
+  },
+
+  /** Seats no more players from the shared queue; rank results of games that end here still go out. */
+  stopTaking(): void {
+    if (passTimer) clearInterval(passTimer);
+    passTimer = null;
   },
 
   stop(): void {

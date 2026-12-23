@@ -213,7 +213,7 @@ export async function withDbWatchdogProbe<T>(
 export type { TransactionSql } from 'postgres';
 
 export async function disconnectDb(): Promise<void> {
-  await rawSql.end();
+  await rawSql.end({ timeout: 5 });
 }
 
 export { DbOverloadedError } from './admission.js';

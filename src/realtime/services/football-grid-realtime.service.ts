@@ -43,9 +43,11 @@ import type {
   GridCheckingPayload,
   OpponentInfo,
 } from '../socket.types.js';
+import { isSameSearch, isSearchCancelled } from './cancelled-search.js';
 import { footballGridPresenceService } from './football-grid-presence.service.js';
 import { transitionFootballGridSocket } from '../football-grid-socket-transition.js';
 import { getRedisClient } from '../redis.js';
+import { userSessionGuardService } from './user-session-guard.service.js';
 
 const GRID_TIMER_KIND = 'football_grid_phase' as const;
 const GRID_BOT_TIMER_KIND = 'football_grid_bot_action' as const;
@@ -369,7 +371,14 @@ async function processTerminalDeliveries(
       }
     }
   }
-  if (series.nextState) announceNextSeriesGame(io, series.nextState);
+  if (series.nextState) {
+    announceNextSeriesGame(io, series.nextState);
+    return;
+  }
+  // Every tab learns the player is free again: a room invite waiting in another one goes through now.
+  await Promise.all(reachable.map(({ user_id: userId }) => userSessionGuardService.emitState(io, userId).catch((error) => {
+    logger.warn({ error, userId, matchId: state.matchId }, 'Session state after a Football Grid result was not sent');
+  })));
 }
 
 async function recoverTerminalResultDeliveries(
@@ -690,14 +699,8 @@ export const footballGridRealtimeService = {
         while (true) {
           const pendingHandoffs = await footballGridRepo.listPendingHandoffMatchIds(100, handoffCursor);
           for (const matchId of pendingHandoffs) {
-            const state = await footballGridRepo.loadState(matchId);
-            // Only redeliver matches still genuinely awaiting handoff; a match
-            // terminalized since listing (e.g. administrative cancel) must not
-            // be resurrected onto a player who already moved on.
-            if (state && state.phase === 'handoff') {
-              await footballGridRealtimeService.emitMatchFound(io, state)
-                .catch((error) => logger.warn({ error, matchId }, 'Football Grid handoff redelivery failed'));
-            }
+            await footballGridRealtimeService.redeliverHandoff(io, matchId)
+              .catch((error) => logger.warn({ error, matchId }, 'Football Grid handoff redelivery failed'));
           }
           if (pendingHandoffs.length < 100) break;
           handoffCursor = pendingHandoffs[pendingHandoffs.length - 1];
@@ -718,6 +721,26 @@ export const footballGridRealtimeService = {
     recoveryTimer.unref?.();
     void runRecovery().catch(() => {});
   },
+
+  stopCommandRecovery(): void {
+    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  },
+
+  async redeliverHandoff(io: QuizballServer, matchId: string): Promise<void> {
+    const state = await footballGridRepo.loadState(matchId);
+    // Only redeliver matches still genuinely awaiting handoff; a match
+    // terminalized since listing (e.g. administrative cancel) must not
+    // be resurrected onto a player who already moved on.
+    if (state?.phase !== 'handoff') return;
+    // Announced, a tab still open would open it by itself, and its player cancelled this search.
+    for (const { userId } of state.players.filter((player) => !player.isBot && !player.handoffAcknowledged)) {
+      const searchId = await footballGridRepo.getSearchOfMatch(matchId, userId);
+      if (searchId && await isSearchCancelled(searchId).catch(() => false)) await this.callOffCancelledSearch(io, userId, searchId);
+    }
+    await this.emitMatchFound(io, state);
+  },
+
   /** `commandId`: the answer the error is about, so a late one is not taken for the player's next answer. */
   emitError(socket: QuizballSocket, error: unknown, commandId?: string): void {
     const payload = gridError(error);
@@ -1224,8 +1247,17 @@ export const footballGridRealtimeService = {
   async handleForfeit(
     io: QuizballServer,
     socket: QuizballSocket,
-    input: FootballGridVersionedCommandPayload,
+    input: FootballGridVersionedCommandPayload & { onlyIfUnopened?: boolean; searchId?: string },
   ): Promise<void> {
+    if (input.onlyIfUnopened && input.searchId) {
+      await this.callOffCancelledSearch(io, socket.data.user.id, input.searchId);
+      return;
+    }
+    if (input.onlyIfUnopened) {
+      const state = await footballGridService.callOffUnopened({ matchId: input.matchId, userId: socket.data.user.id });
+      if (state) await applyAndBroadcast(io, async () => state);
+      return;
+    }
     const state = await applyAndBroadcast(io, () => footballGridService.forfeit({
       matchId: input.matchId,
       userId: socket.data.user.id,
@@ -1235,6 +1267,12 @@ export const footballGridRealtimeService = {
       socket.data.gridMatchId = undefined;
       socket.data.matchId = undefined;
     }
+  },
+
+  /** A cancelled search that had already been paired: its unopened match ends for both, unrated. */
+  async callOffCancelledSearch(io: QuizballServer, userId: string, searchId: string): Promise<void> {
+    const state = await footballGridService.callOffForCancelledSearch({ userId, searchId, sameSearch: isSameSearch });
+    if (state) await applyAndBroadcast(io, async () => state);
   },
 
   async handleOptionsRequest(socket: QuizballSocket, input: { matchId: string; cellIndex: number }): Promise<void> {

@@ -3,7 +3,9 @@ import { draftPacks, setActiveReleaseForTests } from '../../src/modules/draft/dr
 import { onlineGame } from '../../src/modules/online/online.registry.js';
 import { coinsFor, RANKED_GAMES } from '../../src/modules/rank/rank.games.js';
 import { DRAFT_ONLINE_VERSION, draftBestPickChance, draftOnlineEngine as engine } from '../../src/modules/room/games/draft/draft.bot.js';
-import type { DraftRoomContent } from '../../src/modules/room/games/draft/draft.room.js';
+import { optionsFor, slotsOf } from '../../src/modules/draft/draft.engine.js';
+import { destination, wallet } from '../../src/modules/draft/draft.rules.js';
+import { thaw, type DraftRoomContent } from '../../src/modules/room/games/draft/draft.room.js';
 import { inventedUniverse } from './draft.fixture.js';
 import { activeSeatOf } from './draft.room.helpers.js';
 
@@ -72,6 +74,40 @@ describe('Football Draft: ranked table', () => {
       if ((seed % 2 ? 0 : 1) === winner) strong += 1; else weak += 1;
     }
     expect(strong).toBeGreaterThan(weak);
+  });
+
+  it('on the last place a strong seat takes the best player it can pay for, whatever he costs', () => {
+    let seen = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      play(600 + seed, [1, 1], (state, c) => {
+        const seat = activeSeatOf(state.game);
+        const plan = seat === null ? null : state.bots.plans[seat];
+        if (seat === null || !plan || state.game.picks[seat].filter(Boolean).length !== 10) return;
+        const d = thaw(u, c.setup, state.game);
+        const options = optionsFor(d, seat);
+        if (options.length < 2) return;
+        const slots = slotsOf(d);
+        const rating = (p: (typeof options)[number]) => destination(p, slots, state.game.picks[seat])!.rating;
+        const chosen = options.find((p) => p.id === (plan.command as { playerId?: string }).playerId)!;
+        expect(rating(chosen)).toBe(Math.max(...options.map(rating)));
+        seen += 1;
+      });
+    }
+    expect(seen).toBeGreaterThan(20);
+  });
+
+  it('strength counts most around the middle, where most tables are, and the budget gets spent', () => {
+    expect(draftBestPickChance(0.5)).toBeCloseTo(0.63);
+    expect(draftBestPickChance(0.6) - draftBestPickChance(0.4)).toBeGreaterThan(0.5);
+    expect(draftBestPickChance(0.7)).toBe(1);
+    expect(draftBestPickChance(0)).toBeGreaterThan(0);
+    const left = (skill: number) => {
+      let sum = 0;
+      for (let seed = 1; seed <= 40; seed += 1) sum += wallet(play(400 + seed, [skill, 0.5]).state.game.picks[0], 300).left;
+      return sum / 40;
+    };
+    expect(left(0.9)).toBeGreaterThanOrEqual(0);
+    expect(left(0.9)).toBeLessThan(left(0.2));
   });
 
   it('a person against the computer seat: hand-made picks and clock signings are counted apart; a walk-out ends the match as a forfeit', () => {

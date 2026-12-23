@@ -3,6 +3,9 @@ import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
+import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
+import { partyCompletionDbTaskLimiter } from './party-completion-work.js';
+import { isRetired } from './serving-servers.js';
 import { registerDuelHandlers } from './handlers/duel.handler.js';
 import { registerRoomHandlers } from './handlers/room.handler.js';
 import { roomRealtimeService } from './services/room-realtime.service.js';
@@ -12,7 +15,7 @@ import { footballGridRealtimeService, wireFootballGridLiveChecks } from './servi
 import { footballGridSettlementService } from '../modules/football-grid/football-grid-settlement.service.js';
 import { footballGridMaintenanceService } from '../modules/football-grid/football-grid-maintenance.service.js';
 import { footballGridDifficultyService } from '../modules/football-grid/football-grid-difficulty.service.js';
-import { expireWaitingLobbyDisconnect, startWaitingLobbyDisconnectRecovery } from './services/lobby-disconnect.service.js';
+import { expireWaitingLobbyDisconnect, startWaitingLobbyDisconnectRecovery, stopWaitingLobbyDisconnectRecovery } from './services/lobby-disconnect.service.js';
 import { lobbyJanitorService } from './services/lobby-janitor.service.js';
 import { footballGridMatchmakingService } from './services/football-grid-matchmaking.service.js';
 import { footballGridRematchService } from './services/football-grid-rematch.service.js';
@@ -54,6 +57,7 @@ import { runAuctionSoloPickTimeoutTimer } from './services/auction-match-flow.se
 import { runAuctionAdvanceRetryTimer } from './services/auction-advance-retry.service.js';
 import {
   auctionLifecycleService,
+  cancelBootAuctionTimerRearm,
   scheduleBootAuctionTimerRearm,
 } from './services/auction-lifecycle.service.js';
 import { auctionMatchmakingService } from './services/auction-matchmaking.service.js';
@@ -88,16 +92,18 @@ import {
   runPartyQuizRoundTransition,
 } from './party-quiz-match-flow.js';
 import { finalizeHalftime, resolvePossessionRound, runPossessionAiAnswer } from './possession-match-flow.js';
+import { acknowledgeLocalPossessionReady } from './possession-question-dispatch.js';
 import {
+  drainRealtimeTimerScheduler,
   startRealtimeTimerScheduler,
   type RealtimeTimerPayload,
   type RealtimeTimerHandlers,
 } from './realtime-timer-scheduler.js';
-import { startStaleMatchSweeper } from './services/stale-match-sweeper.service.js';
+import { startStaleMatchSweeper, stopStaleMatchSweeper } from './services/stale-match-sweeper.service.js';
 import { buildFinalResultsPayload, emitFinalResultsToMatchParticipants } from './services/match-final-results.service.js';
-import { startReservationSweeper } from './services/synthetic-bot-reservation-sweeper.service.js';
-import { scheduleBootMatchTimerRearm } from './services/boot-timer-rearm.service.js';
-import { startWlOrchestrator } from '../modules/weekend-league/wl-orchestrator.js';
+import { startReservationSweeper, stopReservationSweeper } from './services/synthetic-bot-reservation-sweeper.service.js';
+import { cancelBootMatchTimerRearm, scheduleBootMatchTimerRearm } from './services/boot-timer-rearm.service.js';
+import { startWlOrchestrator, stopWlOrchestrator } from '../modules/weekend-league/wl-orchestrator.js';
 import { startWlRewardsWorker } from '../modules/weekend-league/wl-rewards.js';
 import { completeResumeCountdown, resolveExpiredGraceWindow } from './services/match-disconnect.service.js';
 import { runRankedDraftStart } from './services/ranked-matchmaking.service.js';
@@ -113,7 +119,9 @@ import {
 import { rankedDebug, rankedDebugUser } from './ranked-debug.js';
 import {
   postConnectDbTaskLimiter,
+  gameplayDbTaskLimiter,
   socketDbTaskLimiter,
+  telemetryDbTaskLimiter,
 } from './socket-db-task-limiter.js';
 import { ConnectStateBatcher } from './connect-state-batcher.js';
 import type { SessionStatePayload } from './socket.types.js';
@@ -707,6 +715,57 @@ export function stopPartnerRankedRealtime(): Promise<void> {
   return stopPartnerRankedReconciler();
 }
 
+/** Sent by an open page on its own; everything else is the player doing something. */
+const BACKGROUND_EVENTS: ReadonlySet<string> = new Set(['connection:ping', 'connection:rtt', 'match:presence_heartbeat', 'grid:presence_heartbeat']);
+
+/** Another server plays this one's Kick Off bot seats from here on. */
+export async function handOverZoneMatchBots(io: QuizballServer): Promise<number> {
+  return releaseZoneMatchBots((seat) => io.serverSideEmit('zone:bots_released', [seat]));
+}
+
+/**
+ * Leaves the work all servers share (due timers, matchmaking, sweeps) to the others. A stopping server must not start
+ * anything new that would live only in its memory, and must not judge new searches by its old settings. Its own
+ * players notice nothing: every deadline they set goes to Redis or Postgres, where the others pick it up.
+ */
+export async function stopSharedWork(): Promise<void> {
+  rankedMatchmakingService.stop();
+  const auctionStarts = auctionMatchmakingService.stopTaking();
+  footballGridMatchmakingService.stopSweep();
+  footballGridMatchmakingService.stopRecovery();
+  onlineQueueService.stopTaking();
+  cancelBootAuctionTimerRearm();
+  cancelBootMatchTimerRearm();
+  stopStaleMatchSweeper();
+  stopReservationSweeper();
+  lobbyJanitorService.stop();
+  stopWlOrchestrator();
+  roomRealtimeService.stopDeadlinePoll();
+  await Promise.all([drainRealtimeTimerScheduler(), auctionStarts, auction2LifecycleService.stopUnsavedSweep()]);
+}
+
+/** Stops every realtime loop this server still runs, once its players are gone. */
+export async function stopRealtimeLoops(): Promise<void> {
+  if (onlineCountRefreshTimer) clearInterval(onlineCountRefreshTimer);
+  if (onlineCountDebounceTimer) clearTimeout(onlineCountDebounceTimer);
+  footballGridSettlementService.stop();
+  footballGridMaintenanceService.stop();
+  footballGridDifficultyService.stopNightly();
+  stopWaitingLobbyDisconnectRecovery();
+  footballGridRematchService.stopRecovery();
+  footballGridRealtimeService.stopCommandRecovery();
+  duelRealtimeService.stopRecovery();
+  roomRealtimeService.stopRecovery();
+  onlineQueueService.stop();
+  await stopSharedWork();
+}
+
+/** Whether socket work (disconnects, connects, party endings) is still running or waiting. */
+export function socketWorkPending(): boolean {
+  return [socketDbTaskLimiter, postConnectDbTaskLimiter, gameplayDbTaskLimiter, partyCompletionDbTaskLimiter, telemetryDbTaskLimiter]
+    .some((limiter) => limiter.stats().active + limiter.stats().queued > 0);
+}
+
 export async function initSocketServer(httpServer: HttpServer): Promise<QuizballServer> {
   const io: QuizballServer = new Server(httpServer, {
     cors: {
@@ -749,6 +808,10 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     acknowledgeLocalMatchUiReady(io, userId, matchId, phase);
   });
 
+  io.on('match:next_question_ack', (userId, matchId, qIndex) => {
+    acknowledgeLocalPossessionReady(userId, matchId, qIndex);
+  });
+
   io.on('grid:socket_transition', (payload) => {
     handleFootballGridSocketTransition(io, payload);
   });
@@ -757,6 +820,10 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     void applyLocalLobbySocketsLeft(io, payload).catch((error) => {
       logger.warn({ error, lobbyId: payload.lobbyId }, 'Lobby leave failed on the owning replica');
     });
+  });
+
+  io.on('zone:bots_released', (seats) => {
+    if (!isRetired()) takeOverZoneMatchBots(io, seats);
   });
 
   // Lets services force-disconnect a user's sockets without importing socket-server
@@ -802,6 +869,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlOrchestrator(io);
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
+  auction2LifecycleService.startUnsavedSweep(io);
   void auction2LifecycleService.rearmOnBoot().catch((error) => {
     logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
   });
@@ -833,6 +901,11 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     socket.join(`user:${user.id}`);
     // Before any lobby or match is bound: a tab that cannot draw a gated game never hears of one.
     joinLegacyRooms(socket);
+    // First of all: the partner check after it can take a while, and an action counts from when it arrived.
+    socket.use(([event], next) => {
+      if (!BACKGROUND_EVENTS.has(event)) socket.data.lastActionAt = Date.now();
+      next();
+    });
     // Before any handler: a partner socket may send only the ranked events, and nothing until it is admitted.
     const partnerAdmission = socket.data.partner ? connectPartnerSocket(io, socket) : null;
 
@@ -889,6 +962,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
         logger.warn({ error, matchId, stageKey, userId: user.id }, 'Failed to record match stage ready');
       });
     });
+
+    socket.on('disconnecting', () => { socket.data.roomsLeft = [...socket.rooms]; });
 
     socket.on('disconnect', (reason) => {
       socketRuntimeTracker.disconnected();

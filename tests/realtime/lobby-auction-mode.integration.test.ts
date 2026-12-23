@@ -229,7 +229,8 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   startAuctionMatchForHumans: (...args: unknown[]) => startAuctionMatchForHumansMock(...args),
 }));
 
-vi.mock('../../src/modules/auction/auction-state.store.js', () => ({
+vi.mock('../../src/modules/auction/auction-state.store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/modules/auction/auction-state.store.js')>()),
   auctionStateStore: {
     getActiveMatchIdForUser: vi.fn(async (userId: string) =>
       store.auctionMatchByUser.get(userId) ?? null

@@ -106,6 +106,12 @@ const configSchema = z.object({
   DB_WATCHDOG_INTERVAL_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   DB_WATCHDOG_TIMEOUT_MS: z.coerce.number().int().min(500).max(15_000).default(4_000),
   DB_WATCHDOG_FAILURES: z.coerce.number().int().min(1).max(10).default(3),
+  // On a deploy the old server moves its players over gradually and lets their games finish. Off: it closes at once,
+  // in the same safe order. How long it may take is RAILWAY_DEPLOYMENT_DRAINING_SECONDS.
+  DEPLOY_HANDOVER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val !== "false" && val !== "0"),
 
   // Redis
   REDIS_URL: z.string().url().optional(),
@@ -319,6 +325,10 @@ const configSchema = z.object({
   FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
   /** Refuse a clue the footballer's dated career rules out, instead of asking the model. */
   FOOTBALL_GRID_RULED_OUT: z.enum(["off", "on"]).default("off"),
+  /** Ask a model whom a refused, unrecognised or shared name meant before refusing it (part of the live check). */
+  FOOTBALL_GRID_NAME_CHECK: z.enum(["off", "on"]).default("on"),
+  /** Judge an unlisted footballer from his stored career sheet first; only what it leaves open pays for a web search. */
+  FOOTBALL_GRID_SHEETS: z.enum(["off", "on"]).default("on"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */
   FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: z.coerce.number().int().min(2_000).max(20_000).default(10_000),
   FOOTBALL_GRID_RANKED_DAILY_SEARCHES: z.coerce.number().int().min(0).optional(),

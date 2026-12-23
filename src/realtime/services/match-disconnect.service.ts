@@ -957,6 +957,7 @@ export async function handleMatchDisconnect(io: QuizballServer, socket: Quizball
         ignoreSocketId: socket.id,
         disconnectedConnectedAt: socket.data.connectedAt,
         autoResumeReplacementSocket: true,
+        serverMove: socket.data.serverMove === true,
       });
     }, {
       operation: 'match:disconnect',
@@ -1352,6 +1353,8 @@ export async function pauseMatchForDisconnectedPlayer(
     ignoreSocketId?: string;
     disconnectedConnectedAt?: number;
     autoResumeReplacementSocket?: boolean;
+    /** The server moved the player off itself (a deploy): it pauses like a drop but never uses up a reconnect. */
+    serverMove?: boolean;
   } = {}
 ): Promise<{ graceMs: number; remainingReconnects: number; finalized: boolean }> {
   const match = await matchesRepo.getMatch(matchId);
@@ -1534,7 +1537,7 @@ export async function pauseMatchForDisconnectedPlayer(
   const episodeMarkerMs = alreadyDisconnected
     ? Number(await redis.get(matchDisconnectKey(matchId, userId))) || disconnectedAtMs
     : disconnectedAtMs;
-  const skipCount = alreadyDisconnected || matchUiReplacementSocketPresent;
+  const skipCount = alreadyDisconnected || matchUiReplacementSocketPresent || options.serverMove === true;
   const disconnectCount = skipCount
     ? await getDisconnectCount(matchId, userId)
     : await incrementDisconnectCount(matchId, userId);
@@ -1749,6 +1752,11 @@ export async function pauseMatchForDisconnectedPlayer(
       remainingReconnects,
       finalized: false,
     };
+  }
+
+  // Resumed just above: this absence is over, and the match's one timer may by now belong to the opponent's.
+  if (await redis.get(matchDisconnectKey(matchId, userId)) === null) {
+    return { graceMs: MATCH_DISCONNECT_GRACE_MS, remainingReconnects, finalized: false };
   }
 
   // Durable: the grace-expiry forfeit is scheduled on the Redis sorted-set timer

@@ -295,7 +295,7 @@ const moneyDropRules: AttemptRules<MoneyDropItem, MoneyDropState, MoneyDropActio
   total: (_items, _states, run) => (run.manual ? run.bank : 0),
   // Every question played with the player's own bet and the whole bank kept to the end.
   perfect: (_items, _states, run, score) => run.completed && run.manual && !run.autoBet && score === run.startingMoney,
-  publicRun: (run) => ({ bank: run.bank, fiftyUsed: run.fiftyUsed, clueUsed: run.clueUsed, changeUsed: run.changeUsed }),
+  publicRun: (run) => ({ bank: run.bank, manual: run.manual, fiftyUsed: run.fiftyUsed, clueUsed: run.clueUsed, changeUsed: run.changeUsed }),
 };
 
 // --- Who Am I (clues) ----------------------------------------------------------------------------------------------

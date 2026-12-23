@@ -471,7 +471,8 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   async positions(gameKeys: string[], seasonId: number, userId: string): Promise<Map<string, { rank: number; total: number }>> {
     if (gameKeys.length === 0) return new Map();
     const rows = await sql<Array<{ game_key: string; rank: number; total: number }>>`
-      WITH tenth AS (
+      -- MATERIALIZED: read only once below, it would be inlined there and worked out again for every placed bot.
+      WITH tenth AS MATERIALIZED (
         SELECT k.game_key, (
           SELECT h.rp FROM game_ratings h JOIN users hu ON hu.id = h.subject_id
           WHERE h.game_key = k.game_key AND h.season_id = ${seasonId} AND h.subject_kind = 'user' AND h.placement_played >= ${PLACEMENT_GAMES}

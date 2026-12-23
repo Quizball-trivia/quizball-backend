@@ -507,8 +507,12 @@ export function resolveFootballGridAnswer(input: {
     // As for any typo: a footballer of another square just as near may be the one meant. One of the very same name is
     // no other reading: there the square decides.
     const listed = nearest.filter((alias) => validRank.has(alias.playerId));
-    const listedNames = new Set(listed.map((alias) => footballGridMatchKey(alias.normalizedAlias)));
-    if (nearest.some((alias) => !listedNames.has(footballGridMatchKey(alias.normalizedAlias)))) return [];
+    const inAnyOrder = (alias: FootballGridAliasRecord): string => {
+      const key = footballGridMatchKey(alias.normalizedAlias);
+      return wordSetKey(key) ?? key;
+    };
+    const listedNames = new Set(listed.map(inAnyOrder));
+    if (nearest.some((alias) => !listedNames.has(inAnyOrder(alias)))) return [];
     return distance === 0 ? listed : listed.filter((alias) => renownOf(alias) >= 2 * known);
   };
   const identify = (named: FootballGridAliasRecord[], method: Method): FootballGridResolvedAnswer => {

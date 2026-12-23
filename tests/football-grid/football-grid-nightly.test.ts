@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { badTeammates, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, stopReason } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
-import { emptiedPacks } from '../../scripts/football-grid-judge-build.js';
+import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
 const typed = (text: string, kind: TypedName['kind'], n = 1): TypedName => ({ row: 'club:lumen', column: 'country:vesper', text, kind, n });
 const accepts = (...names: string[]) => (name: TypedName) => names.includes(name.text);
@@ -66,6 +66,21 @@ describe('the nightly update of the answers', () => {
     });
   });
 
+  it('keeps a run\'s after, lost and skipped only when the two sets were really compared', () => {
+    const numbers = { typed: 10, inGame: 8, before: 9, after: 9, lost: 1, skipped: 2 };
+    const row = { status: 'stopped', note: 'x'.repeat(600), players_added: 3, sources: { footballDb: '2030-01-01', typedNights: 14 } };
+    expect(runRow('2030-01-02', row, { kind: 'nightly', base: 'old', candidate: 'new', numbers, compared: true })).toMatchObject({
+      kind: 'nightly', status: 'stopped', base_label: 'old', candidate_label: 'new', compared: true, right_typed: 10, right_before: 9, right_after: 9,
+      lost: 1, skipped: 2, players_added: 3, facts_added: 0, typed_nights: 14, football_db: '2030-01-01',
+    });
+    expect((runRow('2030-01-02', row, { kind: 'nightly', base: 'old', candidate: 'new', numbers, compared: true }).note as string).length).toBe(500);
+    // The set in use measured against itself is no check: no "0 lost".
+    expect(runRow('2030-01-02', { status: 'nothing_new' }, { kind: 'nightly', base: 'old', candidate: null, numbers, compared: false })).toMatchObject({
+      compared: false, right_typed: 10, right_before: 9, right_after: null, lost: null, skipped: null, waiting: null, note: null,
+    });
+    expect(runRow('2030-01-02', { status: 'failed' }, { kind: 'sweep', base: null, candidate: null, numbers: null, compared: true })).toMatchObject({ compared: false, right_typed: null, lost: null });
+  });
+
   it('keeps only the dates and counts of what a night read', () => {
     expect(nightSources({ footballDb: '2026-11-18', typedNights: 14, freshPlayers: -1, player: 'x' })).toEqual({ footballDb: '2026-11-18', typedNights: 14 });
     expect(nightSources({ footballDb: 'yesterday' })).toBeNull();
@@ -97,5 +112,16 @@ describe('switching the answers in use', () => {
     expect(badTeammates(dir)).toBeNull();
     facts('shared 1 club season(s), e.g. club 91 in 2003', 'both at Vesper Athletic 2015-15');
     expect(badTeammates(dir)).toMatch(/^1 teammate facts cannot go in/);
+  });
+});
+
+describe('a large batch of answers', () => {
+  it('adds half a million names without running out of stack', () => {
+    const names = Array.from({ length: 500_000 }, (_, i) => ({ player_id: `p${i}`, alias: `Ivo Quill ${i}` }));
+    expect(() => [].push(...(names as never[]))).toThrow(RangeError);
+    const target = [{ player_id: 'p', alias: 'Lumen' }];
+    expect(append(target, names)).toBe(target);
+    expect(target).toHaveLength(500_001);
+    expect(target[500_000]).toEqual({ player_id: 'p499999', alias: 'Ivo Quill 499999' });
   });
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { judgingUniverse, type ChainAlphabet } from '../../../footballers/footballers.overlay.js';
+import { NAME_RULES } from '../../../name-reader/name-reader.js';
 import type { Universe } from '../../../footballers/footballers.universe.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange, RoomStartContext } from '../../room.engine.js';
 import type { RoomLocale } from '../../room.types.js';
@@ -74,9 +75,9 @@ export type SharedPlayerCommand = z.infer<typeof sharedPlayerCommandSchema>;
 
 export type Phase = 'countdown' | 'race' | 'settle' | 'reveal' | 'over' | 'cancelled';
 export interface Feedback { attempt: number; kind: 'ok' | 'wrong'; text: string; /** Refused, and only a first name. */ surnameNeeded?: true }
-/** A refused text that is only a footballer's first name, right for this pair or not: the surname is asked for. */
+/** A refused text that is only a well-known footballer's first name: the surname is asked for. (An unknown man may have it as his whole name.) */
 export const onlyFirstName = (universe: Universe, text: string): { surnameNeeded?: true } =>
-  (universe.firstNamed(text).length > 0 && universe.understood(text).length === 0 ? { surnameNeeded: true } : {});
+  (universe.firstNamed(text).length > 0 && !universe.understood(text).some((pid) => universe.player(pid)!.fame >= NAME_RULES.wellKnown) ? { surnameNeeded: true } : {});
 export interface Round {
   /** Seats that scored, in the order they answered. */
   winners: number[];

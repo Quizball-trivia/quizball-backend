@@ -13,7 +13,7 @@ const P = (pid: string, name: string, fame: number): UniversePlayer => ({ pid, n
 const universe = buildUniverse('rel-1', [
   P('p-bako', 'Bako', 90), P('p-orlen', 'Tarin Orlen', 80), P('p-nurak', 'Nurak', 70), P('p-kosel', 'Emir Kosel', 60), P('p-lumar', 'Lumar', 50),
   P('p-ravin', 'Dago Ravin', 45), P('p-nesto', 'Nesto', 40), P('p-olbin', 'Olbin', 35), P('p-nesto2', 'Niko Nesto', 20), P('p-kato', 'Kato', 10),
-  P('p-onur', 'Onur Vex', 5), P('p-nilo', 'Nilo', 4), P('p-oran', 'Oran', 3),
+  P('p-onur', 'Onur Vex', 5), P('p-nilo', 'Nilo', 4), P('p-oran', 'Oran', 3), P('p-niko', 'Niko', 2),
 ]);
 const label = (name: string) => ({ es: name, en: name, ka: name, tr: name });
 const pair = (n: number): SharedPlayerItem => ({
@@ -36,6 +36,7 @@ describe('played for both, solo', () => {
 
   it('says that a first name alone needs the surname, not that he never played there', () => {
     const last = (text: string) => shared.answer(open(), pairs[0], universe, text, 3_000).state.last;
+    // Niko is also the whole name of a man nobody knows: that must not hide the hint.
     expect(last('Niko')).toEqual({ n: 0, kind: 'wrong', text: 'Niko', surnameNeeded: true });
     expect(last('Kato')).toEqual({ n: 0, kind: 'wrong', text: 'Kato' });
   });

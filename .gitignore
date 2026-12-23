@@ -172,8 +172,6 @@ node_modules
 !scripts/guess-the-goal/**
 !scripts/missing-xi-content/
 !scripts/missing-xi-content/**
-!scripts/pass-chain-content/
-!scripts/pass-chain-content/**
 !scripts/squad-spin-content/
 !scripts/squad-spin-content/**
 !scripts/stat-sniper-content/

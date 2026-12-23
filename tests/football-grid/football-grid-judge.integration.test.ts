@@ -822,6 +822,21 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(await footballGridJudgeAnswer(board, 1, 'anything', TWIN_STUB, async () => [])).toMatchObject({ outcome: 'correct', playerId: real });
   });
 
+  it('knows how well known each footballer of a version is, and a star value lifts one with few facts', async (context) => {
+    if (!ready(context)) return;
+    const board = await m.judge.getJudgedBoard(BOARD_IDS[0], factVersion);
+    const id = playerOf(0, 0);
+    const facts = board.renown!.get(id)!;
+    expect(facts).toBeGreaterThan(0);
+    const [before] = await db<Array<{ value: string | null }>>`SELECT peak_value_eur::text AS value FROM football_players WHERE id = ${id}`;
+    try {
+      await db`UPDATE football_players SET peak_value_eur = 60000000 WHERE id = ${id}`;
+      expect((await m.eligibility.getRenown(factVersion)).get(id)).toBe(Math.max(facts, 11));
+    } finally {
+      await db`UPDATE football_players SET peak_value_eur = ${before.value}::bigint WHERE id = ${id}`;
+    }
+  });
+
   it('reads stub ids sent by a same-phone game as the canonical record', async (context) => {
     if (!ready(context)) return;
     const real = playerOf(0, 0);

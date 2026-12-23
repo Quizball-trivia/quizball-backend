@@ -46,6 +46,8 @@ interface VersionData {
   universe: FootballGridNameUniverse;
   /** Folded duplicate records: a stub id recorded before the fold (legacy claim, pick) reads as its canonical record. */
   canonicalOf: Map<string, string>;
+  /** How well known each footballer is (see resolveFootballGridAnswer). */
+  renown: Map<string, number>;
 }
 
 /** One board judged under one version: the same shape every surface (online, bot, choice, solo, daily) reads. */
@@ -64,6 +66,7 @@ export interface FootballGridJudgedBoard {
   checksum: string;
   /** Folded duplicate records of the version (stub id -> canonical record). */
   canonicalOf?: ReadonlyMap<string, string>;
+  renown?: ReadonlyMap<string, number>;
 }
 
 function lru<V>(map: Map<string, V>, max: number): void {
@@ -144,9 +147,11 @@ async function loadVersionData(versionId: string): Promise<VersionData> {
   const maxIndexSliceMs = await warmGridAliasIndex(aliasesByPlayer);
   const universe = footballGridNameUniverse([aliasesByPlayer], namesakes);
   const indexMs = Math.round(performance.now() - indexStart);
-  const canonicalOf = await footballGridEligibilityRepo.getPlayerIdentities(versionId);
+  const [canonicalOf, renown] = await Promise.all([
+    footballGridEligibilityRepo.getPlayerIdentities(versionId), footballGridEligibilityRepo.getRenown(versionId),
+  ]);
   logger.info({ versionId, indexMs, maxIndexSliceMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
-  return { aliasesByPlayer, namesakes, universe, canonicalOf };
+  return { aliasesByPlayer, namesakes, universe, canonicalOf, renown };
 }
 
 async function assertServable(versionId: string): Promise<void> {
@@ -202,6 +207,7 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
     boardPlayers,
     checksum,
     canonicalOf: data.canonicalOf,
+    renown: data.renown,
   };
 }
 
@@ -235,7 +241,7 @@ export function resolvePickedOption(
  * them (a name several right answers share is only credited while none of them is used).
  */
 export async function footballGridJudgeAnswer(
-  content: Pick<FootballGridJudgedBoard, 'aliases' | 'validPlayerIdsByCell' | 'boardPlayerIds' | 'playerNamesById' | 'boardPlayerNames' | 'universe' | 'canonicalOf'>,
+  content: Pick<FootballGridJudgedBoard, 'aliases' | 'validPlayerIdsByCell' | 'boardPlayerIds' | 'playerNamesById' | 'boardPlayerNames' | 'universe' | 'canonicalOf' | 'renown'>,
   cellIndex: number,
   submittedText: string,
   pickedPlayerId: string | null,
@@ -260,6 +266,7 @@ export async function footballGridJudgeAnswer(
     }),
     boardPlayerNames: content.boardPlayerNames,
     universe,
+    renown: content.renown,
   });
   let resolution = pickedPlayerId ? resolvePickedOption(pickedPlayerId, cellPlayerIds, submittedText) : resolveTyped([]);
   if (resolution.outcome === 'correct' && resolution.playerId) {
@@ -337,6 +344,7 @@ export const footballGridJudge = {
       }),
       boardPlayerNames: board.boardPlayerNames,
       universe: board.universe,
+      renown: board.renown,
     });
   },
 

@@ -1,5 +1,7 @@
 import type { RosterPatterns } from '../../scripts/persistent-bot-roster/patterns.js';
 import { buildExclusion } from '../../scripts/persistent-bot-roster/exclusion.js';
+import type { LocalePatterns } from '../../scripts/persistent-bot-roster/locale-patterns.js';
+import { LOCALE_COUNTRIES } from '../../scripts/persistent-bot-roster/locales/index.js';
 
 /** Build a hashed exclusion block (fixed salt for hermetic tests). */
 export function makeExclusion(names: string[] = []): RosterPatterns['exclusion'] {
@@ -114,4 +116,43 @@ export function makePatterns(overrides: Partial<RosterPatterns> = {}): RosterPat
     },
   };
   return { ...base, ...overrides };
+}
+
+const flat = (values: string[]) => values.map((value) => ({ value, weight: 1 }));
+
+/** Invented locale-patterns.json covering every locale country: made-up shares, clubs and name templates. */
+export function makeLocalePatterns(takenNames: string[] = []): LocalePatterns {
+  const exclusion = makeExclusion(takenNames);
+  // Asleep 02:00-07:59, awake otherwise.
+  const localHourShare = Array.from({ length: 24 }, (_, hour) => (hour >= 2 && hour < 8 ? 0 : 1 / 18));
+  const affixes = { suffixes: [{ value: 'ito|1', weight: 3 }, { value: 'ax|0', weight: 2 }], prefixes: [] };
+  return {
+    schemaVersion: 1,
+    generatedAt: '2026-12-01T00:00:00.000Z',
+    measuredAgainst: 'test',
+    countries: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, {
+      name: {
+        sample: 100, twoWord: 0.2, digit: 0.25, allLower: 0.5, allUpper: 0.05, underscore: 0.05, dot: 0.05, accent: 0.05, yearSuffix: 0.01,
+      },
+      clubs: flat(['Invented Rovers', 'Invented Athletic']),
+      localHourShare,
+      languages: flat(['en', 'es']),
+    }])),
+    trailingDigitTokens: flat(['1', '7', '10', '22', '99']),
+    exclusion: { ...exclusion, measuredCount: exclusion.count, measuredSha256: exclusion.sha256 },
+    nameTemplates: {
+      generatedAt: '2026-12-01T00:00:00.000Z',
+      languageGroup: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, 'test'])),
+      countries: Object.fromEntries(LOCALE_COUNTRIES.map((country) => [country, {
+        sample: 100,
+        explained: 50,
+        templates: flat(['F', 'F#', 'F S', 'FS', 'IS', 'D#', 'F+', 'F~', 'I*#']),
+        roots: { F: [], S: [], D: [] },
+        initialsLength: flat(['2', '3']),
+        stretchExtra: flat(['1', '2']),
+        ...affixes,
+      }])),
+      groups: { test: affixes },
+    },
+  };
 }

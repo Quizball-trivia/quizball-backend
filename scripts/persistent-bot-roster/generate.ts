@@ -69,7 +69,7 @@ function main() {
   const bots = generateRoster({ seed, count, patterns });
 
   // Sanity: all mutually unique (case-insensitive) and none in the exclusion set
-  // (membership-tested against the committed salted hashes — no plaintext).
+  // (membership-tested against the salted hashes — no plaintext).
   const keys = new Set<string>();
   const { has: isExcluded } = exclusionMembership(patterns.exclusion);
   for (const b of bots) {

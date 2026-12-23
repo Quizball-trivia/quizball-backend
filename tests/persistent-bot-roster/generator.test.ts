@@ -35,6 +35,16 @@ describe('roster generator — uniqueness & exclusion', () => {
   });
 });
 
+describe('taken-names set', () => {
+  it('holds salted hashes that match its digest, never the names', () => {
+    const exclusion = makeExclusion(['Invented One', 'invented one', 'Invented Two']);
+    expect(exclusion.count).toBe(2);
+    for (const h of exclusion.hashes) expect(h).toMatch(/^[0-9a-f]{64}$/);
+    expect(createHash('sha256').update(exclusion.hashes.join('\n')).digest('hex')).toBe(exclusion.sha256);
+    expect(JSON.stringify(exclusion).toLowerCase()).not.toContain('invented');
+  });
+});
+
 describe('roster generator — distribution tolerances vs patterns', () => {
   const patterns = makePatterns();
   const bots = generateRoster({ seed: 2026, count: 2000, patterns });

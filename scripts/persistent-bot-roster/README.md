@@ -9,7 +9,7 @@ the generated report by its sha256. Spec: `PERSISTENT-BOTS-PLAN.md` §1.2/§1.3.
 
 ```
 measure.ts  ──▶  patterns.json  ──▶  generate.ts  ──▶  REPORT.md + roster.csv + roster.manifest.json
- (read-only)      (checked in)        (dry-run)          (human reviews REPORT.md, approves its sha256)
+ (read-only)      (private)           (dry-run)          (human reviews REPORT.md, approves its sha256)
                                                                       │
                                               approved sha256 + seed ─┘
                                                                       ▼
@@ -37,8 +37,13 @@ would otherwise diverge the reproducible sequence. Creation additionally runs a
 live final-collision check as a separate post-pass, skipping any name that became
 taken and warning to re-measure.
 
-`REPORT.md` and `roster.csv` list the bot names, so do not commit them (the generator can still rebuild them from the manifest's seed): keep them in the private store
-(`bot-roster/out`, `bot-roster/out-locales`) and copy them back next to the manifest before running create.
+## Private files
+
+This repository is public, and these files name the bots or rebuild their names: `patterns.json`,
+`locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and the receipts. They live only
+in the private store (`bot-roster/`, same layout as this folder) and git ignores them here. Copy them next to the
+scripts before running generate, create or rollback, and never write a real seed into code or docs. Tests use the
+invented measurements in `tests/persistent-bot-roster/fixtures.ts`.
 
 ## Commands
 
@@ -50,7 +55,7 @@ ROSTER_MEASURE_DATABASE_URL='postgres://…pooler…' \
   npm run roster:measure -- --out scripts/persistent-bot-roster/patterns.json
 
 # 2. Generate the dry-run report + CSV + manifest (no DB writes).
-npm run roster:generate -- --seed 20260728 --count 1000 \
+npm run roster:generate -- --seed <seed> --count 1000 \
   --patterns scripts/persistent-bot-roster/patterns.json \
   --out-dir scripts/persistent-bot-roster/out
 
@@ -67,12 +72,12 @@ DATABASE_URL='postgres://…staging…' \
     --report   scripts/persistent-bot-roster/out/REPORT.md \
     --patterns scripts/persistent-bot-roster/patterns.json \
     --approved-report <sha256-of-REPORT.md> \
-    --batch roster-2026-07-28
+    --batch <id>
 
 # 5. Roll back a batch (receipt-driven; deletes ONLY the receipt's ids).
 DATABASE_URL='postgres://…staging…' \
   npm run roster:rollback -- \
-    --receipt  scripts/persistent-bot-roster/out/receipt-roster-2026-07-28.json \
+    --receipt  scripts/persistent-bot-roster/out/receipt-<id>.json \
     --manifest scripts/persistent-bot-roster/out/roster.manifest.json \
     --patterns scripts/persistent-bot-roster/patterns.json
 ```

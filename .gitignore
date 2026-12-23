@@ -95,11 +95,13 @@ scripts/badges/*
 !scripts/refresh-question-stats.ts
 !scripts/bot-calibration/
 !scripts/bot-calibration/**
-# Persistent bot roster generator — code, measured patterns.json and the manifests.
-# The report and CSV list the bot names, so they stay in the private store; the
-# out/ .gitignore files let only the manifest through.
+# Persistent bot roster generator: code only. The measured patterns, manifests (seeds), reports and CSVs name the
+# bots or rebuild their names, so they stay in the private store.
 !scripts/persistent-bot-roster/
 !scripts/persistent-bot-roster/**
+scripts/persistent-bot-roster/**/*.json
+scripts/persistent-bot-roster/**/*.csv
+scripts/persistent-bot-roster/**/REPORT.md
 # Local agent instructions (not shared)
 CLAUDE.md
 game-regression/.env.local

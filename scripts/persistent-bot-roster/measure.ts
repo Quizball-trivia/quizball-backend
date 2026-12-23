@@ -1,6 +1,6 @@
 /**
  * Pattern-measurement script (READ-ONLY). Produces patterns.json from real
- * staging/prod data, consumed by the generator. Regeneratable and checked in.
+ * staging/prod data, consumed by the generator. Regeneratable, private.
  *
  * Usage:
  *   ROSTER_MEASURE_DATABASE_URL=postgres://... \
@@ -445,7 +445,7 @@ function quantileOf(sorted: number[], p: number): number {
 
 /**
  * A NON-identifying environment label. Never emit the DSN's project ref, role,
- * or pooler host — those leak into committed artifacts. Prefer an explicit
+ * or pooler host — those leak into the artifacts. Prefer an explicit
  * ROSTER_ENV_TAG; otherwise coarse-classify by known Supabase project refs
  * without echoing them.
  */

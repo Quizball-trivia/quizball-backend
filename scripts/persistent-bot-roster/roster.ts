@@ -181,7 +181,7 @@ export function generateRoster(options: GenerateOptions): GeneratedBot[] {
     );
   }
 
-  // Frozen exclusion set: membership-tested against the committed SALTED HASHES
+  // Frozen exclusion set: membership-tested against the SALTED HASHES
   // (no plaintext). `emitted` tracks names produced so far for mutual uniqueness.
   const { has: isExcluded } = exclusionMembership(patterns.exclusion);
   const emitted = new Set<string>();

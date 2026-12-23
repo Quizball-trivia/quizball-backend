@@ -6,9 +6,6 @@
  * selected alone skips because the batch it needs was not created.
  */
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,17 +15,12 @@ import {
 } from '../../scripts/persistent-bot-roster/create-locales.js';
 import type { SqlLike } from '../../scripts/persistent-bot-roster/db-types.js';
 import { activateBatch, deactivateBatch, memberDigest, rollbackBatch } from '../../scripts/persistent-bot-roster/locale-batch.js';
-import type { LocalePatterns } from '../../scripts/persistent-bot-roster/locale-patterns.js';
 import { generateLocaleRoster } from '../../scripts/persistent-bot-roster/locale-roster.js';
-import type { RosterPatterns } from '../../scripts/persistent-bot-roster/patterns.js';
-
-const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scripts/persistent-bot-roster');
-const base = JSON.parse(readFileSync(path.join(dir, 'patterns.json'), 'utf8')) as RosterPatterns;
-const locale = JSON.parse(readFileSync(path.join(dir, 'locale-patterns.json'), 'utf8')) as LocalePatterns;
+import { makeLocalePatterns, makePatterns } from './fixtures.js';
 
 const BATCH = `test-locale-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 const tag = Math.random().toString(36).slice(2, 7);
-const bots = generateLocaleRoster({ seed: 777, base, locale, quotas: { BR: 3, TR: 3 } })
+const bots = generateLocaleRoster({ seed: 777, base: makePatterns(), locale: makeLocalePatterns(), quotas: { BR: 3, TR: 3 } })
   .map((b, i) => ({
     ...b,
     nickname: `${b.nickname.slice(0, 13)}_${tag}`,

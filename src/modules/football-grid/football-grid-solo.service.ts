@@ -48,6 +48,7 @@ export interface SoloBoardContent {
   revision?: string;
   /** Versioned content: folded duplicate records (stub id -> canonical record). */
   canonicalOf?: ReadonlyMap<string, string>;
+  renown?: ReadonlyMap<string, number>;
 }
 
 /** The shared judge's board in the shape solo and daily read; nothing is carried, the version is the whole truth. */
@@ -64,6 +65,7 @@ export function soloContentFromJudgedBoard(board: FootballGridJudgedBoard): Solo
     boardPlayers: board.boardPlayers,
     revision: board.checksum,
     canonicalOf: board.canonicalOf,
+    renown: board.renown,
   };
 }
 
@@ -213,6 +215,7 @@ export function resolveInCell(
     usedPlayerIds,
     boardPlayerNames: content.boardPlayerNames,
     universe: content.universe,
+    renown: content.renown,
     validPlayerNames: cellPlayerIds.flatMap((id) => {
       const names = content.namesById.get(id);
       return names ? [{ playerId: id, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];

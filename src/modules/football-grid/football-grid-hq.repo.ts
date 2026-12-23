@@ -62,12 +62,12 @@ export interface HqGridInUse {
 export interface HqGridMakeup { total: number; families: Record<string, number>; proofs: { release: number; records: number; twin: number; other: number } }
 /**
  * Names checked in games in the last days. `byModel`: the AI model gave a reading; `byCareer`: a checked career record
- * decided; `cached`: an earlier decision reused. Pending, timed out and unavailable checks had no decision.
+ * decided; `bySheet`: the AI read a stored career page; `cached`: an earlier decision reused. Pending, timed out and unavailable checks had no decision.
  * `accepted` are yes decisions, not finished moves; review counts cover the model's yes readings that were accepted, as they stand now.
  */
 export interface HqGridLiveChecks {
   days: number; total: number; accepted: number; refused: number; unsure: number; pending: number; timeout: number; unavailable: number;
-  byModel: number; byCareer: number; cached: number; searched: number; ranked: number;
+  byModel: number; byCareer: number; bySheet: number; cached: number; searched: number; ranked: number;
   modelYes: number; awaitingReview: number; confirmed: number; overturned: number;
 }
 
@@ -162,20 +162,20 @@ export const footballGridHqRepo = {
   async liveChecks(days: number): Promise<HqGridLiveChecks> {
     const [row] = await activityRead<HqGridLiveChecks>(
       `WITH c AS (
-         SELECT *, CASE WHEN model = 'cache' THEN 'cache' WHEN model = 'career' THEN 'career' WHEN verdict IS NOT NULL THEN 'model' END AS by
+         SELECT *, CASE WHEN model = 'cache' THEN 'cache' WHEN model = 'career' AND check_details->>'decidedBy' = 'sheet' THEN 'sheet' WHEN model = 'career' THEN 'career' WHEN verdict IS NOT NULL THEN 'model' END AS by
            FROM football_grid_live_checks WHERE started_at > now() - make_interval(days => $1)
        )
        SELECT $1::int AS days, count(*)::int AS total,
               count(*) FILTER (WHERE outcome = 'accepted')::int AS accepted, count(*) FILTER (WHERE outcome = 'refused')::int AS refused,
               count(*) FILTER (WHERE outcome = 'unsure')::int AS unsure, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
               count(*) FILTER (WHERE outcome = 'timeout')::int AS timeout, count(*) FILTER (WHERE outcome = 'unavailable')::int AS unavailable,
-              count(*) FILTER (WHERE by = 'model')::int AS "byModel", count(*) FILTER (WHERE by = 'career')::int AS "byCareer",
+              count(*) FILTER (WHERE by = 'model')::int AS "byModel", count(*) FILTER (WHERE by = 'career')::int AS "byCareer", count(*) FILTER (WHERE by = 'sheet')::int AS "bySheet",
               count(*) FILTER (WHERE by = 'cache')::int AS cached, count(*) FILTER (WHERE (by = 'model' AND searched) OR check_details @? '$.search.searches ? (@ > 0)')::int AS searched,
               count(*) FILTER (WHERE policy = 'ranked')::int AS ranked,
-              count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted')::int AS "modelYes",
-              count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted' AND review = 'pending')::int AS "awaitingReview",
-              count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted' AND review = 'confirmed')::int AS confirmed,
-              count(*) FILTER (WHERE by = 'model' AND verdict = 'yes' AND outcome = 'accepted' AND review = 'refused')::int AS overturned
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted')::int AS "modelYes",
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'pending')::int AS "awaitingReview",
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'confirmed')::int AS confirmed,
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'refused')::int AS overturned
          FROM c`,
       [days], '5s',
     );

@@ -743,6 +743,24 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
              count(*) FILTER (WHERE proof_ref LIKE 'twin:%')::int AS twin
         FROM football_grid_criterion_players WHERE judge_version_id = ${joined}`;
     expect(makeup).toMatchObject({ total: stored.total, proofs: { release: stored.release, records: stored.records, twin: stored.twin, other: 0 } });
+    // Who decided a name checked in a game: a model reading a stored career page is an AI decision, not a record's.
+    const actor = randomUUID();
+    const counted = async () => { const c = await hq.liveChecks(1); return [c.total, c.byModel, c.byCareer, c.bySheet, c.cached, c.modelYes, c.awaitingReview]; };
+    const none = await counted();
+    try {
+      await db.begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role = replica`;
+        for (const [model, details, verdict] of [['lumen-1', {}, 'yes'], ['career', { decidedBy: 'career' }, 'yes'], ['career', { decidedBy: 'sheet' }, 'yes'], ['career', { decidedBy: 'sheet' }, 'no'], ['cache', {}, 'no']] as const) {
+          await tx`INSERT INTO football_grid_live_checks (command_inbox_id, match_id, turn_number, state_version, actor_user_id, cell_index, football_player_id, judge_version_id,
+              row_key, column_key, typed, policy, outcome, verdict, model, check_details, cutoff_at, decided_at)
+            VALUES (${randomUUID()}, ${randomUUID()}, 1, 1, ${actor}, 0, ${randomUUID()}, ${joined}, ${ROW_KEYS[0]}, ${COL_KEYS[0]}, 'Quill', 'unranked',
+              ${verdict === 'yes' ? 'accepted' : 'refused'}, ${verdict}, ${model}, ${JSON.stringify(details)}::text::jsonb, now() + interval '5 seconds', now())`;
+        }
+      });
+      expect((await counted()).map((n, k) => n - none[k])).toEqual([5, 1, 1, 2, 1, 2, 2]);
+    } finally {
+      await db`DELETE FROM football_grid_live_checks WHERE actor_user_id = ${actor}`;
+    }
     expect(stored.records).toBeGreaterThan(0);
     expect(Object.values(makeup.families).reduce((a, b) => a + b, 0)).toBe(stored.total);
     await db`DELETE FROM football_grid_answer_runs WHERE night = '2001-01-03'`;

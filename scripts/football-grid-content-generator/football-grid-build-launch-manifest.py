@@ -489,6 +489,26 @@ def load_legends(path: Path, players: dict[int, Player]) -> list[Legend]:
     return legends
 
 
+EVIDENCE_SEPARATOR = " | "
+
+
+def spell_seasons(start: int, end: int) -> range:
+    """Seasons a spell given in calendar years certainly covers. Whoever leaves in 2015 played 2014-15, not 2015-16,
+    and a spell inside one year does not say which season it was."""
+    return range(start, end)
+
+
+def teammate_evidence(overlaps: list[tuple], legend_slots: dict[tuple, str], player: Player, target: Player) -> str:
+    """Each shared season under its own source: the match sheets, or Wikidata's spells for a legend's other seasons."""
+    found: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for one in (player, target):
+        for club_id, season, _first, _last in overlaps:
+            qid = legend_slots.get((one.uuid, club_id, season))
+            found[f"wikidata:{qid}#P54" if qid else f"appearances.csv:players={one.dataset_id}"].add((club_id, season))
+    where = lambda slots: f"club_ids={','.join(map(str, sorted({club for club, _ in slots})))};seasons={','.join(map(str, sorted({season for _, season in slots})))}"
+    return EVIDENCE_SEPARATOR.join(f"{source};{where(slots)}" for source, slots in sorted(found.items(), reverse=True))
+
+
 def national_team_country(label: str) -> str:
     # "France men's national association football team" → "France"
     return re.split(r"\s+(men's|national|association)\b", label, maxsplit=1)[0].strip()
@@ -728,6 +748,8 @@ def build_criteria(
             registry_to_dataset_clubs[item["id"]].add(club_id)
     legend_slot_key = 10_000_000  # synthetic club ids for registry clubs with no dataset id
     registry_slot_id: dict[str, int] = {}
+    legend_qids = {legend.player.uuid: legend.qid for legend in legends}
+    legend_slots: dict[tuple[str, int, int], str] = {}
     for uuid, spans in legend_club_spans.items():
         for registry_id, start, end in spans:
             dataset_ids = registry_to_dataset_clubs.get(registry_id)
@@ -735,10 +757,12 @@ def build_criteria(
                 registry_slot_id.setdefault(registry_id, legend_slot_key + len(registry_slot_id))
                 dataset_ids = {registry_slot_id[registry_id]}
             for club_id in dataset_ids:
-                for season in range(start, end + 1):
+                for season in spell_seasons(start, end):
+                    if uuid in slots[(club_id, season)]:
+                        continue
+                    legend_slots[(uuid, club_id, season)] = legend_qids[uuid]
                     slots[(club_id, season)].add(uuid)
                     player_slots[uuid].append((club_id, season, f"{season}-07-01", f"{season + 1}-06-30"))
-    legend_uuids = {legend.player.uuid for legend in legends}
     teammate_targets = sorted(players.values(), key=lambda player: player.recognizable_score, reverse=True)[:120]
     # Every legend is a teammate target too ("Played with Zidane").
     teammate_targets += [legend.player for legend in legends if legend.player.uuid not in {t.uuid for t in teammate_targets}]
@@ -751,10 +775,10 @@ def build_criteria(
         members: dict[str, RelationshipEvidence] = {}
         for teammate_uuid, overlaps in teammates.items():
             seasons = sorted({season for _club, season, _first, _last in overlaps})
-            clubs_used = sorted({club for club, _season, _first, _last in overlaps})
+            locator = teammate_evidence(overlaps, legend_slots, player_by_uuid[teammate_uuid], target)
             members[teammate_uuid] = RelationshipEvidence(
-                locator=f"appearances.csv:players={player_by_uuid[teammate_uuid].dataset_id},{target.dataset_id};club_ids={','.join(map(str, clubs_used))};seasons={','.join(map(str, seasons))}",
-                captured_fact=f"{player_by_uuid[teammate_uuid].name_en} and {target.name_en} made senior appearances for the same club in {len(seasons)} recorded season(s).",
+                locator=locator,
+                captured_fact=f"{player_by_uuid[teammate_uuid].name_en} and {target.name_en} {'were at' if 'wikidata:' in locator else 'made senior appearances for'} the same club in {len(seasons)} recorded season(s).",
                 effective_from=min(filter(None, (iso_date(row[2]) for row in overlaps)), default=None),
                 effective_to=max(filter(None, (iso_date(row[3]) for row in overlaps)), default=None),
             )
@@ -1328,15 +1352,15 @@ def main() -> None:
                 "verifiedBy": "football-grid-source-consistency-audit-v1",
                 "reviewedAt": reviewed_at,
                 "evidence": [{
-                    "sourceKey": WIKIDATA_SOURCE_KEY if evidence.locator.startswith("wikidata:") else "dcaribou-transfermarkt-datasets",
-                    "sourceLocator": evidence.locator,
+                    "sourceKey": WIKIDATA_SOURCE_KEY if locator.startswith("wikidata:") else "dcaribou-transfermarkt-datasets",
+                    "sourceLocator": locator,
                     "capturedFact": evidence.captured_fact,
                     "effectiveFrom": evidence.effective_from,
                     "effectiveTo": evidence.effective_to,
                     "rightsClass": "CC0-1.0-public-domain-dataset",
                     "reviewedBy": "football-grid-source-consistency-audit-v1",
                     "reviewedAt": reviewed_at,
-                }],
+                } for locator in evidence.locator.split(EVIDENCE_SEPARATOR)],
             })
 
     manifest = {

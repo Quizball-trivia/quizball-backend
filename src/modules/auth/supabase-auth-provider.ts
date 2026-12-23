@@ -1,10 +1,11 @@
-import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { eligible, rollout } from './jwks-rollout.js';
 import { JwksShadow } from './jwks-shadow.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { AppError, AuthenticationError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { BudgetExceededError, KEYS_DEADLINE_MS, remoteKeys, withinBudget } from '../../core/remote-keys.js';
 import { withSpan } from '../../core/tracing.js';
 import type { AuthIdentity } from '../../core/types.js';
 import type { AuthProvider } from './auth.provider.js';
@@ -30,34 +31,6 @@ type IntrospectedUser = {
   app_metadata?: Record<string, unknown>;
   user_metadata?: Record<string, unknown>;
 };
-
-class BudgetExceededError extends Error {
-  constructor(budgetMs: number) {
-    super(`Timed out after ${budgetMs} ms`);
-    this.name = 'BudgetExceededError';
-  }
-}
-
-/**
- * Settles within the budget even if the work ignores its abort signal. On Node 20 a signal made with
- * AbortSignal.any() can be garbage-collected while a request is stalled, so its timeout never fires.
- */
-async function withinBudget<T>(budgetMs: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  let timer: NodeJS.Timeout | undefined;
-  const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      const error = new BudgetExceededError(budgetMs);
-      reject(error);
-      controller.abort(error);
-    }, budgetMs);
-  });
-  try {
-    return await Promise.race([work(controller.signal), expired]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 const authUnavailable = () => new AppError('Authentication service temporarily unavailable', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
 
@@ -108,9 +81,9 @@ type IntrospectionCacheEntry = {
 export class SupabaseAuthProvider implements AuthProvider {
   private readonly baseUrl: string;
   private readonly anonKey: string;
-  private readonly jwks: ReturnType<typeof createRemoteJWKSet> | null;
+  private readonly jwks: JWTVerifyGetKey | null;
   private readonly shadow = new JwksShadow();
-  private shadowKeys?: ReturnType<typeof createRemoteJWKSet>;
+  private shadowKeys?: JWTVerifyGetKey;
   private readonly issuer: string | undefined;
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
@@ -130,7 +103,7 @@ export class SupabaseAuthProvider implements AuthProvider {
     // Create JWKS resolver if URL is configured
     // jose caches internally - create once at startup
     if (config.SUPABASE_JWKS_URL) {
-      this.jwks = createRemoteJWKSet(new URL(config.SUPABASE_JWKS_URL));
+      this.jwks = remoteKeys(config.SUPABASE_JWKS_URL);
       logger.info('Using JWKS verification for Supabase tokens');
     } else {
       this.jwks = null;
@@ -172,7 +145,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         const revision = rollout.revision;
         rollout.record('selected');
         try {
-          this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+          this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
           const identity = await this.verifyWithJwks(token, this.shadowKeys, true);
           if (!eligible(token, rollout.percent)) return this.verifyWithCachedIntrospection(token);
           rollout.record('verified');
@@ -220,23 +193,29 @@ export class SupabaseAuthProvider implements AuthProvider {
     return withSpan('auth.verify_token.jwks', {
       'quizball.auth_provider': 'supabase',
     }, async () => {
+      let stage = 'keys';
       try {
-        const { payload } = await jwtVerify(token, keys, {
-          issuer: this.issuer || `${this.baseUrl}/auth/v1`,
-          audience: this.audience || 'authenticated',
-          requiredClaims: ['exp', 'sub'],
-          algorithms: ['ES256', 'RS256'],
+        // One budget for the key download and the session query, so the fallback still answers in time.
+        const { payload, subject } = await withinBudget(KEYS_DEADLINE_MS, async () => {
+          const { payload } = await jwtVerify(token, keys, {
+            issuer: this.issuer || `${this.baseUrl}/auth/v1`,
+            audience: this.audience || 'authenticated',
+            requiredClaims: ['exp', 'sub'],
+            algorithms: ['ES256', 'RS256'],
+          });
+          const subject = payload.sub;
+          if (!subject || typeof subject !== 'string') throw new AuthenticationError('Invalid subject');
+          if (checkSession) {
+            stage = 'session';
+            const { sessionActive } = await import('./jwks-session.js');
+            if (!await sessionActive(subject, payload.session_id)) throw new AuthenticationError('Invalid session');
+          }
+          return { payload, subject };
         });
-
         // Match /user provisioning. Never infer a public nickname from OAuth metadata.
-        if (!payload.sub || typeof payload.sub !== 'string') throw new AuthenticationError('Invalid subject');
-        if (checkSession) {
-          const { sessionActive } = await import('./jwks-session.js');
-          if (!await sessionActive(payload.sub, payload.session_id)) throw new AuthenticationError('Invalid session');
-        }
         return {
           provider: 'supabase',
-          subject: payload.sub,
+          subject,
           email: typeof payload.email === 'string' ? payload.email : undefined,
           phoneNumber: normalizeOptionalText(payload.phone),
           phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
@@ -246,7 +225,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         if (error instanceof AuthenticationError) throw error;
         const code = (error as { code?: string } | null)?.code;
         if (!code || !INVALID_TOKEN_CODES.has(code)) {
-          logger.warn({ code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
+          logger.warn({ stage, code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
           throw authUnavailable();
         }
         throw new AuthenticationError('Invalid or expired token');
@@ -284,7 +263,7 @@ export class SupabaseAuthProvider implements AuthProvider {
 
     this.introspectionInFlight.set(cacheKey, verification);
     this.shadow.observe(verification, () => {
-      this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+      this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
       return this.verifyWithJwks(token, this.shadowKeys);
     });
     return cloneIdentity(await verification);

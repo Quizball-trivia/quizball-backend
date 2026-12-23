@@ -39,6 +39,9 @@ describe('played for both, solo', () => {
     // Niko is also the whole name of a man nobody knows: that must not hide the hint.
     expect(last('Niko')).toEqual({ n: 0, kind: 'wrong', text: 'Niko', surnameNeeded: true });
     expect(last('Kato')).toEqual({ n: 0, kind: 'wrong', text: 'Kato' });
+    // Vesko is a first name, an unknown man's whole name, and a well-known surname: that man was meant.
+    const more = buildUniverse('rel-1', [P('p-v1', 'Vesko Bramor', 60), P('p-v2', 'Tolin Vesko', 70), P('p-v3', 'Vesko', 2), P('p-orlen', 'Tarin Orlen', 80)]);
+    expect(shared.answer(open(), pairs[0], more, 'Vesko', 3_000).state.last).toEqual({ n: 0, kind: 'wrong', text: 'Vesko' });
   });
 
   it('a right answer settles the pair with the time left; a wrong one blocks for a moment', () => {

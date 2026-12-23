@@ -35,7 +35,7 @@ async function createProvider() {
 
 describe('SupabaseAuthProvider introspection cache', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'] });
     vi.setSystemTime(new Date('2026-06-06T12:00:00.000Z'));
     vi.stubGlobal('fetch', vi.fn());
   });
@@ -62,24 +62,85 @@ describe('SupabaseAuthProvider introspection cache', () => {
 
   it('gives a stalled GET one retry and stops at the original five-second deadline', async () => {
     const provider = await createProvider();
-    const first = new AbortController();
-    const deadline = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
-      ms === 5_000 ? deadline.signal : first.signal);
-    try {
-      const request = vi.mocked(fetch).mockImplementation((_url, init) =>
-        new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))));
-      const result = provider.verifyToken('slow');
-      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-      first.abort();
-      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-      deadline.abort();
-      await expect(result).rejects.toMatchObject({ statusCode: 503 });
-      expect(timeout.mock.calls).toEqual([[5_000], [2_500]]);
-      expect(request).toHaveBeenCalledTimes(2);
-    } finally {
-      timeout.mockRestore();
+    const request = vi.mocked(fetch).mockImplementation((_url, init) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))));
+    const result = expect(provider.verifyToken('slow')).rejects.toMatchObject({ statusCode: 503 });
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await result;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['headers', 'body'])('fails and frees the token when stalled %s ignore the abort', async part => {
+    const provider = await createProvider();
+    const never = new Promise<never>(() => {});
+    const stalled = { ok: true, status: 200, json: () => never } as unknown as Response;
+    const request = vi.mocked(fetch).mockImplementation(() => part === 'headers' ? never : Promise.resolve(stalled));
+    const token = makeToken(Math.floor(Date.now() / 1000) + 120);
+    const waiting = Promise.allSettled([provider.verifyToken(token), provider.verifyToken(token)]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (const outcome of await waiting) {
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { statusCode: 503 } });
     }
+    expect(request).toHaveBeenCalledTimes(2);
+    request.mockResolvedValueOnce(userResponse('recovered'));
+    expect((await provider.verifyToken(token)).subject).toBe('recovered');
+  });
+
+  it('recovers inside the same request when only the first body stalls', async () => {
+    const provider = await createProvider();
+    const stalled = { ok: true, status: 200, json: () => new Promise(() => {}) } as unknown as Response;
+    vi.mocked(fetch).mockResolvedValueOnce(stalled).mockResolvedValueOnce(userResponse('second-read'));
+    const result = provider.verifyToken('slow-body');
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect((await result).subject).toBe('second-read');
+  });
+
+  it('gives a retry after an early reset only the time left, then aborts it', async () => {
+    const provider = await createProvider();
+    const reset = new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    const request = vi.mocked(fetch)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { setTimeout(() => reject(reset), 1_000); }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    let settled = false;
+    const result = expect(provider.verifyToken('early-reset').finally(() => { settled = true; }))
+      .rejects.toMatchObject({ statusCode: 503 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  });
+
+  it('retries once when the connection drops in the middle of the body', async () => {
+    const provider = await createProvider();
+    const dropped = new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } });
+    const cut = { ok: true, status: 200, json: () => Promise.reject(dropped) } as unknown as Response;
+    vi.mocked(fetch).mockResolvedValueOnce(cut).mockResolvedValueOnce(userResponse('after-drop'));
+    expect((await provider.verifyToken('cut')).subject).toBe('after-drop');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([[401, 401], [429, 503], [500, 503]])('maps a %s on the retry after a stall to %s', async (upstream, expected) => {
+    const provider = await createProvider();
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(new Response('{}', { status: upstream }));
+    const result = expect(provider.verifyToken('slow')).rejects.toMatchObject({ statusCode: expected });
+    await vi.advanceTimersByTimeAsync(2_500);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not treat an empty successful answer as an invalid token', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('null', { status: 200 }));
+    const provider = await createProvider();
+    await expect(provider.verifyToken('empty')).rejects.toMatchObject({ statusCode: 503 });
   });
 
   it('caches successful introspection by token until expiry', async () => {

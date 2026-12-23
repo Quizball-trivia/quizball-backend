@@ -140,8 +140,10 @@ export function judgingUniverse(universe: Universe, russian: Universe | null, al
     last: (pid) => letters.last(pid),
     starting: (letter) => letters.starting(letter),
     resolve: (text) => readerOf(text).resolve(text),
+    understood: (text) => readerOf(text).understood(text),
     pickAmong: (text, among) => readerOf(text).pickAmong(text, among),
     named: (text) => readerOf(text).named(text),
+    surnamed: (text) => readerOf(text).surnamed(text),
   };
   byAlphabet[alphabet] = view;
   return view;

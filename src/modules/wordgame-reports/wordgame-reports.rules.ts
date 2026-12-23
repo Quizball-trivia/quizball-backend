@@ -18,6 +18,6 @@ export function refusedForPair(universe: Universe, pair: { a: { key: string }; b
 
 /** The name chain: a text the release does not know as a footballer. Null when it does (the refusal was about the letter or a repeat). */
 export function refusedName(universe: Universe, text: string): Refusal | null {
-  if (!normalizeTyped(text) || universe.resolve(text).length > 0) return null;
+  if (!normalizeTyped(text) || universe.understood(text).length > 0) return null;
   return { release: universe.releaseId, subject: null, resolvedPid: null };
 }

@@ -37,7 +37,7 @@ export interface StepContext<R> {
   passChainLink?: PassChainLinkJudge;
 }
 
-export type PassChainLinkJudge = (input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; text: string }) => Promise<PassChainLinkResult>;
+export type PassChainLinkJudge = (input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }) => Promise<PassChainLinkResult>;
 
 export interface PassChainLinkResult {
   status: 'linked' | 'noLink' | 'unknown';
@@ -611,7 +611,7 @@ const passChainRules: AttemptRules<PassChainItem, PassChainState, { type: 'link'
     if (action.type === 'giveUp') return { state: { ...s, resolved: true, cause: 'skipped', solved: false }, feedback: null };
     if (!ctx.passChainLink) throw new Error('pass chain judge missing');
     const from = s.chain.length > 0 ? s.chain[s.chain.length - 1].player.id : item.start.id;
-    const result = await ctx.passChainLink({ puzzleId: item.id, fromPlayerId: from, targetPlayerId: item.target.id, text: action.text });
+    const result = await ctx.passChainLink({ puzzleId: item.id, fromPlayerId: from, targetPlayerId: item.target.id, chain: [item.start.id, ...s.chain.map((link) => link.player.id)], text: action.text });
     const state = { ...s, answered: true };
     if (result.status !== 'linked' || !result.player || !result.viaClub) return { state, feedback: result };
     const player = result.player;

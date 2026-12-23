@@ -267,6 +267,7 @@ export async function activate(
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
+    await tx`SET LOCAL statement_timeout = '10s'`;
     const [locked] = await tx<Array<{ status: string }>>`SELECT status FROM football_grid_judge_versions WHERE id = ${version.id} FOR UPDATE`;
     if (locked?.status !== 'ready') throw new Error(`Judge version ${label} is ${locked?.status ?? 'gone'}; only a ready version can be activated`);
     const current = await inUse(tx, true);
@@ -767,8 +768,31 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
   return versionId;
 }
 
+/** Every table a version's answers are written in. */
+export const VERSION_TABLES = [
+  'football_grid_criterion_bindings', 'football_grid_criterion_players', 'football_grid_judge_players', 'football_grid_judge_aliases',
+  'football_grid_judge_namesakes', 'football_grid_judge_player_identities', 'football_grid_judge_board_hints', 'football_grid_board_certifications',
+];
+
+/**
+ * The database plans its reads by row counts it only refreshes now and then: a version it has not counted yet looks
+ * empty, and the board reads then run into the statement timeout. Counted before the seal: a version that could not be
+ * counted never becomes ready, and switching back to an older one waits for nothing.
+ */
+async function refreshStatistics(sql: postgres.Sql): Promise<void> {
+  for (const table of VERSION_TABLES) {
+    await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as postgres.Sql;
+      await tx`SET LOCAL statement_timeout = '120s'`;
+      await tx`SET LOCAL lock_timeout = '30s'`;
+      await tx`ANALYZE ${tx(table)}`;
+    }).catch((error: Error) => { throw new Error(`Row counts of ${table} not refreshed: ${error.message}`); });
+  }
+}
+
 /** 8. Seal: checksums what the build wrote and marks the version ready (immutable from here on). */
 async function seal(sql: postgres.Sql, versionId: string, certification: Record<string, number>): Promise<void> {
+  await refreshStatistics(sql);
   // Wait for every writer (share locks on the version row), then checksum what is there and mark it ready.
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;

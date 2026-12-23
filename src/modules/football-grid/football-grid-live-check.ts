@@ -82,8 +82,8 @@ const FAMILY_RULES: Record<Exclude<FootballGridCriterionView['family'], 'wildcar
   club: 'he played for this club\'s senior team at any point of his career (youth-team spells alone do not count)',
   country: 'he has this nationality or represented this country\'s national team (playing for a club in the country is not enough)',
   league: 'he made a senior appearance in this league in any season (winning it is not required)',
-  manager: 'he played under this manager at some point of his career',
-  teammate: 'he is a different footballer who played for the same club in the same season as the named player (national-team teammates alone do not count)',
+  manager: 'he played under this manager at some point of his career, or was in the senior squad this manager picked or trained: a friendly for the manager\'s own team, a training session or a place on the bench counts',
+  teammate: 'he is a different footballer who played for the same club in the same season as the named player, or was on the same side as him in that club\'s senior team in a friendly, a training session or a matchday squad (opponents, youth, veterans\' and charity matches do not count; national-team teammates alone do not count)',
   trophy_award: 'he appeared in this competition for the winning team in a title-winning season (simply playing in the competition is not enough)',
 };
 

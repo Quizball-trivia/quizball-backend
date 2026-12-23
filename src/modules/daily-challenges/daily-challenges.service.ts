@@ -61,7 +61,7 @@ import { buildFifaFaceUrl } from './fifa-face-url.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { normalizeAnswerString } from './answer-normalize.js';
-import { resolvePassChainPlayer } from './pass-chain.resolve.js';
+import { resolvePassChainPlayer, type PassChainStep } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
@@ -896,6 +896,16 @@ function passChainLinks(row: PassChainPlayerRow): PassChainClub[] {
   return [...passChainClubs(row).map((c) => ({ ...c, kind: 'club' as const })), ...managers.map((m) => ({ ...m, kind: 'manager' as const }))];
 }
 
+const linkCount = (row: PassChainPlayerRow): number => (Array.isArray(row.clubs) ? row.clubs.length : 0) + (Array.isArray(row.managers) ? row.managers.length : 0);
+
+/** How a name is read at this point of the chain; of namesakes that all fit, the one with the most ways onward. */
+const passChainStep = (from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
+  links: (row) => row.id !== from.id && sharedClub(from, row) !== null,
+  reaches: (row) => row.id === target.id || sharedClub(row, target) !== null,
+  used: (row) => chain.includes(row.id),
+  weight: linkCount,
+});
+
 /** Shared club first, shared coach otherwise. */
 function sharedClub(a: PassChainPlayerRow, b: PassChainPlayerRow): PassChainClub | null {
   const keys = new Set(passChainLinks(b).map((link) => link.key));
@@ -1236,10 +1246,7 @@ export const dailyChallengesService = {
     if (!from || !target) throw new NotFoundError('Puzzle not found');
     logger.debug({ userId, puzzleId: body.puzzleId }, 'pass chain link attempt');
 
-    const candidate = resolvePassChainPlayer(universe.players, body.text, {
-      links: (row) => row.id !== from.id && sharedClub(from, row) !== null,
-      reaches: (row) => row.id === target.id || sharedClub(row, target) !== null,
-    });
+    const candidate = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
       // "unknown" also covers a name two players share that the step cannot tell apart. Stateless:
@@ -1270,15 +1277,12 @@ export const dailyChallengesService = {
   },
 
   /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
-  async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; text: string }, locale?: string) {
+  async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }, locale?: string) {
     const universe = await loadPassChainUniverse();
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
-    const candidate = resolvePassChainPlayer(universe.players, input.text, {
-      links: (row) => row.id !== from.id && sharedClub(from, row) !== null,
-      reaches: (row) => row.id === target.id || sharedClub(row, target) !== null,
-    });
+    const candidate = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
       if (passChainGapFresh(input.puzzleId, input.text)) {

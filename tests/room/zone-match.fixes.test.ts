@@ -78,7 +78,7 @@ describe('idle forfeit (connected seats cannot hold a match open)', () => {
         return r && !r.error ? r.state : null;
       }
       if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null) {
-        const r = applyCommand(st, content, 0, { type: 'answer', key: m.mcq.key, index: 0 }, now + 100);
+        const r = applyCommand(st, content, 0, { type: 'answer', key: m.mcq.key, index: 0 }, m.mcq.startedAt + 100);
         return r.error ? null : r.state;
       }
       return null;

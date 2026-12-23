@@ -41,6 +41,26 @@ function isTypoOf(typed: readonly string[], stored: readonly string[]): boolean 
   return typed.length === stored.length && (typed.length === 1 || typed.every((word, i) => withinEdits(stored[i], word, 1)));
 }
 
+/** A word this short is never a typo of another: "B", "II" and "Teo" say which one is meant. */
+const TYPO_MIN_WORD = 4;
+/**
+ * Stricter than `find`, for a text a model refused: word for word a misspelling of one spelling of the answer (or, for
+ * a person, of a surname in it), with every short word and every first letter as stored. "Division A" is not "Division B", nor "United B"
+ * or "UnitedB" "United", nor "TVarnik" "Varnik".
+ */
+export function misspells(typed: string, answer: Pick<MatchAnswer, 'name' | 'alt'>, people: boolean): boolean {
+  const words = wordsOf(typed);
+  const names = Object.values(answer.name).filter((text): text is string => typeof text === 'string').map(wordsOf);
+  const ends = people ? names.flatMap((name) => name.slice(1).map((_, i) => name.slice(i + 1))) : [];
+  return [...names, ...(answer.alt ?? []).map(wordsOf), ...ends].some((stored) => stored.length === words.length && isTypoOf(words, stored)
+    && stored.every((word, i) => word === words[i] || (Math.min(word.length, words[i].length) >= TYPO_MIN_WORD && word[0] === words[i][0] && !lettered(words[i], word))));
+}
+
+/** The word with one more letter stuck to its end ("UnitedB"); a last letter typed twice is a slip. */
+function lettered(typed: string, stored: string): boolean {
+  return typed.length > stored.length && typed.at(-1) !== stored.at(-1) && withinEdits(stored, typed.slice(0, -1), Math.max(0, typoToleranceFor(typed.length) - 1));
+}
+
 /** Endings many names share, in every script the game is played in: alone they name nobody, and the surname stands before them. */
 const GENERATION = new Set([
   'junior', 'júnior', 'jr', 'senior', 'sr', 'filho', 'neto', 'sobrinho', 'ii', 'iii',

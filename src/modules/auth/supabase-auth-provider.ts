@@ -1,10 +1,11 @@
-import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { eligible, rollout } from './jwks-rollout.js';
 import { JwksShadow } from './jwks-shadow.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { AppError, AuthenticationError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { BudgetExceededError, KEYS_DEADLINE_MS, remoteKeys, withinBudget } from '../../core/remote-keys.js';
 import { withSpan } from '../../core/tracing.js';
 import type { AuthIdentity } from '../../core/types.js';
 import type { AuthProvider } from './auth.provider.js';
@@ -19,6 +20,18 @@ const INVALID_TOKEN_CODES = new Set([
 
 const INTROSPECTION_CACHE_MAX_TTL_MS = 60_000;
 const INTROSPECTION_CACHE_MAX_ENTRIES = 5000;
+const INTROSPECTION_DEADLINE_MS = 5_000;
+const INTROSPECTION_FIRST_ATTEMPT_MS = 2_500;
+
+type IntrospectedUser = {
+  id?: string;
+  email?: string;
+  phone?: string;
+  phone_confirmed_at?: string | null;
+  app_metadata?: Record<string, unknown>;
+  user_metadata?: Record<string, unknown>;
+};
+
 const authUnavailable = () => new AppError('Authentication service temporarily unavailable', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
 
 function normalizeOptionalText(value: unknown): string | undefined {
@@ -68,9 +81,9 @@ type IntrospectionCacheEntry = {
 export class SupabaseAuthProvider implements AuthProvider {
   private readonly baseUrl: string;
   private readonly anonKey: string;
-  private readonly jwks: ReturnType<typeof createRemoteJWKSet> | null;
+  private readonly jwks: JWTVerifyGetKey | null;
   private readonly shadow = new JwksShadow();
-  private shadowKeys?: ReturnType<typeof createRemoteJWKSet>;
+  private shadowKeys?: JWTVerifyGetKey;
   private readonly issuer: string | undefined;
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
@@ -90,7 +103,7 @@ export class SupabaseAuthProvider implements AuthProvider {
     // Create JWKS resolver if URL is configured
     // jose caches internally - create once at startup
     if (config.SUPABASE_JWKS_URL) {
-      this.jwks = createRemoteJWKSet(new URL(config.SUPABASE_JWKS_URL));
+      this.jwks = remoteKeys(config.SUPABASE_JWKS_URL);
       logger.info('Using JWKS verification for Supabase tokens');
     } else {
       this.jwks = null;
@@ -132,7 +145,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         const revision = rollout.revision;
         rollout.record('selected');
         try {
-          this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+          this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
           const identity = await this.verifyWithJwks(token, this.shadowKeys, true);
           if (!eligible(token, rollout.percent)) return this.verifyWithCachedIntrospection(token);
           rollout.record('verified');
@@ -180,23 +193,29 @@ export class SupabaseAuthProvider implements AuthProvider {
     return withSpan('auth.verify_token.jwks', {
       'quizball.auth_provider': 'supabase',
     }, async () => {
+      let stage = 'keys';
       try {
-        const { payload } = await jwtVerify(token, keys, {
-          issuer: this.issuer || `${this.baseUrl}/auth/v1`,
-          audience: this.audience || 'authenticated',
-          requiredClaims: ['exp', 'sub'],
-          algorithms: ['ES256', 'RS256'],
+        // One budget for the key download and the session query, so the fallback still answers in time.
+        const { payload, subject } = await withinBudget(KEYS_DEADLINE_MS, async () => {
+          const { payload } = await jwtVerify(token, keys, {
+            issuer: this.issuer || `${this.baseUrl}/auth/v1`,
+            audience: this.audience || 'authenticated',
+            requiredClaims: ['exp', 'sub'],
+            algorithms: ['ES256', 'RS256'],
+          });
+          const subject = payload.sub;
+          if (!subject || typeof subject !== 'string') throw new AuthenticationError('Invalid subject');
+          if (checkSession) {
+            stage = 'session';
+            const { sessionActive } = await import('./jwks-session.js');
+            if (!await sessionActive(subject, payload.session_id)) throw new AuthenticationError('Invalid session');
+          }
+          return { payload, subject };
         });
-
         // Match /user provisioning. Never infer a public nickname from OAuth metadata.
-        if (!payload.sub || typeof payload.sub !== 'string') throw new AuthenticationError('Invalid subject');
-        if (checkSession) {
-          const { sessionActive } = await import('./jwks-session.js');
-          if (!await sessionActive(payload.sub, payload.session_id)) throw new AuthenticationError('Invalid session');
-        }
         return {
           provider: 'supabase',
-          subject: payload.sub,
+          subject,
           email: typeof payload.email === 'string' ? payload.email : undefined,
           phoneNumber: normalizeOptionalText(payload.phone),
           phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
@@ -206,7 +225,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         if (error instanceof AuthenticationError) throw error;
         const code = (error as { code?: string } | null)?.code;
         if (!code || !INVALID_TOKEN_CODES.has(code)) {
-          logger.warn({ code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
+          logger.warn({ stage, code, name: error instanceof Error ? error.name : undefined }, 'JWKS unavailable');
           throw authUnavailable();
         }
         throw new AuthenticationError('Invalid or expired token');
@@ -244,7 +263,7 @@ export class SupabaseAuthProvider implements AuthProvider {
 
     this.introspectionInFlight.set(cacheKey, verification);
     this.shadow.observe(verification, () => {
-      this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+      this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
       return this.verifyWithJwks(token, this.shadowKeys);
     });
     return cloneIdentity(await verification);
@@ -285,42 +304,40 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async (span) => {
       try {
-        // Retry a reset or stalled connection once for this read-only GET.
-        // Share the original deadline. Never replay a refresh or OTP request.
-        const deadline = AbortSignal.timeout(5_000);
-        const firstAttempt = AbortSignal.any([deadline, AbortSignal.timeout(2_500)]);
-        const readUser = (signal: AbortSignal) => fetch(`${this.baseUrl}/auth/v1/user`, {
-          signal,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            apikey: this.anonKey,
-          },
+        // Retry a reset or stalled read once for this read-only GET, inside one shared deadline.
+        // Never replay a refresh or OTP request.
+        const endsAt = performance.now() + INTROSPECTION_DEADLINE_MS;
+        const readUser = (budgetMs: number) => withinBudget(budgetMs, async (signal) => {
+          const response = await fetch(`${this.baseUrl}/auth/v1/user`, {
+            signal,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              apikey: this.anonKey,
+            },
+          });
+          if (response.ok) return { ok: true as const, status: response.status, user: (await response.json()) as IntrospectedUser };
+          await response.body?.cancel().catch(() => undefined);
+          return { ok: false as const, status: response.status };
         });
 
-        const response = await readUser(firstAttempt).catch((error: unknown) => {
+        const result = await readUser(INTROSPECTION_FIRST_ATTEMPT_MS).catch((error: unknown) => {
           const failure = error as { code?: string; cause?: { code?: string } };
-          const code = failure?.cause?.code ?? failure?.code;
-          if (deadline.aborted || (!firstAttempt.aborted && code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
-          logger.warn({ code: firstAttempt.aborted ? 'TIMEOUT' : code }, 'Retrying interrupted token introspection');
-          return readUser(deadline);
+          const timedOut = error instanceof BudgetExceededError;
+          const code = timedOut ? 'TIMEOUT' : failure?.cause?.code ?? failure?.code;
+          const remainingMs = endsAt - performance.now();
+          if (remainingMs <= 0 || (!timedOut && code !== 'ECONNRESET' && code !== 'UND_ERR_SOCKET')) throw error;
+          logger.warn({ code }, 'Retrying interrupted token introspection');
+          return readUser(remainingMs);
         });
-        span.setAttribute('http.response.status_code', response.status);
-        if (!response.ok) {
-          await response.body?.cancel().catch(() => undefined);
-          logger.warn({ status: response.status }, 'Token introspection failed');
-          if (response.status === 429 || response.status === 408 || response.status >= 500) throw authUnavailable();
+        const { status } = result;
+        span.setAttribute('http.response.status_code', status);
+        if (!result.ok) {
+          logger.warn({ status }, 'Token introspection failed');
+          if (status === 429 || status === 408 || status >= 500) throw authUnavailable();
           throw new AuthenticationError('Invalid or expired token');
         }
 
-        const user = (await response.json()) as {
-          id?: string;
-          email?: string;
-          phone?: string;
-          phone_confirmed_at?: string | null;
-          app_metadata?: Record<string, unknown>;
-          user_metadata?: Record<string, unknown>;
-        };
-
+        const { user } = result;
         if (!user.id) {
           throw new AuthenticationError('Invalid token: no user ID');
         }

@@ -21,12 +21,31 @@ const from = (clubs: string[]) => ({ links: (r: Row) => r.clubs.some((c) => club
 const id = (text: string, step = {}, names: typeof NAMES | null = NAMES) => resolvePassChainPlayer(PLAYERS, text, step, names)?.id ?? null;
 
 describe('Pass Chain: a name two players share is read against the step', () => {
-  it('the one holder that links from the chain end is meant; without a step, or with both or neither linking, unknown', () => {
+  it('the one holder that links from the chain end is meant; without a step, or with neither linking, unknown', () => {
     expect(id('Wilmar')).toBeNull();
     expect(id('Wilmar', from(['south']))).toBe('wil-b');
     expect(id('Wilmar', from(['north']))).toBe('wil-a');
-    expect(id('Wilmar', from(['north', 'south']))).toBeNull();
     expect(id('Wilmar', from(['west']))).toBeNull();
+  });
+
+  it('when every holder links, any of them is a right answer: the one with the most ways onward is taken', () => {
+    const both = from(['north', 'south']);
+    expect(id('Wilmar', both)).toBe('wil-a');
+    expect(id('Wilmar', { ...both, weight: (r: Row) => (r.id === 'wil-b' ? 9 : 1) })).toBe('wil-b');
+    expect(id('Wilmar', { ...both, weight: (r: Row) => (r.id === 'wil-b' ? 9 : 1), reaches: (r: Row) => r.id === 'wil-a' })).toBe('wil-a');
+  });
+
+  it('a namesake already in the chain gives way to one who is not', () => {
+    const both = { ...from(['north', 'south']), weight: (r: Row) => (r.id === 'wil-b' ? 9 : 1) };
+    expect(id('Wilmar', { ...both, used: (r: Row) => r.id === 'wil-b' })).toBe('wil-a');
+    expect(id('Wilmar', { ...both, used: () => true })).toBe('wil-b');
+  });
+
+  it('a first name out of longer names never picks one of several who link', () => {
+    const joren = [row('jor-a', ['joren tavik'], ['north']), row('jor-b', ['joren malek'], ['north'])];
+    const step = { ...from(['north']), reaches: () => true };
+    expect(resolvePassChainPlayer(joren, 'Joren', step, null)).toBeNull();
+    expect(resolvePassChainPlayer(joren, 'Joren', { ...step, reaches: (r: Row) => r.id === 'jor-b' }, null)?.id).toBe('jor-b');
   });
 
   it('when both link, the only one that also reaches the target is meant', () => {

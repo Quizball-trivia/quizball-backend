@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { Environment, SignedDataVerifier } from '@apple/app-store-server-library';
 import { Router } from 'express';
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
+import { remoteKeys } from '../../core/remote-keys.js';
 import { sql } from '../../db/index.js';
 import { saveNativeObservation } from './native-observation.js';
 import { realMoneyService } from './real-money.service.js';
@@ -50,7 +51,7 @@ async function appleNotice(body: unknown): Promise<Notice | null> {
   };
 }
 
-const keys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const keys = remoteKeys('https://www.googleapis.com/oauth2/v3/certs');
 const token = z.string().min(1).max(4096);
 const playEvent = z.object({
   packageName: z.literal(androidPackage),

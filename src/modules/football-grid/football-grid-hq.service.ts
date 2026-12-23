@@ -3,6 +3,7 @@ import { logger } from '../../core/logger.js';
 import { indexDay, isReservedDay } from '../grid-daily/grid-daily.content.js';
 import { releaseDay } from '../grid-daily/grid-daily.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { DEALS_CHECKED_BOARDS_ONLY } from './football-grid-dealing.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
 import { footballGridHqRepo, type HqGridBoardRow, type HqGridCriterion } from './football-grid-hq.repo.js';
@@ -261,8 +262,9 @@ export const footballGridHqService = {
    * update, every set with what it added to the one before, and the last nights of the nightly check.
    */
   async updates(now = Date.now()) {
-    const [rows, nightRows, runRows, inUse, lastNightly] = await Promise.all([
-      footballGridHqRepo.updates(13), footballGridHqRepo.nights(NIGHTS_SHOWN), footballGridHqRepo.runs(RUNS_SHOWN), footballGridHqRepo.inUse(), footballGridHqRepo.lastNightly(),
+    const [rows, nightRows, runRows, inUse, lastNightly] = await boundedAll([
+      () => footballGridHqRepo.updates(13), () => footballGridHqRepo.nights(NIGHTS_SHOWN), () => footballGridHqRepo.runs(RUNS_SHOWN),
+      () => footballGridHqRepo.inUse(), () => footballGridHqRepo.lastNightly(),
     ]);
     // Counts only leave this page: what a night read is kept to its known keys, and why a run broke is not shown.
     const nights = nightRows.map((night) => ({ ...night, note: night.status === 'failed' ? null : night.note, sources: nightSourcesShown(night.sources) }));
@@ -273,10 +275,10 @@ export const footballGridHqService = {
       return { ...row, added: older ? { players: change('players'), facts: change('facts'), names: change('names') } : null };
     });
     const [switchedOnBy, makeup, liveChecks] = inUse
-      ? await Promise.all([
-        footballGridHqRepo.switchedOnBy(inUse.label),
-        activity(`makeup:${inUse.id}`, () => makeupCache.get(inUse.id, () => footballGridHqRepo.makeup(inUse.id))),
-        activity(`live:${LIVE_CHECK_DAYS}`, () => footballGridHqRepo.liveChecks(LIVE_CHECK_DAYS)),
+      ? await boundedAll([
+        () => footballGridHqRepo.switchedOnBy(inUse.label),
+        () => activity(`makeup:${inUse.id}`, () => makeupCache.get(inUse.id, () => footballGridHqRepo.makeup(inUse.id))),
+        () => activity(`live:${LIVE_CHECK_DAYS}`, () => footballGridHqRepo.liveChecks(LIVE_CHECK_DAYS)),
       ])
       : [null, null, await activity(`live:${LIVE_CHECK_DAYS}`, () => footballGridHqRepo.liveChecks(LIVE_CHECK_DAYS))];
     return {

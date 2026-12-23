@@ -1,6 +1,6 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
-import { firstSounds, heardAsName, isGeorgian } from './georgian-ear.js';
+import { firstSounds, heardAsName, isGeorgian, maybeName } from './georgian-ear.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -213,6 +213,12 @@ function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex
   return index;
 }
 
+/** A first name and more, not a surname with its particle. */
+const isLong = (name: string): boolean => {
+  const words = normalizeAnswer(name).split(' ');
+  return words.length > 1 && !emptyWord(words[0]);
+};
+
 /**
  * Who the release says an entry is, read for a text typed in a given script. The name the list shows him by, in Latin,
  * decides when the release knows it: a surname, or a short name in another script, is every namesake's. Then his names
@@ -220,15 +226,24 @@ function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex
  */
 const identity = (names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> => {
   if (entry.pid) return new Set([entry.pid]);
-  const shown = entry.names.filter((name) => scriptOf(name) === 'latin' && normalizeAnswer(name));
-  const full = shown.filter((name) => { const words = normalizeAnswer(name).split(' '); return words.length > 1 && !emptyWord(words[0]); });
+  // (Some lists do not say which of his names they show.)
+  const latin = (names: readonly string[]): string[] => names.filter((name) => scriptOf(name) === 'latin' && normalizeAnswer(name));
+  const shown = entry.names.length > 0 ? latin(entry.names) : latin(entry.aliases ?? []).filter(isLong);
+  const full = shown.filter(isLong);
   // One word says who he is only when it is all of a footballer's name.
   const alone = full.length === 0 ? shown : full;
   const called = [...holdersOf(names, alone)];
   // (Also the other way round: "Min-jae Varn", "Varn Min-jae".)
   const spelled = new Set(alone.map((name) => sorted(normalizeAnswer(name))));
   const exactly = called.filter((pid) => spelled.has(sorted(normalizeAnswer(names.player?.(pid)?.name ?? ''))));
-  if (exactly.length > 0) return new Set(exactly);
+  // His longer names ("Marvo Gaspo", shown as "Marvo") tell him from the others called that, and the release may show him by one.
+  const longer = holdersOf(names, latin(entry.aliases ?? []).filter(isLong));
+  if (full.length === 0) {
+    const his = called.filter((pid) => longer.has(pid));
+    // (Unless that is a man hardly anybody knows, and the others are not.)
+    if (his.length > 0 && fameOf(names, his) * 2 >= fameOf(names, exactly)) return new Set(his);
+    if (exactly.length > 0) return new Set(exactly);
+  } else if (exactly.length > 0 && fameOf(names, exactly) * 2 >= fameOf(names, called)) return new Set([...exactly, ...longer]);
   if (full.length > 0 && called.length > 0) return new Set(called);
   const forms = [...entry.names, ...(entry.aliases ?? [])];
   const script = scriptOf(text);
@@ -264,7 +279,9 @@ const fameOf = (names: FootballerNames, pids: Iterable<string>): number => Math.
  */
 function anotherMan(names: FootballerNames | null, text: string, entry: NameEntry, people: boolean, slip: boolean, wellKnown: number = NAME_RULES.wellKnown): boolean {
   if (!names) return false;
-  const own = slip ? holdersOfText(names, text) : names.holders(text);
+  let own = slip ? holdersOfText(names, text) : names.holders(text);
+  // A slip away from him, but the surname first of somebody else ("Varnik Olo" for "Varnik Ola").
+  if (slip && own.length === 0 && /^\S+ \S+$/u.test(text.trim())) own = names.holders(text.trim().split(' ').reverse().join(' '));
   const surnamed = slip && !normalizeAnswer(text).includes(' ') ? names.surnamed?.(text) ?? [] : [];
   if (own.length === 0 && surnamed.length === 0) return false;
   const meant = identity(names, text, entry);
@@ -291,8 +308,9 @@ function listedAs(list: NameList, names: FootballerNames, text: string): Map<str
   for (const [i, entry] of list.entries.entries()) {
     const meant = [...identity(names, text, entry)];
     const best = fameOf(names, meant);
-    // Listed by a surname alone, he is only the man it makes everybody think of; two men of one full name are both him.
-    const sure = new Set(meant.map((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? '')))).size < 2;
+    // Listed by a surname alone, he is only the man it makes everybody think of; two men of one name of several words are both him.
+    const called = new Set(meant.map((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? ''))));
+    const sure = meant.length < 2 || (called.size < 2 && [...called][0].includes(' '));
     const clear = sure || meant.filter((pid) => fameOf(names, [pid]) * 2 > best).length === 1;
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }
@@ -350,6 +368,7 @@ const sameEnds = (a: string, b: string): boolean => {
  * `whole`: only names of one word, written just as they sound.
  */
 function byEar(list: NameList, index: NameIndex, typed: string, names: FootballerNames | null, whole: boolean): number[] {
+  if (!maybeName(typed)) return [];
   let best = whole ? 0 : Infinity;
   let found: Array<{ i: number; latin: string }> = [];
   for (const forms of whole ? [index.whole] : [index.whole, index.endings, index.aliasEndings]) {
@@ -442,9 +461,9 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
 
 /**
  * Whom a typed text names on the list. In order: a whole name, an alias or a surname (spaces, accents and the Arabic
- * article ignored), the same words in another order, the first of two surnames, a first name everybody knows him by,
- * then a slip. A shortened name
- * of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
+ * article ignored), the same words in another order, a one-word name as it sounds in Georgian, the first of two
+ * surnames, a first name everybody knows him by, a name the release has for him, a name as it sounds, then a slip. A
+ * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  */
 export function readName(list: NameList, input: string, names: FootballerNames | null): Reading {
   const text = input.normalize('NFKC');

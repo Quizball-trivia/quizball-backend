@@ -5,6 +5,7 @@ import {
   auctionFoldSchema,
   auctionForfeitSchema,
   auctionRejoinSchema,
+  auctionSearchCancelSchema,
   auctionSearchStartSchema,
   auctionSoloPickSelectSchema,
   auctionStartAiMatchSchema,
@@ -24,7 +25,7 @@ import {
   handleAuction2Forfeit,
   handleAuction2Out,
   handleAuction2Sync,
-  syncAuction2Socket,
+  returnToAuction2,
   handleAuction2Formation,
   handleAuction2Lineup,
   handleAuction2Tactic,
@@ -33,7 +34,8 @@ import {
 import { handleAuctionForfeit, handleAuctionRejoin } from '../services/auction-disconnect.service.js';
 import { auctionMatchmakingService } from '../services/auction-matchmaking.service.js';
 import { auctionRealtimeService } from '../services/auction-realtime.service.js';
-import { cancelPracticeStart } from '../services/practice-start-delay.js';
+import { countCancel, isSameSearch, rememberCancelledSearch } from '../services/cancelled-search.js';
+import { cancelPracticeStart, practiceSearchId } from '../services/practice-start-delay.js';
 import {
   handleAuctionBid,
   handleAuctionFold,
@@ -311,9 +313,11 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     try {
       // The "still in an auction" banner does not know which mode the match is: an Auction 2.0
       // table answers on its own events.
-      if (await syncAuction2Socket(io, socket, parsed.data.matchId).catch(() => false)) return;
+      if (await returnToAuction2(io, socket, parsed.data.matchId, { quietIfUnknown: true })) return;
       const rejoined = await handleAuctionRejoin(io, socket, parsed.data.matchId);
       if (!rejoined) {
+        // Neither mode knows it: the Auction 2.0 screen hears so on its own events.
+        await returnToAuction2(io, socket, parsed.data.matchId);
         // Match gone / finished / seat already forfeited (grace expired before
         // the tap). Tell the client so it can drop the rejoin prompt instead
         // of hanging on it.
@@ -331,14 +335,23 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     }
   });
 
-  socket.on('auction:search_cancel', async () => {
+  socket.on('auction:search_cancel', async (payload) => {
     try {
+      const shown = auctionSearchCancelSchema.parse(payload)?.searchId;
+      const practiceKey = `auction:${socket.data.user?.id}`;
+      const waiting = practiceSearchId(practiceKey);
+      const newer = shown && waiting && !await isSameSearch(shown, waiting).catch(() => true);
       // A guest practice table still waiting for its seats is not a queued search.
-      if (socket.data.user?.id && cancelPracticeStart(`auction:${socket.data.user.id}`) === 'cancelled') {
-        socket.emit('auction:search_cancelled', { searchId: null, reason: 'cancelled' });
+      if (waiting && !newer && cancelPracticeStart(practiceKey, waiting) === 'cancelled') {
+        await countCancel('auction', socket.data.user!.id, Boolean(shown)).catch(() => {});
+        if (shown) await rememberCancelledSearch(shown).catch(() => {});
+        // Another tab may show it under the id it has now; one whose start is not answered yet knows none.
+        for (const searchId of new Set([waiting, shown ?? null])) {
+          io.to(`user:${socket.data.user!.id}`).emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+        }
         return;
       }
-      await auctionMatchmakingService.handleSearchCancel(io, socket);
+      await auctionMatchmakingService.handleSearchCancel(io, socket, shown);
     } catch (error) {
       logger.error({ error, userId: socket.data.user?.id }, 'auction:search_cancel handler failed');
       socket.emit('auction:error', {

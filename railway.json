@@ -11,5 +11,12 @@
     "healthcheckTimeout": 150,
     "restartPolicyType": "ALWAYS",
     "restartPolicyMaxRetries": 10
+  },
+  "environments": {
+    "staging": {
+      "deploy": {
+        "startCommand": "node --max-old-space-size=6144 dist/bootstrap.js"
+      }
+    }
   }
 }

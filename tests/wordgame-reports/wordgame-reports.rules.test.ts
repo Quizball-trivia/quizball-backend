@@ -27,6 +27,7 @@ describe('what a "that was right" report is about', () => {
 
   it('drops a chain report for a name the release knows (the refusal was about the letter or a repeat)', () => {
     expect(refusedName(universe, 'Emir Kosel')).toBeNull();
+    expect(refusedName(universe, 'Kosell')).toBeNull();
   });
 
   it('drops a text with nothing to read', () => {

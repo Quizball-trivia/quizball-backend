@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { cellEase, gridFameOf, nameFootballer } = await import('../../src/modules/football-grid/football-grid-bot-fame.js');
-const { chooseFootballGridBotCell, footballGridBotEffectiveAccuracy, footballGridBotTierPolicyForVersion, RATED_GRID_BOT } = await import('../../src/modules/football-grid/football-grid-bot.service.js');
+const { chooseFootballGridBotCell, footballGridBotDraw, footballGridBotEffectiveAccuracy, footballGridBotTierPolicyForVersion, RATED_GRID_BOT } = await import('../../src/modules/football-grid/football-grid-bot.service.js');
 
 const fame = gridFameOf([{ id: 'star', named: 3000 }, { id: 'known', named: 900 }, { id: 'minor', named: 40 }, { id: 'rest', named: 20_000 }])!;
 const accuracy = (tier: string, ease?: number) => footballGridBotEffectiveAccuracy({ ...RATED_GRID_BOT, tier, strengthAdjustment: 0, chosenCellUnusedAnswerCount: 12, ease }).effectiveAccuracy;
@@ -36,5 +36,31 @@ describe('a rated bot knows who people know', () => {
       expect(chooseFootballGridBotCell(state([]), 'bot', seed, 'GOAT', policy, ease)).toBe(7);
       expect(chooseFootballGridBotCell(state([0, 1]), 'bot', seed, 'GOAT', policy, ease)).toBe(2);
     }
+  });
+
+  it('decides each thing by itself: going for the winning cell says nothing about getting it right', () => {
+    // Two in a row and the third free: the winning cell is 2.
+    const at = (turnNumber: number) => ({ turnNumber, claims: [0, 1].map((cellIndex) => ({ cellIndex, claimantUserId: 'bot' })), players: [{ userId: 'bot' }, { userId: 'human' }] }) as never;
+    const policy = footballGridBotTierPolicyForVersion(RATED_GRID_BOT.modelVersion, RATED_GRID_BOT.configVersion, 'Academy');
+    const ease = (cell: number) => (cell === 2 ? -3 : 0);
+    const right = (seed: number, turn: number) => footballGridBotDraw(policy, seed, turn, 0x19660d) <= 0.6;
+    const seeds = Array.from({ length: 20_000 }, (_, i) => (i + 1) * 7919);
+    const went = seeds.filter((seed) => chooseFootballGridBotCell(at(3), 'bot', seed, 'Academy', policy, ease) === 2);
+    expect(went.length / seeds.length).toBeCloseTo(policy.tacticalOptimality, 1);
+    expect(went.filter((seed) => right(seed, 3)).length / went.length).toBeCloseTo(0.6, 1);
+    const missed = seeds.filter((seed) => !right(seed, 3));
+    expect(missed.filter((seed) => right(seed, 5)).length / missed.length).toBeCloseTo(0.6, 1);
+    // The policy before kept the old draws: there the two hang together.
+    const old = footballGridBotTierPolicyForVersion(2, 1, 'Academy');
+    const oldWent = seeds.filter((seed) => footballGridBotDraw(old, seed, 3, 0x44aa91) <= 0.5);
+    expect(Math.abs(oldWent.filter((seed) => footballGridBotDraw(old, seed, 3, 0x19660d) <= 0.6).length / oldWent.length - 0.6)).toBeGreaterThan(0.2);
+  });
+
+  it('is right more often on an ordinary cell the stronger it is, about 7 in 10 at the start Elo', () => {
+    const tiers = ['Academy', 'Youth Prospect', 'Reserve', 'Bench', 'Rotation', 'Starting11', 'Key Player', 'Captain', 'World-Class', 'Legend', 'GOAT'];
+    const at = tiers.map((tier) => accuracy(tier, 0));
+    for (let i = 1; i < at.length; i += 1) expect(at[i]).toBeGreaterThan(at[i - 1]);
+    expect(at[3]).toBeGreaterThan(0.65);
+    expect(at[3]).toBeLessThan(0.75);
   });
 });

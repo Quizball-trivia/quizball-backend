@@ -8,7 +8,8 @@ import { config } from '../../core/config.js';
 import { socketIpBucket } from '../socket-auth.js';
 import { botPlayerSummaries, emitAuctionMatchFound } from './auction-prematch.js';
 import { parseStoredAvatarCustomization } from '../../modules/users/avatar-customization.js';
-import { beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
+import { isSearchCancelled, rememberResumedSearch, resumesCancelledSearch, watchCancels } from './cancelled-search.js';
+import { announcePracticeStart, attachPracticeSearchId, practiceStartedElsewhere, withdrawPracticeStart, beginPracticeStart, claimPracticeSeating, finishPracticeStart, isPracticeStartCurrent, practiceStartDelayMs, waitForPracticeStart } from './practice-start-delay.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import { findAuctionSeatByUserId } from '../../modules/auction/auction-match-state.js';
 import { logger } from '../../core/logger.js';
@@ -48,6 +49,8 @@ import type {
 } from '../socket.types.js';
 import {
   emitAuctionError,
+  noMatchWithoutRedis,
+  refuseAuctionSearch,
   toAuctionErrorPayload,
 } from './auction-action-errors.js';
 import {
@@ -74,6 +77,8 @@ import { releaseAuctionReservations } from './auction-bot-reservation.service.js
 export interface AuctionStartAiMatchServiceInput {
   formation?: FormationName;
   locale: AuctionContentLocale;
+  resume?: boolean;
+  searchId?: string;
 }
 
 export interface AuctionStartAiMatchOptions {
@@ -89,7 +94,7 @@ export interface AuctionStartAiMatchOptions {
   /** Never rated: a start outside the queue (no active-match checks), whatever its origin says for coins. */
   unrated?: boolean;
   /** Practice: checked right before bots are reserved (a cancel may have landed during the wait/admission). */
-  stillWanted?: () => boolean;
+  stillWanted?: () => boolean | Promise<boolean>;
   /** Practice: claims the non-cancellable seating step right before the table is saved; false = abandon. */
   claimSeating?: () => boolean;
   /**
@@ -200,7 +205,6 @@ async function handleStartPracticeMatch(
   rawInput: AuctionStartAiMatchServiceInput,
   options: AuctionStartAiMatchOptions = {}
 ): Promise<void> {
-  const input = { ...rawInput, locale: await auctionContentService.resolveContentLocale(rawInput.locale) };
   const user = socket.data.user;
   if (!user?.id) {
     emitAuctionError(socket, { code: ErrorCode.AUTHENTICATION_ERROR, message: 'Authentication required' });
@@ -214,24 +218,45 @@ async function handleStartPracticeMatch(
     emitAuctionError(socket, { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'Practice auctions are temporarily unavailable' });
     return;
   }
+  const pressedAtMs = Date.now();
+  // Before the claim below, which would stop the search started since.
+  if (rawInput.resume && await resumesCancelledSearch(rawInput).catch(() => false)) {
+    socket.emit('auction:search_cancelled', { searchId: rawInput.searchId ?? null, reason: 'cancelled' });
+    return;
+  }
   // Claim the start before any async step: a newer start (second tab,
   // reconnect retry) supersedes this one at every await below.
   const key = `auction:${user.id}`;
   const token = beginPracticeStart(key);
   const current = () => isPracticeStartCurrent(key, token);
+  const searchId = randomUUID();
+  attachPracticeSearchId(key, token, searchId);
+  // The cancel may have reached another server, which cannot see this wait.
+  const stoppedByCancel = await watchCancels('auction', user.id, rawInput);
+  const tabs = io.to(`user:${user.id}`);
+  let shown = false;
+  const cancelledElsewhere = async () => await isSearchCancelled(searchId).catch(() => false) || await stoppedByCancel().catch(() => false);
+  const endedElsewhere = async () => {
+    if (!await cancelledElsewhere()) return false;
+    if (current()) tabs.emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    return true;
+  };
+  // Refused after every tab was shown the search: it is over for all of them, and this page gets the reason next.
+  const endShownSearch = () => { if (shown) tabs.emit('auction:search_cancelled', { searchId, reason: 'cancelled' }); };
   // A reload or second tab re-attaches to the table the guest is still seated at.
   const rejoinLiveTable = async (): Promise<boolean> => {
     // An Auction 2.0 table lives in its own store; without this a reload mid-match seats a second table.
     const { auction2StateStore } = await import('../../modules/auction/v2/auction2-state.store.js');
-    const activeV2MatchId = await auction2StateStore.getActiveMatchIdForUser(user.id).catch(() => null);
+    // A read that fails ends this start (it can be tried again) instead of passing for "no table".
+    const activeV2MatchId = await auction2StateStore.getActiveMatchIdForUser(user.id).catch(noMatchWithoutRedis);
     if (activeV2MatchId) {
       const { syncAuction2Socket } = await import('./auction2-realtime.service.js');
-      if (await syncAuction2Socket(io, socket, activeV2MatchId).catch(() => false)) return true;
+      if (await syncAuction2Socket(io, socket, activeV2MatchId)) return true;
       await auction2StateStore.clearUserMatchIndex(user.id, activeV2MatchId).catch(() => {});
     }
-    const activeMatchId = await auctionStateStore.getActiveMatchIdForUser(user.id).catch(() => null);
+    const activeMatchId = await auctionStateStore.getActiveMatchIdForUser(user.id).catch(noMatchWithoutRedis);
     if (!activeMatchId) return false;
-    const state = await auctionStateStore.load(activeMatchId).catch(() => null);
+    const state = await auctionStateStore.load(activeMatchId);
     const seat = state ? findAuctionSeatByUserId(state, user.id) : null;
     if (state && state.phase !== 'finished' && seat && !seat.isBot && !seat.forfeited) {
       if (await rejoinAuctionMatch(io, socket, activeMatchId)) return true;
@@ -240,6 +265,8 @@ async function handleStartPracticeMatch(
     return false;
   };
   try {
+    const input = { ...rawInput, locale: await auctionContentService.resolveContentLocale(rawInput.locale) };
+    if (!current()) return;
     if (await rejoinLiveTable()) return;
     if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
       emitAuctionError(socket, { code: ErrorCode.AUCTION_CONTENT_UNAVAILABLE, message: 'New practice auctions are temporarily unavailable' });
@@ -262,8 +289,13 @@ async function handleStartPracticeMatch(
     const searchStartedAt = Date.now();
     const humans: AuctionMatchHumanPlayer[] = [{ userId: user.id, displayName: user.nickname ?? 'Player', isGuest: true }];
     const avatarCustomization = parseStoredAvatarCustomization(user.avatar_customization);
-    socket.emit('auction:search_start', {
-      searchId: randomUUID(),
+    await rememberResumedSearch(rawInput, searchId).catch(() => {});
+    await announcePracticeStart('auction', user.id, searchId, delayMs);
+    if (!current()) return;
+    // Every tab of theirs: this start replaces one another tab may be showing.
+    shown = true;
+    tabs.emit('auction:search_start', {
+      searchId,
       locale: input.locale,
       queuedUserCount: 1,
       seatsNeeded: (await import('./auction-mode.js')).auctionQueueSeatCount(socket.data.legacyClient) - 1,
@@ -272,32 +304,40 @@ async function handleStartPracticeMatch(
       botCount: 0,
     } satisfies AuctionSearchStartedPayload);
     const proceed = await waitForPracticeStart(key, token, delayMs);
-    if (!proceed || !socket.connected) return;
+    if (!proceed || await endedElsewhere()) return;
+    // The tab that searched is gone; one that only shows its search would do so for ever.
+    const endOrphanedSearch = async () => {
+      if (await practiceStartedElsewhere('auction', user.id, searchId)) return;
+      // The reloaded page may be at its table already.
+      const { activeAuctionMatchIdForUser, isUserInLiveAuctionMatchAnyMode } = await import('./auction-mode.js');
+      const seatedAt = await activeAuctionMatchIdForUser(user.id).catch(() => null);
+      if (seatedAt && await isUserInLiveAuctionMatchAnyMode(seatedAt, user.id).catch(() => true)) return;
+      io.to(`user:${user.id}`).emit('auction:error', { code: 'auction_queue_unavailable', message: 'Matchmaking is temporarily unavailable' });
+    };
+    if (!socket.connected) { await endOrphanedSearch(); return; }
     // Live auctions live in Redis (the session guard only sees Postgres): a
     // table seated meanwhile by another replica/tab is re-attached, never doubled.
     if (await rejoinLiveTable()) return;
     if (!current()) return;
     if (!await allowGuestOperation(`user:${user.id}`, 'bot_match')) {
+      endShownSearch();
       emitAuctionError(socket, { code: ErrorCode.RATE_LIMIT_EXCEEDED, message: 'Too many matches started. Please try again later.' });
       return;
     }
-  await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
-    if (!current() || !socket.connected) return;
+  const completed = await userSessionGuardService.runWithUserTransitionLock(io, socket, async () => {
+    if (await endedElsewhere() || !current()) return;
+    if (!socket.connected) { await endOrphanedSearch(); return; }
     // Under the lock: a table another replica/tab seated since the wait is
     // re-attached here, so two starts can never produce two tables.
     if (await rejoinLiveTable()) return;
     if (!current()) return;
     if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) return;
-    const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction');
+    const prepared = await userSessionGuardService.prepareForQueueJoin(io, user.id, 'auction', { pressedAtMs, preserveWaitingLobbies: rawInput.resume === true });
     const snapshot = prepared.snapshot;
     if (!current()) return;
     if (!prepared.ok || snapshot.activeMatchId || snapshot.waitingLobbyId || snapshot.state === 'CORRUPT_MULTI_STATE') {
-      userSessionGuardService.emitBlocked(socket, {
-        reason: prepared.reason ?? 'ACTIVE_MATCH',
-        message: prepared.message ?? 'You are already in an active session',
-        operation: 'auction:practice_bot_start',
-        stateSnapshot: snapshot,
-      });
+      endShownSearch();
+      refuseAuctionSearch(socket, prepared, 'auction:practice_bot_start');
       return;
     }
     try {
@@ -314,7 +354,7 @@ async function handleStartPracticeMatch(
         beforeStartEvents: (prepared) => {
           return emitAuctionMatchFound(io, prepared.matchId, humans, botPlayerSummaries(prepared.seats), input.locale, prepared.formation, 'practice', prepared.roomIntro);
         },
-        stillWanted: () => current() && socket.connected,
+        stillWanted: async () => !await cancelledElsewhere() && current() && socket.connected,
         claimSeating: () => socket.connected && claimPracticeSeating(key, token),
       }, socket.data.legacyClient);
       logger.info(
@@ -322,17 +362,24 @@ async function handleStartPracticeMatch(
         'Auction guest practice match started'
       );
     } catch (error) {
-      if (error instanceof AuctionPracticeStartAbandonedError) return;
+      if (error instanceof AuctionPracticeStartAbandonedError) {
+        if (current() && !await endedElsewhere() && !socket.connected) await endOrphanedSearch();
+        return;
+      }
       const payload = toAuctionErrorPayload(error, {
         fallbackCode: ErrorCode.AUCTION_CONTENT_UNAVAILABLE,
         fallbackMessage: 'Auction content unavailable',
       });
+      endShownSearch();
       emitAuctionError(socket, payload);
       logger.warn({ error, userId: user.id, code: payload.code }, 'auction:practice_bot_start failed');
     }
   }, { operation: 'auction:practice_bot_start' });
+  if (!completed) endShownSearch();
+  if (!completed) emitAuctionError(socket, { code: 'auction_queue_unavailable', message: 'Another change is still going on. Please retry.' });
   } finally {
     finishPracticeStart(key, token);
+    await withdrawPracticeStart('auction', user.id, searchId);
   }
 }
 
@@ -354,7 +401,7 @@ export async function startAuctionMatchForHumans(
   const context = resolveRealtimeAuctionContext(options);
   const matchId = context.createId('match');
 
-  if (options.stillWanted && !options.stillWanted()) {
+  if (options.stillWanted && !await options.stillWanted()) {
     throw new AuctionPracticeStartAbandonedError();
   }
   // Persistent roster bots first; any seat we cannot reserve falls back to an
@@ -411,6 +458,7 @@ export async function startAuctionMatchForHumans(
 
     // Last look before the table exists (reservations are released by the
     // compensation below); from here on a cancel can no longer undo the seating.
+    if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
     saved = await auctionStateStore.save(withRound, { now: context.now(), claimKey: options.claimKey });
   } catch (error) {
@@ -620,7 +668,8 @@ export async function rejoinAuctionMatch(
   socket: QuizballSocket,
   matchId: string,
 ): Promise<boolean> {
-  const state = await auctionStateStore.load(matchId).catch(() => null);
+  // A failed read throws: "gone" would cost the player the way back to the table.
+  const state = await auctionStateStore.load(matchId);
   if (!state || state.phase === 'finished') return false;
 
   const userId = socket.data.user?.id;

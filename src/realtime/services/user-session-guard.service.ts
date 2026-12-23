@@ -37,8 +37,10 @@ import { auctionStateStore } from '../../modules/auction/auction-state.store.js'
 import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import { hasPendingRealtimeTimer } from '../realtime-timer-scheduler.js';
 import type { DuelGameId } from '../../modules/duel/duel.types.js';
+import { isStartingPracticeAnywhere } from './practice-start-delay.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
+import { rememberCancelledSearch } from './cancelled-search.js';
 
 const SESSION_LOCK_TTL_MS = 4000;
 const LOBBY_LOCK_TTL_MS = 4000;
@@ -363,6 +365,31 @@ async function hasAnyPairingInFlight(userId: string): Promise<boolean> {
   ]);
   return count > 0;
 }
+
+/**
+ * The running Auction this player still has a seat in. Auctions live only in Redis (their match row is written at the
+ * end), so the database checks cannot see one. 'unknown': the read failed, and a second game must not start on a guess.
+ */
+async function liveAuctionOf(userId: string): Promise<{ sourceLobbyId: string | null } | 'unknown' | null> {
+  if (!getRedisClient()?.isOpen) return null;
+  try {
+    for (const store of [auction2StateStore, auctionStateStore]) {
+      const matchId = await store.getActiveMatchIdForUser(userId);
+      const state = matchId ? await store.load(matchId) : null;
+      // Leaving the final league costs nothing and its Exit tells the server nothing, so it holds nobody back from
+      // another game; while they play one, its tactics are closed to them (refuseChoiceFromElsewhere).
+      if (!state || state.phase === 'finished' || state.phase === 'tournament') continue;
+      const seat = state.seats.find((candidate) => !candidate.isBot && candidate.userId === userId);
+      if (seat && !seat.forfeited && !('leftReplay' in seat && seat.leftReplay)) return { sourceLobbyId: state.sourceLobbyId ?? null };
+    }
+  } catch (error) {
+    logger.warn({ error, userId }, 'Live auction check failed');
+    return 'unknown';
+  }
+  return null;
+}
+
+const AUCTION_CHECK_FAILED = { ok: false, reason: 'QUEUE_UNAVAILABLE', message: 'This could not be started right now. Please try again.' } as const;
 
 async function hasLiveLobbyAuctionState(lobbyId: string): Promise<boolean> {
   const members = await lobbiesRepo.listMembersWithUser(lobbyId);
@@ -931,18 +958,19 @@ async function cancelRankedQueueSearch(userId: string): Promise<void> {
 async function cancelSimpleQueueSearch(
   userId: string,
   kind: 'auction' | 'grid' | 'zone',
-): Promise<void> {
+): Promise<string | null> {
   const redis = getRedisClient();
-  if (!redis?.isOpen) return;
+  if (!redis?.isOpen) return null;
   const queueKey = kind === 'auction' ? AUCTION_QUEUE_KEY : kind === 'zone' ? ZONE_QUEUE_KEY : GRID_QUEUE_KEY;
   const userMapKey = kind === 'auction' ? AUCTION_USER_MAP_KEY : kind === 'zone' ? ZONE_USER_MAP_KEY : GRID_USER_MAP_KEY;
   const searchPrefix = kind === 'auction' ? AUCTION_SEARCH_KEY_PREFIX : kind === 'zone' ? ZONE_SEARCH_KEY_PREFIX : GRID_SEARCH_KEY_PREFIX;
   const searchId = await redis.hGet(userMapKey, userId);
-  if (!searchId) return;
+  if (!searchId) return null;
   await redis.eval(SIMPLE_MM_CANCEL_SEARCH_SCRIPT, {
     keys: [queueKey, userMapKey, `${searchPrefix}${searchId}`],
     arguments: [userId, searchId],
   });
+  return searchId;
 }
 
 /**
@@ -966,21 +994,43 @@ async function liveRoomSearchId(userId: string, hinted: string | null): Promise<
 }
 
 /** The online room queue: its Postgres row first (the truth), then the hint. */
-async function cancelRoomQueueSearch(userId: string): Promise<void> {
+async function cancelRoomQueueSearch(userId: string): Promise<string | null> {
   const redis = getRedisClient();
-  if (!redis?.isOpen || !(await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId))) return;
+  const searchId = redis?.isOpen ? await redis.hGet(ROOM_QUEUE_USER_MAP_KEY, userId) : null;
+  if (!redis || !searchId) return null;
   await onlineQueueRepo.cancel(userId, null, 'other_queue');
   await redis.hDel(ROOM_QUEUE_USER_MAP_KEY, userId);
+  return searchId;
 }
 
-async function cancelAllQueueSearches(userId: string): Promise<void> {
-  await Promise.all([
-    cancelRoomQueueSearch(userId),
-    cancelRankedQueueSearch(userId),
+/** The searches it ended: a page that is not told shows its search for ever, or starts it again on a reconnect. */
+async function cancelAllQueueSearches(userId: string): Promise<Record<'auction' | 'grid' | 'room' | 'zone', string | null>> {
+  const [auction, grid, room, , zone] = await Promise.all([
     cancelSimpleQueueSearch(userId, 'auction'),
     cancelSimpleQueueSearch(userId, 'grid'),
+    cancelRoomQueueSearch(userId),
+    cancelRankedQueueSearch(userId),
     cancelSimpleQueueSearch(userId, 'zone'),
   ]);
+  for (const searchId of [auction, grid]) if (searchId) await rememberCancelledSearch(searchId).catch(() => {});
+  return { auction, grid, room, zone };
+}
+
+/** The player went into a friend's room, maybe in another tab: whatever searched is over in all of them. */
+async function endSearchesForRoom(io: QuizballServer, userId: string): Promise<void> {
+  const ended = await cancelAllQueueSearches(userId);
+  const tabs = io.to(`user:${userId}`);
+  if (ended.auction) {
+    tabs.emit('auction:search_cancelled', { searchId: ended.auction, reason: 'cancelled' });
+    // Last, as older pages act on this one only.
+    tabs.emit('auction:error', { code: 'auction_search_blocked', message: 'You are in a room', meta: { reason: 'lobby' } });
+  }
+  if (ended.grid) {
+    tabs.emit('grid:search_state', { state: 'idle', searchId: ended.grid });
+    tabs.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Your search ended: you are in a room' });
+  }
+  if (ended.zone) tabs.emit('zone:search_state', { state: 'idle', searchId: ended.zone });
+  if (ended.room) tabs.emit('room:search_state', { state: 'idle', searchId: ended.room, reason: 'cancelled', serverNow: new Date().toISOString() });
 }
 
 async function cleanupOpenLobbies(
@@ -995,7 +1045,8 @@ async function cleanupOpenLobbies(
 ): Promise<void> {
   const openLobbies = await lobbiesRepo.listOpenLobbiesForUser(userId);
   for (const lobby of openLobbies) {
-    const joinedAtMs = Date.parse(lobby.joined_at);
+    // The driver hands over a Date: Date.parse would drop its milliseconds.
+    const joinedAtMs = new Date(lobby.joined_at).getTime();
     if (
       typeof options.cleanupStartedAtMs === 'number' &&
       Number.isFinite(joinedAtMs) &&
@@ -1217,6 +1268,9 @@ export const userSessionGuardService = {
     }
   },
 
+  /** Seated at a running Auction table, or that could not be checked. */
+  mayBeInAuction: async (userId: string): Promise<boolean> => (await liveAuctionOf(userId)) !== null,
+
   /** Another mode is pairing this user right now (its Redis fence). */
   pairingInFlight: (userId: string): Promise<boolean> => hasAnyPairingInFlight(userId),
 
@@ -1298,6 +1352,15 @@ export const userSessionGuardService = {
     socket.emit('session:blocked', payload);
   },
 
+  /** An Auction search ended because a match of the player's went on. As in refuseAuctionSearch, older pages act on the error only. */
+  emitAuctionSearchEnded(io: QuizballServer, userId: string, searchId: string, stateSnapshot: SessionStatePayload): void {
+    const message = 'You are already in an active match';
+    const room = `user:${userId}`;
+    io.to(room).emit('auction:search_cancelled', { searchId, reason: 'cancelled' });
+    io.to(room).emit('session:blocked', { reason: 'ACTIVE_MATCH', message, operation: 'auction:search_start', stateSnapshot });
+    io.to(room).emit('auction:error', { code: 'auction_search_blocked', message, meta: { reason: 'match' } });
+  },
+
   async runWithUserTransitionLock(
     _io: QuizballServer,
     socket: QuizballSocket,
@@ -1356,7 +1419,9 @@ export const userSessionGuardService = {
     }
 
     if (context.activeMatch?.id) {
-      await cancelAllQueueSearches(userId);
+      const { auction: auctionSearchId } = await cancelAllQueueSearches(userId);
+      // Another tab may be the one that shows this search.
+      if (auctionSearchId) this.emitAuctionSearchEnded(io, userId, auctionSearchId, toSnapshot(context));
       if (context.openLobbies.length > 0) {
         await cleanupOpenLobbies(io, userId, {
           preserveActiveMatchId: context.activeMatch.id,
@@ -1371,7 +1436,7 @@ export const userSessionGuardService = {
       : null;
     const keepLobbyId = context.waitingLobbies[0]?.id ?? liveActiveLobby?.id;
     if (context.queueSearchId && keepLobbyId) {
-      await cancelAllQueueSearches(userId);
+      await endSearchesForRoom(io, userId);
     }
     const hasExtraLobby = context.openLobbies.some((lobby) => lobby.id !== keepLobbyId);
     if (hasExtraLobby) {
@@ -1391,6 +1456,8 @@ export const userSessionGuardService = {
     options?: {
       keepWaitingLobbyId?: string;
       requireIdle?: boolean;
+      /** Asked again by the page, not by the player: whatever they started since stays. */
+      automatic?: boolean;
     }
   ): Promise<{ ok: boolean; snapshot: SessionStatePayload; reason?: SessionBlockedPayload['reason']; message?: string }> {
     const cleanupStartedAtMs = Date.now();
@@ -1406,8 +1473,11 @@ export const userSessionGuardService = {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
       context = await resolveContext(userId);
     }
+    if (options?.automatic && (context.queueCount > 0 || context.openLobbies.some((lobby) => lobby.id !== options.keepWaitingLobbyId) || await isStartingPracticeAnywhere(userId))) {
+      return { ok: false, snapshot: toSnapshot(context), reason: 'ACTIVE_MATCH', message: 'You have started something else' };
+    }
     if (context.queueCount > 1) {
-      await cancelAllQueueSearches(userId);
+      await endSearchesForRoom(io, userId);
       context = await resolveContext(userId);
       if (context.queueCount > 0) {
         return {
@@ -1439,6 +1509,11 @@ export const userSessionGuardService = {
     }
 
     const keepWaitingLobbyId = options?.keepWaitingLobbyId;
+    const auction = await liveAuctionOf(userId);
+    if (auction === 'unknown') return { ...AUCTION_CHECK_FAILED, snapshot };
+    if (auction && (!keepWaitingLobbyId || auction.sourceLobbyId !== keepWaitingLobbyId)) {
+      return { ok: false, snapshot, reason: 'ACTIVE_MATCH', message: 'You are already in an auction' };
+    }
     const hasLobbyToClean = context.openLobbies.some(
       (lobby) => lobby.id !== keepWaitingLobbyId
     );
@@ -1451,7 +1526,7 @@ export const userSessionGuardService = {
       return { ok: true, snapshot };
     }
 
-    if (context.queueSearchId) await cancelAllQueueSearches(userId);
+    if (context.queueSearchId) await endSearchesForRoom(io, userId);
     if (hasLobbyToClean) {
       await cleanupOpenLobbies(io, userId, {
         keepWaitingLobbyId,
@@ -1496,6 +1571,8 @@ export const userSessionGuardService = {
        * a waiting lobby they abandoned may be healed instead of blocking.
        */
       explicitJoin?: boolean;
+      /** When a start that waited first was pressed: a room joined since then is kept. */
+      pressedAtMs?: number;
     },
   ): Promise<{
     ok: boolean;
@@ -1508,11 +1585,13 @@ export const userSessionGuardService = {
      * changed state, so a caller spending a one-use click must not refund it.
      */
     membershipUntouched?: true;
+    /** The refusal is this player's own match being set up, not another game. */
+    matchStarting?: true;
   }> {
     // Queue join is a flash-traffic path. A clean user only needs one context
     // read; the generic connect preparation used to resolve the same match and
     // lobby state repeatedly before resolving it yet again below.
-    const cleanupStartedAtMs = Date.now();
+    const cleanupStartedAtMs = options?.pressedAtMs ?? Date.now();
     let context = await resolveContext(userId);
     if (context.activeMatch) {
       await cleanupStaleOrphanActiveMatch(io, userId, context);
@@ -1539,6 +1618,7 @@ export const userSessionGuardService = {
         snapshot,
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
+        matchStarting: true,
       };
     }
 
@@ -1549,6 +1629,12 @@ export const userSessionGuardService = {
         reason: 'ACTIVE_MATCH',
         message: 'You are already in an active match',
       };
+    }
+    // The Auction search is let through: it puts the player back at that table.
+    const auction = requestedQueue === 'auction' ? null : await liveAuctionOf(userId);
+    if (auction === 'unknown') return { ...AUCTION_CHECK_FAILED, snapshot };
+    if (auction) {
+      return { ok: false, snapshot, reason: 'ACTIVE_MATCH', message: 'You are already in an auction' };
     }
 
     // A reload while sitting in a live lobby can make the client re-emit a
@@ -1620,6 +1706,7 @@ export const userSessionGuardService = {
         snapshot,
         reason: 'ACTIVE_MATCH',
         message: 'Your match is starting',
+        matchStarting: true,
       };
     }
     if (context.openLobbies.length > 0) {

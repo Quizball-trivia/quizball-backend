@@ -234,6 +234,28 @@ export function footballGridAddNames(index: FootballGridNameIndex, names: Iterab
 type AliasesByPlayer = ReadonlyMap<string, readonly FootballGridAliasRecord[]>;
 const releaseIndexes = new WeakMap<AliasesByPlayer, FootballGridNameIndex>();
 
+/** The judge owns this map until loading completes. Let other requests run between
+ * batches, and only publish the finished index to synchronous answer resolution. */
+export async function warmGridAliasIndex(aliasesByPlayer: AliasesByPlayer): Promise<number> {
+  if (releaseIndexes.has(aliasesByPlayer)) return 0;
+  const index = new FootballGridNameIndex();
+  let start = performance.now();
+  let longest = 0;
+  let count = 0;
+  for (const [playerId, aliases] of aliasesByPlayer) {
+    for (const alias of aliases) {
+      index.add(playerId, alias.normalizedAlias);
+      if (++count % 512 === 0) {
+        longest = Math.max(longest, performance.now() - start);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        start = performance.now();
+      }
+    }
+  }
+  releaseIndexes.set(aliasesByPlayer, index);
+  return Math.ceil(Math.max(longest, performance.now() - start));
+}
+
 function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameIndex {
   let index = releaseIndexes.get(aliasesByPlayer);
   if (!index) {
@@ -360,8 +382,9 @@ function classifyCandidates(input: {
   const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
   if (cellCandidates.length === 0) {
-    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput,
-      diagnostics: diagnostics('recognized_not_in_cell', input.method, input.candidates) };
+    const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
+    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput, diagnostics: read,
+      ...(read.candidatesTruncated ? { namesakeIds: [...new Set(input.candidates.map((alias) => alias.playerId))] } : {}) };
   }
   const usedCount = cellCandidates.filter((alias) => input.usedPlayerIds.has(alias.playerId)).length;
   if (usedCount > 0 && usedCount < cellCandidates.length) {

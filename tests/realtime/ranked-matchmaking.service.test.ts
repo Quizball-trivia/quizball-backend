@@ -465,6 +465,30 @@ describe('ranked-matchmaking.service queue behavior', () => {
       expect(redisMock!.multi).not.toHaveBeenCalled();
     });
 
+    it('tells the refused tab to refresh, once for a click and its retry, and keeps a ticket-era tab from saying "Not enough tickets"', async () => {
+      const service = await loadService();
+      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown>; emit: ReturnType<typeof vi.fn> };
+      Object.assign(socket.data, WEB);
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'initial' });
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'retry' });
+      const sent = (event: string) => socket.emit.mock.calls.filter(([ev]) => ev === event).map(([, payload]) => payload);
+      expect(sent('error')).toEqual([
+        expect.objectContaining({ code: 'INSUFFICIENT_TICKETS', meta: { source: 'ranked_ticket_check' } }),
+        expect.objectContaining({ code: 'INSUFFICIENT_TICKETS', meta: { source: 'ranked_ticket_check' } }),
+      ]);
+      expect(sent('notification:new')).toEqual([
+        expect.objectContaining({ type: 'client_update', title: expect.objectContaining({ en: expect.stringContaining('Refresh the page') }), readAt: null }),
+      ]);
+    });
+
+    it('says nothing about refreshing to the store app', async () => {
+      const service = await loadService();
+      const socket = createSocketMock('u1') as unknown as { data: Record<string, unknown>; emit: ReturnType<typeof vi.fn> };
+      Object.assign(socket.data, { legacyClient: true, games: [] });
+      await service.handleQueueJoin(createIoMock(), socket as never, { source: 'mode_select', reason: 'initial' });
+      expect(socket.emit.mock.calls.some(([ev]) => ev === 'notification:new')).toBe(false);
+    });
+
     it('stays refused while Kick Off is paused', async () => {
       await configure({ ROOM_GAMES_DISABLED: ['zone_match'] });
       expect(await join(WEB)).toBe(true);

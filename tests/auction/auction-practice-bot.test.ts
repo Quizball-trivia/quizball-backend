@@ -19,6 +19,7 @@ const auctionContentServiceMock = vi.hoisted(() => ({
 const auctionStateStoreMock = vi.hoisted(() => ({
   save: vi.fn(async (state: unknown) => state),
   getActiveMatchIdForUser: vi.fn(async () => null),
+  load: vi.fn(async () => null),
   clearUserMatchIndex: vi.fn(async () => {}),
 }));
 
@@ -50,7 +51,7 @@ vi.mock('../../src/realtime/services/auction-clue-timer.service.js', () => ({
 const guard = vi.hoisted(() => ({ blocked: false, emitBlocked: vi.fn() }));
 vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
   userSessionGuardService: {
-    runWithUserTransitionLock: vi.fn(async (_io: unknown, _socket: unknown, work: () => Promise<void>) => work()),
+    runWithUserTransitionLock: vi.fn(async (_io: unknown, _socket: unknown, work: () => Promise<void>) => { await work(); return true; }),
     prepareForQueueJoin: vi.fn(async () => ({
       ok: !guard.blocked,
       reason: guard.blocked ? 'ACTIVE_MATCH' : undefined,
@@ -59,9 +60,22 @@ vi.mock('../../src/realtime/services/user-session-guard.service.js', () => ({
     emitBlocked: guard.emitBlocked,
   },
 }));
+const practice = vi.hoisted(() => ({ newer: false }));
+vi.mock('../../src/realtime/services/practice-start-delay.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/realtime/services/practice-start-delay.js')>(),
+  practiceStartedElsewhere: async () => practice.newer,
+}));
 const limits = vi.hoisted(() => ({ allow: true }));
 vi.mock('../../src/modules/guest/guest-rate-limit.js', () => ({ allowGuestOperation: vi.fn(async () => limits.allow) }));
 vi.mock('../../src/realtime/socket-auth.js', () => ({ socketIpBucket: () => 'ip-bucket' }));
+
+const cancelled = vi.hoisted(() => ({ ids: new Set<string>(), all: false }));
+vi.mock('../../src/realtime/services/cancelled-search.js', () => ({
+  isSearchCancelled: async (searchId: string) => cancelled.all || cancelled.ids.has(searchId),
+  watchCancels: async () => async () => false,
+  resumesCancelledSearch: async ({ resume, searchId }: { resume?: boolean; searchId?: string }) => Boolean(resume && searchId && cancelled.ids.has(searchId)),
+  rememberResumedSearch: async () => undefined,
+}));
 
 import {
   AuctionContentUnavailableError,
@@ -163,7 +177,7 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
   });
 
   it('seats the guest with anonymous guest-style bots, origin practice, no ranked identity on any seat', async () => {
-    const { io, roomEmit } = createIo();
+    const { io, to, roomEmit } = createIo();
     const socket = createSocket({ id: 'guest-1', nickname: 'Masked Keeper 4321', is_guest: true });
     await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en', formation: '2-2-2' }, { context: deterministicContext });
 
@@ -185,10 +199,11 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     }
     expect(new Set(bots.map((bot) => bot.displayName)).size).toBe(bots.length);
     expect(socket.join).toHaveBeenCalledWith('match:match-id');
-    // The queue's pre-match sequence: search_start to the socket at the start of
+    // The queue's pre-match sequence: search_start to every tab of theirs at the start of
     // the wait, then match_found (lineup/showdown/countdown schedule) with the
     // anonymous bot personas, before match_started.
-    expect(socket.emit).toHaveBeenCalledWith('auction:search_start', expect.objectContaining({
+    expect(to).toHaveBeenCalledWith('user:guest-1');
+    expect(roomEmit).toHaveBeenCalledWith('auction:search_start', expect.objectContaining({
       queuedUserCount: 1, seatsNeeded: 2, botCount: 0,
       queuedPlayers: [expect.objectContaining({ userId: 'guest-1', displayName: 'Masked Keeper 4321' })],
     }));
@@ -199,13 +214,110 @@ describe('auctionRealtimeService.handleStartPracticeMatch (guest "Play now")', (
     expect(foundPayload.botPlayers.length).toBe(bots.length);
     for (const bot of foundPayload.botPlayers) expect(bot.displayName).toMatch(GUEST_NAME);
     expect(Date.parse(foundPayload.countdownEndsAt)).toBeGreaterThan(Date.parse(foundPayload.lineupEndsAt));
-    const searchStartOrder = socket.emit.mock.invocationCallOrder[socket.emit.mock.calls.findIndex(([event]) => event === 'auction:search_start')];
+    const searchStartOrder = roomEmit.mock.invocationCallOrder[roomEmit.mock.calls.findIndex(([event]) => event === 'auction:search_start')];
     const foundOrder = roomEmit.mock.invocationCallOrder[roomEmit.mock.calls.findIndex(([event]) => event === 'auction:match_found')];
     expect(searchStartOrder).toBeLessThan(foundOrder);
     expect(found![1]).toEqual(expect.objectContaining({ humanUserIds: ['guest-1'] }));
     const foundIndex = roomEmit.mock.calls.findIndex(([event]) => event === 'auction:match_found');
     const startedIndex = roomEmit.mock.calls.findIndex(([event]) => event === 'auction:match_started');
     expect(startedIndex).toBeGreaterThan(foundIndex);
+  });
+
+  it('the tab that was searching closed: a tab still showing that search is told it is over', async () => {
+    const { io, to, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    expect(to).toHaveBeenCalledWith('user:guest-9');
+    expect(roomEmit.mock.calls.map(([event, payload]) => [event, payload.code])).toEqual([['auction:search_start', undefined], ['auction:error', 'auction_queue_unavailable']]);
+  });
+
+  it('but not when the guest already searches again from a page on another server', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    practice.newer = true;
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    } finally { practice.newer = false; }
+    expect(roomEmit.mock.calls.map(([event]) => event)).toEqual(['auction:search_start']);
+  });
+
+  it('nor when that page is at its table already', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    (socket as unknown as { connected: boolean }).connected = false;
+    auctionStateStoreMock.getActiveMatchIdForUser.mockResolvedValue('its-table' as never);
+    auctionStateStoreMock.load.mockResolvedValueOnce({ phase: 'bidding', seats: [{ userId: 'guest-9', isBot: false, forfeited: false }] } as never);
+    await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    expect(roomEmit.mock.calls.map(([event]) => event)).toEqual(['auction:search_start']);
+  });
+
+  it('a guest table whose search was cancelled is not seated: resumed after it, or cancelled through another server', async () => {
+    const { io } = createIo();
+    const socket = createSocket({ id: 'guest-15', nickname: 'Quiet Libero 3000', is_guest: true });
+    cancelled.ids.add('gone');
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en', resume: true, searchId: 'gone' }, { context: deterministicContext });
+      expect(socket.emit.mock.calls).toEqual([['auction:search_cancelled', { searchId: 'gone', reason: 'cancelled' }]]);
+      cancelled.all = true;
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+      expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    } finally { cancelled.ids.clear(); cancelled.all = false; }
+  });
+
+  it('nor is one cancelled through another server while its table is being made, and its tabs are told', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-15', nickname: 'Quiet Libero 3000', is_guest: true });
+    auctionContentServiceMock.getRandomPublishedAuctionCard.mockImplementation(async () => { cancelled.all = true; return publishedCard(); });
+    try {
+      await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    } finally { cancelled.all = false; }
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    const events = roomEmit.mock.calls.filter(([event]) => String(event).startsWith('auction:search_'));
+    expect(events).toEqual([['auction:search_start', expect.anything()], ['auction:search_cancelled', { searchId: (events[0][1] as { searchId: string }).searchId, reason: 'cancelled' }]]);
+  });
+
+  it('a cancel that arrives while the language is still looked up is kept', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-9', nickname: 'Quiet Libero 3000', is_guest: true });
+    let known!: (locale: string) => void;
+    auctionContentServiceMock.resolveContentLocale.mockReturnValueOnce(new Promise((resolve) => { known = resolve; }));
+    const run = auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    const { cancelPracticeStart } = await import('../../src/realtime/services/practice-start-delay.js');
+    expect(cancelPracticeStart('auction:guest-9')).toBe('cancelled');
+    known('en');
+    await run;
+    expect(auctionStateStoreMock.save).not.toHaveBeenCalled();
+    expect(roomEmit).not.toHaveBeenCalledWith('auction:search_start', expect.anything());
+  });
+
+  it('a refused start ends the search in every tab that was shown it, and gives its own page the reason', async () => {
+    const { io, roomEmit } = createIo();
+    const socket = createSocket({ id: 'guest-21', nickname: 'Quiet Libero 3000', is_guest: true });
+    const { allowGuestOperation } = await import('../../src/modules/guest/guest-rate-limit.js');
+    vi.mocked(allowGuestOperation).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await auctionRealtimeService.handleStartPracticeMatch(io, socket, { locale: 'en' }, { context: deterministicContext });
+    const [start, end] = roomEmit.mock.calls;
+    expect([start[0], end]).toEqual(['auction:search_start', ['auction:search_cancelled', { searchId: (start[1] as { searchId: string }).searchId, reason: 'cancelled' }]]);
+    expect(socket.emit).toHaveBeenLastCalledWith('auction:error', expect.objectContaining({ code: 'RATE_LIMIT_EXCEEDED' }));
+  });
+
+  it('a room joined while the practice search runs is kept; so is any room when a page only resumes its search', async () => {
+    const { io } = createIo();
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const prepare = vi.mocked(userSessionGuardService.prepareForQueueJoin);
+    prepare.mockClear();
+    const guest = createSocket({ id: 'guest-room', nickname: 'Brave Keeper 3000', is_guest: true });
+    const before = Date.now();
+    await auctionRealtimeService.handleStartPracticeMatch(io, guest, { locale: 'en' }, { context: deterministicContext });
+    const options = prepare.mock.calls.at(-1)?.[3] as { pressedAtMs: number; preserveWaitingLobbies?: boolean };
+    expect(options.pressedAtMs).toBeGreaterThanOrEqual(before);
+    expect(options.pressedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(options.preserveWaitingLobbies).toBe(false);
+    await auctionRealtimeService.handleStartPracticeMatch(io, guest, { locale: 'en', resume: true }, { context: deterministicContext });
+    expect(prepare.mock.calls.at(-1)?.[3]).toMatchObject({ preserveWaitingLobbies: true });
   });
 
   it('refuses members, the rate limit and a blocked session without creating a table', async () => {

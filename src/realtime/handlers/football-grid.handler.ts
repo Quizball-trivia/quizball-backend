@@ -15,6 +15,7 @@ import {
   footballGridSearchStartSchema,
   footballGridPracticeBotStartSchema,
   footballGridSubmitAnswerSchema,
+  footballGridForfeitSchema,
   footballGridVersionedCommandSchema,
 } from '../schemas/football-grid.schemas.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
@@ -154,7 +155,7 @@ export function registerFootballGridHandlers(io: QuizballServer, socket: Quizbal
     ));
   });
   socket.on('grid:forfeit', (payload) => {
-    const parsed = footballGridVersionedCommandSchema.safeParse(payload);
+    const parsed = footballGridForfeitSchema.safeParse(payload);
     if (!parsed.success) return invalid(socket, 'grid:forfeit', parsed.error.flatten());
     runLimited(socket, 'grid:forfeit', 'command', () => footballGridRealtimeService.handleForfeit(io, socket, parsed.data));
   });

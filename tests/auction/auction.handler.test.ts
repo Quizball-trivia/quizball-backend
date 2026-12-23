@@ -11,6 +11,16 @@ const auctionRealtimeServiceMock = vi.hoisted(() => ({
   handleStartAiMatch: vi.fn(),
 }));
 
+const rejoinMock = vi.hoisted(() => ({ auction2: vi.fn(), classic: vi.fn() }));
+vi.mock('../../src/realtime/services/auction2-realtime.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/realtime/services/auction2-realtime.service.js')>()),
+  returnToAuction2: rejoinMock.auction2,
+}));
+vi.mock('../../src/realtime/services/auction-disconnect.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/realtime/services/auction-disconnect.service.js')>()),
+  handleAuctionRejoin: rejoinMock.classic,
+}));
+
 const auctionTurnServiceMock = vi.hoisted(() => ({
   handleAuctionBid: vi.fn(),
   handleAuctionFold: vi.fn(),
@@ -96,7 +106,7 @@ describe('registerAuctionHandlers', () => {
       socket,
       { formation: '2-2-2', locale: 'en' }
     );
-    expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenCalledWith(io, socket);
+    expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenCalledWith(io, socket, undefined);
     expect(auctionTurnServiceMock.handleAuctionBid).toHaveBeenCalledWith(
       io,
       socket,
@@ -171,5 +181,81 @@ describe('registerAuctionHandlers', () => {
     expect(auctionTurnServiceMock.handleAuctionBid).not.toHaveBeenCalled();
     expect(auctionTurnServiceMock.handleAuctionFold).not.toHaveBeenCalled();
     expect(auctionTurnServiceMock.handleAuctionSoloPickSelect).not.toHaveBeenCalled();
+  });
+
+  it('coming back to a classic auction never says the Auction 2.0 seat is lost; an id nobody knows does', async () => {
+    const matchId = '11111111-1111-4111-8111-111111111111';
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({} as QuizballServer, socket);
+    rejoinMock.auction2.mockResolvedValue(false);
+    rejoinMock.classic.mockResolvedValueOnce(true);
+    await handlers.get('auction:rejoin')?.({ matchId });
+    expect(rejoinMock.auction2.mock.calls.map((call) => call[3])).toEqual([{ quietIfUnknown: true }]);
+    expect(socket.emit).not.toHaveBeenCalled();
+
+    rejoinMock.auction2.mockClear();
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId });
+    expect(rejoinMock.auction2.mock.calls.map((call) => call[3])).toEqual([{ quietIfUnknown: true }, undefined]);
+    expect(socket.emit).toHaveBeenCalledWith('auction:error', expect.objectContaining({ code: 'auction_rejoin_unavailable' }));
+  });
+
+  it('a guest\'s cancel ends the waiting table it is about, not one started since', async () => {
+    const { beginPracticeStart, attachPracticeSearchId, isPracticeStartCurrent } = await import('../../src/realtime/services/practice-start-delay.js');
+    const { socket, handlers } = createSocket();
+    const roomEmit = vi.fn();
+    const to = vi.fn(() => ({ emit: roomEmit }));
+    registerAuctionHandlers({ to } as unknown as QuizballServer, socket);
+    const [old, running] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+    const key = `auction:${socket.data.user!.id}`;
+    const token = beginPracticeStart(key);
+    attachPracticeSearchId(key, token, running);
+    await handlers.get('auction:search_cancel')?.({ searchId: old });
+    expect(isPracticeStartCurrent(key, token)).toBe(true);
+    expect(auctionMatchmakingServiceMock.handleSearchCancel).toHaveBeenLastCalledWith(expect.anything(), socket, old);
+    await handlers.get('auction:search_cancel')?.({ searchId: running });
+    expect(isPracticeStartCurrent(key, token)).toBe(false);
+    // Every tab that shows the search hears it.
+    expect(to).toHaveBeenLastCalledWith('user:user-1');
+    expect(roomEmit).toHaveBeenLastCalledWith('auction:search_cancelled', { searchId: running, reason: 'cancelled' });
+    // Cancelled before its id was known: the tabs that show it are told by name, a page still starting without one.
+    const next = beginPracticeStart(key);
+    attachPracticeSearchId(key, next, old);
+    roomEmit.mockClear();
+    await handlers.get('auction:search_cancel')?.(undefined);
+    expect(roomEmit.mock.calls.map(([, payload]) => (payload as { searchId: string | null }).searchId)).toEqual([old, null]);
+  });
+
+  it('nor one started while the ids are compared', async () => {
+    const { beginPracticeStart, attachPracticeSearchId, isPracticeStartCurrent } = await import('../../src/realtime/services/practice-start-delay.js');
+    const cancelled = await import('../../src/realtime/services/cancelled-search.js');
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({ to: () => ({ emit: vi.fn() }) } as unknown as QuizballServer, socket);
+    const key = 'auction:user-1';
+    attachPracticeSearchId(key, beginPracticeStart(key), '22222222-2222-4222-8222-222222222222');
+    let fresh = 0;
+    const same = vi.spyOn(cancelled, 'isSameSearch').mockImplementationOnce(async () => {
+      fresh = beginPracticeStart(key);
+      attachPracticeSearchId(key, fresh, '33333333-3333-4333-8333-333333333333');
+      return true;
+    });
+    await handlers.get('auction:search_cancel')?.({ searchId: '11111111-1111-4111-8111-111111111111' });
+    same.mockRestore();
+    expect(isPracticeStartCurrent(key, fresh)).toBe(true);
+  });
+
+  it('a table that could not be read is a failed try, not a match that is gone', async () => {
+    const { socket, handlers } = createSocket();
+    registerAuctionHandlers({} as QuizballServer, socket);
+    rejoinMock.auction2.mockResolvedValue(false).mockRejectedValueOnce(new Error('redis blip'));
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId: '11111111-1111-4111-8111-111111111111' });
+    expect(vi.mocked(socket.emit).mock.calls.map(([event, payload]) => [event, (payload as { code: string }).code])).toEqual([['auction:error', 'auction_action_failed']]);
+    // The same when only the last look at it fails.
+    vi.mocked(socket.emit).mockClear();
+    rejoinMock.auction2.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('redis blip'));
+    rejoinMock.classic.mockResolvedValueOnce(false);
+    await handlers.get('auction:rejoin')?.({ matchId: '11111111-1111-4111-8111-111111111111' });
+    expect(vi.mocked(socket.emit).mock.calls.map(([, payload]) => (payload as { code: string }).code)).toEqual(['auction_action_failed']);
   });
 });

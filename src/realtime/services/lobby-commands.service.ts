@@ -10,6 +10,7 @@ import type {
   LobbyJoinByCodeResult,
   LobbyJoinRoomInfo,
   LobbyLeaveResult,
+  SessionBlockedPayload,
 } from '../socket.types.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { lobbiesService } from '../../modules/lobbies/lobbies.service.js';
@@ -79,6 +80,13 @@ const JOIN_BY_CODE_LOCK_WAIT_MS = 3500;
 const SETTINGS_LOCK_WAIT_MS = 3500;
 const MATCH_START_LOCK_WAIT_MS = 5000;
 
+/** Only a running match is final. A check that could not be made is worth another try. */
+function entryRefusal(reason: SessionBlockedPayload['reason'] | undefined) {
+  return reason === 'QUEUE_UNAVAILABLE'
+    ? { code: 'TRANSITION_IN_PROGRESS', retryable: true } as const
+    : { code: 'ALREADY_IN_LOBBY', retryable: false } as const;
+}
+
 export async function createLobby(
   io: QuizballServer,
   socket: QuizballSocket,
@@ -88,6 +96,7 @@ export async function createLobby(
     gameMode?: 'football_grid' | 'auction' | 'duel' | 'room_game';
     duelGame?: DuelGameId;
     roomGame?: RoomGameId;
+    automatic?: boolean;
     correlationId?: string;
   }
 ): Promise<LobbyCreateResult> {
@@ -118,23 +127,23 @@ export async function createLobby(
     io,
     socket,
     async () => {
-      const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId);
+      const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, { automatic: payload.automatic });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
           reason: prepared.reason ?? 'ACTIVE_MATCH',
           message: prepared.message ?? 'You are already in an active match',
           stateSnapshot: prepared.snapshot,
         });
+        const refusal = entryRefusal(prepared.reason);
         socket.emit('error', {
-          code: 'ALREADY_IN_LOBBY',
+          code: refusal.code,
           message: prepared.message ?? 'You are already in an active match',
           meta: { stateSnapshot: prepared.snapshot },
         });
         result = {
           ok: false,
-          code: 'ALREADY_IN_LOBBY',
+          ...refusal,
           message: prepared.message ?? 'You are already in an active match',
-          retryable: false,
           correlationId,
           stateSnapshot: prepared.snapshot,
         };
@@ -265,7 +274,8 @@ export async function joinByCode(
   socket: QuizballSocket,
   inviteCode: string,
   correlationId = 'missing',
-  challenge?: { lobbyId: string; hostId: string }
+  challenge?: { lobbyId: string; hostId: string },
+  automatic = false
 ): Promise<LobbyJoinByCodeResult> {
   const userId = socket.data.user.id;
   const normalizedCode = inviteCode.toUpperCase();
@@ -292,6 +302,7 @@ export async function joinByCode(
       const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
         keepWaitingLobbyId: inviteLobby.id,
         requireIdle: !!challenge,
+        automatic,
       });
       if (!prepared.ok) {
         userSessionGuardService.emitBlocked(socket, {
@@ -299,16 +310,16 @@ export async function joinByCode(
           message: prepared.message ?? 'You are already in an active match',
           stateSnapshot: prepared.snapshot,
         });
+        const refusal = entryRefusal(prepared.reason);
         socket.emit('error', {
-          code: 'ALREADY_IN_LOBBY',
+          code: refusal.code,
           message: prepared.message ?? 'You are already in an active match',
           meta: { stateSnapshot: prepared.snapshot, inviteCode: normalizedCode },
         });
         result = {
           ok: false,
-          code: 'ALREADY_IN_LOBBY',
+          ...refusal,
           message: prepared.message ?? 'You are already in an active match',
-          retryable: false,
           correlationId,
           stateSnapshot: prepared.snapshot,
         };

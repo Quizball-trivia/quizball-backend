@@ -4,27 +4,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Reply = (query: string, values: unknown[]) => unknown[];
 const db = vi.hoisted(() => ({ replies: [] as Array<{ match: string; reply: Reply }>, queries: [] as Array<{ query: string; values: unknown[] }> }));
-const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), takeCheck: vi.fn() }));
+const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), readEvidence: vi.fn(), takeCheck: vi.fn() }));
 
-vi.mock('../../src/db/index.js', () => ({
-  sql: (strings: TemplateStringsArray, ...values: unknown[]) => {
+vi.mock('../../src/db/index.js', () => {
+  const sql = (strings: TemplateStringsArray, ...values: unknown[]) => {
     const query = strings.join('?').replace(/\s+/g, ' ');
     db.queries.push({ query, values });
     const handler = db.replies.find((candidate) => query.includes(candidate.match));
     return Promise.resolve(handler ? handler.reply(query, values) : []);
-  },
-}));
+  };
+  return { sql: Object.assign(sql, { begin: (run: (tx: typeof sql) => unknown) => run(sql) }) };
+});
 vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
   checksEnabled: () => true,
   recall: model.recall,
   search: model.search,
+  readEvidence: model.readEvidence,
 }));
 vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
 
 import {
-  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
+  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
+import { provableVerdicts, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
 import type {
   FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState,
 } from '../../src/modules/football-grid/football-grid.types.js';
@@ -72,6 +75,13 @@ describe('Tic Tac Toe live check: the question uses the game\'s own rules', () =
     expect(question.rule).toContain('same club in the same season');
     expect(question.rule).toContain('national-team teammates alone do not count');
     expect(question.kind).toBe('a footballer');
+  });
+
+  it('takes a verdict about one of several namesakes only with his birth year', () => {
+    expect(nameJudged('Oskar Vesper', null)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1990)', 1990)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1991)', 1990)).toBeNull();
+    expect(nameJudged('Oskar Vesper', 1990)).toBeNull();
   });
 
   it('knows trophies need an appearance for the winners, nationality needs no caps, decades are birth years', () => {
@@ -140,11 +150,12 @@ describe('Tic Tac Toe live check: one move', () => {
     onFootballGridLiveCheck((event) => events.push(event));
     model.recall.mockReset();
     model.search.mockReset();
+    model.readEvidence.mockReset();
     model.takeCheck.mockReset().mockResolvedValue(true);
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
       { match: 'AS today', reply: () => [{ today: 0 }] },
-      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: (values.includes('cache') || values.includes('career')) ? 'accepted' : 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
+      { match: 'INSERT INTO football_grid_live_checks', reply: (_query, values) => [{ outcome: ['accepted', 'refused'].find((known) => values.includes(known)) ?? 'pending', started_at: new Date(), cutoff_at: new Date(Date.now() + 10_000) }] },
       { match: 'UPDATE football_grid_live_checks lc', reply: (_query, values) => { decided = String(values[0]); return [{ outcome: decided }]; } },
     );
   });
@@ -310,7 +321,7 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
-    it.each(['fresh', 'pending', 'confirmed', 'searched'] as const)(
+    it.each(['fresh', 'unsettled name', 'pending', 'confirmed', 'searched'] as const)(
       'checks ranked match proof against the web while respecting %s verdicts', async status => {
         const env = config.NODE_ENV;
         try {
@@ -319,7 +330,7 @@ describe('Tic Tac Toe live check: one move', () => {
           const m = input('ranked');
           m.state.board.rows[0] = criterion('manager:first', 'First', 'manager');
           m.state.board.columns[1] = criterion('manager:second', 'Second', 'manager');
-          if (status !== 'fresh') db.replies[0].reply = () => [{
+          if (status !== 'fresh' && status !== 'unsettled name') db.replies[0].reply = () => [{
             outcome: 'refused', verdict: 'no', review: status === 'confirmed' ? 'confirmed' : 'pending',
             searched: status === 'searched', source_url: status === 'searched' ? page : null,
           }];
@@ -328,7 +339,7 @@ describe('Tic Tac Toe live check: one move', () => {
           }] });
           model.recall.mockResolvedValue(no);
           model.search.mockResolvedValue({ ...yes, source: page });
-          await runFootballGridLiveCheck({ ...m, evidence });
+          await runFootballGridLiveCheck({ ...m, evidence, unsettledName: status === 'unsettled name' });
           expect(model.recall).not.toHaveBeenCalled();
           const verify = status !== 'confirmed';
           expect(model.search).toHaveBeenCalledTimes(verify ? 1 : 0);
@@ -525,6 +536,298 @@ describe('Tic Tac Toe live check: one move', () => {
     expect(model.takeCheck).toHaveBeenCalledOnce();
     expect(model.takeCheck).toHaveBeenCalledWith('football_grid_ranked', 'search', 0.25);
     expect(model.recall).not.toHaveBeenCalled();
+  });
+
+  describe('career sheets before a web search', () => {
+    const wiki = 'https://en.wikipedia.org/wiki/Ivo_Lumen';
+    const own = { key: 'player:p1', url: wiki, name: 'Ivo Lumen', dob: '1981-02-03', sheet: { page: 'Ivo Lumen', born: '1981-02-03', clubs: ['2001-2004 Lumen FC [90 league games, about 30 a season]'], honours: ['Lumen FC: Lumen Cup 2003'] } };
+    const hold = (...rows: unknown[]) => db.replies.push({ match: 'FROM football_grid_sheets', reply: () => rows });
+
+    it.each(['ranked', 'unranked'] as const)('%s: a sheet that proves both clues accepts, citing his page, without a search', async policy => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      await expect(runFootballGridLiveCheck(input(policy))).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+      // Memory is asked beside the sheet in other games, never in ranked.
+      expect(model.recall).toHaveBeenCalledTimes(policy === 'ranked' ? 0 : 1);
+      expect(model.takeCheck.mock.calls.map(([pool]) => pool)).toEqual(policy === 'ranked' ? ['football_grid_sheets'] : ['football_grid_unranked', 'football_grid_sheets']);
+      const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
+      expect(update.values).toEqual(expect.arrayContaining(['accepted', 'yes', true, wiki, 'career', expect.stringContaining('"decidedBy":"sheet"')]));
+    });
+
+    it.each([['no', 'yes'], ['unsure', 'no'], ['no', 'no']])('one clue ruled out refuses (%s, %s)', async (...clues) => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(clues);
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+      expect(decided).toBe('refused');
+      expect(model.search).not.toHaveBeenCalled();
+    });
+
+    it.each([[['yes', 'unsure']], [['unsure', 'unsure']], [null]])('what the sheet leaves open goes to the web (%j)', async clues => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(clues);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('asks the web when a sheet is missing, the lookup fails, the switch is off or the allowance is used up', async () => {
+      model.search.mockResolvedValue({ ...yes, source: page });
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      hold(own);
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      model.takeCheck.mockImplementation(async (_pool: string, step: string) => step === 'search');
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      model.takeCheck.mockResolvedValue(true);
+      config.FOOTBALL_GRID_SHEETS = 'off';
+      try { await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true); } finally { config.FOOTBALL_GRID_SHEETS = 'on'; }
+      db.replies.at(-1)!.reply = () => { throw new Error('no table'); };
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      expect(model.readEvidence).not.toHaveBeenCalled();
+      expect(model.search).toHaveBeenCalledTimes(4);
+    });
+
+    it('a clue any record of ours speaks for is neither refused nor accepted by a doubtful page', async () => {
+      hold(own);
+      db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+      model.search.mockResolvedValue({ ...yes, source: page });
+      for (const [i, clues] of [['no', 'yes'], ['unsure', 'yes'], ['no', 'unsure']].entries()) {
+        model.readEvidence.mockResolvedValue(clues);
+        await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledTimes(i + 1);
+      }
+      model.readEvidence.mockResolvedValue(['yes', 'no']);
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(false);
+      expect(model.search).toHaveBeenCalledTimes(3);
+    });
+
+    it('a player-manager may be his own manager', async () => {
+      const boss = state();
+      boss.board.rows[0] = criterion('manager:ivo-lumen', 'Ivo Lumen', 'manager');
+      hold(own, { key: 'manager:ivo-lumen', url: wiki, sheet: { page: 'Ivo Lumen', managed: ['2003-2005 Lumen FC'] } });
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: boss })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+      expect(String(model.readEvidence.mock.calls[0]![1])).toContain('2003-2005 Lumen FC');
+    });
+
+    it('nobody is his own teammate, also under a second entry, and that costs nothing', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Ivo Lumen', 'teammate');
+      hold(own, { ...own, key: 'player:p9' });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(false);
+      expect(model.readEvidence).not.toHaveBeenCalled();
+      expect(model.takeCheck).not.toHaveBeenCalled();
+    });
+
+    it('a decision read from a sheet is stored so that no version of this code reuses it, and counts towards the guard', async () => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(['no', 'no']);
+      await runFootballGridLiveCheck(input('ranked'));
+      expect(db.queries.find(q => q.query.includes('SELECT outcome, verdict, searched, source_url'))!.query).toContain("model IS DISTINCT FROM 'career'");
+      expect(db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!.values).toContain('career');
+      expect(db.queries.find(q => q.query.includes('AS today'))!.query).toContain("check_details->>'decidedBy' = 'sheet'");
+    });
+
+    it('a sheet filed under the wrong footballer is not read', async () => {
+      hold({ ...own, sheet: { ...own.sheet, page: 'Jude Lumen', born: '1984-05-06' } });
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      expect(model.readEvidence).not.toHaveBeenCalled();
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('knows whose sheet it is', () => {
+      const sheet = { page: 'Ivo Lúmen (footballer, born 1981)', born: '1981-02-03' };
+      expect(sheetIsHis('player:p1', sheet, 'I. Lumen', '1981-02-03')).toBe(true);
+      expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', '1981-01-01')).toBe(true);
+      expect(sheetIsHis('player:p1', sheet, 'Jude Lumen', '1981-01-01')).toBe(false);
+      expect(sheetIsHis('player:p1', { ...sheet, born: '1981-01-01' }, 'Jude Lumen', '1981-01-01')).toBe(false);
+      expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', '1981-02-04')).toBe(false);
+      expect(sheetIsHis('player:p1', sheet, 'Ivo Lumen', null)).toBe(true);
+      expect(sheetIsHis('player:p1', sheet, 'Jude Lumen', null)).toBe(false);
+      expect(sheetIsHis('player:p1', sheet, null, null)).toBe(false);
+      expect(sheetIsHis('manager:ivo-lumen', { page: 'Ivo Lúmen' }, null, null)).toBe(true);
+      expect(sheetIsHis('manager:ivo-lumen', { page: 'Jude Lumen' }, null, null)).toBe(false);
+    });
+
+    it('a page never proves that he played with or under someone, or in a winning campaign; it can rule that out', () => {
+      for (const [family, key] of [['manager', 'manager:x'], ['teammate', 'teammate:x'], ['trophy_award', 'trophy:x'], ['wildcard', 'wildcard:treble-winner']] as const) {
+        expect(provableVerdicts(['yes', 'yes'], [{ family, key }, { family: 'club', key: 'club:x' }])).toEqual(['unsure', 'yes']);
+        expect(provableVerdicts(['no', 'yes'], [{ family, key }, { family: 'wildcard', key: 'wildcard:major-leagues-3' }])).toEqual(['no', 'yes']);
+      }
+    });
+
+    it.each(['slow', 'failed'])('other games: a %s allowance lookup for memory leads to the web, not to a cancelled move', async (how) => {
+      config.FOOTBALL_GRID_SHEETS = 'off';
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = 7_400;
+      model.takeCheck.mockImplementation((_pool: string, step: string) => (step === 'search' ? Promise.resolve(true)
+        : how === 'slow' ? new Promise(() => {}) : Promise.reject(new Error('busy'))));
+      model.search.mockResolvedValue({ ...yes, source: page });
+      try { await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true); } finally {
+        config.FOOTBALL_GRID_SHEETS = 'on';
+        config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = wait;
+      }
+      expect(model.recall).not.toHaveBeenCalled();
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    describe('ranked, when the name did not settle who was meant', () => {
+      const asked = { ...input('ranked'), unsettledName: true };
+
+      it('his sheet decides before the model\'s memory', async () => {
+        hold(own);
+        model.readEvidence.mockResolvedValue(['yes', 'yes']);
+        model.recall.mockResolvedValue(no);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('after an open sheet, a remembered no spares the search and a remembered yes still needs a page', async () => {
+        hold(own);
+        model.readEvidence.mockResolvedValue(['yes', 'unsure']);
+        model.recall.mockResolvedValue(no);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(false);
+        expect(decided).toBe('refused');
+        expect(model.search).not.toHaveBeenCalled();
+        model.recall.mockResolvedValue(yes);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
+
+      it('a remembered no settles nothing while his sheet could not be read', async () => {
+        hold(own);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck({ ...asked, until: Date.now() + 6_500 })).resolves.toBe(true);
+        expect(model.readEvidence).not.toHaveBeenCalled();
+        model.readEvidence.mockResolvedValue(null);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        ['its lookup is slow', () => new Promise(() => {}), async () => true, 1],
+        ['its lookup fails', () => { throw new Error('down'); }, async () => true, 1],
+        ['the allowance lookup is slow', () => [own], (pool: string) => (pool === 'football_grid_sheets' ? new Promise<boolean>(() => {}) : Promise.resolve(true)), 1],
+        ['the allowance lookup fails', () => [own], async (pool: string) => { if (pool === 'football_grid_sheets') throw new Error('down'); return true; }, 1],
+        ['there is none', () => [], async () => true, 0],
+        ['the allowance is used up', () => [own], async (pool: string) => pool !== 'football_grid_sheets', 0],
+      ] as const)('a sheet when %s: memory\'s no is only trusted once we know there is nothing to read', async (_when, rows, take, searches) => {
+        db.replies.push({ match: 'FROM football_grid_sheets', reply: rows as () => unknown[] });
+        model.takeCheck.mockImplementation(take as never);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(searches === 1);
+        expect(model.search).toHaveBeenCalledTimes(searches);
+      });
+
+      it('a disputed sheet goes to the web whatever memory says', async () => {
+        hold(own);
+        db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+        model.readEvidence.mockResolvedValue(['no', 'yes']);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
+    });
+
+    it('other games: a disputed refusal goes to the web, not to the model\'s memory', async () => {
+      hold(own);
+      db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+      model.readEvidence.mockResolvedValue(['no', 'yes']);
+      model.recall.mockResolvedValue(no);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('other games: memory runs beside the sheet, so an open sheet takes no time from it or from the search', async () => {
+      hold(own);
+      const start = Date.now();
+      model.readEvidence.mockImplementation(() => new Promise((done) => setTimeout(() => done(null), 300)));
+      model.recall.mockImplementation(() => new Promise((done) => setTimeout(() => done(unsure), 300)));
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
+      expect(Date.now() - start).toBeLessThan(550);
+      expect(model.recall.mock.calls[0]![2]).toBeLessThanOrEqual(config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS - 5_750);
+      expect(model.search.mock.calls[0]![2]).toBeGreaterThanOrEqual(5_750);
+    });
+
+    it('other games: with the search allowance used up, memory still decides after an open sheet', async () => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(['yes', 'unsure']);
+      model.recall.mockResolvedValue(yes);
+      model.takeCheck.mockImplementation(async (_pool: string, step: string) => step === 'recall');
+      await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+    });
+
+    it('takes no allowance when the time left is too short to read, and the database ends a slow lookup itself', async () => {
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = 7_350;
+      db.replies.push({ match: 'FROM football_grid_sheets', reply: () => new Promise((done) => setTimeout(() => done([own]), 180)) as never });
+      model.search.mockResolvedValue({ ...yes, source: page });
+      try { await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true); } finally { config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = wait; }
+      expect(model.takeCheck.mock.calls).toEqual([['football_grid_ranked', 'search', 0.25]]);
+      expect(db.queries.find(q => q.query.includes("set_config('statement_timeout'"))!.values).toEqual(['250']);
+    });
+
+    it('leaves the web search its time, and spends its own allowance', async () => {
+      hold(own);
+      model.readEvidence.mockResolvedValue(null);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await runFootballGridLiveCheck(input('ranked'));
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      expect(model.readEvidence.mock.calls[0]![2]).toBeLessThanOrEqual(wait - 5_500);
+      config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = 6_000;
+      try { await runFootballGridLiveCheck(input('ranked')); } finally { config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS = wait; }
+      expect(model.readEvidence).toHaveBeenCalledOnce();
+      expect(db.queries.filter(q => q.query.includes('FROM football_grid_sheets'))).toHaveLength(1);
+      expect(model.search).toHaveBeenCalledTimes(2);
+      model.takeCheck.mockImplementation(async (pool: string) => { if (pool === 'football_grid_sheets') throw new Error('busy'); return true; });
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+    });
+
+    it('counts the allowance lookup before giving the sheet its time, and does not refuse when our own records do not answer', async () => {
+      hold(own);
+      model.takeCheck.mockImplementation(async (pool: string) => { if (pool === 'football_grid_sheets') await new Promise((done) => setTimeout(done, 300)); return true; });
+      model.readEvidence.mockResolvedValue(['no', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => { throw new Error('busy'); } });
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      expect(model.readEvidence.mock.calls[0]![2]).toBeLessThanOrEqual(config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS - 5_500 - 290);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('an open sheet goes to the web at once, however long our own records take', async () => {
+      hold(own);
+      db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => new Promise(() => {}) as never });
+      let asked = 0;
+      model.readEvidence.mockImplementation(async () => { asked = Date.now(); return null; });
+      model.search.mockImplementation(async () => { asked = Date.now() - asked; return { ...yes, source: page }; });
+      await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+      expect(asked).toBeLessThan(150);
+    });
+
+    it('sends the teammate\'s clubs but never his honours, and no text the player typed', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      hold(own, { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: null,
+        sheet: { page: 'Jory Vesper (footballer)', managed: [], clubs: ['2002-2005 Lumen FC [79 league games]'], honours: ['Quill Shield'] } });
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      await runFootballGridLiveCheck({ ...input('ranked'), state: teammate, typed: 'typed words' });
+      const sent = String(model.readEvidence.mock.calls[0]![1]);
+      expect(sent).toContain('2002-2005 Lumen FC');
+      expect(sent).toContain('same club in the same season');
+      expect(sent).not.toMatch(/Quill Shield|typed words/);
+    });
   });
 
   it('returns a retryable error for both fresh and replayed timeouts', async () => {

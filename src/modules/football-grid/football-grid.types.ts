@@ -187,6 +187,8 @@ export interface FootballGridClaimState {
 
 export interface FootballGridState {
   matchId: string;
+  /** Orders a player's matches: a missed result can arrive over a later board. Unset only before the match is stored. */
+  createdAt?: string;
   status: FootballGridStatus;
   phase: FootballGridPhase;
   board: FootballGridBoardView;
@@ -238,6 +240,8 @@ export interface FootballGridResolvedAnswer {
   aliasId: string | null;
   normalizedInput: string;
   diagnostics: FootballGridResolutionDiagnostics;
+  /** Everyone the name belongs to, when they are more than the diagnostics keep. */
+  namesakeIds?: string[];
 }
 
 export interface FootballGridBoardCandidate {

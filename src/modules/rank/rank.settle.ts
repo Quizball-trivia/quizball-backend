@@ -190,7 +190,6 @@ export const rankSettleService = {
     }
     if (lost) {
       await recoverLost?.().catch((error) => logger.warn({ err: error }, 'Rated tables without an outcome could not be read'));
-      await rankRepo.closeLostAuctions().catch((error) => logger.warn({ err: error }, 'Lost rated Auctions could not be closed'));
     }
     for (const due of await rankRepo.dueOutcomes(limit)) if (await this.settle(due.source, due.match_id)) done += 1;
     // A sign-up whose claim failed inside it (the sign-up never waits on the rank layer) is claimed here, after the

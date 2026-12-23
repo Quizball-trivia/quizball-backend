@@ -163,7 +163,9 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
         io,
         socket,
         parsed.data.inviteCode,
-        correlationId
+        correlationId,
+        undefined,
+        parsed.data.automatic
       );
       ack?.(result);
       if (result.ok) {

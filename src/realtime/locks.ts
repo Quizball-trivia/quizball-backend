@@ -71,6 +71,43 @@ export async function acquireLock(key: string, ttlMs: number): Promise<LockResul
   });
 }
 
+const STOOD_STILL_MS = 1_000;
+const TICK_MS = 100;
+const RETRY_AFTER_STANDSTILL_MS = 1_500;
+
+/**
+ * Acquire a lock that others hold only briefly, trying again for up to `waitMs`. A process that stood still for seconds
+ * finds that time used up before its first retry, although whoever held the lock is about to let go: it gets
+ * `RETRY_AFTER_STANDSTILL_MS` more, once. Timers tick on while Redis is merely slow to answer, so that earns nothing.
+ */
+export async function acquireLockWithin(key: string, ttlMs: number, waitMs: number, stepMs: number): Promise<LockResult> {
+  let ticked = performance.now();
+  let longestStop = 0;
+  const tick = () => {
+    const now = performance.now();
+    longestStop = Math.max(longestStop, now - ticked);
+    ticked = now;
+    return now;
+  };
+  let deadline = ticked + waitMs;
+  let extended = false;
+  const ticker = setInterval(tick, TICK_MS);
+  try {
+    for (;;) {
+      const lock = await acquireLock(key, ttlMs);
+      const now = tick();
+      if (!extended && longestStop > STOOD_STILL_MS) {
+        extended = true;
+        deadline = Math.max(deadline, now + RETRY_AFTER_STANDSTILL_MS);
+      }
+      if ((lock.acquired && lock.token) || now >= deadline) return lock;
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+    }
+  } finally {
+    clearInterval(ticker);
+  }
+}
+
 export async function withLock<T>(
   key: string,
   ttlMs: number,

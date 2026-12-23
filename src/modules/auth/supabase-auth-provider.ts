@@ -77,7 +77,8 @@ async function withinBudget<T>(budgetMs: number, work: (signal: AbortSignal) => 
 function remoteKeys(url: string): JWTVerifyGetKey {
   const target = new URL(url);
   const agent = target.protocol === 'http:' ? new HttpAgent() : new HttpsAgent();
-  const keys = createRemoteJWKSet(target, { agent });
+  // jose's own timer would also fire late after a freeze. The budget below already covers the download.
+  const keys = createRemoteJWKSet(target, { agent, timeoutDuration: 60_000 });
   return (header, token) => withinBudget(JWKS_DEADLINE_MS, (signal) => {
     signal.addEventListener('abort', () => agent.destroy(), { once: true });
     return keys(header, token);

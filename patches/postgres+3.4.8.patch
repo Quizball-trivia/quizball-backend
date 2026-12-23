@@ -1,8 +1,85 @@
 diff --git a/node_modules/postgres/cjs/src/connection.js b/node_modules/postgres/cjs/src/connection.js
-index 07f6716..f4d3edf 100644
+index 07f6716..353668e 100644
 --- a/node_modules/postgres/cjs/src/connection.js
 +++ b/node_modules/postgres/cjs/src/connection.js
-@@ -254,4 +254,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -66,7 +66,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     max_pipeline,
+     keep_alive,
+     backoff,
+-    target_session_attrs
++    target_session_attrs,
++    pool_pipelining,
++    reply_watch
+   } = options
+ 
+   const sent = Queue()
+@@ -106,6 +108,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , nonce = null
+     , query = null
+     , final = null
++    , replyMs = reply_watch ? reply_watch.ms : 0
++    , replyTimer = null
+ 
+   const connection = {
+     queue: queues.closed,
+@@ -170,18 +174,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         : (query = q, query.active = true)
+ 
+       build(q)
+-      return write(toBuffer(q))
++      const written = write(toBuffer(q))
++      if (reply_watch) {
++        const ms = reply_watch.limit(q.string)
++        ms !== undefined && replyMs && (replyMs = ms && Math.max(replyMs, ms))
++        awaitReply()
++      }
++      // BEGIN reserves its connection whatever the write returned.
++      return (!q.options.onexecute || q.options.onexecute(connection))
++        && written
++        && mayPipeline()
+         && !q.describeFirst
+         && !q.cursorFn
+         && sent.length < max_pipeline
+-        && (!q.options.onexecute || q.options.onexecute(connection))
+     } catch (error) {
+       sent.length === 0 && write(Sync)
+       errored(error)
+-      return true
++      awaitReply()
++      return mayPipeline()
+     }
+   }
+ 
++  // A transaction pooler hands the server back at the first idle ReadyForQuery and drops the replies after it, so
++  // without pool_pipelining only a transaction's own statements share the wire.
++  function mayPipeline() {
++    return pool_pipelining || !!connection.reserved && !connection.reserved.release
++  }
++
++  function awaitReply() {
++    clearTimeout(replyTimer)
++    replyTimer = replyMs && query && !query.cursorFn && !stream ? setTimeout(replyOverdue, replyMs) : null
++  }
++
++  // After a stall timers run before the socket is read: give an answer that is already here one more second.
++  function replyOverdue() {
++    replyTimer = setTimeout(replyLost, 1000)
++  }
++
++  function replyLost() {
++    replyTimer = null
++    if (!socket || !query)
++      return
++    reply_watch.onlost(query.string)
++    socket.destroy()
++  }
++
+   function toBuffer(q) {
+     if (q.parameters.length >= 65534)
+       throw Errors.generic('MAX_PARAMETERS_EXCEEDED', 'Max number of parameters (65534) exceeded')
+@@ -252,6 +289,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
    function nextWrite(fn) {
 +    if (!socket) {
 +      // closed() nulls the socket before a buffered write's immediate runs. Reject the queries that wrote on the
@@ -19,7 +96,32 @@ index 07f6716..f4d3edf 100644
      const x = socket.write(chunk, fn)
      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
      chunk = nextWriteTimer = null
-@@ -438,6 +450,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -303,7 +352,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       incomings.push(x)
+       remaining -= x.length
+       if (remaining > 0)
+-        return
++        return awaitReply()
+     }
+ 
+     incoming = incomings
+@@ -330,6 +379,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       remaining = 0
+       incomings = null
+     }
++    awaitReply()
+   }
+ 
+   async function connect() {
+@@ -421,6 +471,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   function terminate() {
+     terminated = true
++    clearTimeout(replyTimer)
+     if (stream || query || initial || sent.length)
+       error(Errors.connection('CONNECTION_DESTROYED', options))
+ 
+@@ -438,11 +489,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -27,43 +129,44 @@ index 07f6716..f4d3edf 100644
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-diff --git a/node_modules/postgres/src/connection.js b/node_modules/postgres/src/connection.js
-index 1b1cccd..5e76948 100644
---- a/node_modules/postgres/src/connection.js
-+++ b/node_modules/postgres/src/connection.js
-@@ -254,4 +254,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-   function nextWrite(fn) {
-+    if (!socket) {
-+      // closed() nulls the socket before a buffered write's immediate runs. Reject the queries that wrote on the
-+      // dead socket instead of throwing, and leave `initial` alone: it belongs to the reconnect, not this write.
-+      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
-+      chunk = nextWriteTimer = null
-+      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
-+      stream && (stream.destroy(err), stream = null)
-+      query && queryError(query, err)
-+      while (sent.length)
-+        queryError(sent.shift(), err)
-+      return false
-+    }
-     const x = socket.write(chunk, fn)
-     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
-     chunk = nextWriteTimer = null
-@@ -438,6 +450,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
-     remaining = 0
-     incomings = null
-     clearImmediate(nextWriteTimer)
-+    chunk = nextWriteTimer = null
-     socket.removeListener('data', data)
-     socket.removeListener('connect', connected)
-     idleTimer.cancel()
+     lifeTimer.cancel()
+     connectTimer.cancel()
++    clearTimeout(replyTimer)
++    replyTimer = null
++    replyMs = reply_watch ? reply_watch.ms : 0
+ 
+     socket.removeAllListeners()
+     socket = null
+@@ -451,6 +506,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return reconnect()
+ 
+     !hadError && (query || sent.length) && error(Errors.connection('CONNECTION_CLOSED', options, socket))
++    query = null // answered with that error: end() must not wait for it
+     closedTime = performance.now()
+     hadError && options.shared.retries++
+     delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
+@@ -550,6 +606,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     query = results = errorResponse = null
+     result = new Result()
+     connectTimer.cancel()
++    x[5] === 73 && (replyMs = reply_watch ? reply_watch.ms : 0) // I: the transaction and its own limit are over
+ 
+     if (initial) {
+       if (target_session_attrs) {
 diff --git a/node_modules/postgres/cjs/src/index.js b/node_modules/postgres/cjs/src/index.js
+index f09c61c..0416a83 100644
 --- a/node_modules/postgres/cjs/src/index.js
 +++ b/node_modules/postgres/cjs/src/index.js
-@@ -238,2 +238,3 @@
+@@ -236,13 +236,21 @@ function Postgres(a, b) {
+     const queries = Queue()
+     let savepoints = 0
        , connection
 +      , closedError
++      , last = null
        , prepare = null
-@@ -243,4 +244,10 @@
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
        return await Promise.race([
 -        scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
@@ -76,19 +179,228 @@ diff --git a/node_modules/postgres/cjs/src/index.js b/node_modules/postgres/cjs/
 +        }),
 +        scope(connection, fn)
        ])
-@@ -292,2 +299,4 @@
+     } catch (error) {
+       throw error
+@@ -267,15 +275,15 @@ function Postgres(a, b) {
+       } catch (e) {
+         await (name
+           ? sql`rollback to ${ sql(name) }`
+-          : sql`rollback`
++          : finish(sql`rollback`)
+         )
+         throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e
+       }
+ 
+       if (!name) {
+         prepare
+-          ? await sql`prepare transaction '${ sql.unsafe(prepare) }'`
+-          : await sql`commit`
++          ? await finish(sql`prepare transaction '${ sql.unsafe(prepare) }'`)
++          : await finish(sql`commit`)
+       }
+ 
+       return result
+@@ -290,12 +298,22 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
 +        if (closedError)
 +          return q.reject(closedError)
++        if (last && q !== last)
++          return q.reject(Errors.generic('TRANSACTION_ENDED', 'The transaction this query belongs to has ended'))
          c.queue === full
+           ? queries.push(q)
+           : c.execute(q) || move(c, full)
+       }
+     }
+ 
++    // The callback can leave queries running. Behind the last statement they would run outside the transaction, or
++    // inside the one that holds the connection next.
++    function finish(q) {
++      return last = q
++    }
++
+     function onexecute(c) {
+       connection = c
+       move(c, reserved)
+@@ -453,6 +471,8 @@ function parseOptions(a, b) {
+     connect_timeout : 30,
+     max_lifetime    : max_lifetime,
+     max_pipeline    : 100,
++    pool_pipelining : true,
++    reply_watch     : null,
+     backoff         : backoff,
+     keep_alive      : 60,
+     prepare         : true,
+diff --git a/node_modules/postgres/src/connection.js b/node_modules/postgres/src/connection.js
+index 1b1cccd..ea9ea6b 100644
+--- a/node_modules/postgres/src/connection.js
++++ b/node_modules/postgres/src/connection.js
+@@ -66,7 +66,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     max_pipeline,
+     keep_alive,
+     backoff,
+-    target_session_attrs
++    target_session_attrs,
++    pool_pipelining,
++    reply_watch
+   } = options
+ 
+   const sent = Queue()
+@@ -106,6 +108,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , nonce = null
+     , query = null
+     , final = null
++    , replyMs = reply_watch ? reply_watch.ms : 0
++    , replyTimer = null
+ 
+   const connection = {
+     queue: queues.closed,
+@@ -170,18 +174,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         : (query = q, query.active = true)
+ 
+       build(q)
+-      return write(toBuffer(q))
++      const written = write(toBuffer(q))
++      if (reply_watch) {
++        const ms = reply_watch.limit(q.string)
++        ms !== undefined && replyMs && (replyMs = ms && Math.max(replyMs, ms))
++        awaitReply()
++      }
++      // BEGIN reserves its connection whatever the write returned.
++      return (!q.options.onexecute || q.options.onexecute(connection))
++        && written
++        && mayPipeline()
+         && !q.describeFirst
+         && !q.cursorFn
+         && sent.length < max_pipeline
+-        && (!q.options.onexecute || q.options.onexecute(connection))
+     } catch (error) {
+       sent.length === 0 && write(Sync)
+       errored(error)
+-      return true
++      awaitReply()
++      return mayPipeline()
+     }
+   }
+ 
++  // A transaction pooler hands the server back at the first idle ReadyForQuery and drops the replies after it, so
++  // without pool_pipelining only a transaction's own statements share the wire.
++  function mayPipeline() {
++    return pool_pipelining || !!connection.reserved && !connection.reserved.release
++  }
++
++  function awaitReply() {
++    clearTimeout(replyTimer)
++    replyTimer = replyMs && query && !query.cursorFn && !stream ? setTimeout(replyOverdue, replyMs) : null
++  }
++
++  // After a stall timers run before the socket is read: give an answer that is already here one more second.
++  function replyOverdue() {
++    replyTimer = setTimeout(replyLost, 1000)
++  }
++
++  function replyLost() {
++    replyTimer = null
++    if (!socket || !query)
++      return
++    reply_watch.onlost(query.string)
++    socket.destroy()
++  }
++
+   function toBuffer(q) {
+     if (q.parameters.length >= 65534)
+       throw Errors.generic('MAX_PARAMETERS_EXCEEDED', 'Max number of parameters (65534) exceeded')
+@@ -252,6 +289,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    if (!socket) {
++      // closed() nulls the socket before a buffered write's immediate runs. Reject the queries that wrote on the
++      // dead socket instead of throwing, and leave `initial` alone: it belongs to the reconnect, not this write.
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
++      stream && (stream.destroy(err), stream = null)
++      query && queryError(query, err)
++      while (sent.length)
++        queryError(sent.shift(), err)
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+@@ -303,7 +352,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       incomings.push(x)
+       remaining -= x.length
+       if (remaining > 0)
+-        return
++        return awaitReply()
+     }
+ 
+     incoming = incomings
+@@ -330,6 +379,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       remaining = 0
+       incomings = null
+     }
++    awaitReply()
+   }
+ 
+   async function connect() {
+@@ -421,6 +471,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   function terminate() {
+     terminated = true
++    clearTimeout(replyTimer)
+     if (stream || query || initial || sent.length)
+       error(Errors.connection('CONNECTION_DESTROYED', options))
+ 
+@@ -438,11 +489,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+     lifeTimer.cancel()
+     connectTimer.cancel()
++    clearTimeout(replyTimer)
++    replyTimer = null
++    replyMs = reply_watch ? reply_watch.ms : 0
+ 
+     socket.removeAllListeners()
+     socket = null
+@@ -451,6 +506,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return reconnect()
+ 
+     !hadError && (query || sent.length) && error(Errors.connection('CONNECTION_CLOSED', options, socket))
++    query = null // answered with that error: end() must not wait for it
+     closedTime = performance.now()
+     hadError && options.shared.retries++
+     delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
+@@ -550,6 +606,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     query = results = errorResponse = null
+     result = new Result()
+     connectTimer.cancel()
++    x[5] === 73 && (replyMs = reply_watch ? reply_watch.ms : 0) // I: the transaction and its own limit are over
+ 
+     if (initial) {
+       if (target_session_attrs) {
 diff --git a/node_modules/postgres/src/index.js b/node_modules/postgres/src/index.js
+index c7fba3d..8d3ea2d 100644
 --- a/node_modules/postgres/src/index.js
 +++ b/node_modules/postgres/src/index.js
-@@ -238,2 +238,3 @@
+@@ -236,13 +236,21 @@ function Postgres(a, b) {
+     const queries = Queue()
+     let savepoints = 0
        , connection
 +      , closedError
++      , last = null
        , prepare = null
-@@ -243,4 +244,10 @@
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
        return await Promise.race([
 -        scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
@@ -101,8 +413,56 @@ diff --git a/node_modules/postgres/src/index.js b/node_modules/postgres/src/inde
 +        }),
 +        scope(connection, fn)
        ])
-@@ -292,2 +299,4 @@
+     } catch (error) {
+       throw error
+@@ -267,15 +275,15 @@ function Postgres(a, b) {
+       } catch (e) {
+         await (name
+           ? sql`rollback to ${ sql(name) }`
+-          : sql`rollback`
++          : finish(sql`rollback`)
+         )
+         throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e
+       }
+ 
+       if (!name) {
+         prepare
+-          ? await sql`prepare transaction '${ sql.unsafe(prepare) }'`
+-          : await sql`commit`
++          ? await finish(sql`prepare transaction '${ sql.unsafe(prepare) }'`)
++          : await finish(sql`commit`)
+       }
+ 
+       return result
+@@ -290,12 +298,22 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
 +        if (closedError)
 +          return q.reject(closedError)
++        if (last && q !== last)
++          return q.reject(Errors.generic('TRANSACTION_ENDED', 'The transaction this query belongs to has ended'))
          c.queue === full
+           ? queries.push(q)
+           : c.execute(q) || move(c, full)
+       }
+     }
+ 
++    // The callback can leave queries running. Behind the last statement they would run outside the transaction, or
++    // inside the one that holds the connection next.
++    function finish(q) {
++      return last = q
++    }
++
+     function onexecute(c) {
+       connection = c
+       move(c, reserved)
+@@ -453,6 +471,8 @@ function parseOptions(a, b) {
+     connect_timeout : 30,
+     max_lifetime    : max_lifetime,
+     max_pipeline    : 100,
++    pool_pipelining : true,
++    reply_watch     : null,
+     backoff         : backoff,
+     keep_alive      : 60,
+     prepare         : true,

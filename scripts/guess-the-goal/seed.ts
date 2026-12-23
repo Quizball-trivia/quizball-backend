@@ -6,28 +6,32 @@
  * agent pipeline will use) before anything is written; one invalid goal aborts
  * the whole run. Upserts by slug so re-running is safe and edits propagate.
  *
+ * The goals are quiz answers, so they live in the private store, never here:
+ * --dir is the folder with goals.json and (optional) goal-videos.json.
+ *
  * Dry-run by default. Pass --apply to write, --draft to seed as drafts.
  *
- *   npx tsx scripts/guess-the-goal/seed.ts            # validate + preview
- *   npx tsx scripts/guess-the-goal/seed.ts --apply    # publish to DATABASE_URL
+ *   npx tsx scripts/guess-the-goal/seed.ts --dir <folder>            # validate + preview
+ *   npx tsx scripts/guess-the-goal/seed.ts --dir <folder> --apply    # publish to DATABASE_URL
  */
 
 import { config as loadEnv } from 'dotenv';
 import postgres from 'postgres';
-import { choreographyContentSchema } from '../../src/modules/guess-the-goal/guess-the-goal.schemas.js';
+import { choreographyContentSchema, type ChoreographyContent } from '../../src/modules/guess-the-goal/guess-the-goal.schemas.js';
 import { buildTimings } from '../../src/modules/guess-the-goal/guess-the-goal.timing.js';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { CLASSIC_GOALS } from './goals-classics.data.js';
-import { MODERN_GOALS } from './goals-modern.data.js';
+import { join } from 'node:path';
+import { contentDir } from './content-dir.js';
+
+const dir = contentDir();
+const GOALS = JSON.parse(readFileSync(join(dir, 'goals.json'), 'utf8')) as ChoreographyContent[];
 
 // Researched YouTube links (optional file, slug -> url|null); goals without an
 // entry seed with video_url NULL and the UI simply hides the watch button.
 // A MISSING file is fine; a present-but-unreadable one aborts — a swallowed
 // parse error here would silently NULL every stored link on the next --apply.
 const VIDEO_LINKS: Record<string, string | null> = (() => {
-  const path = join(dirname(fileURLToPath(import.meta.url)), 'goal-videos.json');
+  const path = join(dir, 'goal-videos.json');
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error: unknown) {
@@ -45,7 +49,7 @@ const asDraft = process.argv.includes('--draft');
 
 // Merge the links BEFORE validation so a bad URL fails the dry run, not the
 // row-by-row writes.
-const ALL_GOALS = [...CLASSIC_GOALS, ...MODERN_GOALS].map((goal) => ({
+const ALL_GOALS = GOALS.map((goal) => ({
   ...goal,
   video_url: VIDEO_LINKS[goal.slug] ?? null,
 }));

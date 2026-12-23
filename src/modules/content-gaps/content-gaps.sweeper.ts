@@ -1,7 +1,7 @@
 /**
  * Content gaps retention: open gaps nobody has typed for 60 days, open ones typed only once and not again for 14 days
- * (random typing, which otherwise fills the table to its ceiling and stops new gaps being kept), and closed ones after
- * 180 days go, a batch at a time, by one replica at a time (transaction advisory lock).
+ * (random typing, which otherwise fills the table to its ceiling and stops new gaps being kept; a player's own report is
+ * no random typing and stays its 60 days), and closed ones after 180 days go, a batch at a time, by one replica at a time (transaction advisory lock).
  */
 import type { TransactionSql } from 'postgres';
 import { sql } from '../../db/index.js';
@@ -31,14 +31,14 @@ export async function sweepContentGaps(): Promise<number> {
       WHERE g.id IN (
         SELECT id FROM content_gaps
         WHERE (status = 'open' AND last_seen < now() - interval '60 days')
-           OR (status = 'open' AND count = 1 AND last_seen < now() - interval '14 days')
+           OR (status = 'open' AND count = 1 AND verdict <> 'reported' AND last_seen < now() - interval '14 days')
            OR (status IN ('fixed', 'junk', 'correct', 'wontfix') AND updated_at < now() - interval '180 days')
         ORDER BY id
         LIMIT ${BATCH}
         FOR UPDATE SKIP LOCKED
       )
       AND ((g.status = 'open' AND g.last_seen < now() - interval '60 days')
-        OR (g.status = 'open' AND g.count = 1 AND g.last_seen < now() - interval '14 days')
+        OR (g.status = 'open' AND g.count = 1 AND g.verdict <> 'reported' AND g.last_seen < now() - interval '14 days')
         OR (g.status IN ('fixed', 'junk', 'correct', 'wontfix') AND g.updated_at < now() - interval '180 days'))
     `;
     return gone.count;

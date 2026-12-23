@@ -99,17 +99,19 @@ describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
     expect(left.map((r) => r.norm)).toEqual(['fresh open', 'recent fixed']);
   });
 
-  it('a text typed once goes after 14 quiet days; one typed again stays until 60', async () => {
+  it('a text typed once goes after 14 quiet days; one typed again or reported by a player stays until 60', async () => {
     await db.sql`
       INSERT INTO content_gaps (game, mode, board_key, context_fp, verdict, norm, count, status, last_seen) VALUES
         ('g', 'daily', 'b', 'c', 'unknown', 'once old', 1, 'open', now() - interval '15 days'),
         ('g', 'daily', 'b', 'c', 'unknown', 'once fresh', 1, 'open', now() - interval '13 days'),
         ('g', 'daily', 'b', 'c', 'unknown', 'twice old', 2, 'open', now() - interval '15 days'),
-        ('g', 'daily', 'b', 'c', 'unknown', 'once junk', 1, 'junk', now() - interval '15 days')
+        ('g', 'daily', 'b', 'c', 'unknown', 'once junk', 1, 'junk', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'reported', 'once reported', 1, 'open', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'reported', 'reported long ago', 1, 'open', now() - interval '61 days')
     `;
-    expect(await sweepContentGaps()).toBe(1);
+    expect(await sweepContentGaps()).toBe(2);
     const left = await db.sql`SELECT norm FROM content_gaps ORDER BY norm`;
-    expect(left.map((r) => r.norm)).toEqual(['once fresh', 'once junk', 'twice old']);
+    expect(left.map((r) => r.norm)).toEqual(['once fresh', 'once junk', 'once reported', 'twice old']);
   });
 
   it('a backlog is swept over several batches in one run', async () => {

@@ -359,15 +359,19 @@ function diagnostics(
 
 type Method = Exclude<FootballGridResolutionDiagnostics['method'], 'none'>;
 
+/** "Ph" for "f" is two letters apart. */
+const BORROWED_DISTANCE = 2;
+
 const ownNames = (player: FootballGridPlayerNameRecord): string[] =>
   [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
     .flatMap((name) => (name ? [footballGridMatchKey(normalizeFootballGridAnswer(name))] : []));
 
 /**
  * A spelling can be one footballer's whole name and, as an extra accepted spelling, also stand for another whose own
- * name merely sounds the same. With the first right for the cell, the text means him. A footballer whose own name has
- * those words in it (a shared first name or surname) is as good a reading and stays. Latin letters only: other alphabets
- * write one and the same name in several ways ("Ronaldo" and "Ronaldu" in Georgian), so there it proves nothing.
+ * name is nearly the same. With the first right for the cell, the text means him. A footballer whose own name has those
+ * words in it (a shared first name or surname), or who goes by them (a nickname, nothing like his name), is as good a
+ * reading and stays. Latin letters only: other alphabets write one and the same name in several ways ("Ronaldo" and
+ * "Ronaldu" in Georgian), so there it proves nothing.
  */
 function withoutBorrowedSpellings(
   candidates: FootballGridAliasRecord[],
@@ -385,10 +389,9 @@ function withoutBorrowedSpellings(
   return candidates.filter((alias) => {
     const key = keyOf(alias);
     const names = namesById.get(alias.playerId);
-    return !owned.has(key) || !names || names.some((name) => {
-      const own = name.split(' ');
-      return key.split(' ').every((word) => own.includes(word));
-    });
+    if (!owned.has(key) || !names) return true;
+    const shares = names.some((name) => key.split(' ').every((word) => name.split(' ').includes(word)));
+    return shares || !names.some((name) => boundedLevenshtein(key, words(name), BORROWED_DISTANCE) <= BORROWED_DISTANCE);
   });
 }
 
@@ -625,7 +628,9 @@ export function resolveFootballGridAnswer(input: {
     }
   }
   const owners = new Set(withoutBorrowedSpellings(nearest.map((entry) => entry.alias), players, validRank));
-  nearest = nearest.filter((entry) => owners.has(entry.alias));
+  const own = nearest.filter((entry) => owners.has(entry.alias));
+  // Only while it leaves somebody to credit: a name too short to take a slip must not turn a free answer into a wrong one.
+  if (own.some(receives)) nearest = own;
   const credited = nearest.filter(receives);
   const creditedPlayers = new Set(credited.map((entry) => entry.alias.playerId));
   // A nearest name that cannot take the credit (another board player's, or a right answer's too short to absorb a

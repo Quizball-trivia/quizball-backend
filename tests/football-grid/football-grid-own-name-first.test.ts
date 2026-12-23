@@ -12,14 +12,20 @@ const names: Record<string, FootballGridPlayerNameRecord> = {
   c: { playerId: 'c', nameEn: 'Taphinho', nameKa: null },
   kaOwn: { playerId: 'kaOwn', nameEn: 'Ronvaldo', nameKa: 'რონვალდო' },
   kaVariant: { playerId: 'kaVariant', nameEn: 'Tristan Ronvaldo', nameKa: 'ტრისტან რონვალდუ' },
+  nick: { playerId: 'nick', nameEn: 'Olmar Brandusco', nameKa: null },
+  nickOwn: { playerId: 'nickOwn', nameEn: 'Zekinho', nameKa: null },
+  long: { playerId: 'long', nameEn: 'Jonathan Velmor', nameKa: null },
+  short: { playerId: 'short', nameEn: 'Jon Velmor', nameKa: null },
+  tavi: { playerId: 'tavi', nameEn: 'Tavi', nameKa: null },
+  tafi: { playerId: 'tafi', nameEn: 'Tafi', nameKa: null },
   full: { playerId: 'full', nameEn: 'Olmar Taphinho', nameKa: null },
   two: { playerId: 'two', nameEn: 'Tiaco Selva', nameKa: null },
   twoH: { playerId: 'twoH', nameEn: 'Thiaco Selva', nameKa: null },
 };
 const spellings: Array<[string, string]> = [['a', 'Taphinho'], ['b', 'Tafinho'], ['full', 'Taphinho'], ['two', 'Thiaco Selva'],
-  ['kaVariant', 'რონვალდო']];
+  ['kaVariant', 'რონვალდო'], ['nick', 'Zekinho'], ['long', 'Jon Velmor'], ['tavi', 'Tafi']];
 const alias = ([playerId, text]: [string, string]): FootballGridAliasRecord => ({
-  id: `x:${playerId}`, playerId, alias: text, normalizedAlias: normalizeFootballGridAnswer(text), locale: 'en', acceptancePolicy: 'exact' });
+  id: `x:${playerId}`, playerId, alias: text, normalizedAlias: normalizeFootballGridAnswer(text), locale: 'en', acceptancePolicy: playerId === 'tavi' ? 'safe_typo' : 'exact' });
 
 const resolve = (text: string, valid: string[], options: { board?: string[]; used?: string[] } = {}) => {
   const board = options.board ?? valid;
@@ -62,6 +68,19 @@ describe('a spelling that is one right answer\'s own name and only an extra spel
     expect(resolve('Taphinho', ['full', 'b'])).toMatchObject({ outcome: 'correct', playerId: 'full' });
     expect(resolve('Taphinho', ['full', 'b'], { used: ['b'] }).outcome).toBe('ambiguous');
     expect(resolve('Taphinho', ['c', 'b'], { used: ['b'] }).outcome).toBe('ambiguous');
+  });
+
+  it('treats a nickname or a short first name as really his', () => {
+    for (const [text, his, other] of [['Zekinho', 'nick', 'nickOwn'], ['Jon Velmor', 'long', 'short']]) {
+      expect(resolve(text, [his, other])).toMatchObject({ outcome: 'correct', playerId: his });
+      expect(resolve(text, [his, other], { used: [his] }).outcome).toBe('ambiguous');
+      expect(resolve(text, [his, other], { used: [other] }).outcome).toBe('ambiguous');
+    }
+  });
+
+  it('keeps a slip on a very short name free', () => {
+    expect(resolve('Tafi', ['tavi', 'tafi'])).toMatchObject({ outcome: 'correct', playerId: 'tafi' });
+    expect(resolve('Tafy', ['tavi', 'tafi']).outcome).toBe('ambiguous');
   });
 
   it('leaves other alphabets alone, where the same surname is written in several ways', () => {

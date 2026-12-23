@@ -33,6 +33,8 @@ import {
   orderCell,
   factId,
   routeFact,
+  takenBackRecords,
+  teammateFactProblem,
   trophyFactMeetsAppearanceRule,
   type BindingOverride,
   type CriterionRow,
@@ -44,6 +46,8 @@ export interface Args {
   target?: PistasSeedTarget;
   label?: string;
   activate?: string;
+  /** Lets op:"retract" facts remove memberships from the new version. For corrections a person started, never a schedule. */
+  allowRetract?: boolean;
   discard?: string;
   /** Label of the sealed version this one is copied from before its facts are added. */
   extend?: string;
@@ -83,6 +87,7 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === '--binding-overrides') args.bindingOverrides = value();
     else if (flag === '--appearance-rule-origins') args.appearanceOrigins = value().split(',').map((origin) => origin.trim()).filter(Boolean);
     else if (arg === '--compat-only') args.compatOnly = true;
+    else if (arg === '--allow-retract') args.allowRetract = true;
     else if (arg === '--wordgame-ka') args.wordgameKa = true;
     else if (arg === '--despite-missing-languages') args.despiteLanguages = true;
     else if (arg === '--allow-production') args.allowProduction = true;
@@ -262,6 +267,16 @@ export async function activate(
     if (replacing !== undefined && current?.label !== replacing) throw changed(current);
     // The boards were counted against the version in use then: another switch since means counting again.
     if (packs.length > 0 && (current?.id ?? null) !== counted) throw new ActivationRefused(`The answers in use changed while the boards of ${label} were counted; try again`);
+    // A version made from an older one lacks the corrections since. Going back to one that was in use is a person's choice.
+    const [made] = await tx<Array<{ fresh: boolean }>>`SELECT activated_at IS NULL AND source->>'extends' IS DISTINCT FROM ${current?.label ?? null} AS fresh FROM football_grid_judge_versions WHERE id = ${version.id}`;
+    if (made.fresh && current) {
+      const takenBack = await takenBackIn(tx, current.id, await identitiesOf(tx, version.id));
+      const [own] = await tx<Array<{ list: string[] | null }>>`SELECT source->'takenBack' AS list FROM football_grid_judge_versions WHERE id = ${version.id}`;
+      const listed = new Set(own.list ?? []);
+      // Held, or merely not on its list: then the next automatic update would bring it back.
+      const back = [...new Set([...await stillHeld(tx, takenBack, version.id), ...takenBack.filter((row) => !row.all.some((id) => listed.has(`${row.key}|${id}`))).map((row) => row.entry)])];
+      if (back.length > 0) throw new ActivationRefused(`${label} would bring back ${back.length} answers taken back since (first: ${back[0]})`);
+    }
     await tx`UPDATE football_grid_judge_versions SET status = 'ready' WHERE status = 'active'`;
     await tx`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version.id}`;
     if (withSwitch) await withSwitch(tx);
@@ -431,7 +446,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
   const twinStubs: string[] = [];
   const twinReals: string[] = [];
   /** Applied after the fold, to canonical ids: a stub folded later can never bring a retracted membership back. */
-  const pendingRetracts: Array<{ definitionKey: string; playerId: string }> = [];
+  const pendingRetracts: Array<{ criterionKey: string; definitionKey: string; playerId: string }> = [];
   if (factBytes) {
     const facts = parseJsonl<FactRecord>(factBytes!.get('facts.jsonl')!);
     const players = parseJsonl<PlayerRecord>(factBytes!.get('players.jsonl')!);
@@ -467,12 +482,16 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
       twins.set(identity.stub_player_id, [...(twins.get(identity.stub_player_id) ?? []), identity.identified_player_id]);
     }
     const asserts: Array<{ definitionKey: string; playerId: string; proof: string }> = [];
-    const retracts: Array<{ definitionKey: string; playerId: string }> = [];
+    const retracts: typeof pendingRetracts = [];
     const routing: Array<Array<string | number | null>> = [];
     const squadDefinitions = new Map<string, DefinitionSpec>();
     for (const fact of facts) {
       const routed = routeFact(fact, definitionKeyByCriterionKey, new Set(args.appearanceOrigins ?? []));
       const playerIds = [fact.player_id, ...(twins.get(fact.player_id) ?? [])].filter((id) => known.has(id));
+      if (routed.kind === 'refused') {
+        routing.push([factId(fact), fact.criterion_key, fact.player_id, `skipped: ${routed.reason}`]);
+        continue;
+      }
       if (routed.kind === 'unknown-criterion' || playerIds.length === 0) {
         routing.push([factId(fact), fact.criterion_key, fact.player_id, routed.kind === 'unknown-criterion' ? 'skipped: criterion not bound' : 'skipped: unknown player']);
         continue;
@@ -481,7 +500,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
         // A retraction removes the footballer from every definition the key can mean, the compatibility one included.
         const keys = [definitionKeyByCriterionKey.get(fact.criterion_key)!, ...(routed.kind === 'squad-rule' ? [routed.definition.definitionKey] : [])];
         if (routed.kind === 'squad-rule') squadDefinitions.set(routed.definition.definitionKey, routed.definition);
-        for (const key of keys) for (const playerId of playerIds) retracts.push({ definitionKey: key, playerId });
+        for (const key of keys) for (const playerId of playerIds) retracts.push({ criterionKey: fact.criterion_key, definitionKey: key, playerId });
         continue;
       }
       let definitionKey: string;
@@ -537,17 +556,24 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
     log(`Identity twins: ${twinStubs.length} stubs folded into their identified records (${folded.count} memberships moved, ${dropped.count} stub rows removed, ${selfAnchored.count} self-teammate rows removed)`);
   }
 
+  const removed: Array<{ key: string; playerId: string }> = [];
   if (pendingRetracts.length > 0) {
     const canonical = new Map(twinStubs.map((stub, i) => [stub, twinReals[i]]));
-    let removed = 0;
     for (const row of pendingRetracts) {
       const playerId = canonical.get(row.playerId) ?? row.playerId;
-      removed += (await sql`
+      const { count } = await sql`
         DELETE FROM football_grid_criterion_players
          WHERE judge_version_id = ${versionId} AND definition_id = ${definitionIds.get(row.definitionKey)!} AND football_player_id = ${playerId}
-      `).count;
+      `;
+      if (count > 0) removed.push({ key: row.criterionKey, playerId });
     }
-    log(`Retractions: ${removed} memberships removed (canonical ids)`);
+    log(`Retractions: ${removed.length} memberships removed (canonical ids)`);
+  }
+
+  const takenBack = await keepTakenBack(sql, versionId, new Map(twinStubs.map((stub, i) => [stub, twinReals[i]])), removed);
+  if (takenBack.length > 0) {
+    report(args.reportDir, 'taken-back-would-return.tsv', ['criterion_key', 'football_player_id'], takenBack.map((entry) => entry.split('|')));
+    throw new Error(`${takenBack.length} answers taken back from the answers in use would return (first: ${takenBack[0]}); add op:"retract" facts for them`);
   }
 
   log('Players');
@@ -724,6 +750,10 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
     `)).count;
   }
   log(`Board hints copied: ${hintCount} (${dealable.length} boards)`);
+  if (pendingRetracts.length > 0) {
+    const retracts = pendingRetracts.map((row) => ({ definition_id: definitionIds.get(row.definitionKey)!, player_id: twinCanonical.get(row.playerId) ?? row.playerId }));
+    log(`Well-known answers replaced: ${await replaceHints(sql, versionId, retracts)}`);
+  }
   const certification = await certifyBoards(sql, versionId, releaseIds, args.reportDir, log);
 
   await seal(sql, versionId, certification);
@@ -767,14 +797,14 @@ async function seal(sql: postgres.Sql, versionId: string, certification: Record<
 
 /**
  * A new version copied row for row from a sealed one, plus the assertions of facts.jsonl and, when the files are there,
- * the footballers of players.jsonl, the names of aliases.jsonl and the missing languages of names.jsonl. Only adds: a
- * fact or name on a footballer or criterion neither the base nor players.jsonl holds, or a retraction, is refused before
- * anything is written.
+ * the footballers of players.jsonl, the names of aliases.jsonl and the missing languages of names.jsonl, minus the facts
+ * marked op:"retract". A fact or name on a footballer or criterion neither the base nor players.jsonl holds, or a
+ * retraction of something the base does not hold, is refused before anything is written.
  */
 /** The new version's id; null when the files add nothing the base lacks (then nothing is built). */
 export async function extend(sql: postgres.Sql, args: Args): Promise<string | null> {
   const bytes = readFileSync(join(args.facts!, 'facts.jsonl'));
-  const facts = parseJsonl<FactRecord>(bytes);
+  let facts = parseJsonl<FactRecord>(bytes);
   const aliasPath = join(args.facts!, 'aliases.jsonl');
   const aliasBytes = existsSync(aliasPath) ? readFileSync(aliasPath) : null;
   const aliases = aliasBytes ? parseJsonl<AliasRecord>(aliasBytes) : [];
@@ -784,7 +814,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const playerPath = join(args.facts!, 'players.jsonl');
   const playerBytes = existsSync(playerPath) ? readFileSync(playerPath) : null;
   const newPlayers = playerBytes ? parseJsonl<NewPlayerRecord>(playerBytes) : [];
-  const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number }> } }>>`
+  const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number }>; takenBack?: string[] } }>>`
     SELECT id, status, source FROM football_grid_judge_versions WHERE label = ${args.extend!}
   `;
   if (!base) throw new Error(`No judge version ${args.extend}`);
@@ -795,13 +825,16 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (releaseIds.length === 0) throw new Error(`Judge version ${args.extend} names no releases`);
 
   const definitionOf = new Map<string, string>();
-  for (const row of await sql<Array<{ criterion_key: string; definition_id: string }>>`
-    SELECT DISTINCT c.criterion_key, b.definition_id FROM football_grid_criterion_bindings b
+  const familyOf = new Map<string, string>();
+  for (const row of await sql<Array<{ criterion_key: string; definition_id: string; family: string }>>`
+    SELECT DISTINCT c.criterion_key, b.definition_id, d.family FROM football_grid_criterion_bindings b
       JOIN football_grid_criteria c ON c.id = b.criterion_id
+      JOIN football_grid_criterion_definitions d ON d.id = b.definition_id
      WHERE b.judge_version_id = ${base.id} AND b.status = 'bound' AND c.criterion_key = ANY(${[...new Set(facts.map((fact) => fact.criterion_key))]})
   `) {
     if (definitionOf.has(row.criterion_key)) throw new Error(`${row.criterion_key} means more than one thing in ${args.extend}`);
     definitionOf.set(row.criterion_key, row.definition_id);
+    familyOf.set(row.criterion_key, row.family);
   }
   const known = new Set((await sql<Array<{ id: string }>>`
     SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${base.id}
@@ -833,14 +866,30 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   for (const entry of [...newPlayers, ...facts, ...aliases, ...names]) entry.player_id = recordOf.get(entry.player_id) ?? entry.player_id;
   const joining: NewPlayerRecord[] = [];
   for (const player of newPlayers) if (!known.has(player.player_id)) { known.add(player.player_id); joining.push(player); }
+  if (!args.allowRetract && facts.some((fact) => fact.op === 'retract')) throw new Error('facts.jsonl takes facts away: that needs allowRetract, which no automatic update sets');
+  // A wrong fact is taken off the copy of the base; the base and the games pinned to it stay as they were.
+  const retracts = await retractions(sql, base.id, facts.filter((fact) => fact.op === 'retract').map((fact) => ({ ...fact, player_id: canonical(fact.player_id) })));
+  facts = facts.filter((fact) => fact.op !== 'retract');
+  const entry = (row: { criterion_key: string; player_id: string }) => `${row.criterion_key}|${canonical(row.player_id)}`;
+  const takenBack = new Set(base.source.takenBack ?? []);
+  if (!args.allowRetract) {
+    // Only a person puts back what a person took away.
+    const kept = facts.filter((fact) => !takenBack.has(entry(fact)));
+    if (kept.length < facts.length) console.log(`Taken back before, left out: ${facts.length - kept.length} facts`);
+    facts = kept;
+  }
   const placed = new Set(facts.map((fact) => fact.player_id));
   const unplaced = joining.filter((player) => !placed.has(player.player_id));
   if (unplaced.length > 0) throw new Error(`${unplaced[0].player_id}: a new footballer without a fact`);
+  for (const fact of facts) takenBack.delete(entry(fact));
+  for (const row of retracts) takenBack.add(entry(row));
+  for (const fact of facts) if (retracts.some((row) => row.criterion_key === fact.criterion_key && row.player_id === canonical(fact.player_id))) throw new Error(`${factId(fact)} is both added and retracted`);
   for (const fact of facts) {
-    if (fact.op === 'retract') throw new Error('--extend only adds facts; a retraction needs a full build');
     if ((fact.family === 'trophy_award' || fact.criterion_key.startsWith('trophy:')) && !trophyFactMeetsAppearanceRule({ ...fact, family: 'trophy_award' }, new Set(args.appearanceOrigins ?? []))) throw new Error(`${factId(fact)}: a trophy fact needs evidence of an appearance in the winning campaign`);
     const teammateOf = fact.criterion_key.startsWith('teammate:') ? fact.criterion_key.slice('teammate:'.length) : null;
     if (teammateOf && canonical(teammateOf) === canonical(fact.player_id)) throw new Error(`${fact.player_id} cannot be his own teammate`);
+    const problem = teammateFactProblem(fact, familyOf.get(fact.criterion_key));
+    if (problem) throw new Error(`${factId(fact)}: ${problem}`);
     if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
     if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);
   }
@@ -855,14 +904,14 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
       if (name[locale] !== undefined && playerNameGaps({ [locale]: name[locale] }).includes(locale)) throw new Error(`${name.player_id}: the ${locale} name is not written in its language`);
     }
   }
-  if (!(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
+  if (retracts.length === 0 && !(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
     console.log(`Nothing new for ${args.extend}: every fact, name and footballer is in it already. No version built.`);
     return null;
   }
 
   const [version] = await sql<Array<{ id: string }>>`
     INSERT INTO football_grid_judge_versions (label, source)
-    VALUES (${args.label!}, ${sql.json({ ...base.source, kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes), ...(aliasBytes ? { extensionAliases: sha256(aliasBytes) } : {}), ...(nameBytes ? { extensionNames: sha256(nameBytes) } : {}), ...(playerBytes ? { extensionPlayers: sha256(playerBytes) } : {}) } as postgres.JSONValue)})
+    VALUES (${args.label!}, ${sql.json({ ...base.source, takenBack: [...takenBack].sort(), kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes), ...(aliasBytes ? { extensionAliases: sha256(aliasBytes) } : {}), ...(nameBytes ? { extensionNames: sha256(nameBytes) } : {}), ...(playerBytes ? { extensionPlayers: sha256(playerBytes) } : {}) } as postgres.JSONValue)})
     RETURNING id
   `;
   const log = (message: string) => console.log(message);
@@ -915,6 +964,15 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
   }
   log(`Facts: ${facts.length} read, ${added} memberships added`);
+  if (retracts.length > 0) {
+    const { count } = await sql`
+      DELETE FROM football_grid_criterion_players cp
+       USING unnest(${retracts.map((row) => row.definition_id)}::uuid[], ${retracts.map((row) => row.player_id)}::uuid[]) AS r(definition_id, player_id)
+       WHERE cp.judge_version_id = ${version.id} AND cp.definition_id = r.definition_id AND cp.football_player_id = r.player_id`;
+    if (count !== retracts.length) throw new Error(`${retracts.length} memberships to retract, ${count} removed`);
+    log(`Wrong facts: ${count} memberships retracted`);
+    log(`Well-known answers replaced: ${await replaceHints(sql, version.id, retracts)}`);
+  }
   if (names.length > 0) {
     // Only a name that is empty or not written in its language is replaced; a good one stays.
     const current = new Map((await sql<Array<{ id: string; ka: string | null; ru: string | null; el: string | null }>>`
@@ -946,6 +1004,126 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   await seal(sql, version.id, await certifyBoards(sql, version.id, releaseIds, args.reportDir, log));
   log(`Sealed ${args.label}: ready. Activate with --activate ${args.label}`);
   return version.id;
+}
+
+type TakenBack = Array<{ entry: string; key: string; all: string[]; keep: string[] }>;
+
+async function identitiesOf(sql: postgres.Sql, versionId: string): Promise<Map<string, string>> {
+  const rows = await sql<Array<{ stub: string; real: string }>>`SELECT stub_player_id::text AS stub, canonical_player_id::text AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${versionId}`;
+  return new Map(rows.map((row) => [row.stub, row.real]));
+}
+
+/** The answers a version lists as taken back (source.takenBack, "clue|footballer"), under every record another version may know the footballer by. */
+async function takenBackIn(sql: postgres.Sql, versionId: string, now: ReadonlyMap<string, string>): Promise<TakenBack> {
+  const [version] = await sql<Array<{ list: string[] | null }>>`SELECT source->'takenBack' AS list FROM football_grid_judge_versions WHERE id = ${versionId}`;
+  const before = await identitiesOf(sql, versionId);
+  return (version?.list ?? []).map((entry) => { const [key, player] = entry.split('|'); return { entry, key, ...takenBackRecords(player, before, now) }; });
+}
+
+/** Those of them that a version holds all the same. */
+async function stillHeld(sql: postgres.Sql, takenBack: TakenBack, versionId: string): Promise<string[]> {
+  const records = takenBack.flatMap((row) => row.all.map((id) => ({ entry: row.entry, key: row.key, id })));
+  if (records.length === 0) return [];
+  return (await sql<Array<{ entry: string }>>`
+    SELECT DISTINCT r.entry FROM unnest(${records.map((row) => row.entry)}::text[], ${records.map((row) => row.key)}::text[], ${records.map((row) => row.id)}::uuid[]) AS r(entry, criterion_key, player_id)
+      JOIN football_grid_criteria c ON c.criterion_key = r.criterion_key
+      JOIN football_grid_criterion_bindings b ON b.criterion_id = c.id AND b.judge_version_id = ${versionId} AND b.status = 'bound'
+      JOIN football_grid_criterion_players cp ON cp.judge_version_id = ${versionId} AND cp.definition_id = b.definition_id AND cp.football_player_id = r.player_id
+     ORDER BY 1`).map((row) => row.entry);
+}
+
+/**
+ * The releases a full build starts from still hold the answers taken back since. Writes the list of the answers in use,
+ * plus what this build itself took back, into the new version; returns the entries it would hold all the same.
+ */
+async function keepTakenBack(sql: postgres.Sql, versionId: string, canonicalOf: ReadonlyMap<string, string>, retracted: Array<{ key: string; playerId: string }>): Promise<string[]> {
+  const [inUse] = await sql<Array<{ id: string }>>`SELECT id::text FROM football_grid_judge_versions WHERE status = 'active'`;
+  const known = inUse ? await takenBackIn(sql, inUse.id, canonicalOf) : [];
+  const own = retracted.map(({ key, playerId }) => ({ entry: `${key}|${playerId}`, key, ...takenBackRecords(playerId, new Map(), canonicalOf) }));
+  const list = [...new Set([...known, ...own].flatMap((row) => row.keep.map((id) => `${row.key}|${id}`)))].sort();
+  if (list.length === 0) return [];
+  await sql`UPDATE football_grid_judge_versions SET source = source || ${sql.json({ takenBack: list })} WHERE id = ${versionId}`;
+  return stillHeld(sql, [...known, ...own], versionId);
+}
+
+/** The base's memberships that wrong facts stand for, under every definition their key is bound to. Each must be there. */
+export async function retractions(sql: postgres.Sql, baseId: string, facts: FactRecord[]): Promise<Array<{ criterion_key: string; definition_id: string; player_id: string }>> {
+  if (facts.length === 0) return [];
+  const rows = await sql<Array<{ criterion_key: string; definition_id: string; player_id: string }>>`
+    SELECT DISTINCT c.criterion_key, cp.definition_id::text, cp.football_player_id::text AS player_id
+      FROM unnest(${facts.map((fact) => fact.criterion_key)}::text[], ${facts.map((fact) => fact.player_id)}::uuid[]) AS r(criterion_key, player_id)
+      JOIN football_grid_criteria c ON c.criterion_key = r.criterion_key
+      JOIN football_grid_criterion_bindings b ON b.criterion_id = c.id AND b.judge_version_id = ${baseId} AND b.status = 'bound'
+      JOIN football_grid_criterion_players cp ON cp.judge_version_id = ${baseId} AND cp.definition_id = b.definition_id AND cp.football_player_id = r.player_id`;
+  const missing = facts.find((fact) => !rows.some((row) => row.criterion_key === fact.criterion_key && row.player_id === fact.player_id));
+  if (missing) throw new Error(`${factId(missing)}: nothing to retract, the footballer does not hold it`);
+  return rows;
+}
+
+/**
+ * A square names two well-known answers. One that is no longer an answer hands its place to the highest ranked answer
+ * left that some board already counts as well known; with none left the square stays short and the board fails its check.
+ */
+export async function replaceHints(sql: postgres.Sql, versionId: string, retracts: Array<{ definition_id: string; player_id: string }>): Promise<number> {
+  // The version was copied moments ago: planned on the tables' old statistics, these reads and the update run for minutes.
+  await sql`ANALYZE football_grid_judge_board_hints`;
+  await sql`ANALYZE football_grid_criterion_players`;
+  type Hint = { board_id: string; cell_index: number; id: string };
+  const gonePlayers = [...new Set(retracts.map((row) => row.player_id))];
+  const goneHints = await heavyRead(sql, (tx) => tx<Hint[]>`
+    SELECT board_id::text, cell_index, football_player_id::text AS id FROM football_grid_judge_board_hints
+     WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${gonePlayers}::uuid[])
+     ORDER BY recognizable_rank NULLS LAST, football_player_id`);
+  const boardIds = [...new Set(goneHints.map((hint) => hint.board_id))];
+  const boards = new Map((await heavyRead(sql, (tx) => tx<Array<{ id: string; rows: string[]; cols: string[] }>>`
+    SELECT id::text, row_criteria::text[] AS rows, column_criteria::text[] AS cols FROM football_grid_boards WHERE id = ANY(${boardIds}::uuid[])`)).map((board) => [board.id, board]));
+  const bound = new Map((await heavyRead(sql, (tx) => tx<Array<{ id: string; definition_id: string | null }>>`
+    SELECT criterion_id::text AS id, definition_id::text FROM football_grid_criterion_bindings WHERE judge_version_id = ${versionId}`)).map((row) => [row.id, row.definition_id]));
+  const retracted = new Set(retracts.map((row) => `${row.definition_id}:${row.player_id}`));
+  const bySquare = new Map<string, { board_id: string; cell_index: number; row_def: string; col_def: string; gone: string[]; hinted: string[] }>();
+  for (const hint of goneHints) {
+    const board = boards.get(hint.board_id);
+    const [rowDef, colDef] = [bound.get(board?.rows[Math.floor(hint.cell_index / 3)] ?? ''), bound.get(board?.cols[hint.cell_index % 3] ?? '')];
+    if (!rowDef || !colDef || !(retracted.has(`${rowDef}:${hint.id}`) || retracted.has(`${colDef}:${hint.id}`))) continue;
+    const key = `${hint.board_id}:${hint.cell_index}`;
+    const square = bySquare.get(key) ?? { board_id: hint.board_id, cell_index: hint.cell_index, row_def: rowDef, col_def: colDef, gone: [], hinted: [] };
+    square.gone.push(hint.id);
+    bySquare.set(key, square);
+  }
+  const squares = [...bySquare.values()];
+  const squareBoards = [...new Set(squares.map((square) => square.board_id))];
+  for (const hint of await heavyRead(sql, (tx) => tx<Hint[]>`
+    SELECT board_id::text, cell_index, football_player_id::text AS id FROM football_grid_judge_board_hints
+     WHERE judge_version_id = ${versionId} AND board_id = ANY(${squareBoards}::uuid[])`)) bySquare.get(`${hint.board_id}:${hint.cell_index}`)?.hinted.push(hint.id);
+  if (squares.length === 0) return 0;
+  const pairs = [...new Map(squares.map((square) => [`${square.row_def}:${square.col_def}`, square])).values()];
+  const best = new Map((await heavyRead(sql, (tx) => tx<Array<{ pair: string; players: string[] }>>`
+    WITH known AS MATERIALIZED (SELECT DISTINCT football_player_id FROM football_grid_judge_board_hints WHERE judge_version_id = ${versionId} AND recognizable_rank IS NOT NULL)
+    SELECT p.row_def || ':' || p.col_def AS pair, array_agg(c.id ORDER BY c.rank_score DESC, c.id) AS players
+      FROM unnest(${pairs.map((pair) => pair.row_def)}::uuid[], ${pairs.map((pair) => pair.col_def)}::uuid[]) AS p(row_def, col_def)
+      CROSS JOIN LATERAL (
+        SELECT jp.football_player_id::text AS id, jp.rank_score
+          FROM football_grid_criterion_players r
+          JOIN football_grid_criterion_players c ON c.judge_version_id = r.judge_version_id AND c.definition_id = p.col_def AND c.football_player_id = r.football_player_id
+          JOIN known ON known.football_player_id = r.football_player_id
+          JOIN football_grid_judge_players jp ON jp.judge_version_id = r.judge_version_id AND jp.football_player_id = r.football_player_id
+         WHERE r.judge_version_id = ${versionId} AND r.definition_id = p.row_def
+         ORDER BY jp.rank_score DESC, jp.football_player_id LIMIT 6
+      ) c
+     GROUP BY 1`)).map((row) => [row.pair, row.players]));
+  const moves = squares.flatMap((square) => {
+    const free = (best.get(`${square.row_def}:${square.col_def}`) ?? []).filter((id) => !square.hinted.includes(id));
+    return square.gone.flatMap((from, i) => (free[i] ? [{ board_id: square.board_id, cell_index: square.cell_index, from, to: free[i] }] : []));
+  });
+  for (let i = 0; i < moves.length; i += 2000) {
+    const chunk = moves.slice(i, i + 2000);
+    const { count } = await sql`
+      UPDATE football_grid_judge_board_hints h SET football_player_id = m.new_id
+        FROM unnest(${chunk.map((move) => move.board_id)}::uuid[], ${chunk.map((move) => move.cell_index)}::int[], ${chunk.map((move) => move.from)}::uuid[], ${chunk.map((move) => move.to)}::uuid[]) AS m(board_id, cell_index, old_id, new_id)
+       WHERE h.judge_version_id = ${versionId} AND h.board_id = m.board_id AND h.cell_index = m.cell_index AND h.football_player_id = m.old_id`;
+    if (count !== chunk.length) throw new Error(`${chunk.length} well-known answers to replace, ${count} replaced`);
+  }
+  return moves.length;
 }
 
 /** Whether an extension adds anything: a footballer, a fact, a spelling, or a name a footballer lacks in a language. */

@@ -235,15 +235,16 @@ async function main(): Promise<void> {
         }
       }
       for (const player of jsonl<FactPlayer>('players.jsonl')) factPlayers.set(player.player_id, player);
-      const boundKeys = new Map([...members.keys()].map((key) => [key, key]));
+      const boundKeys = new Map(decisions.flatMap((decision) => { const key = keyOf.get(decision.criterionId)!; return decision.definitionKey ? [[key, decision.definitionKey] as const] : []; }));
       const origins = new Set(args.appearanceOrigins);
       let added = 0;
       for (const fact of jsonl<FactRecord>('facts.jsonl')) {
-        const routed = routeFact(fact, boundKeys, origins);
-        if (routed.kind !== 'definition') continue;
-        for (const playerId of [fact.player_id, ...(twins.get(fact.player_id) ?? [])]) {
-          const set = members.get(fact.criterion_key)!;
-          if (fact.op === 'retract') { pendingRetracts.push({ key: fact.criterion_key, playerId }); continue; }
+        const playerIds = [fact.player_id, ...(twins.get(fact.player_id) ?? [])];
+        if (fact.op === 'retract') { pendingRetracts.push(...playerIds.map((playerId) => ({ key: fact.criterion_key, playerId }))); continue; }
+        if (routeFact(fact, boundKeys, origins).kind !== 'definition') continue;
+        const set = members.get(fact.criterion_key) ?? new Set<string>();
+        members.set(fact.criterion_key, set);
+        for (const playerId of playerIds) {
           if (!set.has(playerId)) { set.add(playerId); factMembers.add(`${fact.criterion_key}|${playerId}`); added += 1; }
         }
       }

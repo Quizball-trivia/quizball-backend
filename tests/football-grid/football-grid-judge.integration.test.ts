@@ -164,19 +164,19 @@ async function activateVersion(versionId: string): Promise<void> {
 }
 
 /** A sealed copy of the compatibility version, for tests that revoke one. */
-async function copyOfCompatVersion(prefix: string): Promise<string> {
+async function copyOfCompatVersion(prefix: string, from = compatVersion): Promise<string> {
   const [extra] = await db<{ id: string }[]>`
     INSERT INTO football_grid_judge_versions (label) VALUES (${`${prefix}-${Date.now()}`}) RETURNING id`;
   await db`INSERT INTO football_grid_criterion_bindings (judge_version_id, criterion_id, definition_id, status, reason)
-           SELECT ${extra.id}, criterion_id, definition_id, status, reason FROM football_grid_criterion_bindings WHERE judge_version_id = ${compatVersion}`;
+           SELECT ${extra.id}, criterion_id, definition_id, status, reason FROM football_grid_criterion_bindings WHERE judge_version_id = ${from}`;
   await db`INSERT INTO football_grid_criterion_players (judge_version_id, definition_id, football_player_id, proof_ref)
-           SELECT ${extra.id}, definition_id, football_player_id, proof_ref FROM football_grid_criterion_players WHERE judge_version_id = ${compatVersion}`;
+           SELECT ${extra.id}, definition_id, football_player_id, proof_ref FROM football_grid_criterion_players WHERE judge_version_id = ${from}`;
   await db`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, rank_score, name_en, name_ka, name_ru, name_el)
-           SELECT ${extra.id}, football_player_id, rank_score, name_en, name_ka, name_ru, name_el FROM football_grid_judge_players WHERE judge_version_id = ${compatVersion}`;
+           SELECT ${extra.id}, football_player_id, rank_score, name_en, name_ka, name_ru, name_el FROM football_grid_judge_players WHERE judge_version_id = ${from}`;
   await db`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status, metrics)
-           SELECT ${extra.id}, board_id, status, metrics FROM football_grid_board_certifications WHERE judge_version_id = ${compatVersion}`;
+           SELECT ${extra.id}, board_id, status, metrics FROM football_grid_board_certifications WHERE judge_version_id = ${from}`;
   await db`INSERT INTO football_grid_judge_board_hints (judge_version_id, board_id, cell_index, football_player_id, is_sample, recognizable_rank)
-           SELECT ${extra.id}, board_id, cell_index, football_player_id, is_sample, recognizable_rank FROM football_grid_judge_board_hints WHERE judge_version_id = ${compatVersion}`;
+           SELECT ${extra.id}, board_id, cell_index, football_player_id, is_sample, recognizable_rank FROM football_grid_judge_board_hints WHERE judge_version_id = ${from}`;
   await db`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${extra.id}`;
   return extra.id;
 }
@@ -384,12 +384,75 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     write({ player_id: uuid(997_123), criterion_key: COL_KEYS[1], family: 'country' });
     await expect(extend(refused)).rejects.toThrow(/not a footballer/);
     write({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' });
-    await expect(extend(refused)).rejects.toThrow(/only adds facts/);
+    await expect(extend(refused)).rejects.toThrow(/needs allowRetract/);
+    await expect(m.builder.extend(db, { label: refused, extend: base.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract: true })).rejects.toThrow(/nothing to retract/);
+    // A wrong fact is taken out of the next version; the version it came from and its other squares stay as they were.
+    const [wrongBase] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${extended}`;
+    const corrected = await m.builder.extend(db, { label: `it-extend-retract-${Date.now()}`, extend: wrongBase.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract: true });
+    const fixed = await m.judge.getJudgedBoard(BOARD_IDS[0], corrected);
+    expect(m.judge.resolveTyped(fixed, 1, 'Nova Quillfact', []).outcome).toBe('wrong');
+    expect(m.judge.resolveTyped(fixed, 0, 'Nova Quillfact', []).outcome).toBe(m.judge.resolveTyped(after, 0, 'Nova Quillfact', []).outcome);
+    expect(m.judge.resolveTyped(after, 1, 'Nova Quillfact', []).outcome).toBe('correct');
+    // Taking away one of a square's two well-known answers hands its place to one the boards already know, if one is left.
+    const [star, known] = [playerOf(1, 0), playerOf(4, 0)];
+    const without = async (label: string, facts: unknown[]) => {
+      writeFileSync(join(dir, 'facts.jsonl'), facts.map((fact) => JSON.stringify(fact)).join('\n'));
+      const id = (await m.builder.extend(db, { label: `${label}-${Date.now()}`, extend: wrongBase.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract: true }))!;
+      const hints = await db<{ id: string; rank: number }[]>`SELECT football_player_id::text AS id, recognizable_rank AS rank FROM football_grid_judge_board_hints WHERE judge_version_id = ${id} AND board_id = ${BOARD_IDS[0]} AND cell_index = 1 ORDER BY 2`;
+      const [board] = await db<{ status: string }[]>`SELECT status FROM football_grid_board_certifications WHERE judge_version_id = ${id} AND board_id = ${BOARD_IDS[0]}`;
+      return { id, hints: hints.map((hint) => [hint.id, hint.rank]), status: board.status };
+    };
+    const gone = { player_id: star, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' };
+    const both = [gone, { ...gone, player_id: playerOf(1, 1) }, ...[playerOf(4, 0), playerOf(4, 1)].map((player_id) => ({ player_id, criterion_key: ROW_KEYS[0], family: 'club' }))];
+    expect(await without('it-hint-both', both)).toMatchObject({ hints: [[playerOf(4, 1), 1], [playerOf(4, 0), 2]], status: 'certified' });
+    expect(m.builder.parseArgs(['--allow-retract']).allowRetract).toBe(true);
+    for (const arg of ['--allow-retract=false', '--allow-retract=0', '--allow-retract=']) expect(() => m.builder.parseArgs([arg])).toThrow(/Unknown argument/);
+    const moved = await without('it-hint-moved', [gone, { player_id: known, criterion_key: ROW_KEYS[0], family: 'club' }]);
+    expect(moved).toMatchObject({ hints: [[known, 1], [playerOf(1, 1), 2]], status: 'certified' });
+    // A full build from the releases, which still hold the answer taken back, must not bring it back by itself.
+    await activateVersion(moved.id);
+    const rebuilt = `it-returning-${Date.now()}`;
+    await expect(m.builder.build(db, { label: rebuilt, compatOnly: true, wordgameKa: false, allowProduction: false })).rejects.toThrow(/taken back from the answers in use would return/);
+    await m.builder.discard(db, rebuilt);
+    // Nor does a version made from an older one.
+    writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' }));
+    const older = `it-older-${Date.now()}`;
+    await m.builder.extend(db, { label: older, extend: wrongBase.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract: true });
+    await expect(m.builder.activate(db, older)).rejects.toThrow(/would bring back 1 answers taken back since/);
+    // A full build that takes it back itself is fine, and lists only what it really took away.
+    const full = mkdtempSync(join(tmpdir(), 'grid-judge-full-'));
+    const noCountry = (player_id: string) => JSON.stringify({ player_id, criterion_key: COL_KEYS[1], family: 'country', op: 'retract' });
+    writeFileSync(join(full, 'facts.jsonl'), [noCountry(star), noCountry(ADDED_PLAYER)].join('\n'));
+    for (const file of ['players.jsonl', 'identity.jsonl']) writeFileSync(join(full, file), '');
+    writeFileSync(join(full, 'manifest.json'), '{}');
+    const fullId = await m.builder.build(db, { label: `it-full-${Date.now()}`, facts: full, compatOnly: false, wordgameKa: false, allowProduction: false });
+    const [fullRow] = await db<{ taken: string[] }[]>`SELECT source->'takenBack' AS taken FROM football_grid_judge_versions WHERE id = ${fullId}`;
+    expect(fullRow.taken).toEqual([`${COL_KEYS[1]}|${star}`]);
+    // One that merely lacks the answer, without listing it, would lose the correction at the next automatic update.
+    const [bare] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${await copyOfCompatVersion('it-bare', moved.id)}`;
+    await expect(m.builder.activate(db, bare.label)).rejects.toThrow(/would bring back 1 answers taken back since/);
+    // Nor does an automatic update; a person can put it back.
+    const [movedRow] = await db<{ label: string; taken: string[] }[]>`SELECT label, source->'takenBack' AS taken FROM football_grid_judge_versions WHERE id = ${moved.id}`;
+    expect(movedRow.taken).toContain(`${COL_KEYS[1]}|${star}`);
+    writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: star, criterion_key: COL_KEYS[1], family: 'country' }));
+    const again = { extend: movedRow.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false };
+    expect(await m.builder.extend(db, { ...again, label: `it-again-${Date.now()}` })).toBeNull();
+    const putBack = await m.builder.extend(db, { ...again, label: `it-put-back-${Date.now()}`, allowRetract: true });
+    const [{ taken }] = await db<{ taken: string[] }[]>`SELECT source->'takenBack' AS taken FROM football_grid_judge_versions WHERE id = ${putBack}`;
+    expect(taken ?? []).not.toContain(`${COL_KEYS[1]}|${star}`);
+    await db`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${moved.id}`;
+    m.judge.resetCaches();
+    expect(await without('it-hint-short', [gone, { ...gone, player_id: playerOf(0, 0) }])).toMatchObject({ hints: [[star, 1], [playerOf(1, 1), 2]], status: 'rejected' });
+    writeFileSync(join(dir, 'facts.jsonl'), [{}, { op: 'retract' }].map((op) => JSON.stringify({ player_id: ADDED_PLAYER, criterion_key: COL_KEYS[1], family: 'country', ...op })).join('\n'));
+    await expect(m.builder.extend(db, { label: `it-extend-both-${Date.now()}`, extend: wrongBase.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract: true })).rejects.toThrow(/both added and retracted/);
     // Nobody is his own teammate, whether the fact says so by its family or only by its key.
     for (const family of ['teammate', 'club']) {
       write({ player_id: ADDED_PLAYER, criterion_key: `teammate:${ADDED_PLAYER}`, family });
       await expect(extend(refused)).rejects.toThrow(/his own teammate/);
     }
+    // Two spells that only share a calendar year are no shared season.
+    write({ player_id: ADDED_PLAYER, criterion_key: `teammate:${playerOf(1, 1)}`, family: 'teammate', evidence: [{ source: 'W', detail: 'both at Vesper Athletic 2015-15 (other=Q1)' }] });
+    await expect(extend(refused)).rejects.toThrow(/a season both played in/);
     for (const family of ['trophy_award', 'club']) {
       write({ player_id: ADDED_PLAYER, criterion_key: 'trophy:vesper-cup', family });
       await expect(extend(refused)).rejects.toThrow(/appearance in the winning campaign/);

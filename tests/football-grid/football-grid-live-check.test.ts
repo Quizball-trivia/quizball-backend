@@ -710,6 +710,22 @@ describe('Tic Tac Toe live check: one move', () => {
         expect(model.search).toHaveBeenCalledTimes(2);
       });
 
+      it.each([
+        ['its lookup is slow', () => new Promise(() => {}), async () => true, 1],
+        ['its lookup fails', () => { throw new Error('down'); }, async () => true, 1],
+        ['the allowance lookup is slow', () => [own], (pool: string) => (pool === 'football_grid_sheets' ? new Promise<boolean>(() => {}) : Promise.resolve(true)), 1],
+        ['the allowance lookup fails', () => [own], async (pool: string) => { if (pool === 'football_grid_sheets') throw new Error('down'); return true; }, 1],
+        ['there is none', () => [], async () => true, 0],
+        ['the allowance is used up', () => [own], async (pool: string) => pool !== 'football_grid_sheets', 0],
+      ] as const)('a sheet when %s: memory\'s no is only trusted once we know there is nothing to read', async (_when, rows, take, searches) => {
+        db.replies.push({ match: 'FROM football_grid_sheets', reply: rows as () => unknown[] });
+        model.takeCheck.mockImplementation(take as never);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(searches === 1);
+        expect(model.search).toHaveBeenCalledTimes(searches);
+      });
+
       it('a disputed sheet goes to the web whatever memory says', async () => {
         hold(own);
         db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });

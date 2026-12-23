@@ -321,9 +321,9 @@ export async function runFootballGridLiveCheck(input: {
   // The wait starts now: lookups before the model share it, and none of them may run long.
   const until = input.until ?? Date.now() + waitMs;
   const left = (): number => until - Date.now();
-  const within = <T>(work: PromiseLike<T>, fallback: T, limit = left()): Promise<T> => {
+  const within = <T, F = T>(work: PromiseLike<T>, fallback: F, limit = left()): Promise<T | F> => {
     let timer: NodeJS.Timeout | undefined;
-    return Promise.race([Promise.resolve(work), new Promise<T>(resolve => {
+    return Promise.race([Promise.resolve(work), new Promise<F>(resolve => {
       timer = setTimeout(() => resolve(fallback), Math.max(0, limit));
     })]).finally(() => clearTimeout(timer));
   };
@@ -494,22 +494,25 @@ export async function runFootballGridLiveCheck(input: {
   };
   // Our own records speak for a clue the sheet rules out: only the web can settle that, not the model's memory.
   let disputed = false;
-  // No time to read his sheet, or its reading failed: it may still prove him, so a remembered "no" settles nothing in ranked.
+  // A sheet that may exist was not read (no time, a slow or failed lookup or reading): it may still prove him, so a
+  // remembered "no" settles nothing in ranked. A sheet known to be missing, or a spent allowance, is not unread.
   let unread = false;
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
   const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
-    unread = left() < SEARCH_MS + 1_500;
-    if (unread) return null;
-    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, READ_MS);
+    unread = true;
+    if (left() < SEARCH_MS + 1_500) return null;
+    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), undefined, READ_MS);
+    if (sheets === null) unread = false;
     if (!sheets) return null;
     const source = sheets.player.url;
     if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
     // Enough for the allowance lookup and a second for the model, or the allowance is not touched.
-    unread = left() < SEARCH_MS + 1_500;
-    if (unread) return null;
+    if (left() < SEARCH_MS + 1_500) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
-    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), false, 500))) return null;
+    const allowed = await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), undefined, 500);
+    if (allowed === false) unread = false;
+    if (!allowed) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
     const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
     const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));

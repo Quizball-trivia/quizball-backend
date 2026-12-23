@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { footballGridRoomOptionsSchema } from '../../modules/football-grid/football-grid.settings.js';
@@ -115,7 +116,9 @@ export async function setRoomOptions(io: QuizballServer, socket: QuizballSocket,
       return;
     }
     const next = payload.options === null ? null : (options as Record<string, unknown> | null);
-    if (JSON.stringify(next ?? null) === JSON.stringify(lobby.room_options ?? null)) return;
+    // The database gives the stored options back with its own key order: compared as values, so the same choice sent twice
+    // does not take everyone's Ready away.
+    if (isDeepStrictEqual(next ?? null, lobby.room_options ?? null)) return;
     if (roomOptionsToken({ room_game: lobby.room_game, room_options: next })) {
       const members = (await lobbiesRepo.listMembersWithUser(lobbyId)).map((m) => m.user_id).sort().join(',');
       if (checkedMembers === null || members !== checkedMembers) {

@@ -14,7 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_content_ga
 
 const { contentGaps, __test, OPEN_PER_BOARD, stopContentGapsRecorder } = await import('../../src/modules/content-gaps/content-gaps.recorder.js');
 const { GapBuffer } = await import('../../src/modules/content-gaps/content-gaps.buffer.js');
-const { sweepContentGaps } = await import('../../src/modules/content-gaps/content-gaps.sweeper.js');
+const { sweepBacklog, sweepContentGaps } = await import('../../src/modules/content-gaps/content-gaps.sweeper.js');
 
 describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
   beforeAll(() => { db.sql = postgres(url!, { max: 2, prepare: false, onnotice: () => undefined }); });
@@ -97,6 +97,30 @@ describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
     expect(await sweepContentGaps()).toBe(2);
     const left = await db.sql`SELECT norm FROM content_gaps ORDER BY norm`;
     expect(left.map((r) => r.norm)).toEqual(['fresh open', 'recent fixed']);
+  });
+
+  it('a text typed once goes after 14 quiet days; one typed again or reported by a player stays until 60, and a reopened one gets its 14 days again', async () => {
+    await db.sql`
+      INSERT INTO content_gaps (game, mode, board_key, context_fp, verdict, norm, count, status, last_seen, updated_at) VALUES
+        ('g', 'daily', 'b', 'c', 'unknown', 'once old', 1, 'open', now() - interval '15 days', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'unknown', 'once fresh', 1, 'open', now() - interval '13 days', now() - interval '13 days'),
+        ('g', 'daily', 'b', 'c', 'unknown', 'twice old', 2, 'open', now() - interval '15 days', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'unknown', 'once junk', 1, 'junk', now() - interval '15 days', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'reported', 'once reported', 1, 'open', now() - interval '15 days', now() - interval '15 days'),
+        ('g', 'daily', 'b', 'c', 'reported', 'reported long ago', 1, 'open', now() - interval '61 days', now() - interval '61 days'),
+        ('g', 'daily', 'b', 'c', 'unknown', 'once reopened', 1, 'open', now() - interval '30 days', now() - interval '1 day')
+    `;
+    expect(await sweepContentGaps()).toBe(2);
+    const left = await db.sql`SELECT norm FROM content_gaps ORDER BY norm`;
+    expect(left.map((r) => r.norm)).toEqual(['once fresh', 'once junk', 'once reopened', 'once reported', 'twice old']);
+  });
+
+  it('a backlog is swept over several batches in one run', async () => {
+    await db.sql`
+      INSERT INTO content_gaps (game, mode, board_key, context_fp, verdict, norm, count, status, last_seen, updated_at)
+      SELECT 'g', 'daily', 'b', 'c', 'unknown', 'junk ' || n, 1, 'open', now() - interval '20 days', now() - interval '20 days' FROM generate_series(1, 4500) n
+    `;
+    expect(await sweepBacklog(0)).toBe(4500);
   });
 
   it('concurrent flushes never push a board past its quota', async () => {

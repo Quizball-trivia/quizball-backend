@@ -51,8 +51,21 @@ describe('name chain: the chain', () => {
     expect(judge(universe, new Set(), 'O', 'Nobody Atall')).toEqual({ verdict: 'unknown', pid: null });
     expect(judge(universe, new Set(), 'O', 'Kato')).toEqual({ verdict: 'letter', pid: 'p-kato' });
     expect(judge(universe, new Set(['p-orlen']), 'O', 'Orlen')).toEqual({ verdict: 'repeat', pid: 'p-orlen' });
+    // A misspelt surname of a well-known footballer counts, on the right letter only.
+    expect(judge(universe, new Set(), 'O', 'Orlenn')).toEqual({ verdict: 'ok', pid: 'p-orlen' });
+    expect(judge(universe, new Set(), 'K', 'Orlenn')).toEqual({ verdict: 'letter', pid: 'p-orlen' });
     // A namesake still counts once the best known one is used.
     expect(judge(universe, new Set(['p-nesto']), 'N', 'Nesto')).toEqual({ verdict: 'ok', pid: 'p-nesto2' });
+  });
+});
+
+describe('name chain: an exact surname', () => {
+  const v = buildUniverse('rel-2', [
+    { pid: 'p-milo', name: 'Milo Farran', game: 'Milo Farran', fame: 10, aliases: [] }, { pid: 'p-far', name: 'Farron', game: 'Farron', fame: 90, aliases: [] },
+  ]);
+  it('is its own holder, also once used; a better-known near name is never read instead', () => {
+    expect(judge(v, new Set(), 'F', 'Farran')).toEqual({ verdict: 'ok', pid: 'p-milo' });
+    expect(judge(v, new Set(['p-milo']), 'F', 'Farran')).toEqual({ verdict: 'repeat', pid: 'p-milo' });
   });
 });
 

@@ -278,7 +278,7 @@ describe('Missing XI, Pass Chain, Stat Sniper, Card Detective', () => {
       return { status: 'linked' as const, player: { id: 'p-mid', name: 'Mid', clubs: [], imageUrl: null }, viaClub: 'Invented Club', viaKind: 'club' as const, reachesTarget: true, targetClub: 'Other Club', targetKind: 'club' as const };
     };
     const out = await r.act(puzzle, s0, { type: 'link', text: 'mid' }, { ...ctx(), passChainLink: judge }) as any;
-    expect(calls[0]).toMatchObject({ fromPlayerId: 'p-start', targetPlayerId: 'p-target' });
+    expect(calls[0]).toMatchObject({ fromPlayerId: 'p-start', targetPlayerId: 'p-target', chain: ['p-start'] });
     expect(out.state.solved).toBe(true);
     expect(out.state.chain).toHaveLength(1);
     expect(r.perfect([puzzle], [out.state], {}, 1)).toBe(true);

@@ -40,11 +40,16 @@ taken and warning to re-measure.
 ## Private files
 
 This repository is public, and these files name the bots or rebuild their names: `patterns.json`, `name-pools.json`
-(the Georgian name lists), `locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and the receipts. They live only
-in the private store (`bot-roster/`, same layout as this folder) and git ignores them here. Copy them next to the
-scripts before running generate, create or rollback. Never write a real seed into code or docs, and draw new seeds at
-random: a date can be guessed. Tests use the
-invented measurements in `tests/persistent-bot-roster/fixtures.ts`.
+(the Georgian name lists), `locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and
+the receipts. They live only in the private store (`bot-roster/`, same layout as this folder) and git ignores them
+here. Copy them next to the scripts before running generate, create or rollback.
+
+A new localized seed also needs the full `out-locales/exclusion.json`: `locale-patterns.json` holds only the taken
+names the earlier seed ran into, so without it creation can reject the approved roster. Measure again if no current
+copy exists.
+
+Never write a real seed into code or docs, and draw new seeds at random: a date can be guessed. Tests use the invented
+measurements in `tests/persistent-bot-roster/fixtures.ts`.
 
 ## Commands
 

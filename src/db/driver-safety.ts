@@ -6,7 +6,6 @@ const LIMIT = /\bstatement_timeout'?\s*(?:=|,|\bto\b)\s*'?(\d+)\s*(us|ms|s|min|h
 
 /** The statement_timeout a statement sets, in ms (0 = none), or undefined when it sets none. */
 export function statementLimitMs(text: string): number | undefined {
-  if (!text.includes('statement_timeout')) return undefined;
   const found = LIMIT.exec(text);
   return found ? Number(found[1]) * UNIT_MS[(found[2] ?? 'ms').toLowerCase()] : undefined;
 }

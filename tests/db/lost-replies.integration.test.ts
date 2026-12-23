@@ -34,9 +34,12 @@ describe.skipIf(!url)('the database pool behind a pooler that loses replies', ()
 
   beforeEach(async () => { pooler = await lossyPooler(url!); });
   afterEach(async () => {
-    await db.disconnectDb().catch(() => {});
-    await pooler.close();
-    process.env = { ...before };
+    try {
+      await db?.disconnectDb().catch(() => {});
+      await pooler?.close();
+    } finally {
+      process.env = { ...before };
+    }
   });
 
   it('never sends a statement on a connection that still owes another one its answer', async () => {
@@ -142,6 +145,8 @@ describe.skipIf(!url)('the database pool behind a pooler that loses replies', ()
 
   it('does not mistake its own stall for a lost reply', async () => {
     await open();
+    // Connected already, so the stall falls on the answer and not on the connection's start.
+    await Promise.all([1, 2].map(() => db.sql.begin((tx) => tx`select pg_sleep(0.05)`)));
     const read = outcome(db.sql`select 5 as five, pg_sleep(0.2)`);
     await new Promise((resolve) => setTimeout(resolve, 50));
     const until = Date.now() + REPLY_TIMEOUT_MS + 700;

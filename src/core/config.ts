@@ -325,6 +325,8 @@ const configSchema = z.object({
   FOOTBALL_GRID_CONTRADICTIONS: z.enum(["off", "shadow", "enforce", "verified"]).optional(),
   /** Refuse a clue the footballer's dated career rules out, instead of asking the model. */
   FOOTBALL_GRID_RULED_OUT: z.enum(["off", "on"]).default("off"),
+  /** Ask a model whom a refused, unrecognised or shared name meant before refusing it (part of the live check). */
+  FOOTBALL_GRID_NAME_CHECK: z.enum(["off", "on"]).default("on"),
   /** Judge an unlisted footballer from his stored career sheet first; only what it leaves open pays for a web search. */
   FOOTBALL_GRID_SHEETS: z.enum(["off", "on"]).default("on"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */

@@ -382,8 +382,9 @@ function classifyCandidates(input: {
   const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
   if (cellCandidates.length === 0) {
-    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput,
-      diagnostics: diagnostics('recognized_not_in_cell', input.method, input.candidates) };
+    const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
+    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput, diagnostics: read,
+      ...(read.candidatesTruncated ? { namesakeIds: [...new Set(input.candidates.map((alias) => alias.playerId))] } : {}) };
   }
   const usedCount = cellCandidates.filter((alias) => input.usedPlayerIds.has(alias.playerId)).length;
   if (usedCount > 0 && usedCount < cellCandidates.length) {

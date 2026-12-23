@@ -61,6 +61,16 @@ Tic Tac Toe runs both career reads in parallel with a shared 400 ms limit. Timeo
 
 The shared short-list matcher uses exact career spellings as a fallback for its existing typo veto. This covers Pistas, Último, Squad Spin and Pass Chain. A known footballer should never become a typo of another footballer. The index does not award extra points or invent new answers. Letter games and games with immutable releases must import and validate spellings at release time.
 
+## Names we could not settle
+
+A refused text whose footballer we cannot tell (football-grid-name-check.ts) is looked at before it costs the move: no name of ours is near it, it is near somebody else's name, or several footballers share it.
+
+- Shared name: the likeliest namesake (most clues on the list, then rank) whom no clue is ruled out for goes to the live check, identified by birth year. With no clue on the list for any of them, only one the model itself reads out of the text is asked about.
+- Otherwise the model reads which footballers the text names, without seeing the question. A name on the square's list is credited at once and costs no web search; an unlisted one goes to the live check. Asked about one of several namesakes, the model has to give his birth year back, or its verdict settles nothing.
+- His career sheet is read first, as for any other footballer. What it leaves open the model's own "no" settles in ranked too (the answer used to be refused unasked); a yes in ranked still needs a searched page, and a disputed or unread sheet, or a match sheet that speaks for him, goes to the web.
+
+FOOTBALL_GRID_NAME_CHECK=off switches it off; it also needs the live check on. Readings are counted in open_answer_checks under football_grid_names. A player gets 100 fresh readings a day per server. Reading and live check share one wait. Nothing found, no budget or no reply in time means the answer is refused as before; a check cut off by a restart lets the player answer again.
+
 ## Ranked exception handling
 
 After local checks, the footballer's stored career sheet (football_grid_sheets, a copy of his Wikipedia page's career, published by the private career store) is read first, in every game. It accepts only when both clues are proven, refuses when one is ruled out, and cites his page. A sheet never refuses a clue that our own list or a match sheet speaks for: that goes to the web. A yes about a manager, a teammate, a trophy or a treble never comes from a sheet: it gives years and league games, not the matches he played, so those go to the web; the sheet can still refuse them. A sheet counts only when its birth date (or, without a full date, his name and year) is his. A missing or expired sheet, or one that leaves the square open, falls through to the steps below. Sheet decisions are stored as model = career with check_details.decidedBy = sheet, so no version of the code reuses them from the 30-day cache. FOOTBALL_GRID_SHEETS=off switches the step off. Its daily count is in open_answer_checks under football_grid_sheets.

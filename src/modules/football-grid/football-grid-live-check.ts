@@ -47,6 +47,12 @@ export function onFootballGridLiveCheck(
   ended = onEnd;
 }
 
+/** The check is under way before its row exists: whom the text names is being read. */
+export function liveCheckReading(state: FootballGridState, move: { actorUserId: string; cellIndex: number; typed: string }, until: number): void {
+  started?.({ ...move, matchId: state.matchId, turnNumber: state.turnNumber, stateVersion: state.stateVersion,
+    startedAt: new Date().toISOString(), until: new Date(until).toISOString() });
+}
+
 export function liveCheckEnded(matchId: string, stateVersion: number): void {
   ended?.({ matchId, stateVersion });
 }
@@ -107,7 +113,7 @@ export function clueRule(criterion: FootballGridCriterionView): string | null {
 }
 
 /** The question the check is asked, about the square's two clues; null when a clue's rule is unknown. */
-export function liveCheckQuestion(row: FootballGridCriterionView, column: FootballGridCriterionView): OpenQuestion | null {
+export function liveCheckQuestion(row: FootballGridCriterionView, column: FootballGridCriterionView, born: number | null = null): OpenQuestion | null {
   const rowRule = clueRule(row);
   const columnRule = clueRule(column);
   if (!rowRule || !columnRule) return null;
@@ -115,9 +121,20 @@ export function liveCheckQuestion(row: FootballGridCriterionView, column: Footba
     question: `Name a footballer who fits both clues of this Tic Tac Toe square. Clue 1: "${row.labelEn}". Clue 2: "${column.labelEn}".`,
     rule: `Clue 1 counts when ${rowRule}. Clue 2 counts when ${columnRule}. The two clues may come from different seasons of his career. `
       + 'Judge only the footballer with exactly the name given: a different footballer with a similar name (a brother, a namesake) '
-      + 'does not count, and when you cannot tell which footballer is meant, say "unsure".',
+      + 'does not count, and when you cannot tell which footballer is meant, say "unsure".'
+      + (born ? ` Several footballers have this name: judge only the one born in ${born}, and write his birth year after the name you give, as "Name (year)".` : ''),
     kind: 'a footballer',
   };
+}
+
+/**
+ * Pure: the name in a reading. Asked about one of several namesakes (`born`), the model has to say which of them it
+ * judged; null when it did not, or judged another.
+ */
+export function nameJudged(given: string, born: number | null): string | null {
+  if (!born) return given;
+  const [, name, year] = given.match(/^(.+?)\s*\((\d{4})\)$/) ?? [];
+  return name && Number(year) === born ? name : null;
 }
 
 /**
@@ -158,6 +175,13 @@ function settled(outcome: StoredOutcome): boolean {
     throw new FootballGridJudgeUnavailableError('live check ' + outcome);
   }
   return outcome === 'accepted';
+}
+
+/** The footballer a stored check of this command is about. */
+export async function liveCheckedPlayer(commandInboxId: string): Promise<string | null> {
+  const [row] = await sql<Array<{ id: string }>>`
+    SELECT football_player_id::text AS id FROM football_grid_live_checks WHERE command_inbox_id = ${commandInboxId}`;
+  return row?.id ?? null;
 }
 
 /**
@@ -275,22 +299,31 @@ export async function runFootballGridLiveCheck(input: {
   reviews?: ReviewedCheck[];
   locale?: string | null;
   typed: string;
+  /** When the wait for this move ends, if it began before this check. */
+  until?: number;
+  /** His birth year, when others share his name. */
+  born?: number | null;
+  /**
+   * The name did not settle who was meant (it used to be refused unasked): what the model knows comes first, and its
+   * "no" stands. Only a possible yes is worth a web search.
+   */
+  unsettledName?: boolean;
   /** Whether a name the model read is, by our own name index, this very footballer. */
   sameFootballer: (name: string) => Promise<boolean>;
 }): Promise<boolean> {
   const row = input.state.board.rows[Math.floor(input.cellIndex / 3)];
   const column = input.state.board.columns[input.cellIndex % 3];
   if (!row || !column) return false;
-  const question = liveCheckQuestion(row, column);
+  const question = liveCheckQuestion(row, column, input.born);
   if (!question) return false;
   const { policy } = input;
   const waitMs = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
   // The wait starts now: lookups before the model share it, and none of them may run long.
-  const until = Date.now() + waitMs;
+  const until = input.until ?? Date.now() + waitMs;
   const left = (): number => until - Date.now();
-  const within = <T>(work: PromiseLike<T>, fallback: T, limit = left()): Promise<T> => {
+  const within = <T, F = T>(work: PromiseLike<T>, fallback: F, limit = left()): Promise<T | F> => {
     let timer: NodeJS.Timeout | undefined;
-    return Promise.race([Promise.resolve(work), new Promise<T>(resolve => {
+    return Promise.race([Promise.resolve(work), new Promise<F>(resolve => {
       timer = setTimeout(() => resolve(fallback), Math.max(0, limit));
     })]).finally(() => clearTimeout(timer));
   };
@@ -461,10 +494,15 @@ export async function runFootballGridLiveCheck(input: {
   };
   // Our own records speak for a clue the sheet rules out: only the web can settle that, not the model's memory.
   let disputed = false;
+  // A sheet that may exist was not read (no time, a slow or failed lookup or reading): it may still prove him, so a
+  // remembered "no" settles nothing in ranked. A sheet known to be missing, or a spent allowance, is not unread.
+  let unread = false;
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
   const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
+    unread = true;
     if (left() < SEARCH_MS + 1_500) return null;
-    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, READ_MS);
+    const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), undefined, READ_MS);
+    if (sheets === null) unread = false;
     if (!sheets) return null;
     const source = sheets.player.url;
     if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
@@ -472,10 +510,13 @@ export async function runFootballGridLiveCheck(input: {
     if (left() < SEARCH_MS + 1_500) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
-    if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), false, 500))) return null;
+    const allowed = await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), undefined, 500);
+    if (allowed === false) unread = false;
+    if (!allowed) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
     const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
     const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    unread = !said;
     const read = said && provableVerdicts(said, [row, column]);
     // Only a refusal needs it, and it may not eat into the time kept for the search.
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
@@ -484,7 +525,7 @@ export async function runFootballGridLiveCheck(input: {
     return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;
-  // Other games ask the model's memory beside the sheet, so an open sheet takes no time from it and a search keeps its
+  // Other games, and a name that settled nobody, ask the model's memory beside the sheet, so an open sheet takes no time from it and a search keeps its
   // own. Null: too slow or failed, so the search is asked instead.
   const askMemory = async (): Promise<Reading | 'spent' | null> => {
     const limit = Math.max(Math.min(left() - SEARCH_MS, 5_000), 1_500);
@@ -494,7 +535,7 @@ export async function runFootballGridLiveCheck(input: {
     if (end - Date.now() < 1_000) return null;
     return forFootballer(isSame, await recall(question, input.playerName, end - Date.now(), meter('recall')));
   };
-  const memory = policy === 'unranked' ? askMemory().catch((err: unknown) => {
+  const memory = policy === 'unranked' || (input.unsettledName && !verifyCareer) ? askMemory().catch((err: unknown) => {
     logger.warn({ err }, 'Football Grid memory check failed');
     return null;
   }) : null;
@@ -512,12 +553,13 @@ export async function runFootballGridLiveCheck(input: {
         usage.decidedBy = 'sheet';
       }
     }
-    if (!searched && memory && !disputed) {
+    if (!searched && memory && !disputed && !(unread && policy === 'ranked')) {
       const answer = await memory;
       if (answer === 'spent') unavailable = true;
       else recalled = answer;
     }
-    const needsSearch = !searched && !unavailable && recalled?.verdict !== 'yes' && recalled?.verdict !== 'no';
+    // Ranked needs a source for its yes, so what the model remembers only ever spares it the search with a "no".
+    const needsSearch = !searched && recalled?.verdict !== 'no' && (policy === 'ranked' || (!unavailable && recalled?.verdict !== 'yes'));
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
@@ -525,7 +567,7 @@ export async function runFootballGridLiveCheck(input: {
   } catch (error) {
     logger.warn({ err: error, matchId: input.state.matchId }, 'Football Grid live check failed');
   }
-  const verdict = liveCheckOutcome(policy, recalled, searched);
+  const verdict = recalled?.verdict === 'no' && !searched ? 'refused' : liveCheckOutcome(policy, recalled, searched);
   // A model disagreement with a positive match sheet requires review.
   const decided = verifyCareer && verdict === 'refused' ? 'unsure' : verdict;
   const outcome: StoredOutcome = decided === 'unsure' && unavailable ? 'unavailable' : decided;

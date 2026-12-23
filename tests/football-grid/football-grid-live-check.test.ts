@@ -24,7 +24,7 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
 vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
 
 import {
-  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion,
+  clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
 import { provableVerdicts, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
@@ -75,6 +75,13 @@ describe('Tic Tac Toe live check: the question uses the game\'s own rules', () =
     expect(question.rule).toContain('same club in the same season');
     expect(question.rule).toContain('national-team teammates alone do not count');
     expect(question.kind).toBe('a footballer');
+  });
+
+  it('takes a verdict about one of several namesakes only with his birth year', () => {
+    expect(nameJudged('Oskar Vesper', null)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1990)', 1990)).toBe('Oskar Vesper');
+    expect(nameJudged('Oskar Vesper (1991)', 1990)).toBeNull();
+    expect(nameJudged('Oskar Vesper', 1990)).toBeNull();
   });
 
   it('knows trophies need an appearance for the winners, nationality needs no caps, decades are birth years', () => {
@@ -314,7 +321,7 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
-    it.each(['fresh', 'pending', 'confirmed', 'searched'] as const)(
+    it.each(['fresh', 'unsettled name', 'pending', 'confirmed', 'searched'] as const)(
       'checks ranked match proof against the web while respecting %s verdicts', async status => {
         const env = config.NODE_ENV;
         try {
@@ -323,7 +330,7 @@ describe('Tic Tac Toe live check: one move', () => {
           const m = input('ranked');
           m.state.board.rows[0] = criterion('manager:first', 'First', 'manager');
           m.state.board.columns[1] = criterion('manager:second', 'Second', 'manager');
-          if (status !== 'fresh') db.replies[0].reply = () => [{
+          if (status !== 'fresh' && status !== 'unsettled name') db.replies[0].reply = () => [{
             outcome: 'refused', verdict: 'no', review: status === 'confirmed' ? 'confirmed' : 'pending',
             searched: status === 'searched', source_url: status === 'searched' ? page : null,
           }];
@@ -332,7 +339,7 @@ describe('Tic Tac Toe live check: one move', () => {
           }] });
           model.recall.mockResolvedValue(no);
           model.search.mockResolvedValue({ ...yes, source: page });
-          await runFootballGridLiveCheck({ ...m, evidence });
+          await runFootballGridLiveCheck({ ...m, evidence, unsettledName: status === 'unsettled name' });
           expect(model.recall).not.toHaveBeenCalled();
           const verify = status !== 'confirmed';
           expect(model.search).toHaveBeenCalledTimes(verify ? 1 : 0);
@@ -666,6 +673,68 @@ describe('Tic Tac Toe live check: one move', () => {
       }
       expect(model.recall).not.toHaveBeenCalled();
       expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    describe('ranked, when the name did not settle who was meant', () => {
+      const asked = { ...input('ranked'), unsettledName: true };
+
+      it('his sheet decides before the model\'s memory', async () => {
+        hold(own);
+        model.readEvidence.mockResolvedValue(['yes', 'yes']);
+        model.recall.mockResolvedValue(no);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('after an open sheet, a remembered no spares the search and a remembered yes still needs a page', async () => {
+        hold(own);
+        model.readEvidence.mockResolvedValue(['yes', 'unsure']);
+        model.recall.mockResolvedValue(no);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(false);
+        expect(decided).toBe('refused');
+        expect(model.search).not.toHaveBeenCalled();
+        model.recall.mockResolvedValue(yes);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
+
+      it('a remembered no settles nothing while his sheet could not be read', async () => {
+        hold(own);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck({ ...asked, until: Date.now() + 6_500 })).resolves.toBe(true);
+        expect(model.readEvidence).not.toHaveBeenCalled();
+        model.readEvidence.mockResolvedValue(null);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        ['its lookup is slow', () => new Promise(() => {}), async () => true, 1],
+        ['its lookup fails', () => { throw new Error('down'); }, async () => true, 1],
+        ['the allowance lookup is slow', () => [own], (pool: string) => (pool === 'football_grid_sheets' ? new Promise<boolean>(() => {}) : Promise.resolve(true)), 1],
+        ['the allowance lookup fails', () => [own], async (pool: string) => { if (pool === 'football_grid_sheets') throw new Error('down'); return true; }, 1],
+        ['there is none', () => [], async () => true, 0],
+        ['the allowance is used up', () => [own], async (pool: string) => pool !== 'football_grid_sheets', 0],
+      ] as const)('a sheet when %s: memory\'s no is only trusted once we know there is nothing to read', async (_when, rows, take, searches) => {
+        db.replies.push({ match: 'FROM football_grid_sheets', reply: rows as () => unknown[] });
+        model.takeCheck.mockImplementation(take as never);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(searches === 1);
+        expect(model.search).toHaveBeenCalledTimes(searches);
+      });
+
+      it('a disputed sheet goes to the web whatever memory says', async () => {
+        hold(own);
+        db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+        model.readEvidence.mockResolvedValue(['no', 'yes']);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledOnce();
+      });
     });
 
     it('other games: a disputed refusal goes to the web, not to the model\'s memory', async () => {

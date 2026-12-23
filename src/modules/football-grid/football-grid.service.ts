@@ -63,9 +63,10 @@ import {
 } from './football-grid-judge.service.js';
 import type { FootballGridBoardPlayers } from './football-grid-options.js';
 import {
-  liveAcceptedPlayers, liveCheckCandidate, liveCheckContext, liveCheckEnded, liveCheckOn, runFootballGridLiveCheck,
-  storedLiveCheck,
+  liveAcceptedPlayers, liveCheckCandidate, liveCheckContext, liveCheckedPlayer, liveCheckEnded, liveCheckOn, liveCheckReading, nameJudged,
+  runFootballGridLiveCheck, storedLiveCheck,
 } from './football-grid-live-check.js';
+import { findNamedFootballer, nameUnsettled, type NameFinding } from './football-grid-name-check.js';
 import { challengeQuizPossible } from './football-grid-challenge-eligibility.js';
 import type {
   FootballGridAliasRecord,
@@ -464,51 +465,87 @@ async function liveChecked(
   usedBefore: string[] | null,
   recovering: boolean,
 ): Promise<FootballGridResolvedAnswer> {
-  if (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell') return resolution;
-  const used = usedBefore ?? await footballGridRepo.getClaimedPlayerIds(leased.match_id);
-  const playerId = liveCheckCandidate(resolution, used, content.canonicalOf);
-  if (!playerId) return resolution;
-  const accept = (): FootballGridResolvedAnswer => ({
-    ...resolution, outcome: 'correct', playerId, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'accepted' },
-  });
-  const on = liveCheckOn();
+  const unsettled = nameUnsettled(resolution);
+  if (!unsettled && (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell')) return resolution;
+  const on = liveCheckOn() && (!unsettled || config.FOOTBALL_GRID_NAME_CHECK === 'on');
   // Only a retried command can have a stored decision; switched off, a first attempt never touches the table (it may
   // not exist yet while the migration rolls out).
   if (!on && leased.retry_count <= 1) return resolution;
+  const used = usedBefore ?? await footballGridRepo.getClaimedPlayerIds(leased.match_id);
+  let playerId = unsettled ? null : liveCheckCandidate(resolution, used, content.canonicalOf);
+  if (!playerId && !unsettled) return resolution;
+  const accept = (id: string): FootballGridResolvedAnswer => ({
+    ...resolution, outcome: 'correct', playerId: id, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'accepted' },
+  });
   // Only a missing table (switched off before the migration ran) means "nothing stored"; any other failure is retried,
   // so a stored acceptance can never turn into a miss.
   const stored = await storedLiveCheck(leased.id, processingFence).catch((error: unknown) => {
     if (!on && (error as { code?: string }).code === '42P01') return null;
     throw error;
   });
-  if (stored !== null) return stored ? accept() : resolution;
+  if (stored !== null) {
+    playerId ??= stored ? await liveCheckedPlayer(leased.id) : null;
+    return stored && playerId ? accept(playerId) : resolution;
+  }
   // A recovered command is judged without a new check, so recovery never waits on the model.
-  if (!on || recovering) return resolution;
+  if (!on || (recovering && !unsettled)) return resolution;
   const state = await footballGridRepo.loadState(leased.match_id);
   if (!state || state.players.some((player) => player.isBot && player.userId === leased.actor_user_id)) return resolution;
-  try {
-    applyResolvedAnswer(state, {
-      userId: leased.actor_user_id, expectedStateVersion: leased.expected_state_version, cellIndex: leased.cell_index!,
-      outcome: 'correct', footballPlayerId: playerId, nowMs: Date.now(),
+  const cellIndex = leased.cell_index!;
+  const legal = (move: { outcome: 'correct' | 'wrong'; footballPlayerId: string | null }): boolean => {
+    try {
+      applyResolvedAnswer(state, { userId: leased.actor_user_id, expectedStateVersion: leased.expected_state_version, cellIndex, ...move, nowMs: Date.now() });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let found: Extract<NameFinding, { kind: 'unlisted' }> | null = null;
+  let until: number | undefined;
+  if (unsettled) {
+    if (!legal({ outcome: 'wrong', footballPlayerId: null })) return resolution;
+    // Whether the interrupted attempt had already found him on the list is not known: the player answers again.
+    if (recovering) throw new FootballGridJudgeUnavailableError('name check interrupted');
+    until = Date.now() + config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+    const row = state.board.rows[Math.floor(cellIndex / 3)];
+    const column = state.board.columns[cellIndex % 3];
+    if (!row || !column) return resolution;
+    const canonical = (id: string): string => content.canonicalOf?.get(id) ?? id;
+    const taken = new Set(used.map(canonical));
+    const typed = leased.submitted_text ?? '';
+    const finding = await findNamedFootballer({
+      resolution, typed, actorUserId: leased.actor_user_id, judgeVersionId, row, column,
+      isUsed: (id) => taken.has(canonical(id)),
+      judge: (name) => judgeAnswer(content, cellIndex, name, null, async () => used),
+      onRead: () => liveCheckReading(state, { actorUserId: leased.actor_user_id, cellIndex, typed }, until!),
     });
-  } catch {
-    return resolution;
+    if (!finding) return resolution;
+    if (finding.kind === 'listed') return finding.resolution;
+    found = finding;
+    playerId = canonical(finding.playerId);
   }
-  const context = await liveCheckContext(leased.match_id, playerId);
+  if (!playerId || !legal({ outcome: 'correct', footballPlayerId: playerId })) return resolution;
+  const checked = playerId;
+  const context = await liveCheckContext(leased.match_id, checked);
   if (!context.playerName) return resolution;
   const accepted = await runFootballGridLiveCheck({
     commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
-    cellIndex: leased.cell_index!, footballPlayerId: playerId, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
+    cellIndex, footballPlayerId: checked, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
     typed: leased.submitted_text ?? '', reviews: context.reviews, locale: leased.locale,
-    resolvedExactly: resolution.diagnostics.method === 'exact' || resolution.diagnostics.method === 'orthographic',
-    sameFootballer: async (name) => {
-      const read = await judgeAnswer(content, leased.cell_index!, name, null, async () => []);
-      if (read.playerId) return read.playerId === playerId;
+    // A name the model read is never an exact answer: evidence that needs one asks for a searched page instead.
+    resolvedExactly: !found && (resolution.diagnostics.method === 'exact' || resolution.diagnostics.method === 'orthographic'),
+    born: found?.born ?? null, unsettledName: unsettled, until,
+    sameFootballer: async (given) => {
+      const name = nameJudged(given, found?.born ?? null);
+      if (!name) return false;
+      const read = await judgeAnswer(content, cellIndex, name, null, async () => []);
+      if (read.playerId) return read.playerId === checked;
       const { candidatePlayerIds, candidateCount, candidatesTruncated } = read.diagnostics;
-      return candidateCount === 1 && !candidatesTruncated && candidatePlayerIds[0] === playerId;
+      // Asked by his birth year, he may share his name; otherwise it must be his alone.
+      return (found?.born ? (read.namesakeIds ?? candidatePlayerIds).includes(checked) : candidateCount === 1 && !candidatesTruncated && candidatePlayerIds[0] === checked);
     },
   });
-  return accepted ? accept() : resolution;
+  return accepted ? accept(checked) : resolution;
 }
 
 async function processInbox(

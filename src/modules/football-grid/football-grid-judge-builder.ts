@@ -157,10 +157,14 @@ export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family)
  *  and of a new build (`now`), both stub to real. `keep` is what the new build calls them. */
 export function takenBackRecords(playerId: string, before: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): { all: string[]; keep: string[] } {
   const all = new Set([playerId]);
-  for (const map of [before, now]) {
-    for (const id of [...all]) all.add(map.get(id) ?? id);
-    for (const [stub, real] of map) if (all.has(real)) all.add(stub);
-  }
+  let size: number;
+  do {
+    size = all.size;
+    for (const map of [before, now]) {
+      for (const id of [...all]) all.add(map.get(id) ?? id);
+      for (const [stub, real] of map) if (all.has(real)) all.add(stub);
+    }
+  } while (all.size > size);
   return { all: [...all], keep: [...new Set([...all].map((id) => now.get(id) ?? id))] };
 }
 

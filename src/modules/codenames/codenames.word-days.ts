@@ -59,8 +59,8 @@ export async function loadDecks(db: typeof sql): Promise<Decks> {
 
 const random = () => randomInt(0, 0x100000000) / 0x100000000;
 
-/** One day's boards in every language that has a word list; null when the English list deals none. */
-export async function dealBoards(decks: Decks, recent: readonly WordBoards[], rng: () => number = random): Promise<WordBoards | null> {
+/** A new board for each language of the decks that deals one. */
+async function dealEach(decks: Decks, recent: readonly WordBoards[], rng: () => number): Promise<Partial<Record<RoomLocale, WordBoard>>> {
   const boards: Partial<Record<RoomLocale, WordBoard>> = {};
   for (const lang of ROOM_LOCALES) {
     const deck = decks.get(lang);
@@ -71,6 +71,12 @@ export async function dealBoards(decks: Decks, recent: readonly WordBoards[], rn
     // Between languages the server answers whoever is waiting.
     await new Promise((resolve) => setImmediate(resolve));
   }
+  return boards;
+}
+
+/** One day's boards in every language that has a word list; null when the English list deals none. */
+export async function dealBoards(decks: Decks, recent: readonly WordBoards[], rng: () => number = random): Promise<WordBoards | null> {
+  const boards = await dealEach(decks, recent, rng);
   return boards.en ? wordBoardsSchema.parse(boards) : null;
 }
 
@@ -78,8 +84,9 @@ export async function dealBoards(decks: Decks, recent: readonly WordBoards[], rn
 export async function addLanguages(boards: WordBoards, decks: Decks, recent: readonly WordBoards[]): Promise<WordBoards> {
   const missing = new Map([...decks].filter(([lang]) => !boards[lang]));
   if (missing.size === 0) return boards;
-  const added = await dealBoards(new Map([...missing, ['en', decks.get('en') ?? []]]), recent);
-  if (!added) return boards;
-  const { en: _en, ...rest } = added;
-  return Object.keys(rest).length > 0 ? { ...boards, ...rest } : boards;
+  const added = await dealEach(missing, recent, random);
+  if (Object.keys(added).length === 0) return boards;
+  const all = { ...boards, ...added };
+  wordBoardsSchema.parse(all);
+  return all;
 }

@@ -68,6 +68,8 @@ describe('the days HQ stores', () => {
     expect(more.en).toBe(boards.en);
     expect(more.el).toBeDefined();
     expect(await addLanguages(more, new Map([['en', deck('en')], ['el', deck('el')]]), [])).toBe(more);
+    // Without the English list too: that day has its English board.
+    expect((await addLanguages(boards, new Map([['el', deck('el')]]), [])).el).toBeDefined();
   });
 
   it('the picture boards end the day before the word boards begin', () => {

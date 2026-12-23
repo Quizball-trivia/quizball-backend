@@ -74,9 +74,15 @@ describe.skipIf(!url)('the daily word boards on real Postgres', { timeout: 30_00
     expect(second.state.lang).toBe('en');
     const lost = await codenamesWordDaily.flip(unlucky, second.run.id, second.run.version, row.boards.en.cards.findIndex((c) => c.kind === 'owngoal'));
     expect(lost.state).toMatchObject({ done: true, end: 'owngoal', score: 98, rank: 2 });
-    // Another player's run, and a move on an old copy, are refused.
-    await expect(codenamesWordDaily.flip(best, second.run.id, second.run.version, 0)).rejects.toThrow();
-    await expect(codenamesWordDaily.flip(unlucky, second.run.id, second.run.version, 1)).rejects.toThrow();
+    // Another player's run, and a move on an old copy, are refused while the run is still on.
+    const careful = await member();
+    const third = await codenamesWordDaily.start(today, careful, undefined, 'en');
+    const [good, next] = row.boards.en.clues[0].cards.map((x) => row.boards.en.cards.findIndex((c) => c.id === x.id));
+    await expect(codenamesWordDaily.flip(best, third.run.id, third.run.version, good)).rejects.toThrow();
+    const moved = await codenamesWordDaily.flip(careful, third.run.id, third.run.version, good);
+    expect(moved.state.done).toBe(false);
+    await expect(codenamesWordDaily.flip(careful, third.run.id, third.run.version, next)).rejects.toThrow('stale_state');
+    expect((await codenamesWordDaily.flip(careful, moved.run.id, moved.run.version, next)).run.version).toBeGreaterThan(moved.run.version);
     await expect(codenamesWordDaily.review(today, 'en')).rejects.toThrow();
     await expect(codenamesService.start(today, unlucky)).rejects.toThrow('Day not available');
     const table = await codenamesWordDaily.leaderboard(today, best.userId);

@@ -11,7 +11,7 @@ import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
-import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema, type WordBoards } from '../codenames/codenames.word-days.js';
+import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
 import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
@@ -200,7 +200,9 @@ async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
     ORDER BY day LIMIT ${CODENAMES_DAYS_PER_ROUND}`;
   if (rows.length === 0) return;
   const decks = await loadDecks(tx);
-  const recent: WordBoards[] = [];
+  // The days before these, newest first: a new board avoids their words and clues too.
+  const before = await tx<Array<{ boards: unknown }>>`SELECT boards FROM codenames_word_days WHERE day < ${rows[0].day}::date ORDER BY day DESC LIMIT 10`;
+  const recent = before.flatMap((r) => wordBoardsSchema.safeParse(r.boards).data ?? []);
   for (const row of rows) {
     const boards = wordBoardsSchema.safeParse(row.boards);
     if (!boards.success) continue;

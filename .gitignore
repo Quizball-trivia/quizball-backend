@@ -95,9 +95,9 @@ scripts/badges/*
 !scripts/refresh-question-stats.ts
 !scripts/bot-calibration/
 !scripts/bot-calibration/**
-# Persistent bot roster generator — code + measured patterns.json + the dry-run
-# deliverables (report/CSV/manifest) are all committed for review. The out/
-# .gitignore then narrows out/ to just those three deliverables.
+# Persistent bot roster generator — code, measured patterns.json and the manifests.
+# The report and CSV list the bot names, so they stay in the private store; the
+# out/ .gitignore files let only the manifest through.
 !scripts/persistent-bot-roster/
 !scripts/persistent-bot-roster/**
 # Local agent instructions (not shared)
@@ -165,17 +165,9 @@ node_modules
 !scripts/football-grid-label-locales.ts
 !scripts/football-grid-player-cdn.ts
 !scripts/football-grid-mirror-assets.ts
-!scripts/football-logic-content/
-!scripts/football-logic-content/**
 !scripts/football-tic-tac-toe-dev-seed.ts
 !scripts/guess-the-goal/
 !scripts/guess-the-goal/**
-!scripts/missing-xi-content/
-!scripts/missing-xi-content/**
-!scripts/squad-spin-content/
-!scripts/squad-spin-content/**
-!scripts/stat-sniper-content/
-!scripts/stat-sniper-content/**
 !scripts/sync-content-from-prod.ts
 !scripts/sync-question-locales-prod-to-staging.ts
 !scripts/translate-goal-choreographies.ts

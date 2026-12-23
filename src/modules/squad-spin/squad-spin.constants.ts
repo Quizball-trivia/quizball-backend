@@ -8,7 +8,7 @@
  * single house margin is taken at cash-out, so every strategy returns the same RTP.
  * The cash-out / spin-again decision is made BEFORE the next combo is shown.
  *
- * Reel semantics (scripts/squad-spin-content/build.mjs): a combo's answer set is the
+ * Reel semantics (squad-spin-content/build.mjs, private store): a combo's answer set is the
  * intersection of independent whole-career Grid memberships — club, league, manager
  * and trophy may each come from a different spell; nation is the player's country
  * criterion and position is his single main position_group. Nothing requires the reels

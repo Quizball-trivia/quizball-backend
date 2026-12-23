@@ -37,6 +37,9 @@ would otherwise diverge the reproducible sequence. Creation additionally runs a
 live final-collision check as a separate post-pass, skipping any name that became
 taken and warning to re-measure.
 
+`REPORT.md` and `roster.csv` list the bot names, so they are never committed: keep them in the private store
+(`bot-roster/out`, `bot-roster/out-locales`) and copy them back next to the manifest before running create.
+
 ## Commands
 
 ```bash

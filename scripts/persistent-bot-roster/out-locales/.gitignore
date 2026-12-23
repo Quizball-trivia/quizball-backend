@@ -1,6 +1,4 @@
-# Report, CSV and manifest are committed for review; receipts (per-environment user ids) are not.
+# Only the manifest is committed. The report and CSV list the bot names (private store); receipts hold user ids.
 *
 !.gitignore
-!REPORT.md
-!roster.csv
 !roster.manifest.json

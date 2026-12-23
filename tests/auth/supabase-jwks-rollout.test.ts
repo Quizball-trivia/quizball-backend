@@ -103,6 +103,41 @@ it('verifies ES256, rejects revoked sessions, keeps HS256 on Supabase and rolls 
   } finally { server.close(); }
 });
 
+it.each(['key download', 'session check'])('falls back to Supabase and stops the rollout when the %s stalls', async part => {
+  const { privateKey, publicKey } = await generateKeyPair('ES256');
+  const key = { ...await exportJWK(publicKey), kid: 'qa', alg: 'ES256', use: 'sig' };
+  const server = createServer((_req, res) => {
+    if (part === 'key download') res.writeHead(200, { 'content-length': '500' }).write('{"keys":[');
+    else res.end(JSON.stringify({ keys: [key] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  vi.resetModules();
+  vi.stubEnv('SUPABASE_URL', base);
+  vi.stubEnv('SUPABASE_JWKS_URL', undefined);
+  vi.stubEnv('SUPABASE_JWT_ISSUER', base + '/auth/v1');
+  vi.stubEnv('SUPABASE_JWT_AUDIENCE', 'authenticated');
+  const lookup = vi.fn(async () => Response.json({ id: 'qa' }));
+  vi.stubGlobal('fetch', lookup);
+  active.mockReset().mockReturnValue(new Promise(() => {}));
+  try {
+    const { SupabaseAuthProvider } = await import('../../src/modules/auth/supabase-auth-provider.js');
+    const { rollout: current } = await import('../../src/modules/auth/jwks-rollout.js');
+    await current.refresh(client(100), 'test');
+    const token = await new SignJWT({ sub: 'qa', session_id: 'live' })
+      .setIssuer(base + '/auth/v1').setAudience('authenticated').setExpirationTime('5m')
+      .setProtectedHeader({ alg: 'ES256', kid: key.kid }).sign(privateKey);
+    await expect(new SupabaseAuthProvider().verifyToken(token)).resolves.toMatchObject({ subject: 'qa' });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(current.percent).toBe(0);
+    await current.refresh(null, 'test');
+  } finally {
+    active.mockReset();
+    server.closeAllConnections();
+    server.close();
+  }
+}, 8_000);
+
 it('suspends only the failing revision and ignores late failures from old requests', async () => {
   const control = new JwksRollout();
   const now = Date.now();

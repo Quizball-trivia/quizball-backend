@@ -1,4 +1,6 @@
-import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from 'jose';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { eligible, rollout } from './jwks-rollout.js';
 import { JwksShadow } from './jwks-shadow.js';
 import { createHash } from 'node:crypto';
@@ -21,6 +23,7 @@ const INTROSPECTION_CACHE_MAX_TTL_MS = 60_000;
 const INTROSPECTION_CACHE_MAX_ENTRIES = 5000;
 const INTROSPECTION_DEADLINE_MS = 5_000;
 const INTROSPECTION_FIRST_ATTEMPT_MS = 2_500;
+const JWKS_DEADLINE_MS = 2_500;
 
 type IntrospectedUser = {
   id?: string;
@@ -57,6 +60,20 @@ async function withinBudget<T>(budgetMs: number, work: (signal: AbortSignal) => 
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * jose stops timing a key download once its headers arrive, and every later check joins that download.
+ * Closing the connection makes jose drop it, so the next check starts a new one.
+ */
+function remoteKeys(url: string): JWTVerifyGetKey {
+  const target = new URL(url);
+  const agent = target.protocol === 'http:' ? new HttpAgent() : new HttpsAgent();
+  const keys = createRemoteJWKSet(target, { agent });
+  return (header, token) => withinBudget(JWKS_DEADLINE_MS, (signal) => {
+    signal.addEventListener('abort', () => agent.destroy(), { once: true });
+    return keys(header, token);
+  });
 }
 
 const authUnavailable = () => new AppError('Authentication service temporarily unavailable', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
@@ -108,9 +125,9 @@ type IntrospectionCacheEntry = {
 export class SupabaseAuthProvider implements AuthProvider {
   private readonly baseUrl: string;
   private readonly anonKey: string;
-  private readonly jwks: ReturnType<typeof createRemoteJWKSet> | null;
+  private readonly jwks: JWTVerifyGetKey | null;
   private readonly shadow = new JwksShadow();
-  private shadowKeys?: ReturnType<typeof createRemoteJWKSet>;
+  private shadowKeys?: JWTVerifyGetKey;
   private readonly issuer: string | undefined;
   private readonly audience: string | undefined;
   private readonly introspectionCache = new Map<string, IntrospectionCacheEntry>();
@@ -130,7 +147,7 @@ export class SupabaseAuthProvider implements AuthProvider {
     // Create JWKS resolver if URL is configured
     // jose caches internally - create once at startup
     if (config.SUPABASE_JWKS_URL) {
-      this.jwks = createRemoteJWKSet(new URL(config.SUPABASE_JWKS_URL));
+      this.jwks = remoteKeys(config.SUPABASE_JWKS_URL);
       logger.info('Using JWKS verification for Supabase tokens');
     } else {
       this.jwks = null;
@@ -172,7 +189,7 @@ export class SupabaseAuthProvider implements AuthProvider {
         const revision = rollout.revision;
         rollout.record('selected');
         try {
-          this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+          this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
           const identity = await this.verifyWithJwks(token, this.shadowKeys, true);
           if (!eligible(token, rollout.percent)) return this.verifyWithCachedIntrospection(token);
           rollout.record('verified');
@@ -221,22 +238,26 @@ export class SupabaseAuthProvider implements AuthProvider {
       'quizball.auth_provider': 'supabase',
     }, async () => {
       try {
-        const { payload } = await jwtVerify(token, keys, {
-          issuer: this.issuer || `${this.baseUrl}/auth/v1`,
-          audience: this.audience || 'authenticated',
-          requiredClaims: ['exp', 'sub'],
-          algorithms: ['ES256', 'RS256'],
+        // One budget for the key download and the session query, so the fallback still answers in time.
+        const { payload, subject } = await withinBudget(JWKS_DEADLINE_MS, async () => {
+          const { payload } = await jwtVerify(token, keys, {
+            issuer: this.issuer || `${this.baseUrl}/auth/v1`,
+            audience: this.audience || 'authenticated',
+            requiredClaims: ['exp', 'sub'],
+            algorithms: ['ES256', 'RS256'],
+          });
+          const subject = payload.sub;
+          if (!subject || typeof subject !== 'string') throw new AuthenticationError('Invalid subject');
+          if (checkSession) {
+            const { sessionActive } = await import('./jwks-session.js');
+            if (!await sessionActive(subject, payload.session_id)) throw new AuthenticationError('Invalid session');
+          }
+          return { payload, subject };
         });
-
         // Match /user provisioning. Never infer a public nickname from OAuth metadata.
-        if (!payload.sub || typeof payload.sub !== 'string') throw new AuthenticationError('Invalid subject');
-        if (checkSession) {
-          const { sessionActive } = await import('./jwks-session.js');
-          if (!await sessionActive(payload.sub, payload.session_id)) throw new AuthenticationError('Invalid session');
-        }
         return {
           provider: 'supabase',
-          subject: payload.sub,
+          subject,
           email: typeof payload.email === 'string' ? payload.email : undefined,
           phoneNumber: normalizeOptionalText(payload.phone),
           phoneVerifiedAt: typeof payload.phone_confirmed_at === 'string' ? payload.phone_confirmed_at : null,
@@ -284,7 +305,7 @@ export class SupabaseAuthProvider implements AuthProvider {
 
     this.introspectionInFlight.set(cacheKey, verification);
     this.shadow.observe(verification, () => {
-      this.shadowKeys ??= createRemoteJWKSet(new URL(`${this.baseUrl}/auth/v1/.well-known/jwks.json`));
+      this.shadowKeys ??= remoteKeys(`${this.baseUrl}/auth/v1/.well-known/jwks.json`);
       return this.verifyWithJwks(token, this.shadowKeys);
     });
     return cloneIdentity(await verification);

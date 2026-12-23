@@ -17,7 +17,8 @@ const idx = (id: string) => c.answers.findIndex((a) => a.id === id);
 describe('Último: a typed footballer name is never another answer\'s typo', () => {
   it('a typo that is someone else\'s exact name is refused; plain typos still count', () => {
     expect(matchAnswer(c, 'Jobo Kellerman', NAMES)).toEqual({ kind: 'none' });
-    expect(matchAnswer(c, 'Jobo Kellerman', null)).toEqual({ kind: 'answer', index: idx('kell') });
+    // Two letters off in a short word is another name, whoever has it.
+    expect(matchAnswer(c, 'Jobo Kellerman', null)).toEqual({ kind: 'none' });
     expect(matchAnswer(c, 'Tamas Varnik', NAMES)).toEqual({ kind: 'none' });
     expect(matchAnswer(c, 'Tomas Varnk', NAMES)).toEqual({ kind: 'answer', index: idx('var') });
     expect(matchAnswer(c, 'Mikael', NAMES)).toEqual({ kind: 'none' });
@@ -30,14 +31,13 @@ describe('Último: a typed footballer name is never another answer\'s typo', () 
   });
 
   it('a typo near a vetoed answer and an answer the release does not know stays ambiguous, never the unknown one', () => {
-    const both: UltimoCategory = { ...c, answers: [...c.answers, answer('jopo', 'Jopo Kellerman')] };
+    const both: UltimoCategory = { ...c, answers: [...c.answers, answer('jodo', 'Jodo Kellerman'), answer('jubo', 'Jubo Kellerman')] };
     expect(matchAnswer(both, 'Jobo Kellerman', null)).toEqual({ kind: 'ambiguous' });
-    expect(matchAnswer(both, 'Jobo Kellerman', NAMES)).toEqual({ kind: 'ambiguous' });
   });
 
-  it('a typo near only answers the release does not know (a club, a country) keeps them, even when it is somebody\'s name', () => {
+  it('in a list of footballers, somebody\'s own name is no slip of an answer the release does not know', () => {
     const unknown: UltimoCategory = { ...c, answers: [...c.answers.slice(0, 3), ...c.answers.slice(4), answer('mikl', 'Mikaell')] };
-    expect(matchAnswer(unknown, 'Mikael', NAMES)).toEqual({ kind: 'answer', index: unknown.answers.length - 1 });
+    expect(matchAnswer(unknown, 'Mikael', NAMES)).toEqual({ kind: 'none' });
   });
 
   it('an alias in the content always stands', () => {

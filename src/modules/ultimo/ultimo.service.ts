@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
-import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
+import { safeGap, type GapSeen, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { createDailyService, type BoardsResponse, type DailyServiceRepo, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import type { TransactionSql } from '../../db/index.js';
@@ -35,6 +35,8 @@ export interface UltimoDeps {
  * move and read the run projected to now, so an expired clock is the category lost to time. A category's list
  * leaves the server only as its names are said, and the rest only once the day is closed by the database clock.
  */
+const GAP_OF: Partial<Record<rules.AnswerResult, GapVerdict>> = { ok: 'accepted', wrong: 'miss', ambiguous: 'ambiguous' };
+
 export function createUltimoService(deps: UltimoDeps) {
   const core = createDailyService<RunState, UltimoRunRow, LeaderboardEntry, IndexedDay, PublicRunState>(
     deps,
@@ -70,9 +72,8 @@ export function createUltimoService(deps: UltimoDeps) {
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const category = categoryOf(s, day);
         const out = rules.answer(s, category, text, now);
-        seen.gap = out.result === 'wrong' || out.result === 'ambiguous'
-          ? safeGap(() => ({ game: 'ultimo', boardKey: category.id, context: revisionOf(category), verdict: out.result === 'wrong' ? 'miss' as const : 'ambiguous' as const, text }))
-          : null;
+        const verdict = GAP_OF[out.result];
+        seen.gap = verdict ? safeGap(() => ({ game: 'ultimo', boardKey: category.id, context: revisionOf(category), verdict, text })) : null;
         return { state: out.state, extra: { result: out.result } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });

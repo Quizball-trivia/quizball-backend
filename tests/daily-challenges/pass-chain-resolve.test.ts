@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
+import { resolvePassChainPlayer as resolve } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { NAMES } from '../footballers/names-fixture.js';
 
 // Invented players only (tests/footballers/names-fixture.ts). Clubs are plain sets of keys here.
 const row = (id: string, aliases: string[], clubs: string[] = []) => ({ id, normalized_aliases: aliases, clubs });
 type Row = ReturnType<typeof row>;
+const resolvePassChainPlayer = (...args: Parameters<typeof resolve<Row>>) => resolve(...args).row;
 const PLAYERS = [
   row('wil-a', ['wilmar'], ['north']),
   row('wil-b', ['wilmar'], ['south']),
@@ -83,5 +84,15 @@ describe('Pass Chain: a name two players share is read against the step', () => 
   it('letters Unicode cannot strip fold on both sides (stored keys kept them)', () => {
     expect(id('Lars Ostergard', {}, null)).toBe('ost-a');
     expect(id('Lars Østergard', {}, null)).toBe('ost-a');
+  });
+});
+
+describe('Pass Chain: why a name was not understood', () => {
+  const why = (text: string, step = {}) => resolve(PLAYERS, text, step, NAMES).why;
+  it('a name two players share asks which one; a first name asks for the surname; anything else is just unknown', () => {
+    expect(why('Wilmar')).toBe('which_one');
+    expect(why('Wilmar', from(['south']))).toBeNull();
+    expect(resolve([row('jor-a', ['joren tavik']), row('jor-b', ['joren malek'])], 'Joren', {}, null).why).toBe('surname_needed');
+    expect(why('Quorvex')).toBeNull();
   });
 });

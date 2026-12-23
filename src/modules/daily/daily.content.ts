@@ -1,3 +1,5 @@
+import { contentFreshness, type ContentFreshness } from '../../core/content-freshness.js';
+
 export interface ContentSource<Row> {
   /** Changes whenever the days table changes (a seed); cheap enough to ask every few seconds. */
   fingerprint(): Promise<string>;
@@ -23,10 +25,11 @@ export interface ContentStore<Day> {
 export function createDailyContentStore<Row extends { day: string }, Day>(
   source: ContentSource<Row>,
   index: (row: Row) => Day | null,
-  opts: { refreshMs: number; now: () => number; log: ContentLog; label: string },
+  opts: { refreshMs: number; now: () => number; log: ContentLog; label: string; freshness?: ContentFreshness },
 ): ContentStore<Day> {
   let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number } | null = null;
   let inflight: Promise<ReadonlyMap<string, Day>> | null = null;
+  const freshness = opts.freshness ?? contentFreshness;
 
   async function refresh(): Promise<ReadonlyMap<string, Day>> {
     const fingerprint = await source.fingerprint();
@@ -44,10 +47,22 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
     return days;
   }
 
+  async function tracked(): Promise<ReadonlyMap<string, Day>> {
+    freshness.started(opts.label);
+    try {
+      const days = await refresh();
+      freshness.succeeded(opts.label);
+      return days;
+    } catch (error) {
+      freshness.failed(opts.label);
+      throw error;
+    }
+  }
+
   return {
     async get() {
       if (cached && opts.now() - cached.checkedAt < opts.refreshMs) return cached.index;
-      inflight ??= refresh().finally(() => { inflight = null; });
+      inflight ??= tracked().finally(() => { inflight = null; });
       try {
         return await inflight;
       } catch (error) {

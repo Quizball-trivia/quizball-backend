@@ -61,7 +61,7 @@ const tenableBotPolicy: BotPolicy<TenableState, TenableContent, TenableCommand> 
     }
     // A miss: mostly a wrong name said out loud, sometimes the clock.
     if (wrongRoll < 0.7) {
-      const onList = new Set(list.slots.map((s) => s.eid));
+      const onList = new Set(list.slots.flatMap((s) => [s.eid, ...(s.also ?? [])]));
       const prefix = WRONG_PREFIXES[Math.floor(pickAt * WRONG_PREFIXES.length)];
       const wrong = directory.suggest(prefix, 8).filter((s) => !onList.has(s.eid));
       const chosen = wrong[Math.floor(rand() * wrong.length)];

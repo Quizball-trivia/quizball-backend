@@ -18,11 +18,15 @@ const FLUSH_JITTER_MS = 5_000;
 export const OPEN_PER_BOARD = 2_000;
 /** Rows the whole table may hold (planner estimate) before new texts stop being admitted anywhere. */
 export const TABLE_CEILING = 300_000;
+/** Of the answers a game accepted, this share is kept, in a table of their own with its own ceiling (planner estimate). */
+const ACCEPTED_SHARE = 0.1;
+const ACCEPTED_CEILING = 50_000;
 const SHUTDOWN_DRAIN_MS = 2_000;
 const STATS_MS = 60_000;
 const SAMPLES_PER_LOCALE = LIMITS.samplesPerLocale;
 
 const buffer = new GapBuffer();
+const accepted = new GapBuffer(500);
 let timer: ReturnType<typeof setTimeout> | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let flushing: Promise<void> | null = null;
@@ -30,6 +34,7 @@ let stopped = false;
 let flushedRows = 0;
 let failedRows = 0;
 let quotaRows = 0;
+let fullChunks = 0;
 let aborted = false;
 
 function schedule(): void {
@@ -45,6 +50,8 @@ function schedule(): void {
       if (stats.recorded || stats.dropped || failedRows || quotaRows) {
         logger.info({ ...stats, flushed: flushedRows, failed: failedRows, overQuota: quotaRows }, 'Content gaps recorder');
       }
+      if (fullChunks > 0) logger.error({ ceiling: TABLE_CEILING }, 'Content gaps table is full: new refused texts are not kept');
+      fullChunks = 0;
       flushedRows = 0;
       failedRows = 0;
       quotaRows = 0;
@@ -87,6 +94,7 @@ async function writeChunk(rows: GapRow[]): Promise<number> {
              ) x) AS n
       FROM jsonb_to_recordset(${boardSet}) AS b(game text, board_key text)
     `;
+    if (tableFull) fullChunks += 1;
     const left = new Map(used.map((u) => [boardOf(u), tableFull ? 0 : OPEN_PER_BOARD - u.n]));
     const existing = new Set((await tx<Array<{ game: string; board_key: string; context_fp: string; verdict: string; norm: string }>>`
       SELECT g.game, g.board_key, g.context_fp, g.verdict, g.norm
@@ -142,15 +150,42 @@ async function writeChunk(rows: GapRow[]): Promise<number> {
   return refused;
 }
 
+/** Rows come sorted by key, so two servers writing the same ones lock them in one order. */
+async function writeAccepted(rows: GapRow[]): Promise<number> {
+  const records = rows.map((r) => {
+    const [locale, typings] = Object.entries(r.samples)[0] ?? ['xx', [r.norm]];
+    return { ...toRecord(r), locale, typed: typings[0] };
+  });
+  return sql.begin(async (raw) => {
+    const tx = exec(raw);
+    await tx.unsafe(`SET LOCAL statement_timeout = 3000`);
+    await tx.unsafe(`SET LOCAL lock_timeout = 500`);
+    const [size] = await tx<Array<{ rows: string }>>`SELECT GREATEST(reltuples, 0)::bigint AS rows FROM pg_class WHERE oid = 'public.accepted_answer_samples'::regclass`;
+    if (Number(size?.rows ?? 0) >= ACCEPTED_CEILING) return 0;
+    await tx`
+      INSERT INTO accepted_answer_samples AS a (game, mode, board_key, context_fp, norm, typed, locale, resolved_id, count)
+      SELECT t.game, t.mode, t.board_key, t.context_fp, t.norm, t.typed, t.locale, t.resolved_id, t.n
+      FROM jsonb_to_recordset(${tx.json(records as never)})
+        AS t(game text, mode text, board_key text, context_fp text, norm text, typed text, locale text, resolved_id text, n int)
+      ON CONFLICT (game, board_key, context_fp, norm) DO UPDATE SET count = a.count + EXCLUDED.count, last_seen = now()
+    `;
+    return 0;
+  });
+}
+
 async function runFlush(): Promise<void> {
-  const rows = buffer.drain();
-  for (const chunk of chunkRows(rows)) {
+  // The gaps first: at shutdown time may run out.
+  const chunks = [
+    ...chunkRows(buffer.drain()).map((chunk) => ({ chunk, write: writeChunk })),
+    ...chunkRows(accepted.drain()).map((chunk) => ({ chunk, write: writeAccepted })),
+  ];
+  for (const { chunk, write } of chunks) {
     if (aborted) {
       failedRows += chunk.length;
       continue;
     }
     try {
-      quotaRows += await writeChunk(chunk);
+      quotaRows += await write(chunk);
       flushedRows += chunk.length;
     } catch (error) {
       failedRows += chunk.length;
@@ -169,8 +204,10 @@ export const contentGaps = {
   /** Never throws and never waits: a bad or overflowing observation is simply not kept. */
   record(observation: GapObservation): void {
     if (stopped) return;
+    const sampled = observation.verdict === 'accepted';
+    if (sampled && Math.random() >= ACCEPTED_SHARE) return;
     try {
-      buffer.add(observation);
+      (sampled ? accepted : buffer).add(observation);
       schedule();
     } catch (error) {
       logger.warn({ err: error }, 'Content gaps record failed');
@@ -202,4 +239,4 @@ export async function stopContentGapsRecorder(): Promise<void> {
 }
 
 /** Tests only. */
-export const __test = { buffer, flush, writeChunk, reset: () => { stopped = false; aborted = false; buffer.drain(); buffer.takeStats(); } };
+export const __test = { buffer, flush, writeChunk, reset: () => { stopped = false; aborted = false; buffer.drain(); accepted.drain(); buffer.takeStats(); } };

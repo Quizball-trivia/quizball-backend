@@ -62,6 +62,7 @@ import { startDailyAttemptSweeper, stopDailyAttemptSweeper } from './modules/dai
 import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
+import { startContentFreshnessCheck } from './core/content-freshness.js';
 import { logger } from './core/logger.js';
 import { shutdownLokiLogStream } from './core/loki.js';
 import { shutdownTelemetry } from './core/otel.js';
@@ -243,6 +244,7 @@ const dbWatchdog = new DbWatchdog({
 if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
+startContentFreshnessCheck();
 
 // Graceful shutdown: hand the players over, let local work run out, then close from the outside in.
 // scripts/chaos/deploy-handover.ts plays a deploy against real servers.

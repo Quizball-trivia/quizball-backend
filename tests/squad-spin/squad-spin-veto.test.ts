@@ -23,10 +23,9 @@ describe('Squad Spin: footballer names', () => {
   it('a name the footballer release gives a valid answer counts', () => {
     expect(resolve('Benn Dak', [{ id: 'dak-a', name_en: 'Benn Gallo-Dak' }])).toBe('dak-a');
     expect(resolve('Benn Dak', [{ id: 'var-a', name_en: 'Tomas Varnik' }])).toBeNull();
-    // Also somebody else's own name: not credited.
-    expect(resolve('Maelo', [{ id: 'mae-a', name_en: 'Rui Pando' }])).toBeNull();
-    // …nor through a typo of another valid answer.
-    expect(resolve('Maelo', [{ id: 'mae-a', name_en: 'Rui Pando' }, { id: 'x', name_en: 'Maela' }])).toBeNull();
+    // Also the own name of somebody hardly known: it is still his. Never a typo of another valid answer.
+    expect(resolve('Maelo', [{ id: 'mae-a', name_en: 'Rui Pando' }])).toBe('mae-a');
+    expect(resolve('Maelo', [{ id: 'x', name_en: 'Maela' }])).toBeNull();
     // A letter of another script is never dropped to leave a name behind.
     expect(resolve('Саро Velmar', [{ id: 'vel-a', name_en: 'Taro Velmar' }])).toBeNull();
   });

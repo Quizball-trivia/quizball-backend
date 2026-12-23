@@ -29,12 +29,14 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
  * CALIBRATION_PRIOR_STRENGTH observations), clamps to a sane band, never lets
  * the accuracy drift more than CALIBRATION_MAX_DRIFT_BELOW_PRIOR_BP under the
  * prior, and lets it fall by at most CALIBRATION_MAX_DAILY_DROP_BP per snapshot.
- * Steps are then priced PRICING_SKILL_GAP_BP above the measured accuracy.
+ * Steps are then priced PRICING_SKILL_GAP_BP above the measured accuracy, plus the
+ * price lift of the answer lists that grew since (squad_spin_list_loads).
  * Deterministic and pure so the pricing invariants are unit-testable.
  */
 export function computeCalibration(
   observations: readonly TierObservation[],
   previous: Pick<SquadSpinCalibrationRow, 'accuracy_bp'> | null,
+  priceLift: Partial<Record<SquadSpinTier, number>> = {},
 ): { accuracy: Record<SquadSpinTier, number>; steps: StepsSnapshot; samples: Record<SquadSpinTier, number> } {
   const byTier = new Map(observations.map((row) => [row.tier, row]));
   const accuracy = {} as Record<SquadSpinTier, number>;
@@ -51,7 +53,7 @@ export function computeCalibration(
   }
   const seasoned = SQUAD_SPIN_TIERS.every((tier) => samples[tier] >= LAUNCH_HAIRCUT_MIN_SAMPLES);
   const margin = seasoned ? MARGIN_BP : Math.floor((MARGIN_BP * LAUNCH_HAIRCUT_BP) / 10_000);
-  const priced = (tier: SquadSpinTier) => fairStepBp(Math.min(PRICING_MAX_ACCURACY_BP, accuracy[tier] + PRICING_SKILL_GAP_BP));
+  const priced = (tier: SquadSpinTier) => fairStepBp(Math.min(PRICING_MAX_ACCURACY_BP, accuracy[tier] + PRICING_SKILL_GAP_BP + (priceLift[tier] ?? 0)));
   const steps: StepsSnapshot = { t3e: priced('t3e'), t3m: priced('t3m'), t4: priced('t4'), t5: priced('t5'), margin };
   return { accuracy, steps, samples };
 }
@@ -71,7 +73,7 @@ export async function ensureDailyCalibration(tx: TransactionSql): Promise<SquadS
   const day = await squadSpinRepo.getDatabaseDay(tx);
   const previous = await squadSpinRepo.getLatestCalibrationBefore(tx, day);
   const observations = await squadSpinRepo.getHumanTierObservations(tx);
-  const computed = computeCalibration(observations, previous);
+  const computed = computeCalibration(observations, previous, await squadSpinRepo.getListPriceLift(tx));
   const row = await squadSpinRepo.insertCalibration(tx, { publicationDay: day, ...computed, rulesVersion: CALIBRATION_RULES_VERSION });
   logger.info({ day, accuracy: computed.accuracy, steps: computed.steps, samples: computed.samples }, 'squad-spin daily calibration published');
   return row;

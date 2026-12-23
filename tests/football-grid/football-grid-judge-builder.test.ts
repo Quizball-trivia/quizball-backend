@@ -14,6 +14,7 @@ import {
   semanticLabel,
   type CriterionRow,
 } from '../../src/modules/football-grid/football-grid-judge-builder.js';
+import { takenBackRecords, teammateFactProblem } from '../../src/modules/football-grid/football-grid-judge-builder.js';
 import { canonicalFootballGridBoardChecksum } from '../../src/modules/football-grid/football-grid.content-validator.js';
 import { assertFootballGridSoloTicket, signFootballGridSoloTicket } from '../../src/modules/football-grid/football-grid-solo.service.js';
 import { judgeVersionFor, newState, pinJudgeVersion, kickOff, miss } from '../../src/modules/grid-daily/grid-daily.rules.js';
@@ -179,5 +180,66 @@ describe('pins outside a match row', () => {
     expect(legacy.jv).toBeUndefined();
     expect(judgeVersionFor(legacy, versionId)).toBeNull();
     expect(miss(pinJudgeVersion(legacy, null), 1, 3).jv).toBeNull();
+  });
+});
+
+describe('teammate facts', () => {
+  const needsSeason = 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
+  const fact = (detail: string) => ({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate', evidence: [{ source: 'career-db', detail }] });
+  it.each([
+    'shared 2 club season(s), e.g. club 91 in 2003',
+    'both at Vesper Athletic 2011-2013, 25+ league games each',
+    'shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/vesper-lumen',
+    'shared training on 2011-08-04 for club Vesper Athletic, https://news.example.com/open-day',
+    'shared squad on 2011-08-04 for club Vesper Athletic, https://news.example.com/tour',
+  ])('takes a season both played in, or a dated day together: %s', (detail) => {
+    expect(teammateFactProblem(fact(detail))).toBeNull();
+  });
+  it.each([
+    'both at Vesper Athletic 2015-15 (other=Q1)', 'both at Vesper Athletic 2015-2015, 25+ league games each', 'both at Vesper Athletic 2017-2015, 25+ league games each',
+    'both at Vesper Athletic 2011-2013', 'left Vesper Athletic in 2015; joined in 2015', 'shared 0 club season(s), e.g. club 91 in 2015',
+    'never shared 1 club season(s), e.g. club 91 in 2015', 'web check: was a club teammate of Ivo Quill AND played for Lumen: both were there in 2015', 'web check: they never shared a season in 2014–15', '',
+    'shared friendly in 2011 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic', 'shared friendly on 2011-02-31 for club Vesper Athletic, https://news.example.com/a',
+    'shared friendly on 2011-08-04 at Vesper, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, but one was away, https://news.example.com/a',
+    'shared friendly on 2099-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 0000-01-01 for club Vesper Athletic, https://news.example.com/a', 'shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/',
+    ...['Vesper national team', 'Vesper U19', 'Vesper Under-21', 'Vesper Legends', 'Vesper against Lumen', ' '].map((club) => `shared friendly on 2011-08-04 for club ${club}, https://news.example.com/a`),
+    'shared summer on 2011-08-04 for club Vesper Athletic, https://news.example.com/a', 'never shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/a',
+  ])('refuses years that only touch: %s', (detail) => {
+    expect(teammateFactProblem(fact(detail))).toBe(needsSeason);
+  });
+  it('refuses a fact without evidence', () => {
+    expect(teammateFactProblem({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate' })).toBe(needsSeason);
+  });
+  it.each([['club:vesper', 'teammate'], ['teammate:b', 'club'], ['teammate-b', 'teammate'], ['teammate:', 'teammate'], ['teammate-b', 'club']])('refuses a key and family that do not fit: %s, %s', (criterion_key, family) => {
+    expect(teammateFactProblem({ ...fact('shared 2 club season(s), e.g. club 91 in 2003'), criterion_key, family })).toMatch(/does not fit/);
+  });
+  it('refuses a key that stands for another kind of clue, and leaves other clues alone', () => {
+    expect(teammateFactProblem(fact('shared 2 club season(s), e.g. club 91 in 2003'), 'club')).toMatch(/does not fit/);
+    expect(teammateFactProblem({ player_id: 'a', criterion_key: 'club:vesper', family: 'club' })).toBeNull();
+  });
+  it('refuses a footballer as his own teammate', () => {
+    expect(teammateFactProblem({ ...fact('shared 2 club season(s), e.g. club 91 in 2003'), player_id: 'b' })).toMatch(/his own teammate/);
+  });
+  it('is applied by a full build too, which can still take one away', () => {
+    const keys = new Map([['teammate:b', 'teammate|same-club-season|teammate:b|v1']]);
+    expect(routeFact(fact('both at Vesper Athletic 2015-15'), keys)).toEqual({ kind: 'refused', reason: needsSeason });
+    expect(routeFact(fact('shared 2 club season(s), e.g. club 91 in 2003'), keys)).toMatchObject({ kind: 'definition' });
+    expect(routeFact({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate', op: 'retract' }, keys)).toMatchObject({ kind: 'definition' });
+  });
+});
+
+describe('answers taken back', () => {
+  it('follows the footballer when his record changes', () => {
+    expect(takenBackRecords('a', new Map(), new Map())).toEqual({ all: ['a'], keep: ['a'] });
+    // a stub that is now identified as b
+    expect(takenBackRecords('s', new Map(), new Map([['s', 'b']]))).toEqual({ all: ['s', 'b'], keep: ['b'] });
+    // a build without the identity file: the stub stands alone again
+    expect(takenBackRecords('b', new Map([['s', 'b']]), new Map())).toEqual({ all: ['b', 's'], keep: ['b', 's'] });
+    // the stub moved from a to b
+    expect(takenBackRecords('a', new Map([['s', 'a']]), new Map([['s', 'b']]))).toEqual({ all: ['a', 's', 'b'], keep: ['a', 'b'] });
+    // and b already had a stub of its own, which now stands alone
+    const chain = takenBackRecords('a', new Map([['s', 'a'], ['t', 'b']]), new Map([['s', 'b']]));
+    expect(chain.all.sort()).toEqual(['a', 'b', 's', 't']);
+    expect(chain.keep.sort()).toEqual(['a', 'b', 't']);
   });
 });

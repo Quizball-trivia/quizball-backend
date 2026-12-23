@@ -150,7 +150,7 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
    * Per question of a completed match, each seat's own first answer (no helpline that changes the choice): the runtime
    * adds the humans' to how the crowd answers it (room.item-crowd), which computer players answer from.
    */
-  itemAnswers?(state: State): SeatItemAnswer[];
+  itemAnswers?(state: State, content: Content): SeatItemAnswer[];
   /**
    * Season 3 badge evidence per seat for a completed match (feats, per-category questions faced); null when the match
    * cannot earn (not ended on the score, or its accounting is incomplete). The runtime records it once, at completion.

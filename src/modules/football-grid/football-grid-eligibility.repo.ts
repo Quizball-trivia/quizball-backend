@@ -1,5 +1,9 @@
 import { sql, type TransactionSql } from '../../db/index.js';
+import { LITTLE_KNOWN } from './football-grid.answer-resolver.js';
 import type { FootballGridAliasRecord } from './football-grid.types.js';
+
+/** Once valued at this much, a footballer is well known whatever a version holds of him. */
+const STAR_VALUE_EUR = 25_000_000;
 
 export type FootballGridJudgeSurface = 'online' | 'solo' | 'daily';
 export type FootballGridJudgeVersionStatus = 'building' | 'ready' | 'active' | 'revoked';
@@ -183,6 +187,20 @@ export const footballGridEligibilityRepo = {
        ORDER BY football_player_id, normalized_name LIMIT ${limit}
     `;
     return rows.map((row) => ({ playerId: row.football_player_id, normalized: row.normalized_name }));
+  },
+
+  /**
+   * How well known each footballer of a version is: how many facts (clubs, trophies, teammates…) it holds of him, and
+   * never little known when he was once valued as a star (a young one has few facts yet).
+   */
+  async getRenown(versionId: string): Promise<Map<string, number>> {
+    const rows = await sql<Array<{ id: string; renown: number }>>`
+      SELECT coalesce(facts.id, star.id) AS id, greatest(coalesce(facts.n, 0), CASE WHEN star.id IS NULL THEN 0 ELSE ${LITTLE_KNOWN + 1}::int END) AS renown
+        FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
+               WHERE judge_version_id = ${versionId} GROUP BY football_player_id) facts
+        FULL JOIN (SELECT id FROM football_players WHERE peak_value_eur >= ${STAR_VALUE_EUR}) star ON star.id = facts.id
+    `;
+    return new Map(rows.map((row) => [row.id, row.renown]));
   },
 
   /**

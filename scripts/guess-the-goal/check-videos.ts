@@ -6,7 +6,7 @@
  * video on youtube.com but block it in embeds, which renders as
  * "Video unavailable" in the app.
  *
- *   YOUTUBE_API_KEY=... npx tsx scripts/guess-the-goal/check-videos.ts
+ *   YOUTUBE_API_KEY=... npx tsx scripts/guess-the-goal/check-videos.ts --dir <folder>
  *
  * Uses the YouTube Data API (videos.list part=status → status.embeddable).
  * Unauthenticated fallbacks (innertube, embed-page scraping) proved unreliable
@@ -18,10 +18,10 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import postgres from 'postgres';
+import { contentDir } from './content-dir.js';
 
 // --db: audit the LIVE published pool instead of goal-videos.json. Keyless —
 // YouTube's oEmbed endpoint answers 200 for embeddable+existing, 401/403 when
@@ -96,9 +96,8 @@ if (!apiKey) {
   process.exit(1);
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
 const links: Record<string, string | null> = JSON.parse(
-  readFileSync(join(here, 'goal-videos.json'), 'utf8')
+  readFileSync(join(contentDir(), 'goal-videos.json'), 'utf8')
 );
 
 function videoId(url: string): string | null {

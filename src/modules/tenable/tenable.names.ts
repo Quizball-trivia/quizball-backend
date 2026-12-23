@@ -56,7 +56,8 @@ export function shows(directory: Directory, eid: string, name: string): boolean 
 /**
  * The name to show for an entity in a language, from memory only (callers may hold a transaction or a match lock):
  * Russian from the release's Russian names, Greek from its Greek names when it has them, pt/de/fr/el/it/es club and nation
- * names from tenable_display_names when the release accepts them (see `shows`); anything else is the release's own name.
+ * names from tenable_display_names when the release accepts them (see `shows`); anything else is the release's own name,
+ * or the English row that corrects it ("Norlandish" → "Norland": a release cannot be edited).
  * `greekNames: false` is a Greek daily run started before Greek names existed: it keeps the names it started with.
  */
 export function shownName(directory: Directory, eid: string, locale: string | undefined, { greekNames = true }: { greekNames?: boolean } = {}): string | null {
@@ -64,17 +65,20 @@ export function shownName(directory: Directory, eid: string, locale: string | un
   const own = directory.entity(eid)?.name ?? null;
   if (locale === 'ar' && directory.arabic) return directory.arabic.entity(eid)?.name ?? own;
   if (locale === 'el' && greekNames && directory.greek) return directory.greek.entity(eid)?.name ?? own;
-  if (own === null || !isNameLocale(locale) || !ALIAS_KINDS.has(directory.kind)) return own;
+  if (own === null || !ALIAS_KINDS.has(directory.kind)) return own;
+  return (isNameLocale(locale) ? storedName(directory, eid, locale, greekNames) : null) ?? storedName(directory, eid, 'en') ?? own;
+}
+
+function storedName(directory: Directory, eid: string, locale: NameLocale | 'en', greekNames = true): string | null {
   const local = loaded?.get(`${locale}:${directory.kind}:${eid}`);
-  if (!local || local === own) return own;
   // Before the release had Greek names a Greek-letter name was never read as anyone, so never shown.
-  if (!greekNames && directory.greek && isGreekText(local)) return own;
+  if (!local || (!greekNames && directory.greek && isGreekText(local))) return null;
   let memo = verdicts.get(directory);
   if (!memo) verdicts.set(directory, (memo = new Map()));
   const key = `${locale}:${eid}:${local}`;
   let ok = memo.get(key);
   if (ok === undefined) memo.set(key, (ok = shows(directory, eid, local)));
-  return ok ? local : own;
+  return ok ? local : null;
 }
 
 /** Tests only. */

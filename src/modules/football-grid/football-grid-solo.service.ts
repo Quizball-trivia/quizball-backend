@@ -19,6 +19,8 @@ import {
 } from './football-grid-options.js';
 import { footballGridRepo } from './football-grid.repo.js';
 import { footballGridJudge, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { sql } from '../../db/index.js';
+import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { getAliasesByPlayerForRelease } from './football-grid.service.js';
 import type {
   FootballGridAliasRecord,
@@ -48,6 +50,7 @@ export interface SoloBoardContent {
   revision?: string;
   /** Versioned content: folded duplicate records (stub id -> canonical record). */
   canonicalOf?: ReadonlyMap<string, string>;
+  renown?: ReadonlyMap<string, number>;
 }
 
 /** The shared judge's board in the shape solo and daily read; nothing is carried, the version is the whole truth. */
@@ -64,6 +67,7 @@ export function soloContentFromJudgedBoard(board: FootballGridJudgedBoard): Solo
     boardPlayers: board.boardPlayers,
     revision: board.checksum,
     canonicalOf: board.canonicalOf,
+    renown: board.renown,
   };
 }
 
@@ -213,6 +217,8 @@ export function resolveInCell(
     usedPlayerIds,
     boardPlayerNames: content.boardPlayerNames,
     universe: content.universe,
+    renown: content.renown,
+    squareDecidesSlips: true,
     validPlayerNames: cellPlayerIds.flatMap((id) => {
       const names = content.namesById.get(id);
       return names ? [{ playerId: id, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];
@@ -364,8 +370,8 @@ export const footballGridSoloService = {
    * Server-side only (never sent to a client: it would say which footballers are on the board): what a refused name
    * was, for a "that was right" report. Null when the cell accepts the name after all, or it could be several.
    */
-  async refusal(input: { boardId: string; cellIndex: number; text: string; judgeVersionId?: string | null }): Promise<{ recognizedPlayerId: string | null } | null> {
-    const resolved = resolveInCell(await contentFor(input.boardId, input.judgeVersionId), input.cellIndex, input.text);
+  async refusal(input: { boardId: string; cellIndex: number; text: string; usedPlayerIds?: readonly string[]; judgeVersionId?: string | null }): Promise<{ recognizedPlayerId: string | null } | null> {
+    const resolved = resolveInCell(await contentFor(input.boardId, input.judgeVersionId), input.cellIndex, input.text, input.usedPlayerIds);
     if (resolved.outcome !== 'wrong') return null;
     const { reason, candidateCount, candidatePlayerIds } = resolved.diagnostics;
     return { recognizedPlayerId: reason === 'recognized_not_in_cell' && candidateCount === 1 ? candidatePlayerIds[0] ?? null : null };
@@ -398,8 +404,17 @@ export const footballGridSoloService = {
    * the pool online matches use); the daily grid shows them for a day that has closed, whose board is its own.
    */
   async samples(boardId: string, perCell = 3): Promise<Array<{ cellIndex: number; players: FootballGridSoloPlayer[] }>> {
-    await boardContent(boardId);
-    const players = await getFootballGridBoardPlayers(boardId);
+    // The answers in use once they judge every daily run and cover the board; while some runs are still judged by the
+    // board's own list (a partial rollout or a rollback), that list. The review is one public page for everyone.
+    const judging = (await footballGridEligibilityRepo.getRollout()).daily >= 100;
+    const versionId = judging ? await footballGridEligibilityRepo.getActiveVersionForBoard(sql, boardId, false) : null;
+    const judged = versionId ? await footballGridJudge.getBoardAnswers(boardId, versionId) : null;
+    let players: FootballGridBoardPlayers;
+    if (judged) players = judged;
+    else {
+      await boardContent(boardId);
+      players = await getFootballGridBoardPlayers(boardId);
+    }
     return Array.from({ length: 9 }, (_, cellIndex) => ({
       cellIndex,
       players: (players.get(cellIndex) ?? []).slice(0, perCell).map((player) => ({

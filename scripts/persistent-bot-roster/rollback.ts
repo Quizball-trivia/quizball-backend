@@ -30,6 +30,7 @@ import type { SqlLike, Tx } from './db-types.js';
 import type { RosterManifest } from './manifest.js';
 import { rosterDigest, sha256 } from './manifest.js';
 import type { RosterPatterns } from './patterns.js';
+import { readNamePools } from './pools.js';
 import { generateRoster, normalizeForExclusion } from './roster.js';
 
 function argVal(flag: string): string | undefined {
@@ -194,7 +195,7 @@ export function expectedNicknames(manifestPath: string, patternsPath: string): {
     throw new Error('patterns.json does not match manifest.patternsSha256; refusing.');
   }
   const patterns = JSON.parse(patternsRaw) as RosterPatterns;
-  const bots = generateRoster({ seed: manifest.seed, count: manifest.count, patterns });
+  const bots = generateRoster({ seed: manifest.seed, count: manifest.count, patterns, names: readNamePools(patternsPath) });
   if (rosterDigest(bots) !== manifest.rosterSha256) {
     throw new Error('regenerated roster does not match manifest.rosterSha256; refusing.');
   }

@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
-import { resolveFootballGridAnswer, type FootballGridPlayerNameRecord } from './football-grid.answer-resolver.js';
+import { resolveFootballGridAnswer, type FootballGridNameUniverse, type FootballGridPlayerNameRecord } from './football-grid.answer-resolver.js';
 
 /** A name a player typed in a square, the square named by its row and column keys. */
 export interface TypedName { row: string; column: string; text: string; n: number; kind: 'accepted' | 'refused' }
@@ -14,18 +14,21 @@ export interface VersionChanges { changed: string[]; renamed: string[] }
 export interface SquareJudgeGuard extends VersionChanges { before: SquareReader }
 
 /**
- * How a typed name reads in its square: the footballer it is credited to and how many footballers of the square it could
- * name; false when it is not accepted, null when unknown.
+ * How a typed name reads in its square: the footballer it is credited to, how many footballers of the square it could
+ * name and which (null when the resolver's list was cut short before all of them), and whether the text is one of his
+ * spellings whole; false when not accepted, null when unknown.
  */
-export interface SquareReading { id: string; cellCount: number }
+export interface SquareReading { id: string; cellCount: number; cell: string[] | null; whole: boolean }
 export type SquareReader = (typed: Pick<TypedName, 'row' | 'column' | 'text'>) => SquareReading | false | null;
 
 /**
  * Judges typed names under one version by the two conditions of their square, with the game's own resolver. Null when
  * the version does not know a condition. The typed names do not say which board they were on, nor which footballers
  * were played already, so with `guard` a name the base version accepted counts as lost (stricter than the game) when
- * it now credits another footballer, when a footballer the night changed, other than the one it credited, has that
- * name or one near it, or when that footballer was renamed and the name is not one of his spellings exactly.
+ * it now credits another footballer or names other footballers of the square, when a footballer the night changed,
+ * other than the one it credited, has that name or (for a name read only with a typo) one near it, unless the name reads
+ * without typos to the same footballers of the square as before, or when that footballer was renamed and the name is
+ * not one of his spellings exactly.
  */
 export async function footballGridSquareJudge(versionId: string, guard?: SquareJudgeGuard): Promise<(typed: Pick<TypedName, 'row' | 'column' | 'text'>) => boolean | null> {
   const read = await footballGridSquareReader(versionId, guard);
@@ -95,7 +98,25 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
   let last: {
     key: string; ids: string[]; board: string[]; names: FootballGridPlayerNameRecord[]; boardNames: FootballGridPlayerNameRecord[];
     aliases: NonNullable<ReturnType<typeof data.aliasesByPlayer.get>>;
+    own?: { aliases: NonNullable<ReturnType<typeof data.aliasesByPlayer.get>>; universe: FootballGridNameUniverse };
   } | null = null;
+  // The square's footballers a name reads as, read among the square's names alone (no typos, no shortened reading): the
+  // full read credited one of them at the first fidelity anything matched, so the same fidelity matches here, and only them.
+  const ownCell = (square: NonNullable<typeof last>, text: string, count: number): string[] | null => {
+    if (!square.own) {
+      const members = new Set(square.ids);
+      square.own = {
+        aliases: square.ids.flatMap((id) => data.aliasesByPlayer.get(id) ?? []),
+        universe: { holders: (key) => data.universe.holders(key).filter((holder) => members.has(holder.playerId)), pending: () => false },
+      };
+    }
+    const own = resolveFootballGridAnswer({
+      submittedText: text, aliases: square.own.aliases, validPlayerIds: square.ids, boardPlayerIds: square.ids, usedPlayerIds: [],
+      validPlayerNames: square.names, boardPlayerNames: square.names, universe: square.own.universe, exactOnly: true,
+    });
+    const ids = own.diagnostics.candidatePlayerIds;
+    return own.diagnostics.candidatesTruncated || ids.length !== count ? null : [...ids].sort();
+  };
   return (typed) => {
     const { row, column, text } = typed;
     const key = `${row}|${column}`;
@@ -118,7 +139,12 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     const result = resolve(false);
     if (result.outcome !== 'correct') return false;
     const credited = result.playerId!;
-    const reading = { id: credited, cellCount: result.diagnostics.cellCandidateCount ?? 1 };
+    const cellCount = result.diagnostics.cellCandidateCount ?? 1;
+    // The resolver lists 20 candidates at most, the whole board's: the square's are all there when as many as it counted.
+    const listed = result.diagnostics.candidatePlayerIds.filter((id) => square!.ids.includes(id));
+    const cell = cellCount === 1 ? [credited] : listed.length === cellCount ? listed.sort() : ownCell(square, text, cellCount);
+    const ownSpelling = (data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput);
+    const reading: SquareReading = { id: credited, cellCount, cell, whole: ownSpelling };
     if (!guard) return reading;
     // Only a name the base version accepted can be lost; one it refused is counted as the new version reads it.
     const was = guard.before(typed);
@@ -128,13 +154,19 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     // of them was played already, may have changed.
     if (was.cellCount !== reading.cellCount) return false;
     // A Russian name of three words or more is also read without its middle name, and only the winning reading's count
-    // is known: unless it is one of his spellings whole, a night that changed anyone may have changed it.
-    const ownSpelling = (data.aliasesByPlayer.get(credited) ?? []).some((alias) => alias.normalizedAlias === result.normalizedInput);
-    if (aroundIds.length > 0 && !ownSpelling && /\p{Script=Cyrillic}/u.test(result.normalizedInput) && result.normalizedInput.split(' ').length >= 3) return false;
+    // is known: unless it was and is one of his spellings whole, a night that changed anyone may have changed it.
+    const middleName = /\p{Script=Cyrillic}/u.test(result.normalizedInput) && result.normalizedInput.split(' ').length >= 3;
+    if (aroundIds.length > 0 && middleName && !(ownSpelling && was.whole)) return false;
     // His name was replaced: only a spelling he still has, whole as typed, is sure to read the same on any board.
     if (renamed.has(credited) && !ownSpelling) return false;
     const plain = resolve(true);
     const typo = !(plain.outcome === 'correct' && plain.playerId === credited);
+    const sameCell = was.cell !== null && reading.cell !== null
+      && [...new Set(was.cell.map(canonicalId))].sort().join() === reading.cell.join();
+    // Read without typos it names the same footballers of the square as before, with every changed footballer on the
+    // board: one outside the square cannot take it. Only a slip can land on a changed footballer's spelling instead.
+    // A name also read without its middle name reports one reading's footballers only, so it is never let through here.
+    if (!typo && sameCell && !middleName) return reading;
     return nearChanged(text, credited, !typo) ? false : reading;
   };
 }

@@ -9,8 +9,8 @@
  *   rollback   deletes the batch entirely (its burn-in matches, then the users; every other row cascades). Only while
  *              staged, only the receipt's ids, and only if no bot ever met anyone outside the batch.
  *
- *   DATABASE_URL=<target> npx tsx scripts/persistent-bot-roster/locale-batch.ts activate --batch loc-20261206
- *   DATABASE_URL=<target> npx tsx scripts/persistent-bot-roster/locale-batch.ts rollback --receipt out-locales/receipt-<env>-loc-20261206.json
+ *   DATABASE_URL=<target> npx tsx scripts/persistent-bot-roster/locale-batch.ts activate --batch <id>
+ *   DATABASE_URL=<target> npx tsx scripts/persistent-bot-roster/locale-batch.ts rollback --receipt out-locales/receipt-<env>-<id>.json
  */
 
 import { createHash } from 'node:crypto';

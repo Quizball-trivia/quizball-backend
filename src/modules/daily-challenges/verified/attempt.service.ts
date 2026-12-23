@@ -18,6 +18,9 @@ import { dailyChallengesRepo } from '../daily-challenges.repo.js';
 import { dailyChallengesService } from '../daily-challenges.service.js';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
 import { verifiedDailies } from './flag.js';
+import { contentGaps } from '../../content-gaps/content-gaps.recorder.js';
+import { revisionOf } from '../../content-gaps/content-gaps.context.js';
+import { safeGap, type GapSeen } from '../../content-gaps/content-gaps.buffer.js';
 import { UNTIMED_CAP_S, headerOf, rulesFor, type AttemptRules, type EndCause, type ItemStateBase } from './attempt.rules.js';
 
 /** A step sent before the deadline may arrive this much after it. */
@@ -420,6 +423,19 @@ export const attemptActBodySchema = z.object({
 });
 export const attemptIdParamSchema = z.object({ attemptId: z.string().uuid() });
 
+/** A text typed in a daily that keeps no record of refused ones, as an observation; null for any other step. */
+export function typedGap(rules: AttemptRules, item: unknown, action: unknown, feedback: unknown): GapSeen | null {
+  return safeGap(() => {
+    const typed = rules.typed?.(item, action);
+    const said = feedback as { correct?: boolean; ok?: boolean; stale?: boolean } | null;
+    if (!typed || !said || said.stale) return null;
+    return {
+      game: rules.type.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), boardKey: typed.unit, context: revisionOf(typed.answers),
+      verdict: said.correct || said.ok ? 'accepted' : 'miss', text: typed.text,
+    };
+  });
+}
+
 export const dailyChallengeAttempts = {
   /**
    * The day's attempt for this player: created from the existing selection on first call, resumed after (a member
@@ -481,7 +497,9 @@ export const dailyChallengeAttempts = {
   async act(player: AttemptPlayer, id: string, body: { index: number; version: number; action: AttemptAction }): Promise<{ attempt: AttemptView; feedback: unknown; stale?: true }> {
     // A Pass Chain link is judged against the player universe: loaded (if cold) before the row lock is taken.
     if (body.action.type === 'link') await dailyChallengesService.warmPassChainUniverse();
-    return inAttempt(player, id, async (tx, row, rules, now, seenVersion) => {
+    const seen: { gap: GapSeen | null; locale: string | null } = { gap: null, locale: null };
+    const out = await inAttempt<{ attempt: AttemptView; feedback: unknown; stale?: true }>(player, id, async (tx, row, rules, now, seenVersion) => {
+      seen.gap = null;
       const i = row.current_index;
       const state = i >= 0 ? row.item_states[i] : null;
       if (row.state !== 'playing' || body.index !== i || !state || state.resolved || body.version !== seenVersion) {
@@ -503,11 +521,15 @@ export const dailyChallengeAttempts = {
         if (!judged.state.resolved) row.item_deadline = deadlineOf(rules, row, i, row.item_opened_at?.getTime() ?? now);
         runEnds = judged.runEnds === true;
         feedback = judged.feedback;
+        seen.gap = typedGap(rules, row.items[i], parsed.data, judged.feedback);
+        seen.locale = row.locale;
       }
       if (runEnds || lastResolved(row)) await settle(tx, rules, row, now);
       else await save(tx, row);
       return { attempt: toView(row, now), feedback };
     });
+    if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale: seen.locale });
+    return out;
   },
 
   /** Dev reset: today's attempt goes with today's completion. */

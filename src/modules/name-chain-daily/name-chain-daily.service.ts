@@ -147,7 +147,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
         // The clock ran out before this answer arrived: the chain is over (written now) and the answer does not count.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const out = rules.answer(s, day.universe, day.seed, text, now);
-        if (out.result === 'unknown') seen.gap = safeGap(() => nameChainGap(day.universe, text, s.ov, s.oe, s.oa));
+        if (out.result === 'unknown' || out.result === 'ok') seen.gap = safeGap(() => nameChainGap(day.universe, text, s.ov, s.oe, s.oa, out.result === 'ok'));
         return { state: out.state, extra: { result: out.result } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });

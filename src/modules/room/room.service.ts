@@ -209,6 +209,10 @@ async function finishMatch(tx: TransactionSql, row: Pick<RoomMatchRow, 'id' | 'l
   await besideFinish(tx, row.id, 'Rated outcome', (sp) => recordRoomOutcomeTx(sp, row.id, data), false);
 }
 
+/** Seats whose time to come back is running. A seat already given up has none, also when its game still calls it away. */
+const awaySeats = (seats: RoomSeatRow[], state: EngineState) =>
+  admittedSeats(seats).filter((s) => s.active && state.status[s.seat!] === 'away' && s.absence_deadline_at);
+
 interface Loaded { row: RoomMatchRow; seats: RoomSeatRow[]; content: unknown; engine: AnyRoomEngine }
 
 async function load(tx: TransactionSql, matchId: string): Promise<Loaded | null> {
@@ -261,9 +265,7 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
       if (s.active && out[s.seat!]) await roomRepo.deactivate(tx, l.row.id, s.user_id);
     }
   }
-  const absences = admittedSeats(seats)
-    .filter((s) => state.status[s.seat!] === 'away' && s.absence_deadline_at)
-    .map((s) => s.absence_deadline_at!.getTime());
+  const absences = awaySeats(seats, state).map((s) => s.absence_deadline_at!.getTime());
   const deadline = new Date(Math.min(state.deadline, ...absences));
   const saved = await roomRepo.saveState(tx, l.row.id, { status: 'active', state, deadlineAt: deadline, started });
   return effectsOf(l.row, seats, 'active', { token: saved.phase_token, dueAt: saved.phase_deadline_at });
@@ -305,7 +307,7 @@ async function advance(tx: TransactionSql, l: Loaded): Promise<{ state: EngineSt
   }
   for (let i = 0; i < 40 && !l.engine.terminal(state); i += 1) {
     const current = state;
-    const away = admittedSeats(l.seats).filter((s) => current.status[s.seat!] === 'away' && s.absence_deadline_at);
+    const away = awaySeats(l.seats, current);
     const nextAbsence = Math.min(...away.map((s) => s.absence_deadline_at!.getTime()));
     const nextEngine = current.deadline;
     if (Math.min(nextAbsence, nextEngine) > nowMs) break;
@@ -313,6 +315,7 @@ async function advance(tx: TransactionSql, l: Loaded): Promise<{ state: EngineSt
       const batch = away.filter((s) => s.absence_deadline_at!.getTime() === nextAbsence);
       state = l.engine.seatsChanged(current, batch.map((s): RoomSeatChange => ({ seat: s.seat!, change: 'leave' })), nextAbsence);
       for (const s of batch) await roomRepo.deactivate(tx, l.row.id, s.user_id);
+      l.seats = l.seats.map((s) => (batch.includes(s) ? { ...s, active: false } : s));
     } else {
       state = l.engine.tick(current, l.content, nextEngine);
       if (state === current) break;
@@ -393,8 +396,8 @@ async function presentLocked(tx: TransactionSql, l: Loaded, userId: string): Pro
   }
   if (l.row.status !== 'active' || !me.admitted) return null;
   const advanced = await advance(tx, l);
-  if (advanced.state.status[me.seat!] === 'withdrawn') return advanced.changed ? persist(tx, l, advanced.state) : null;
   const seat = l.seats.find((s) => s.user_id === userId) ?? me; // re-read: an outage may have moved the window
+  if (!seat.active || advanced.state.status[me.seat!] === 'withdrawn') return advanced.changed ? persist(tx, l, advanced.state) : null;
   const until = seat.absence_deadline_at?.getTime() ?? nowMs;
   const charge = seat.absent_since ? Math.min(nowMs, until) - seat.absent_since.getTime() : 0;
   await roomRepo.markPresent(tx, l.row.id, userId, charge);

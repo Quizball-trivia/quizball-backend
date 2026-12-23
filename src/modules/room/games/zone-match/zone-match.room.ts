@@ -289,7 +289,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   start: (seats, content, nowMs) => startMatch(seats, content, nowMs),
   tick: (state, content, nowMs) => tick(state, content, nowMs),
   afterOutage: (state, _content, nowMs) => afterOutage(state, nowMs),
-  seatsChanged: (state, changes) => seatsChanged(state, changes),
+  seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
   apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
   categoryStats: (state) => categoryTally(state),
   itemAnswers: (state) => itemAnswers(state),

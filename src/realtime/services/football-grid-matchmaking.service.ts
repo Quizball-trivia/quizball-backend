@@ -2,6 +2,7 @@ import { assertCapability, isGuestUser } from '../../modules/users/capabilities.
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { socketIpBucket } from '../socket-auth.js';
 import {
+  announcePracticeStart,
   attachPracticeSearchId,
   beginPracticeStart,
   cancelPracticeStart,
@@ -9,7 +10,9 @@ import {
   finishPracticeStart,
   isPracticeStartCurrent,
   practiceStartDelayMs,
+  practiceStartedElsewhere,
   waitForPracticeStart,
+  withdrawPracticeStart,
 } from './practice-start-delay.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { config } from '../../core/config.js';
@@ -50,6 +53,7 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { FootballGridSearchStatePayload } from '../socket.types.js';
 import { FOOTBALL_GRID_THEMES, type FootballGridTheme } from '../schemas/football-grid.schemas.js';
 import { footballGridRealtimeService } from './football-grid-realtime.service.js';
+import { countCancel, isSameSearch, isSearchCancelled, rememberCancelledSearch, rememberResumedSearch, resumesCancelledSearch, watchCancels } from './cancelled-search.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 
 const QUEUE_KEY = 'football_grid:mm:queue';
@@ -245,6 +249,7 @@ async function restoreSearch(io: QuizballServer, search: QueuedGridSearch): Prom
     session.activeMatchId
     || session.openLobbyIds.length > 0
     || (session.queueSearchId !== null && session.queueSearchId !== search.searchId)
+    || await userSessionGuardService.mayBeInAuction(search.userId)
   ) return false;
   const redis = getRedisClient();
   if (!redis?.isOpen) return false;
@@ -283,6 +288,26 @@ function emitSearchState(
   payload: FootballGridSearchStatePayload,
 ): void {
   io.to(`user:${userId}`).emit('grid:search_state', payload);
+}
+
+/** Clients from before `session:blocked` was read here only leave "searching" on the grid's own events. */
+type QueueAdmission = Awaited<ReturnType<typeof userSessionGuardService.prepareForQueueJoin>>;
+
+function refuseSearch(
+  socket: QuizballSocket,
+  prepared: QueueAdmission,
+  operation: 'grid:search_start' | 'grid:practice_bot_start',
+): void {
+  const reason = prepared.reason ?? 'ACTIVE_MATCH';
+  const message = prepared.message ?? 'You are already in an active session';
+  if (prepared.matchStarting) {
+    // Still searching, as far as the screen goes: the match being set up arrives by itself, or the next try finds out why not.
+    userSessionGuardService.emitBlocked(socket, { reason, message, operation, matchStarting: true, stateSnapshot: prepared.snapshot });
+    return;
+  }
+  userSessionGuardService.emitBlocked(socket, { reason, message, operation, stateSnapshot: prepared.snapshot });
+  socket.emit('grid:search_state', { state: 'idle', searchId: null });
+  socket.emit('grid:error', { code: reason === 'ACTIVE_MATCH' ? 'GRID_SEARCH_REFUSED' : 'GRID_QUEUE_UNAVAILABLE', message });
 }
 
 async function expireSearch(io: QuizballServer, search: QueuedGridSearch): Promise<void> {
@@ -409,7 +434,7 @@ async function reserveGridBot(search: QueuedGridSearch, experience: { finished: 
   return selected && { userId: selected.bot.user_id, rp: selected.bot.rp, tier: tierFromRp(targetRp), fence: selected.reservation.fence };
 }
 
-async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Promise<boolean> {
+async function searchesStillExclusivelyQueued(io: QuizballServer, searches: QueuedGridSearch[]): Promise<boolean> {
   if (searches.some((search) => isSearchExpired(search))) return false;
   const redis = getRedisClient();
   if (!redis?.isOpen) return false;
@@ -417,6 +442,15 @@ async function searchesStillExclusivelyQueued(searches: QueuedGridSearch[]): Pro
   if (searches.some((search, index) => currentIds[index] !== search.searchId)) return false;
   const currentSearches = await Promise.all(searches.map((search) => readSearch(search.searchId)));
   if (currentSearches.some((search, index) => search?.userId !== searches[index].userId)) return false;
+  // Cancelled, though the cancel could not get the queue: it leaves now.
+  const cancelled = await Promise.all(searches.map((search) => isSearchCancelled(search.searchId).catch(() => false)));
+  if (cancelled.includes(true)) {
+    for (const search of searches.filter((_, index) => cancelled[index])) {
+      await removeSearch(search);
+      emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
+    }
+    return false;
+  }
   const snapshots = await userSessionGuardService.resolveStates(searches.map((search) => search.userId));
   return searches.every((search) => {
     const snapshot = snapshots.get(search.userId);
@@ -431,7 +465,7 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
   const paired = await userSessionGuardService.withUserSessionLocks(
     [a.userId, b.userId],
     async () => {
-      if (!await searchesStillExclusivelyQueued([a, b])) return null;
+      if (!await searchesStillExclusivelyQueued(io, [a, b])) return null;
       const pairingToken = randomUUID();
       if (!await claimPairingUsers([a.userId, b.userId], pairingToken)) return null;
       try {
@@ -483,15 +517,36 @@ async function startHumanPair(io: QuizballServer, a: QueuedGridSearch, b: Queued
   return paired ?? null;
 }
 
+/**
+ * Cancelled after the last look at the queue, while its match was being made: nobody else may be waiting to end it.
+ * Asked before the match is announced (another tab of theirs would open it by itself), and once more after.
+ */
+async function callOffIfCancelled(
+  io: QuizballServer, searches: readonly { userId: string; searchId: string }[], calledOff: Set<string>,
+): Promise<void> {
+  for (const { userId, searchId } of searches) {
+    if (calledOff.has(searchId)) continue;
+    try {
+      if (!await isSearchCancelled(searchId)) continue;
+      calledOff.add(searchId);
+      await footballGridRealtimeService.callOffCancelledSearch(io, userId, searchId);
+    } catch (error) {
+      logger.warn({ error, userId, searchId }, 'Football Grid match of a cancelled search not called off');
+    }
+  }
+}
+
 async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Promise<void> {
   const { pairingToken, state, searches } = result;
   const [a, b] = searches;
+  const calledOff = new Set<string>();
   // This function is deliberately invoked only after the global matchmaking
   // lock has been released. The handoff recovery loop owns redelivery, so all
   // transport and analytics work is best-effort.
   try {
     emitSearchState(io, a.userId, { state: 'matched', searchId: a.searchId });
     emitSearchState(io, b.userId, { state: 'matched', searchId: b.searchId });
+    await callOffIfCancelled(io, searches, calledOff);
     await footballGridRealtimeService.emitMatchFound(io, state);
     appMetrics.footballGridMatches.add(1, { opponent_type: 'human', origin: 'random' });
     appMetrics.footballGridQueueWaitDuration.record(
@@ -507,6 +562,7 @@ async function deliverHumanPair(io: QuizballServer, result: HumanPairStart): Pro
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid human handoff deferred to recovery');
   }
+  await callOffIfCancelled(io, searches, calledOff);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());
@@ -617,7 +673,7 @@ interface BotPairOptions {
    */
   requireQueued?: boolean;
   /** Practice: re-checked under the lock before reserving a bot (a cancel may have landed meanwhile). */
-  stillWanted?: () => boolean;
+  stillWanted?: () => boolean | Promise<boolean>;
   /** Practice: claims the non-cancellable seating step right before the match is created; false = abandon. */
   claimSeating?: () => boolean;
 }
@@ -640,14 +696,16 @@ async function startBotPair(
 
   const paired = await userSessionGuardService.withUserSessionLocks([search.userId], async () => {
     if (requireQueued) {
-      if (!await searchesStillExclusivelyQueued([search])) return null;
+      if (!await searchesStillExclusivelyQueued(io, [search])) return null;
     } else {
       // Not queued, so the queue check cannot vouch for exclusivity: re-read the
       // session under the lock so a duplicate start (second tab, repeated event)
       // cannot create a second match or reserve a second bot.
       const session = await userSessionGuardService.resolveState(search.userId);
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) return null;
-      if (options.stillWanted && !options.stillWanted()) return null;
+      // An Auction the guest sat down at meanwhile is not in that snapshot.
+      if (!(await userSessionGuardService.prepareForQueueJoin(io, search.userId, 'grid')).ok) return null;
+      if (options.stillWanted && !await options.stillWanted()) return null;
     }
     const bot = await reserveGridBot(search, experience);
     if (!bot) return null;
@@ -674,6 +732,7 @@ async function startBotPair(
         // Last look before the match exists: a practice cancel that landed during
         // reservation/pairing aborts here (reservation + pairing are compensated
         // below); from here on a cancel can no longer undo the seating.
+        if (options.stillWanted && !await options.stillWanted()) throw new Error('GRID_PRACTICE_START_ABANDONED');
         if (options.claimSeating && !options.claimSeating()) throw new Error('GRID_PRACTICE_START_ABANDONED');
         state = (await withPairingHeartbeat(pairingToken, () => (
           footballGridService.createMatch({
@@ -725,9 +784,11 @@ async function startBotPair(
 
 async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise<void> {
   const { pairingToken, state, search, botUserId } = result;
+  const calledOff = new Set<string>();
   try {
     await syntheticBotSelectionService.recordRecentlyFaced(search.userId, botUserId);
     emitSearchState(io, search.userId, { state: 'matched', searchId: search.searchId });
+    await callOffIfCancelled(io, [search], calledOff);
     await footballGridRealtimeService.emitMatchFound(io, state);
     appMetrics.footballGridMatches.add(1, { opponent_type: 'bot', origin: search.practice ? 'practice' : 'random' });
     // Practice never waited in the queue: keep it out of the wait-time series.
@@ -738,6 +799,7 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
   } catch (error) {
     logger.warn({ error, pairingToken, matchId: state.matchId }, 'Football Grid bot handoff deferred to recovery');
   }
+  await callOffIfCancelled(io, [search], calledOff);
   try {
     const deadlineMs = Date.parse(state.phaseDeadlineAt ?? '');
     const matchedAt = new Date(Number.isFinite(deadlineMs) ? deadlineMs - FOOTBALL_GRID_HANDOFF_MS : Date.now());
@@ -773,7 +835,9 @@ async function deliverBotPair(io: QuizballServer, result: BotPairStart): Promise
  * search. Returns true when the match was resumed; otherwise stale bindings
  * are cleared and the caller starts fresh.
  */
-async function resumeActiveMatchOnStart(io: QuizballServer, userId: string): Promise<boolean> {
+async function resumeActiveMatchOnStart(io: QuizballServer, userId: string, resume = false): Promise<boolean> {
+  // Not asked for by the player: a first board still opening (maybe in another tab) is theirs, never called off.
+  if (resume) return deliverMatchMadeMeanwhile(io, userId);
   const activeMatchId = await footballGridRepo.getActiveMatchIdForUser(userId);
   if (!activeMatchId) return false;
   const outcome = await footballGridService.resolveStaleMatchOnSearchStart({
@@ -800,6 +864,26 @@ async function resumeActiveMatchOnStart(io: QuizballServer, userId: string): Pro
   }
   // 'gone', cancelled, or resumable-but-terminalized: fresh search.
   return false;
+}
+
+/**
+ * The match another start of this player made while this one waited: delivered as it is. Unlike the check above, one
+ * still on its opening screens is not called off (its bot may only just have been found).
+ */
+async function deliverMatchMadeMeanwhile(io: QuizballServer, userId: string): Promise<boolean> {
+  const matchId = await footballGridRepo.getActiveMatchIdForUser(userId);
+  if (!matchId) return false;
+  const state = await footballGridService.getState(matchId, userId);
+  return state.phase !== 'terminal' && await footballGridRealtimeService.emitMatchFound(io, state);
+}
+
+/** The tab that searched is gone; one that only shows its search would do so for ever. */
+async function endOrphanedPractice(io: QuizballServer, userId: string, searchId: string): Promise<void> {
+  if (await practiceStartedElsewhere('grid', userId, searchId)) return;
+  // The reloaded page may be on its board already.
+  if (await footballGridRepo.getActiveMatchIdForUser(userId).catch(() => null)) return;
+  emitSearchState(io, userId, { state: 'idle', searchId });
+  io.to(`user:${userId}`).emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
 }
 
 export const footballGridMatchmakingService = {
@@ -906,7 +990,7 @@ export const footballGridMatchmakingService = {
    * (settlement rule) and see the bot under an anonymous guest-style name
    * (football-grid-realtime emitMatchFound).
    */
-  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
+  async handlePracticeBotStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean; searchId?: string }): Promise<void> {
     const user = socket.data.user;
     if (!isGuestUser(user)) {
       socket.emit('grid:error', { code: 'GRID_PRACTICE_GUEST_ONLY', message: 'Members play Football Tic Tac Toe through matchmaking' });
@@ -922,13 +1006,28 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe is temporarily unavailable' });
       return;
     }
+    // Before the claim below, which would stop the search started since.
+    if (await resumesCancelledSearch(input)) {
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId! });
+      return;
+    }
     // Claim the start before any async step: a newer start (second tab,
     // reconnect retry) supersedes this one at every await below.
     const key = `grid:${userId}`;
     const token = beginPracticeStart(key);
     const current = () => isPracticeStartCurrent(key, token);
+    const searchId = randomUUID();
+    // The cancel may have reached another server, which cannot see this wait.
+    const stoppedByCancel = await watchCancels('grid', userId, input);
+    const cancelledElsewhere = async () => await isSearchCancelled(searchId).catch(() => false) || await stoppedByCancel().catch(() => false);
+    /** That cancel may have named the id this search was resumed from, which its page no longer shows. */
+    const endedElsewhere = async () => {
+      if (!await cancelledElsewhere()) return false;
+      if (current()) emitSearchState(io, userId, { state: 'idle', searchId });
+      return true;
+    };
     try {
-      if (await resumeActiveMatchOnStart(io, userId)) return;
+      if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
       if (!config.GUEST_LOBBIES_PROVISIONING_ENABLED || !config.GUEST_LOBBIES_RECONNECT_ENABLED) {
         socket.emit('grid:error', { code: 'GRID_UNAVAILABLE', message: 'New practice games are temporarily unavailable' });
         return;
@@ -945,8 +1044,11 @@ export const footballGridMatchmakingService = {
       // client shows the ordinary search screen with this fallback time.
       const queuedAt = Date.now();
       const delayMs = practiceStartDelayMs();
+      await rememberResumedSearch(input, searchId).catch(() => {});
+      await announcePracticeStart('grid', userId, searchId, delayMs);
+      if (!current()) return;
       const search: QueuedGridSearch = {
-        searchId: randomUUID(),
+        searchId,
         userId,
         displayName: user.nickname ?? 'Player',
         locale: input.locale,
@@ -955,6 +1057,9 @@ export const footballGridMatchmakingService = {
         fallbackAt: queuedAt + delayMs,
         practice: true,
       };
+      const busyWith = (snapshot: Awaited<ReturnType<typeof userSessionGuardService.resolveState>>) => {
+        refuseSearch(socket, { ok: false, snapshot, reason: 'ACTIVE_MATCH' }, 'grid:practice_bot_start');
+      };
       attachPracticeSearchId(key, token, search.searchId);
       emitSearchState(io, userId, {
         state: 'searching', searchId: search.searchId,
@@ -962,15 +1067,20 @@ export const footballGridMatchmakingService = {
         fallbackAt: new Date(search.fallbackAt).toISOString(),
       });
       const proceed = await waitForPracticeStart(key, token, delayMs);
-      // Cancelled, superseded, or the guest left: nothing to pair.
-      if (!proceed || !socket.connected) return;
+      // Cancelled or superseded: nothing to pair.
+      if (!proceed || await endedElsewhere()) return;
+      if (!socket.connected) {
+        await endOrphanedPractice(io, userId, search.searchId);
+        return;
+      }
       // Anything the guest started meanwhile (a friend room in another tab, a
       // match) wins over this delayed start — never clean it up to make room.
       const session = await userSessionGuardService.resolveState(userId);
       if (!current()) return;
       if (session.activeMatchId || session.openLobbyIds.length > 0 || session.queueSearchId !== null) {
-        if (!(session.activeMatchId && await resumeActiveMatchOnStart(io, userId))) {
+        if (!(session.activeMatchId && await deliverMatchMadeMeanwhile(io, userId))) {
           emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+          busyWith(session);
         }
         return;
       }
@@ -980,40 +1090,50 @@ export const footballGridMatchmakingService = {
         return;
       }
       if (!current()) return;
+      let cancelled = false;
       const admitted = await userSessionGuardService.withUserSessionLock(userId, async () => {
-        if (!current()) return false;
+        cancelled = await cancelledElsewhere();
+        if (cancelled || !current()) return null;
         // Re-read under the lock: prepareForQueueJoin cleans up open lobbies,
         // and a room the guest joined since the wait began must survive.
         const locked = await userSessionGuardService.resolveState(userId);
-        if (locked.activeMatchId || locked.openLobbyIds.length > 0 || locked.queueSearchId !== null) return false;
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
-        if (!prepared.ok) {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'grid:practice_bot_start',
-            stateSnapshot: prepared.snapshot,
-          });
-          return false;
+        if (locked.activeMatchId || locked.openLobbyIds.length > 0 || locked.queueSearchId !== null) {
+          return { ok: false, snapshot: locked, reason: 'ACTIVE_MATCH' } satisfies QueueAdmission;
         }
-        return true;
-      });
-      if (!admitted || !current() || !socket.connected) {
+        return userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
+      }, { waitMs: 1_200 });
+      if (cancelled || !current()) {
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+        return;
+      }
+      if (!socket.connected) {
+        await endOrphanedPractice(io, userId, search.searchId);
+        return;
+      }
+      if (!admitted?.ok) {
+        // Its own match, made by a start that got there first (another tab), is no refusal.
+        if (admitted?.snapshot.activeMatchId && await deliverMatchMadeMeanwhile(io, userId)) return;
+        emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
+        if (admitted) refuseSearch(socket, admitted, 'grid:practice_bot_start');
+        else socket.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
         return;
       }
       // Outside the per-user lock: startBotPair takes it itself.
       const paired = await startBotPair(io, search, {
         requireQueued: false,
-        stillWanted: () => current() && socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED,
+        stillWanted: async () => !await cancelledElsewhere() && current() && socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED,
         claimSeating: () => socket.connected && config.GUEST_LOBBIES_PROVISIONING_ENABLED && config.GUEST_LOBBIES_RECONNECT_ENABLED && claimPracticeSeating(key, token),
       });
       if (!paired) {
         // Cancelled while seating: the guest already got its idle state.
-        if (!current()) return;
+        if (!current() || await endedElsewhere()) return;
         // A concurrent start (second tab, repeated event) may have won the lock
         // and created the match: re-deliver it instead of reporting a failure.
-        if (await resumeActiveMatchOnStart(io, userId)) return;
+        if (await deliverMatchMadeMeanwhile(io, userId)) return;
+        if (!socket.connected) {
+          await endOrphanedPractice(io, userId, search.searchId);
+          return;
+        }
         emitSearchState(io, userId, { state: 'idle', searchId: search.searchId });
         await userSessionGuardService.emitState(io, userId).catch(() => {});
         socket.emit('grid:error', { code: 'GRID_BOT_UNAVAILABLE', message: 'No opponent is available right now. Please try again.' });
@@ -1022,10 +1142,11 @@ export const footballGridMatchmakingService = {
       await deliverBotPair(io, paired);
     } finally {
       finishPracticeStart(key, token);
+      await withdrawPracticeStart('grid', userId, searchId);
     }
   },
 
-  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme }): Promise<void> {
+  async handleSearchStart(io: QuizballServer, socket: QuizballSocket, input: { locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar'; theme: FootballGridTheme; resume?: boolean; searchId?: string }): Promise<void> {
     assertCapability(socket.data.user, 'queueEntry');
     const userId = socket.data.user.id;
     appMetrics.footballGridQueueJoins.add(1);
@@ -1038,20 +1159,31 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
       return;
     }
-    if (await resumeActiveMatchOnStart(io, userId)) return;
+    const stoppedByCancel = await watchCancels('grid', userId, input);
+    if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of
     // being durably queued.
+    let refused: QueueAdmission | null = null;
+    let cancelled = false;
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid');
+        // Under the lock, as the cancel is: one that comes later finds the search.
+        // One whose cancel found the queue busy is still in it: it leaves here, whoever asks.
+        const queuedId = await redis.hGet(USER_MAP_KEY, userId);
+        const calledOff = queuedId && await isSearchCancelled(queuedId) ? queuedId : null;
+        if (calledOff) {
+          const queued = await readSearch(calledOff);
+          if (queued) await removeSearch(queued);
+          emitSearchState(io, userId, { state: 'idle', searchId: calledOff });
+        }
+        cancelled = Boolean(calledOff && input.resume) || await stoppedByCancel();
+        if (cancelled) return false;
+        const prepared = await userSessionGuardService.prepareForQueueJoin(io, userId, 'grid', { preserveWaitingLobbies: input.resume === true });
         if (!prepared.ok) {
-          userSessionGuardService.emitBlocked(socket, {
-            reason: prepared.reason ?? 'ACTIVE_MATCH',
-            message: prepared.message ?? 'You are already in an active session',
-            operation: 'grid:search_start',
-            stateSnapshot: prepared.snapshot,
-          });
+          // No match to lead into: the page hears that its search ended, as every tab did when the room was joined.
+          const inRoom = input.resume && prepared.snapshot.waitingLobbyId && !prepared.snapshot.activeMatchId && !prepared.matchStarting;
+          refused = inRoom ? { ...prepared, reason: 'QUEUE_UNAVAILABLE' } : prepared;
           return false;
         }
         const existingId = await redis.hGet(USER_MAP_KEY, userId);
@@ -1059,8 +1191,9 @@ export const footballGridMatchmakingService = {
           const existing = await readSearch(existingId);
           // A queued search for a DIFFERENT pack must not be resumed: the user
           // picked a new pack in the modal and would silently be served the old
-          // one. Drop it and fall through to a fresh search.
-          if (existing && existing.theme !== input.theme) {
+          // one. Drop it and fall through to a fresh search. (A page that only resumes picked nothing: it follows.)
+          if (existing && existing.theme !== input.theme && !input.resume) {
+            await rememberCancelledSearch(existing.searchId).catch(() => {});
             await removeSearch(existing);
           } else if (existing && !isSearchExpired(existing)) {
             emitSearchState(io, userId, {
@@ -1087,7 +1220,14 @@ export const footballGridMatchmakingService = {
             now + harnessDelayMs(config.FOOTBALL_GRID_BOT_FALLBACK_MS, 1_000),
           ),
         };
+        await rememberResumedSearch(input, search.searchId).catch(() => {});
         await writeSearch(search);
+        // One that came since the look above (its cancel waits for no lock of ours).
+        cancelled = await stoppedByCancel();
+        if (cancelled) {
+          await removeSearch(search);
+          return false;
+        }
         await scheduleFallback(search);
         trackFootballGridQueueJoined({
           userId,
@@ -1106,7 +1246,16 @@ export const footballGridMatchmakingService = {
       socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Tic Tac Toe search is already changing. Please retry.' });
       return;
     }
-    if (!transitioned) return;
+    if (cancelled) {
+      socket.emit('grid:search_state', { state: 'idle', searchId: input.searchId ?? null });
+      return;
+    }
+    if (refused) {
+      // Paired while this start waited for the lock: that match is what the player is looking for.
+      if ((refused as QueueAdmission).snapshot.activeMatchId && await deliverMatchMadeMeanwhile(io, userId)) return;
+      refuseSearch(socket, refused, 'grid:search_start');
+      return;
+    }
     // A busy drainer is not an admission failure: this search is already in
     // Redis and its durable fallback timer will retry pairing.
     await runHumanPairSweep(io);
@@ -1117,6 +1266,8 @@ export const footballGridMatchmakingService = {
     // A guest practice search waiting for its bot is process-local, not queued.
     // Only a cancel for THAT search counts; a stale id, or a start already
     // writing its seating, is ignored (the match_found that follows wins).
+    await countCancel('grid', userId, true).catch(() => {});
+    await rememberCancelledSearch(expectedSearchId).catch(() => {});
     const practiceCancel = cancelPracticeStart(`grid:${userId}`, expectedSearchId);
     if (practiceCancel === 'cancelled') {
       emitSearchState(io, userId, { state: 'idle', searchId: expectedSearchId });
@@ -1126,10 +1277,12 @@ export const footballGridMatchmakingService = {
     if (practiceCancel !== 'none') return;
     const redis = getRedisClient();
     if (!redis?.isOpen) return;
+    let maybePaired = false;
     const locked = await withMatchmakingLock(async () => {
       const transitioned = await userSessionGuardService.withUserSessionLock(userId, async () => {
         const searchId = await redis.hGet(USER_MAP_KEY, userId);
-        if (searchId && searchId !== expectedSearchId) {
+        maybePaired = !searchId;
+        if (searchId && searchId !== expectedSearchId && !await isSameSearch(searchId, expectedSearchId).catch(() => false)) {
           const current = await readSearch(searchId);
           if (current) {
             emitSearchState(io, userId, {
@@ -1151,15 +1304,22 @@ export const footballGridMatchmakingService = {
             queuedAt: new Date(search.queuedAt),
           });
         }
+        if (searchId && searchId !== expectedSearchId) emitSearchState(io, userId, { state: 'idle', searchId });
         emitSearchState(io, userId, { state: 'idle', searchId: expectedSearchId });
         await userSessionGuardService.emitState(io, userId);
         return true;
       }, { waitMs: 1_200 });
       if (transitioned === null) {
+        maybePaired = true;
         socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Tic Tac Toe search is already changing. Please retry.' });
       }
     });
-    if (locked === null) socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Matchmaking is busy. Please retry.' });
+    if (locked === null) {
+      maybePaired = true;
+      socket.emit('grid:error', { code: 'GRID_SEARCH_BUSY', message: 'Matchmaking is busy. Please retry.' });
+    }
+    // The search may just have been paired: its match is called off now, not left to time out on the other player.
+    if (maybePaired) await footballGridRealtimeService.callOffCancelledSearch(io, userId, expectedSearchId);
   },
 
   async handleFallbackTimer(io: QuizballServer, searchId: string, userId?: string): Promise<void> {

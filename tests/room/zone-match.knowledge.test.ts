@@ -3,6 +3,7 @@ import '../setup.js';
 
 const K = await import('../../src/modules/room/games/zone-match/zone-match.knowledge.js');
 const { zoneBotPlay, zoneBotInternals, botCategoryStats } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
+const { MCQ_MS, NUMERIC_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
 const { blendCrowd, ESTIMATE_WEIGHT, reallyRight } = await import('../../src/modules/room/room.item-crowd.js');
 const { itemAnswers, startMatch, tick, viewOf, applyCommand, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 
@@ -48,10 +49,10 @@ describe('what a computer player knows', () => {
     const median = (right: number, knows: boolean) => Array.from({ length: 1001 }, () => K.answerTimeMs(right, knows, 1)).sort((a, b) => a - b)[500];
     expect(median(0.95, true)).toBeLessThan(median(0.35, true));
     expect(median(0.35, true)).toBeLessThan(median(0.35, false));
-    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(2_500);
-    // As long as people take: about 5 s in the middle (the faster right answer wins a penalty).
-    expect(median(0.6, true)).toBeGreaterThan(4_300);
-    expect(median(0.6, true)).toBeLessThan(5_500);
+    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(1_300);
+    // Like a quick player on the seven-second clock (the faster right answer wins a penalty).
+    expect(median(0.6, true)).toBeGreaterThan(2_900);
+    expect(median(0.6, true)).toBeLessThan(4_000);
   });
 
   it('guesses a height within a few centimetres and an obscure fee far off, in numbers people type', () => {
@@ -124,7 +125,7 @@ describe('a match records what its players answered', () => {
   it('each seat’s own pick per question and how far off its numbers were, never shown in a view', () => {
     let s = startMatch(2, content, 0);
     let now = 0;
-    const drivers = [0, 1].map(() => ({ timer: null, lease: null, planned: new Map<string, number>(), startedAt: 0, play: null, mind: null }));
+    const drivers = [0, 1].map(() => ({ botUserId: 'b1', running: null, timer: null, lease: null, planned: new Map<string, number>(), startedAt: 0, play: null, mind: null }));
     for (let i = 0; i < 20_000 && s.phase === 'match'; i += 1) {
       if (now >= s.deadline) { s = tick(s, content, now); continue; }
       for (const seat of [0, 1]) {
@@ -140,6 +141,64 @@ describe('a match records what its players answered', () => {
     expect(picks.every((a) => a.pick >= 0 && a.pick <= 3 && mcqs.some((q) => q.id === a.itemId))).toBe(true);
     expect(new Set(answers.map((a) => `${a.itemId}|${a.seat}`)).size).toBe(answers.length);
     expect(JSON.stringify(viewOf(s, content, 0, 'en'))).not.toContain('"picks"');
+  });
+});
+
+describe('a bot answers in good time', () => {
+  const { decide, nextStepMs } = zoneBotInternals;
+  const driver = () => ({ botUserId: 'b1', running: null, timer: null, lease: null, planned: new Map<string, number>(), startedAt: 0, play: null, mind: null });
+
+  /** When its moves land, looking as the driver does (Infinity: the clock ran out on it). */
+  const play = (view: unknown, content: unknown, end: number) => Array.from({ length: 4000 }, () => {
+    const d = driver();
+    let now = Math.random() * 1500;
+    while (!decide(view as Parameters<typeof decide>[0], content as Parameters<typeof decide>[1], d, now)) {
+      now += nextStepMs(d.planned.values(), now);
+      if (now > end) return Infinity;
+    }
+    return now;
+  }).sort((a, b) => a - b);
+  const share = (times: number[], test: (t: number) => boolean) => times.filter(test).length / times.length;
+  const prompt = { en: 'An invented question?' };
+
+  it('like people: mostly early, now and then in the last second, once in a while not at all', () => {
+    const times = play({
+      phase: 'match', question: { prompt: prompt.en },
+      match: { stage: 'play', battleStep: 'mcq', duelNo: 1, mcq: { key: 'k', startedAt: 0, deadline: MCQ_MS, answers: { player: null, opponent: null }, firstMiss: { player: null, opponent: null } } },
+    }, { mcqs: [{ id: 'q', categoryId: 'c', prompt, correctIndex: 0, options: [] }], numerics: [], categories: [] }, MCQ_MS);
+    expect(times[2000]).toBeGreaterThan(3_300);
+    expect(times[2000]).toBeLessThan(4_500);
+    expect(share(times, (t) => t < 1_500)).toBeLessThan(0.01);
+    const last = share(times, (t) => t > MCQ_MS - 1000 && t <= MCQ_MS);
+    expect(last).toBeGreaterThan(0.02);
+    expect(last).toBeLessThan(0.13);
+    const none = share(times, (t) => t === Infinity);
+    expect(none).toBeGreaterThan(0.01);
+    expect(none).toBeLessThan(0.08);
+  });
+
+  it('takes people’s time over a number: about eight seconds of its fifteen', () => {
+    const times = play({
+      phase: 'match',
+      match: { stage: 'play', battleStep: 'numeric', duelNo: 1, numeric: { key: 'n', startedAt: 0, deadline: NUMERIC_MS, result: null, question: { prompt }, guesses: { player: { value: null }, opponent: { value: null } } } },
+    }, { mcqs: [], numerics: [{ id: 'n', prompt, value: 40, step: 1 }], categories: [] }, NUMERIC_MS);
+    expect(times[0]).toBeGreaterThan(4_000);
+    expect(times[2000]).toBeGreaterThan(7_300);
+    expect(times[2000]).toBeLessThan(9_500);
+    expect(share(times, (t) => t === Infinity)).toBeLessThan(0.06);
+  });
+
+  it('a quick player is quick in every match', () => {
+    expect(K.tempoOf('someone')).toBe(K.tempoOf('someone'));
+    const tempos = Array.from({ length: 200 }, (_, i) => K.tempoOf(`player-${i}`));
+    expect(Math.min(...tempos)).toBeLessThan(0.75);
+    expect(Math.max(...tempos)).toBeGreaterThan(1.35);
+    expect(Math.max(...tempos)).toBeLessThan(1.6);
+  });
+
+  it('looks again right when a planned move is due', () => {
+    expect(nextStepMs([0.4, 900, 1_300], 1_000)).toBe(300);
+    expect(nextStepMs([0.4, 900], 1_000)).toBeGreaterThanOrEqual(1_100);
   });
 });
 

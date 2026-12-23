@@ -1,7 +1,7 @@
 {
   "src/features/numeric-question/numericDuel.ts": "21064f2cbb2463a3f8178b3db73d07dc13f9a6122b29b1d5433ff713ca1aeaff",
   "src/features/zone-match/zoneMatch.cards.ts": "1a564e59501094feb1de441045e0f67c426507c27ba16e58860d9b604be1fc56",
-  "src/features/zone-match/zoneMatch.machine.ts": "86afa5ac877e230899800705e03c91e1eab1e96b450782044db1be9eb8bc0331",
+  "src/features/zone-match/zoneMatch.machine.ts": "b6624063a5614ce80e486d9ba8e460bbfbd2a46414319ee055d72f674353cc41",
   "src/features/zone-match/zoneMatch.playtest.ts": "32de61dc112c7c7c9a348f20b3bdc51d1ee1c3158ff19678052617306d098a0f",
   "src/features/zone-match/zoneMatch.random.ts": "75f349f8c15f09f7a420595dc3140f089f406c245a967d4e85c26259d39258aa",
   "src/features/zone-match/zoneMatch.reveal.ts": "81ad972717701b55a17bcff9f7f3399b541a0ee646d8aa182485d3956cdee7cb",

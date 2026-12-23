@@ -36,14 +36,14 @@ describe('Football Grid bot tier model', () => {
     );
   });
 
-  it('rated games use a ladder of their own, wider than v2, same at the middle of the field', () => {
+  it('rated games use a ladder of their own, stronger than v2 at every tier', () => {
     const rated = (tier: string) => footballGridBotTierPolicyForVersion(RATED_GRID_BOT.modelVersion, RATED_GRID_BOT.configVersion, tier);
-    expect(rated('Bench').accuracy).toBe(footballGridBotTierPolicyV2('Bench').accuracy);
-    expect(rated('Academy').accuracy).toBeLessThan(footballGridBotTierPolicyV2('Academy').accuracy);
-    expect(rated('GOAT').accuracy).toBeGreaterThan(footballGridBotTierPolicyV2('GOAT').accuracy);
-    const ladder = ['Academy', 'Youth Prospect', 'Reserve', 'Bench', 'Rotation', 'Starting11', 'Key Player', 'Captain', 'World-Class', 'Legend'].map((tier) => rated(tier).accuracy);
-    expect(ladder).toEqual([...ladder].sort((a, b) => a - b));
-    expect(footballGridBotEffectiveAccuracy({ modelVersion: 2, configVersion: 2, tier: 'Bench', strengthAdjustment: 0, chosenCellUnusedAnswerCount: 20 }).effectiveAccuracy).toBe(0.54);
+    const ladder = ['Academy', 'Youth Prospect', 'Reserve', 'Bench', 'Rotation', 'Starting11', 'Key Player', 'Captain', 'World-Class', 'Legend', 'GOAT'];
+    for (const [i, tier] of ladder.entries()) {
+      expect(rated(tier).accuracy).toBeGreaterThan(footballGridBotTierPolicyV2(tier).accuracy);
+      if (i > 0) expect(rated(tier).accuracy).toBeGreaterThan(rated(ladder[i - 1]).accuracy);
+    }
+    expect(footballGridBotEffectiveAccuracy({ modelVersion: 2, configVersion: 2, tier: 'Bench', strengthAdjustment: 0, chosenCellUnusedAnswerCount: 20 }).effectiveAccuracy).toBe(rated('Bench').accuracy);
     expect(footballGridBotRecognizableCandidates(2, 2, ['a', 'b', 'c', 'd', 'e', 'f'])).toHaveLength(5);
   });
 

@@ -1,6 +1,6 @@
 import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { GUEST_TOKEN_SHAPE } from '../modules/guest/guest.service.js';
-import { declaredGames } from './client-games.js';
+import { declaredGames, isStoreAppHandshake } from './client-games.js';
 import type { Socket } from 'socket.io';
 import { guestCountry } from '../modules/guest/guest-country.js';
 import { detectCountryFromHeaders } from '../core/geo.js';
@@ -31,7 +31,7 @@ export interface SocketAuthData {
   lobbyId?: string;
   /** Room games this tab can draw (handshake `auth.games`); see client-games.ts. */
   games?: string[];
-  /** The client declares no games at all: the store app from before Auction 2.0, which can only draw the legacy auction. */
+  /** The store app from before Season 3 (isStoreAppHandshake): it draws only the legacy auction and the old ranked quiz. */
   legacyClient?: boolean;
   /** Counts this socket's Ready / Un-ready commands: one that waited for the room lock gives way to a later one. */
   lobbyReadySeq?: number;
@@ -225,7 +225,7 @@ export async function socketAuthMiddleware(
         identity,
         currentCountry: detectedCountry ?? cached?.country ?? user.country ?? null,
         games: declaredGames(socket.handshake.auth?.games),
-        legacyClient: !Array.isArray(socket.handshake.auth?.games),
+        legacyClient: isStoreAppHandshake(socket.handshake.auth?.games),
       };
       socket.data = { ...(socket.data ?? {}), ...data };
 

@@ -54,22 +54,22 @@ export const CARD_PICK_MS = 8000;
 /** Face-up cards: long enough to read what each one does to you. */
 export const CARD_REVEAL_MS = 4500;
 export const HOME_PICK_MS = 6000;
-export const MCQ_MS = 12_000;
+export const MCQ_MS = 7_000;
 /** Penalty shootout: the countdown, the points' bar battle, the kick (the 3D shot plays it), the final result. */
 export const SHOOTOUT_INTRO_MS = 3600;
 export const SHOOTOUT_BATTLE_MS = 4200;
-export const SHOOTOUT_KICK_MS = 3600;
+export const SHOOTOUT_KICK_MS = 3000;
 export const SHOOTOUT_DONE_MS = 3200;
 /** Who picked what, before anything else moves. */
 export const MCQ_REVEAL_MS = 3000;
-/** Long enough to read the result card (playtest: shorter results were easy to miss). */
-export const OUTCOME_MS = 3600;
+/** With REASON_MS: the move (at most MOVE_S, zoneMatch3d.director) and a beat to read the result card. */
+export const OUTCOME_MS = 2000;
 /** Added to every result: the ✓ / ✗ marks and the reason arrow along the pitch (why the ball moved). */
 export const REASON_MS = 1000;
-/** The strike and the flight, then a whole celebration before play resumes. */
-export const GOAL_OUTCOME_MS = 4600;
+/** The strike and the flight, then the celebration before play resumes. */
+export const GOAL_OUTCOME_MS = 3400;
 /** A steal-and-score: the tackle, then the shot and the celebration. */
-export const STOLEN_GOAL_OUTCOME_MS = 6000;
+export const STOLEN_GOAL_OUTCOME_MS = 3800;
 /**
  * The step overlay fading in over the 3D view after a result (or the kick-off board): the next duel's first clock
  * starts once it is in, so no pick or answer time is spent behind the fade.
@@ -826,6 +826,9 @@ function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 
 
 // ── Penalty shootout ─────────────────────────────────────────────────────────
 
+/** How long this question was open for: a match stored before the clock changed keeps the one it was asked with. */
+export const questionMs = (mcq: { startedAt: number; deadline: number }) => mcq.deadline - mcq.startedAt;
+
 /** The next kick's question: from a random category of either side's, both answer it. */
 function shootoutQuestion(s: MatchState, content: Content, now: number): MatchState {
   const pool = [...s.categories.player, ...s.categories.opponent];
@@ -864,7 +867,7 @@ function advanceShootout(s: MatchState, content: Content, now: number): MatchSta
       const mcq = s.mcq!;
       const shooter = s.possession.attacker;
       const timeOf = (side: DuelSide) => (mcq.answers[side] === mcq.question.correctIndex && mcq.answeredAt[side] !== null ? mcq.answeredAt[side]! - mcq.startedAt : null);
-      const pointsOf = (side: DuelSide) => answerPoints(timeOf(side) !== null, timeOf(side), MCQ_MS);
+      const pointsOf = (side: DuelSide) => answerPoints(timeOf(side) !== null, timeOf(side), questionMs(mcq));
       const kick = resolveKick(shooter, { player: pointsOf('player'), opponent: pointsOf('opponent') }, { player: timeOf('player'), opponent: timeOf('opponent') });
       const kicks = [...so.kicks, kick];
       const keeper = otherZoneSide(shooter);

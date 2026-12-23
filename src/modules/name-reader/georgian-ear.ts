@@ -111,6 +111,9 @@ export function firstSounds(latin: string, from = 0): Set<string> {
   return out;
 }
 
+/** No name is this long or has a letter this often in a row; comparing such a text with many names is slow. */
+export const maybeName = (text: string): boolean => text.length <= 40 && !/(.)\1{3}/u.test(text);
+
 export interface Heard {
   /** The holder the name was added with. */
   i: number;
@@ -141,7 +144,7 @@ export class EarIndex {
 
   /** Whose name the text sounds like, nearest first, then best known; each holder once. */
   hear(text: string, isIn: (i: number) => boolean = () => true): Heard[] {
-    if (!isGeorgian(text)) return [];
+    if (!isGeorgian(text) || !maybeName(text)) return [];
     const found = new Map<number, Heard>();
     for (const held of this.byLetter.get(text[0]) ?? []) {
       // No sound is more than a few letters, none makes many.

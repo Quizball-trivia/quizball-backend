@@ -300,6 +300,11 @@ describe('a Latin name written in Georgian by ear', () => {
     for (const text of ['Marvo Pinnel Trusk', 'Marvo Ollan Brelk', 'მარვო ოლანი']) expect(readName(listed('Marvo Gaspo'), text, marvos).kind, text).not.toBe('one');
   });
 
+  it('a nobody who shares the longer name does not take the famous man\'s place', () => {
+    const two = footballerNamesOf(buildUniverse('nobody', [man('star', 'Marvo', 50, ['Marvo Gaspo Trusk', 'მარვო გასპო']), man('small', 'Marvo', 0, ['Marvo Gaspo'])]));
+    expect(readName(nameList([{ names: ['Marvo'], aliases: ['Marvo Gaspo'] }], { people: true }), 'მარვო გასპო', two).kind).toBe('one');
+  });
+
   it('a list that does not say which name it shows still knows him by his whole one', () => {
     const vans = footballerNamesOf(buildUniverse('vans', [man('pim', 'Pim van Dorsel', 30, ['ვან დორსელი', 'პიმ ვან დორსელი']), man('olo', 'Olo van Dorsel', 90, ['ვან დორსელი', 'ოლო ვან დორსელი'])]));
     const list = nameList([{ names: [], aliases: ['pim van dorsel', 'van dorsel', 'ვან დორსელი'] }], { people: true });

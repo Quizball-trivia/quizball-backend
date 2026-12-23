@@ -1,6 +1,6 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
-import { firstSounds, heardAsName, isGeorgian } from './georgian-ear.js';
+import { firstSounds, heardAsName, isGeorgian, maybeName } from './georgian-ear.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -240,7 +240,8 @@ const identity = (names: FootballerNames, text: string, entry: NameEntry): Reado
   const longer = holdersOf(names, latin(entry.aliases ?? []).filter(isLong));
   if (full.length === 0) {
     const his = called.filter((pid) => longer.has(pid));
-    if (his.length > 0) return new Set(his);
+    // (Unless that is a man hardly anybody knows, and the others are not.)
+    if (his.length > 0 && fameOf(names, his) * 2 >= fameOf(names, exactly)) return new Set(his);
     if (exactly.length > 0) return new Set(exactly);
   } else if (exactly.length > 0 && fameOf(names, exactly) * 2 >= fameOf(names, called)) return new Set([...exactly, ...longer]);
   if (full.length > 0 && called.length > 0) return new Set(called);
@@ -367,8 +368,7 @@ const sameEnds = (a: string, b: string): boolean => {
  * `whole`: only names of one word, written just as they sound.
  */
 function byEar(list: NameList, index: NameIndex, typed: string, names: FootballerNames | null, whole: boolean): number[] {
-  // No name is this long or has a letter this often in a row; comparing one with a big list is slow.
-  if (typed.length > 40 || /(.)\1{3}/u.test(typed)) return [];
+  if (!maybeName(typed)) return [];
   let best = whole ? 0 : Infinity;
   let found: Array<{ i: number; latin: string }> = [];
   for (const forms of whole ? [index.whole] : [index.whole, index.endings, index.aliasEndings]) {

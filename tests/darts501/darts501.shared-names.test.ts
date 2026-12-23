@@ -295,6 +295,13 @@ describe('Darts 501: a short Latin typo with one dominant near spelling reads as
     }
   });
 
+  it('a short Georgian name is read by its sound, and a listed one of several men with that very name', () => {
+    const short = buildDirectory('player', 'rel', [N('bako', 'Uri Bako', 60), N('t1', 'Ola Tellok', 50), N('t2', 'Ben Tellok', 45)]);
+    const board = (eid: string): Board => ({ directory: short, coverage: new Set(['bako', 't1', 't2']), entries: new Map([[eid, 14]]) });
+    expect(read(board('bako'), 'ბაკო')).toMatchObject({ verdict: 'score', eid: 'bako' });
+    for (const text of ['Tellok', 'ტელოკი']) expect(read(board('t2'), text), text).toMatchObject({ verdict: 'score', eid: 't2' });
+  });
+
   it('a slip in a famous man\'s name is not a little-known one typed surname first', () => {
     const swap = buildDirectory('player', 'rel', [N('davis', 'Simon Davis', 30), N('simon', 'Davi Simon', 2)]);
     expect(read({ directory: swap, coverage: new Set(['davis', 'simon']), entries: new Map([['davis', 9]]) }, 'Simon Davi')).toMatchObject({ verdict: 'score', eid: 'davis' });

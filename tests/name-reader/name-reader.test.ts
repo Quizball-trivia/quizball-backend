@@ -305,6 +305,11 @@ describe('a Latin name written in Georgian by ear', () => {
     expect(readName(nameList([{ names: ['Marvo'], aliases: ['Marvo Gaspo'] }], { people: true }), 'მარვო გასპო', two).kind).toBe('one');
   });
 
+  it('no slip of a one-word name counts while the names it must be checked against are missing', () => {
+    const list = nameList([{ names: ['مارفينيو'], aliases: ['مارفينهو غاسبو'] }], { people: true });
+    expect(readName(list, 'مارفينهو', footballerNamesOf(universe)).kind).not.toBe('one');
+  });
+
   it('a list that does not say which name it shows still knows him by his whole one', () => {
     const vans = footballerNamesOf(buildUniverse('vans', [man('pim', 'Pim van Dorsel', 30, ['ვან დორსელი', 'პიმ ვან დორსელი']), man('olo', 'Olo van Dorsel', 90, ['ვან დორსელი', 'ოლო ვან დორსელი'])]));
     const list = nameList([{ names: [], aliases: ['pim van dorsel', 'van dorsel', 'ვან დორსელი'] }], { people: true });

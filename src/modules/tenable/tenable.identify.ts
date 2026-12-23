@@ -2,7 +2,7 @@ import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
-import { EarIndex } from '../name-reader/georgian-ear.js';
+import { EarIndex, isGeorgian } from '../name-reader/georgian-ear.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -375,18 +375,21 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
    */
   type Reading = { identity: Identity; held: readonly string[]; nearby: readonly string[]; veto: TypoVeto | undefined };
   const readUncached = (text: string, veto: TypoVeto | undefined): Reading => {
-    const found = lookup(text, veto);
+    const key = normalizeName(text);
+    // A name too short for a typo may still be written just as it sounds ("ბაკო").
+    const found = lookup(text, veto) ?? (isGeorgian(key) && key.length >= MIN_WORD ? { tier: 'near' as const, near: new Set<number>() } : null);
     if (!found) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
     if (found.tier === 'near' && found.near.size !== 1) {
       // Nobody is spelt so in Georgian: whoever the text sounds like, unless it is somebody else's own name.
-      const heard = ear.hear(normalizeName(text));
+      const heard = ear.hear(key);
       const nearest = heard.filter((man) => man.cost === heard[0].cost && !veto?.(text, all[man.i])).map((man) => man.i);
       const surnames = new Set(nearest.map((i) => surnameOf(all[i].name)));
       const others = kind === 'player' && tailHolders(text).some((eid) => !surnames.has(surnameOf(all[byEid.get(eid)!].name)));
       if (nearest.length > 0 && !others) {
         const identity = decide(nearest);
-        // One man is meant, by a name his namesakes have too: a listed one of them counts, as in Latin.
-        const form = identity.kind === 'entity' ? heard.find((man) => all[man.i].eid === identity.eid)!.form : '';
+        // By a name his namesakes have too: a listed one of them counts, as in Latin.
+        const forms = new Set(heard.filter((man) => (identity.kind === 'entity' ? all[man.i].eid === identity.eid : nearest.includes(man.i))).map((man) => man.form));
+        const form = identity.kind === 'entity' || forms.size === 1 ? [...forms][0] : '';
         return { identity, held: form ? (words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
       }
     }
@@ -395,7 +398,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const [only] = found.near;
     if (found.near.size === 1) return { identity: { kind: 'entity', eid: all[only].eid }, held: [], nearby: [], veto };
     if (found.near.size === 0) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
-    const nearby = typoReadable(normalizeName(text)) ? [...found.near].sort((x, y) => x - y).map((i) => all[i].eid) : [];
+    const nearby = typoReadable(key) ? [...found.near].sort((x, y) => x - y).map((i) => all[i].eid) : [];
     return { identity: { kind: 'ambiguous' }, held: [], nearby, veto };
   };
 

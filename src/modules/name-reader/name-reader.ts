@@ -509,7 +509,7 @@ export function readName(list: NameList, input: string, names: FootballerNames |
     if (known.length === 1) return { kind: 'one', index: known[0], how: 'first_name' };
     // Another spelling of a one-word name, though it opens a longer one ("Marvinyo Gaspo" of "Marvinho").
     const alone = called?.filter((i) => list.entries[i].names.some((name) => !name.trim().includes(' ') && slipsFrom(key, normalizeAnswer(name))) && !anotherMan(names, text, list.entries[i], people, true)) ?? [];
-    if (alone.length > 0) return pick(alone, 'typo');
+    if (alone.length > 0 && !pending) return pick(alone, 'typo');
     if (called) return { kind: 'first_name' };
   }
   const held = people && names ? heldBy(list, names, text) : [];
@@ -550,7 +550,9 @@ export function readName(list: NameList, input: string, names: FootballerNames |
     // The release may spell a listed man closer than the list does ("Tomasz Varnik", listed as "Tamas Varnic").
     const meant = people && names ? nearestMan(names, text) : null;
     const listed = meant && wordByWord(typed, meant.words) ? listedAs(list, names!, text).get(meant.pid) : undefined;
-    return listed ? pick(listed, 'typo') : { kind: 'unknown' };
+    if (!listed) return { kind: 'unknown' };
+    const his = listed.filter((i) => !anotherMan(names, text, list.entries[i], people, true));
+    return his.length > 0 ? pick(his, 'typo') : { kind: 'other' };
   }
   // Two slips, or one in the first letter ("Dakar" for "Sakar"), are taken for anybody people have heard of first; a text
   // of four letters, or a whole name two slips away, for anybody who is really called that.

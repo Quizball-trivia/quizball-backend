@@ -139,6 +139,36 @@ export function trophyFactMeetsAppearanceRule(fact: FactRecord, appearanceOrigin
   return eu.some(evidenceShowsAppearance);
 }
 
+const TEAMMATE_KEY = /^teammate:[^:\s]+$/;
+
+/** A teammate fact must name a season both played in. Two spells that share a calendar year prove nothing: one man may
+ *  leave in June and the other sign in July. Returns what is wrong with it; null for a good one and for other facts.
+ *  `boundFamily` is the family of the definition the key stands for. */
+export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family): string | null {
+  const signs = [TEAMMATE_KEY.test(fact.criterion_key), fact.family === 'teammate', boundFamily === 'teammate'];
+  if (!signs.includes(true) && !fact.criterion_key.startsWith('teammate')) return null;
+  if (signs.includes(false)) return `family ${fact.family} does not fit ${fact.criterion_key}`;
+  if (fact.criterion_key === `teammate:${fact.player_id}`) return `${fact.player_id} cannot be his own teammate`;
+  return (fact.evidence ?? []).some(({ detail }) => namesSharedSeason(detail ?? '')) ? null : 'a teammate fact needs a season both played in';
+}
+
+/** Every record that is or was the footballer of a taken-back answer, by the identities of the answers in use (`before`)
+ *  and of a new build (`now`), both stub to real. `keep` is what the new build calls them. */
+export function takenBackRecords(playerId: string, before: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): { all: string[]; keep: string[] } {
+  const all = new Set([playerId]);
+  for (const map of [before, now]) {
+    for (const id of [...all]) all.add(map.get(id) ?? id);
+    for (const [stub, real] of map) if (all.has(real)) all.add(stub);
+  }
+  return { all: [...all], keep: [...new Set([...all].map((id) => now.get(id) ?? id))] };
+}
+
+function namesSharedSeason(detail: string): boolean {
+  if (/^shared [1-9]\d* club season\(s\), e\.g\. club \S+ in \d{4}$/.test(detail)) return true;
+  const spell = /^both at .+ (\d{4})-(\d{4}), [1-9]\d*\+ league games each$/.exec(detail);
+  return spell !== null && Number(spell[2]) > Number(spell[1]);
+}
+
 /** "no appearances", "0 Vesper Cup apps", "unused substitute", "did not play": a stated absence of an appearance. */
 export function evidenceStatesAbsence(detail: string): boolean {
   return /\b(?:no|zero|0)\s+(?:[\w.'-]+\s+){0,4}?app(?:earance)?s?\b|\bunused\s+sub(?:stitute)?\b|\bdid\s+not\s+(?:play|appear)\b/i.test(detail);
@@ -154,6 +184,7 @@ export function evidenceShowsAppearance(detail: string): boolean {
 export type FactRouting =
   | { kind: 'definition'; definitionKey: string }
   | { kind: 'squad-rule'; definition: DefinitionSpec }
+  | { kind: 'refused'; reason: string }
   | { kind: 'unknown-criterion' };
 
 export function routeFact(
@@ -163,6 +194,8 @@ export function routeFact(
 ): FactRouting {
   const definitionKey = definitionKeyByCriterionKey.get(fact.criterion_key);
   if (!definitionKey) return { kind: 'unknown-criterion' };
+  const problem = fact.op === 'retract' ? null : teammateFactProblem(fact, definitionKey.split('|')[0]);
+  if (problem) return { kind: 'refused', reason: problem };
   if (fact.family === 'trophy_award' && !trophyFactMeetsAppearanceRule(fact, appearanceOrigins)) {
     return { kind: 'squad-rule', definition: definitionSpec('trophy_award', 'winning-squad', fact.criterion_key, 'in-winning-squad-that-season') };
   }

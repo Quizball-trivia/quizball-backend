@@ -10,7 +10,8 @@
  */
 
 import { surnameOf, withinEdits } from '../footballers/footballers.text.js';
-import { normalizeAnswer, typoToleranceFor } from '../pistas/pistas.normalize.js';
+import { NAME_RULES } from '../name-reader/name-reader.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 
 export const WL_SKY_TIER_POINTS = [10, 30, 60, 85, 100] as const;
 export const WL_SKY_WRONG_LOCK_MS = 1_000;
@@ -62,7 +63,7 @@ function buildMatcher(answers: readonly WlSkyAnswer[], people: boolean): Matcher
       if (!key) return null;
       const hit = exact.get(key);
       if (hit !== undefined) return hit;
-      if (typoToleranceFor(key.length) === 0) return null;
+      if (NAME_RULES.slips(key.length) === 0) return null;
       let found: number | null = null;
       const candidates = [...(byLength.get(key.length - 1) ?? []), ...(byLength.get(key.length) ?? []), ...(byLength.get(key.length + 1) ?? [])];
       for (const candidate of candidates) {

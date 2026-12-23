@@ -131,3 +131,14 @@ describe('a little-known footballer one letter from a much better-known right an
     expect(read(['star']).outcome).toBe('wrong');
   });
 });
+
+describe('a slip as near to a right answer as to somebody else on the board', () => {
+  const read = (squareDecidesSlips: boolean) => resolveFootballGridAnswer({
+    submittedText: 'Dorvo Luix', aliases: [], validPlayerIds: ['star'], boardPlayerIds: ['star', 'rival'], usedPlayerIds: [], squareDecidesSlips,
+    validPlayerNames: [names.star], boardPlayerNames: [names.star, names.rival],
+  });
+  it('is the right answer in the daily and solo game, and ambiguous between two players', () => {
+    expect(read(true)).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    expect(read(false)).toMatchObject({ outcome: 'ambiguous', playerId: null });
+  });
+});

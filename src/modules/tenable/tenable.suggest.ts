@@ -50,9 +50,9 @@ export async function suggest(kind: string, release: string, query: string, loca
   if (!directory) throw new AppError('Suggestions are unavailable right now', 503);
   const items = directory.suggest(query, SUGGEST_LIMIT);
   // Russian and Greek queries are answered in their own alphabet already; people keep their names.
-  if (!isNameLocale(locale) || !ALIAS_KINDS.has(kind as EntityKind) || isCyrillicText(query) || isGreekText(query) || isArabicText(query)) return items;
+  if (!ALIAS_KINDS.has(kind as EntityKind) || isCyrillicText(query) || isGreekText(query) || isArabicText(query)) return items;
   // A response is cached for an hour: never label it from a cache that has not been read yet.
-  await displayNamesReady();
+  if (isNameLocale(locale)) await displayNamesReady();
   const labelled = items.map((s) => ({ ...s, label: shownName(directory, s.eid, locale) ?? s.label }));
   // Two options that would look the same keep their own names.
   const look = (s: Suggestion) => `${s.label.toLocaleLowerCase()}|${s.qualifier ?? ''}`;

@@ -253,7 +253,7 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
     contentCache.delete(l.row.id);
     await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() }, l.engine.forfeited?.(state) ?? null, l.engine.rewarded?.(state) ?? true);
     if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
-    if (status === 'completed' && l.engine.itemAnswers) await recordItemAnswers(tx, l.row.id, l.row.game, seats, l.engine.itemAnswers(state));
+    if (status === 'completed' && l.engine.itemAnswers) await recordItemAnswers(tx, l.row.id, l.row.game, seats, l.engine.itemAnswers(state, l.content));
     if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
     return effectsOf(l.row, seats, status, null);
   }

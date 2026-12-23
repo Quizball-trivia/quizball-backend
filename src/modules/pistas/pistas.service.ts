@@ -71,7 +71,7 @@ export function createPistasService(deps: PistasDeps) {
       const response = await core.mutate<{ correct: boolean }>(player, runId, version, (s, day) => {
         const round = roundOf(s, day);
         const result = rules.guess(s, round, text, day.rounds.length);
-        seen.gap = result.correct ? null : safeGap(() => ({ game: 'pistas', boardKey: round.id, context: revisionOf(round, (r: typeof round) => r.accepted), verdict: 'miss', text }));
+        seen.gap = safeGap(() => ({ game: 'pistas', boardKey: round.id, context: revisionOf(round, (r: typeof round) => r.accepted), verdict: result.correct ? 'accepted' as const : 'miss' as const, text }));
         return { state: result.state, extra: { correct: result.correct } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });

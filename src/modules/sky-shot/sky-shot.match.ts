@@ -1,6 +1,6 @@
 import { withinEdits } from '../footballers/footballers.text.js';
-import { normalizeAnswer, typoToleranceFor } from '../pistas/pistas.normalize.js';
-import { LOCALES } from './sky-shot.rules.js';
+import { NAME_RULES } from '../name-reader/name-reader.js';
+import { boundedTypoDistance, countryKeys, normalizeAnswer } from '../name-reader/name-text.js';
 
 /**
  * How a typed Sky Shot answer is read against a question's stored answers. An answer can be anything (a footballer, a
@@ -35,7 +35,7 @@ const digitsOf = (text: string): string => text.normalize('NFKC').replace(/\P{N}
 function isTypoOf(typed: readonly string[], stored: readonly string[]): boolean {
   const [a, b] = [typed.join(''), stored.join('')];
   if (digitsOf(a) !== digitsOf(b)) return false;
-  const budget = typoToleranceFor(a.length);
+  const budget = NAME_RULES.slips(a.length);
   if (budget === 0 || !withinEdits(b, a, budget)) return false;
   if (budget === 1 || withinEdits(b, a, 1)) return true;
   return typed.length === stored.length && (typed.length === 1 || typed.every((word, i) => withinEdits(stored[i], word, 1)));
@@ -58,7 +58,7 @@ export function misspells(typed: string, answer: Pick<MatchAnswer, 'name' | 'alt
 
 /** The word with one more letter stuck to its end ("UnitedB"); a last letter typed twice is a slip. */
 function lettered(typed: string, stored: string): boolean {
-  return typed.length > stored.length && typed.at(-1) !== stored.at(-1) && withinEdits(stored, typed.slice(0, -1), Math.max(0, typoToleranceFor(typed.length) - 1));
+  return typed.length > stored.length && typed.at(-1) !== stored.at(-1) && withinEdits(stored, typed.slice(0, -1), Math.max(0, NAME_RULES.slips(typed.length) - 1));
 }
 
 /** Endings many names share, in every script the game is played in: alone they name nobody, and the surname stands before them. */
@@ -69,21 +69,6 @@ const GENERATION = new Set([
   'τζούνιορ', 'τζούνιορς', 'ζούνιορ', 'φίλιο', 'νέτο',
   'جونيور', 'جونيور', 'جونيو', 'فيليو', 'نيتو',
 ].flatMap((ending) => wordsOf(ending)));
-
-let countries: Set<string> | null = null;
-/** Every country's name in the game's languages: one of them is never a typo of another, however close the two are. */
-function countryKeys(): Set<string> {
-  if (countries) return countries;
-  countries = new Set();
-  for (const locale of LOCALES) {
-    const names = new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' });
-    for (let a = 65; a <= 90; a += 1) for (let b = 65; b <= 90; b += 1) {
-      const name = names.of(String.fromCharCode(a, b));
-      if (name) countries.add(answerKey(name));
-    }
-  }
-  return countries;
-}
 
 /** A typo is only forgiven against a spelling of five letters or more: a short one sits one edit from unrelated words. */
 const TYPO_MIN_KEY = 5;
@@ -155,4 +140,29 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
       return found;
     },
   };
+}
+
+const alphabet = (text: string): string | undefined => ['Latin', 'Cyrillic', 'Georgian', 'Greek', 'Arabic'].find((script) => new RegExp(`\\p{Script=${script}}`, 'u').test(text));
+/** The two are the same word, badly spelled or cut, or the short one its letters in order ("GTF", "Granitford"). */
+function alike(typed: string, stored: string): boolean {
+  const [shorter, longer] = typed.length <= stored.length ? [typed, stored] : [stored, typed];
+  if (longer.startsWith(shorter)) return shorter.length >= 3 || shorter === longer;
+  if (shorter.length > 4 && longer.startsWith(shorter.slice(0, 4))) return true;
+  if (typed.length <= 4 && stored.length > typed.length && typed[0] === stored[0]) {
+    let at = 0;
+    for (const letter of stored) if (letter === typed[at]) at += 1;
+    if (at === typed.length) return true;
+  }
+  const limit = shorter[0] === longer[0] ? Math.ceil(longer.length * 0.45) : Math.floor(longer.length * 0.4);
+  return boundedTypoDistance(typed, stored, limit) <= limit;
+}
+/**
+ * Whether a typed text could be a spelling, however bad, of one of an answer's; true too when none is written in its
+ * alphabet, for there it cannot be told. Only for a name a model read into it: far too kind to accept anything by itself.
+ */
+export function looksLike(typed: string, spellings: readonly string[]): boolean {
+  const comparable = spellings.filter((spelling) => alphabet(spelling) === alphabet(typed));
+  const words = wordsOf(typed);
+  return comparable.length === 0 || comparable.map(wordsOf).some((stored) =>
+    stored.some((_, from) => alike(words.join(''), stored.slice(from).join(''))) || words.some((word) => word.length > 1 && stored.some((other) => other.length > 1 && alike(word, other))));
 }

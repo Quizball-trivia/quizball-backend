@@ -3,7 +3,8 @@
  * verdict, normalised text) until the recorder flushes them. No I/O and no clock here.
  */
 export const GAP_VERDICTS = ['unknown', 'uncovered', 'ambiguous', 'miss', 'reported'] as const;
-export type GapVerdict = (typeof GAP_VERDICTS)[number];
+/** `accepted` is no gap: a sample of the answers that were credited, kept in a table of its own (accepted_answer_samples). */
+export type GapVerdict = (typeof GAP_VERDICTS)[number] | 'accepted';
 export const GAP_MODES = ['daily', 'room', 'duel', 'realtime', 'practice'] as const;
 export type GapMode = (typeof GAP_MODES)[number];
 export const GAP_LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;

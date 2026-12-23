@@ -2,7 +2,7 @@ import { rejected } from '../daily/daily.errors.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
 import type { ChainAlphabet } from '../footballers/footballers.overlay.js';
 import type { Universe } from '../footballers/footballers.universe.js';
-import { draw, examplesOn, judge, letterExhausted, pickStart, type Verdict } from '../room/games/name-chain/name-chain.core.js';
+import { draw, examplesOn, judge, letterExhausted, pickStart, surnameNeeded, type Verdict } from '../room/games/name-chain/name-chain.core.js';
 import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
 
 /**
@@ -164,7 +164,7 @@ export interface PublicRunState {
   serverNow: string;
   turnMs: number;
   attempt: number;
-  last: { n: number; kind: Verdict; text: string; name: string | null; starts: string[] } | null;
+  last: { n: number; kind: Verdict; text: string; name: string | null; starts: string[]; surnameNeeded?: true } | null;
   settled: { reason: ChainEnd; named: number; could: string[] } | null;
   /** Names said in each finished chain. */
   results: number[];
@@ -181,6 +181,7 @@ export function publicState(s: RunState, day: string, universe: Universe | null,
   const last = s.last && {
     n: s.last.n, kind: s.last.kind, text: s.last.text, name: player(s.last.p)?.name ?? null,
     starts: s.last.p && s.last.kind === 'letter' && universe ? [...universe.starts(s.last.p)] : [],
+    ...(universe && surnameNeeded(universe, s.last.kind, s.last.text) ? { surnameNeeded: true as const } : {}),
   };
   return {
     day,

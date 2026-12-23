@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { judgingUniverse } from '../../../footballers/footballers.overlay.js';
 import type { Universe } from '../../../footballers/footballers.universe.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange, RoomStartContext } from '../../room.engine.js';
-import { draw, examplesOn, judge, letterExhausted, pickStart, type Verdict } from './name-chain.core.js';
+import { draw, examplesOn, judge, letterExhausted, pickStart, surnameNeeded, type Verdict } from './name-chain.core.js';
 
 /**
  * The footballer name chain as a room game (2–6 seats), pure: time comes in as `now` (the database clock read under
@@ -275,6 +275,7 @@ export function viewOf(s: NameChainState, content: NameChainContent, seat: numbe
   const last = s.last && {
     epoch: s.last.epoch, attempt: s.last.attempt, seat: s.last.seat, kind: s.last.kind, text: s.last.text, name: nameOf(s.last.pid),
     starts: s.last.pid && s.last.kind === 'letter' ? [...universe.starts(s.last.pid)] : [],
+    ...(surnameNeeded(universe, s.last.kind, s.last.text) ? { surnameNeeded: true } : {}),
   };
   return {
     phase: s.phase === 'cancelled' ? 'over' : s.phase,

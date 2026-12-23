@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import postgres from 'postgres';
 
 /**
- * Opt-in, real PostgreSQL with the content-gaps migration applied, e.g.
+ * Opt-in, real PostgreSQL with the content-gaps and accepted_answer_samples migrations applied, e.g.
  *   CONTENT_GAPS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_content_gaps_test
  * Invented text only: the repository is public.
  */
@@ -14,6 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_content_ga
 
 const { contentGaps, __test, OPEN_PER_BOARD, stopContentGapsRecorder } = await import('../../src/modules/content-gaps/content-gaps.recorder.js');
 const { GapBuffer } = await import('../../src/modules/content-gaps/content-gaps.buffer.js');
+const { contentGapsAdmin, GAP_STATUSES, listGapsQuerySchema } = await import('../../src/modules/content-gaps/content-gaps.admin.js');
 const { sweepBacklog, sweepContentGaps } = await import('../../src/modules/content-gaps/content-gaps.sweeper.js');
 
 describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
@@ -21,7 +22,7 @@ describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
   afterAll(async () => { await db.sql.end(); });
   beforeEach(async () => {
     __test.reset();
-    await db.sql`TRUNCATE content_gaps, content_gap_samples RESTART IDENTITY CASCADE`;
+    await db.sql`TRUNCATE content_gaps, content_gap_samples, accepted_answer_samples RESTART IDENTITY CASCADE`;
   });
 
   const obs = (text: string, over: Record<string, unknown> = {}) => ({
@@ -113,6 +114,39 @@ describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
     expect(await sweepContentGaps()).toBe(2);
     const left = await db.sql`SELECT norm FROM content_gaps ORDER BY norm`;
     expect(left.map((r) => r.norm)).toEqual(['once fresh', 'once junk', 'once reopened', 'once reported', 'twice old']);
+  });
+
+  it('keeps one accepted answer in ten where HQ, its counts and the Content Fixer never meet it, for 14 days', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0.05).mockReturnValueOnce(0.5).mockReturnValueOnce(0.05);
+    contentGaps.record(obs('Aro Bandel', { verdict: 'accepted', locale: 'en', resolvedId: 'p2' }));
+    contentGaps.record(obs('Udo Varn', { verdict: 'accepted' }));
+    contentGaps.record(obs('Aro  Bandél', { verdict: 'accepted', locale: 'en' }));
+    contentGaps.record(obs('Nobody Atall'));
+    random.mockRestore();
+    await __test.flush();
+    const kept = () => db.sql`SELECT norm, typed, locale, resolved_id, count FROM accepted_answer_samples`;
+    expect(await kept()).toEqual([{ norm: 'aro bandel', typed: 'Aro Bandel', locale: 'en', resolved_id: 'p2', count: 2 }]);
+    for (const status of GAP_STATUSES) {
+      const { items } = await contentGapsAdmin.list(listGapsQuerySchema.parse({ status }));
+      expect(items.map((g) => g.norm)).toEqual(status === 'open' ? ['nobody atall'] : []);
+    }
+    expect((await contentGapsAdmin.summary()).items).toMatchObject([{ game: 'darts501', verdict: 'unknown', status: 'open', gaps: 1, typed: 1 }]);
+    expect(await sweepBacklog(0)).toBe(0);
+    await db.sql`UPDATE accepted_answer_samples SET last_seen = now() - interval '15 days'`;
+    expect(await sweepBacklog(0)).toBe(1);
+    expect(await kept()).toEqual([]);
+  });
+
+  it('past their own ceiling accepted answers stop, the gaps go on', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.05);
+    await db.sql`UPDATE pg_class SET reltuples = 60000 WHERE oid = 'accepted_answer_samples'::regclass`;
+    contentGaps.record(obs('Aro Bandel', { verdict: 'accepted' }));
+    contentGaps.record(obs('Nobody Atall'));
+    random.mockRestore();
+    await __test.flush();
+    await db.sql`ANALYZE accepted_answer_samples`;
+    expect(await db.sql`SELECT count(*)::int AS n FROM accepted_answer_samples`).toEqual([{ n: 0 }]);
+    expect(await db.sql`SELECT norm FROM content_gaps`).toEqual([{ norm: 'nobody atall' }]);
   });
 
   it('a backlog is swept over several batches in one run', async () => {

@@ -27,7 +27,7 @@ import {
 import { rollbackReceipt, type RosterReceipt } from '../../scripts/persistent-bot-roster/rollback.js';
 import { rosterDigest, sha256, type RosterManifest } from '../../scripts/persistent-bot-roster/manifest.js';
 import { renderReport } from '../../scripts/persistent-bot-roster/report.js';
-import { makePatterns } from './fixtures.js';
+import { makeNamePools, makePatterns } from './fixtures.js';
 
 let sql: postgres.Sql;
 let dbAvailable = false;
@@ -38,13 +38,15 @@ const COUNT = 20;
 // Build the approval artifacts (patterns/report/manifest) on disk for this run.
 const tmp = mkdtempSync(path.join(tmpdir(), 'roster-it-'));
 const patterns = makePatterns();
+const names = makeNamePools();
 const patternsPath = path.join(tmp, 'patterns.json');
 const reportPath = path.join(tmp, 'REPORT.md');
 const manifestPath = path.join(tmp, 'manifest.json');
 
-const bots = generateRoster({ seed: SEED, count: COUNT, patterns });
+const bots = generateRoster({ seed: SEED, count: COUNT, patterns, names });
 const patternsRaw = JSON.stringify(patterns, null, 2);
 writeFileSync(patternsPath, patternsRaw);
+writeFileSync(path.join(tmp, 'name-pools.json'), JSON.stringify(names));
 const rosterSha = rosterDigest(bots);
 const report = renderReport({ seed: SEED, count: COUNT, patterns, bots, rosterSha });
 writeFileSync(reportPath, report);
@@ -163,7 +165,7 @@ describe('roster create + rollback (test DB)', { timeout: 30_000 }, () => {
     // Self-contained: a DIFFERENT roster (fresh seed → distinct names), with one
     // of its names squatted by a real user, so that name is a FOREIGN collision.
     const seed2 = SEED + 1;
-    const bots2 = generateRoster({ seed: seed2, count: COUNT, patterns });
+    const bots2 = generateRoster({ seed: seed2, count: COUNT, patterns, names });
     const rosterSha2 = rosterDigest(bots2);
     const report2 = renderReport({ seed: seed2, count: COUNT, patterns, bots: bots2, rosterSha: rosterSha2 });
     const reportSha2 = sha256(report2);
@@ -172,6 +174,7 @@ describe('roster create + rollback (test DB)', { timeout: 30_000 }, () => {
     const rPath = path.join(dir2, 'REPORT.md');
     const mPath = path.join(dir2, 'manifest.json');
     writeFileSync(pPath, patternsRaw);
+    writeFileSync(path.join(dir2, 'name-pools.json'), JSON.stringify(names));
     writeFileSync(rPath, report2);
     writeFileSync(mPath, JSON.stringify({
       schemaVersion: 2, seed: seed2, count: COUNT, reportSha256: reportSha2,

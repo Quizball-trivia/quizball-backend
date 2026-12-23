@@ -78,7 +78,7 @@ export function parseBatchArgs(argv: string[]): { values: Partial<Record<ValueFl
       throw new Error(`--${f} must be an integer >= ${min}`);
     }
   };
-  integer('seed', 0);
+  integer('seed', 1);
   integer('margin-rp', 0);
   integer('human-top10-rp', 1);
   return { values: picked, execute: values.execute === true, allowRemote: values['allow-remote'] === true };

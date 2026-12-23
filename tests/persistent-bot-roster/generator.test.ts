@@ -3,13 +3,15 @@ import { createHash } from 'node:crypto';
 
 import { generateRoster, normalizeForExclusion } from '../../scripts/persistent-bot-roster/roster.js';
 import { fieldRng } from '../../scripts/persistent-bot-roster/prng.js';
-import { makePatterns, makeExclusion } from './fixtures.js';
+import { makeExclusion, makeNamePools, makePatterns } from './fixtures.js';
+
+const names = makeNamePools();
 
 describe('roster generator — determinism', () => {
   it('same seed produces the identical roster', () => {
     const patterns = makePatterns();
-    const a = generateRoster({ seed: 12345, count: 200, patterns });
-    const b = generateRoster({ seed: 12345, count: 200, patterns });
+    const a = generateRoster({ seed: 12345, count: 200, patterns, names });
+    const b = generateRoster({ seed: 12345, count: 200, patterns, names });
     expect(a.length).toBe(200);
     expect(JSON.stringify(a, bigintReplacer)).toBe(JSON.stringify(b, bigintReplacer));
   });
@@ -17,18 +19,18 @@ describe('roster generator — determinism', () => {
 
 describe('roster generator — uniqueness & exclusion', () => {
   it('all names mutually unique (case-insensitive)', () => {
-    const bots = generateRoster({ seed: 42, count: 1000, patterns: makePatterns() });
+    const bots = generateRoster({ seed: 42, count: 1000, patterns: makePatterns(), names });
     const keys = new Set(bots.map((b) => normalizeForExclusion(b.nickname)));
     expect(keys.size).toBe(1000);
   });
 
   it('never emits a name in the frozen exclusion set (case-insensitive)', () => {
     // Seed the exclusion set (hashed) with names the generator would produce.
-    const sample = generateRoster({ seed: 9, count: 300, patterns: makePatterns() });
+    const sample = generateRoster({ seed: 9, count: 300, patterns: makePatterns(), names });
     const excluded = sample.slice(0, 150).map((b) => b.nickname);
     const excludedKeys = new Set(excluded.map((n) => normalizeForExclusion(n)));
     const patterns = makePatterns({ exclusion: makeExclusion(excluded) });
-    const bots = generateRoster({ seed: 9, count: 300, patterns });
+    const bots = generateRoster({ seed: 9, count: 300, patterns, names });
     for (const b of bots) {
       expect(excludedKeys.has(normalizeForExclusion(b.nickname))).toBe(false);
     }
@@ -47,7 +49,7 @@ describe('taken-names set', () => {
 
 describe('roster generator — distribution tolerances vs patterns', () => {
   const patterns = makePatterns();
-  const bots = generateRoster({ seed: 2026, count: 2000, patterns });
+  const bots = generateRoster({ seed: 2026, count: 2000, patterns, names });
   const N = bots.length;
 
   it('skill bands follow the 20/30/30/15/5 split within tolerance', () => {
@@ -61,7 +63,7 @@ describe('roster generator — distribution tolerances vs patterns', () => {
 });
 
 describe('roster generator — field validity', () => {
-  const bots = generateRoster({ seed: 8, count: 500, patterns: makePatterns() });
+  const bots = generateRoster({ seed: 8, count: 500, patterns: makePatterns(), names });
 
   it('personality_seed is a JS-safe integer (< 2^53)', () => {
     for (const b of bots) {
@@ -115,13 +117,13 @@ describe('prng primitives', () => {
 });
 
 describe('name safety (finding #8)', () => {
-  const bots = generateRoster({ seed: 314159, count: 3000, patterns: makePatterns() });
-  const BARE_ATHLETES = ['messi', 'ronaldo', 'cr7', 'neymar', 'mbappe', 'pele', 'maradona', 'zlatan', 'vidal', 'arteta', 'ramos', 'hamsik', 'kaka'];
+  const bots = generateRoster({ seed: 314159, count: 3000, patterns: makePatterns(), names });
 
   it('never emits a bare famous-athlete token (always decorated)', () => {
     for (const b of bots) {
-      expect(BARE_ATHLETES).not.toContain(b.nickname.toLowerCase());
+      expect(names.athleteTokens).not.toContain(b.nickname.toLowerCase());
     }
+    expect(bots.some((b) => names.athleteTokens.some((t) => b.nickname.toLowerCase().startsWith(t)))).toBe(true);
   });
 });
 
@@ -129,17 +131,17 @@ describe('per-field seed isolation (finding #7)', () => {
   it('golden digest: fixed seed reproduces a stable canonical roster hash', () => {
     // Guards cross-version drift. If the generator changes, this hash changes and
     // the test must be updated deliberately (with a re-approval).
-    const bots = generateRoster({ seed: 20260728, count: 100, patterns: makePatterns() });
+    const bots = generateRoster({ seed: 777, count: 100, patterns: makePatterns(), names });
     const canon = bots
       .map((b) => `${b.index}|${b.nickname}|${b.country}|${b.skillBand}|${b.dailyCap}|${b.schedule.archetype}|${b.personalitySeed}`)
       .join('\n');
     const digest = createHash('sha256').update(canon).digest('hex');
     // Recorded once; a change here is intentional and must be reviewed.
-    expect(digest).toBe(GOLDEN_DIGEST_SEED_20260728_N100);
+    expect(digest).toBe(GOLDEN_DIGEST_SEED_777_N100);
   });
 });
 
-const GOLDEN_DIGEST_SEED_20260728_N100 = '5f1b65be4e2e153c99f546d75102906011e9a340d2c2b6c55110167086274b52';
+const GOLDEN_DIGEST_SEED_777_N100 = 'ebac1bb87ee98a74afbb51c9cfe20601e218c6cb4d867322631940c8cadbb279';
 
 function bigintReplacer(_k: string, v: unknown): unknown {
   return typeof v === 'bigint' ? v.toString() : v;

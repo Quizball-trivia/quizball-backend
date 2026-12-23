@@ -39,10 +39,11 @@ taken and warning to re-measure.
 
 ## Private files
 
-This repository is public, and these files name the bots or rebuild their names: `patterns.json`,
-`locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and the receipts. They live only
+This repository is public, and these files name the bots or rebuild their names: `patterns.json`, `name-pools.json`
+(the Georgian name lists), `locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and the receipts. They live only
 in the private store (`bot-roster/`, same layout as this folder) and git ignores them here. Copy them next to the
-scripts before running generate, create or rollback, and never write a real seed into code or docs. Tests use the
+scripts before running generate, create or rollback. Never write a real seed into code or docs, and draw new seeds at
+random: a date can be guessed. Tests use the
 invented measurements in `tests/persistent-bot-roster/fixtures.ts`.
 
 ## Commands
@@ -151,7 +152,7 @@ member digest); steps 0, 1, 2 and 6 are the operator's to confirm, nothing enfor
    would not read the new tuning columns. Confirm no replica still runs the previous build.
 3. **Create the batch, staged and hidden**: `create-locales.ts --manifest … --approved-report <sha> --batch <id>`.
    It writes the bots, their worn store parts as inventory (no purchases), and `receipt-<env>-<port>-<batch>.json`.
-4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --season-end … --execute` (`--allow-remote` and
+4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --seed <seed> --season-end … --execute` (`--allow-remote` and
    `BURNIN_CONFIRM_ENV=<project ref>` for a remote database). The last transaction writes the achievements the
    history earned and the batch's member digest.
 5. **Analytics must not move.** Take the analytics reports (HQ health and growth, CMS board tiles, admin person

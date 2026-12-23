@@ -12,22 +12,13 @@
  */
 
 import type { NameStructurePatterns, WeightedString } from './patterns.js';
-import {
-  CLUBS,
-  DIMINUTIVE_SUFFIXES,
-  FIRST_NAMES_F,
-  FIRST_NAMES_M,
-  FOOTBALL_TOKENS,
-  PROTECTED_ATHLETE_TOKENS,
-  SURNAME_STEMS,
-  SURNAME_SUFFIXES,
-  TRANSLIT_VARIANTS,
-} from './pools.js';
+import { DIMINUTIVE_SUFFIXES, SURNAME_SUFFIXES, TRANSLIT_VARIANTS, type NamePools } from './pools.js';
 import { chance, pick, randInt, weightedPick, type Rng } from './prng.js';
 
 export interface NameBuildContext {
   rng: Rng;
   patterns: NameStructurePatterns;
+  names: NamePools;
   /** 0-based attempt index; higher = widen grammar to escape collisions. */
   attempt: number;
 }
@@ -39,8 +30,8 @@ function applyTranslitVariant(rng: Rng, s: string): string {
   return s.replace(variant.from, variant.to);
 }
 
-function buildSurname(rng: Rng): string {
-  let stem = pick(rng, SURNAME_STEMS);
+function buildSurname(rng: Rng, names: NamePools): string {
+  let stem = pick(rng, names.surnameStems);
   const suffix = weightedPick(
     rng,
     SURNAME_SUFFIXES.map((s) => s.value),
@@ -58,9 +49,9 @@ function buildSurname(rng: Rng): string {
   return applyTranslitVariant(rng, stem + suffix);
 }
 
-function firstName(rng: Rng): string {
+function firstName(rng: Rng, names: NamePools): string {
   // Female roots at roughly their real minority share (~15%).
-  const pool = chance(rng, 0.15) ? FIRST_NAMES_F : FIRST_NAMES_M;
+  const pool = chance(rng, 0.15) ? names.firstNamesF : names.firstNamesM;
   return pick(rng, pool);
 }
 
@@ -94,13 +85,12 @@ function applyCasing(rng: Rng, s: string, p: NameStructurePatterns): string {
  * counter/timestamp fallback.
  */
 export function buildCandidate(ctx: NameBuildContext): string {
-  const { rng, patterns: p, attempt } = ctx;
+  const { rng, patterns: p, names, attempt } = ctx;
 
   // Rare Georgian-script name (presence-only; kept small). Widened cohort rate.
   // Handled by a tiny curated set to avoid transliteration ambiguity.
   if (chance(rng, Math.min(p.georgianScriptRate * 1.5, 0.02))) {
-    const georgianRoots = ['კოკა', 'ნიკა', 'გიო', 'ლუკა', 'ზუკა', 'დათო', 'გუგა', 'ბექა', 'ლევანი', 'ოთო'];
-    let name = pick(rng, georgianRoots);
+    let name = pick(rng, names.georgianScript);
     if (chance(rng, p.digitRate)) name += digitTokenFrom(rng, p.trailingDigitTokens, attempt);
     return name;
   }
@@ -121,7 +111,7 @@ export function buildCandidate(ctx: NameBuildContext): string {
     // Real first+last names appear both TitleCase ("Giorgi Darakhvelidze") and
     // all-lowercase ("luka kalatozi", "zuka arsenishvili"), so casing applies to
     // two-word names too — otherwise the overall lowercase rate falls short.
-    core = applyCasing(rng, `${firstName(rng)} ${buildSurname(rng)}`, p);
+    core = applyCasing(rng, `${firstName(rng, names)} ${buildSurname(rng, names)}`, p);
   } else {
     // Single token with high entropy so it rarely collides out (which would
     // otherwise skew the realized distribution toward the roomier two-word
@@ -131,16 +121,16 @@ export function buildCandidate(ctx: NameBuildContext): string {
     if (roll < 0.06) {
       // Protected famous-athlete token: NEVER bare (finding #8). Always take a
       // digit or diminutive so it reads as a fan handle, not an impersonation.
-      core = pick(rng, PROTECTED_ATHLETE_TOKENS);
+      core = pick(rng, names.athleteTokens);
       if (rng() < 0.5) core += digitTokenFrom(rng, p.trailingDigitTokens, Math.max(attempt, 1));
       else core += pick(rng, DIMINUTIVE_SUFFIXES);
       forcedDecorated = true;
     } else if (roll < 0.12) {
-      core = pick(rng, FOOTBALL_TOKENS);
+      core = pick(rng, names.footballTokens);
     } else if (roll < 0.2) {
-      core = buildSurname(rng);
+      core = buildSurname(rng, names);
     } else {
-      core = firstName(rng);
+      core = firstName(rng, names);
       const dim = rng();
       // Diminutive (Guga->Gugo) or a joined trailing initial (GugaK) — no space,
       // so these remain single-word tokens. Applied at a high rate so the plain
@@ -160,9 +150,9 @@ export function buildCandidate(ctx: NameBuildContext): string {
     const sepRoll = rng();
     if (sepRoll < p.separators.underscore) {
       core = core.replace(/\s+/g, '_');
-      if (!core.includes('_') && chance(rng, 0.5)) core += `_${pick(rng, FIRST_NAMES_M).toLowerCase()}`;
+      if (!core.includes('_') && chance(rng, 0.5)) core += `_${pick(rng, names.firstNamesM).toLowerCase()}`;
     } else if (sepRoll < p.separators.underscore + p.separators.dot) {
-      core += `.${pick(rng, FOOTBALL_TOKENS)}`;
+      core += `.${pick(rng, names.footballTokens)}`;
     }
   }
 
@@ -198,13 +188,3 @@ export function buildRenameCandidate(ctx: NameBuildContext, currentName: string)
   }
   return buildCandidate(ctx);
 }
-
-/** Exposed for the effective-combination-space sanity check. */
-export const NAME_POOL_SIZES = {
-  firstNamesM: FIRST_NAMES_M.length,
-  firstNamesF: FIRST_NAMES_F.length,
-  surnameStems: SURNAME_STEMS.length,
-  surnameSuffixes: SURNAME_SUFFIXES.length,
-  footballTokens: FOOTBALL_TOKENS.length,
-  clubs: CLUBS.length,
-};

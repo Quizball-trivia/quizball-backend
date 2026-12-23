@@ -9,7 +9,7 @@ the generated report by its sha256. Spec: `PERSISTENT-BOTS-PLAN.md` §1.2/§1.3.
 
 ```
 measure.ts  ──▶  patterns.json  ──▶  generate.ts  ──▶  REPORT.md + roster.csv + roster.manifest.json
- (read-only)      (checked in)        (dry-run)          (human reviews REPORT.md, approves its sha256)
+ (read-only)      (private)           (dry-run)          (human reviews REPORT.md, approves its sha256)
                                                                       │
                                               approved sha256 + seed ─┘
                                                                       ▼
@@ -37,6 +37,20 @@ would otherwise diverge the reproducible sequence. Creation additionally runs a
 live final-collision check as a separate post-pass, skipping any name that became
 taken and warning to re-measure.
 
+## Private files
+
+This repository is public, and these files name the bots or rebuild their names: `patterns.json`, `name-pools.json`
+(the Georgian name lists), `locale-patterns.json`, `roster.manifest.json` (the seed), `REPORT.md`, `roster.csv` and
+the receipts. They live only in the private store (`bot-roster/`, same layout as this folder) and git ignores them
+here. Copy them next to the scripts before running generate, create or rollback.
+
+A new localized seed also needs the full `out-locales/exclusion.json`: `locale-patterns.json` holds only the taken
+names the earlier seed ran into, so without it creation can reject the approved roster. Measure again if no current
+copy exists.
+
+Never write a real seed into code or docs, and draw new seeds at random: a date can be guessed. Tests use the invented
+measurements in `tests/persistent-bot-roster/fixtures.ts`.
+
 ## Commands
 
 ```bash
@@ -47,7 +61,7 @@ ROSTER_MEASURE_DATABASE_URL='postgres://…pooler…' \
   npm run roster:measure -- --out scripts/persistent-bot-roster/patterns.json
 
 # 2. Generate the dry-run report + CSV + manifest (no DB writes).
-npm run roster:generate -- --seed 20260728 --count 1000 \
+npm run roster:generate -- --seed <seed> --count 1000 \
   --patterns scripts/persistent-bot-roster/patterns.json \
   --out-dir scripts/persistent-bot-roster/out
 
@@ -64,12 +78,12 @@ DATABASE_URL='postgres://…staging…' \
     --report   scripts/persistent-bot-roster/out/REPORT.md \
     --patterns scripts/persistent-bot-roster/patterns.json \
     --approved-report <sha256-of-REPORT.md> \
-    --batch roster-2026-07-28
+    --batch <id>
 
 # 5. Roll back a batch (receipt-driven; deletes ONLY the receipt's ids).
 DATABASE_URL='postgres://…staging…' \
   npm run roster:rollback -- \
-    --receipt  scripts/persistent-bot-roster/out/receipt-roster-2026-07-28.json \
+    --receipt  scripts/persistent-bot-roster/out/receipt-<id>.json \
     --manifest scripts/persistent-bot-roster/out/roster.manifest.json \
     --patterns scripts/persistent-bot-roster/patterns.json
 ```
@@ -143,7 +157,7 @@ member digest); steps 0, 1, 2 and 6 are the operator's to confirm, nothing enfor
    would not read the new tuning columns. Confirm no replica still runs the previous build.
 3. **Create the batch, staged and hidden**: `create-locales.ts --manifest … --approved-report <sha> --batch <id>`.
    It writes the bots, their worn store parts as inventory (no purchases), and `receipt-<env>-<port>-<batch>.json`.
-4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --season-end … --execute` (`--allow-remote` and
+4. **Burn-in**: `bot-burnin/batch.ts --batch <id> --seed <seed> --season-end … --execute` (`--allow-remote` and
    `BURNIN_CONFIRM_ENV=<project ref>` for a remote database). The last transaction writes the achievements the
    history earned and the batch's member digest.
 5. **Analytics must not move.** Take the analytics reports (HQ health and growth, CMS board tiles, admin person

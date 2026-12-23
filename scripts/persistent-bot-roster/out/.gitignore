@@ -1,7 +1,3 @@
-# Deliverables (report + CSV + manifest) ARE committed for review.
-# Nothing else in this dir is.
+# Everything here names the bots or rebuilds their names (private store); receipts hold user ids.
 *
 !.gitignore
-!REPORT.md
-!roster.csv
-!roster.manifest.json

@@ -35,7 +35,7 @@ players. One command produces the numbers; the checklist says what "good" means.
 
 ## Spanish fill
 
-`scripts/football-logic-content/../translate_es.py <db> apply <question_type…>` walks
+`scripts/daily-content-audit/translate_es.py <db> apply <question_type…>` walked
 every `{en,…}` object lacking `es`, translates via OpenRouter (proper nouns kept,
 countries/tournaments localised), writes only empty fields, keeps snapshots.
 

@@ -8,7 +8,8 @@ describe('refresh notice for a tab opened before a release', () => {
     const [event, payload] = socket.emit.mock.calls[0]!;
     expect(event).toBe('notification:new');
     expect(Object.keys(payload.title).sort()).toEqual(['ar', 'de', 'el', 'en', 'es', 'fr', 'id', 'it', 'ka', 'pt', 'ru', 'tr']);
-    for (const text of Object.values(payload.title)) expect(text).toMatch(/QuizBall/);
+    for (const text of Object.values(payload.title)) expect(text).toMatch(/^[^.]{10,60}\.$/);
+    expect(payload.title.en).toBe('Refresh the page to play.');
     expect(payload).toMatchObject({ type: 'client_update', body: null, data: {}, readAt: null, createdAt: new Date(1_000).toISOString() });
     expect(payload.id).toMatch(/^[0-9a-f-]{36}$/);
   });

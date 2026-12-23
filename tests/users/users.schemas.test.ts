@@ -161,3 +161,22 @@ describe('toUserResponse', () => {
     expect(result.avatar_customization).toBeNull();
   });
 });
+
+describe('adminSetProgressionBodySchema', () => {
+  it('accepts a single game rank on its own', async () => {
+    const { adminSetProgressionBodySchema } = await import('../../src/modules/users/users.schemas.js');
+    const parsed = adminSetProgressionBodySchema.safeParse({ gameRanks: { auction: { mode: 'set', value: 1400 } }, reason: 'support grant' });
+    expect(parsed.success).toBe(true);
+  });
+
+  it('refuses a request that changes nothing, and a rank beyond the ceiling', async () => {
+    const { adminSetProgressionBodySchema } = await import('../../src/modules/users/users.schemas.js');
+    expect(adminSetProgressionBodySchema.safeParse({ gameRanks: {}, reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ gameRanks: { kickoff: { mode: 'set', value: 10_001 } }, reason: 'support grant' }).success).toBe(false);
+    // A number the XP column could not hold is refused here, before anything is written.
+    expect(adminSetProgressionBodySchema.safeParse({ xp: { mode: 'set', value: 1e20 }, gameRanks: { auction: { mode: 'delta', value: 100 } }, reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ rp: { mode: 'set', value: 3_000_000_000 }, reason: 'support grant' }).success).toBe(false);
+    expect(adminSetProgressionBodySchema.safeParse({ xp: { mode: 'set', value: 250_000 }, reason: 'support grant' }).success).toBe(true);
+  });
+});

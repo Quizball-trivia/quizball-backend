@@ -53,6 +53,8 @@ import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { normalizeSupportedCountryCode } from '../../core/country.js';
 import { guestKitFor, guestNameCandidates } from '../guest/guest-identity.js';
 import { profileItemsService } from '../profile-items/profile-items.service.js';
+import { adminGameRanksOf, adminSetGameRanksInTx } from './admin-game-ranks.js';
+import { ADMIN_LADDER_RP_MAX, ADMIN_RANK_GAMES, ADMIN_XP_MAX, type AdminRankGame } from './users.schemas.js';
 
 interface UpdateProfileOptions {
   requesterRole?: string | null;
@@ -354,9 +356,11 @@ async function assertPhoneCanBeLinked(userId: string, phoneNumber: string): Prom
  * fields that actually changed are mentioned. Best-effort: a notification
  * failure must not fail the underlying point change (which already committed).
  */
+const GAME_RANK_NAMES: Record<AdminRankGame, string> = { kickoff: 'Kickoff', tic_tac_toe: 'Tic Tac Toe', auction: 'Auction' };
+
 async function notifyProgressionChange(
   userId: string,
-  change: { xpDelta: number; rpDelta: number; reason: string }
+  change: { xpDelta: number; rpDelta: number; gameRankDeltas?: Array<{ game: AdminRankGame; delta: number }>; reason: string }
 ): Promise<void> {
   const parts: string[] = [];
   const partsKa: string[] = [];
@@ -367,6 +371,12 @@ async function notifyProgressionChange(
   if (change.rpDelta !== 0) {
     parts.push(`${change.rpDelta > 0 ? '+' : ''}${change.rpDelta} RP`);
     partsKa.push(`${change.rpDelta > 0 ? '+' : ''}${change.rpDelta} RP`);
+  }
+  for (const { game, delta } of change.gameRankDeltas ?? []) {
+    // The games' own names, as the app shows them in every language.
+    const text = `${delta > 0 ? '+' : ''}${delta} RP (${GAME_RANK_NAMES[game]})`;
+    parts.push(text);
+    partsKa.push(text);
   }
   if (parts.length === 0) return;
 
@@ -389,7 +399,7 @@ async function notifyProgressionChange(
         fr: `Tu as reçu ${parts.join(' et ')}.`,
         el: `Έλαβες ${parts.join(' και ')}.`,
       },
-      data: { xpDelta: change.xpDelta, rpDelta: change.rpDelta, reason: change.reason },
+      data: { xpDelta: change.xpDelta, rpDelta: change.rpDelta, gameRankDeltas: change.gameRankDeltas ?? [], reason: change.reason },
     });
   } catch (err) {
     logger.warn({ err, userId }, 'Failed to send progression-change notification');
@@ -714,6 +724,8 @@ export const usersService = {
       orderDir: query.orderDir,
     });
 
+    const gameRanks = await adminGameRanksOf(items.map((row) => row.id));
+
     const mapped: AdminUserListItem[] = items.map((row) => {
       // total_xp is BIGINT — the pg driver returns it as a string. Coerce so the
       // API contract (number) holds and the CMS can do arithmetic on it.
@@ -729,6 +741,7 @@ export const usersService = {
         rp: row.ranked_rp,
         tier: row.ranked_tier,
         placement_status: row.ranked_placement_status,
+        game_ranks: gameRanks?.get(row.id.toLowerCase()) ?? null,
         coins: row.coins,
         tickets: 0,
         created_at: row.created_at,
@@ -777,69 +790,86 @@ export const usersService = {
       throw new NotFoundError('User not found');
     }
 
-    // total_xp is BIGINT — coerce the pg string result to a number for arithmetic.
-    const oldXp = Number(user.total_xp);
-    let newXp = oldXp;
-    if (body.xp) {
-      const target = body.xp.mode === 'set' ? body.xp.value : oldXp + body.xp.value;
-      newXp = Math.max(0, target);
-      const written = await usersRepo.setTotalXp(userId, newXp);
-      if (written === null) {
-        throw new NotFoundError('User not found');
-      }
-      newXp = Number(written);
-    }
+    // One transaction: the game ranks, the XP, the old ladder and the audit record are all saved or none is, so a
+    // request that fails part-way changes nothing and can be sent again safely.
+    const applied = await sql.begin(async (tx) => {
+      const q = tx as unknown as typeof sql;
+      const gameRankChanges = await adminSetGameRanksInTx(
+        tx,
+        userId,
+        (Object.keys(ADMIN_RANK_GAMES) as AdminRankGame[]).flatMap((game) => {
+          const change = body.gameRanks?.[game];
+          return change ? [{ game, mode: change.mode, value: change.value }] : [];
+        }),
+      );
 
-    let oldRp: number | null = null;
-    let newRp: number | null = null;
-    let newTier: string | null = null;
-    if (body.rp) {
-      const profile = await rankedRepo.getProfile(userId);
-      if (!profile) {
-        throw new BadRequestError(
-          'User has no ranked profile yet; RP cannot be set until they play a ranked match'
-        );
+      // Read under a lock, so a grant adds to the value it saw. total_xp is BIGINT (a string from the driver).
+      const [account] = await q<Array<{ total_xp: string | number }>>`SELECT total_xp FROM users WHERE id = ${userId} FOR NO KEY UPDATE`;
+      if (!account) throw new NotFoundError('User not found');
+      const oldXp = Number(account.total_xp);
+      let newXp = oldXp;
+      if (body.xp) {
+        const target = body.xp.mode === 'set' ? body.xp.value : oldXp + body.xp.value;
+        newXp = Math.min(ADMIN_XP_MAX, Math.max(0, target));
+        await q`UPDATE users SET total_xp = ${newXp}, updated_at = NOW() WHERE id = ${userId}`;
       }
-      oldRp = profile.rp;
-      const target = body.rp.mode === 'set' ? body.rp.value : profile.rp + body.rp.value;
-      const clampedRp = Math.max(0, target);
-      const tier = tierFromRp(clampedRp);
-      const written = await rankedRepo.setRankPoints(userId, clampedRp, tier);
-      if (written === null) {
-        throw new BadRequestError('User has no ranked profile yet; RP cannot be set');
-      }
-      newRp = written;
-      newTier = tier;
-    } else {
-      const profile = await rankedRepo.getProfile(userId);
-      oldRp = profile?.rp ?? null;
-      newRp = profile?.rp ?? null;
-      newTier = profile?.tier ?? null;
-    }
 
-    await storeRepo.insertTransactionLog({
-      eventType: 'admin_progression_adjustment',
-      outcome: 'success',
-      userId,
-      actorUserId: options.actorId,
-      reason: body.reason,
-      requestId: getRequestId(),
-      metadata: {
-        xp: body.xp ? { mode: body.xp.mode, value: body.xp.value, oldXp, newXp } : null,
-        rp: body.rp ? { mode: body.rp.mode, value: body.rp.value, oldRp, newRp, newTier } : null,
-      } as unknown as Json,
+      const [profile] = await q<Array<{ rp: number; tier: string }>>`SELECT rp, tier FROM ranked_profiles WHERE user_id = ${userId} FOR UPDATE`;
+      let oldRp: number | null = profile?.rp ?? null;
+      let newRp: number | null = oldRp;
+      let newTier: string | null = profile?.tier ?? null;
+      if (body.rp) {
+        if (!profile) {
+          throw new BadRequestError(
+            'User has no ranked profile yet; RP cannot be set until they play a ranked match'
+          );
+        }
+        oldRp = profile.rp;
+        const target = body.rp.mode === 'set' ? body.rp.value : profile.rp + body.rp.value;
+        const clampedRp = Math.min(ADMIN_LADDER_RP_MAX, Math.max(0, target));
+        const tier = tierFromRp(clampedRp);
+        const written = await rankedRepo.setRankPoints(userId, clampedRp, tier, tx);
+        if (written === null) {
+          throw new BadRequestError('User has no ranked profile yet; RP cannot be set');
+        }
+        newRp = written;
+        newTier = tier;
+      }
+
+      await storeRepo.insertTransactionLog({
+        eventType: 'admin_progression_adjustment',
+        outcome: 'success',
+        userId,
+        actorUserId: options.actorId,
+        reason: body.reason,
+        requestId: getRequestId(),
+        metadata: {
+          xp: body.xp ? { mode: body.xp.mode, value: body.xp.value, oldXp, newXp } : null,
+          rp: body.rp ? { mode: body.rp.mode, value: body.rp.value, oldRp, newRp, newTier } : null,
+          gameRanks: gameRankChanges.length > 0 ? gameRankChanges : null,
+        } as unknown as Json,
+      }, tx);
+      // The answer's ranks are read before the commit: once the edit is saved, nothing that can fail is left to do
+      // but the cache and the notification, which never fail the request.
+      const gameRanks = (await adminGameRanksOf([userId], tx))?.get(userId.toLowerCase()) ?? null;
+      return { gameRankChanges, gameRanks, oldXp, newXp, oldRp, newRp, newTier };
     });
+    const { gameRankChanges, gameRanks, oldXp, newXp, oldRp, newRp, newTier } = applied;
 
     await invalidateByUserId(userId);
 
     if (body.notify) {
       const xpDelta = body.xp ? newXp - oldXp : 0;
       const rpDelta = body.rp && oldRp !== null && newRp !== null ? newRp - oldRp : 0;
-      await notifyProgressionChange(userId, { xpDelta, rpDelta, reason: body.reason });
+      // A first rank has nothing to compare with, so it is not announced as a gain.
+      const gameRankDeltas = gameRankChanges
+        .filter((c) => c.oldRp !== null && c.newRp !== c.oldRp)
+        .map((c) => ({ game: c.game, delta: c.newRp - (c.oldRp as number) }));
+      await notifyProgressionChange(userId, { xpDelta, rpDelta, gameRankDeltas, reason: body.reason });
     }
 
     logger.info(
-      { userId, actorId: options.actorId, oldXp, newXp, oldRp, newRp, reason: body.reason },
+      { userId, actorId: options.actorId, oldXp, newXp, oldRp, newRp, gameRanks: gameRankChanges, reason: body.reason },
       'Admin progression adjustment applied'
     );
 
@@ -849,6 +879,7 @@ export const usersService = {
       level: progressionService.getProgression(newXp).level,
       rp: newRp,
       tier: newTier,
+      game_ranks: gameRanks,
     };
   },
 

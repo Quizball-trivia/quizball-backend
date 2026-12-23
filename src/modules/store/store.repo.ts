@@ -553,9 +553,11 @@ export const storeRepo = {
     `;
   },
 
-  async insertTransactionLog(data: TransactionLogInput): Promise<StoreTransactionLogRow> {
+  async insertTransactionLog(data: TransactionLogInput, tx?: TransactionSql): Promise<StoreTransactionLogRow> {
     const { coinsDelta, coinsDeltaMinor } = transactionCoinDeltas(data);
-    const [row] = await sql<StoreTransactionLogRow[]>`
+    // Optional tx so a caller can commit the record with the change it describes (same statement either way).
+    const q = (tx as unknown as typeof sql) ?? sql;
+    const [row] = await q<StoreTransactionLogRow[]>`
       INSERT INTO store_transaction_logs (
         event_type,
         outcome,

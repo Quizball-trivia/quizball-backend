@@ -404,6 +404,19 @@ function classifyCandidates(input: {
 const universeRecord = (holder: FootballGridNamesake): FootballGridAliasRecord =>
   ({ id: '', playerId: holder.playerId, alias: holder.raw, normalizedAlias: holder.raw, locale: 'en', acceptancePolicy: 'exact' });
 
+/** Up to this renown a footballer is little known; above it nobody is taken for somebody else. */
+export const LITTLE_KNOWN = 10;
+const SLIP_MIN_LENGTH = 6;
+
+/** Up to one slip, the first letter kept: of every word, or of the whole text where a space came or went. */
+function slipDistance(text: string, name: string): number {
+  if (text[0] !== name[0]) return Infinity;
+  const [typed, listed] = [text.split(' '), name.split(' ')];
+  if (typed.length === listed.length && typed.some((word, i) => word[0] !== listed[i][0])) return Infinity;
+  const distance = boundedTypoDistance(text, name, 1);
+  return distance > 1 ? Infinity : distance;
+}
+
 export function resolveFootballGridAnswer(input: {
   submittedText: string;
   /** The board's aliases. Keep the array's identity stable per board: its index is cached on it. */
@@ -420,6 +433,11 @@ export function resolveFootballGridAnswer(input: {
   boardPlayerNames?: readonly FootballGridPlayerNameRecord[];
   /** Footballers beyond the board. Without it a typo is judged against the board only. */
   universe?: FootballGridNameUniverse;
+  /**
+   * How well known each footballer is (football-grid-eligibility.repo.ts getRenown). With it, a text that is a
+   * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away.
+   */
+  renown?: ReadonlyMap<string, number>;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */
   exactOnly?: boolean;
 }): FootballGridResolvedAnswer {
@@ -443,26 +461,78 @@ export function resolveFootballGridAnswer(input: {
   // Exact identity first, then keyboard-folded variants (Turkish ı, ß, ø, æ, ł…): a weaker fidelity never reinterprets
   // a stronger one. At each fidelity the board's aliases, the board players' name forms and the universe's footballers
   // are read together and the cell decides: a surname naming another cell's player and this cell's (by his name
-  // form alone) is this cell's; a text that only names footballers outside the cell is refused, never read as a typo.
+  // form alone) is this cell's; a text that only names footballers outside the cell is refused, read as a typo only when
+  // they are little known and the right answer is not (betterKnownSlips).
   const folded = [
     ...indexes.flatMap((index) => (index.byKey.get(matchKey) ?? []).map((entry) => entry.alias)),
     ...(input.universe?.holders(matchKey) ?? []).map(universeRecord),
   ];
-  const exactHits = folded.filter((alias) => alias.normalizedAlias === normalizedInput);
-  if (exactHits.length > 0) return classify(exactHits, 'exact');
-  if (folded.length > 0) return classify(folded, 'orthographic');
 
   const wordSet = wordSetKey(matchKey);
   // The universe is keyed by exact name, so its footballers are looked up in each other word order ("Bellingham Jobe").
-  const reordered = wordSet === null ? [] : [
+  const inOtherOrders = (): FootballGridAliasRecord[] => (wordSet === null ? [] : [
     ...indexes.flatMap((index) => (index.byWordSet.get(wordSet) ?? []).map((entry) => entry.alias)),
     ...(input.universe ? otherWordOrders(matchKey).flatMap((key) => input.universe!.holders(key)).map(universeRecord) : []),
-  ];
+  ]);
+  const betterKnownSlips = (): FootballGridAliasRecord[] => {
+    const { renown } = input;
+    if (!renown || input.exactOnly || input.universe?.pending?.() || matchKey.length < SLIP_MIN_LENGTH) return [];
+    const renownOf = (alias: FootballGridAliasRecord): number => renown.get(alias.playerId) ?? 0;
+    // Everybody outside the square whom the text names, in any spelling: one well-known man among them and it stands as typed.
+    const known = Math.max(0, ...[...folded, ...inOtherOrders()].filter((alias) => !validRank.has(alias.playerId)).map(renownOf));
+    if (known > LITTLE_KNOWN) return [];
+    const texts = [matchKey, ...(matchKey.split(' ').length <= 3 ? otherWordOrders(matchKey) : [])];
+    const names = input.boardPlayerNames ?? input.validPlayerNames;
+    const isWholeName = (alias: FootballGridAliasRecord): boolean => names.some((player) => player.playerId === alias.playerId
+      && [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
+        .some((name) => name && normalizeFootballGridAnswer(name) === alias.normalizedAlias));
+    let distance = 1;
+    let nearest: FootballGridAliasRecord[] = [];
+    for (let length = Math.max(SLIP_MIN_LENGTH, matchKey.length - 1); length <= matchKey.length + 1; length += 1) {
+      for (const [source, index] of indexes.entries()) {
+        for (const [key, entries] of index.byLength.get(length) ?? []) {
+          const away = Math.min(...texts.map((text) => slipDistance(text, key)));
+          if (away > distance) continue;
+          const near = entries.map((entry) => entry.alias).filter((alias) => (validRank.has(alias.playerId)
+            // Whole names only: a surname alone sits one letter from too many other footballers.
+            ? source === 1 && (away === 0 || renownOf(alias) > LITTLE_KNOWN) && isWholeName(alias)
+            // Of the board's other footballers any published spelling counts, to stop the credit.
+            : renownOf(alias) > LITTLE_KNOWN && (source === 0 || isWholeName(alias))));
+          if (near.length === 0) continue;
+          nearest = away < distance ? near : [...nearest, ...near];
+          distance = away;
+        }
+      }
+    }
+    // As for any typo: a footballer of another square just as near may be the one meant. One of the very same name is
+    // no other reading: there the square decides.
+    const listed = nearest.filter((alias) => validRank.has(alias.playerId));
+    const inAnyOrder = (alias: FootballGridAliasRecord): string => {
+      const key = footballGridMatchKey(alias.normalizedAlias);
+      return wordSetKey(key) ?? key;
+    };
+    const listedNames = new Set(listed.map(inAnyOrder));
+    if (nearest.some((alias) => !listedNames.has(inAnyOrder(alias)))) return [];
+    return distance === 0 ? listed : listed.filter((alias) => renownOf(alias) >= 2 * known);
+  };
+  const identify = (named: FootballGridAliasRecord[], method: Method): FootballGridResolvedAnswer => {
+    const read = classify(named, method);
+    if (read.diagnostics.reason !== 'recognized_not_in_cell') return read;
+    const slips = betterKnownSlips();
+    const slip = slips.length > 0 ? classify([...named, ...slips], 'safe_typo') : read;
+    // With the right answer already played, the footballer named keeps his own reading (and his live check).
+    return slip.outcome === 'correct' ? slip : read;
+  };
+  const exactHits = folded.filter((alias) => alias.normalizedAlias === normalizedInput);
+  if (exactHits.length > 0) return identify(exactHits, 'exact');
+  if (folded.length > 0) return identify(folded, 'orthographic');
+
+  const reordered = inOtherOrders();
   if (reordered.length > 0) {
     // As above, the spelling as typed before its folded variant.
     const rawWordSet = wordSetKey(normalizedInput);
     const rawHits = reordered.filter((alias) => wordSetKey(alias.normalizedAlias) === rawWordSet);
-    return classify(rawHits.length > 0 ? rawHits : reordered, 'word_order');
+    return identify(rawHits.length > 0 ? rawHits : reordered, 'word_order');
   }
 
   // A Russian full name as in a passport: "Name Patronymic Surname" (or surname first). Read again without the middle

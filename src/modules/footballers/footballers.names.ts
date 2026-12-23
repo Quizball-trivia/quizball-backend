@@ -10,6 +10,8 @@ import type { Universe } from './footballers.universe.js';
 export interface FootballerNames {
   /** Footballers whose name, known name or an alias is this text exactly (no typos), best known first. */
   holders(text: string): readonly string[];
+  /** Footballers whose surname is this text exactly (no typos), also when it is only listed inside a full name. */
+  surnamed?(text: string): readonly string[];
   /**
    * True while the names this text is read with are not loaded (boot, a failed load): a typo cannot be told from
    * somebody else's name yet, so the matchers forgive none (exact answers still count).
@@ -28,17 +30,20 @@ const NOT_GREEK_LETTER = /[^\P{L}\p{Script=Greek}]/u;
 /** Written in Greek letters only: read with the Greek names (a text mixing scripts holds nobody). */
 const isGreekOnly = (text: string): boolean => GREEK_LETTER.test(text) && !NOT_GREEK_LETTER.test(text);
 
+type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed'>>;
+
 /**
  * A text with a letter of another script holds nobody here (Russian names are not part of this index); a Greek text
  * is read with the release's Greek names when it has them, and holds nobody otherwise. `greek: 'loading'` is an active
  * Greek version that could not be read yet: Greek texts are then pending.
  */
 export const footballerNamesOf = (
-  universe: Pick<Universe, 'named'>,
-  greek: Pick<Universe, 'named'> | 'loading' | null = null,
+  universe: Named,
+  greek: Named | 'loading' | null = null,
   { pendingUntil = Infinity }: { pendingUntil?: number } = {},
 ): FootballerNames => ({
   holders: (text) => (isGreekOnly(text) ? (greek && greek !== 'loading' ? greek.named(text) : []) : FOREIGN_LETTER.test(text) ? [] : universe.named(text)),
+  surnamed: (text) => (isGreekOnly(text) ? (greek && greek !== 'loading' ? greek.surnamed?.(text) ?? [] : []) : FOREIGN_LETTER.test(text) ? [] : universe.surnamed?.(text) ?? []),
   // Held back until `pendingUntil` at most, even if no later load replaces these names.
   ...(greek === 'loading' ? { pending: (text: string) => GREEK_LETTER.test(text) && Date.now() < pendingUntil, pendingUntil } : {}),
   ...(greek && greek !== 'loading' ? { greek: true } : {}),

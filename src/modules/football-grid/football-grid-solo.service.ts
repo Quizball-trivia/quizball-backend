@@ -48,6 +48,7 @@ export interface SoloBoardContent {
   revision?: string;
   /** Versioned content: folded duplicate records (stub id -> canonical record). */
   canonicalOf?: ReadonlyMap<string, string>;
+  renown?: ReadonlyMap<string, number>;
 }
 
 /** The shared judge's board in the shape solo and daily read; nothing is carried, the version is the whole truth. */
@@ -64,6 +65,7 @@ export function soloContentFromJudgedBoard(board: FootballGridJudgedBoard): Solo
     boardPlayers: board.boardPlayers,
     revision: board.checksum,
     canonicalOf: board.canonicalOf,
+    renown: board.renown,
   };
 }
 
@@ -213,6 +215,7 @@ export function resolveInCell(
     usedPlayerIds,
     boardPlayerNames: content.boardPlayerNames,
     universe: content.universe,
+    renown: content.renown,
     validPlayerNames: cellPlayerIds.flatMap((id) => {
       const names = content.namesById.get(id);
       return names ? [{ playerId: id, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];
@@ -364,8 +367,8 @@ export const footballGridSoloService = {
    * Server-side only (never sent to a client: it would say which footballers are on the board): what a refused name
    * was, for a "that was right" report. Null when the cell accepts the name after all, or it could be several.
    */
-  async refusal(input: { boardId: string; cellIndex: number; text: string; judgeVersionId?: string | null }): Promise<{ recognizedPlayerId: string | null } | null> {
-    const resolved = resolveInCell(await contentFor(input.boardId, input.judgeVersionId), input.cellIndex, input.text);
+  async refusal(input: { boardId: string; cellIndex: number; text: string; usedPlayerIds?: readonly string[]; judgeVersionId?: string | null }): Promise<{ recognizedPlayerId: string | null } | null> {
+    const resolved = resolveInCell(await contentFor(input.boardId, input.judgeVersionId), input.cellIndex, input.text, input.usedPlayerIds);
     if (resolved.outcome !== 'wrong') return null;
     const { reason, candidateCount, candidatePlayerIds } = resolved.diagnostics;
     return { recognizedPlayerId: reason === 'recognized_not_in_cell' && candidateCount === 1 ? candidatePlayerIds[0] ?? null : null };

@@ -5,8 +5,10 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.js';
 import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
-import { answerKey, type Matcher } from './sky-shot.match.js';
-import type { SkyShotPrompt, Verdict } from './sky-shot.rules.js';
+import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
+import { normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { answerKey, misspells, type Matcher } from './sky-shot.match.js';
+import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
  * The Sky Shot judge. The stored list of a question answers at once; a typed answer it does not know (a spelling in
@@ -210,6 +212,10 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, false, deps);
   const said = await deps.recall(question, typed, Math.max(1_000, left()));
   if (!said) return null;
+  const near = said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) ? null : listedTypo(prompt, matcher, typed);
+  // Refused for now and not stored: once the names are loaded the same text is read again.
+  if (near === 'names loading') return { fits: false };
+  if (near !== null) return saveReading(prompt, matcher, typed, key, { ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, false, deps, near);
   // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it.
   if (said.name && matcher.identify(said.name) !== null) return save({ ...said, verdict: 'yes' }, false);
   if (said.verdict !== 'unsure' || !prompt.open) return save(said, false);
@@ -223,6 +229,34 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
       return r.verdict;
     });
   return within(settled, left());
+}
+
+/** Shorter than this, one letter off is as often another word or surname ("Castro", "Castor") as a slip. */
+const TYPO_MIN_LETTERS = 7;
+/** Footballers' names are only known well enough in these scripts to tell a typo from somebody else's name. */
+const NAMES_UNKNOWN = /[^\P{L}\p{Script=Latin}\p{Script=Georgian}\p{Script=Greek}]/u;
+/**
+ * The one listed answer this text misspells, when the model refused it and named nobody. Never another footballer's name
+ * or surname; `names loading` while that cannot be told yet.
+ */
+function listedTypo(prompt: SkyShotPrompt, matcher: Matcher, typed: string): number | 'names loading' | null {
+  if (answerKey(typed).length < TYPO_MIN_LETTERS) return null;
+  const near = matcher.find(typed);
+  const people = isPeople(prompt.kind);
+  if (near === null || !misspells(typed, prompt.answers[near], people)) return null;
+  if (!people) return near;
+  if (NAMES_UNKNOWN.test(typed)) return null;
+  const names = currentFootballerNames();
+  if (!names || namesPending(names, typed)) return 'names loading';
+  if (/\p{Script=Greek}/u.test(typed) && !names.greek) return null;
+  const forms = [...Object.values(prompt.answers[near].name), ...(prompt.answers[near].alt ?? [])].filter((form): form is string => !!form);
+  if (namesSomeoneElseThan(names, typed, () => forms, { person: true, respace: true })) return null;
+  // "Teo Dimitram" is a misspelt Teo Dimitran also when an Ivo Dimitram plays; "Dimitram" alone is not.
+  const whole = misspells(typed, { name: prompt.answers[near].name }, false) && normalizeAnswer(typed).includes(' ');
+  const surnamed = whole ? [] : names.surnamed?.(typed) ?? [];
+  if (surnamed.length === 0) return near;
+  const meant = identityOf(names, typed, forms);
+  return surnamed.some((pid) => meant.has(pid)) ? near : null;
 }
 
 /**
@@ -250,9 +284,9 @@ async function shareSearch(flight: string, admit: (() => Promise<boolean>) | nul
 
 const questionOf = (prompt: SkyShotPrompt): OpenQuestion => ({ question: prompt.question.en, rule: prompt.rule, kind: prompt.kind });
 
-async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps): Promise<Verdict | null> {
+async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps, listed: number | null = null): Promise<Verdict | null> {
   const fits = said.verdict === 'yes';
-  const index = fits ? matcher.identify(said.name) : null;
+  const index = listed ?? (fits ? matcher.identify(said.name) : null);
   return verdictOf(prompt, matcher, await deps.store.put(prompt.id, key, {
     fits, name: said.name || null, tier: fits ? said.rarity : null, answerId: index !== null ? prompt.answers[index].id : null,
     typed: typed.trim().slice(0, 60), refused: fits && index === null && !prompt.open, unsure: said.verdict === 'unsure', searched, source: said.source, model: config.ANSWER_CHECK_MODEL, counted,

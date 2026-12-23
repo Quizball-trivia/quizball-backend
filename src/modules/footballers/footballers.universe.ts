@@ -51,6 +51,11 @@ export interface Universe {
   pickAmong(text: string, among: readonly string[]): string | null;
   /** Every footballer whose name, known name or an alias is, as typed, this text (no typos), best known first. */
   named(text: string): readonly string[];
+  /**
+   * Every footballer whose surname, in any form of the name, is the surname of this text (no typos): "Farran", "van Farran"
+   * and "Farran Junior" are all Pim Farran's.
+   */
+  surnamed(text: string): readonly string[];
 }
 
 /** How well known a footballer must be for a misspelt surname alone to be read as theirs. */
@@ -123,6 +128,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const exact = new NameHolders();
   /** Surnames the release lists only inside a full name. */
   const surnames = new NameHolders();
+  /** Surnames only the known name or an alias gives (another script, say). */
+  const otherSurnames = new NameHolders();
   // Indices rise with falling fame, so every list below is already best known first.
   const byLetter = new Map<string, string[]>();
   // A typo-eligible query has at least six characters. A single edit, including
@@ -142,6 +149,9 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     for (const alias of p.aliases) exact.add(normalizeName(alias), i);
     const surname = surnameOf(p.name);
     if (surname.length >= 3 && !exact.get(surname)?.includes(i)) surnames.add(surname, i);
+    for (const other of new Set([p.game, ...p.aliases].map(surnameOf))) {
+      if (other.length >= 3 && other !== surname && !exact.get(other)?.includes(i)) otherSurnames.add(other, i);
+    }
     for (const letter of starts[i]) {
       const list = byLetter.get(letter);
       if (list) list.push(p.pid);
@@ -250,6 +260,10 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       },
       pickAmong: (text, among) => pickAmongIn(text, among, member),
       named: (text) => (exact.get(normalizeName(text)) ?? []).filter((i) => isIn(member, i)).map(pidOf),
+      surnamed: (text) => {
+        const key = surnameOf(text);
+        return [exact, surnames, otherSurnames].flatMap((held) => held.get(key) ?? []).filter((i) => isIn(member, i)).map(pidOf);
+      },
     };
   };
 

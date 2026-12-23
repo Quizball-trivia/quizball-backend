@@ -19,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { footballGridSquareJudge, footballGridSquareReader, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
 import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
@@ -193,6 +194,12 @@ export function readNightInputs(dir: string): { summary: { waiting: number; sour
   };
 }
 
+/** Said on a dry run too, before anything is built. */
+export function badTeammates(dir: string): string | null {
+  const bad = readJsonl<FactRecord>(join(dir, 'facts.jsonl')).flatMap((fact) => teammateFactProblem(fact) ?? []);
+  return bad.length === 0 ? null : `${bad.length} teammate facts cannot go in: ${bad[0]}.`;
+}
+
 /** What the new version changed against its base, read from the two versions themselves (ids as the version holds them). */
 export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: string): Promise<VersionChanges> {
   return sql.begin(async (transaction) => {
@@ -264,7 +271,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     await save({ status: 'stopped', note: `The answers in use changed to ${active.label} after the export of ${manifest.label}. The next morning starts again from them.`, ...measured(now), version_label: active.label });
     return;
   }
-  const tooMany = stopReason(counts, now, []);
+  const tooMany = stopReason(counts, now, []) ?? badTeammates(dir);
   if (tooMany || args.dryRun) {
     await save({ status: tooMany ? 'stopped' : 'nothing_new', note: tooMany, ...measured(now), version_label: active.label });
     return;

@@ -35,6 +35,12 @@ export interface Universe {
   last(pid: string): string;
   /** Every footballer the text can mean, best known first. */
   resolve(text: string): string[];
+  /**
+   * Whom the text means when a surname alone is enough, best known first, by the first of these that knows it: its exact
+   * holders; the footballers with exactly that surname; those `resolve` forgives a typo for, with the well-known ones
+   * whose surname, known name, alias or full name it misspells (the first letter is never forgiven there).
+   */
+  understood(text: string): readonly string[];
   /** Footballers who can answer the letter, best known first. */
   starting(letter: string): readonly string[];
   /**
@@ -46,6 +52,9 @@ export interface Universe {
   /** Every footballer whose name, known name or an alias is, as typed, this text (no typos), best known first. */
   named(text: string): readonly string[];
 }
+
+/** How well known a footballer must be for a misspelt surname alone to be read as theirs. */
+export const MISSPELT_MIN_FAME = 20;
 
 interface Alphabet {
   letters: readonly string[];
@@ -112,6 +121,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const pidOf = (i: number) => players[i].pid;
 
   const exact = new NameHolders();
+  /** Surnames the release lists only inside a full name. */
+  const surnames = new NameHolders();
   // Indices rise with falling fame, so every list below is already best known first.
   const byLetter = new Map<string, string[]>();
   // A typo-eligible query has at least six characters. A single edit, including
@@ -129,6 +140,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     exact.add(key, i);
     exact.add(normalizeName(p.game), i);
     for (const alias of p.aliases) exact.add(normalizeName(alias), i);
+    const surname = surnameOf(p.name);
+    if (surname.length >= 3 && !exact.get(surname)?.includes(i)) surnames.add(surname, i);
     for (const letter of starts[i]) {
       const list = byLetter.get(letter);
       if (list) list.push(p.pid);
@@ -141,6 +154,19 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
         if (bucket) bucket.push(i);
         else typoBuckets.set(id, [i]);
       }
+    }
+  }
+
+  const wellKnown = new Map<string, Array<{ form: string; i: number }>>();
+  for (const [i, p] of players.entries()) {
+    if (p.fame < MISSPELT_MIN_FAME) break;
+    if (i > 0 && i % 256 === 0) yield;
+    for (const form of new Set([p.name, p.game, surnameOf(p.name), ...p.aliases].map(normalizeName))) {
+      if (typoBudget(form.length) === 0) continue;
+      const id = form.charAt(0) + form.length;
+      const bucket = wellKnown.get(id);
+      if (bucket) bucket.push({ form, i });
+      else wellKnown.set(id, [{ form, i }]);
     }
   }
 
@@ -159,6 +185,21 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
         for (const player of typoBuckets.get(id) ?? []) {
           if (withinOneEdit(key, fullNames[player]) && isIn(member, player)) found.add(player);
         }
+      }
+    }
+    return [...found].sort((a, b) => a - b).map(pidOf);
+  };
+
+  const understoodIn = (text: string, member: Member): string[] => {
+    const key = normalizeName(text);
+    if (!key) return [];
+    const holders = [exact.get(key), surnames.get(key)].map((list) => list?.filter((i) => isIn(member, i))).find((list) => list?.length);
+    if (holders) return holders.map(pidOf);
+    if (key.length < TYPO_MIN_LENGTH) return [];
+    const found = new Set(resolveIn(text, member).map((pid) => indexOf.get(pid)!));
+    for (let length = key.length - 2; length <= key.length + 2; length += 1) {
+      for (const { form, i } of wellKnown.get(key.charAt(0) + length) ?? []) {
+        if (withinEdits(key, form, typoBudget(length)) && isIn(member, i)) found.add(i);
       }
     }
     return [...found].sort((a, b) => a - b).map(pidOf);
@@ -200,6 +241,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       starts: (pid) => { const i = at(pid); return i === undefined ? [] : starts[i]; },
       last: (pid) => { const i = at(pid); return i === undefined ? '' : lasts[i]; },
       resolve: (text) => resolveIn(text, member),
+      understood: (text) => understoodIn(text, member),
       starting: (letter) => {
         if (member === null) return byLetter.get(letter) ?? [];
         let list = letters.get(letter);

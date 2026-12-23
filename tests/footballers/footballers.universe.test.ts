@@ -57,6 +57,31 @@ describe('the universe of one release', () => {
   });
 });
 
+describe('who a text means when a surname alone is enough', () => {
+  it('reads a surname with a typo, more of them on long names, best known first', () => {
+    expect(u.understood('Orlenn')).toEqual(['p-orlen']);
+    expect(u.understood('Dzneldze')).toEqual(['p-geo']);
+    expect(u.understood('Carvello')).toEqual(['p-carvelo']);
+    expect(u.understood('ლუკა ძნელძე')).toEqual(['p-geo']);
+  });
+  it('never forgives the first letter, a short text or a surname of a little-known footballer', () => {
+    for (const text of ['Erlenn', 'Orlan', 'Bakkoo', 'Brandolni', '']) expect(u.understood(text)).toEqual([]);
+  });
+  it('keeps the exact holders and the typos resolve forgives', () => {
+    expect(u.understood('NESTO')).toEqual(['p-nesto', 'p-nesto2']);
+    expect(u.understood('Marvelo')).toEqual(['p-marvelo']);
+    expect(u.understood('Stefano Brandolni')).toEqual(['p-brando']);
+  });
+  it('an exact surname comes before a better-known footballer it is a typo away from', () => {
+    const v = buildUniverse('r', [P('p-a', 'Milo Farran', 'Milo Farran', 10), P('p-b', 'Farron', 'Farron', 90), P('p-c', 'Pim Dorvak Junior', 'Pim Dorvak Junior', 30)]);
+    expect(v.resolve('Farran')).toEqual(['p-b']);
+    expect(v.understood('Farran')).toEqual(['p-a']);
+    expect(v.understood('Farrun')).toEqual(['p-b']);
+    expect(v.understood('Dorvak')).toEqual(['p-c']);
+    expect(v.understood('Junior')).toEqual([]);
+  });
+});
+
 describe('generous answers among a few footballers', () => {
   const among = ['p-orlen', 'p-kosel', 'p-brando', 'p-nesto', 'p-nesto2', 'p-ko', 'p-carvelo'];
   it('takes the full name, the surname, the first name, a nickname or a two-letter name word', () => {

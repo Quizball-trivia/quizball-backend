@@ -4,6 +4,7 @@ import { logger } from '../../core/logger.js';
 import { startSweepInterval } from '../../core/sweep-interval.js';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../daily/daily.calendar.js';
+import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 import { checksEnabled, search, type Check, type OpenQuestion } from '../open-answers/open-answers.check.js';
 import { takeFrom } from './sky-shot.judge.js';
 import { questionContentSchema, type QuestionContent } from './sky-shot.library.js';
@@ -42,8 +43,8 @@ export interface LearnDeps {
   takeIn: (judgementId: string, answer: { name: string; tier: number; source: string | null; answerId?: string }, basis: Basis) => Promise<boolean>;
   now: () => Date;
 }
-export interface Learned { looked: number; answers: number; spellings: number; settled: number; disputed: number }
-type Outcome = keyof Omit<Learned, 'looked'>;
+export interface Learned { looked: number; answers: number; spellings: number; settled: number; disputed: number; spent: boolean }
+type Outcome = keyof Omit<Learned, 'looked' | 'spent'>;
 
 /** The listed answer that `name` is exactly (any of its stored names or spellings, in any language); never a near spelling. */
 export function exactAnswer(content: Pick<QuestionContent, 'answers'>, name: string | null | undefined): number | null {
@@ -127,7 +128,7 @@ async function learnOne(row: Row, content: QuestionContent, deps: LearnDeps): Pr
 }
 
 export async function learn(deps: LearnDeps): Promise<Learned> {
-  const out: Learned = { looked: 0, answers: 0, spellings: 0, settled: 0, disputed: 0 };
+  const out: Learned = { looked: 0, answers: 0, spellings: 0, settled: 0, disputed: 0, spent: false };
   const rows = await claim(deps.sql, releaseDay(deps.now()));
   for (const row of rows) {
     const content = questionContentSchema.safeParse(row.content);
@@ -139,6 +140,7 @@ export async function learn(deps: LearnDeps): Promise<Learned> {
         // Today's searches are used up: what was claimed and not looked at is first in line next time.
         await deps.sql`UPDATE sky_shot_judgements SET learned_at = NULL WHERE id = ANY(${rows.slice(rows.indexOf(row)).map((r) => r.id)})`;
         out.looked -= 1;
+        out.spent = true;
         break;
       }
       if (did) out[did] += 1;
@@ -154,11 +156,22 @@ let stop: (() => void) | null = null;
 let running = false;
 export function startSkyShotLearner(): void {
   stop ??= startSweepInterval(() => {
-    if (running || !checksEnabled() || !config.ANSWER_LEARNING_ENABLED) return;
+    if (running || !config.ANTHROPIC_API_KEY || !config.ANSWER_LEARNING_ENABLED || !makerIsOn('sky-shot-learner')) return;
+    // It looks things up with the live answer check, so it stops with it.
+    if (!checksEnabled()) {
+      makerRan('sky-shot-learner', 'nothing', 'Waiting: the live answer check is switched off');
+      return;
+    }
     running = true;
     learn({ sql: sql as unknown as Db, search, take: () => takeFrom('learning', 'search'), takeIn: skyShotHq.learned, now: () => new Date() })
-      .then((out) => { if (out.looked) logger.info({ ...out }, 'Sky Shot learned from players'); })
-      .catch((error: unknown) => logger.warn({ err: error }, 'Sky Shot learning failed'))
+      .then((out) => {
+        if (out.looked) logger.info({ ...out }, 'Sky Shot learned from players');
+        makerRan('sky-shot-learner', 'ok', out.looked ? `Looked at ${out.looked}: ${out.answers} new answers, ${out.spellings} spellings` : out.spent ? "Today's searches are used up; it goes on tomorrow" : 'No new answers to look at');
+      })
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, 'Sky Shot learning failed');
+        makerRan('sky-shot-learner', 'failed', 'The run stopped on an error');
+      })
       .finally(() => { running = false; });
   }, EVERY_MS);
 }

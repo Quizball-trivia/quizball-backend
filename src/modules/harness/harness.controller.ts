@@ -2,6 +2,13 @@ import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
 import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
+import { contentFlow } from './harness.flow.js';
+import { AuthorizationError } from '../../core/errors.js';
+import { answerChecks } from './harness.answer-checks.js';
+import { footballDatabase, type FootballCopy } from './harness.football.js';
+import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
+import { makersService, type MakerSync } from './harness.makers.js';
+import type { MakerHost } from './harness.makers.list.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -79,6 +86,57 @@ export const harnessController = {
   /** The content map: every game, what it runs on, and its next days. */
   async contentMap(req: Request, res: Response): Promise<void> {
     res.json(await contentMap.overview((req.validated.query as { days?: number }).days));
+  },
+  /** The live map: who makes each game's content, from what, and what is running now. */
+  async contentFlow(_req: Request, res: Response): Promise<void> {
+    res.json(await contentFlow.view());
+  },
+  /** How each game judges answers, and what the last check of real answers found. */
+  async answerChecks(_req: Request, res: Response): Promise<void> {
+    res.json(await answerChecks());
+  },
+  /** What our football database holds: every club with its counts, and the faults found in it. */
+  async football(_req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.list());
+  },
+  /** A machine: the football database's copy for HQ. Only from the computer it lives on. */
+  async receiveFootball(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The football database does not live on this machine');
+    res.json(await footballDatabase.receive(req.validated.body as FootballCopy));
+  },
+  /** A machine: one day of refused answers, read again. Only from the computer the check runs on. */
+  async receiveRefused(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
+  },
+  /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
+  async refused(req: Request, res: Response): Promise<void> {
+    res.json(await refusedAnswers.list(req.validated.query as RefusedQuery));
+  },
+  async decideRefused(req: Request, res: Response): Promise<void> {
+    res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));
+  },
+  async footballPeople(req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.people((req.validated.query as { q: string }).q));
+  },
+  async footballClub(req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.club((req.validated.params as { id: string }).id));
+  },
+  /** Everything that makes content outside HQ's own agents. */
+  async makers(_req: Request, res: Response): Promise<void> {
+    res.json(await makersService.list());
+  },
+  async switchMaker(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));
+  },
+  async runMaker(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.runNow((req.validated.params as { id: string }).id, req.user?.id));
+  },
+  async switchAgent(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.setAgent((req.validated.params as { slug: string }).slug, (req.validated.body as { on: boolean }).on, req.user?.id));
+  },
+  async syncMakers(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.sync(res.locals.makerHost as MakerHost, req.validated.body as MakerSync));
   },
   /** What players get from one game on one day. */
   async contentDay(req: Request, res: Response): Promise<void> {

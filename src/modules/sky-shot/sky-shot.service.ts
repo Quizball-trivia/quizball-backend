@@ -10,6 +10,7 @@ import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { ANSWER_GRACE_MS, CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
 import { RANKED_START, skyShotCalendar } from './sky-shot.days.js';
+import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { judge, type JudgeOptions } from './sky-shot.judge.js';
 import { buildMatcher, type Matcher } from './sky-shot.match.js';
@@ -252,12 +253,23 @@ export async function keepDaysAhead(): Promise<number> {
   } else if (outcome.ready > 0 && outcome.ready < rules.KICKS_PER_DAY) {
     logger.warn({ ready: outcome.ready }, 'Sky Shot library has too few reviewed questions for another day');
   }
+  // stored is -1 when every day ahead is there already.
+  if (outcome.built) makerRan('sky-shot-days', 'ok', `Added ${outcome.built} ${outcome.built === 1 ? 'day' : 'days'}`);
+  else if (outcome.stored === -1) makerRan('sky-shot-days', 'ok', `All ${config.SKY_SHOT_DAYS_AHEAD} days ahead are ready`);
+  else makerRan('sky-shot-days', 'nothing', `Not enough ready questions for the next day: ${outcome.ready} of ${rules.KICKS_PER_DAY}`);
   return outcome.built;
 }
 
 function startKeepingDays(): void {
   if (keepTimer || config.SKY_SHOT_DAYS_AHEAD === 0) return;
-  const run = () => void keepDaysAhead().catch((error: unknown) => logger.warn({ err: error }, 'Sky Shot days could not be built ahead'));
+  const run = () => {
+    if (!makerIsOn('sky-shot-days')) return;
+    void keepDaysAhead()
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, 'Sky Shot days could not be built ahead');
+        makerRan('sky-shot-days', 'failed', 'The days could not be built');
+      });
+  };
   keepTimer = setInterval(run, KEEP_DAYS_EVERY_MS);
   keepTimer.unref?.();
   setTimeout(run, 30_000).unref?.();

@@ -309,10 +309,18 @@ export function slipsFrom(typed: string, form: string, people = true): { distanc
   return (careful || distance > 1) && typed[0] !== form[0] ? null : { distance, careful };
 }
 
+/** First letters that sound alike, so each is written for the other: Latin, Georgian, Greek, Russian, Arabic. */
+const SOUNDS = ('ck cq kq cs cz sz xs gj jy iy hj vw bv uw fv '
+  + 'კქ კყ ქყ გღ გკ ღხ ყხ ხჰ თტ თდ ტდ ფპ ბპ ბფ ვფ ვბ ვუ ცწ ცძ წძ ცს ძზ სზ ჩჭ ჩშ ჭჯ ჯძ ჯჟ ჟშ ჟზ იე '
+  + 'κχ κγ γχ τδ τθ δθ πφ πβ βφ βμ σζ τσ τζ ιη ιυ ηυ γι οω εα οα '
+  + 'иы ий еэ еи эи ея оа ую яа вф ву гх гк кх зс зц сц дт бп шщ шч жш жз дж чц йя йе йю '
+  + 'سص سث ثت زذ زظ ضد طت قك قغ كغ حه جغ فب').split(' ');
+const ALIKE = new Set(SOUNDS.flatMap(([a, b]) => [a + b, b + a]));
+
 /**
  * In a name of several words each word is near its own: a short one keeps its first letter and has one slip at most
  * ("Teo Brava" is two letters from "Teo Grana"), unless it is only cut ("Teo", "Teodor") or its first letter was missed
- * or swapped with the second ("Teo rana", "Teo rGana").
+ * or swapped with the second ("Teo rana", "Teo rGana"), or is another letter of the same sound ("Kato" for "Cato").
  */
 function wordByWord(typed: string, form: string): boolean {
   const [a, b] = [typed.split(' '), form.split(' ')];
@@ -321,6 +329,7 @@ function wordByWord(typed: string, form: string): boolean {
     const shorter = Math.min(word.length, b[i].length);
     return word === b[i] || undoubled(word) === undoubled(b[i]) || (shorter >= 3 && (word.startsWith(b[i]) || b[i].startsWith(word)))
       || (word[0] === b[i][0] ? boundedTypoDistance(word, b[i], 2) <= (shorter >= NAME_RULES.minForm ? 2 : 1) : shorter > NAME_RULES.minForm && boundedTypoDistance(word, b[i], 1) <= 1)
+      || (shorter >= 3 && ALIKE.has(word[0] + b[i][0]) && word.slice(1) === b[i].slice(1))
       || (shorter >= 2 && (word === b[i].slice(1) || (word.length === b[i].length && word === b[i][1] + b[i][0] + b[i].slice(2))));
   });
 }

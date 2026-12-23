@@ -50,6 +50,12 @@ describe('the shared name reader', () => {
     for (const text of ['Bako Vule', 'Bako Vula']) expect(dule(text), text).not.toBe('one');
   });
 
+  it('forgives a first letter written for another of the same sound, in every alphabet, never one of another sound', () => {
+    const reads = (name: string, text: string): string => readName(nameList([{ names: [name] }], { people: true }), text, null).kind;
+    for (const [name, text] of [['Cato Bravel', 'Kato Bravel'], ['Olo Vask', 'Olo Wask'], ['Olo Zelk', 'Olo Selk'], ['ქატო ბრაველი', 'კატო ბრაველი'], ['Χάτο Μπράβελ', 'Κάτο Μπράβελ'], ['Гато Бравел', 'Хато Бравел']]) expect(reads(name, text), text).toBe('one');
+    for (const [name, text] of [['Cato Bravel', 'Mato Bravel'], ['Olo Vask', 'Olo Task'], ['ქატო ბრაველი', 'მატო ბრაველი'], ['Cato Bravel', 'Katu Bravel']]) expect(reads(name, text), text).not.toBe('one');
+  });
+
   it('never takes another well-known footballer\'s name for a slip, but a little-known one hides nobody', () => {
     expect(who('Varnak')).toBe('other');
     expect(who('Rimarrol')).toBe('unknown');

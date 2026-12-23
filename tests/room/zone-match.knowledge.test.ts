@@ -102,6 +102,7 @@ describe('what a computer player knows', () => {
       expect(guesses(2010, 'In which year did an invented club win the Club World Cup?').some((year) => year % 2 === 1)).toBe(true);
       expect(guesses(1982, 'An invented country hosted the 1974 World Cup. In which year did it host the World Cup again?')).not.toContain(1974);
       expect(guesses(71, 'The invented champions had 74 points. How many points did the runners-up get?')).not.toContain(74);
+      expect(guesses(31, 'How many goals did an invented striker score in the 2031/32 season?', 'goals', junk, 1)).toContain(32);
     });
 
     it.each([
@@ -113,6 +114,8 @@ describe('what a computer player knows', () => {
       ['a season’s points', 97, 'How many points did an invented club get?', 'points', 40, 105],
       ['points without a unit', 97, 'How many points did an invented club get?', '', 40, 105],
       ['matches at one tournament', 6, 'How many matches did an invented striker play at the 2031 Invented Cup?', 'matches', 1, 8],
+      ['matches at every World Cup', 19, 'How many World Cup matches did an invented striker play in a whole career?', 'matches', 5, 30],
+      ['a record crowd', 150_000, 'What was the attendance of an invented final?', '', 15_000, 200_000],
       ['a fee', 180, 'For how much did an invented striker move?', '€M', 70, 225],
       ['a crowd', 60_000, 'How many fans does an invented stadium hold?', 'fans', 15_000, 110_000],
       ['goals', 40, 'How many goals did an invented striker score?', 'goals', 14, 82],

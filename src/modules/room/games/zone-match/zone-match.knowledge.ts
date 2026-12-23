@@ -149,9 +149,11 @@ function senseOf({ value, step, prompt, unit }: NumberQuestion, thisYear: number
   if (/\bwhich minute\b/i.test(asked)) return within(1, value <= 90 ? 90 : 120, 2, 0.2);
   if (/\b(shirt|squad|jersey) number\b/i.test(asked)) return within(1, value <= 26 ? 26 : 99, 0.5, 0);
   if (/\bpoints\b/i.test(asked) && value >= 40) return within(40, 105, 0.12, 0.75);
-  if (measure === 'fans') return within(15_000, 110_000, 0.35, 0.75);
-  // More matches than one tournament has for anybody, or more than any player ever cost, makes no sense.
-  const most = measure === 'matches' && /\bthe \d{4}\b/.test(asked) ? 8 : measure === '€M' ? 225 : Infinity;
+  if (measure === 'fans' || /\battendance\b/i.test(asked)) return within(15_000, value <= 110_000 ? 110_000 : 200_000, 0.35, 0.75);
+  // More matches than a player can have at one tournament or at all his World Cups, or more than anybody ever cost, makes no sense.
+  const most = measure === 'matches' && /\bplay\b.*\bthe \d{4}\b/.test(asked) ? 8
+    : measure === 'matches' && /\bworld cup matches\b/i.test(asked) ? 30
+      : measure === '€M' ? 225 : Infinity;
   return within(Math.max(step, 0.4 * value - 2), Math.min(most, 2 * value + 2), 0.5, 0.75);
 }
 
@@ -161,8 +163,8 @@ export function guessNumber(q: NumberQuestion, guess: QuestionCrowd['guess'], mi
   const crowd = guess ?? DEFAULT_GUESS;
   const error = Math.min(crowd.error, sense.error);
   const bias = sense.lean ?? clamp(crowd.bias, -error, error);
-  // Nobody answers with a number the question itself names.
-  const named = new Set((q.prompt?.en?.match(/\d+/g) ?? []).map(Number).filter((n) => n !== q.value));
+  // Nobody answers with a number the question itself names (the 32 of a season 2031/32 is not one).
+  const named = new Set((q.prompt?.en?.match(/(?<![\d/–-])\d+/g) ?? []).map(Number).filter((n) => n !== q.value));
   // A number that makes no sense is thought over again.
   for (let tries = 0; tries < 60; tries += 1) {
     // (A normal's typical miss is 0.67 of its deviation.)

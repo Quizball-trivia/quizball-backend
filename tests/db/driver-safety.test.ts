@@ -1,7 +1,20 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { statementLimitMs } from '../../src/db/driver-safety.js';
+import { DRIVER_SAFETY, statementLimitMs } from '../../src/db/driver-safety.js';
+
+const POOLER_QUEUE_MS = 60_000;
+const ROLE_LIMIT_MS = 30_000;
+
+describe('how long an answer may take before it counts as lost', () => {
+  const { reply_watch: watch } = DRIVER_SAFETY as { reply_watch: { ms: number; limit(text: string): number | undefined } };
+
+  // A write dropped while the pooler still queues it is done anyway, and its caller may send it again.
+  it('is longer than a wait in the pooler plus the slowest statement', () => {
+    expect(watch.ms).toBeGreaterThan(POOLER_QUEUE_MS + ROLE_LIMIT_MS);
+    expect(watch.limit("SET LOCAL statement_timeout = '5min'")).toBeGreaterThan(POOLER_QUEUE_MS + 300_000);
+  });
+});
 
 describe('the statement limit a transaction sets for itself', () => {
   it.each([

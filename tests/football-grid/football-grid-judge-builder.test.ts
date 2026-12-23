@@ -237,5 +237,9 @@ describe('answers taken back', () => {
     expect(takenBackRecords('b', new Map([['s', 'b']]), new Map())).toEqual({ all: ['b', 's'], keep: ['b', 's'] });
     // the stub moved from a to b
     expect(takenBackRecords('a', new Map([['s', 'a']]), new Map([['s', 'b']]))).toEqual({ all: ['a', 's', 'b'], keep: ['a', 'b'] });
+    // and b already had a stub of its own, which now stands alone
+    const chain = takenBackRecords('a', new Map([['s', 'a'], ['t', 'b']]), new Map([['s', 'b']]));
+    expect(chain.all.sort()).toEqual(['a', 'b', 's', 't']);
+    expect(chain.keep.sort()).toEqual(['a', 'b', 't']);
   });
 });

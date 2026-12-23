@@ -321,7 +321,7 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { config.NODE_ENV = env; }
     });
 
-    it.each(['fresh', 'pending', 'confirmed', 'searched'] as const)(
+    it.each(['fresh', 'unsettled name', 'pending', 'confirmed', 'searched'] as const)(
       'checks ranked match proof against the web while respecting %s verdicts', async status => {
         const env = config.NODE_ENV;
         try {
@@ -330,7 +330,7 @@ describe('Tic Tac Toe live check: one move', () => {
           const m = input('ranked');
           m.state.board.rows[0] = criterion('manager:first', 'First', 'manager');
           m.state.board.columns[1] = criterion('manager:second', 'Second', 'manager');
-          if (status !== 'fresh') db.replies[0].reply = () => [{
+          if (status !== 'fresh' && status !== 'unsettled name') db.replies[0].reply = () => [{
             outcome: 'refused', verdict: 'no', review: status === 'confirmed' ? 'confirmed' : 'pending',
             searched: status === 'searched', source_url: status === 'searched' ? page : null,
           }];
@@ -339,7 +339,7 @@ describe('Tic Tac Toe live check: one move', () => {
           }] });
           model.recall.mockResolvedValue(no);
           model.search.mockResolvedValue({ ...yes, source: page });
-          await runFootballGridLiveCheck({ ...m, evidence });
+          await runFootballGridLiveCheck({ ...m, evidence, unsettledName: status === 'unsettled name' });
           expect(model.recall).not.toHaveBeenCalled();
           const verify = status !== 'confirmed';
           expect(model.search).toHaveBeenCalledTimes(verify ? 1 : 0);
@@ -697,6 +697,17 @@ describe('Tic Tac Toe live check: one move', () => {
         model.search.mockResolvedValue({ ...yes, source: page });
         await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
         expect(model.search).toHaveBeenCalledOnce();
+      });
+
+      it('a remembered no settles nothing while his sheet could not be read', async () => {
+        hold(own);
+        model.recall.mockResolvedValue(no);
+        model.search.mockResolvedValue({ ...yes, source: page });
+        await expect(runFootballGridLiveCheck({ ...asked, until: Date.now() + 6_500 })).resolves.toBe(true);
+        expect(model.readEvidence).not.toHaveBeenCalled();
+        model.readEvidence.mockResolvedValue(null);
+        await expect(runFootballGridLiveCheck(asked)).resolves.toBe(true);
+        expect(model.search).toHaveBeenCalledTimes(2);
       });
 
       it('a disputed sheet goes to the web whatever memory says', async () => {

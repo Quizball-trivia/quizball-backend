@@ -494,21 +494,26 @@ export async function runFootballGridLiveCheck(input: {
   };
   // Our own records speak for a clue the sheet rules out: only the web can settle that, not the model's memory.
   let disputed = false;
+  // No time to read his sheet, or its reading failed: it may still prove him, so a remembered "no" settles nothing in ranked.
+  let unread = false;
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
   const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
-    if (left() < SEARCH_MS + 1_500) return null;
+    unread = left() < SEARCH_MS + 1_500;
+    if (unread) return null;
     const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), null, READ_MS);
     if (!sheets) return null;
     const source = sheets.player.url;
     if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
     // Enough for the allowance lookup and a second for the model, or the allowance is not touched.
-    if (left() < SEARCH_MS + 1_500) return null;
+    unread = left() < SEARCH_MS + 1_500;
+    if (unread) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
     if (!(await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), false, 500))) return null;
     const timeout = Math.min(left() - SEARCH_MS, 4_000);
     const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
     const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    unread = !said;
     const read = said && provableVerdicts(said, [row, column]);
     // Only a refusal needs it, and it may not eat into the time kept for the search.
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
@@ -527,7 +532,7 @@ export async function runFootballGridLiveCheck(input: {
     if (end - Date.now() < 1_000) return null;
     return forFootballer(isSame, await recall(question, input.playerName, end - Date.now(), meter('recall')));
   };
-  const memory = policy === 'unranked' || input.unsettledName ? askMemory().catch((err: unknown) => {
+  const memory = policy === 'unranked' || (input.unsettledName && !verifyCareer) ? askMemory().catch((err: unknown) => {
     logger.warn({ err }, 'Football Grid memory check failed');
     return null;
   }) : null;
@@ -545,7 +550,7 @@ export async function runFootballGridLiveCheck(input: {
         usage.decidedBy = 'sheet';
       }
     }
-    if (!searched && memory && !disputed) {
+    if (!searched && memory && !disputed && !(unread && policy === 'ranked')) {
       const answer = await memory;
       if (answer === 'spent') unavailable = true;
       else recalled = answer;

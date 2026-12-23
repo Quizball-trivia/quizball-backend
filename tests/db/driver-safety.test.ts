@@ -22,6 +22,7 @@ describe('the statement limit a transaction sets for itself', () => {
     ["SET LOCAL statement_timeout='15min'", 900_000],
     ['SET LOCAL statement_timeout = 8000', 8_000],
     ["set local statement_timeout to '250ms'", 250],
+    ["SET LOCAL STATEMENT_TIMEOUT = '5min'", 300_000],
     ["SELECT set_config('statement_timeout', '60000', true)", 60_000],
     ['SET LOCAL lock_timeout = 1000; SET LOCAL statement_timeout = 5000; SELECT 1', 5_000],
     ['SET LOCAL statement_timeout = 0', 0],

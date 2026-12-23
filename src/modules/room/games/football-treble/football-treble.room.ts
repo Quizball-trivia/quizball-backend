@@ -4,9 +4,12 @@ import type { RoomEngine, RoomEngineStanding, RoomSeatChange, RoomSeatStatus } f
 import type { RoomPoolItem } from '../../room.repo.js';
 import { ROOM_LOCALES, type RoomLocale } from '../../room.types.js';
 import { humanAccuracyPrior } from '../../../bots/calibration/human-accuracy-priors.js';
+import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
+import { currentFootballerNames } from '../../../footballers/footballers.names.js';
+import { nameList, readName, type NameList } from '../../../name-reader/name-reader.js';
 import {
   act, BoardError, BOARD, createGame, GAME_LENGTHS, indexPack, lengthConfig, leave, PARTY_RULES, rankSeats, rebase, STANDARD_RULES, tick,
-  type Action, type BoardPack, type BoardState, type Challenge, type GameLength, type PackIndex,
+  type Action, type BoardPack, type BoardState, type Challenge, type GameLength, type ListReader, type PackIndex,
 } from './engine/board.rules.js';
 import { buildView } from './engine/board.view.js';
 
@@ -138,10 +141,19 @@ export function tableLang(locales: readonly string[], unknownLocale: boolean): R
   return !unknownLocale && known.length === 1 && (ROOM_LOCALES as readonly string[]).includes(known[0]) ? (known[0] as RoomLocale) : 'en';
 }
 
+const nameLists = new WeakMap<Challenge, NameList>();
+/** A typed name on a list card, read like in every other game; the reader finds out whether the list is of people. */
+const readTyped: ListReader = (card, text) => {
+  let list = nameLists.get(card);
+  if (!list) nameLists.set(card, (list = nameList(card.accepted.map(([name, ...aliases]) => ({ names: [name], aliases })))));
+  const read = readName(list, text, currentFootballerNames());
+  return read.kind === 'one' ? read.index : read.kind === 'several' ? 'several' : null;
+};
+
 const indexCache = new WeakMap<BoardPack, PackIndex>();
-const idxOf = (pack: BoardPack): PackIndex => {
+export const idxOf = (pack: BoardPack): PackIndex => {
   let idx = indexCache.get(pack);
-  if (!idx) { idx = indexPack(pack); indexCache.set(pack, idx); }
+  if (!idx) { idx = indexPack(pack, readTyped); indexCache.set(pack, idx); }
   return idx;
 };
 
@@ -281,6 +293,16 @@ export const trebleRoomEngine: RoomEngine<TrebleContent, TrebleState, TrebleComm
       if (error instanceof BoardError) return { state, error: error.message };
       throw error;
     }
+  },
+
+  /** The guess `seat` just made on a list card, as a content gap. Card ids are this match's own: the board is the card itself. */
+  gaps(before, _after, content, _seat, command) {
+    const phase = before.game.phase;
+    if (command.k !== 'guess' || (phase.k !== 'challenge' && phase.k !== 'scout')) return [];
+    const card = idxOf(content.pack).cards.get(phase.card);
+    if (card?.kind !== 'list') return [];
+    const revision = revisionOf(card, ({ id: _id, ...rest }: typeof card) => rest);
+    return [{ game: 'football_treble', boardKey: revision, context: revision, verdict: readTyped(card, command.text) === null ? 'miss' : 'accepted', text: command.text }];
   },
 
   // A turn game: a phone switching apps for a minute keeps its seat (the board plays its turns meanwhile, 3 missed = out).

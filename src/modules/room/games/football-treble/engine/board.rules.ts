@@ -359,9 +359,13 @@ export function createGame(pack: BoardPack, names: string[], seed: number, now: 
 
 // ── Lookups ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface PackIndex { players: Map<string, Footballer>; cards: Map<string, Challenge>; leagues: Map<string, League> }
-export function indexPack(pack: BoardPack): PackIndex {
+/** Which accepted entry of a list card a typed name means; "several" when it fits more than one, null when none. */
+export type ListReader = (card: Extract<Challenge, { kind: "list" }>, text: string) => number | "several" | null;
+/** `read`: how typed names are read; the exact accepted names without one (the server gives its own reader). */
+export interface PackIndex { players: Map<string, Footballer>; cards: Map<string, Challenge>; leagues: Map<string, League>; read?: ListReader }
+export function indexPack(pack: BoardPack, read?: ListReader): PackIndex {
   return {
+    ...(read ? { read } : {}),
     players: new Map(pack.players.map((p) => [p.id, p])),
     cards: new Map([...pack.challenges, ...pack.scouting].map((c) => [c.id, c])),
     leagues: new Map(pack.leagues.map((l) => [l.id, l])),
@@ -735,13 +739,22 @@ export function judge(card: Challenge, answer: Answer): boolean {
 export const normalize = (text: string) =>
   text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
 
+const holds = (names: string[], text: string) => names.some((n) => normalize(n) === text);
+/** The entry a typed name means, read the way the game was set up to. */
+export function readGuess(idx: PackIndex, card: Extract<Challenge, { kind: "list" }>, text: string): number | "several" | null {
+  if (idx.read) return idx.read(card, text);
+  const t = normalize(text);
+  const i = card.accepted.findIndex((names) => holds(names, t));
+  return i >= 0 ? i : null;
+}
+
 /** Which accepted entries the typed names hit (each entry counts once, whatever alias was used). */
 export function listHits(card: Extract<Challenge, { kind: "list" }>, typed: string[]): number[] {
   const hits = new Set<number>();
   for (const raw of typed) {
     const t = normalize(raw);
     if (!t) continue;
-    const i = card.accepted.findIndex((aliases, k) => !hits.has(k) && aliases.some((a) => normalize(a) === t));
+    const i = card.accepted.findIndex((aliases, k) => !hits.has(k) && holds(aliases, t));
     if (i >= 0) hits.add(i);
   }
   return [...hits];
@@ -952,10 +965,14 @@ function apply(state: BoardState, idx: PackIndex, seatNo: number, action: Action
     if (!text) throw new BoardError("empty_guess");
     const mine = phase.lists[seatNo];
     if (mine.tried.includes(text)) throw new BoardError("already_tried");
-    mine.tried = [...mine.tried, text];
-    const hit = card.accepted.findIndex((aliases, k) => !mine.hits.includes(k) && aliases.some((a) => normalize(a) === text));
-    if (hit >= 0) mine.hits = [...mine.hits, hit];
-    mine.right = [...mine.right, hit >= 0];
+    const hit = readGuess(idx, card, action.text);
+    // It fits several entries: the seat is asked for more of the name and loses nothing.
+    if (hit === "several") throw new BoardError("ambiguous_guess");
+    if (hit !== null && mine.hits.includes(hit)) throw new BoardError("already_tried");
+    // A name accepted as something else than an exact one is kept as the entry's own name: `judge` reads exact names only.
+    mine.tried = [...mine.tried, hit === null || holds(card.accepted[hit], text) ? text : normalize(card.accepted[hit][0])];
+    if (hit !== null) mine.hits = [...mine.hits, hit];
+    mine.right = [...mine.right, hit !== null];
     // Enough found, or no wrong guesses left: the seat's answer is final (judged like any other).
     if (mine.hits.length < card.need && mine.tried.length - mine.hits.length < card.need + LIST_SPARE_GUESSES) return s;
     return answer(s, idx, seatNo, { kind: "list", values: mine.tried }, now);

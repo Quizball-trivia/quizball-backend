@@ -270,6 +270,21 @@ describe('sky shot judge', () => {
     }
   });
 
+  it('takes a typo of a listed answer when the model names nobody, and believes the model when it names another', async () => {
+    for (const isOpen of [false, true]) for (const verdict of ['unsure', 'no'] as const) {
+      const { rows, deps } = fixture({ recall: says(verdict, '') });
+      expect(await judge(prompt(0, isOpen), matcher, 'Dunmar Athletik', WAIT, deps)).toEqual({ fits: true, answer: 4, name: 'Dunmar Athletic', tier: 4 });
+      expect([...rows.values()][0]).toMatchObject({ fits: true, answerId: 'dunmar', unsure: false, searched: false });
+      const other = fixture({ recall: says('no', 'Dunmar Athletik') });
+      expect(await judge(prompt(0, isOpen), matcher, 'Dunmar Athletik', WAIT, other.deps)).toEqual({ fits: false });
+    }
+    const { deps } = fixture({ recall: says('no', '') });
+    expect(await judge(prompt(0, true), matcher, 'Unknown Town', WAIT, deps)).toEqual({ fits: false });
+    // Two listed answers of one name: the one whose spelling was meant.
+    const twins = [A('first', 'Niko Vale', 0), A('second', 'Niko Vale', 4, { alt: ['Red Falcon'] })];
+    expect(await judge({ ...prompt(1), answers: twins }, buildMatcher(twins, true), 'Red Falkon', WAIT, deps)).toMatchObject({ fits: true, answer: 1, tier: 4 });
+  });
+
   it('without time for a check only a stored verdict answers, and no model is asked', async () => {
     const { deps } = fixture();
     const none = { ...WAIT, waitMs: 0 };

@@ -210,6 +210,8 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, false, deps);
   const said = await deps.recall(question, typed, Math.max(1_000, left()));
   if (!said) return null;
+  const near = listedTypo(matcher, typed, said);
+  if (near !== null) return saveReading(prompt, matcher, typed, key, { ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, false, deps, near);
   // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it.
   if (said.name && matcher.identify(said.name) !== null) return save({ ...said, verdict: 'yes' }, false);
   if (said.verdict !== 'unsure' || !prompt.open) return save(said, false);
@@ -223,6 +225,14 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
       return r.verdict;
     });
   return within(settled, left());
+}
+
+/**
+ * A typo of one listed answer that the model could not read ("no" or "unsure", naming nobody) is that answer. When it
+ * names somebody else, the model is believed: names one letter apart are often two people.
+ */
+function listedTypo(matcher: Matcher, typed: string, said: Reading): number | null {
+  return said.name.trim() || said.verdict === 'yes' ? null : matcher.find(typed);
 }
 
 /**
@@ -250,9 +260,9 @@ async function shareSearch(flight: string, admit: (() => Promise<boolean>) | nul
 
 const questionOf = (prompt: SkyShotPrompt): OpenQuestion => ({ question: prompt.question.en, rule: prompt.rule, kind: prompt.kind });
 
-async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps): Promise<Verdict | null> {
+async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps, listed: number | null = null): Promise<Verdict | null> {
   const fits = said.verdict === 'yes';
-  const index = fits ? matcher.identify(said.name) : null;
+  const index = listed ?? (fits ? matcher.identify(said.name) : null);
   return verdictOf(prompt, matcher, await deps.store.put(prompt.id, key, {
     fits, name: said.name || null, tier: fits ? said.rarity : null, answerId: index !== null ? prompt.answers[index].id : null,
     typed: typed.trim().slice(0, 60), refused: fits && index === null && !prompt.open, unsure: said.verdict === 'unsure', searched, source: said.source, model: config.ANSWER_CHECK_MODEL, counted,

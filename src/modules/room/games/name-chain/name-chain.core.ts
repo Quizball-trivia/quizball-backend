@@ -85,7 +85,7 @@ export interface Judgement { verdict: Verdict; pid: string | null }
 
 /** What a typed text is on this letter: a footballer who starts with it and is still free, or why not. */
 export function judge(universe: Universe, used: ReadonlySet<string>, letter: string, text: string): Judgement {
-  const candidates = universe.resolve(text);
+  const candidates = universe.understood(text);
   const onLetter = candidates.filter((pid) => universe.starts(pid).includes(letter));
   const pick = onLetter.find((pid) => !used.has(pid));
   if (pick !== undefined) return { verdict: 'ok', pid: pick };

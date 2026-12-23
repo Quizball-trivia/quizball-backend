@@ -13,6 +13,10 @@ export interface PassChainStep<Row> {
   links?: (row: Row) => boolean;
   /** Is the target or shares a club or coach with it. */
   reaches?: (row: Row) => boolean;
+  /** Already in the chain: a namesake who is not is meant before them. */
+  used?: (row: Row) => boolean;
+  /** Orders namesakes that all link: the highest is taken. */
+  weight?: (row: Row) => number;
 }
 
 // Stored keys predate the folding of ø, ł, ı …: folded once per row, so both sides compare the same way.
@@ -38,17 +42,28 @@ export function levenshtein(a: string, b: string): number {
 
 /**
  * One player among several a name fits: the only one that links from the chain's end, else the only one of those that
- * also reaches the target. Anything else is unknown: never guess between two people.
+ * also reaches the target. Several linking are told apart only when the text is a name of each of them (`namesakes`):
+ * whoever is taken is then a right answer to this step. A word out of longer names (a first name) stays unknown.
  */
-function fitting<Row extends PassChainNamed>(found: readonly Row[], step: PassChainStep<Row>): Row | null {
+function fitting<Row extends PassChainNamed>(found: readonly Row[], step: PassChainStep<Row>, namesakes = true): Row | null {
   const unique = [...new Map(found.map((row) => [row.id, row])).values()];
   if (unique.length <= 1) return unique[0] ?? null;
   if (!step.links) return null;
   const linking = unique.filter(step.links);
-  if (linking.length === 1) return linking[0];
-  if (linking.length === 0 || !step.reaches) return null;
-  const reaching = linking.filter(step.reaches);
-  return reaching.length === 1 ? reaching[0] : null;
+  if (linking.length <= 1) return linking[0] ?? null;
+  if (!namesakes) {
+    const reaching = step.reaches ? linking.filter(step.reaches) : [];
+    return reaching.length === 1 ? reaching[0] : null;
+  }
+  const { used, reaches } = step;
+  const unused = used ? linking.filter((row) => !used(row)) : linking;
+  const open = unused.length > 0 ? unused : linking;
+  const reaching = reaches ? open.filter(reaches) : [];
+  const weight = step.weight ?? (() => 0);
+  return (reaching.length > 0 ? reaching : open).reduce((best, row) => {
+    const more = weight(row) - weight(best);
+    return more > 0 || (more === 0 && row.id < best.id) ? row : best;
+  });
 }
 
 /** Shorter texts are never read, so a shorter alias key can never be answered. */
@@ -84,7 +99,7 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   // also when its spaces placed anew name somebody who is not in the pool.
   const someone = own.length > 0 || (holders.length > 0 && !players.some((p) => ids.has(p.id)));
   const contained = own.length > 0 && input.includes(' ') ? [] : players.filter((p) => keys(p).some((alias) => alias.startsWith(`${input} `) || alias.endsWith(` ${input}`) || alias.includes(` ${input} `)));
-  if (contained.length > 0) return fitting(contained, step);
+  if (contained.length > 0) return fitting(contained, step, false);
   // Spaces never decide: a player's own key typed with other spacing is that key (before the re-spaced holders below,
   // whose ids need not be this game's).
   const spaceless = input.replace(/ /g, '');

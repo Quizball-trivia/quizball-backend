@@ -8,18 +8,18 @@ import type { NotificationPayload } from './socket.types.js';
  * the player's other tabs may be current, and the bell has nothing to keep.
  */
 const TITLE: Record<string, string> = {
-  en: 'QuizBall was updated. Refresh the page to play.',
-  ka: 'QuizBall განახლდა. სათამაშოდ გვერდი განაახლე.',
-  es: 'QuizBall se ha actualizado. Recarga la página para jugar.',
-  tr: 'QuizBall güncellendi. Oynamak için sayfayı yenile.',
-  ru: 'QuizBall обновился. Обнови страницу, чтобы играть.',
-  pt: 'O QuizBall foi atualizado. Recarregue a página para jogar.',
-  de: 'QuizBall wurde aktualisiert. Lade die Seite neu, um zu spielen.',
-  id: 'QuizBall telah diperbarui. Muat ulang halaman untuk bermain.',
-  ar: 'تم تحديث QuizBall. حدّث الصفحة لتلعب.',
-  it: 'QuizBall è stato aggiornato. Ricarica la pagina per giocare.',
-  fr: 'QuizBall a été mis à jour. Recharge la page pour jouer.',
-  el: 'Το QuizBall ενημερώθηκε. Ανανέωσε τη σελίδα για να παίξεις.',
+  en: 'Refresh the page to play.',
+  ka: 'სათამაშოდ განაახლე გვერდი.',
+  es: 'Recarga la página para jugar.',
+  tr: 'Oynamak için sayfayı yenile.',
+  ru: 'Обнови страницу, чтобы играть.',
+  pt: 'Recarregue a página para jogar.',
+  de: 'Lade die Seite neu, um zu spielen.',
+  id: 'Muat ulang halaman untuk bermain.',
+  ar: 'حدّث الصفحة لتلعب.',
+  it: 'Ricarica la pagina per giocare.',
+  fr: 'Recharge la page pour jouer.',
+  el: 'Ανανέωσε τη σελίδα για να παίξεις.',
 };
 
 /** A refused tab asks again on its own within a few seconds (its retry): one toast per try, not one per request. */

@@ -78,19 +78,20 @@ export function guessOption(options: readonly number[], correctIndex: number, op
 const normal = (random: () => number) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 
 /**
- * How long people take, measured on production (2026-12-22). A four-option question: about 1.9 s of reading that hardly
- * varies, then thinking, 2.8 s in the middle when right and 3.5 s when wrong, spread wide (log deviation 0.55 from one
- * question to the next, 0.3 from one player to the next). Most answers come early, a few in the dying second, and 2–3 in
- * a hundred not at all. That was on 10- and 12-second clocks; on seven seconds the thinking is taken as 0.7 of it (an
- * estimate: measure again once people have played on this clock). A number question on its 15 s: 8.4 s, never under 4.
+ * How long people take, measured on production (2026-12-22). A four-option question whose answers show after it (the old
+ * ranked quiz, 10 s): 2.2 s from there in the middle when right and 3.3 s when wrong, a tenth of them within 1 s, spread
+ * wide (log deviation 0.55 from one question to the next, 0.3 from one player to the next). Most answers come early, a
+ * few in the dying second, and 2–3 in a hundred not at all. Half a second to read the answers, the rest is thinking (an
+ * estimate on seven seconds: measure again once people have played on this clock). A number question on its 15 s: 8.4 s,
+ * never under 4.
  */
-const READ_MS = 1750;
+const READ_MS = 500;
 const THINK_MS = { knows: { easy: 1700, hard: 2250 }, guesses: { easy: 2150, hard: 2700 } };
 const NUMBER_MS = { median: 8400, least: 4200, spread: 0.3 };
 /** Of the answers that would come too late, the share that never comes; the others are rushed in just before the end. */
 const TOO_LATE = 0.3;
 
-/** How long a four-option answer would take this player: longer the harder it is. `pace` is its share of people's thinking time. */
+/** How long a four-option answer would take this player once the answers show: longer the harder it is. `pace` is its share of people's thinking time. */
 export function answerTimeMs(right: number, knows: boolean, pace: number, random: () => number = Math.random): number {
   const { easy, hard } = knows ? THINK_MS.knows : THINK_MS.guesses;
   const think = easy + (hard - easy) * clamp((0.9 - right) / 0.55, 0, 1);

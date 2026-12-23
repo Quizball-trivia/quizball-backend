@@ -494,6 +494,29 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(claim.accepted_judge_alias_id).not.toBeNull();
   });
 
+  it('has the database count the rows of a new version before it is ready, built or extended', async (context) => {
+    if (!ready(context)) return;
+    // Only a requested count moves `analyze_count`; the database's own ones are counted apart.
+    const counts = async () => new Map((await db<{ name: string; n: number }[]>`
+      SELECT relname AS name, analyze_count::int AS n FROM pg_stat_user_tables WHERE relname = ANY(${m.builder.VERSION_TABLES}::text[])`).map((row) => [row.name, row.n]));
+    const countedSince = async (before: Map<string, number>) => {
+      const now = await counts();
+      return m.builder.VERSION_TABLES.filter((table) => (now.get(table) ?? 0) > (before.get(table) ?? 0));
+    };
+    const label = `it-counted-${Date.now()}`;
+    const first = await counts();
+    await m.builder.build(db, { label, compatOnly: true, wordgameKa: false, allowProduction: false });
+    expect(await countedSince(first)).toEqual(m.builder.VERSION_TABLES);
+
+    const dir = mkdtempSync(join(tmpdir(), 'grid-counted-'));
+    const [criterion] = await db<{ player: string }[]>`SELECT football_player_id::text AS player FROM football_grid_judge_players p JOIN football_grid_judge_versions v ON v.id = p.judge_version_id WHERE v.label = ${label} LIMIT 1`;
+    writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: criterion.player, criterion_key: COL_KEYS[1], family: 'country' }));
+    writeFileSync(join(dir, 'names.jsonl'), JSON.stringify({ player_id: criterion.player, el: 'Νόβα' }));
+    const second = await counts();
+    expect(await m.builder.extend(db, { label: `${label}-more`, extend: label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false })).not.toBeNull();
+    expect(await countedSince(second)).toEqual(m.builder.VERSION_TABLES);
+  });
+
   it('never deals a board the active version cannot judge or marks not dealable, and still judges it', async (context) => {
     if (!ready(context)) return;
     await activateVersion(factVersion);

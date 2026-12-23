@@ -51,7 +51,7 @@ function lastStep(): State {
         r = engine.applyCommand(s, content, seat, { type: 'card', duel: m.duelNo, card: null }, now);
       } else if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null) {
         const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
-        r = engine.applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index: seat === 0 ? q.correctIndex : (q.correctIndex + 1) % 4 }, now + 200);
+        r = engine.applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index: seat === 0 ? q.correctIndex : (q.correctIndex + 1) % 4 }, m.mcq.startedAt + 200);
       } else if (m.numeric && !m.numeric.result && m.numeric.guesses.player.value === null) {
         r = engine.applyCommand(s, content, seat, { type: 'guess', key: m.numeric.key, value: 12 }, now);
       }

@@ -477,6 +477,9 @@ describe.skipIf(!url)('room runtime on real Postgres', () => {
     expect((await matchRow(r.matchId)).state.status).toEqual(['in', 'in', 'withdrawn']);
     expect((await seatRow(r.matchId, r.ids[2])).active).toBe(false);
     expect((await guess(r.matchId, r.ids[2], 0, 3)).result).toEqual({ ok: false, code: 'withdrawn' });
+    // A draining server of an earlier build must find no window to run out again.
+    const [given] = await db.sql`SELECT active, absence_deadline_at FROM room_seats WHERE match_id = ${r.matchId} AND user_id = ${r.ids[2]}`;
+    expect(given).toEqual({ active: false, absence_deadline_at: null });
   });
 
   it('a leave mid-match is final: the others play on and the leaver ranks last', async () => {

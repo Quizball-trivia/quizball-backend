@@ -308,10 +308,13 @@ export const roomRepo = {
     await q`UPDATE room_seats SET active = false WHERE match_id = ${id} AND NOT admitted`;
   },
 
-  /** Out of the match for good; `voluntary` = the player left (kept so their screen says so, not "left out"). */
+  /**
+   * Out of the match for good; `voluntary` = the player left (kept so their screen says so, not "left out"). Its time to
+   * come back is cleared: a server of an earlier build, still draining, would run it out again and forfeit a decided match.
+   */
   async deactivate(tx: TransactionSql, id: string, userId: string, voluntary = false): Promise<void> {
     await exec(tx)`
-      UPDATE room_seats SET active = false, ready_at = CASE WHEN admitted THEN ready_at END,
+      UPDATE room_seats SET active = false, ready_at = CASE WHEN admitted THEN ready_at END, absence_deadline_at = NULL,
         left_at = CASE WHEN ${voluntary} THEN clock_timestamp() ELSE left_at END
       WHERE match_id = ${id} AND user_id = ${userId}
     `;

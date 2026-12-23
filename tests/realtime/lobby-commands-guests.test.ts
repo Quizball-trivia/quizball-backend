@@ -59,6 +59,33 @@ describe('guest rooms — create', () => {
     lobbiesRepo.addMember.mockResolvedValue(undefined);
   });
 
+  it.each([
+    ['a check that could not be made', 'QUEUE_UNAVAILABLE', 'TRANSITION_IN_PROGRESS', true],
+    ['a running match', 'ACTIVE_MATCH', 'ALREADY_IN_LOBBY', false],
+  ] as const)('a room refused over %s can be asked for again only when that helps', async (_name, reason, code, retryable) => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const refusal = { ok: false, reason, message: 'no', snapshot: {} } as never;
+    vi.mocked(userSessionGuardService.prepareForLobbyEntry).mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    lobbiesRepo.getByInviteCode.mockResolvedValue(lobby('auction'));
+    const socket = socketFor('m');
+    expect(await createLobby(io as never, socket as never, { mode: 'friendly', correlationId: 'c' })).toMatchObject({ ok: false, code, retryable });
+    expect(await joinByCode(io as never, socket as never, 'abc123', 'c')).toMatchObject({ ok: false, code, retryable });
+    expect(socket.emit.mock.calls.map(([event, payload]) => [event, payload.code])).toEqual([['error', code], ['error', code]]);
+    expect(lobbiesRepo.createLobby).not.toHaveBeenCalled();
+  });
+
+  it('a create or join the page sends by itself says so to the session check', async () => {
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const prepare = vi.mocked(userSessionGuardService.prepareForLobbyEntry);
+    const refusal = { ok: false, reason: 'ACTIVE_MATCH', message: 'no', snapshot: {} } as never;
+    prepare.mockClear();
+    prepare.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    lobbiesRepo.getByInviteCode.mockResolvedValue(lobby('auction'));
+    await createLobby(io as never, socketFor('m') as never, { mode: 'friendly', correlationId: 'c', automatic: true });
+    await joinByCode(io as never, socketFor('m') as never, 'abc123', 'c', undefined, true);
+    expect(prepare.mock.calls.map((call) => call[2]?.automatic)).toEqual([true, true]);
+  });
+
   it('with Auction on, guests and members open the room on Auction', async () => {
     config.AUCTION_ENABLED = true;
     await createLobby(io as never, socketFor('g', true) as never, { mode: 'friendly', correlationId: 'c' });

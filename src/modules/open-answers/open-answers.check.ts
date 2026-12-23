@@ -174,3 +174,32 @@ export async function readFootballers(typed: string, timeoutMs: number): Promise
     return footballersOf(JSON.parse(block?.text ?? 'null'));
   });
 }
+
+const VERDICT = { type: 'string', enum: ['yes', 'no', 'unsure'] };
+
+/**
+ * Two clues judged from evidence we hold, without a web search. Null: switched off, too slow, refused or unreadable.
+ * The task says how to read the evidence; the caller owns its source.
+ */
+export async function readEvidence(task: string, evidence: string, timeoutMs: number, onUsage?: (usage: CheckUsage) => void):
+  Promise<[Reading['verdict'], Reading['verdict']] | null> {
+  return guarded('evidence', async () => {
+    const response = await api().messages.create({
+      model: config.ANSWER_CHECK_MODEL,
+      max_tokens: 2_000,
+      system: task,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', properties: { clue1: VERDICT, clue2: VERDICT }, required: ['clue1', 'clue2'], additionalProperties: false } } },
+      messages: [{ role: 'user', content: evidence }],
+    }, { timeout: timeoutMs });
+    onUsage?.(response.usage);
+    if (response.stop_reason !== 'end_turn') return null;
+    const block = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text');
+    return cluesOf(JSON.parse(block?.text ?? 'null'));
+  });
+}
+
+export function cluesOf(value: unknown): [Reading['verdict'], Reading['verdict']] | null {
+  const raw = value as { clue1?: unknown; clue2?: unknown } | null;
+  const known = (verdict: unknown): verdict is Reading['verdict'] => verdict === 'yes' || verdict === 'no' || verdict === 'unsure';
+  return raw && typeof raw === 'object' && known(raw.clue1) && known(raw.clue2) ? [raw.clue1, raw.clue2] : null;
+}

@@ -103,6 +103,17 @@ beforeEach(() => {
 });
 afterEach(() => { flags.ROOM_GAMES_DISABLED = [...original.disabled]; flags.ZONE_MATCH_QUEUE_ENABLED = original.queue; flags.ZONE_MATCH_BOT_ENABLED = original.bot; vi.restoreAllMocks(); });
 
+describe('zone queue: a friend room the player waits in', () => {
+  it('a reloaded page searching again keeps the room; a press leaves it', async () => {
+    const prepare = vi.mocked(userSessionGuardService.prepareForQueueJoin);
+    const { socket } = socketOf('u1', 's-a');
+    await mm.handleSearchStart(io, socket, { attemptId: 'att-1', receivedAt: Date.now(), resume: true });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'u1', 'zone', { explicitJoin: false, preserveWaitingLobbies: true });
+    await mm.handleSearchStart(io, socket, { attemptId: 'att-2', receivedAt: Date.now() });
+    expect(prepare).toHaveBeenLastCalledWith(io, 'u1', 'zone', { explicitJoin: true, preserveWaitingLobbies: false });
+  });
+});
+
 describe('zone queue: a cancelled start never queues', () => {
   it('a start whose attempt was cancelled while it waited answers idle and queues nothing', async () => {
     const { socket, emitted } = socketOf('u1', 's-a');

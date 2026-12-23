@@ -169,8 +169,8 @@ export function registerUsersOpenApi(registry: OpenAPIRegistry): void {
   registerEndpoint(registry, {
     method: 'patch',
     path: '/api/v1/admin/users/{userId}/progression',
-    summary: 'Set or grant a user XP and/or RP',
-    description: 'Requires admin role. At least one of `xp` or `rp` must be provided (enforced server-side). Records the acting admin id for audit. Each of xp/rp may be a set (absolute) or delta (grant).',
+    summary: 'Set or grant a user XP, RP and per-game ranks',
+    description: 'Requires admin role. At least one of `xp`, `rp` or a `gameRanks` entry must be provided (enforced server-side). Records the acting admin id for audit. Each may be a set (absolute) or delta (grant). `gameRanks` sets the open season rank in Kickoff, Tic Tac Toe or Auction (the Elo used by their leaderboards and matchmaking); `rp` is the old Kickoff ladder.',
     tags: ['Admin Users'],
     security: [{ bearerAuth: [] }],
     pathParams: userIdParamSchema,

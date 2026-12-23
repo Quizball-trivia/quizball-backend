@@ -85,6 +85,7 @@ interface GridMatchRow {
   reconnect_deadline_at: string | null;
   completion_reason: FootballGridState['completionReason'];
   draw_offer: FootballGridState['drawOffer'];
+  created_at: Date | string;
   /** Present only once the challenge migration is applied; read only while the trial is on. */
   challenge?: FootballGridState['challenge'];
   settings: unknown;
@@ -445,6 +446,7 @@ async function loadStateRecordWithExecutor(
   if (participants.length !== 2) throw new Error(`Football Grid match ${matchId} has invalid roster`);
   const state: FootballGridState = {
     matchId,
+    createdAt: new Date(match.created_at).toISOString(),
     status: match.status,
     phase: match.phase,
     board,
@@ -1830,6 +1832,29 @@ export const footballGridRepo = {
       absentSince: row.absent_since,
       pauseBudgetRemainingMs: row.pause_budget_remaining_ms,
     }));
+  },
+
+  /** The match is board 2 or later of a series still being played (a rematch starts again at board 1). */
+  async isLaterSeriesBoardInTx(tx: TransactionSql, matchId: string): Promise<boolean> {
+    const rows = await tx.unsafe<Array<{ later: boolean }>>(
+      `SELECT s.game_index > 1 AS later
+         FROM football_grid_matches gm
+         JOIN football_grid_series s ON s.id = gm.series_id AND s.current_match_id = gm.match_id
+        WHERE gm.match_id = $1`,
+      [matchId],
+    );
+    return rows[0]?.later === true;
+  },
+
+  /** The search of this player that made the match; null when none did (a friend room's, a later board). */
+  async getSearchOfMatch(matchId: string, userId: string): Promise<string | null> {
+    const rows = await sql<Array<{ search_id: string | null }>>`
+      SELECT (CASE WHEN p.user_a_id = ${userId} THEN p.search_a_id ELSE p.search_b_id END)::text AS search_id
+        FROM football_grid_matches gm
+        JOIN football_grid_pairings p ON p.pairing_token = gm.pairing_token
+       WHERE gm.match_id = ${matchId} AND ${userId} IN (p.user_a_id, p.user_b_id)
+    `;
+    return rows[0]?.search_id ?? null;
   },
 
   async getMatchTheme(matchId: string): Promise<string> {

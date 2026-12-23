@@ -21,6 +21,8 @@ export interface BotMind {
   crowd: ReadonlyMap<string, QuestionCrowd>;
   /** How much better (or worse) than its usual self it is per category, on the log-odds scale. */
   leans: Readonly<Record<string, number>>;
+  /** How quick it is by nature (tempoOf); 1 is ordinary. */
+  tempo?: number;
 }
 export const EMPTY_MIND: BotMind = { crowd: new Map(), leans: {} };
 
@@ -76,22 +78,39 @@ export function guessOption(options: readonly number[], correctIndex: number, op
 const normal = (random: () => number) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 
 /**
- * How long people take in Kick Off: right answers in shootouts, production 2026-12-22 (3,500 kicks: 3.5 s at the 10th
- * percentile, 5.5 s in the middle, 8.8 s at the 90th), less the half second or so a bot's own steps add to its plan.
- * A wrong answer takes longer; its time decides nothing.
+ * How long people take, measured on production (2026-12-22). A four-option question: about 1.9 s of reading that hardly
+ * varies, then thinking, 2.8 s in the middle when right and 3.5 s when wrong, spread wide (log deviation 0.55 from one
+ * question to the next, 0.3 from one player to the next). Most answers come early, a few in the dying second, and 2–3 in
+ * a hundred not at all. That was on 10- and 12-second clocks; on seven seconds the thinking is taken as 0.7 of it (an
+ * estimate: measure again once people have played on this clock). A number question on its 15 s: 8.4 s, never under 4.
  */
-const ANSWER_TIME = {
-  easy: { correct: { p10Ms: 2700, medianMs: 4500, logSigma: 0.36 }, wrong: { p10Ms: 3000, medianMs: 5600, logSigma: 0.36 } },
-  hard: { correct: { p10Ms: 3000, medianMs: 5300, logSigma: 0.36 }, wrong: { p10Ms: 3300, medianMs: 6400, logSigma: 0.36 } },
-};
-/** How long the answer takes: what real players need when they know it and when they don't, longer the harder it is. */
+const READ_MS = 1750;
+const THINK_MS = { knows: { easy: 1700, hard: 2250 }, guesses: { easy: 2150, hard: 2700 } };
+const NUMBER_MS = { median: 8400, least: 4200, spread: 0.3 };
+/** Of the answers that would come too late, the share that never comes; the others are rushed in just before the end. */
+const TOO_LATE = 0.3;
+
+/** How long a four-option answer would take this player: longer the harder it is. `pace` is its share of people's thinking time. */
 export function answerTimeMs(right: number, knows: boolean, pace: number, random: () => number = Math.random): number {
-  const { easy, hard } = ANSWER_TIME;
-  const [from, to] = knows ? [easy.correct, hard.correct] : [easy.wrong, hard.wrong];
-  const t = clamp((0.9 - right) / 0.55, 0, 1);
-  const mix = (a: number, b: number) => a + (b - a) * t;
-  return Math.max(mix(from.p10Ms, to.p10Ms), mix(from.medianMs, to.medianMs) * pace * Math.exp(mix(from.logSigma, to.logSigma) * normal(random)));
+  const { easy, hard } = knows ? THINK_MS.knows : THINK_MS.guesses;
+  const think = easy + (hard - easy) * clamp((0.9 - right) / 0.55, 0, 1);
+  return READ_MS * (1 + 0.1 * clamp(normal(random), -2, 2)) + think * pace * Math.exp(0.55 * normal(random));
 }
+
+/** How long a typed number would take it. */
+export function numberTimeMs(pace: number, random: () => number = Math.random): number {
+  return Math.max(NUMBER_MS.least * (1 + 0.2 * random()), NUMBER_MS.median * Math.sqrt(pace) * Math.exp(NUMBER_MS.spread * normal(random)));
+}
+
+/** When the answer really goes in on a clock that ends at `deadline`: as planned, rushed in at the end, or never (Infinity). */
+export function beatTheClock(at: number, deadline: number, random: () => number = Math.random): number {
+  if (at <= deadline - 700) return at;
+  // (A quarter of a second for the move itself to get through.)
+  return random() < TOO_LATE ? Infinity : deadline - 250 - 1500 * random();
+}
+
+/** Some players are quick and some take their time, the same ones every match: a factor on the thinking time. */
+export const tempoOf = (userId: string): number => Math.exp(0.45 * habit(userId, 'tempo'));
 
 /** A typed guess: off by as much as people are on this question (times `miss`), mostly a round number. */
 export function guessNumber(q: { value: number; step: number }, guess: QuestionCrowd['guess'], miss: number, random: () => number = Math.random): number {

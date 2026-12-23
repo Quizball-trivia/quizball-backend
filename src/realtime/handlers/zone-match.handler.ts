@@ -10,7 +10,7 @@ import { socketIpBucket } from '../socket-auth.js';
 const id = z.string().min(1).max(64);
 /** A newer screen names each start attempt (its own id); an older one sends nothing. */
 /** A tab from before helplines were removed may still send its picks: accepted and ignored. */
-const searchStartSchema = z.object({ attemptId: id, helplines: z.array(z.string().max(32)).max(8).optional() }).strict().optional();
+const searchStartSchema = z.object({ attemptId: id, resume: z.boolean().optional(), helplines: z.array(z.string().max(32)).max(8).optional() }).strict().optional();
 /**
  * '*' cancels whatever search the user has (a screen that left before its searching ack knows no search id). A newer
  * screen also names its attempt: then only that attempt is cancelled, and fenced so a start still in flight never queues.
@@ -49,7 +49,7 @@ export function registerZoneMatchHandlers(io: QuizballServer, socket: QuizballSo
         socket.emit('error', { code: 'ZONE_RATE_LIMITED', message: 'Too many requests. Please slow down.' });
         return;
       }
-      await zoneMatchMatchmakingService.handleSearchStart(io, socket, { receivedAt, ...(attemptId ? { attemptId } : {}) });
+      await zoneMatchMatchmakingService.handleSearchStart(io, socket, { receivedAt, resume: parsed.data?.resume, ...(attemptId ? { attemptId } : {}) });
     });
   });
   socket.on('zone:search_cancel', (payload) => {

@@ -276,6 +276,7 @@ describe('outage recovery after a Substitution', () => {
         ...s.match,
         stage: 'play',
         battleStep: 'mcq',
+        played: { player: ['substitution'], opponent: [] },
         mcq: {
           key: 2,
           question: { id: 'q', prompt: '', options: ['', '', '', ''], correctIndex: 0, categoryId: 'cat0' },
@@ -293,6 +294,11 @@ describe('outage recovery after a Substitution', () => {
     };
     const resumed = afterOutage(substituted, 60_000);
     expect(resumed.match.mcq!.deadline - 60_000).toBe(MCQ_MS);
+
+    // Asked before the clock went from 12 s to 7: it gets its own 12 s back, counted from now.
+    const older = { ...substituted, match: { ...substituted.match, played: { player: [], opponent: [] }, mcq: { ...substituted.match.mcq!, startedAt: 0, deadline: 12_000 } } };
+    const back = afterOutage(older, 60_000).match.mcq!;
+    expect([back.startedAt, back.deadline]).toEqual([60_000, 72_000]);
   });
 });
 

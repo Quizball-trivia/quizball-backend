@@ -2,6 +2,7 @@ import { markGameplay } from '../core/request-context.js';
 import postgres from 'postgres';
 import { config } from '../core/config.js';
 import { logger } from '../core/logger.js';
+import { DRIVER_SAFETY } from './driver-safety.js';
 import {
   DbAdmissionController,
   DbOverloadedError,
@@ -50,6 +51,7 @@ const rawSql = postgres(config.DATABASE_URL ?? '', {
   onnotice: () => {},
   prepare: config.DB_PREPARE && !usesTransactionPooler(config.DATABASE_URL ?? ''),
   debug: false,
+  ...DRIVER_SAFETY,
 });
 
 async function runWithAdmission<T>(operation: () => PromiseLike<T> | T): Promise<T> {

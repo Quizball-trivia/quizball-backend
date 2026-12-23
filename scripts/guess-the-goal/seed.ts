@@ -6,33 +6,35 @@
  * agent pipeline will use) before anything is written; one invalid goal aborts
  * the whole run. Upserts by slug so re-running is safe and edits propagate.
  *
+ * The goals are quiz answers, so they live in the private store, never here:
+ * --dir is the folder with goals.json and goal-videos.json.
+ *
  * Dry-run by default. Pass --apply to write, --draft to seed as drafts.
  *
- *   npx tsx scripts/guess-the-goal/seed.ts            # validate + preview
- *   npx tsx scripts/guess-the-goal/seed.ts --apply    # publish to DATABASE_URL
+ *   npx tsx scripts/guess-the-goal/seed.ts --dir <folder>            # validate + preview
+ *   npx tsx scripts/guess-the-goal/seed.ts --dir <folder> --apply    # publish to DATABASE_URL
  */
 
 import { config as loadEnv } from 'dotenv';
 import postgres from 'postgres';
-import { choreographyContentSchema } from '../../src/modules/guess-the-goal/guess-the-goal.schemas.js';
+import { choreographyContentSchema, type ChoreographyContent } from '../../src/modules/guess-the-goal/guess-the-goal.schemas.js';
 import { buildTimings } from '../../src/modules/guess-the-goal/guess-the-goal.timing.js';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { CLASSIC_GOALS } from './goals-classics.data.js';
-import { MODERN_GOALS } from './goals-modern.data.js';
+import { join } from 'node:path';
+import { contentDir } from './content-dir.js';
 
-// Researched YouTube links (optional file, slug -> url|null); goals without an
-// entry seed with video_url NULL and the UI simply hides the watch button.
-// A MISSING file is fine; a present-but-unreadable one aborts — a swallowed
-// parse error here would silently NULL every stored link on the next --apply.
+const dir = contentDir();
+const GOALS = JSON.parse(readFileSync(join(dir, 'goals.json'), 'utf8')) as ChoreographyContent[];
+
+// Researched YouTube links (slug -> url|null); a goal without an entry seeds with video_url NULL and the UI hides
+// the watch button. The upsert overwrites stored links, so --apply refuses a folder without the file.
 const VIDEO_LINKS: Record<string, string | null> = (() => {
-  const path = join(dirname(fileURLToPath(import.meta.url)), 'goal-videos.json');
+  const path = join(dir, 'goal-videos.json');
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    console.error(`✗ ${path} exists but could not be read/parsed: ${(error as Error).message}`);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !process.argv.includes('--apply')) return {};
+    console.error(`✗ ${path} could not be read/parsed: ${(error as Error).message}`);
     process.exit(1);
   }
 })();
@@ -45,12 +47,13 @@ const asDraft = process.argv.includes('--draft');
 
 // Merge the links BEFORE validation so a bad URL fails the dry run, not the
 // row-by-row writes.
-const ALL_GOALS = [...CLASSIC_GOALS, ...MODERN_GOALS].map((goal) => ({
+const ALL_GOALS = GOALS.map((goal) => ({
   ...goal,
   video_url: VIDEO_LINKS[goal.slug] ?? null,
 }));
 
 let failed = 0;
+const validGoals: ChoreographyContent[] = [];
 for (const slug of Object.keys(VIDEO_LINKS)) {
   if (!ALL_GOALS.some((g) => g.slug === slug)) {
     console.error(`✗ goal-videos.json entry '${slug}' matches no seed goal`);
@@ -67,6 +70,7 @@ for (const goal of ALL_GOALS) {
     }
     continue;
   }
+  validGoals.push(parsed.data);
   const timings = buildTimings(goal.steps);
   console.log(
     `✓ ${goal.slug} — ${timings.mainStarts.length} moves, ${timings.duration.toFixed(1)}s, ${goal.difficulty}`
@@ -84,7 +88,7 @@ if (failed > 0) {
   process.exit(1);
 }
 
-console.log(`\n${ALL_GOALS.length} goals valid.`);
+console.log(`\n${ALL_GOALS.length} goals valid, ${ALL_GOALS.filter((g) => !g.video_url).length} without a video link.`);
 
 if (!shouldApply) {
   console.log('Dry run (pass --apply to write).');
@@ -104,7 +108,7 @@ try {
   let inserted = 0;
   let updated = 0;
   await sql.begin(async (sql) => {
-    for (const goal of ALL_GOALS) {
+    for (const goal of validGoals) {
       const rows = await sql`
         INSERT INTO goal_choreographies (
           slug, status, difficulty, title, options, fun_fact, bonus,

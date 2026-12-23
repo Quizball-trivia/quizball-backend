@@ -56,7 +56,7 @@ export interface LocaleRosterOptions {
   quotas?: Record<string, number>;
   /** The day the batch goes live (YYYY-MM-DD); new players joined in the weeks before it. */
   anchorDay?: string;
-  /** Membership in the full measured set; defaults to the committed hits, which reproduce the same roster. */
+  /** Membership in the full measured set; defaults to the recorded hits, which reproduce the same roster. */
   isTaken?: (name: string) => boolean;
 }
 

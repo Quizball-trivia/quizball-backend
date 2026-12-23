@@ -1,39 +1,42 @@
 /**
- * The localized roster against the committed measurements: same seed → the exact roster the committed manifest
- * approved, and every bot is a valid, local-looking player (quota, unique free name, real zone, cap the DB accepts,
- * a window that never opens or closes in that country's sleeping hours, a join date inside its cohort).
+ * The localized roster from invented measurements (the real ones are private): the same seed gives the same roster,
+ * and every bot is a valid, local-looking player (quota, unique name, real zone, cap the DB accepts, a window that
+ * never opens or closes in that country's sleeping hours, a join date inside its cohort).
  */
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
 
 import { isNicknameAllowed } from '../../src/modules/moderation/text-moderation.js';
 import { exclusionMembership, nfcLower } from '../../scripts/persistent-bot-roster/exclusion.js';
 import { isFamousName } from '../../scripts/persistent-bot-roster/locale-name-generator.js';
-import type { LocalePatterns } from '../../scripts/persistent-bot-roster/locale-patterns.js';
 import { generateLocaleRoster, localeRosterDigest } from '../../scripts/persistent-bot-roster/locale-roster.js';
 import { LOCALES, QUOTAS } from '../../scripts/persistent-bot-roster/locales/index.js';
 import { dictionaryFor, explainNickname } from '../../scripts/persistent-bot-roster/name-templates.js';
-import type { RosterPatterns } from '../../scripts/persistent-bot-roster/patterns.js';
+import { makeLocalePatterns, makePatterns } from './fixtures.js';
 
-const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scripts/persistent-bot-roster');
-const base = JSON.parse(readFileSync(path.join(dir, 'patterns.json'), 'utf8')) as RosterPatterns;
-const locale = JSON.parse(readFileSync(path.join(dir, 'locale-patterns.json'), 'utf8')) as LocalePatterns;
-const manifest = JSON.parse(readFileSync(path.join(dir, 'out-locales/roster.manifest.json'), 'utf8')) as {
-  seed: number; anchorDay: string; count: number; quotas: Record<string, number>; rosterSha256: string;
-};
-const bots = generateLocaleRoster({ seed: manifest.seed, base, locale, quotas: manifest.quotas, anchorDay: manifest.anchorDay });
+const base = makePatterns();
+const locale = makeLocalePatterns();
+const SEED = 4242;
+const ANCHOR_DAY = '2026-12-06';
+const FEW = { BR: 20, PT: 15 };
+const bots = generateLocaleRoster({ seed: SEED, base, locale, anchorDay: ANCHOR_DAY });
 
 const localHour = (tz: string, at: string) =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date(at)));
 
 describe('localized roster', () => {
-  it('regenerates exactly the approved roster', () => {
-    expect(bots).toHaveLength(manifest.count);
-    expect(localeRosterDigest(bots)).toBe(manifest.rosterSha256);
-    expect(manifest.quotas).toEqual(QUOTAS);
+  it('regenerates the same roster from the same seed, and another one from another seed', () => {
+    const digest = (seed: number) => localeRosterDigest(generateLocaleRoster({ seed, base, locale, quotas: FEW, anchorDay: ANCHOR_DAY }));
+    expect(digest(SEED)).toBe(digest(SEED));
+    expect(digest(SEED + 1)).not.toBe(digest(SEED));
+  });
+
+  it('draws another name when one is taken', () => {
+    const first = generateLocaleRoster({ seed: SEED, base, locale, quotas: FEW, anchorDay: ANCHOR_DAY });
+    const without = makeLocalePatterns(first.map((b) => b.nickname));
+    const { has } = exclusionMembership(without.exclusion);
+    const redrawn = generateLocaleRoster({ seed: SEED, base, locale: without, quotas: FEW, anchorDay: ANCHOR_DAY });
+    expect(redrawn).toHaveLength(first.length);
+    expect(redrawn.filter((b) => has(b.nickname))).toEqual([]);
   });
 
   it('fills every country quota', () => {
@@ -42,12 +45,10 @@ describe('localized roster', () => {
     }
   });
 
-  it('uses unique, free, allowed, non-famous names', () => {
-    const { has: taken } = exclusionMembership(locale.exclusion);
+  it('uses unique, allowed, non-famous names', () => {
     const keys = new Set(bots.map((b) => nfcLower(b.nickname)));
     expect(keys.size).toBe(bots.length);
     for (const b of bots) {
-      expect(taken(b.nickname), b.nickname).toBe(false);
       expect(isNicknameAllowed(b.nickname), b.nickname).toBe(true);
       expect(isFamousName(b.nickname), b.nickname).toBe(false);
       expect(b.nickname.length).toBeGreaterThanOrEqual(3);
@@ -76,7 +77,7 @@ describe('localized roster', () => {
   });
 
   it('joins inside its cohort window, on a waking local hour', () => {
-    const anchor = Date.parse(`${manifest.anchorDay}T00:00:00Z`);
+    const anchor = Date.parse(`${ANCHOR_DAY}T00:00:00Z`);
     const window: Record<string, [number, number]> = {
       new: [anchor - 21 * 86_400_000, anchor - 2 * 86_400_000],
       regular: [Date.parse('2026-09-01T00:00:00Z'), Date.parse('2026-11-20T00:00:00Z')],

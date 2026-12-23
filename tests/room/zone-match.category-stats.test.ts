@@ -116,11 +116,13 @@ describe('zone match category tally', () => {
     for (const seat of [0, 1]) {
       const view = viewOf(s, content, seat, 'en');
       expect(view.match.mcq!.question.correctIndex).toBe(-1);
-      expect(view.answerCheck!.key).toBe(s.match.mcq!.key);
-      expect([0, 1, 2, 3].filter((o) => answerTag(view.answerCheck!.salt, o) === view.answerCheck!.tag)).toEqual([right]);
+      expect(view.tapCheck!.key).toBe(s.match.mcq!.key);
+      expect([0, 1, 2, 3].filter((o) => answerTag(view.tapCheck!.salt, o) === view.tapCheck!.tag)).toEqual([right]);
+      // A page from before the reading time must find nothing to judge a tap with: it could try options that don't count.
+      expect(view).not.toHaveProperty('answerCheck');
     }
     const locked = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: right }, s.match.mcq!.startedAt).state;
-    expect(viewOf(locked, content, 0, 'en').answerCheck).toBeUndefined();
+    expect(viewOf(locked, content, 0, 'en').tapCheck).toBeUndefined();
     const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
     s = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: q.correctIndex }, s.match.mcq!.startedAt + 300).state;
     const left = seatsChanged(s, [{ seat: 1, change: 'leave' }]);

@@ -167,6 +167,12 @@ async function main(): Promise<void> {
 }
 
 /** Removes a build that never sealed (a failed run). A sealed version is never removed. */
+/** Adds every item in place; `target.push(...items)` overflows the call stack on a batch of a few hundred thousand. */
+export function append<T>(target: T[], items: readonly T[]): T[] {
+  for (const item of items) target.push(item);
+  return target;
+}
+
 export async function discard(sql: postgres.Sql, label: string): Promise<void> {
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as postgres.Sql;
@@ -522,7 +528,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
       }));
       added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
     }
-    pendingRetracts.push(...retracts);
+    append(pendingRetracts, retracts);
     report(args.reportDir, 'fact-routing.tsv', ['fact_id', 'criterion_key', 'player_id', 'routing'], routing);
     log(`Facts: ${facts.length} read, ${added} memberships added, ${retracts.length} retractions pending (applied after the identity fold), ${routing.length} not on current definitions`);
   }
@@ -975,11 +981,8 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     });
   }
   if (newPlayers.length > 0) log(`Footballers: ${newPlayers.length} read, ${joining.length} added`);
-  for (const player of joining) {
-    for (const [locale, alias] of [['en', player.name_en], ['ka', player.name_ka], ['ru', player.name_ru], ['el', player.name_el], ['ar', player.name_ar]] as const) {
-      aliases.push({ player_id: player.player_id, alias, locale, type: locale === 'en' ? 'full_name' : locale === 'ka' ? 'georgian' : 'transliteration', origin: 'player' });
-    }
-  }
+  append(aliases, joining.flatMap((player) => ([['en', player.name_en], ['ka', player.name_ka], ['ru', player.name_ru], ['el', player.name_el], ['ar', player.name_ar]] as const)
+    .map(([locale, alias]) => ({ player_id: player.player_id, alias, locale, type: locale === 'en' ? 'full_name' : locale === 'ka' ? 'georgian' : 'transliteration', origin: 'player' }))));
   let added = 0;
   for (let i = 0; i < facts.length; i += 2000) {
     const chunk = facts.slice(i, i + 2000).map((fact) => ({
@@ -1013,7 +1016,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
        WHERE p.judge_version_id = ${version.id} AND p.football_player_id = u.player_id`;
     log(`Footballers named in more languages: ${count}`);
     // A typed name is looked up among the aliases when it fits no square, so it needs to be there too.
-    aliases.push(...names.flatMap((name) => (['ka', 'ru', 'el'] as const).flatMap((locale) => (name[locale]
+    append(aliases, names.flatMap((name) => (['ka', 'ru', 'el'] as const).flatMap((locale) => (name[locale]
       ? [{ player_id: name.player_id, alias: name[locale]!, locale, type: 'transliteration', origin: 'name' }] : []))));
   }
   if (aliases.length > 0) {

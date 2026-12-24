@@ -27,6 +27,7 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     Translate: 'Puts the round into all languages without giving the answer away.',
     'Check languages': 'Reads every language against the English and corrects it.',
   },
+  draw: { 'Read each day': 'Reads every puzzle of a day before it is stored. A weak one, or one that looks untrue, is thrown out and the day is made again.' },
 };
 
 /** The editors' rules (content workshop, 23 December 2026). */

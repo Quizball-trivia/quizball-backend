@@ -5,6 +5,7 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
+import { judgedDay, judgeSays } from './harness.days.judge.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -402,7 +403,9 @@ const days: ShelfDef = {
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)) };
+    const said = await judgedDay(game, day.day);
+    // A board is judged as a whole; its word stands at the first group.
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
   },
 };
 

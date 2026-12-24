@@ -1,4 +1,4 @@
-import type { sql } from '../../db/index.js';
+import { sql } from '../../db/index.js';
 import type { DayMaker, JudgedItem, MadeDay } from './harness.days.facts.js';
 
 // The Day Judge: an AI editor reads every day a script made before it is stored (agent `day-judge`, job `day_judge`;
@@ -27,6 +27,22 @@ const REMEMBER_DAYS = 180;
 const NOT_READ = 'not read';
 
 export const itemId = (day: string, i: number): string => `${day}:${i}`;
+
+/** What the judge said of the puzzles of one stored day, by the place of each in the day; empty when nobody has read it. */
+export async function judgedDay(game: string, day: string): Promise<Map<number, Verdict>> {
+  const rows = await sql<Array<{ v: Verdict }>>`
+    SELECT v FROM (SELECT answer FROM harness.day_readings WHERE game = ${game} AND status = 'done' AND result->'stored' ? ${day} ORDER BY created_at DESC LIMIT 1) r
+     CROSS JOIN LATERAL jsonb_array_elements(r.answer) AS v WHERE v->>'id' LIKE ${`${day}:%`}`;
+  return new Map(rows.map(({ v }) => [Number(v.id.slice(11)), v]));
+}
+/** How many days of a game the judge is reading now. */
+export async function daysBeingRead(game: string): Promise<number> {
+  const [row] = await sql<Array<{ n: number }>>`SELECT jsonb_array_length(made) AS n FROM harness.day_readings WHERE game = ${game} AND status = 'reading'`;
+  return row?.n ?? 0;
+}
+/** Pure: the judge's word on one puzzle, for people. */
+export const judgeSays = (v: Pick<Verdict, 'verdict' | 'right' | 'why'>): string =>
+  `Day Judge: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${v.why ? ` ${v.why}` : ''}`;
 
 /** Pure: which days may be stored, and what was wrong with the others. `tries`: how often each day was turned down before. */
 export function decideDays(made: Reading['made'], answer: readonly Verdict[], tries: ReadonlyMap<string, number>): { store: Reading['made']; let: Fault[]; again: Fault[] } {

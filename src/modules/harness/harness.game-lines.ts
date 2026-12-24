@@ -222,7 +222,7 @@ export function lastDays(byDay: ReadonlyMap<string, number>, now: Date): Array<{
 /** Pure: one game's makers, each counted for this game alone where its work names a game. */
 export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts' | 'agents' | 'on' | 'builder'>, { waiting, seats, notStored }: Pick<Read, 'waiting' | 'seats' | 'notStored'>, now: Date): GameMaker[] {
   const stored = parts.flow.games.find((g) => g.key === game)?.lastStoredAt ?? null;
-  return (ROUTES[game]?.routes ?? []).map((route) => {
+  return (ROUTES[game]?.routes ?? []).filter((route) => !(route.unless && parts.on(route.unless))).map((route) => {
     const def = MAKERS.find((m) => m.key === route.maker)!;
     const mine = <T extends { game?: string | null }>(rows: readonly T[]) => rows.filter((r) => !r.game || r.game === game);
     // Off for this game: what it does now is for other games.
@@ -230,7 +230,7 @@ export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts
     const { stores: _stores, steps, ...view } = makerView(def, elsewhere ? [] : mine(parts.counts), parts.agents, parts.on, stored, now, def.key === 'longshot' ? parts.builder : null, makerIsOn);
     // The Day Builder and the daily draw have a switch for each game: with it off, nothing they make reaches the game.
     const off = elsewhere || (notStored.has(game) && (def.key === 'days' || def.key === 'draw') && view.state !== 'working');
-    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.map((s, i) => ({ ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause((elsewhere ? [] : mine(waiting)).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
+    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.flatMap((s, i) => (def.steps[i]!.games?.includes(game) === false ? [] : { ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause((elsewhere ? [] : mine(waiting)).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
   });
 }
 

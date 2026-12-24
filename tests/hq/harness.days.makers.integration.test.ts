@@ -14,7 +14,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
-const { nextStep } = await import('../../src/modules/harness/harness.days.judge.js');
+const { daysBeingRead, judgedDay, judgeSays, nextStep } = await import('../../src/modules/harness/harness.days.judge.js');
 const { SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
 const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
@@ -145,6 +145,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await build()).toEqual([]);
       expect(await build()).toEqual([]);
       expect(await stored()).toEqual(['2027-03-02']);
+      expect(await daysBeingRead('shared-player')).toBe(3);
       const [job, more] = await jobs();
       expect(more).toBeUndefined();
       expect(job).toMatchObject({ status: 'queued', input: { reading: (await reading()).id, game: 'shared-player', today: '2027-03-01' } });
@@ -155,6 +156,11 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect((await reading()).made.every((m) => !m.row && m.items.length === 10)).toBe(true);
       expect(await build()).toEqual([]);
       expect(await jobs()).toHaveLength(1);
+      // HQ shows what was said beside each pair.
+      const said = await judgedDay('shared-player', '2027-03-03');
+      expect(said.size).toBe(10);
+      expect(judgeSays(said.get(4)!)).toBe('Day Judge: good, about 60 of 100 would get it right.');
+      expect((await judgedDay('shared-player', '2027-03-02')).size).toBe(0);
     });
 
     it('makes a day with a weak puzzle again without that puzzle', async () => {

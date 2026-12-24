@@ -1,0 +1,68 @@
+import { createHash } from 'node:crypto';
+import { decodeJwt } from 'jose';
+import { AppError, ErrorCode } from '../../core/errors.js';
+import { getAuthProvider } from '../auth/index.js';
+import { buildBatch, isTooOld, type Login } from './app-telemetry.rows.js';
+import { enqueueBatch, queueHasRoom, storeUrgently } from './app-telemetry.queue.js';
+import type { Telemetry } from './app-telemetry.schemas.js';
+
+const MAX_CHECKS = 4;
+const CHECK_MS = 2_000;
+const LOGIN_KEPT_MS = 5 * 60_000;
+const MAX_LOGINS = 5_000;
+
+/** A token that does not say when it ends is checked every time. */
+function expiryOf(token: string): number {
+  try {
+    return (decodeJwt(token).exp ?? 0) * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+const logins = new Map<string, { login: Login; until: number }>();
+let checks = 0;
+
+/**
+ * Whose login the token is: verified, and nothing more. No account is made, read or changed here, and a check that
+ * fails, takes long or finds others under way leaves the batch without a player; a later batch of the session brings one.
+ */
+async function loginOf(token: string | null): Promise<Login | null> {
+  if (!token) return null;
+  const key = createHash('sha256').update(token).digest('hex');
+  const known = logins.get(key);
+  if (known && known.until > Date.now()) return known.login;
+  logins.delete(key);
+  if (checks >= MAX_CHECKS) return null;
+  checks += 1;
+  const check = getAuthProvider().verifyToken(token)
+    .then(({ provider, subject }): Login => {
+      const until = Math.min(Date.now() + LOGIN_KEPT_MS, expiryOf(token));
+      if (until > Date.now()) {
+        if (logins.size >= MAX_LOGINS) logins.delete(logins.keys().next().value!);
+        logins.set(key, { login: { provider, subject }, until });
+      }
+      return { provider, subject };
+    })
+    .catch(() => null)
+    .finally(() => { checks -= 1; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([check, new Promise<null>((resolve) => { timer = setTimeout(resolve, CHECK_MS, null); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const appTelemetryService = {
+  /** Resolves once the phone may forget the batch: accepted, and stored if it holds a fatal problem. */
+  async receive(input: Telemetry, context: { token: string | null; country: string | null; bytes: number }): Promise<void> {
+    const receivedAt = Date.now();
+    if (isTooOld(input.session.started, receivedAt)) return;
+    if (!queueHasRoom(context.bytes)) throw new AppError('Telemetry is busy, try again later', 503, ErrorCode.EXTERNAL_SERVICE_ERROR);
+    const login = await loginOf(context.token);
+    const batch = buildBatch(input, { login, country: context.country, bytes: context.bytes, receivedAt });
+    if (batch.problems.some((p) => p.fatal)) await storeUrgently(batch);
+    else enqueueBatch(batch);
+  },
+};

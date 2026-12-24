@@ -1,3 +1,4 @@
+import { PLATFORM_LABEL, type KnownPlatform } from '../../core/client-platform.js';
 import { config } from '../../core/config.js';
 import { ExternalServiceError, InternalError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
@@ -17,6 +18,7 @@ export interface FeedbackSubmitter {
   userId?: string | null;
   username?: string | null;
   email?: string | null;
+  platform?: KnownPlatform | null;
 }
 
 function escapeHtml(value: string): string {
@@ -48,7 +50,7 @@ export const feedbackService = {
     // not configured. Never in the way of the email: a save that fails is only logged, and one that hangs is not
     // waited for beyond a moment (it finishes, or fails, on its own).
     const saved = feedbackInbox
-      .saveForm({ category: input.category, message: input.message, email: replyTo, nickname, userId: submitter.userId, context: input.context, attachments: attachmentUrls })
+      .saveForm({ category: input.category, message: input.message, email: replyTo, nickname, userId: submitter.userId, context: input.context, platform: submitter.platform, attachments: attachmentUrls })
       .then(() => undefined)
       .catch((err: unknown) => logger.warn({ err }, 'Feedback not saved for HQ'));
     await Promise.race([saved, new Promise<void>((resolve) => setTimeout(resolve, SAVE_WAIT_MS).unref())]);
@@ -61,6 +63,7 @@ export const feedbackService = {
       `<p><strong>Category:</strong> ${escapeHtml(CATEGORY_LABEL[input.category])}</p>`,
       `<p><strong>Message:</strong></p><p style="white-space:pre-wrap">${escapeHtml(input.message)}</p>`,
     ];
+    if (submitter.platform) lines.push(`<p><strong>From:</strong> ${PLATFORM_LABEL[submitter.platform]}</p>`);
     if (nickname) lines.push(`<p><strong>Nickname:</strong> ${escapeHtml(nickname)}</p>`);
     if (replyTo) lines.push(`<p><strong>Reply-to:</strong> ${escapeHtml(replyTo)}</p>`);
     // Server-verified account, only when an authenticated request attached one.

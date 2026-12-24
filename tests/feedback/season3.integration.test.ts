@@ -13,6 +13,7 @@ describe.skipIf(!process.env.SEASON3_TEST_DATABASE_URL)('Season 3 isolated datab
     if(!['localhost','127.0.0.1'].includes(url.hostname)||!url.pathname.includes('season3_test'))throw new Error('Isolated local test DB required');
     await sql.unsafe('CREATE TABLE IF NOT EXISTS users(id uuid PRIMARY KEY); CREATE TABLE IF NOT EXISTS matches(id uuid PRIMARY KEY,mode text,status text,is_dev boolean,ended_at timestamptz); CREATE TABLE IF NOT EXISTS match_players(match_id uuid,user_id uuid);');
     await sql.unsafe(readFileSync('supabase/migrations/20260911190431_season3_player_surveys.sql','utf8'));
+    await sql.unsafe('ALTER TABLE season3_survey_responses ADD COLUMN IF NOT EXISTS platform text');
     // Idempotency of the deployment migration.
     await sql.unsafe(readFileSync('supabase/migrations/20260911190431_season3_player_surveys.sql','utf8'));
   });
@@ -32,9 +33,9 @@ describe.skipIf(!process.env.SEASON3_TEST_DATABASE_URL)('Season 3 isolated datab
   });
   it('offers free text first and saves concurrent submissions only once',async()=>{
     expect((await season3Repo.act(u,m,'claim')).kind).toBe('idea');
-    const results=await Promise.all([season3Repo.act(u,m,'submit',feedback),season3Repo.act(u,m,'submit',feedback)]);
+    const results=await Promise.all([season3Repo.act(u,m,'submit',feedback,undefined,false,'android'),season3Repo.act(u,m,'submit',feedback,undefined,false,'android')]);
     expect(results.every(r=>r.saved)).toBe(true);
-    expect((await sql`SELECT * FROM season3_survey_responses`).length).toBe(1);
+    expect((await sql`SELECT platform FROM season3_survey_responses`).map(r=>r.platform)).toEqual(['android']);
     expect((await season3Repo.act(u,m,'claim')).kind).toBeNull();
   });
   it('skips the retired vote and respects previous written answers',async()=>{

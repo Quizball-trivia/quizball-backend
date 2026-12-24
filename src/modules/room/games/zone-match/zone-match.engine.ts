@@ -540,6 +540,10 @@ export function judgedByArrival(s: ZoneMatchState, cmd: ZoneMatchCommand, arrive
   return !!question && arrivedMs >= question.startedAt;
 }
 
+export function openToAnswers({ match: m }: ZoneMatchState): boolean {
+  return m.battleStep === 'mcq' ? m.mcq !== null : m.battleStep === 'numeric' && m.numeric !== null && !m.numeric.result;
+}
+
 /**
  * An answer handled late is in, and its question is overdue: the rival's may be waiting behind it, so the question stays
  * open a moment longer (what arrived too late is still refused).

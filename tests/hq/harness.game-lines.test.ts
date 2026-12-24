@@ -4,7 +4,7 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, poolItem, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -30,6 +30,11 @@ describe('each game', () => {
   it('shows the answers of a round whose names are written per language', () => {
     const row = { game: 'ultimo', item_id: 'u-1', difficulty: 'easy', enabled: true, created_at: now, payload: { title: { en: 'Moons of Vexor' }, hint: { en: 'Any size' }, answers: [{ id: 'a', display: { en: 'Pell' } }, { id: 'b', display: { en: 'Dru' } }] } };
     expect(poolItem(row as never, null).lines).toEqual([{ text: 'Any size', mark: null }, { text: 'Pell, Dru', mark: 'right' }]);
+  });
+
+  it('lists an ordering question from its first place, whichever way the values run', () => {
+    const items = [['Dust United', 2], ['Crater City', 1], ['Orbit Town', 3]].map(([en, sort_value]) => ({ label: { en }, sort_value }));
+    for (const direction of ['asc', 'desc']) expect(questionLines('put_in_order', { direction, items }).map((l) => l.text)).toEqual(['1. Crater City', '2. Dust United', '3. Orbit Town']);
   });
 
   it('says why work waits, and nothing when it only waits its turn', () => {

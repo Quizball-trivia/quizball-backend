@@ -352,7 +352,9 @@ const room: ShelfDef = {
     return groupsOf(rows.map((r) => ({ ...r, name: name(r.key ?? '') }))).sort(byStock);
   },
   items: async (game, { group, page }) => {
-    const where = !group ? sql`` : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
+    // Codenames had picture cards before its words: those have no language and are not words.
+    const all = game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``;
+    const where = !group ? all : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
        WHERE game = ${roomGame(game)} ${where} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;

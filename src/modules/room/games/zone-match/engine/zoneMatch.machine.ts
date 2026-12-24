@@ -311,9 +311,10 @@ export type Action =
   | { type: 'RESET' }
   | { type: 'SET_WINDOW_MODE'; windowMode: CardWindowMode }
   | { type: 'ADVANCE'; content: Content; now: number }
-  | { type: 'GUESS'; side: DuelSide; value: number; now: number }
+  /** `at`: when it was given, if it was handled later (`now`). */
+  | { type: 'GUESS'; side: DuelSide; value: number; now: number; at?: number }
   /** `questionId`: the question the answer was given to — a stale tap on a substituted question is dropped. */
-  | { type: 'ANSWER'; side: DuelSide; index: number; questionId?: string; now: number }
+  | { type: 'ANSWER'; side: DuelSide; index: number; questionId?: string; now: number; at?: number }
   /** The attacker picks this attack's category from their unused ones. */
   | { type: 'PICK_CATEGORY'; side: DuelSide; categoryId: string; content: Content; now: number }
   | { type: 'CHOOSE_CARD'; side: DuelSide; card: CardId | null; now: number }
@@ -1281,7 +1282,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
     case 'GUESS': {
       const duel = s.numeric;
       if (!duel || duel.result || duel.guesses[action.side].value !== null) return s;
-      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: action.now } };
+      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: action.at ?? action.now } };
       const bothIn = guesses.player.value !== null && guesses.opponent.value !== null;
       return schedule(s, { numeric: { ...duel, guesses } }, bothIn ? action.now + BOTH_IN_HOLD_MS : s.advanceAt);
     }
@@ -1289,10 +1290,11 @@ export function reducer(s: MatchState, action: Action): MatchState {
       const mcq = s.mcq;
       if ((s.stage !== 'play' && s.stage !== 'shootout') || s.battleStep !== 'mcq' || !mcq || mcq.answers[action.side] !== null) return s;
       if (action.questionId !== undefined && action.questionId !== mcq.question.id) return s;
+      const at = action.at ?? action.now;
       // The answers aren't showing yet.
-      if (action.now < mcq.startedAt) return s;
+      if (at < mcq.startedAt) return s;
       // Time Wasting: their time ran out early.
-      if (action.now > mcq.deadline - (mcq.squeeze?.[action.side] ?? 0) + LATE_ANSWER_MS) return s;
+      if (at > mcq.deadline - (mcq.squeeze?.[action.side] ?? 0) + LATE_ANSWER_MS) return s;
       if (mcq.hidden[action.side].includes(action.index) || mcq.firstMiss[action.side] === action.index) return s;
       const wrong = action.index !== mcq.question.correctIndex;
       const secondBall = activeCards(s)[action.side].includes('second-ball') && mcq.firstMiss[action.side] === null;
@@ -1306,7 +1308,7 @@ export function reducer(s: MatchState, action: Action): MatchState {
         };
       }
       const answers = { ...mcq.answers, [action.side]: action.index };
-      const answeredAt = { ...mcq.answeredAt, [action.side]: action.now };
+      const answeredAt = { ...mcq.answeredAt, [action.side]: at };
       const bothIn = answers.player !== null && answers.opponent !== null;
       return schedule(s, { mcq: { ...mcq, answers, answeredAt } }, bothIn ? action.now + BOTH_IN_HOLD_MS : s.advanceAt);
     }

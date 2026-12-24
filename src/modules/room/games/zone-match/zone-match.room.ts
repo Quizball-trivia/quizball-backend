@@ -4,7 +4,7 @@ import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '.
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
@@ -310,7 +310,8 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   tick: (state, content, nowMs) => tick(state, content, nowMs),
   afterOutage: (state, _content, nowMs) => afterOutage(state, nowMs),
   seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
-  apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
+  apply: (state, content, seat, command, nowMs, arrivedMs) => applyCommand(state, content, seat, command, nowMs, 'match', arrivedMs),
+  judgedByArrival,
   categoryStats: (state) => categoryTally(state),
   itemAnswers: (state, content) => itemAnswers(state, content),
   badgeFacts: (state) => badgeFacts(state),
@@ -374,6 +375,6 @@ export const zoneMatchFreeV1Engine: RoomEngine<ZoneMatchContent, ZoneMatchState,
   version: 1,
   start: (seats, content, nowMs) => startMatch(seats, content, nowMs, 'loadout'),
   tick: (state, content, nowMs) => tick(state, content, nowMs, 'loadout'),
-  apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs, 'loadout'),
+  apply: (state, content, seat, command, nowMs, arrivedMs) => applyCommand(state, content, seat, command, nowMs, 'loadout', arrivedMs),
   view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
 };

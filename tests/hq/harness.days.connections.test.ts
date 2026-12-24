@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { bornOf, honoursOf, landsOf, LANDS, linkTexts, listsOf, managersOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
+import { inventedPlaces, bornOf, honoursOf, landsOf, LANDS, linkTexts, listsOf, managersOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 import type { Link, Shown } from '../../src/modules/harness/harness.days.connections.js';
 
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const { managedOf, nationsOf, spellsOf, withoutNamesakes } = await import('../../src/modules/harness/harness.days.careers.js');
 const { connectionsBoard, linksOf, standsAnyMove } = await import('../../src/modules/harness/harness.days.connections.js');
 const { LANGS } = await import('../../src/modules/harness/harness.days.facts.js');
@@ -80,16 +81,16 @@ describe('Connections links', () => {
 });
 
 describe('Connections boards', () => {
-  const cellsOf = (made: NonNullable<ReturnType<typeof board>>, day = DAY, among = people) => {
+  const cellsOf = (made: NonNullable<Awaited<ReturnType<typeof board>>>, day = DAY, among = people) => {
     const four = made.board.groups.map((g) => linkOf(g.key));
     return new Map(made.board.tiles.map((t) => { const x = among.find((p) => p.p.id === t.player)!; return [t.id, four.map((l) => l.cell(x.p.id, x.career, day, day))]; }));
   };
 
-  it('has one solution, also after any one footballer comes to fit another group', () => {
+  it('has one solution, also after any one footballer comes to fit another group', async () => {
     const active = people.map((x) => ({ ...x, career: { ...x.career, spells: x.career.spells.map((s, i, all) => (i === all.length - 1 ? { ...s, now: true, to: 9999 } : s)) } }));
     let opened = 0;
     for (let seed = 1; seed <= 25; seed += 1) {
-      const made = board(seed, [], [], active, '2027-07-10')!;
+      const made = (await board(seed, [], [], active, '2027-07-10'))!;
       dayBoardSchema.parse(made);
       const cells = cellsOf(made, '2027-07-10', active);
       const ids = made.board.tiles.map((t) => t.id);
@@ -111,10 +112,10 @@ describe('Connections boards', () => {
     expect(standsAnyMove([seat(0, [0], [1]), seat(1, [1], [0])])).toBe(true);
   });
 
-  it('puts in a few footballers who fit two groups, and wrong options that are wrong', () => {
+  it('puts in a few footballers who fit two groups, and wrong options that are wrong', async () => {
     let traps = 0;
     for (let seed = 1; seed <= 25; seed += 1) {
-      const made = board(seed)!;
+      const made = (await board(seed))!;
       traps += [...cellsOf(made).values()].filter((row) => row.filter((c) => c === 'yes').length === 2).length;
       for (const g of made.board.groups) {
         for (const d of g.decoys) {
@@ -129,18 +130,18 @@ describe('Connections boards', () => {
     expect(traps).toBeLessThanOrEqual(75);
   });
 
-  it('lets footballers and links rest, and keeps off what the rooms show', () => {
-    const groups = board(3)!.board;
+  it('lets footballers and links rest, and keeps off what the rooms show', async () => {
+    const groups = (await board(3))!.board;
     const rows = (day: string | null): Shown[] => groups.groups.flatMap((g) => g.members.map((m) => {
       const t = groups.tiles.find((x) => x.id === m)!;
       return { day, board: groups.id, group: g.id, link: g.key, pid: t.player, name: t.name.en.toLowerCase() };
     }));
     const usedPlayers = new Set(groups.tiles.map((t) => t.player));
     for (let seed = 1; seed <= 15; seed += 1) {
-      const next = board(seed, rows('2027-02-27'))!.board;
+      const next = (await board(seed, rows('2027-02-27')))!.board;
       expect(next.tiles.some((t) => usedPlayers.has(t.player))).toBe(false);
       expect(next.groups.some((g) => groups.groups.some((x) => x.key === g.key))).toBe(false);
-      const room = board(seed, [], rows(null))!.board;
+      const room = (await board(seed, [], rows(null)))!.board;
       for (const g of room.groups) {
         const under = new Set(rows(null).filter((r) => r.link === g.key).map((r) => r.pid));
         expect(g.members.some((m) => under.has(room.tiles.find((t) => t.id === m)!.player))).toBe(false);
@@ -148,8 +149,8 @@ describe('Connections boards', () => {
     }
   });
 
-  it('gives no board rather than a poor one', () => {
-    expect(board(1, [], [], people.slice(0, 20))).toBeNull();
-    expect(board(1, [], [], people.map((x) => ({ ...x, p: { ...x.p, fame: 30 } })))).toBeNull();
+  it('gives no board rather than a poor one', async () => {
+    expect(await board(1, [], [], people.slice(0, 20))).toBeNull();
+    expect(await board(1, [], [], people.map((x) => ({ ...x, p: { ...x.p, fame: 30 } })))).toBeNull();
   });
 });

@@ -3,7 +3,8 @@ import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
-import { clubNames, clubPages, mentions, type Spell } from './harness.days.careers.js';
+import { clubPages, mentions, type Spell } from './harness.days.careers.js';
+import { clubNames } from './harness.days.places.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts

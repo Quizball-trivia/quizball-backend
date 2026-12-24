@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { askedClaims, COUNTRIES, honoursOf, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { askedClaims, COUNTRIES, honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /**
  * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
@@ -9,6 +9,7 @@ import { askedClaims, COUNTRIES, honoursOf, landsOf, linkTexts, managersOf, mate
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; } }));
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
@@ -26,6 +27,9 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
   beforeAll(async () => {
     db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
     await storeUniverse(db.sql, u);
+    await storeCareers(db.sql, u, []);
+    // What the judge does is tried on its own below.
+    for (const game of ['shared-player', 'dato-falso', 'conexiones', 'buscaminas']) await switchTo(`days.${game}.judge`, false);
   });
   afterAll(async () => { if (db.sql) await db.sql.end(); });
 
@@ -95,6 +99,114 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await drawnDays.build('shared-player', 'schedule', NOW)).toEqual([]);
       expect(await drawnDays.build('shared-player', 'schedule', new Date('2027-03-02T15:00:00Z'))).toHaveLength(10);
       expect(before!.n).toBe(1);
+    });
+  });
+
+  describe('the Day Judge reads every day first', () => {
+    interface Job { id: string; status: string; input: { reading: string; game: string; today: string; items: Array<{ id: string; text: string }> } }
+    const stored = async () => (await db.sql<Array<{ day: string }>>`SELECT day::text AS day FROM shared_player_days ORDER BY day`).map((r) => r.day);
+    const jobs = () => db.sql<Job[]>`SELECT id, status, input FROM harness.jobs WHERE kind = 'day_judge' ORDER BY created_at, id`;
+    const reading = async () => (await db.sql<Array<{ id: string; status: string; error: string | null; result: { stored: string[]; again: Array<{ key: string }> } | null; made: Array<{ day: string; row?: object; items: Array<{ key: string }> }> }>>`
+      SELECT id, status, error, result, made FROM harness.day_readings ORDER BY number DESC LIMIT 1`)[0]!;
+    /** The judge's answer as the worker saves it: good, but for the items named. */
+    const answer = async (weak: Record<string, object> = {}) => {
+      const [job] = (await jobs()).filter((j) => j.status === 'queued');
+      const items = job!.input.items.map((i) => ({ id: i.id, verdict: 'good', reasons: [], right: 60, doubt: '', why: '', ...weak[i.id] }));
+      const [token] = await db.sql<Array<{ t: string }>>`UPDATE harness.jobs SET status = 'running', started_at = now() - interval '1 minute', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes' WHERE id = ${job!.id} RETURNING lease_token AS t`;
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, model, status, started_at) VALUES (${job!.id}, 'day-judge', 'invented-model', 'succeeded', now()) RETURNING id`;
+      const save = async (t: string) => (await db.sql<Array<{ ok: boolean }>>`SELECT harness.day_judge_done(${job!.id}, ${t}, ${run!.id}, ${db.sql.json(items as never)}) AS ok`)[0]!.ok;
+      expect(await save('00000000-0000-4000-8000-000000000000')).toBe(false);
+      expect(await save(token!.t)).toBe(true);
+      expect(await save(token!.t)).toBe(true);
+      await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now() WHERE id = ${job!.id}`;
+      return job!;
+    };
+    beforeEach(async () => {
+      await db.sql`DELETE FROM harness.day_readings`;
+      await db.sql`DELETE FROM harness.runs WHERE agent_slug = 'day-judge'`;
+      await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+      await db.sql`DELETE FROM harness.content_marks`;
+      await db.sql`DELETE FROM shared_player_days`;
+      const side = (i: number) => ({ key: u.clubs[i]!.key, label: text(u.clubs[i]!.name), crest: `club:${u.clubs[i]!.name}` });
+      const pairs = Array.from({ length: 20 }, (_, i) => ({ id: `invented-${i}`, release: RELEASE, a: side(i * 2), b: side(i * 2 + 1), accepted: u.players.slice(0, 3).map((p) => p.id), examples: 3 }));
+      await db.sql`DELETE FROM room_pool WHERE game = 'shared_player'`;
+      await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES ('2027-03-02', 148, 1, ${db.sql.json({ release: RELEASE, pairs: pairs.slice(0, 10) } as never)})`;
+      for (const [i, p] of pairs.slice(10).entries()) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', ${`r${i}`}, 'easy', ${`fp-${i}`}, ${db.sql.json(p as never)})`;
+      await switchTo('days.shared-player.ahead', 3);
+      await switchTo('days.shared-player.store', true);
+      await switchTo('days.shared-player.judge', true);
+    });
+    afterAll(() => switchTo('days.shared-player.judge', false));
+    const build = () => drawnDays.build('shared-player', 'test', NOW);
+
+    it('stores nothing until the answer is in, and asks once', async () => {
+      expect(await build()).toEqual([]);
+      expect(await build()).toEqual([]);
+      expect(await stored()).toEqual(['2027-03-02']);
+      const [job, more] = await jobs();
+      expect(more).toBeUndefined();
+      expect(job).toMatchObject({ status: 'queued', input: { reading: (await reading()).id, game: 'shared-player', today: '2027-03-01' } });
+      expect(job!.input.items.map((i) => i.id)).toEqual(['2027-03-01', '2027-03-03', '2027-03-04'].flatMap((d) => Array.from({ length: 10 }, (_, i) => `${d}:${i}`)));
+      await answer();
+      expect(await build()).toEqual(['2027-03-01', '2027-03-03', '2027-03-04']);
+      expect(await reading()).toMatchObject({ status: 'done', result: { stored: ['2027-03-01', '2027-03-03', '2027-03-04'], again: [] } });
+      expect((await reading()).made.every((m) => !m.row && m.items.length === 10)).toBe(true);
+      expect(await build()).toEqual([]);
+      expect(await jobs()).toHaveLength(1);
+    });
+
+    it('makes a day with a weak puzzle again without that puzzle', async () => {
+      await build();
+      await answer({ '2027-03-03:4': { verdict: 'weak', reasons: ['boring'], why: 'Nobody cares' }, '2027-03-04:0': { doubt: 'He never played there' } });
+      expect(await build()).toEqual(['2027-03-01']);
+      const out = (await reading()).result!.again.map((a) => a.key);
+      expect(out).toHaveLength(2);
+      expect(await build()).toEqual([]);
+      const next = await reading();
+      expect(next).toMatchObject({ status: 'reading', made: [{ day: '2027-03-03' }, { day: '2027-03-04' }] });
+      expect(next.made.flatMap((m) => m.items.map((i) => i.key)).filter((k) => out.includes(k))).toEqual([]);
+      await answer();
+      expect(await build()).toEqual(['2027-03-03', '2027-03-04']);
+    });
+
+    it('never makes again what the team called bad on a stored day', async () => {
+      const w = await db.sql<Array<{ a: string; b: string }>>`SELECT p->'a'->>'key' AS a, p->'b'->>'key' AS b FROM shared_player_days, jsonb_array_elements(pairs->'pairs') WITH ORDINALITY AS x(p, n) WHERE n = 3`;
+      await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, admin_id, admin_name)
+        VALUES ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', 'x', '[]', '{}', '', gen_random_uuid(), 'Tester')`;
+      await db.sql`DELETE FROM room_pool WHERE game = 'shared_player'`;
+      await switchTo('days.shared-player.ahead', 12);
+      await build();
+      const keys = (await reading()).made.flatMap((m) => m.items.map((i) => i.key));
+      expect(keys).toHaveLength(100);
+      expect(keys).not.toContain([w[0]!.a, w[0]!.b].sort().join('|'));
+    });
+
+    it('gives a reading up when the job failed, and makes the days again', async () => {
+      await build();
+      await db.sql`UPDATE harness.jobs SET status = 'failed', error = 'no seat left', finished_at = now() WHERE kind = 'day_judge'`;
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'failed', error: 'no seat left' });
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'reading' });
+      expect((await jobs()).map((j) => j.status)).toEqual(['failed', 'queued']);
+      // Nobody has answered for a day.
+      await db.sql`UPDATE harness.day_readings SET created_at = now() - interval '25 hours' WHERE status = 'reading'`;
+      expect(await build()).toEqual([]);
+      expect((await jobs()).map((j) => j.status)).toEqual(['failed', 'cancelled']);
+    });
+
+    it('leaves a day alone that a person loaded while the judge was reading', async () => {
+      await build();
+      await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) SELECT '2027-03-03', 149, 7, pairs FROM shared_player_days WHERE day = '2027-03-02'`;
+      await answer();
+      expect(await build()).toEqual(['2027-03-01', '2027-03-04']);
+      expect(await db.sql`SELECT content_version::int AS v FROM shared_player_days WHERE day = '2027-03-03'`).toMatchObject([{ v: 7 }]);
+    });
+
+    it('stores as before once its switch is off, also with a reading open', async () => {
+      await build();
+      await switchTo('days.shared-player.judge', false);
+      expect(await build()).toEqual(['2027-03-01', '2027-03-03', '2027-03-04']);
     });
   });
 

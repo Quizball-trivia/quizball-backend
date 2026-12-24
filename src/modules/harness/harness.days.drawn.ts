@@ -9,7 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
-import { judgedDays } from './harness.days.judge.js';
+import { handToJudge, nextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
@@ -110,28 +110,101 @@ async function policy(db: Db, key: string): Promise<unknown> {
 }
 
 const SCHEDULE = 'schedule';
-const ranOut = new Map<DrawnGame, string>();
+
+/** The switches and the missing days, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
+async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<string[] | null> {
+  const def = DRAWN_GAMES[game];
+  await tx`SET LOCAL lock_timeout = '5s'`;
+  await tx`SET LOCAL statement_timeout = '30s'`;
+  // The same lock as the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave.
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft')}))`;
+  // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
+  if ((await policy(tx, `days.${game}.store`)) !== true) return null;
+  const wanted = Number(await policy(tx, `days.${game}.ahead`));
+  const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
+  // Codenames starts on its word boards' first day, so HQ can fill them before it.
+  const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
+  const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
+  return missingDays(today, ahead, stored, def.calendar.LAST_DAY);
+}
+
+/** Stores the days that have no row yet and says so in the log. Returns those it added. */
+async function store(tx: Db, game: DrawnGame, column: string, rows: readonly MadeDay[], by: string): Promise<string[]> {
+  const def = DRAWN_GAMES[game];
+  const added: string[] = [];
+  for (const r of rows) {
+    const q = insertOf(def.table, column, r);
+    const out = await tx.unsafe<Array<{ day: string }>>(q.text, q.params as never[]);
+    if (!out.length) continue;
+    added.push(r.day);
+    await makerOf(game)?.stored?.(tx, r);
+  }
+  if (added.length) {
+    const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
+    await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
+  }
+  return added;
+}
+
+const HOUR_MS = 3_600_000;
+/** Until when the schedule leaves a maker alone: every try reads the facts of thousands of footballers. */
+const restsUntil = new Map<DrawnGame, number>();
+const making = new Set<DrawnGame>();
+
+/**
+ * A game made from the facts. Working days out takes seconds, so no transaction is open meanwhile: what to do is read
+ * under the lock, the days are made without it, and whatever is still missing then is stored (or given to the judge).
+ */
+async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Promise<string[]> {
+  const maker: DayMaker = MAKERS[game];
+  const judging = async (tx: Db) => (await policy(tx, `days.${game}.judge`)) !== false;
+  const plan = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    const missing = await missingNow(tx, game, now);
+    if (!missing?.length) return { added: [] as string[], make: null };
+    if (!(await judging(tx))) return { added: [], make: { days: missing, avoid: new Set<string>() } };
+    const next = await nextStep(tx, game, maker, missing);
+    return { added: await store(tx, game, maker.column, next.store, by), make: next.avoid && { days: missing, avoid: next.avoid } };
+  }) as { added: string[]; make: { days: string[]; avoid: Set<string> } | null };
+  if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
+
+  const today = releaseDay(now);
+  const round = plan.make.days.slice(0, DAYS_PER_ROUND);
+  making.add(game);
+  try {
+    const rows = await maker.rows(sql, round, today, undefined, plan.make.avoid);
+    if (rows.length < round.length) {
+      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T00:00:00Z`));
+      logger.warn({ game, made: rows.length, wanted: round.length }, 'Not enough good content left to make every missing day');
+    }
+    if (rows.length === 0) return [];
+    const items = await maker.items(sql, rows);
+    return await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const missing = new Set(await missingNow(tx, game, now));
+      // Somebody stored days meanwhile: these were made without knowing them, so they could ask the same. The next round makes new ones.
+      if (rows.some((r) => !missing.has(r.day))) return [];
+      if (!(await judging(tx))) return store(tx, game, maker.column, rows, by);
+      await handToJudge(tx, game, today, rows, items);
+      return [];
+    }) as string[];
+  } catch (err) {
+    restsUntil.set(game, now.getTime() + 3 * HOUR_MS);
+    throw err;
+  } finally {
+    making.delete(game);
+  }
+}
 
 /** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
 async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
   // A board is not stored in one step: it is reserved, checked against live matches and only then published.
   if (game === 'grid-daily') return buildGridDays(by, now);
-  const def = DRAWN_GAMES[game];
-  const maker = makerOf(game);
+  if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
-    await tx`SET LOCAL lock_timeout = '5s'`;
-    await tx`SET LOCAL statement_timeout = '30s'`;
-    // The same lock as the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave.
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${maker ? maker.lock : game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft'}))`;
-    // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
-    if ((await policy(tx, `days.${game}.store`)) !== true) return [];
-    const wanted = Number(await policy(tx, `days.${game}.ahead`));
-    const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
-    // Codenames starts on its word boards' first day, so HQ can fill them before it.
-    const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
-    const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
-    const days = missingDays(today, ahead, stored, def.calendar.LAST_DAY);
+    const days = await missingNow(tx, game, now);
+    if (!days) return [];
     if (days.length === 0) {
       // New days first: a word list that cannot be added must never hold them up.
       if (game === 'codenames') await addCodenamesLanguages(tx, now);
@@ -140,21 +213,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
 
     let rows: MadeDay[];
     let payload: string;
-    if (maker) {
-      payload = maker.column;
-      const round = days.slice(0, DAYS_PER_ROUND);
-      const make = async (avoid?: ReadonlySet<string>): Promise<MadeDay[]> => {
-        // A maker that ran out of good days today is not asked again before tomorrow: each try reads the facts.
-        if (by === SCHEDULE && ranOut.get(game) === releaseDay(now)) return [];
-        const made = await maker.rows(tx, round, releaseDay(now), undefined, avoid);
-        if (made.length < round.length) {
-          ranOut.set(game, releaseDay(now));
-          logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
-        }
-        return made;
-      };
-      rows = (await policy(tx, `days.${game}.judge`)) === false ? await make() : await judgedDays(tx, game, maker, days, releaseDay(now), make);
-    } else if (game === 'name-chain') {
+    if (game === 'name-chain') {
       payload = 'chain';
       // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
       // with no day yet starts on the newest release. With no release at all there is nothing to draw from: no day.
@@ -207,19 +266,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
       rows = days.map((day) => draftDay(day, pack.release, leagues, randomBytes(16).toString('hex')));
     }
 
-    const added: string[] = [];
-    for (const r of rows) {
-      const q = insertOf(def.table, payload, r);
-      const out = await tx.unsafe<Array<{ day: string }>>(q.text, q.params as never[]);
-      if (!out.length) continue;
-      added.push(r.day);
-      await maker?.stored?.(tx, r);
-    }
-    if (added.length) {
-      const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
-      await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
-    }
-    return added;
+    return store(tx, game, payload, rows, by);
   }) as Promise<string[]>;
 }
 

@@ -83,39 +83,40 @@ async function close(tx: Db, reading: Reading, status: 'done' | 'failed', result
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/**
- * One step for a game whose days are read first. Returns the days that may be stored now; empty while the judge reads,
- * and after new days were made for it. Runs under the game's own lock.
- */
-export async function judgedDays(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, make: (avoid: ReadonlySet<string>) => Promise<MadeDay[]>): Promise<MadeDay[]> {
+/** The next step of a game whose days are read first: days that passed (`store`), or what to make (`avoid`: puzzles turned down), or neither while the judge reads. */
+export interface NextStep { store: MadeDay[]; avoid: Set<string> | null }
+
+/** Closes the reading that has its answer, or that never got one. Runs under the game's own lock. */
+export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[]): Promise<NextStep> {
   const open = await openReading(tx, game);
-  if (open && !open.answer) {
+  if (!open) return { store: [], avoid: await turnedDown(tx, game, maker) };
+  if (!open.answer) {
     const [dead] = await tx<Array<{ error: string | null }>>`SELECT error FROM harness.jobs WHERE kind = 'day_judge' AND input->>'reading' = ${open.id} AND status IN ('failed', 'cancelled') LIMIT 1`;
-    if (!dead && !open.old) return [];
+    if (!dead && !open.old) return { store: [], avoid: null };
     const why = dead ? dead.error ?? 'the judge gave up' : `no answer after ${GIVE_UP_HOURS} hours`;
     await close(tx, open, 'failed', null, why);
     await event(tx, 'warn', `${maker.label}: reading ${open.number} came to nothing (${why}). No day was stored; they are made again`);
-    return [];
+    return { store: [], avoid: null };
   }
-  if (open) {
-    // A day somebody loaded meanwhile is theirs, and one that has begun is too late.
-    const wanted = open.made.filter((m) => missing.includes(m.day));
-    const before = new Map((await tx<Array<{ day: string; n: number }>>`
-      SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
-       WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map((r) => [r.day, r.n]));
-    const { store, let: kept, again } = decideDays(wanted, open.answer!, before);
-    await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again }, null);
-    const back = new Set(again.map((a) => a.day)).size;
-    if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
-    return store.map((s) => s.row);
-  }
-  const rows = await make(await turnedDown(tx, game, maker));
-  if (rows.length === 0) return [];
-  const items = await maker.items(tx, rows);
+  // A day somebody loaded meanwhile is theirs, and one that has begun is too late.
+  const wanted = open.made.filter((m) => missing.includes(m.day));
+  const before = new Map((await tx<Array<{ day: string; n: number }>>`
+    SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
+     WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map((r) => [r.day, r.n]));
+  const { store, let: kept, again } = decideDays(wanted, open.answer, before);
+  await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again }, null);
+  const back = new Set(again.map((a) => a.day)).size;
+  if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
+  return { store: store.map((s) => s.row), avoid: null };
+}
+
+/** Hands newly made days to the judge. False when another server has done so meanwhile. Runs under the game's own lock. */
+export async function handToJudge(tx: Db, game: string, today: string, rows: readonly MadeDay[], items: ReadonlyArray<readonly JudgedItem[]>): Promise<boolean> {
+  if (await openReading(tx, game)) return false;
   const made = rows.map((row, i) => ({ day: row.day, row, items: items[i]! }));
   const [reading] = await tx<Array<{ id: string }>>`INSERT INTO harness.day_readings (game, made) VALUES (${game}, ${tx.json(made as never)}) RETURNING id`;
   await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, input) VALUES ('day_judge', ${AGENT}, 4, ${tx.json({
     reading: reading!.id, game, today, items: made.flatMap((m) => m.items.map((item, i) => ({ id: itemId(m.day, i), text: item.text }))),
   } as never)})`;
-  return [];
+  return true;
 }

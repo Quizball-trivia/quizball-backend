@@ -5,9 +5,8 @@ import { addDays, dayNumber, LAST_DAY } from '../buscaminas/buscaminas.days.js';
 import { answerHash, BUSCAMINAS_CONTENT_LOCK, parseDayFile, roundKey, toDayRow, type SeedDay } from '../buscaminas/buscaminas.seed.js';
 import type { BuscaminasDifficulty } from '../buscaminas/buscaminas.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
-import {
-  careerOver, careers, clubNames, countryOf, countryOfName, FINALS, LATE_TRANSFERS, LEAGUES, managerSpells, mayChange, mayMove, mentions, refName, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career,
-} from './harness.days.careers.js';
+import { careerOver, careers, FINALS, LATE_TRANSFERS, managerSpells, mayChange, mayMove, mentions, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career } from './harness.days.careers.js';
+import { clubNames, countryOf, countryOfName, LEAGUES, refName } from './harness.days.places.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
 import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type MadeDay, type Text12 } from './harness.days.facts.js';
 

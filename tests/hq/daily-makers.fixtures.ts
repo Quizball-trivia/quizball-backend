@@ -8,6 +8,16 @@ const SYL = ['Zor', 'Quib', 'Vlem', 'Trax', 'Plon', 'Dref', 'Skiv', 'Murn', 'Bol
 export const word = (i: number): string => `${SYL[i % 12]}${SYL[Math.floor(i / 12) % 12]!.toLowerCase()}`;
 export const uuid = (i: number): string => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
 
+const PLACES = ['gb-eng', 'es', 'it'] as const;
+const PLACE = new Map(Array.from({ length: 144 }, (_, i) => [word(i).toLowerCase(), PLACES[i % 3]!]));
+/** Where the invented clubs play: put into harness.days.places.js by every test that needs it (`vi.mock`). */
+export const inventedPlaces = <T extends { countryOf(ref: string): string | null; countryOfName(name: string): string | null }>(real: T): T => ({
+  ...real,
+  countryOf: (ref: string) => PLACE.get(ref.replace(/^club:(?:wl-)?|-fc$/g, '')) ?? real.countryOf(ref),
+  countryOfName: (name: string) => PLACE.get(name.split(' | ')[0]!) ?? real.countryOfName(name),
+});
+const placeOf = (ref: string): string => PLACE.get(ref.slice('club:'.length, -'-fc'.length))!;
+
 export interface Club { ref: string; key: string; name: string }
 export interface Player { id: string; name: string; fame: number; clubs: string[] }
 
@@ -63,21 +73,25 @@ export async function storeUniverse(sql: postgres.Sql, u: { clubs: Club[]; playe
   }
 }
 
-const TROPHIES = { 'trophy:premier-league-title': 'Premier League', 'trophy:fa-cup': 'FA Cup', 'trophy:la-liga-title': 'La Liga', 'trophy:copa-del-rey': 'Copa del Rey', 'trophy:serie-a-title': 'Serie A',
-  'trophy:coppa-italia': 'Coppa Italia', 'trophy:uefa-champions-league': 'UEFA Champions League', 'trophy:uefa-europa-league': 'UEFA Europa League' } as const;
+/** The trophies and the country of each; '' for Europe. */
+const TROPHIES = { 'trophy:premier-league-title': ['Premier League', 'gb-eng'], 'trophy:fa-cup': ['FA Cup', 'gb-eng'], 'trophy:la-liga-title': ['La Liga', 'es'], 'trophy:copa-del-rey': ['Copa del Rey', 'es'],
+  'trophy:serie-a-title': ['Serie A', 'it'], 'trophy:coppa-italia': ['Coppa Italia', 'it'], 'trophy:uefa-champions-league': ['UEFA Champions League', ''], 'trophy:uefa-europa-league': ['UEFA Europa League', ''] } as const;
+type Trophy = keyof typeof TROPHIES;
+/** The first of his clubs that can have won it. */
+const wonWith = (p: Player, t: Trophy): number => p.clubs.findIndex((c) => TROPHIES[t][1] === '' || placeOf(c) === TROPHIES[t][1]);
 
-const LEAGUES = { 'league:premier-league': 'England', 'league:la-liga': 'Spain', 'league:serie-a': 'Italy' };
+const LEAGUES = { 'league:premier-league': ['England', 'gb-eng'], 'league:la-liga': ['Spain', 'es'], 'league:serie-a': ['Italy', 'it'] } as const;
 /** The countries of those leagues, as the stored cards show them. */
 export const COUNTRIES = [['gb-eng', 'England'], ['es', 'Spain'], ['it', 'Italy']] as const;
 
-/** Four to six trophies for every footballer, the leagues he played in, and the decade everyone was born in. */
+/** Up to six trophies for every footballer, each won with a club of its country, the leagues he played in, and the decade everyone was born in. */
 export function honoursOf(u: { players: Player[] }, seed = 21): Clue[] {
   const random = seeded(seed);
-  const won = new Map(Object.keys(TROPHIES).map((t) => [t, new Set<string>()]));
-  for (const p of u.players) for (const t of [...won.keys()].map((t) => ({ t, at: random() })).sort((a, b) => a.at - b.at).slice(0, 4 + Math.floor(random() * 3))) won.get(t.t)!.add(p.id);
+  const won = new Map((Object.keys(TROPHIES) as Trophy[]).map((t) => [t, new Set<string>()]));
+  for (const p of u.players) for (const t of [...won.keys()].filter((t) => wonWith(p, t) >= 0).map((t) => ({ t, at: random() })).sort((a, b) => a.at - b.at).slice(0, 4 + Math.floor(random() * 3))) won.get(t.t)!.add(p.id);
   return [
-    ...[...won].map(([ref, players]) => ({ ref, family: 'trophy_award', how: 'winning-campaign-appearance', label: text(TROPHIES[ref as keyof typeof TROPHIES]), players })),
-    ...Object.entries(LEAGUES).map(([ref, name], i) => ({ ref, family: 'league', how: 'invented', label: text(name), players: new Set(u.players.filter((_, j) => j % 4 !== i).map((p) => p.id)) })),
+    ...[...won].map(([ref, players]) => ({ ref, family: 'trophy_award', how: 'winning-campaign-appearance', label: text(TROPHIES[ref][0]), players })),
+    ...Object.entries(LEAGUES).map(([ref, [name, place]]) => ({ ref, family: 'league', how: 'invented', label: text(name), players: new Set(u.players.filter((p) => p.clubs.some((c) => placeOf(c) === place)).map((p) => p.id)) })),
     { ref: 'wildcard:born-1980s', family: 'wildcard', how: 'invented', label: text('Born in the 1980s'), players: new Set(u.players.map((p) => p.id)) },
   ];
 }
@@ -94,7 +108,7 @@ export const managersOf = (u: { clubs: Club[]; players: Player[] }, n = 6): Arra
 export const linkTexts = (u: { clubs: Club[] }): Array<{ key: string; text: Text12 }> => [
   ...u.clubs.map((c) => ({ key: c.ref, text: text(`Played for ${c.name}`) })),
   ...LANDS.map((l) => ({ key: `nation:${l.toLowerCase()}`, text: text(`${l} internationals`) })),
-  ...Object.entries(TROPHIES).map(([ref, name]) => ({ key: ref.replace(':uefa-', ':').replace(/-title$/, ''), text: text(`Won the ${name}`) })),
+  ...Object.entries(TROPHIES).map(([ref, [name]]) => ({ key: ref.replace(':uefa-', ':').replace(/-title$/, ''), text: text(`Won the ${name}`) })),
   { key: 'born:1986', text: text('Born in 1986') },
 ];
 
@@ -104,7 +118,7 @@ export function pageOf(p: Player, u: { clubs: Club[] }, more: readonly Clue[]): 
   return {
     page: p.name, born: bornOf(p), 'national teams': [`2006-2012 ${landOf(p)} [20 caps]`],
     clubs: p.clubs.map((c, i) => `${2004 + i * 2}-${2006 + i * 2} ${names.get(c)} [${20 + i} league games]`),
-    honours: more.filter((c) => c.family === 'trophy_award' && c.players.has(p.id)).map((c) => `${names.get(p.clubs[0]!)}: ${TROPHIES[c.ref as keyof typeof TROPHIES]} 2009\u201310`),
+    honours: more.filter((c) => c.family === 'trophy_award' && c.players.has(p.id)).map((c) => { const i = wonWith(p, c.ref as Trophy); return `${names.get(p.clubs[i]!)}: ${TROPHIES[c.ref as Trophy][0]} ${2004 + i * 2}\u2013${String(5 + i * 2).padStart(2, '0')}`; }),
   };
 }
 
@@ -144,7 +158,7 @@ export function askedClaims(u: { clubs: Club[]; players: Player[] }): AskedClaim
     ...u.clubs.flatMap((c) => [2004, 2006, 2008, 2010].map((y) => ({ text: text(`Played for ${c.name} in ${y}/${String(y + 1).slice(2)}`), fits: (p: Player) => clubIn(p, y) === c.ref }))),
     ...u.clubs.slice(0, 5).map((c, i) => ({ text: text(`Were in ${c.name}'s matchday squad for the ${2007 + (i % 2) * 2} Invented Cup final`), fits: (p: Player) => clubIn(p, 2006 + (i % 2) * 2) === c.ref })),
     ...[0, 1, 2, 3].map((i) => ({ text: text(`Played in the ${2004 + i}/0${5 + i} Invented League ${'ABCD'[i]}`), fits: (p: Player) => n(p) % 4 !== i })),
-    ...LANDS.flatMap((l, i) => [2010, 2014].map((y) => ({ text: text(`Played for ${l} at the ${y} World Cup`), fits: (p: Player) => n(p) % 3 === i }))),
+    ...LANDS.flatMap((l, i) => [2006, 2010].map((y) => ({ text: text(`Played for ${l} at the ${y} World Cup`), fits: (p: Player) => n(p) % 3 === i }))),
     ...LANDS.map((l, i) => ({ text: text(`Born in ${l}`), fits: (p: Player) => n(p) % 3 === i })),
     ...u.players.slice(0, 6).map((star) => ({ text: text(`Were ${star.name}'s teammates at a club`), fits: (p: Player) => metAtClub(star, p) })),
     { text: text('Born before 1986'), fits: (p) => born(p) < 1986 },

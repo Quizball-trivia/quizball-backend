@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { COUNTRIES, honoursOf, listsOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
+import { inventedPlaces, COUNTRIES, honoursOf, listsOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const { careerOver, countriesOf, mayChange, mentions, nationsOf, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
 const { cardAbout, LOOSER, pickCards, revealLine, topicsOf } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { LANGS, seeded } = await import('../../src/modules/harness/harness.days.facts.js');
@@ -80,26 +81,29 @@ describe('Odd One Out days', () => {
     expect(cardAbout(people[0]!, playing, 'clubs', 'easy', '2026-12-20', '2027-03-01', world, new Set(), seeded(5))).toBeNull();
   });
 
-  it('makes a day along the difficulty curve, with no footballer and no false claim twice', () => {
-    const day = pickCards(DAY, DAY, world, all, [], 3)!;
+  it('makes a day along the difficulty curve, with no footballer and no false claim twice', async () => {
+    const day = (await pickCards(DAY, DAY, world, all, [], 3))!;
     expect(day.cards.cards.map((c) => c.difficulty)).toEqual([...DF_ORDER]);
     expect(new Set(day.shown.map((s) => s.pid)).size).toBe(10);
     expect(new Set(day.shown.map((s) => s.fake)).size).toBe(10);
     const kinds = day.shown.map((s) => s.kind);
     expect(kinds.some((k, i) => i > 1 && k === kinds[i - 1] && k === kinds[i - 2])).toBe(false);
     for (const c of day.cards.cards) for (const l of LANGS) expect(c.explain[l]!.length).toBeLessThanOrEqual(DF_LIMITS.explain);
-    expect(pickCards(DAY, DAY, world, all, [], 3)).toEqual(day);
+    const same = (await pickCards(DAY, DAY, world, all, [], 3))!;
+    expect(same.shown).toEqual(day.shown);
+    // A card's id is new each time: whoever knows the rules cannot work out tomorrow's answers from it.
+    expect(same.cards.cards[0]!.id).not.toBe(day.cards.cards[0]!.id);
   });
 
-  it('rests a footballer, by his name too, and never repeats what was false about him', () => {
-    const first = pickCards(DAY, DAY, world, all, [], 3)!;
-    const soon = pickCards('2027-03-06', '2027-03-06', world, all, first.shown.map((s) => ({ ...s, pid: `other-${s.pid}` })), 3)!;
+  it('rests a footballer, by his name too, and never repeats what was false about him', async () => {
+    const first = (await pickCards(DAY, DAY, world, all, [], 3))!;
+    const soon = (await pickCards('2027-03-06', '2027-03-06', world, all, first.shown.map((s) => ({ ...s, pid: `other-${s.pid}` })), 3))!;
     const names = new Set(first.shown.map((s) => s.name));
     expect(soon.shown.some((s) => names.has(s.name))).toBe(false);
     let shown = first.shown;
     for (let i = 0; i < 12; i += 1) {
       const day = new Date(Date.parse(`${DAY}T00:00:00Z`) + (i + 1) * 86_400_000).toISOString().slice(0, 10);
-      shown = [...shown, ...(pickCards(day, day, world, all, shown, i)?.shown ?? [])];
+      shown = [...shown, ...((await pickCards(day, day, world, all, shown, i))?.shown ?? [])];
     }
     const seen = new Map<string, string>();
     for (const s of shown) {
@@ -107,7 +111,7 @@ describe('Odd One Out days', () => {
       if (last) expect((Date.parse(s.day) - Date.parse(last)) / 86_400_000).toBeGreaterThanOrEqual(LOOSER.player);
       seen.set(s.name, s.day);
     }
-    expect(pickCards(DAY, DAY, { ...world, people: people.slice(0, 9) }, all, [], 1)).toBeNull();
+    expect(await pickCards(DAY, DAY, { ...world, people: people.slice(0, 9) }, all, [], 1)).toBeNull();
   });
 
   it('writes the reveal in all twelve languages', () => {
@@ -121,7 +125,7 @@ describe('Odd One Out days', () => {
 describe('career pages', () => {
   it('reads club spells, loans and who still plays', () => {
     const spells = spellsOf({ clubs: ['2018-2019 Zorzor (the club Zorzor FC) (loan) [30 league games]', '2020-now Quib Town [4 league games, about 2 a season]', '2017 Vlem B'] });
-    expect(spells).toEqual([{ name: 'zorzor | zorzor', games: 30, now: false, from: 2018, to: 2019 }, { name: 'quib town', games: 4, now: true, from: 2020, to: 9999 }]);
+    expect(spells).toEqual([{ name: 'zorzor | zorzor', games: 30, now: false, from: 2018, to: 2019, loan: true }, { name: 'quib town', games: 4, now: true, from: 2020, to: 9999, loan: false }]);
     expect(careerOver({ spells: spells.slice(0, 1) }, '2027-03-01')).toBe(true);
     expect(careerOver({ spells }, '2027-03-01')).toBe(false);
     expect(careerOver({ spells: [] }, '2027-03-01')).toBe(false);

@@ -4,9 +4,8 @@ import { conexionesCalendar } from '../conexiones/conexiones.days.js';
 import { dayBoardSchema, type DayBoard } from '../conexiones/conexiones.rules.js';
 import { foldName, writeLedger as writeConexionesLedger } from '../conexiones/conexiones.seed.js';
 import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from '../room/games/conexiones/conexiones.rules.js';
-import {
-  careerOver, careers, clubCore, clubNames, countryOf, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, refName, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell,
-} from './harness.days.careers.js';
+import { careerOver, careers, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell } from './harness.days.careers.js';
+import { clubCore, clubNames, countryOf, refName } from './harness.days.places.js';
 import {
   answerSet, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
@@ -49,10 +48,9 @@ interface Rests { player: number; sameLink: number }
 const RESTS: readonly Rests[] = [{ player: 14, sameLink: 240 }, { player: 10, sameLink: 120 }];
 /** Days before a link comes back. */
 const LINK_REST_DAYS: Record<LinkKind, number> = { club: 7, nation: 7, trophy: 4, manager: 20, born: 7 };
-/** What a board is made of, and how often. */
+/** What a board is made of, and how often. A year of birth is something nobody knows by heart: seldom, and only beside three real links. */
 const MIXES: ReadonlyArray<readonly [number, readonly LinkKind[]]> = [
-  [3, ['club', 'nation', 'trophy', 'manager']], [3, ['club', 'club', 'trophy', 'manager']], [3, ['club', 'nation', 'trophy', 'born']], [2, ['club', 'club', 'trophy', 'born']],
-  [2, ['club', 'nation', 'manager', 'born']], [2, ['club', 'club', 'manager', 'born']], [2, ['club', 'club', 'nation', 'trophy']], [2, ['club', 'club', 'nation', 'manager']],
+  [4, ['club', 'nation', 'trophy', 'manager']], [4, ['club', 'club', 'trophy', 'manager']], [3, ['club', 'club', 'nation', 'trophy']], [3, ['club', 'club', 'nation', 'manager']], [1, ['club', 'nation', 'trophy', 'born']],
 ];
 const TRIES = 60;
 const TRAPS = [0, 1, 1, 2, 2, 3] as const;
@@ -126,7 +124,7 @@ export function managerLink(clue: Clue, spells: readonly Spell[]): Link | null {
   const years = (a: { from: number; to: number }, b: { from: number; to: number }) => Math.min(a.to, b.to) - Math.max(a.from, b.from);
   return {
     key: clue.ref, kind: 'manager', text: inAll((l) => MANAGER_LINES[l](label[l])), near: 'manager', known: 60,
-    cell: (id, career, made, day) => {
+    cell: (id, career, made) => {
       const together = () => teams.some((t) => career.spells.some((s) => s.games > 0 && s.name.split(' | ').some((n) => t.names.includes(n)) && seasonsAt(s, career.spells).some((y) => t.from <= y && y < t.to)));
       const met = () => teams.some((t) => career.spells.some((s) => years(t, s) >= 0 && s.name.split(' | ').some((n) => t.names.some((x) => ` ${n} `.includes(` ${x} `)))));
       if (clue.players.has(id)) return together() ? 'yes' : 'maybe';

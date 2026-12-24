@@ -53,13 +53,13 @@ describe('Played for Both days', () => {
   it('rests a pair, also when the day fills a gap before a stored one, and gives up when too few are left', () => {
     const used = options.slice(0, 40).map((o) => ({ day: '2027-03-01', a: o.b.key, b: o.a.key, stars: [] }));
     const keys = new Set(used.map((s) => clubPairKey(s.a, s.b)));
-    for (const day of ['2027-02-20', '2027-03-10', '2027-04-29']) {
+    for (const day of ['2027-02-20', '2027-03-10', '2027-08-27']) {
       expect(pickPairs(day, options, used, new Set(), 3)!.some((o) => keys.has(o.key))).toBe(false);
     }
     const few = options.slice(0, 40);
-    expect(pickPairs('2027-04-29', few, used, new Set(), 3)).toBeNull();
-    expect(new Date(Date.UTC(2027, 2, 1 + PAIR_REST_DAYS)).toISOString().slice(0, 10)).toBe('2027-04-30');
-    expect(pickPairs('2027-04-30', few, used, new Set(), 3)).not.toBeNull();
+    expect(pickPairs('2027-08-27', few, used, new Set(), 3)).toBeNull();
+    expect(new Date(Date.UTC(2027, 2, 1 + PAIR_REST_DAYS)).toISOString().slice(0, 10)).toBe('2027-08-28');
+    expect(pickPairs('2027-08-28', few, used, new Set(), 3)).not.toBeNull();
   });
 
   it('stores what the game reads: the best known first as the examples, everyone else after them', () => {

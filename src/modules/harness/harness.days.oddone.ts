@@ -5,9 +5,8 @@ import { dayCardsSchema, type DayCards } from '../dato-falso/dato-falso.rules.js
 import {
   DATO_FALSO_CONTENT_LOCK, DF_ORDER, dfCardSchema, dfPlayerKeys, type DfArt, type DfCard, type DfCategory, type DfDifficulty,
 } from '../room/games/dato-falso/dato-falso.rules.js';
-import {
-  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes,
-} from './harness.days.careers.js';
+import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
+import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
   answerSet, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';

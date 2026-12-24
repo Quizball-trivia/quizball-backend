@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { askedClaims, bornOf, honoursOf, landsOf, linkTexts, listsOf, managersOf, mateListOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
+import { inventedPlaces, askedClaims, bornOf, honoursOf, landsOf, linkTexts, listsOf, managersOf, mateListOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 import type { Card, Claim, ShownRound } from '../../src/modules/harness/harness.days.mines.js';
 
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const { careerOver, managedOf, nationsOf, spellsOf } = await import('../../src/modules/harness/harness.days.careers.js');
 const { linksOf } = await import('../../src/modules/harness/harness.days.connections.js');
 const { claimsOf, kindOf, minesweeperDay } = await import('../../src/modules/harness/harness.days.mines.js');
@@ -33,17 +34,17 @@ const asked = claimed.map((c) => {
   return { text: c.text, yes: fit(true).slice(0, 40), no: fit(false).filter((_, i) => i % 9 === 0) };
 });
 const links = linksOf(linkTexts(u), lists, new Map(managers.map((m) => [m.ref, managedOf(m.managed)])), new Map(u.players.map((p) => [p.id, p.fame])));
-const claims = claimsOf(DAY, DAY, cards, asked, lists, links);
+const claims = await claimsOf(DAY, DAY, cards, asked, lists, links);
 const claim = (en: string, from: Claim[] = claims): Claim => from.find((c) => c.text.en === en)!;
 const playerOf = (id: string): Player => people[Number(id.slice(1))]!;
 
 describe('Minesweeper claims', () => {
-  it('knows only claims that stay as they are, and never deals another', () => {
+  it('knows only claims that stay as they are, and never deals another', async () => {
     expect(['Played for Zorquib', 'Played for Zorquib in 2010/11', 'Played in the 2010/11 Invented League', 'Played for Zorland at the 2010 World Cup', "Were in Zorquib's matchday squad for the 2010 Invented Cup final",
       "Were Someone's teammates at a club", 'Born before 1990', 'Born in the 1980s', 'Born in Zorland', 'Are goalkeepers', 'Are 1.90 m or taller'].map(kindOf))
       .toEqual(['club', 'season', 'league', 'cup', 'final', 'mates', 'year', 'year', 'born', 'body', 'body']);
     expect(['Play for Zorquib', 'Have more than 100 caps', 'Are still playing', 'Never won the Invented Cup', 'Have not played since 2020'].map(kindOf)).toEqual([null, null, null, null, null]);
-    expect(claimsOf(DAY, DAY, cards, [{ ...asked[0]!, text: text('Have more than 100 caps') }], [], [])).toEqual([]);
+    expect(await claimsOf(DAY, DAY, cards, [{ ...asked[0]!, text: text('Have more than 100 caps') }], [], [])).toEqual([]);
   });
 
   it('is right about every card it can deal, on both sides', () => {
@@ -70,23 +71,23 @@ describe('Minesweeper claims', () => {
     expect(season.no.has(`c${close}`)).toBe(false);
   });
 
-  it('takes no mine whose "never" could end before the day is played, except about something that is over', () => {
+  it('takes no mine whose "never" could end before the day is played, except about something that is over', async () => {
     const club = u.clubs[3]!;
     const other = people.findIndex((p) => !p.clubs.includes(club.ref));
     const active = cardsOf((i) => i === other);
-    const winter = claimsOf('2027-03-01', '2027-03-20', active, asked, lists, links);
-    const summer = claimsOf('2027-06-01', '2027-06-20', active, asked, lists, links);
+    const winter = await claimsOf('2027-03-01', '2027-03-20', active, asked, lists, links);
+    const summer = await claimsOf('2027-06-01', '2027-06-20', active, asked, lists, links);
     const name = `Played for ${club.name}`;
     expect(claim(name, winter).no.has(`c${other}`)).toBe(true);
     expect(claim(name, summer).no.has(`c${other}`)).toBe(false);
     expect(claim(`${name} in 2008/09`, summer).no.has(`c${other}`)).toBe(true);
   });
 
-  it('never takes one the list or the page is unsure about', () => {
+  it('never takes one the list or the page is unsure about', async () => {
     const club = u.clubs[3]!;
     const other = people.findIndex((p) => !p.clubs.includes(club.ref));
     const unsure = cards.map((c, i) => (i === other ? { ...c, career: { ...c.career!, never: new Set<string>() } } : c));
-    const now = claimsOf(DAY, DAY, unsure, asked.map((a) => ({ ...a, no: a.no.filter((id) => id !== `c${other}`) })), lists, links);
+    const now = await claimsOf(DAY, DAY, unsure, asked.map((a) => ({ ...a, no: a.no.filter((id) => id !== `c${other}`) })), lists, links);
     expect(now.filter((c) => ['club', 'trophy', 'manager', 'mates'].includes(c.kind) && c.no.has(`c${other}`))).toEqual([]);
   });
 });
@@ -94,9 +95,9 @@ describe('Minesweeper claims', () => {
 describe('Minesweeper days', () => {
   const day = (seed: number, shown: ShownRound[] = [], among = cards, from = claims) => minesweeperDay(DAY, from, among, shown, seed);
 
-  it('has twenty rounds of twelve who fit and four mines, the famous in a ranked run that repeats nobody', () => {
+  it('has twenty rounds of twelve who fit and four mines, the famous in a ranked run that repeats nobody', async () => {
     for (let seed = 1; seed <= 20; seed += 1) {
-      const made = day(seed)!;
+      const made = (await day(seed))!;
       expect(made.rounds.map((r) => r.difficulty)).toEqual([...Array(10).fill('easy'), ...Array(10).fill('medium')]);
       const dealt = new Map<string, number>();
       for (const r of made.rounds) {
@@ -110,26 +111,26 @@ describe('Minesweeper days', () => {
       const about = made.rounds.flatMap((r) => claim(r.prompt.en).about);
       expect(new Set(about).size).toBe(about.length);
     }
-    expect(day(3)).toEqual(day(3));
-    expect(day(3)).not.toEqual(day(4));
+    expect(await day(3)).toEqual(await day(3));
+    expect(await day(3)).not.toEqual(await day(4));
   });
 
-  it('lets a claim rest before it comes back', () => {
-    const first = day(1)!;
+  it('lets a claim rest before it comes back', async () => {
+    const first = (await day(1))!;
     const yesterday = first.rounds.map((r) => ({ day: '2027-02-28', key: r.prompt.en, cards: r.cards.map((c) => c.id) }));
     const asks = new Set(yesterday.map((s) => s.key));
-    for (let seed = 1; seed <= 5; seed += 1) expect(day(seed, yesterday)!.rounds.filter((r) => asks.has(r.prompt.en))).toEqual([]);
+    for (let seed = 1; seed <= 5; seed += 1) expect((await day(seed, yesterday))!.rounds.filter((r) => asks.has(r.prompt.en))).toEqual([]);
     const all = claims.map((c) => ({ day: '2027-02-28', key: c.key, cards: [] }));
-    expect(day(1, all)).toBeNull();
+    expect(await day(1, all)).toBeNull();
   });
 
-  it('never lets "stopped playing" tell the mines from the rest', () => {
+  it('never lets "stopped playing" tell the mines from the rest', async () => {
     const mixed = cardsOf((i) => i % 5 !== 0);
     const over = new Set(mixed.filter((c) => c.over).map((c) => c.id));
-    const made = claimsOf('2027-06-01', '2027-06-20', mixed, asked, lists, links);
+    const made = await claimsOf('2027-06-01', '2027-06-20', mixed, asked, lists, links);
     let told = 0;
     for (let seed = 1; seed <= 10; seed += 1) {
-      for (const r of minesweeperDay('2027-06-20', made, mixed, [], seed)!.rounds) {
+      for (const r of (await minesweeperDay('2027-06-20', made, mixed, [], seed))!.rounds) {
         if (!r.cards.filter((c) => !c.ok).every((c) => over.has(c.id))) continue;
         told += 1;
         expect(r.cards.filter((c) => c.ok && over.has(c.id)).length).toBeGreaterThanOrEqual(3);
@@ -138,7 +139,7 @@ describe('Minesweeper days', () => {
     expect(told).toBeGreaterThan(0);
   });
 
-  it('makes no day out of too few claims', () => {
-    expect(day(1, [], cards, claims.slice(0, 15))).toBeNull();
+  it('makes no day out of too few claims', async () => {
+    expect(await day(1, [], cards, claims.slice(0, 15))).toBeNull();
   });
 });

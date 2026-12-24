@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { questionChecker, nightOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -31,6 +31,32 @@ describe('the night and the shape of a question', () => {
     expect(nightOf(new Date('2026-12-26T19:00:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
     expect(nightOf(new Date('2026-12-27T06:59:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
     expect(nightOf(new Date('2026-12-27T07:00:00Z')).night).toBe(false);
+  });
+  it('puts the rounds of one night together, across midnight', () => {
+    const tests = { planted: 2, caught: 2, codex: 2, claude: 1 };
+    const round = (at: string, over: object) => ({ status: 'done', asked: 18, result: { tests }, error: null, created_at: new Date(at), ...over });
+    expect(nightsOf([
+      round('2026-12-26T22:00:00Z', { status: 'checking', result: null }),
+      round('2026-12-26T21:00:00Z', { status: 'held', error: 'one is blind' }),
+      round('2026-12-26T20:30:00Z', { result: { switchedOff: 1, repaired: 1, tests } }),
+      round('2026-12-26T19:10:00Z', {}),
+      round('2026-12-26T06:00:00Z', { status: 'failed', result: null, error: 'no account' }),
+    ])).toEqual([
+      { day: '2026-12-26', asked: 36, off: 1, back: 1, planted: 6, codex: 6, claude: 3, stopped: 'one is blind', failed: 0, error: null },
+      { day: '2026-12-25', asked: 0, off: 0, back: 0, planted: 0, codex: 0, claude: 0, stopped: null, failed: 1, error: 'no account' },
+    ]);
+  });
+  it('says whether it really runs', () => {
+    const run = { on: true, paused: false, active: 2, tests: 80, status: 'done', error: null, since: true };
+    expect(stateOf(run, 'prod')).toEqual({ state: 'running', why: null });
+    expect(stateOf(run, 'staging')).toMatchObject({ state: 'waiting', why: expect.stringContaining('production') });
+    expect(stateOf({ ...run, paused: true }, 'prod')).toMatchObject({ state: 'waiting', why: 'all agents are paused' });
+    expect(stateOf({ ...run, active: 1 }, 'prod')).toMatchObject({ state: 'waiting' });
+    expect(stateOf({ ...run, status: 'failed', error: 'no account' }, 'prod')).toEqual({ state: 'failing', why: 'no account' });
+    expect(stateOf({ ...run, status: 'failed', error: 'no account', since: false }, 'prod')).toMatchObject({ state: 'running' });
+    expect(stateOf({ ...run, on: false, status: 'held', error: 'one is blind' }, 'prod')).toEqual({ state: 'stopped', why: 'one is blind' });
+    // Held, looked at, switched on and later off by hand: nothing stopped by itself.
+    expect(stateOf({ ...run, on: false, status: 'held', error: 'one is blind', since: false }, 'prod')).toEqual({ state: 'off', why: null });
   });
   it('takes four options or true and false, with exactly one right', () => {
     const options = (n: number, right: number[]) => Array.from({ length: n }, (_, i) => ({ text: L(`o${i}`), is_correct: right.includes(i) }));
@@ -164,7 +190,11 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
     }
     const { doubts } = await questionChecker.status();
-    expect(doubts).toMatchObject([{ id: ids[5], reason: 'claude: stale (will change)' }]);
+    expect(doubts).toMatchObject([{ id: ids[5], reason: 'Claude: no longer true, or will not stay true (will change)' }]);
+    // A person says it is right as it reads.
+    await questionChecker.putBack(ids[5]!, 'Ada');
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    expect(await db.sql`SELECT verdict FROM content_checks WHERE game = 'bank' AND checker = 'person' AND item_id = ${ids[5]!}`).toHaveLength(1);
     expect(await statusOf(ids[5]!)).toBe('published');
   });
 
@@ -325,7 +355,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await db.sql`SELECT message FROM harness.events WHERE message LIKE ${`%${ids[0]!}%`}`).map((e) => e.message)).toEqual([expect.stringContaining('zs-made-by-hand')]);
       expect((await db.sql`SELECT active FROM partner_content_pool`)[0]!.active).toBe(true);
       const status = await questionChecker.status();
-      expect(status.repaired).toMatchObject([{ id: ids[0], before: 'Which moon club won invented cup 0?', note: 'The year was missing' }]);
+      expect(status.repaired).toMatchObject([{ id: ids[0], before: { prompt: 'Which moon club won invented cup 0?', options: OPTIONS, right: 1 }, after: { prompt: q!.en, right: 2 }, note: 'The year was missing' }]);
+      expect(status.counts).toEqual({ off: 2, person: 2, doubts: 0, repaired: 1 });
       expect(status.off.map((o) => [o.id, o.repair]).sort()).toEqual([[ids[1], 'failed'], [ids[2], 'failed']].sort());
       // Not repaired a second time while it stays off.
       await questionChecker.runDue(MIDNIGHT);
@@ -383,6 +414,29 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect(new Set([...rounds[0]!, ...rounds[1]!])).toEqual(new Set(ids.slice(0, 4)));
       expect(Object.values(await states()).filter((s) => s === 'failed')).toHaveLength(4);
       expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status IN ('queued', 'running')`).toHaveLength(0);
+    });
+
+    it('gives the Kick Off copy the text a person corrected before they put the question back, and only a whole one', async () => {
+      const pool = [await poolId(ids[0]!), await poolId(ids[1]!)];
+      for (const [i, item] of pool.entries()) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${item}, 'medium', ${item}, ${db.sql.json({ id: item, category: { id: CAT, name: T('Moon League'), imageUrl: null, icon: null }, prompt: T(`Old ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } as never)}, true)`;
+      await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'question-repairer'`;
+      await off(ids.slice(0, 2));
+      expect((await questionChecker.status()).off.map((o) => o.repair)).toEqual([null, null]);
+      await db.sql`UPDATE questions SET prompt = ${db.sql.json(T('Corrected by hand?'))}, updated_at = clock_timestamp() WHERE id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, i) => ({ id: String(i), text: T(o), is_correct: i === 3 })))}) WHERE question_id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE questions SET prompt = '{"en": "Corrected in English only?"}', updated_at = clock_timestamp() WHERE id = ${ids[1]!}::uuid`;
+      // No repair comes for what a person touched: it is shown as theirs.
+      const status = await questionChecker.status();
+      expect(status.off.map((o) => o.repair)).toEqual(['person', 'person']);
+      expect(status.counts).toMatchObject({ off: 2, person: 2 });
+      for (const id of ids.slice(0, 2)) await questionChecker.putBack(id, 'Ada');
+      const copies = await db.sql<Array<{ item_id: string; enabled: boolean; payload: { prompt: { en: string }; correctIndex: number } }>>`SELECT item_id, enabled, payload FROM room_pool WHERE game = 'zone_match'`;
+      const copy = copies.find((c) => c.item_id === pool[0])!;
+      expect(copy).toMatchObject({ enabled: true, payload: { prompt: { en: 'Corrected by hand?' }, correctIndex: 3 } });
+      expect(copies.find((c) => c.item_id === pool[1])!.enabled).toBe(false);
+      expect(loadable(await db.sql`SELECT checker, content_hash, verdict FROM content_checks WHERE game = 'zone_match' AND item_id = ${pool[0]!}`, contentHash(copy.payload), 'mcq')).toBe(true);
+      expect((await db.sql`SELECT 1 FROM harness.events WHERE message LIKE ${`%${ids[1]!}%stays off%`}`)).toHaveLength(1);
+      await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = 'question-repairer'`;
     });
 
     it('orders no repair for a question a person published and took off again', async () => {

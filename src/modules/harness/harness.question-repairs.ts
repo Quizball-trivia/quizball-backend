@@ -26,7 +26,8 @@ const LETTERS = 'ABCD';
 const PER_ROUND = 3;
 /** Proposals one checking round asks about, on top of its own questions. */
 export const REPAIRS_PER_CHECK = 4;
-const TIMES = 2;
+/** How often one question is repaired at most. */
+export const TIMES = 2;
 /** Repair rounds one night starts at most: an agent that keeps failing is not asked all night. */
 const ROUNDS_PER_NIGHT = 8;
 const GIVE_UP_HOURS = 3;
@@ -168,6 +169,27 @@ export async function proposedRepairs(tx: Db, salt: string): Promise<Array<{ id:
   });
 }
 
+/**
+ * Puts a question's text as it is now on its Kick Off copies and plays them again. Returns the copies that took it: a number
+ * question, or one the game cannot read in every language, stays off. What was said of the old text goes: a pool file from
+ * before could load that text again on it.
+ */
+export async function renewCopies(tx: Db, itemIds: string[], now: Wording, note: (itemId: string, hash: string) => Promise<unknown>): Promise<string[]> {
+  if (languageGaps({ sentences: [now.prompt], options: now.options }).length > 0) return [];
+  const back: string[] = [];
+  const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${itemIds}::text[]) FOR UPDATE`;
+  for (const c of copies) {
+    const payload = { ...c.payload, prompt: now.prompt, options: now.options, correctIndex: now.correctIndex };
+    if (!zoneMcqPoolItemSchema.safeParse(payload).success) continue;
+    const hash = contentHash(payload);
+    await tx`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
+    await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
+    await note(c.item_id, hash);
+    back.push(c.item_id);
+  }
+  return back;
+}
+
 type Said = Array<{ checker: string; model: string | null } & Judged>;
 /**
  * What both checkers said about a proposed text. Both agree → it is written and played again wherever it was; one of
@@ -193,22 +215,14 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
   await tx`SELECT set_config('quizball.content_actor', 'Question Checker', true), set_config('quizball.content_reason', 'Repaired, and both checkers agree', true)`;
   await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = NULL, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
   await tx`UPDATE question_payloads SET payload = ${sql.json({ ...r.payload, options } as never)}, updated_at = now() WHERE question_id = ${r.question_id}::uuid`;
-  // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks
-  // loadable). What was said of the old text goes: a pool file from before the repair could load that text again on it.
-  const back: string[] = [];
-  const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${r.off_with.pool}::text[]) FOR UPDATE`;
-  for (const c of copies) {
-    const payload = { ...c.payload, prompt: r.after.prompt, options: r.after.options, correctIndex: r.after.correctIndex };
-    if (!zoneMcqPoolItemSchema.safeParse(payload).success) continue;
-    await tx`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
-    await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${contentHash(payload)}`;
+  // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks loadable).
+  const back = await renewCopies(tx, r.off_with.pool, r.after, async (itemId, hash) => {
     for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
-      SELECT 'zone_match', ${c.item_id}, ${j.checker}, ${j.model}, ${contentHash(payload)}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
+      SELECT 'zone_match', ${itemId}, ${j.checker}, ${j.model}, ${hash}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
              to_char(cr.created_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"') || '-d' || replace(cr.id::text, '-', '')
         FROM harness.content_rounds cr WHERE cr.id = ${roundId}
       ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = 'ok', how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = EXCLUDED.checked_at, review_run = EXCLUDED.review_run`;
-    back.push(c.item_id);
-  }
+  });
   const left = r.off_with.pool.filter((id) => !back.includes(id));
   if (left.length > 0) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Question ${r.question_id} was repaired and is back, but its Kick Off copy stays off (${left.join(', ')}): look at it by hand`})`;
   for (const [partner, game] of r.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${r.question_id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;

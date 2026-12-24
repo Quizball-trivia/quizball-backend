@@ -4,8 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { ROOM_LOCALES } from '../room/room.types.js';
-import { closeRepair, closedQuestion, decideRepair, dropRepairs, openRepairs, proposedRepairs, settleRepairs, startRepairs } from './harness.question-repairs.js';
+import { TIMES, closeRepair, closedQuestion, decideRepair, dropRepairs, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs } from './harness.question-repairs.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -34,6 +33,9 @@ const TRIED_DAYS = 7;
 /** How often one round looks further when it meets only questions it cannot ask (a load of picture questions). */
 const PAGES = 6;
 const KEEP_DAYS = 120;
+/** What HQ shows: so many nights, and so many questions of each list. */
+const NIGHTS = 14;
+const SHOWN = 200;
 /** Each checker is judged by the planted questions of the last rounds since the check was switched on, once there are enough. */
 const TESTS = { enough: 20, rounds: 20, least: 0.3 };
 const ACTOR = 'Question Checker';
@@ -65,6 +67,23 @@ export function nightOf(now: Date): { night: boolean; since: Date } {
   const local = now.getTime() + 4 * 3_600_000;
   const start = Math.floor((local - NIGHT.from * 3_600_000) / 86_400_000) * 86_400_000 + NIGHT.from * 3_600_000;
   return { night: local - start < NIGHT.hours * 3_600_000, since: new Date(start - 4 * 3_600_000) };
+}
+
+export interface Night { day: string; asked: number; off: number; back: number; planted: number; codex: number; claude: number; stopped: string | null; failed: number; error: string | null }
+interface Told { status: string; asked: number; result: { switchedOff?: number; repaired?: number; tests?: Record<string, number> } | null; error: string | null; created_at: Date }
+/** Pure: the rounds of each night together (the date it began on), the newest first. `asked`: bank questions, without planted and repaired ones. */
+export function nightsOf(rounds: readonly Told[]): Night[] {
+  const nights = new Map<string, Night>();
+  for (const r of rounds.filter((x) => x.status !== 'checking')) {
+    const day = new Date(nightOf(r.created_at).since.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
+    const night = nights.get(day) ?? { day, asked: 0, off: 0, back: 0, planted: 0, codex: 0, claude: 0, stopped: null, failed: 0, error: null };
+    nights.set(day, night);
+    if (r.status === 'failed') { night.failed += 1; night.error ??= r.error; continue; }
+    if (r.status === 'held') night.stopped ??= r.error;
+    else { night.asked += r.asked; night.off += r.result?.switchedOff ?? 0; night.back += r.result?.repaired ?? 0; }
+    for (const key of ['planted', 'codex', 'claude'] as const) night[key] += r.result?.tests?.[key] ?? 0;
+  }
+  return [...nights.values()].sort((a, b) => (a.day < b.day ? 1 : -1));
 }
 
 /**
@@ -342,6 +361,20 @@ async function settleOpen(): Promise<void> {
   }
 }
 
+/** A wording as HQ shows it: in English, with its options and which of them is right. */
+interface Shown { prompt: string | null; options: string[]; right: number }
+const readable = (wording: ReturnType<typeof sql>) => sql`jsonb_build_object('prompt', ${wording}->'prompt'->>'en', 'right', ${wording}->'correctIndex',
+  'options', (SELECT coalesce(jsonb_agg(o->>'en' ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(${wording}->'options') WITH ORDINALITY e(o, n)))`;
+
+/** Whether it really works, and why not. `stopped`: it switched itself off; `waiting`: on, but no round can start; `failing`: on, but its last round came to nothing. */
+export function stateOf(run: { on: boolean; paused: boolean; active: number; tests: number; status: string | null; error: string | null; since: boolean | null }, server = config.NODE_ENV): { state: 'off' | 'stopped' | 'waiting' | 'failing' | 'running'; why: string | null } {
+  if (!run.on) return run.status === 'held' && run.since ? { state: 'stopped', why: run.error } : { state: 'off', why: null };
+  const why = server === 'staging' ? 'it runs on the production server only' : run.paused ? 'all agents are paused' : run.active < CHECKERS.length ? 'a checker agent is switched off'
+    : run.tests === 0 ? 'the questions known to be wrong are not loaded' : null;
+  if (why) return { state: 'waiting', why };
+  return run.status === 'failed' && run.since ? { state: 'failing', why: run.error } : { state: 'running', why: null };
+}
+
 export const questionChecker = {
   /** The loop's step: settles what is answered (or given up), then, at night, orders the next round. */
   async runDue(now = new Date()): Promise<void> {
@@ -368,57 +401,86 @@ export const questionChecker = {
     return { on };
   },
 
-  /** A person puts a question back that the checker took off, with what went off with it; it is theirs as it reads now. */
+  /**
+   * A person says a question is right: one the checker took off comes back with what went off with it, one that waits for a
+   * person leaves the list. It is theirs as it reads now, so when they corrected it first, its Kick Off copy gets that text too.
+   */
   async putBack(id: string, by: string): Promise<{ id: string }> {
     await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
-      const [w] = await tx<Array<{ off_with: { pool: string[]; partner: Array<[string, string]> } }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid AND off_at IS NOT NULL FOR UPDATE`;
-      if (!w) throw new NotFoundError('The Question Checker did not take this question off');
-      const [row] = await tx<Row[]>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, q.updated_at, 0 AS doubts
-        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR NO KEY UPDATE OF q`;
-      const q = row ? closedQuestion(row) : null;
-      if (!q) throw new NotFoundError('The question is no longer there');
-      await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid AND status = 'archived'`;
-      await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Question Checker took it off', true)`;
-      await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${w.off_with.pool}::text[])`;
-      for (const [partner, game] of w.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
-      await tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${GAME}, ${id}, 'person', ${contentHash(q)}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
+      const [w] = await tx<Array<{ off_with: OffWith | null; off_at: Date | null }>>`SELECT off_with, off_at FROM harness.question_watch WHERE question_id = ${id}::uuid AND (off_at IS NOT NULL OR doubts >= ${DOUBTS}) FOR UPDATE`;
+      if (!w) throw new NotFoundError('This question does not wait for a person');
+      const [row] = await tx<Array<Row & { edited: boolean }>>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, q.updated_at, 0 AS doubts, coalesce(greatest(q.updated_at, qp.updated_at) > w.off_at, false) AS edited
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid FOR NO KEY UPDATE OF q, qp`;
+      if (!row) throw new NotFoundError('The question is no longer there');
+      const q = closedQuestion(row);
+      if (!q) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
+      const kept = (game: string, item: string, hash: string) => tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${game}, ${item}, 'person', ${hash}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
         ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok', note = EXCLUDED.note, checked_at = now()`;
+      if (w.off_at && w.off_with) {
+        await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid AND status = 'archived'`;
+        await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Question Checker took it off', true)`;
+        const copies = w.off_with.pool;
+        if (row.edited) {
+          const back = await renewCopies(tx, copies, q, (item, hash) => kept('zone_match', item, hash));
+          const left = copies.filter((c) => !back.includes(c));
+          if (left.length > 0) await say(tx, 'warn', `${by} corrected question ${id} and put it back, but its Kick Off copy stays off (${left.join(', ')}): look at it by hand`);
+        } else await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${copies}::text[])`;
+        for (const [partner, game] of w.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
+        await closeRepair(tx, id, `${by} put the question back`);
+      }
+      await kept(GAME, id, contentHash(q));
       await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`;
-      await closeRepair(tx, id, `${by} put the question back as it was`);
     });
+    zoneCategoryCatalog.forget();
     return { id };
   },
 
-  /** For HQ: how far it is, what it took off and what waits for a person. */
+  /** For HQ: whether it runs, how far it is, what it took off and what waits for a person. */
   async status() {
     const text = sql`q.prompt->>'en' AS prompt, c.name->>'en' AS category`;
-    const [on, perNight, [bank], tests, rounds, off, doubts, repaired] = await Promise.all([
-      policy(sql, 'on', false), policy(sql, 'per_day', 360),
+    // Off, and how its repair stands: `person` when no repair will come (edited since, or repaired often enough already).
+    const gone = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id
+      LEFT JOIN LATERAL (SELECT state, note FROM harness.question_repairs x WHERE x.question_id = q.id AND x.created_at >= w.off_at ORDER BY created_at DESC LIMIT 1) r ON true
+      CROSS JOIN LATERAL (SELECT CASE WHEN r.state IS NOT NULL THEN r.state
+        WHEN q.updated_at > w.off_at OR (SELECT count(*) FROM harness.question_repairs x WHERE x.question_id = q.id) >= ${TIMES} THEN 'person' END AS repair) s
+     WHERE w.off_at IS NOT NULL AND q.status = 'archived'`;
+    const waiting = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id WHERE w.doubts >= ${DOUBTS} AND w.off_at IS NULL AND q.status = 'published'`;
+    const [perNight, [run], [bank], [counts], rounds, tested, off, doubts, repaired] = await Promise.all([
+      policy(sql, 'per_day', 360),
+      sql<Array<{ on: boolean; active: number; repairer: boolean; paused: boolean; tests: number; status: string | null; error: string | null; since: boolean | null }>>`
+        SELECT coalesce(p.value = 'true'::jsonb, false) AS on, coalesce((SELECT paused FROM harness.settings LIMIT 1), false) AS paused,
+               (SELECT count(*)::int FROM harness.agents WHERE slug = ANY(${CHECKERS.map((c) => c.slug)}::text[]) AND status = 'active') AS active,
+               EXISTS (SELECT 1 FROM harness.agents WHERE slug = 'question-repairer' AND status = 'active') AS repairer,
+               (SELECT count(*)::int FROM harness.question_check_tests) AS tests, l.status, l.error, l.finished_at >= p.updated_at AS since
+          FROM (SELECT 1) one LEFT JOIN harness.policies p ON p.key = ${`content_check.${GAME}.on`}
+          LEFT JOIN LATERAL (SELECT status, error, finished_at FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' ORDER BY number DESC LIMIT 1) l ON true`,
       sql<Array<{ total: number; asked: number }>>`SELECT count(*)::int AS total, count(w.question_id)::int AS asked FROM questions q LEFT JOIN harness.question_watch w ON w.question_id = q.id
         WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'`,
-      sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.question_check_tests`,
-      sql<Array<{ number: number; status: string; size: number; result: object | null; error: string | null; created_at: Date }>>`
-        SELECT number, status, jsonb_array_length(asked) AS size, result, error, created_at FROM harness.content_rounds WHERE game = ${GAME} ORDER BY number DESC LIMIT 40`,
-      sql<Array<{ id: string; prompt: string; category: string | null; reason: string | null; at: Date; repair: string | null; note: string | null }>>`
-        SELECT q.id, ${text}, w.off_reason AS reason, w.off_at AS at, r.state AS repair, r.note FROM harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id
-          LEFT JOIN LATERAL (SELECT state, note FROM harness.question_repairs x WHERE x.question_id = q.id AND x.created_at >= w.off_at ORDER BY created_at DESC LIMIT 1) r ON true
-         WHERE w.off_at IS NOT NULL AND q.status = 'archived' ORDER BY w.off_at DESC LIMIT 200`,
-      sql<Array<{ id: string; prompt: string; category: string | null; reason: string | null; at: Date }>>`
-        SELECT q.id, ${text}, (SELECT string_agg(k.checker || ': ' || k.verdict || coalesce(' (' || k.note || ')', ''), ' · ') FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = q.id::text AND k.verdict NOT IN ('ok', 'unsure')) AS reason, w.asked_at AS at
-          FROM harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id
-         WHERE w.doubts >= ${DOUBTS} AND q.status = 'published' ORDER BY w.asked_at DESC LIMIT 200`,
-      sql<Array<{ id: string; before: string; after: string; category: string | null; objections: string | null; note: string | null; source: string | null; at: Date }>>`
-        SELECT q.id, r.before->'prompt'->>'en' AS before, r.after->'prompt'->>'en' AS after, c.name->>'en' AS category, r.objections, r.note, r.source, r.decided_at AS at
-          FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id LEFT JOIN categories c ON c.id = q.category_id WHERE r.state = 'back' ORDER BY r.decided_at DESC LIMIT 200`,
+      sql<Array<{ off: number; person: number; doubts: number; repaired: number }>>`
+        SELECT (SELECT count(*)::int FROM ${gone}) AS off, (SELECT count(*)::int FROM ${gone} AND s.repair IN ('failed', 'person')) AS person,
+               (SELECT count(*)::int FROM ${waiting}) AS doubts, (SELECT count(*)::int FROM harness.question_repairs WHERE state = 'back') AS repaired`,
+      sql<Told[]>`SELECT status, jsonb_array_length(jsonb_path_query_array(asked, '$[*] ? (!exists(@.test) && !exists(@.repair))')) AS asked, result, error, created_at
+        FROM harness.content_rounds WHERE game = ${GAME} AND created_at >= ${new Date(nightOf(new Date()).since.getTime() - (NIGHTS - 1) * 86_400_000)} ORDER BY number DESC`,
+      sql<Array<{ tests: Record<string, number> | null }>>`SELECT result->'tests' AS tests FROM harness.content_rounds WHERE game = ${GAME} AND status IN ('done', 'held') ORDER BY number DESC LIMIT ${TESTS.rounds + 1}`,
+      sql<Array<{ id: string; prompt: string | null; category: string | null; reason: string | null; at: Date; repair: string | null; note: string | null }>>`
+        SELECT q.id, ${text}, w.off_reason AS reason, w.off_at AS at, s.repair, r.note FROM ${gone} ORDER BY w.off_at DESC LIMIT ${SHOWN}`,
+      sql<Array<{ id: string; prompt: string | null; category: string | null; checks: Array<{ checker: string; model: string | null } & Judged> | null; at: Date }>>`
+        SELECT q.id, ${text}, (SELECT jsonb_agg(jsonb_build_object('checker', k.checker, 'model', k.model, 'verdict', k.verdict, 'note', k.note) ORDER BY k.checker) FROM content_checks k
+                 WHERE k.game = ${GAME} AND k.item_id = q.id::text AND k.checker <> 'person' AND k.verdict NOT IN ('ok', 'unsure')) AS checks, w.asked_at AS at
+          FROM ${waiting} ORDER BY w.asked_at DESC LIMIT ${SHOWN}`,
+      sql<Array<{ id: string; before: Shown; after: Shown; category: string | null; note: string | null; source: string | null; at: Date }>>`
+        SELECT q.id, ${readable(sql`r.before`)} AS before, ${readable(sql`r.after`)} AS after, c.name->>'en' AS category, r.note, r.source, r.decided_at AS at
+          FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id LEFT JOIN categories c ON c.id = q.category_id WHERE r.state = 'back' ORDER BY r.decided_at DESC LIMIT ${SHOWN}`,
     ]);
-    const item = <T extends { at: Date }>(r: T) => ({ ...r, at: r.at.toISOString() });
+    const at = <T extends { at: Date }>(r: T) => ({ ...r, at: r.at.toISOString() });
+    const seen = (key: string) => tested.reduce((n, r) => n + Number(r.tests?.[key] ?? 0), 0);
     return {
-      on, perNight: Number(perNight), productionOnly: config.NODE_ENV !== 'prod', languages: ROOM_LOCALES.length,
-      total: bank!.total, asked: bank!.asked, tests: tests[0]!.n,
-      rounds: rounds.map((r) => ({ number: r.number, status: r.status, size: r.size, result: r.result, error: r.error, at: r.created_at.toISOString() })),
-      off: off.map(item), doubts: doubts.map(item), repaired: repaired.map(item),
+      on: run!.on, ...stateOf(run!), repairer: run!.repairer, perNight: Number(perNight), offPerNight: BANK_OFF_PER_NIGHT,
+      total: bank!.total, asked: bank!.asked, tests: run!.tests, counts: counts!,
+      noticed: { planted: seen('planted'), codex: seen('codex'), claude: seen('claude'), least: TESTS.least },
+      nights: nightsOf(rounds), off: off.map(at), doubts: doubts.map(({ checks, ...d }) => ({ ...at(d), reason: checks ? reasonOf(checks) : null })), repaired: repaired.map(at),
     };
   },
 };

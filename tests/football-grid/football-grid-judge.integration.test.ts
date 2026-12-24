@@ -587,15 +587,15 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       { player_id: (player as typeof star).player_id, criterion_key: ROW_KEYS[i as number], family: 'club' },
       { player_id: (player as typeof star).player_id, criterion_key: COL_KEYS[i as number], family: 'country' },
     ]));
-    // Written one way in the version and another in the correction: ё or е, a hyphen, capitals.
-    put('aliases.jsonl', [['საბლვიკი', 'ka'], ['Квённ Сёйблвик', 'ru'], ['Сейблвик', 'ru']].map(([alias, locale]) => ({ player_id: little.player_id, alias, locale })));
+    // Written one way in the version and another in the correction: ё or е, a hyphen, capitals, the surname first.
+    put('aliases.jsonl', [['Квённ Сёйблвик', 'ru'], ['Сейблвик, Квенн', 'ru'], ['Сейблвик', 'ru']].map(([alias, locale]) => ({ player_id: little.player_id, alias, locale })));
     const wrongId = (await extend('base', base.label))!;
     const [wrong] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${wrongId}`;
     const reads = async (version: string, text: string) => m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], version), 0, text, []);
     expect(await reads(wrongId, star.name_ka)).toMatchObject({ outcome: 'correct', playerId: little.player_id });
 
     for (const file of ['players.jsonl', 'aliases.jsonl', 'facts.jsonl']) put(file, []);
-    const off = { player_id: little.player_id, remove: [star.name_ka, 'საბლვიკი', 'квенн-сейблвик', 'Сёйблвик'], ka: 'ქვენი' };
+    const off = { player_id: little.player_id, remove: [star.name_ka, 'квенн-сейблвик', 'Сёйблвик'], ka: 'ქვენი' };
     const refusals: Array<[object, RegExp]> = [
       [{ ...off, ka: undefined }, /without his own in its place/],
       [{ ...off, ka: star.name_ka }, /wrong too/],
@@ -603,7 +603,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       [{ ...off, ka: 'ქ'.repeat(161) }, /too long/],
       // Every last word of a shown name is accepted too, so taking off the surname alone would change nothing.
       [{ player_id: little.player_id, remove: ['საბლვიკი'] }, /without his own in its place/],
-      [{ ...off, ka: 'ნოვა საბლვიკი' }, /wrong too/],
+      [{ ...off, remove: [...off.remove, 'საბლვიკი'], ka: 'ნოვა საბლვიკი' }, /wrong too/],
       [{ ...off, remove: [...off.remove, little.name_ar] }, /Arabic name/],
       [{ ...off, remove: [...off.remove, 'სხვა'] }, /has no spelling/],
       [{ ...off, remove: [little.name_en.toUpperCase()] }, /English name/],
@@ -622,7 +622,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await db`SELECT 1 FROM football_grid_judge_versions WHERE label = ${`it-wrong-name-refused-${stamp}`}`).length).toBe(0);
 
     const fixedId = (await extend('fixed', wrong.label))!;
-    for (const text of [...off.remove, 'Квённ Сёйблвик', 'Сейблвик']) expect((await reads(fixedId, text)).outcome, text).toBe('wrong');
+    for (const text of [...off.remove, 'საბლვიკი', 'Квённ Сёйблвик', 'Сейблвик Квенн', 'Сейблвик']) expect((await reads(fixedId, text)).outcome, text).toBe('wrong');
     for (const text of ['ქვენი', 'Quenn', 'Квенн']) expect(await reads(fixedId, text), text).toMatchObject({ outcome: 'correct', playerId: little.player_id });
     const shown = await db<{ id: string; ka: string }[]>`SELECT football_player_id::text AS id, name_ka AS ka FROM football_grid_judge_players WHERE judge_version_id = ${fixedId} AND football_player_id = ANY(${[star.player_id, little.player_id]}::uuid[])`;
     expect(new Map(shown.map((row) => [row.id, row.ka]))).toEqual(new Map([[star.player_id, star.name_ka], [little.player_id, 'ქვენი']]));
@@ -632,18 +632,22 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     // An automatic update that offers the name again leaves it out; a person can put it back.
     const [fixed] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${fixedId}`;
     const listed = async (id: string) => (await db<{ list: string[] | null }[]>`SELECT source->'takenBackNames' AS list FROM football_grid_judge_versions WHERE id = ${id}`)[0].list ?? [];
-    expect((await listed(fixedId)).length).toBe(off.remove.length);
+    // The surname alone was accepted as the last word of the wrong name shown for him, so it is remembered as well.
+    expect((await listed(fixedId)).map((entry) => entry.split('|')[0]).sort()).toEqual(['квенн сеиблвик', 'сеиблвик', 'საბლვიკი', 'საბლვიკი ქვენ']);
     put('wrong-names.jsonl', []);
-    put('aliases.jsonl', [{ player_id: little.player_id, alias: 'сёйблвик', locale: 'ru' }]);
+    put('aliases.jsonl', [{ player_id: little.player_id, alias: 'сёйблвик', locale: 'ru' }, { player_id: little.player_id, alias: 'საბლვიკი', locale: 'ka' }]);
     expect(await extend('offered', fixed.label, false)).toBeNull();
     put('aliases.jsonl', [{ player_id: little.player_id, alias: 'сёйблвик', locale: 'ru' }, { player_id: little.player_id, alias: 'Квеннушка', locale: 'ru' }]);
     const laterId = (await extend('later', fixed.label, false))!;
     expect((await reads(laterId, 'Сейблвик')).outcome).toBe('wrong');
     expect((await reads(laterId, 'Квеннушка')).outcome).toBe('correct');
     expect(await listed(laterId)).toEqual(await listed(fixedId));
+    // His Georgian name is a good one, so the one offered here is not used and stays on the list.
+    put('names.jsonl', [{ player_id: little.player_id, ka: star.name_ka }]);
     const putBackId = (await extend('put-back', fixed.label))!;
+    put('names.jsonl', []);
     expect((await reads(putBackId, 'Сейблвик')).outcome).toBe('correct');
-    expect((await listed(putBackId)).length).toBe(off.remove.length - 1);
+    expect((await listed(putBackId)).length).toBe(3);
 
     // Nor does it come back with a version made from an older one, or with a full build from the releases.
     await activateVersion(fixedId);

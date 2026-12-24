@@ -105,6 +105,8 @@ interface PlayerRecord {
   player_id: string;
   name_en?: string | null;
   name_ka?: string | null;
+  name_ru?: string | null;
+  name_el?: string | null;
   transfermarkt_id?: string | null;
   wikidata_id?: string | null;
   aliases?: Array<{ alias: string; locale: string; type?: string; policy?: string }>;
@@ -612,7 +614,8 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
     if (twinCanonical.has(player.player_id)) continue;   // a folded stub's display name never replaces its record's
     await sql`
       UPDATE football_grid_judge_players
-         SET name_en = coalesce(nullif(${player.name_en ?? null}::text, ''), name_en), name_ka = coalesce(nullif(${player.name_ka ?? null}::text, ''), name_ka)
+         SET name_en = coalesce(nullif(${player.name_en ?? null}::text, ''), name_en), name_ka = coalesce(nullif(${player.name_ka ?? null}::text, ''), name_ka),
+             name_ru = coalesce(nullif(${player.name_ru ?? null}::text, ''), name_ru), name_el = coalesce(nullif(${player.name_el ?? null}::text, ''), name_el)
        WHERE judge_version_id = ${versionId} AND football_player_id = ${player.player_id}
     `;
   }
@@ -913,7 +916,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (!args.allowRetract && facts.some((fact) => fact.op === 'retract')) throw new Error('facts.jsonl takes facts away: that needs allowRetract, which no automatic update sets');
   if (!args.allowRetract && wrongNames.length > 0) throw new Error('wrong-names.jsonl takes names away: that needs allowRetract, which no automatic update sets');
   for (const wrong of wrongNames) wrong.player_id = canonical(wrong.player_id);
-  const wrongAliasIds = await checkWrongNames(sql, base.id, wrongNames);
+  const { aliasIds: wrongAliasIds, gone: removedNames } = await checkWrongNames(sql, base.id, wrongNames);
   const takenBackNames = new Set(base.source.takenBackNames ?? []);
   const nameEntries = (playerId: string, name: string) => nameKeys(name).map((key) => `${key}|${canonical(playerId)}`);
   const aliasEntry = (alias: AliasRecord) => `${nameKey(alias.alias)}|${canonical(alias.player_id)}`;
@@ -923,9 +926,20 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     aliases = kept;
     for (const name of names) for (const locale of ['ka', 'ru', 'el'] as const) if (name[locale] && nameEntries(name.player_id, name[locale]).some((entry) => takenBackNames.has(entry))) delete name[locale];
   }
+  // Only a name that is empty or not written in its language is replaced; a good one stays.
+  const shown = new Map((await sql<Array<{ id: string; ka: string | null; ru: string | null; el: string | null }>>`
+    SELECT football_player_id::text AS id, name_ka AS ka, name_ru AS ru, name_el AS el FROM football_grid_judge_players
+     WHERE judge_version_id = ${base.id} AND football_player_id = ANY(${names.map((name) => name.player_id)}::uuid[])`).map((row) => [row.id, row]));
+  for (const player of joining) shown.set(player.player_id, { id: player.player_id, ka: player.name_ka, ru: player.name_ru, el: player.name_el });
+  const corrected = new Map(wrongNames.map((wrong) => [wrong.player_id, wrong]));
+  for (const name of names) {
+    if (!shown.has(name.player_id)) throw new Error(`${name.player_id} is not a footballer of ${args.extend}`);
+    for (const locale of ['ka', 'ru', 'el'] as const) if (name[locale] !== undefined && playerNameGaps({ [locale]: name[locale] }).includes(locale)) throw new Error(`${name.player_id}: the ${locale} name is not written in its language`);
+    const gaps = playerNameGaps({ ...shown.get(name.player_id)!, ...corrected.get(name.player_id) });
+    for (const locale of ['ka', 'ru', 'el'] as const) if (!gaps.includes(locale)) delete name[locale];
+  }
   const given = [...aliases.map(aliasEntry), ...[...names, ...wrongNames].flatMap((name) => (['ka', 'ru', 'el'] as const).flatMap((locale) => (name[locale] ? nameEntries(name.player_id, name[locale]) : [])))];
   for (const entry of given) takenBackNames.delete(entry);
-  const removedNames = new Set(wrongNames.flatMap((wrong) => wrong.remove.map((spelling) => `${nameKey(spelling)}|${wrong.player_id}`)));
   const both = given.find((entry) => removedNames.has(entry));
   if (both) throw new Error(`${both} is both added and taken off`);
   for (const entry of removedNames) takenBackNames.add(entry);
@@ -959,12 +973,6 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     if (!known.has(alias.player_id)) throw new Error(`${alias.player_id} is not a footballer of ${args.extend}`);
     if (!normalizedAliasOf(alias.alias)) throw new Error(`An empty name for ${alias.player_id}`);
     if (!ALIAS_LOCALES.has(alias.locale)) throw new Error(`${alias.player_id}: ${alias.locale} is not a language of the names`);
-  }
-  for (const name of names) {
-    if (!known.has(name.player_id)) throw new Error(`${name.player_id} is not a footballer of ${args.extend}`);
-    for (const locale of ['ka', 'ru', 'el'] as const) {
-      if (name[locale] !== undefined && playerNameGaps({ [locale]: name[locale] }).includes(locale)) throw new Error(`${name.player_id}: the ${locale} name is not written in its language`);
-    }
   }
   if (retracts.length === 0 && wrongNames.length === 0 && !(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
     console.log(`Nothing new for ${args.extend}: every fact, name and footballer is in it already. No version built.`);
@@ -1046,14 +1054,6 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     log(`Wrong names: ${wrongAliasIds.length} spellings taken off ${wrongNames.length} footballers`);
   }
   if (names.length > 0) {
-    // Only a name that is empty or not written in its language is replaced; a good one stays.
-    const current = new Map((await sql<Array<{ id: string; ka: string | null; ru: string | null; el: string | null }>>`
-      SELECT football_player_id::text AS id, name_ka AS ka, name_ru AS ru, name_el AS el FROM football_grid_judge_players
-       WHERE judge_version_id = ${version.id} AND football_player_id = ANY(${names.map((name) => name.player_id)}::uuid[])`).map((row) => [row.id, row]));
-    for (const name of names) {
-      const gaps = playerNameGaps(current.get(name.player_id)!);
-      for (const locale of ['ka', 'ru', 'el'] as const) if (!gaps.includes(locale)) delete name[locale];
-    }
     const { count } = await sql`
       UPDATE football_grid_judge_players p
          SET name_ka = COALESCE(u.ka, p.name_ka), name_ru = COALESCE(u.ru, p.name_ru), name_el = COALESCE(u.el, p.name_el)
@@ -1078,10 +1078,11 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   return version.id;
 }
 
-/** A spelling as a typed answer is compared with it: letter case, accents (ё/е, й/и), hyphens and apostrophes do not count. */
-const nameKey = (text: string): string => footballGridMatchKey(normalizedAliasOf(text));
+const inAnyOrder = (key: string): string => key.split(' ').sort().join(' ');
+/** A spelling as a typed answer is compared with it: letter case, accents (ё/е, й/и), hyphens, apostrophes and the order of the words do not count. */
+const nameKey = (text: string): string => inAnyOrder(footballGridMatchKey(normalizedAliasOf(text)));
 /** Everything a name shown for a footballer is accepted by: itself and its last words. */
-const nameKeys = (name: string): string[] => nameSuffixForms(name).map(footballGridMatchKey);
+const nameKeys = (name: string): string[] => nameSuffixForms(name).map((form) => inAnyOrder(footballGridMatchKey(form)));
 
 type SpelledAs = Map<string, { en: string; ka: string | null; ru: string | null; el: string | null; ar: string | null; aliases: Array<{ id: string; keys: string[] }> }>;
 
@@ -1093,17 +1094,18 @@ async function spelledAs(sql: postgres.Sql, versionId: string, ids: string[]): P
   for (const row of await sql<Array<{ id: string; player: string; alias: string; normalized: string }>>`
     SELECT id::text, football_player_id::text AS player, alias, normalized_alias AS normalized FROM football_grid_judge_aliases
      WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${ids}::uuid[])`) {
-    spelled.get(row.player)?.aliases.push({ id: row.id, keys: [nameKey(row.alias), footballGridMatchKey(row.normalized)] });
+    spelled.get(row.player)?.aliases.push({ id: row.id, keys: [nameKey(row.alias), inAnyOrder(footballGridMatchKey(row.normalized))] });
   }
   return spelled;
 }
 
 /**
- * The version's spellings to leave out. Refuses one the footballer does not have, and one a name shown for him would
- * still be accepted by.
+ * The version's spellings to leave out, and every "spelling|footballer" that stops being accepted with them. Refuses one
+ * the footballer does not have, and one a name shown for him would still be accepted by.
  */
-async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames: WrongNameRecord[]): Promise<string[]> {
-  if (wrongNames.length === 0) return [];
+async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames: WrongNameRecord[]): Promise<{ aliasIds: string[]; gone: Set<string> }> {
+  const gone = new Set<string>();
+  if (wrongNames.length === 0) return { aliasIds: [], gone };
   const ids = wrongNames.map((wrong) => wrong.player_id);
   if (new Set(ids).size < ids.length) throw new Error('wrong-names.jsonl names a footballer twice');
   const spelled = await spelledAs(sql, versionId, ids);
@@ -1124,12 +1126,18 @@ async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames:
         throw new Error(`${wrong.player_id}: the new ${locale} name is wrong too, too long, or not written in its language`);
       }
     }
-    const has = new Set([...his.aliases.flatMap((alias) => alias.keys), ...[his.ka, his.ru, his.el].flatMap((name) => (name ? [nameKey(name)] : []))]);
+    const has = new Set([...his.aliases.flatMap((alias) => alias.keys), ...[his.ka, his.ru, his.el].flatMap((name) => (name ? nameKeys(name) : []))]);
     const lacking = wrong.remove.find((spelling) => !nameKey(spelling) || !has.has(nameKey(spelling)));
     if (lacking !== undefined) throw new Error(`${wrong.player_id} has no spelling "${lacking}" to take off`);
-    leftOut.push(...his.aliases.filter((alias) => alias.keys.some((key) => off.has(key))).map((alias) => alias.id));
+    const wrongAlias = (alias: { keys: string[] }) => alias.keys.some((key) => off.has(key));
+    leftOut.push(...his.aliases.filter(wrongAlias).map((alias) => alias.id));
+    // The last words of a wrong name shown for him were accepted without being listed: they are his no more either.
+    const kept = new Set([...his.aliases.filter((alias) => !wrongAlias(alias)).flatMap((alias) => alias.keys),
+      ...[his.en, his.ar, wrong.ka ?? his.ka, wrong.ru ?? his.ru, wrong.el ?? his.el].flatMap((name) => (name ? nameKeys(name) : []))]);
+    const lastWords = [his.ka, his.ru, his.el].flatMap((name) => (readsAs(name) ? nameKeys(name!) : []));
+    for (const key of [...off, ...lastWords.filter((form) => !kept.has(form))]) gone.add(`${key}|${wrong.player_id}`);
   }
-  return leftOut;
+  return { aliasIds: leftOut, gone };
 }
 
 type TakenBack = Array<{ entry: string; key: string; all: string[]; keep: string[] }>;
@@ -1143,7 +1151,9 @@ async function identitiesOf(sql: postgres.Sql, versionId: string): Promise<Map<s
 async function takenBackIn(sql: postgres.Sql, versionId: string, now: ReadonlyMap<string, string>, list: 'takenBack' | 'takenBackNames' = 'takenBack'): Promise<TakenBack> {
   const [version] = await sql<Array<{ list: string[] | null }>>`SELECT source->${list}::text AS list FROM football_grid_judge_versions WHERE id = ${versionId}`;
   const before = await identitiesOf(sql, versionId);
-  return (version?.list ?? []).map((entry) => { const [key, player] = entry.split('|'); return { entry, key, ...takenBackRecords(player, before, now) }; });
+  // A record since folded into another one takes that one's names, so what was wrong for it may be right for the other.
+  const entries = (version?.list ?? []).filter((entry) => list === 'takenBack' || !now.has(entry.split('|')[1]));
+  return entries.map((entry) => { const [key, player] = entry.split('|'); return { entry, key, ...takenBackRecords(player, before, now) }; });
 }
 
 /** Those of them that a version holds all the same. */

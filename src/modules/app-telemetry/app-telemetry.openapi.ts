@@ -26,7 +26,7 @@ const wireSchema = z.object({
     model: z.string().nullish(), memoryMb: z.number().nullish(), appVersion: z.string(), build: z.string().nullish(), update: z.string().nullish(),
     locale: z.string().nullish(), graphics: z.string().nullish(), test: z.boolean().optional(),
   }),
-  seq: z.number().int().min(0),
+  seq: z.number().int().min(0).max(1_000_000),
   steps: z.array(step).max(400),
   problems: z.array(z.object({
     id: z.string().uuid(), at: z.number(), kind: z.enum(['js_error', 'promise', 'render', 'native_crash', 'freeze', 'memory', 'exit']),

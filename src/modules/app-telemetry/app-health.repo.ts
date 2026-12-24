@@ -6,7 +6,7 @@ import type { SeenIn, VersionOf } from './app-telemetry.versions.js';
 
 export const NEW_FOR = '48 hours';
 const MAX_SESSION_BATCHES = 1_000;
-const MAX_SESSION_STEPS = 5_000;
+export const MAX_SESSION_STEPS = 5_000;
 export const MAX_SESSION_PROBLEMS = 200;
 export const MAX_ALERT_CRASHES = 50;
 
@@ -184,11 +184,19 @@ export const appHealthRepo = {
        ORDER BY p.happened_at DESC`;
   },
 
-  /** By players, in runs we know: neither a build only our test phones have nor a guess of the system's may hide that the problem is back. */
+  /**
+   * By players, in runs we know: neither a build only our test phones have nor a guess of the system's may hide that the
+   * problem is back. Versions apart from updates, which are many; what most phones have comes first, so that the bound
+   * drops only what a single phone made up.
+   */
   async seenIn(tx: Tx, fingerprint: string): Promise<VersionOf[]> {
-    return tx<VersionOf[]>`
-      SELECT DISTINCT platform, app_version, build, update_id FROM analytics.app_problems
-       WHERE fingerprint = ${fingerprint} AND NOT test AND info->'unmatched' IS DISTINCT FROM 'true'::jsonb LIMIT 2000`;
+    const from = tx`FROM analytics.app_problems WHERE fingerprint = ${fingerprint} AND NOT test AND info->'unmatched' IS DISTINCT FROM 'true'::jsonb`;
+    const versions = await tx<VersionOf[]>`
+      SELECT platform, app_version, build, NULL::text AS update_id ${from} GROUP BY 1, 2, 3 ORDER BY count(DISTINCT install) DESC LIMIT 5000`;
+    const updates = await tx<VersionOf[]>`
+      SELECT platform, app_version, NULL::text AS build, update_id ${from} AND update_id IS NOT NULL
+       GROUP BY 1, 2, 4 ORDER BY count(DISTINCT install) DESC LIMIT 5000`;
+    return [...versions, ...updates];
   },
 
   /** False when no such problem was ever reported. */
@@ -227,13 +235,13 @@ export const appHealthRepo = {
     return row ?? null;
   },
 
-  /** The first batches of a session, up to a number of steps; `batches` tells whether there were more. */
+  /** The first batches of a session, until they hold the steps that are shown; `cut` tells whether there is more. */
   steps(tx: Tx, id: string) {
-    return tx<{ seq: number; steps: Step[]; batches: number }[]>`
+    return tx<{ seq: number; steps: Step[]; cut: boolean }[]>`
       WITH b AS (
-        SELECT seq, sum(step_count) OVER (ORDER BY seq) - step_count AS before
+        SELECT seq, step_count, sum(step_count) OVER (ORDER BY seq) - step_count AS before
           FROM (SELECT seq, step_count FROM analytics.app_steps WHERE session_id = ${id} ORDER BY seq LIMIT ${MAX_SESSION_BATCHES + 1}) f)
-      SELECT s.seq, s.steps, (SELECT count(*) FROM b)::int AS batches
+      SELECT s.seq, s.steps, (SELECT count(*) > ${MAX_SESSION_BATCHES} OR bool_or(before + step_count > ${MAX_SESSION_STEPS}) FROM b) AS cut
         FROM b JOIN analytics.app_steps s ON s.session_id = ${id} AND s.seq = b.seq
        WHERE b.before < ${MAX_SESSION_STEPS} ORDER BY s.seq LIMIT ${MAX_SESSION_BATCHES}`;
   },

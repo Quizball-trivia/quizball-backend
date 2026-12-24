@@ -233,8 +233,8 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   // Taken off before and republished by hand in between: what went off with it then still belongs to it.
   const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
-  // (With no copy still off from then, the copies read as the question does now.)
-  const first = before?.off_with?.pool.length ? before.off_with : null;
+  // (A copy that goes off only now reads as the question does now, not as it did then.)
+  const first = before?.off_with && (before.off_with.pool.length > 0 || pool.length === 0) ? before.off_with : null;
   const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()], category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.

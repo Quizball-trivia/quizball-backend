@@ -570,6 +570,22 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await questionChecker.status()).doubts).toEqual([]);
     });
 
+    it('still names the old languages of a question without a copy when it goes off a second time, and not those of a copy that goes off only now', async () => {
+      await whole(0, { id: 'zq-not-its-own' });
+      await db.sql`DELETE FROM room_pool WHERE item_id = 'zq-not-its-own'`;
+      const pool = await whole(1);
+      await repairer('paused');
+      // Both were off before, with no copy to switch off, and were published by hand since.
+      for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
+        ${db.sql.json({ pool: [], partner: [], category: CAT, text: { prompt: T(`Who won old final ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
+      await db.sql`UPDATE questions SET prompt = ${db.sql.json({ ...T('Who won old final 0?'), en: 'Who won moon final 0?', ka: 'სწორი' })} WHERE id = ${ids[0]!}::uuid`;
+      await off(ids.slice(0, 2));
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/^the old text is still there in Spanish, .*Arabic\. The checkers read it again$/);
+      expect(await questionChecker.putBack(ids[1]!, 'Ada')).toEqual({ id: ids[1], left: null });
+      expect((await copyOf(pool)).enabled).toBe(true);
+      await repairer('active');
+    });
+
     it('shows what was published by hand while something is still off, and leaves out one corrected since it was asked', async () => {
       const [{ zs }] = await db.sql<Array<{ zs: string }>>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${ids[0]!}::text, 'UTF8')), 'hex'), 16) AS zs`;
       await whole(0, { id: zs });

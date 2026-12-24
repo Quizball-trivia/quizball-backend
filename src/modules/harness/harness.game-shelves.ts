@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -6,6 +7,7 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays } from './harness.days.judge.js';
+import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -34,6 +36,9 @@ export interface ShelfGroup {
   note: string;
 }
 export type LineMark = 'right' | 'wrong' | null;
+export type ReadVerdict = 'good' | 'medium' | 'bad';
+/** What the Quality Reader said of an item (harness.quality.ts). `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue in it. */
+export interface QualityWord { verdict: ReadVerdict; reasons: string[]; right: number | null; doubt: string; why: string; at: string }
 export interface ShelfItem {
   id: string;
   title: string;
@@ -49,6 +54,9 @@ export interface ShelfItem {
   note: string;
   /** What the team said about it (harness.marks.ts), once read. */
   marks?: Array<{ mark: 'good' | 'bad'; reasons: string[]; note: string; by: string; at: string; mine: boolean }>;
+  quality?: QualityWord;
+  /** The list it belongs to, where it is shown in another one. */
+  shelf?: string;
 }
 export interface ShelfPage { total: number; items: ShelfItem[] }
 export interface ShelfQuery { group?: string; q?: string; page: number }
@@ -406,7 +414,8 @@ const days: ShelfDef = {
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
     const daily = DAILY_GAMES.find((d) => d.key === game);
-    const said = daily ? await judgedDay(game, day.day, daily.table) : new Map();
+    // The day itself matters more than what the judge said of it.
+    const said = daily ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
     // A board is judged as a whole; its word stands at the first group.
     return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
   },
@@ -619,6 +628,40 @@ const boards: ShelfDef = {
   },
 };
 
+// ── what the Quality Reader said, across all lists of a game ──
+
+const SAID: ReadonlyArray<[string, string, string]> = [
+  ['doubt', 'Looks untrue', 'Somebody has to check it: the reader can be wrong'], ['bad', 'Weak', ''], ['medium', 'So-so', ''], ['good', 'Good', ''],
+];
+const homeOf = (game: string) => SAME_AS[game] ?? game;
+const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND doubt <> ''` : group ? sql`AND verdict = ${group}` : sql``);
+const judged: ShelfDef = {
+  title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
+  groups: async (game) => {
+    // Without this list the game's page still opens.
+    const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
+      SELECT k.key, count(*)::int AS n, max(read_at) AS last
+        FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} AND NOT gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
+    const by = new Map(rows.map((r) => [r.key, r]));
+    return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
+  },
+  items: async (game, { group, q, page }) => {
+    const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
+      SELECT shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
+       WHERE game = ${homeOf(game)} AND NOT gone ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
+       ORDER BY read_at DESC, shelf, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => ({
+        // Where it is asked: its day, its category or its kind.
+        tags: [...new Set([r.shelf === 'days' ? dayText(r.item_id.slice(0, 10)) : r.item_group, ...r.tags])].filter(Boolean),
+        id: r.item_id, shelf: r.shelf, title: r.title, lines: r.lines, missing: [], madeBy: r.made_by, madeAt: null, live: true, sources: [], note: '',
+        quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() },
+      })),
+    };
+  },
+};
+
 /** A pool two very different games share has its own words for each. */
 const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>> = {
   'aproximado:room': { title: 'Number questions', group: ['kind', 'kinds'], item: ['question', 'questions'] },
@@ -627,7 +670,7 @@ const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>
 };
 export const shelfWords = (game: string, key: ShelfKey): Pick<ShelfDef, 'title' | 'group' | 'item'> => WORDS[`${game}:${key}`] ?? (game !== 'duels' && key === 'duel' ? { ...SHELVES.duel, group: ['level', 'levels'] } : SHELVES[key]);
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, cards, spins, goals, show, boards } as const satisfies Record<string, ShelfDef>;
+export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */

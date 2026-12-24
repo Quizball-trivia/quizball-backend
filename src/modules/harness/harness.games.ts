@@ -253,3 +253,6 @@ const cache = ttlCache<string, Awaited<ReturnType<typeof compute>>>(300_000);
 export const gamesHub = {
   overview: () => cache.get('games', () => compute()),
 };
+
+/** Games that play the same questions: opened once in HQ, named by the other. */
+export const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };

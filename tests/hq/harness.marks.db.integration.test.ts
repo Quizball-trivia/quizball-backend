@@ -7,7 +7,6 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 const member = vi.hoisted(() => vi.fn());
 vi.mock('../../src/db/index.js', () => ({ get sql() { if (db.down) throw new Error('down'); return db.sql; } }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: member } }));
-vi.mock('../../src/modules/harness/harness.game-lines.js', () => ({ SAME_AS: { friendly: 'ranked' } }));
 
 const url = process.env.CONTENT_MARKS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');

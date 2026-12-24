@@ -54,6 +54,9 @@ export const EDITABLE_POLICIES = {
   'days.buscaminas.ahead': z.number().int().min(0).max(90),
   'days.buscaminas.store': z.boolean(),
   'days.buscaminas.judge': z.boolean(),
+  // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
+  'quality.on': z.boolean(),
+  'quality.per_day': z.number().int().min(0).max(40),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

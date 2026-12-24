@@ -3,7 +3,7 @@ import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqService } from '../hq/hq.service.js';
-import { SAME_AS } from './harness.game-lines.js';
+import { SAME_AS } from './harness.games.js';
 import type { ShelfItem, ShelfPage } from './harness.game-shelves.js';
 
 // The team's word on what a game asks: good or bad, and why. The writing and judging agents read the latest ones
@@ -88,10 +88,10 @@ export const contentMarks = {
     try {
       const me = userId ? (await hqService.actingMember(userId)).id : undefined;
       const rows = await sql<Array<Stored>>`
-        SELECT item_id, mark, reasons, note, title, member, member_id, marked_at FROM harness.content_marks
-         WHERE game = ANY(${[...new Set(page.items.map((i) => homeOf(game, shelf, i.id)))]}::text[]) AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[]) ORDER BY marked_at`;
+        SELECT shelf, item_id, mark, reasons, note, title, member, member_id, marked_at FROM harness.content_marks
+         WHERE game = ANY(${[...new Set(page.items.map((i) => homeOf(game, i.shelf ?? shelf, i.id)))]}::text[]) AND shelf = ANY(${[...new Set(page.items.map((i) => i.shelf ?? shelf))]}::text[]) AND item_id = ANY(${page.items.map((i) => i.id)}::text[]) ORDER BY marked_at`;
       // A mark is about what the person read: a day stored again, or a reworded question, starts without one.
-      return { ...page, items: page.items.map((i) => ({ ...i, marks: rows.filter((r) => r.item_id === i.id && r.title === i.title.trim().slice(0, TITLE)).map((r) => markOf(r, me)) })) };
+      return { ...page, items: page.items.map((i) => ({ ...i, marks: rows.filter((r) => r.item_id === i.id && r.shelf === (i.shelf ?? shelf) && r.title === i.title.trim().slice(0, TITLE)).map((r) => markOf(r, me)) })) };
     } catch (error) {
       logger.warn({ err: error, game, shelf }, 'Content marks unavailable');
       return page;

@@ -3,7 +3,7 @@ import { NotFoundError } from '../../core/errors.js';
 import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
-import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
+import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
@@ -142,7 +142,7 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
     return { tone: 'hand', label: 'By hand', says: `Nothing runs by itself; ${agoText(lastMadeAt, now)}` };
   }
   const left = daysLeft === null ? '' : `${count(daysLeft, ['day', 'days'])} ready`;
-  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} makes nothing for it`, left, agoText(lastMadeAt, now)].filter(Boolean).join('; ') };
+  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, agoText(lastMadeAt, now)].filter(Boolean).join('; ') };
   if (made > 0) return { tone: 'ok', label: 'Works', says: `${count(made, unit)} in 14 days; ${agoText(lastMadeAt, now)}` };
   if (daysLeft !== null && daysLeft >= FULL_DAYS) return { tone: 'ok', label: 'Full', says: `${left}, so there is nothing to add` };
   return { tone: 'quiet', label: 'Nothing new', says: `No new ${unit[1]} in 14 days${daysLeft !== null ? `, ${count(daysLeft, ['day', 'days'])} are ready` : ''}` };
@@ -225,10 +225,12 @@ export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts
   return (ROUTES[game]?.routes ?? []).map((route) => {
     const def = MAKERS.find((m) => m.key === route.maker)!;
     const mine = <T extends { game?: string | null }>(rows: readonly T[]) => rows.filter((r) => !r.game || r.game === game);
-    const { stores: _stores, steps, ...view } = makerView(def, mine(parts.counts), parts.agents, parts.on, stored, now, def.key === 'longshot' ? parts.builder : null, makerIsOn);
+    // Off for this game: what it does now is for other games.
+    const elsewhere = Boolean(route.when) && !parts.on(route.when!);
+    const { stores: _stores, steps, ...view } = makerView(def, elsewhere ? [] : mine(parts.counts), parts.agents, parts.on, stored, now, def.key === 'longshot' ? parts.builder : null, makerIsOn);
     // The Day Builder and the daily draw have a switch for each game: with it off, nothing they make reaches the game.
-    const off = notStored.has(game) && (def.key === 'days' || def.key === 'draw') && view.state !== 'working';
-    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.map((s, i) => ({ ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause(mine(waiting).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
+    const off = elsewhere || (notStored.has(game) && (def.key === 'days' || def.key === 'draw') && view.state !== 'working');
+    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.map((s, i) => ({ ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause((elsewhere ? [] : mine(waiting)).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
   });
 }
 
@@ -312,7 +314,7 @@ async function readOne(key: string, now: Date): Promise<GameLineDetail> {
   const top = shelves[0];
   const group = top ? firstGroup(top) : '';
   const first = top ? { shelf: top.key, group, page: await SHELVES[top.key].items(key, { group: group || undefined, page: 0 }) } : null;
-  return { ...line, at: list.at, shelves, problems: await problemsOf(key, line.makers, parts.agents), recipe: await recipeCache.get(key, () => gameRecipe(key)), first };
+  return { ...line, at: list.at, shelves, problems: await problemsOf(key, line.makers.filter((m) => routesNow(key, parts.on).some((r) => r.maker === m.key)), parts.agents), recipe: await recipeCache.get(key, () => gameRecipe(key)), first };
 }
 
 export const gameLines = {

@@ -116,6 +116,8 @@ export const STORES: ReadonlyArray<Named<FlowStore>> = [
 export interface FlowRoute {
   maker: FlowMaker;
   reads: FlowInput[];
+  /** The switch that makes it work for this game. Off, this game gets nothing from it and the map leaves it out. */
+  when?: string;
 }
 interface GameRoutes {
   store: FlowStore;
@@ -129,7 +131,7 @@ const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes }
 export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   ranked: BANK,
   friendly: BANK,
-  'zone-match': { store: 'bank', routes: [{ maker: 'kickoff', reads: ['pages', 'facts'] }, { maker: 'oldline', reads: ['memory'] }] },
+  'zone-match': { store: 'bank', routes: [{ maker: 'questions', reads: ['pages'], when: 'classic.kick_off.on' }, { maker: 'kickoff', reads: ['pages', 'facts'] }, { maker: 'oldline', reads: ['memory'] }] },
   'party-quiz': BANK,
   'free-kicks': BANK,
   'weekend-league': BANK,
@@ -158,6 +160,10 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   'guess-the-goal': pool({ maker: 'hand', reads: ['pictures'] }),
 };
+
+/** Pure: the routes that reach a game now: one whose switch is off brings it nothing. */
+export const routesNow = (game: string, on: (key: string) => boolean): FlowRoute[] => (ROUTES[game]?.routes ?? []).filter((r) => !r.when || on(r.when));
+const SWITCHES = [...MAKERS.flatMap((m) => m.switches ?? []), ...Object.values(ROUTES).flatMap((g) => g.routes.flatMap((r) => r.when ?? []))];
 
 /** working: a run is going now. waiting: work is queued. today: did something in the last 24 hours. quiet: nothing in that time. off: switched off. */
 export type FlowState = 'working' | 'waiting' | 'today' | 'quiet' | 'off';
@@ -356,12 +362,12 @@ async function build(now: Date): Promise<FlowParts> {
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
        WHERE j.status = 'running' AND j.lease_until > now() AND j.kind = ANY(${KINDS}) ORDER BY j.started_at DESC LIMIT 30`,
     () => builderStatus(sql, now),
-    () => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key = ANY(${MAKERS.flatMap((m) => m.switches ?? [])})`,
+    () => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key = ANY(${SWITCHES})`,
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
   ]);
   const agents = new Map(agentRows.map((a) => [a.slug, a]));
   const on = new Set(switches.filter((s) => s.value === true).map((s) => s.key));
-  const madeBy = (maker: FlowMaker) => Object.entries(ROUTES).filter(([, g]) => g.routes.some((r) => r.maker === maker)).map(([key]) => key);
+  const madeBy = (maker: FlowMaker) => Object.keys(ROUTES).filter((key) => routesNow(key, (k) => on.has(k)).some((r) => r.maker === maker));
   const counts = [...ended.counts, ...open];
   const makers = MAKERS.map((m) => makerView(m, counts, agents, (k) => on.has(k), latest(...madeBy(m.key).map((g) => stored.added.get(g) ?? null)), now, m.key === 'longshot' ? builder : null, makerIsOn));
   const nowJobs = running.map(jobView(agents));
@@ -371,7 +377,7 @@ async function build(now: Date): Promise<FlowParts> {
     const r = ROUTES[g.key];
     if (!r) return [];
     return [{
-      key: g.key, name: g.name, state: g.state, content: g.content, store: r.store, routes: r.routes,
+      key: g.key, name: g.name, state: g.state, content: g.content, store: r.store, routes: routesNow(g.key, (k) => on.has(k)),
       daysLeft: g.calendar && g.group !== 'live' ? g.calendar.daysLeft : null, storedThrough: g.calendar?.storedThrough ?? null,
       lastStoredAt: stored.added.get(g.key) ?? null, lastChangedAt: stored.changed.get(g.key) ?? null, working: g.state !== 'paused' && busy.has(g.key),
     }];

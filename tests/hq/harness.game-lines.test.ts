@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const { firstGroup, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
+const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
-const { MAKERS, ROUTES, makerView } = await import('../../src/modules/harness/harness.flow.js');
+const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
 const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
@@ -70,6 +70,20 @@ describe('each game', () => {
     expect(mix.find((r) => r.name === 'Height')).toMatchObject({ n: 0, wish: 'more' });
     expect(mix.at(-1)).toEqual({ name: 'Other numbers', n: 5, wish: null });
     expect(mix.some((r) => r.name === 'Shirt numbers')).toBe(false);
+  });
+
+  it('counts the question line for Kick Off only while it writes for Kick Off', () => {
+    const parts = (on: boolean) => ({
+      flow: { games: [] }, agents: new Map(), builder: null, on: (k: string) => on && k === 'classic.kick_off.on',
+      counts: [{ kind: 'make', status: 'running', n: 2, last: now }, { kind: 'make', status: 'done', n: 9, last: now }],
+    }) as never;
+    const read = { waiting: [{ kind: 'make', game: null, n: 4, error: 'waiting for an account' }], seats: new Map(), notStored: new Set<string>() } as never;
+    const line = (on: boolean) => gameMakers('zone-match', parts(on), read, now).find((m) => m.key === 'questions')!;
+    expect(line(true)).toMatchObject({ state: 'working', running: 2, done24h: 9 });
+    expect(line(false)).toMatchObject({ state: 'off', running: 0, done24h: 0 });
+    expect(line(false).steps.some((s) => s.stuck)).toBe(false);
+    expect(routesNow('zone-match', () => false).map((r) => r.maker)).toEqual(['kickoff', 'oldline']);
+    expect(gameMakers('ranked', parts(false), read, now).find((m) => m.key === 'questions')).toMatchObject({ state: 'working' });
   });
 
   it('calls another AI a stand-in, not a newer version of the same one', () => {

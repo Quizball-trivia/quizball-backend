@@ -1,5 +1,5 @@
--- How often players of the room games get something they already had. Every night HQ looks at a sample of the last
--- day's matches of each game (harness.seen-before.ts) and writes one line per game and language here. HQ shows it on
+-- How often players of the room games get something they already had. Every day HQ looks at a sample of the last
+-- day's players of each game (harness.seen-before.ts) and writes one line per game and language here. HQ shows it on
 -- the game's page: the games and languages with the most repeats need new content first.
 SET LOCAL lock_timeout = '3s';
 
@@ -7,9 +7,9 @@ CREATE TABLE harness.seen_before (
   day     date NOT NULL,
   -- As in room_matches.game.
   game    text NOT NULL CHECK (char_length(game) BETWEEN 1 AND 40),
-  -- The player's interface language, or empty when the game was not told.
+  -- The player's interface language. Empty only on the line of a game with nothing to count.
   lang    text NOT NULL CHECK (char_length(lang) <= 8),
-  -- The players looked at, what they were dealt, and how much of it they had had in their last forty matches of the game.
+  -- The people looked at, what their last match put to them, and how much of it was in their forty matches before.
   players integer NOT NULL CHECK (players >= 0),
   shown   integer NOT NULL CHECK (shown >= 0),
   again   integer NOT NULL CHECK (again BETWEEN 0 AND shown),

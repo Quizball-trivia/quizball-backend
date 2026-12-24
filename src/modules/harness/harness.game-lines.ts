@@ -144,7 +144,7 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
   const stuck = steps.find((s) => s.stuck);
   if (daysLeft !== null && daysLeft < SHORT_DAYS.machine) return { tone: 'short', label: 'Runs out soon', says: `${daysLeft === 0 ? 'No day is stored after today' : `${count(daysLeft, ['day', 'days'])} left`}${stuck ? `, and ${stuck.name.toLowerCase()} is stuck` : byHand ? ', and only a person can add more' : ''}` };
   if (stuck) return { tone: 'stuck', label: 'Stuck', says: `${stuck.name}: ${stuck.stuck}` };
-  if (repeats && tooMany(repeats)) return { tone: 'short', label: 'Players see repeats', says: repeatsSay(repeats) };
+  if (repeats && tooMany(repeats)) return { tone: 'short', label: 'Repeats in matches', says: repeatsSay(repeats) };
   if (running.length || makers.some((m) => m.doing)) return { tone: 'working', label: 'Working now', says: running.length ? [...new Set(running.map((s) => `${s.agentName}: ${s.name.toLowerCase()}`))].join('. ') : makers.find((m) => m.doing)!.doing! };
   if (byHand) {
     if (daysLeft !== null && daysLeft < SHORT_DAYS.hand) return { tone: 'short', label: 'Runs out soon', says: `${count(daysLeft, ['day', 'days'])} left, and only a person can add more` };

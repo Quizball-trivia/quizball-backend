@@ -44,7 +44,7 @@ function readFrame(line: string): { name: string; file: string } | null {
   // A native crash: "3  QuizBall  0x0000000104 symbol + 128" or "#03 pc 000abc  /lib/arm64/libgame.so (symbol+12)".
   const apple = /^\d+\s+(\S+)\s+0x[0-9a-f]+\s+(.+?)(?:\s\+\s\d+)?$/i.exec(raw);
   // Without symbols only the place in the library tells two crashes apart, if just within one build.
-  if (apple) return apple[1] === apple[2] ? { name: '', file: `${apple[1]}(+${/\+\s(\d+)$/.exec(raw)?.[1] ?? ''})` } : { name: apple[2] ?? '', file: apple[1] ?? '' };
+  if (apple) return apple[1] === apple[2] || /^0x[0-9a-f]+$/i.test(apple[2] ?? '') ? { name: '', file: `${apple[1]}(+${/\+\s(\d+)$/.exec(raw)?.[1] ?? ''})` } : { name: apple[2] ?? '', file: apple[1] ?? '' };
   const linux = /^#\d+\s+pc\s+[0-9a-f]+\s+(\S+)(?:\s+\((.+?)(?:\+\d+)?\))?/i.exec(raw);
   if (linux) return linux[2] ? { name: linux[2], file: linux[1] ?? '' } : { name: '', file: `${linux[1]}(+${/pc\s+0*([0-9a-f]+)/i.exec(raw)?.[1] ?? ''})` };
   if (raw.includes(': ')) return null;

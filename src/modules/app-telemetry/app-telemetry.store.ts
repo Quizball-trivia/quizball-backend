@@ -19,22 +19,27 @@ export class TelemetryWriteTimeout extends Error {
   constructor() { super('App telemetry write took too long'); }
 }
 
+/**
+ * Accounts being deleted take this lock alone and then clear what is stored of them (app_telemetry_on_account_deleted), so
+ * they see all that is written here. Never waited for: the queue tries the batch again.
+ */
+async function lockOutDeletions(tx: Db): Promise<void> {
+  const [row] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock_shared(hashtext('app-telemetry-writer')) AS ok`;
+  if (!row!.ok) throw Object.assign(new Error('Accounts are being deleted'), { code: '55P03' });
+}
+
 const loginKey = (login: { provider: string; subject: string }) => `${login.provider}:${login.subject}`;
 
 /** The existing accounts behind the logins of these batches. None is ever made here. */
 async function accounts(tx: Db, batches: BatchRow[]): Promise<Map<string, string>> {
   const logins = [...new Map(batches.flatMap((b) => (b.login ? [[loginKey(b.login), b.login] as const] : []))).values()];
   if (logins.length === 0) return new Map();
-  // The deletion of an account takes this lock alone and then clears what is stored (app_telemetry_on_account_deleted):
-  // with the lock, what is written here is seen by it; without it, the account is going and gets nothing more.
-  const rows = await tx<{ provider: string; subject: string; user_id: string; held: boolean }[]>`
-    SELECT i.provider, i.subject, i.user_id, pg_try_advisory_xact_lock_shared(hashtextextended('app-telemetry-user:' || i.user_id, 0)) AS held
+  const rows = await tx<{ provider: string; subject: string; user_id: string }[]>`
+    SELECT i.provider, i.subject, i.user_id
       FROM jsonb_to_recordset(${tx.json(logins as never)}) AS l(provider text, subject text)
-      JOIN user_identities i ON i.provider = l.provider AND i.subject = l.subject`;
-  if (rows.length === 0) return new Map();
-  const live = new Set((await tx<{ id: string }[]>`
-    SELECT id FROM users WHERE id = ANY(${rows.filter((r) => r.held).map((r) => r.user_id)}::uuid[]) AND NOT is_deleted`).map((r) => r.id));
-  return new Map(rows.filter((r) => live.has(r.user_id)).map((r) => [loginKey(r), r.user_id]));
+      JOIN user_identities i ON i.provider = l.provider AND i.subject = l.subject
+      JOIN users u ON u.id = i.user_id AND NOT u.is_deleted`;
+  return new Map(rows.map((r) => [loginKey(r), r.user_id]));
 }
 
 /**
@@ -190,6 +195,7 @@ export async function storeBatches(input: BatchRow[]): Promise<void> {
       return work();
     };
 
+    await step(() => lockOutDeletions(tx));
     const userOf = await step(() => accounts(tx, input));
     // A session's own batches describe it better than a problem reported by a later one.
     const named = new Map<string, SessionRow>();

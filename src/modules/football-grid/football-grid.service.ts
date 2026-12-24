@@ -398,6 +398,8 @@ function toDomainError(error: unknown): Error {
     if (error.message === 'Football Grid match not found') return new NotFoundError(error.message);
     if (error.message === 'NOT_PARTICIPANT') return new AuthorizationError('Not a Football Grid participant');
     if (error.message === 'LATE_COMMAND') return new ConflictError('Turn deadline has passed', { gridCode: 'LATE_COMMAND' });
+    // Not the player's attempt, not a refused one, or the day's five reports are spent: said as such, not as a failure.
+    if (error.message === 'ATTEMPT_NOT_REPORTABLE') return new ConflictError('This answer cannot be reported', { gridCode: 'ATTEMPT_NOT_REPORTABLE' });
     if (
       error.message === 'COMMAND_IN_PROGRESS'
       || error.message === 'COMMAND_ID_REUSED'

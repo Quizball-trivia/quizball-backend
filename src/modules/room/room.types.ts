@@ -38,16 +38,22 @@ export interface RoomStanding { seat: number; userId: string; points: number; ro
 export interface RoomResult { reason: 'score' | 'cancelled'; standings: RoomStanding[] }
 
 /** es/en/ka/tr are required; ru is optional until every pool item carries it. */
-const localized = z.object({ es: z.string().min(1).max(200), en: z.string().min(1).max(200), ka: z.string().min(1).max(200), tr: z.string().min(1).max(200), ru: z.string().min(1).max(200).optional(), pt: z.string().min(1).max(200).optional(), de: z.string().min(1).max(200).optional(), id: z.string().min(1).max(200).optional(), ar: z.string().min(1).max(200).optional(), it: z.string().min(1).max(200).optional(), fr: z.string().min(1).max(200).optional(), el: z.string().min(1).max(200).optional() }).strict();
+const words = (least: number) => {
+  const text = z.string().min(least).max(200);
+  const later = text.optional();
+  return z.object({ es: text, en: text, ka: text, tr: text, ru: later, pt: later, de: later, id: later, ar: later, it: later, fr: later, el: later }).strict();
+};
+const localized = words(1);
 export type RoomLocalizedText = z.infer<typeof localized>;
 export const roomText = (value: RoomLocalizedText, locale: RoomLocale): string => value[locale] ?? value.en;
 
 /** One private pool question. The value and the exact window never reach a client before that question's reveal. */
 export const aproximadoItemSchema = z.object({
   id: z.string().min(1).max(64),
-  kind: z.enum(['fee', 'value', 'goals', 'attendance', 'height', 'apps', 'age']),
+  kind: z.enum(['fee', 'value', 'goals', 'attendance', 'height', 'apps', 'age', 'year', 'points', 'count']),
   prompt: localized,
-  unit: localized,
+  /** Empty for a year or a plain count. */
+  unit: words(0),
   precision: z.number().int().min(0).max(3),
   exactWithin: z.number().min(0).max(100_000),
   value: z.number().min(0).max(10_000_000),

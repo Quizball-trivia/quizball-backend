@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { onlineGame } from '../../src/modules/online/online.registry.js';
 import { coinsFor, RANKED_GAMES } from '../../src/modules/rank/rank.games.js';
-import { APROXIMADO_ONLINE_VERSION, aproximadoOnlineEngine as engine, exactChance, guessFor, medianError, wildChance } from '../../src/modules/room/games/aproximado/aproximado.bot.js';
+import { APROXIMADO_ONLINE_VERSION, aproximadoOnlineEngine as engine, exactChance, guessAt, guessFor, medianError, wildChance } from '../../src/modules/room/games/aproximado/aproximado.bot.js';
 import { validGuess } from '../../src/modules/room/games/aproximado/aproximado.engine.js';
 import type { AproximadoContent } from '../../src/modules/room/room.types.js';
 
@@ -89,6 +89,23 @@ describe('Closest Wins: ranked table', () => {
       if (table[0].seat === (flip ? 1 : 0)) strong += 1; else weak += 1;
     }
     expect(strong).toBeGreaterThan(weak * 2);
+  });
+
+  it('types a height, a year and a season\'s points that make sense, as people do; other kinds as before', () => {
+    let seed = 77; const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const guesses = (kind: string, en: string, unit: string, value: number, skill = 0.5) => Array.from({ length: 3_000 }, () => guessAt({ kind, value, precision: 0, prompt: text(en), unit: text(unit) } as never, skill, rand));
+    const missOf = (all: number[], value: number) => all.map((g) => Math.abs(g - value)).sort((a, b) => a - b)[all.length / 2]!;
+    const heights = guesses('height', 'How tall is Vexor Dru?', 'cm', 184);
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(160); expect(Math.max(...heights)).toBeLessThanOrEqual(205);
+    expect(missOf(heights, 184)).toBeGreaterThanOrEqual(2); expect(missOf(heights, 184)).toBeLessThanOrEqual(6);
+    const years = guesses('year', 'In which year was the Moon Cup first played?', '', 1994);
+    expect(Math.min(...years)).toBeGreaterThanOrEqual(1975); expect(Math.max(...years)).toBeLessThanOrEqual(2015);
+    const points = guesses('points', 'How many points did Moon Rovers get?', 'points', 88);
+    expect(Math.min(...points)).toBeGreaterThanOrEqual(40); expect(Math.max(...points)).toBeLessThanOrEqual(105);
+    // A stronger seat is closer here too.
+    expect(missOf(guesses('height', 'How tall is Vexor Dru?', 'cm', 184, 0.9), 184)).toBeLessThan(missOf(guesses('height', 'How tall is Vexor Dru?', 'cm', 184, 0.1), 184));
+    // Fees and goals are missed by a share of the number, as before.
+    expect(Math.max(...guesses('fee', 'For how much?', '€M', 60))).toBeGreaterThan(120);
   });
 
   it('a person against the computer seat: rounds guessed are counted; a walk-out after a round is a result, before any round a cancelled match', () => {

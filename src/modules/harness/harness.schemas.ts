@@ -57,6 +57,8 @@ export const EDITABLE_POLICIES = {
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),
+  // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
+  'closest_wins.kick_off': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

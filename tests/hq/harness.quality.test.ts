@@ -175,6 +175,40 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     vi.useRealTimers();
   });
 
+  it('forgets what was said of a question that was corrected, and only that', async () => {
+    await card('vexor');
+    await card('pell');
+    const said = (id: string, metres: string, verdict = 'good', doubt = '') => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('aproximado', 'room', ${`aproximado:${id}`}, ${`How tall is ${id}?`}, ${db.sql.json([{ mark: 'right', text: metres }])}, ${verdict}, ${doubt}, 'm')`;
+    await said('vexor', '11 m', 'good', 'He is 12 m');
+    await said('pell', '12 m', 'bad');
+    await said('gone', '9 m', 'bad');
+    expect(await qualityReader.dropOld()).toBe(1);
+    expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['aproximado:gone', 'aproximado:pell']);
+  });
+
+  it('keeps a doubt about a list that only grew, and drops it when an answer was taken out', async () => {
+    const sky = (question: string, names: string[]) => db.sql.json({ kind: 'people', question: { en: question }, rule: { en: 'Any moon' }, open: false, answers: names.map((n) => ({ id: n, name: { en: n } })) } as never);
+    await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
+    await db.sql`INSERT INTO sky_shot_questions (id, status, source, content) VALUES ('moon-a', 'ready', 'owner', ${sky('Name a moon', ['Vexor', 'Pell'])}), ('moon-b', 'ready', 'owner', ${sky('Name a green moon', ['Vexor'])})`;
+    const { items } = await SHELVES.sky.items('sky-shot', { page: 0, ids: ['moon-a', 'moon-b'] });
+    for (const i of items) await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('sky-shot', 'sky', ${i.id}, ${i.title}, ${db.sql.json(i.lines)}, 'good', 'Pell is no moon', 'm')`;
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a moon', ['Vexor', 'Pell', 'Dru'])} WHERE id = 'moon-a'`;
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a blue moon', ['Vexor'])} WHERE id = 'moon-b'`;
+    expect(items).toHaveLength(2);
+    expect(await qualityReader.dropOld()).toBe(1);
+    expect(await db.sql`SELECT item_id FROM harness.quality_readings`).toEqual([{ item_id: 'moon-a' }]);
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a moon', ['Vexor'])} WHERE id = 'moon-a'`;
+    expect(await qualityReader.dropOld()).toBe(1);
+    await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
+  });
+
+  it('asks every list kept in a table for some of its questions by name', async () => {
+    const id = '00000000-0000-4000-8000-00000000000f';
+    for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {
+      expect(await SHELVES[shelf].items(game, { page: 0, ids: [id] }), shelf).toEqual({ total: 0, items: [] });
+    }
+  });
+
   it('lists what was said, the untrue first, and a mark made there counts at the question itself', async () => {
     await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, reasons, doubt, model) VALUES ('ranked', 'bank', 'q1', 'Which moon is green?', 'good', '{}', 'It is blue', 'm'), ('ranked', 'bank', 'q2', 'Which moon is old?', 'bad', '{too obvious}', '', 'm')`;
     expect((await SHELVES.judged.groups('friendly')).map((g) => [g.key, g.live])).toEqual([['doubt', 1], ['bad', 1], ['good', 1]]);

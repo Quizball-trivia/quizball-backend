@@ -1,7 +1,8 @@
 import type { BotPolicy } from '../../kit/with-bots.js';
 import { withBots } from '../../kit/with-bots.js';
 import type { RoomEngine } from '../../room.engine.js';
-import type { AproximadoContent, RoomCommand } from '../../room.types.js';
+import type { AproximadoContent, AproximadoItem, RoomCommand } from '../../room.types.js';
+import { guessNumber } from '../zone-match/zone-match.knowledge.js';
 import { validGuess, type EngineState } from './aproximado.engine.js';
 import { MAX_GUESS, ROUND_MS, ROUNDS } from './aproximado.rules.js';
 import { aproximadoRoomEngine } from './aproximado.room.js';
@@ -50,6 +51,20 @@ export function guessFor(value: number, precision: number, skill: number, rand: 
   return validGuess(typed, precision) ? typed : Number(Math.min(MAX_GUESS, Math.max(0, guess)).toFixed(precision));
 }
 
+/**
+ * Numbers everybody knows the size of: nobody types 142 cm for a footballer or 1517 for a year. People are off by 2% of a
+ * height in the middle (production, four days to 2026-12-24, 1,296 guesses); how far off a year or a season's points
+ * they are, Kick Off knows (guessNumber).
+ */
+const KNOWN_SIZE: ReadonlySet<AproximadoItem['kind']> = new Set(['height', 'year', 'points', 'age']);
+
+/** The seat's guess for this question: by what it asks, where that says more than the number. */
+export function guessAt(q: Pick<AproximadoItem, 'kind' | 'value' | 'precision' | 'prompt' | 'unit'>, skill: number, rand: () => number): number {
+  if (!KNOWN_SIZE.has(q.kind)) return guessFor(q.value, q.precision, skill, rand);
+  const typed = guessNumber({ value: q.value, step: 10 ** -q.precision, prompt: q.prompt, unit: q.unit }, undefined, 1.7 - 1.4 * clamp01(skill), rand);
+  return validGuess(typed, q.precision) ? typed : guessFor(q.value, q.precision, skill, rand);
+}
+
 const aproximadoBotPolicy: BotPolicy<EngineState, AproximadoContent, RoomCommand> = {
   decisionKey: (state, seat) => (state.phase === 'guess' && state.guesses[seat] === null ? `guess:${state.round}` : null),
 
@@ -59,7 +74,7 @@ const aproximadoBotPolicy: BotPolicy<EngineState, AproximadoContent, RoomCommand
     // A round left without a guess now and then, never two in a row: two make a seat idle, and an idle seat is not
     // waited for (a quick opponent would then close every round before it could guess again).
     if (!q || (skip < NO_GUESS_CHANCE && state.missed[seat] === 0)) return null;
-    const value = guessFor(q.value, q.precision, skill ?? APROXIMADO_BOT_DEFAULT_SKILL, rand);
+    const value = guessAt(q, skill ?? APROXIMADO_BOT_DEFAULT_SKILL, rand);
     if (!validGuess(value, q.precision)) return null;
     // (A seat that just missed a round answers early, so it cannot slide into idle behind a fast opponent.)
     const thinkMs = state.missed[seat] > 0 ? 1_200 + Math.floor(speed * 1_500) : Math.min(ROUND_MS - 1_500, THINK_MIN_MS + Math.floor(speed * (THINK_MAX_MS - THINK_MIN_MS)));

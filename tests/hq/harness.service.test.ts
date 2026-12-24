@@ -10,6 +10,7 @@ const repo = vi.hoisted(() => ({
   agents: vi.fn(),
   classicHealth: vi.fn(),
   classicCap: vi.fn(),
+  classicBar: vi.fn(),
   stageCounts: vi.fn(),
   jobCounts: vi.fn(),
   recentRuns: vi.fn(),
@@ -49,7 +50,7 @@ const ideasMock = vi.hoisted(() => ({
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
-vi.mock('../../src/modules/harness/harness.repo.js', () => ({ harnessRepo: repo }));
+vi.mock('../../src/modules/harness/harness.repo.js', async (orig) => ({ ...(await orig<object>()), harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
 const engMock = vi.hoisted(() => ({ list: vi.fn(async () => ({ tasks: [] as unknown[] })), create: vi.fn(async () => ({ id: 't1', number: 1 })) }));
 vi.mock('../../src/modules/harness/harness.engineering.js', async (orig) => ({ ...(await orig<object>()), engineering: engMock }));
@@ -141,6 +142,24 @@ describe('harness service (CMS Content tab)', () => {
     await expect(harnessService.setPolicy('classic.brief_size', 0, 'u1')).rejects.toThrow(/Invalid value/);
     expect(await harnessService.setPolicy('classic.release_status', 'published', 'u1')).toEqual({ key: 'classic.release_status', value: 'published' });
     expect(repo.setPolicy).toHaveBeenCalledWith('classic.release_status', 'published');
+  });
+
+  it('turns the agents to Kick Off only when what they write may enter it', async () => {
+    repo.setPolicy.mockResolvedValue(true);
+    repo.classicBar.mockResolvedValue(false);
+    await expect(harnessService.setPolicy('classic.kick_off.on', true, 'u1')).rejects.toThrow(/nothing written would get into Kick Off/);
+    expect(repo.setPolicy).not.toHaveBeenCalled();
+    await harnessService.setPolicy('classic.kick_off.on', false, 'u1');
+    repo.classicBar.mockResolvedValue(true);
+    await harnessService.setPolicy('classic.kick_off.on', true, 'u1');
+    expect(repo.setPolicy).toHaveBeenLastCalledWith('classic.kick_off.on', true);
+  });
+
+  it('shows the whole gap of a category, not only what may be ordered today', async () => {
+    repo.classicHealth.mockResolvedValue([{ category_id: 'c1', slug: 'moon', views_30d: '0', pool: '40', in_pipeline: '10', needed: '120', shortage: '20' }]);
+    await harnessService.setPolicy('classic.brief_size', 10, 'u1').catch(() => undefined);
+    const o = await harnessService.overview();
+    expect(o.classic).toMatchObject({ totalShortage: 70, categories: [{ shortage: 70 }] });
   });
 
   describe('steering', () => {

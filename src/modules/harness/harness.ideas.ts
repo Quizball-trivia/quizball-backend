@@ -2,7 +2,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../core/errors
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
-import { harnessRepo } from './harness.repo.js';
+import { harnessRepo, missing } from './harness.repo.js';
 import { periodStart } from './harness.reports.js';
 import { dailyRunway } from './harness.runway.js';
 import { MARKETS, MARKET_NAMES, ideaActionSchema, isCalendarDate, type CreateIdeaBody, type IdeaAction, type MarketOrAll } from './harness.schemas.js';
@@ -163,7 +163,7 @@ async function context(withPlayers: boolean) {
       market: marketOf.get(c.id) ?? 'all',
       ...(onlyIn.has(c.id) ? { onlyInItsMarket: true } : {}),
       questionsInKickoff: num(healthOf.get(c.id)?.pool),
-      shortInKickoff: num(healthOf.get(c.id)?.shortage),
+      shortInKickoff: healthOf.has(c.id) ? missing(healthOf.get(c.id)!) : 0,
       playedLast30Days: num(healthOf.get(c.id)?.views_30d),
       priority: steer.get(c.id)?.priority ?? 'normal',
     })),

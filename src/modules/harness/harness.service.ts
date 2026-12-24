@@ -4,7 +4,7 @@ import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
-import { harnessRepo } from './harness.repo.js';
+import { harnessRepo, missing } from './harness.repo.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
@@ -158,7 +158,7 @@ export const harnessService = {
       pool: num(h.pool),
       inPipeline: num(h.in_pipeline),
       needed: num(h.needed),
-      shortage: num(h.shortage),
+      shortage: missing(h),
       name: catName(h.category_id) ?? h.slug,
       priority: (steer.get(h.category_id)?.priority ?? 'normal') as 'boost' | 'normal' | 'hold',
       direction: steer.get(h.category_id)?.direction ?? '',
@@ -371,8 +371,12 @@ export const harnessService = {
     requireFounder(me, 'change harness policies');
     const parsed = EDITABLE_POLICIES[key].safeParse(value);
     if (!parsed.success) throw new ValidationError(`Invalid value for ${key}`, { field: 'value' });
+    if (key === 'classic.kick_off.on' && parsed.data === true && !(await harnessRepo.classicBar())) {
+      throw new ValidationError('The writing rules in use do not hold the editors\u2019 quality rules yet, so nothing written would get into Kick Off. Put the new rules in use first.', { field: 'value' });
+    }
     const ok = await harnessRepo.setPolicy(key, parsed.data);
     if (!ok) throw new ValidationError(`Unknown policy ${key}`, { field: 'key' });
+    healthCache.clear();
     return { key, value: parsed.data };
   },
 

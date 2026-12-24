@@ -110,7 +110,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   beforeEach(async () => {
     await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks WHERE game = 'bank'`; await db.sql`DELETE FROM harness.question_check_tests`;
     await db.sql`DELETE FROM campaign_quizzes WHERE slug = 'moon-league'`; await db.sql`DELETE FROM partner_content_pool`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
-    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid`;
+    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
     await db.sql`INSERT INTO categories (id, slug, name) VALUES (${CAT}::uuid, 'moon-league-check', ${db.sql.json(L('Moon League'))}) ON CONFLICT (id) DO NOTHING`;
     ids.length = 0;
     for (let n = 0; n < 12; n += 1) ids.push(await add(n));
@@ -465,8 +465,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       const [en, ka] = [{ en: 'Who won moon final 0?' }, { ka: 'ვინ მოიგო ფინალი მთვარეზე?' }];
       for (const i of [0, 2]) await correct(i, { ...en, ...ka });
       const first = await questionChecker.putBack(ids[0]!, 'Ada');
-      expect(first.left).toMatch(/^the old text is still there in Spanish, .*Arabic\. Kick Off does not play it until these are corrected too$/);
-      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/Correct these too$/);
+      expect(first.left).toMatch(/^the old text is still there in Spanish, .*Arabic\. The checkers read it again; put it back once more after that and Kick Off plays it too$/);
+      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/The checkers read it again$/);
       expect([await statusOf(ids[0]!), await statusOf(ids[2]!)]).toEqual(['published', 'published']);
       expect((await copyOf(pool)).enabled).toBe(false);
       expect(await persons(ids[0]!, ids[2]!, pool)).toEqual([]);
@@ -509,12 +509,47 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await questionChecker.putBack(ids[1]!, 'Ada')).left).toMatch(/another category/);
       expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/number question/);
       expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ANY(${[...pool, zs]}::text[])`).map((r) => r.enabled)).toEqual([false, false, false]);
-      const waiting = (await questionChecker.status()).doubts;
-      expect(waiting.map((d) => d.id).sort()).toEqual(ids.slice(0, 3).sort());
-      // Switched on by hand on the Kick Off page: nothing is left to do.
-      await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${zs}`;
-      expect((await questionChecker.status()).counts.doubts).toBe(2);
+      // Only the first can still come back: the others wait for nobody.
+      expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[0], partly: true }]);
+      // Its new words were taken as well: it stayed as it was, and with the first words again it comes back with these.
+      await correct(0, T('Who won moon final 0?'));
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt}', ${db.sql.json(T('Who won moon final 0?'))}) WHERE item_id = 'zq-another'`;
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/another live question has the same words/);
+      await correct(0, T('Who lost moon final 0?'));
+      expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
+      expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' } } });
       await repairer('active');
+    });
+
+    it('takes a corrected slip in the English for what it is once both checkers agree with all languages', async () => {
+      const pool = await whole(0);
+      await repairer('paused');
+      await off([ids[0]!]);
+      await correct(0, { en: 'Who really lost moon final 0?' });
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/^the old text is still there/);
+      const [q] = await db.sql<Array<{ prompt: Record<string, string> }>>`SELECT prompt FROM questions WHERE id = ${ids[0]!}::uuid`;
+      const hash = contentHash({ prompt: q!.prompt, options: OPTIONS.map(T), correctIndex: 1, category: { id: CAT } });
+      for (const checker of ['codex', 'claude']) await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('bank', ${ids[0]!}, ${checker}, ${hash}, 'ok', 'known') ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok'`;
+      expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
+      expect(await copyOf(pool)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who really lost moon final 0?' } } });
+      await repairer('active');
+    });
+
+    it('repairs a copy from the text it still has, and not one of a question that was moved', async () => {
+      const pool = [await whole(0), await whole(1)];
+      // Both were off before and published by hand since: the first with its Georgian corrected, the second in another category.
+      const [{ other }] = await db.sql<Array<{ other: string }>>`SELECT gen_random_uuid() AS other`;
+      for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
+        ${db.sql.json({ pool: [pool[i]], partner: [], category: i ? other : CAT, text: { prompt: T(`Who lost moon final ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
+      await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ANY(${pool}::text[])`;
+      await correct(0, { ka: 'სწორი' });
+      await repaired(2, (id, i) => fix(id, { question: { ...T(`Who lost moon final ${i}?`), ...(i ? {} : { ka: 'სწორი' }), fr: `Nouveau ${i}` }, answer: 'B' }));
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await last()).toMatchObject({ status: 'done', result: { repaired: 2, stayOff: 0 } });
+      expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', ka: 'სწორი', fr: 'Nouveau 0', es: 'Mejor 0' } } });
+      expect((await copyOf(pool[1]!)).enabled).toBe(false);
+      expect((await db.sql`SELECT message FROM harness.events WHERE message LIKE ${`%${ids[1]!}%another category%`}`)).toHaveLength(1);
+      expect((await questionChecker.status()).doubts).toEqual([]);
     });
 
     it('shows what was published by hand while something is still off, and leaves out one corrected since it was asked', async () => {

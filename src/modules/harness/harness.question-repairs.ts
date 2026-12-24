@@ -192,11 +192,25 @@ export function onCopy(copy: { prompt?: Text; options?: Text[] }, before: Pick<W
   return { prompt: prompt!, options };
 }
 
+/** What went off with a question: its Kick Off copies and partner games, and how it read and where it was then (the first time, while something is still off). */
+export interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string }
+export const isMoved = (off: OffWith | null, category: string): boolean => off?.category !== undefined && off.category !== category;
+
+/** Whether a copy that is still off can come back with a later correction. A number question made from the old text cannot, nor one of a question in another category now. */
+export const canFollow = (left: string[], moved: boolean, changed: boolean): boolean => !moved && left.some((id) => !changed || id.startsWith('zq-'));
+export const whyOff = (left: string[], moved: boolean, changed: boolean): string => (moved ? 'the question is in another category now'
+  : canFollow(left, moved, changed) ? 'a language is missing there, or another live question has the same words' : 'the number question was made from the old text');
+
+/** Notes what is still off, with the text it is about, so that the next try can bring it back; nothing left ends it. */
+export const noteLeft = (tx: Db, id: string, off: OffWith | null, left: string[]): Promise<unknown> => (left.length > 0
+  ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left, partner: [] } as never)}, doubts = 0 WHERE question_id = ${id}::uuid`
+  : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
+
 /**
  * Puts a question's new text on its Kick Off copies and plays them again. Returns the copies that are played: a number
  * question, one the game cannot read in every language, or one whose words another live question has (the database switches
- * it off again without a word) stays off. What was said of the old text goes: a pool file from before could load that text
- * again on it.
+ * it off again without a word) stays off, as it was. What was said of the old text goes: a pool file from before could
+ * load that text again on it.
  */
 export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wording, 'prompt' | 'options'>, now: Wording, note: (itemId: string, hash: string) => Promise<unknown>): Promise<string[]> {
   const back: string[] = [];
@@ -207,9 +221,10 @@ export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wordin
     if (languageGaps({ sentences: [text.prompt], options: text.options }).length > 0 || !zoneMcqPoolItemSchema.safeParse(payload).success) continue;
     const hash = contentHash(payload);
     const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
+    if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)} WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }
     await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
     await note(c.item_id, hash);
-    if (row!.enabled) back.push(c.item_id);
+    back.push(c.item_id);
   }
   return back;
 }
@@ -220,7 +235,7 @@ type Said = Array<{ checker: string; model: string | null } & Judged>;
  * them objects or cannot confirm it → it stays off. A question somebody touched since is left as it is.
  */
 export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said, roundId: string): Promise<'back' | 'failed' | 'gone'> {
-  const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: { pool: string[]; partner: Array<[string, string]> } | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
+  const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: OffWith | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
     SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at AS touched, p.payload
       FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id AND w.off_at IS NOT NULL
      WHERE r.id = ${repairId}::uuid AND r.state = 'proposed' AND q.status = 'archived' FOR NO KEY UPDATE OF r, q, p`;
@@ -240,7 +255,9 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
   await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = NULL, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
   await tx`UPDATE question_payloads SET payload = ${sql.json({ ...r.payload, options } as never)}, updated_at = now() WHERE question_id = ${r.question_id}::uuid`;
   // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks loadable).
-  const back = await renewCopies(tx, r.off_with.pool, r.before, r.after, async (itemId, hash) => {
+  // (It reads as the question did when it first went off, which a person may have corrected since.)
+  const moved = isMoved(r.off_with, r.category_id);
+  const back = moved ? [] : await renewCopies(tx, r.off_with.pool, r.off_with.text ?? r.before, r.after, async (itemId, hash) => {
     for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
       SELECT 'zone_match', ${itemId}, ${j.checker}, ${j.model}, ${hash}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
              to_char(cr.created_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"') || '-d' || replace(cr.id::text, '-', '')
@@ -248,9 +265,10 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
       ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = 'ok', how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = EXCLUDED.checked_at, review_run = EXCLUDED.review_run`;
   });
   const left = r.off_with.pool.filter((id) => !back.includes(id));
-  if (left.length > 0) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Question ${r.question_id} was repaired and is back, but its Kick Off copy stays off (${left.join(', ')}): look at it by hand`})`;
+  if (left.length > 0) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Question ${r.question_id} was repaired and is back, but ${left.join(', ')} stays off in Kick Off: ${whyOff(left, moved, true)}`})`;
   for (const [partner, game] of r.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${r.question_id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
-  await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0, asked_at = now(), seen_at = now() WHERE question_id = ${r.question_id}::uuid`;
+  await tx`UPDATE harness.question_watch SET doubts = 0, asked_at = now(), seen_at = now() WHERE question_id = ${r.question_id}::uuid`;
+  await noteLeft(tx, r.question_id, r.off_with, canFollow(left, moved, true) ? left : []);
   await tx`UPDATE harness.question_repairs SET state = 'back', decided_at = now() WHERE id = ${repairId}::uuid`;
   return 'back';
 }

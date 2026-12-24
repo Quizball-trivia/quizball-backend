@@ -4,7 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { TIMES, closeRepair, closedQuestion, decideRepair, dropRepairs, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, type Wording } from './harness.question-repairs.js';
+import { TIMES, canFollow, closeRepair, closedQuestion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -43,8 +43,6 @@ const ACTOR = 'Question Checker';
 interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number }
 /** What a round asked about one question: `test` marks a planted one (`id` is then the test's), `repair` a proposed text. */
 interface Given extends Asked { test?: boolean; seen?: string; repair?: string }
-/** What went off with a question, and how the question read then: what a person corrects is told apart by it. */
-interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string }
 interface Round { id: string; number: number; asked: Given[]; old: boolean }
 
 const order = (id: string, salt: string, size: number) => optionOrder(id, salt).filter((i) => i < size);
@@ -432,8 +430,10 @@ export const questionChecker = {
       if (!w.off_at && row.updated_at > w.seen_at) throw new ConflictError('It was changed since the checkers read it: they read it again first');
       const before = w.off_with?.text ?? q;
       const changed = contentHash({ ...before, category: q.category }) !== contentHash(q);
-      const behind = changed ? oldLanguages(before, q) : [];
-      const moved = w.off_with?.category !== undefined && w.off_with.category !== row.category_id;
+      // Both checkers read all its languages as they are now and agreed: only a slip in the English was corrected.
+      const [{ n: agreed }] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM content_checks WHERE game = ${GAME} AND item_id = ${id} AND verdict = 'ok' AND content_hash = ${contentHash(q)} AND checker = ANY(${CHECKERS.map((c) => c.checker)}::text[])`;
+      const behind = changed && agreed < CHECKERS.length ? oldLanguages(before, q) : [];
+      const moved = isMoved(w.off_with, row.category_id);
       const pool = w.off_with?.pool ?? [];
       const kept = (game: string, item: string, hash: string) => tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${game}, ${item}, 'person', ${hash}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
         ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok', note = EXCLUDED.note, checked_at = now()`;
@@ -454,15 +454,10 @@ export const questionChecker = {
       }
       const off = pool.filter((item) => copies.some((c) => c.item_id === item && !c.enabled));
       const languages = behind.map((l) => new Intl.DisplayNames(['en'], { type: 'language' }).of(l) ?? l).join(', ');
-      const why = behind.length > 0 ? `the old text is still there in ${languages}. ${off.length > 0 ? 'Kick Off does not play it until these are corrected too' : 'Correct these too'}`
-        : off.length === 0 ? null
-          : moved ? 'it is in another category now, and its Kick Off copy has to be moved there by hand'
-            : changed && off.some((item) => item.startsWith('zs-')) ? 'the number question made from it stays off in Kick Off and has to be corrected by hand'
-              : 'Kick Off does not play it: a language is missing there, or another live question has the same words';
-      if (why) await say(tx, 'warn', `${by} put question ${id} back, but ${why}${off.length > 0 ? ` (${off.join(', ')} stays off)` : ''}`);
-      // What is still off stays noted, with the text it is about: the next try, or the checkers' next repair, brings it back.
-      if (off.length > 0) await tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...w.off_with, pool: off, partner: [] } as never)}, doubts = 0 WHERE question_id = ${id}::uuid`;
-      else await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`;
+      const why = behind.length > 0 ? `the old text is still there in ${languages}. The checkers read it again${off.length > 0 ? '; put it back once more after that and Kick Off plays it too' : ''}`
+        : off.length > 0 ? `it stays off in Kick Off: ${whyOff(off, moved, changed)}` : null;
+      if (why) await say(tx, 'warn', `${by} put question ${id} back, but ${why}${off.length > 0 ? ` (${off.join(', ')})` : ''}`);
+      await noteLeft(tx, id, w.off_with, behind.length > 0 || canFollow(off, moved, changed) ? off : []);
       return why;
     });
     zoneCategoryCatalog.forget();

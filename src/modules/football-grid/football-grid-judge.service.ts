@@ -10,11 +10,13 @@ import {
   normalizeFootballGridAnswer,
   resolveFootballGridAnswer,
   FootballGridNameIndex,
+  FootballGridSharedSpellings,
   type FootballGridNameUniverse,
   type FootballGridPlayerNameRecord,
 } from './football-grid.answer-resolver.js';
 import {
   footballGridEligibilityRepo,
+  type FootballGridJudgeCellRow,
   type FootballGridJudgeRollout,
   type FootballGridJudgeSurface,
 } from './football-grid-eligibility.repo.js';
@@ -48,7 +50,12 @@ interface VersionData {
   canonicalOf: Map<string, string>;
   /** How well known each footballer is (see resolveFootballGridAnswer). */
   renown: Map<string, number>;
+  /** The footballers of the boards judged so far: every board shares their names and spellings. */
+  people: Map<string, SharedPerson>;
+  spellings: FootballGridSharedSpellings;
 }
+
+type SharedPerson = Required<FootballGridPlayerNameRecord> & { imageUrl: string | null };
 
 /** One board judged under one version: the same shape every surface (online, bot, choice, solo, daily) reads. */
 export interface FootballGridJudgedBoard {
@@ -151,7 +158,7 @@ async function loadVersionData(versionId: string): Promise<VersionData> {
     footballGridEligibilityRepo.getPlayerIdentities(versionId), footballGridEligibilityRepo.getRenown(versionId),
   ]);
   logger.info({ versionId, indexMs, maxIndexSliceMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
-  return { aliasesByPlayer, namesakes, universe, canonicalOf, renown };
+  return { aliasesByPlayer, namesakes, universe, canonicalOf, renown, people: new Map(), spellings: new FootballGridSharedSpellings(aliasesByPlayer) };
 }
 
 async function assertServable(versionId: string): Promise<void> {
@@ -159,14 +166,25 @@ async function assertServable(versionId: string): Promise<void> {
   if (status !== 'ready' && status !== 'active') throw new FootballGridJudgeUnavailableError(`version ${status ?? 'missing'}`);
 }
 
-function cellPlayers(rows: Awaited<ReturnType<typeof footballGridEligibilityRepo.getBoardCells>>): Map<number, FootballGridBoardPlayer[]> {
+function cellPlayers(rows: Array<{ cellIndex: number; person: Omit<FootballGridJudgeCellRow, 'cellIndex'> }>): Map<number, FootballGridBoardPlayer[]> {
   const boardPlayers = new Map<number, FootballGridBoardPlayer[]>();
-  for (const row of rows) {
-    const shown = boardPlayers.get(row.cellIndex) ?? [];
-    shown.push({ cellIndex: row.cellIndex, playerId: row.playerId, name: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr, imageUrl: row.imageUrl });
-    boardPlayers.set(row.cellIndex, shown);
+  for (const { cellIndex, person } of rows) {
+    const shown = boardPlayers.get(cellIndex) ?? [];
+    shown.push({ cellIndex, playerId: person.playerId, name: person.nameEn, nameKa: person.nameKa, nameRu: person.nameRu, nameEl: person.nameEl, nameAr: person.nameAr, imageUrl: person.imageUrl });
+    boardPlayers.set(cellIndex, shown);
   }
   return boardPlayers;
+}
+
+/** One record per footballer for all boards; a new one only when his names or picture changed since. */
+function sharedPerson(people: Map<string, SharedPerson>, row: FootballGridJudgeCellRow): SharedPerson {
+  const known = people.get(row.playerId);
+  const nameAr = row.nameAr ?? null;
+  if (known && known.nameEn === row.nameEn && known.nameKa === row.nameKa && known.nameRu === row.nameRu && known.nameEl === row.nameEl
+    && known.nameAr === nameAr && known.imageUrl === row.imageUrl) return known;
+  const person = { playerId: row.playerId, nameEn: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr, imageUrl: row.imageUrl };
+  people.set(row.playerId, person);
+  return person;
 }
 
 async function loadJudgedBoard(boardId: string, versionId: string): Promise<FootballGridJudgedBoard> {
@@ -178,31 +196,35 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) {
     throw new FootballGridJudgeUnavailableError('board criteria not bound by version');
   }
-  const [data, rows] = await Promise.all([
+  const [data, cells] = await Promise.all([
     versionData(versionId),
     footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]),
   ]);
   const validPlayerIdsByCell = new Map<number, string[]>();
-  const playerNamesById = new Map<string, PlayerNames>();
-  for (const row of rows) {
-    const cell = validPlayerIdsByCell.get(row.cellIndex) ?? [];
-    cell.push(row.playerId);
-    validPlayerIdsByCell.set(row.cellIndex, cell);
-    playerNamesById.set(row.playerId, { nameEn: row.nameEn, nameKa: row.nameKa, nameRu: row.nameRu, nameEl: row.nameEl, nameAr: row.nameAr });
+  const playerNamesById = new Map<string, SharedPerson>();
+  const rows = cells.map((row) => ({ cellIndex: row.cellIndex, person: sharedPerson(data.people, row) }));
+  for (const { cellIndex, person } of rows) {
+    const cell = validPlayerIdsByCell.get(cellIndex) ?? [];
+    cell.push(person.playerId);
+    validPlayerIdsByCell.set(cellIndex, cell);
+    playerNamesById.set(person.playerId, person);
   }
   const boardPlayers = cellPlayers(rows);
   const boardPlayerIds = [...playerNamesById.keys()];
+  const boardPlayerNames = [...playerNamesById.values()];
+  const aliases = boardPlayerIds.flatMap((playerId) => data.aliasesByPlayer.get(playerId) ?? []);
+  await data.spellings.prepare(aliases, boardPlayerNames);
   const checksum = createHash('sha256')
     .update(JSON.stringify([versionId, boardId, [...validPlayerIdsByCell.entries()].sort((a, b) => a[0] - b[0])]))
     .digest('hex').slice(0, 32);
   return {
     boardId,
     judgeVersionId: versionId,
-    aliases: boardPlayerIds.flatMap((playerId) => data.aliasesByPlayer.get(playerId) ?? []),
+    aliases,
     validPlayerIdsByCell,
     boardPlayerIds,
     playerNamesById,
-    boardPlayerNames: [...playerNamesById].map(([playerId, names]) => ({ playerId, ...names })),
+    boardPlayerNames,
     universe: data.universe,
     boardPlayers,
     checksum,
@@ -260,10 +282,6 @@ export async function footballGridJudgeAnswer(
     validPlayerIds: cellPlayerIds,
     boardPlayerIds: content.boardPlayerIds,
     usedPlayerIds: used,
-    validPlayerNames: cellPlayerIds.flatMap((playerId) => {
-      const names = content.playerNamesById.get(playerId);
-      return names ? [{ playerId, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];
-    }),
     boardPlayerNames: content.boardPlayerNames,
     universe,
     renown: content.renown,
@@ -305,7 +323,8 @@ export const footballGridJudge = {
     if (!await footballGridEligibilityRepo.isBoardCertified(boardId, versionId)) return null;
     const bindings = await footballGridEligibilityRepo.getBoardBindings(boardId, versionId);
     if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) return null;
-    return cellPlayers(await footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]));
+    const cells = await footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]);
+    return cellPlayers(cells.map((row) => ({ cellIndex: row.cellIndex, person: row })));
   },
 
   /**
@@ -338,10 +357,6 @@ export const footballGridJudge = {
       validPlayerIds: cellPlayerIds,
       boardPlayerIds: board.boardPlayerIds,
       usedPlayerIds,
-      validPlayerNames: cellPlayerIds.flatMap((playerId) => {
-        const names = board.playerNamesById.get(playerId);
-        return names ? [{ playerId, ...names }] : [];
-      }),
       boardPlayerNames: board.boardPlayerNames,
       universe: board.universe,
       renown: board.renown,

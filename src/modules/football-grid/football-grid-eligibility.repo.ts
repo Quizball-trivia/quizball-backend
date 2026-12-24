@@ -190,14 +190,17 @@ export const footballGridEligibilityRepo = {
   },
 
   /**
-   * How well known each footballer of a version is: how many facts (clubs, trophies, teammates…) it holds of him, and
-   * never little known when he was once valued as a star (a young one has few facts yet).
+   * How well known each footballer of a version is: how many facts (clubs, trophies, teammates…) it holds of him, never
+   * more than little known when the version says he is, and never little known when he was once valued as a star (a young
+   * one has few facts yet).
    */
   async getRenown(versionId: string): Promise<Map<string, number>> {
     const rows = await sql<Array<{ id: string; renown: number }>>`
       SELECT coalesce(facts.id, star.id) AS id, greatest(coalesce(facts.n, 0), CASE WHEN star.id IS NULL THEN 0 ELSE ${LITTLE_KNOWN + 1}::int END) AS renown
-        FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
-               WHERE judge_version_id = ${versionId} GROUP BY football_player_id) facts
+        FROM (SELECT held.id, CASE WHEN jp.rank_score < 0 THEN least(held.n, ${LITTLE_KNOWN}::int) ELSE held.n END AS n
+                FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
+                       WHERE judge_version_id = ${versionId} GROUP BY football_player_id) held
+                LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = ${versionId} AND jp.football_player_id = held.id) facts
         FULL JOIN (SELECT id FROM football_players WHERE peak_value_eur >= ${STAR_VALUE_EUR}) star ON star.id = facts.id
     `;
     return new Map(rows.map((row) => [row.id, row.renown]));

@@ -1254,6 +1254,24 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     }
   });
 
+  it('one the version calls little known stays so, however many facts it holds of him', async (context) => {
+    if (!ready(context)) return;
+    const id = playerOf(0, 0);
+    const [ranked] = await db<Array<{ rank: number }>>`SELECT rank_score AS rank FROM football_grid_judge_players WHERE judge_version_id = ${factVersion} AND football_player_id = ${id}`;
+    const [{ facts }] = await db<Array<{ facts: number }>>`SELECT count(*)::int AS facts FROM football_grid_criterion_players WHERE judge_version_id = ${factVersion} AND football_player_id = ${id}`;
+    const setRank = (rank: number) => db.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE football_grid_judge_players SET rank_score = ${rank} WHERE judge_version_id = ${factVersion} AND football_player_id = ${id}`;
+    });
+    try {
+      expect((await m.eligibility.getRenown(factVersion)).get(id)).toBe(facts);
+      await setRank(-1);
+      expect((await m.eligibility.getRenown(factVersion)).get(id)).toBe(Math.min(facts, 10));
+    } finally {
+      await setRank(ranked.rank);
+    }
+  });
+
   it('reads stub ids sent by a same-phone game as the canonical record', async (context) => {
     if (!ready(context)) return;
     const real = playerOf(0, 0);

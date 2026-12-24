@@ -3,7 +3,15 @@ import { cleanText, isUuidShaped, normalizePath } from '../../core/analytics/fir
 
 const JWT = /\beyJ[\w-]{4,}\.[\w-]+(?:\.[\w-]*)?/g;
 const BEARER = /\b(bearer)\s+[\w.~+/-]+=*/gi;
-const NAMED_SECRET = /\b((?:access|refresh|auth|id)?[_-]?token|password|passwd|secret|api[_-]?key|authorization)(["']?\s*[=:]\s*["']?)(?!<)[^\s"',;&)}]+/gi;
+/**
+ * What follows a name like "password", spaces and all, for a password may hold some: to the closing quote (which can itself
+ * be escaped), or without quotes to the end of the line or the next field.
+ */
+const NAMED_SECRET = new RegExp(
+  '(?<![\\w-])([\\w-]{0,40}?(?:token|password|passwd|passphrase|secret|api[_ -]?key|authorization|credentials?)\\\\*["\']?\\s{0,9}[=:]\\s{0,9})'
+  + '(?:(\\\\+)(["\'])[^\\n]*?(?:(?<!\\\\)\\2\\3|$)|(["\'`])(?:\\\\.|(?!\\4)[^\\\\\\n])*(?:\\4|$)|(?!<token>(?:$|[\\s,;&)}\\]]))(?:[^\\s,;&)}\\]]|[^\\S\\n]+(?=\\S)|[,;](?=\\S))+)',
+  'gim',
+);
 const EMAIL = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}/g;
 const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 const URL_LOGIN = /(https?:\/\/)[^\s/@]{1,200}@/gi;
@@ -34,7 +42,7 @@ export function scrubSecrets(value: string): string {
     .replace(QUERY, (match, path: string) => path + (/(?::\d+){1,2}$/.exec(match)?.[0] ?? ''))
     .replace(JWT, '<token>')
     .replace(BEARER, '$1 <token>')
-    .replace(NAMED_SECRET, '$1$2<token>')
+    .replace(NAMED_SECRET, (_, name: string, slash = '', quote = '', plain = '') => `${name}${slash}${quote}${plain}<token>${slash}${quote}${plain}`)
     .replace(EMAIL, (match) => (SOURCE_FILE.test(match) ? match : '<email>'))
     .replace(HEX_SECRET, '<token>')
     .replace(LONG_WORD, (word) => (looksRandom(word) ? '<token>' : word))

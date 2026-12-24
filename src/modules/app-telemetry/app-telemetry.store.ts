@@ -25,11 +25,16 @@ const loginKey = (login: { provider: string; subject: string }) => `${login.prov
 async function accounts(tx: Db, batches: BatchRow[]): Promise<Map<string, string>> {
   const logins = [...new Map(batches.flatMap((b) => (b.login ? [[loginKey(b.login), b.login] as const] : []))).values()];
   if (logins.length === 0) return new Map();
-  const rows = await tx<{ provider: string; subject: string; user_id: string }[]>`
-    SELECT i.provider, i.subject, i.user_id
+  // The deletion of an account takes this lock alone and then clears what is stored (app_telemetry_on_account_deleted):
+  // with the lock, what is written here is seen by it; without it, the account is going and gets nothing more.
+  const rows = await tx<{ provider: string; subject: string; user_id: string; held: boolean }[]>`
+    SELECT i.provider, i.subject, i.user_id, pg_try_advisory_xact_lock_shared(hashtextextended('app-telemetry-user:' || i.user_id, 0)) AS held
       FROM jsonb_to_recordset(${tx.json(logins as never)}) AS l(provider text, subject text)
       JOIN user_identities i ON i.provider = l.provider AND i.subject = l.subject`;
-  return new Map(rows.map((r) => [loginKey(r), r.user_id]));
+  if (rows.length === 0) return new Map();
+  const live = new Set((await tx<{ id: string }[]>`
+    SELECT id FROM users WHERE id = ANY(${rows.filter((r) => r.held).map((r) => r.user_id)}::uuid[]) AND NOT is_deleted`).map((r) => r.id));
+  return new Map(rows.filter((r) => live.has(r.user_id)).map((r) => [loginKey(r), r.user_id]));
 }
 
 /**
@@ -58,17 +63,19 @@ async function ownersOf(tx: Db, ids: string[]): Promise<Map<string, Owner>> {
   return new Map(rows.map(({ id, ...owner }) => [id, owner]));
 }
 
-async function screensBefore(tx: Db, batches: BatchRow[]): Promise<Map<string, string>> {
+interface ScreenAt { seq: number; screen: string }
+
+async function screensBefore(tx: Db, batches: BatchRow[]): Promise<Map<string, ScreenAt>> {
   const keys = batches.filter((b) => b.seq > 0).map((b) => ({ session_id: b.session.id, seq: b.seq }));
   if (keys.length === 0) return new Map();
-  const rows = await tx<{ session_id: string; seq: number; last_screen: string }[]>`
-    SELECT b.session_id, b.seq, p.last_screen
+  const rows = await tx<{ session_id: string; seq: number; last_screen: string; last_seq: number }[]>`
+    SELECT b.session_id, b.seq, p.last_screen, p.last_seq
       FROM jsonb_to_recordset(${tx.json(keys)}) AS b(session_id uuid, seq int)
       CROSS JOIN LATERAL (
-        SELECT s.last_screen FROM analytics.app_steps s
+        SELECT s.last_screen, s.seq AS last_seq FROM analytics.app_steps s
          WHERE s.session_id = b.session_id AND s.seq < b.seq AND s.last_screen IS NOT NULL
          ORDER BY s.seq DESC LIMIT 1) p`;
-  return new Map(rows.map((r) => [`${r.session_id}:${r.seq}`, r.last_screen]));
+  return new Map(rows.map((r) => [`${r.session_id}:${r.seq}`, { seq: r.last_seq, screen: r.last_screen }]));
 }
 
 async function insertProblems(tx: Db, problems: ProblemRow[]): Promise<Set<string>> {
@@ -206,13 +213,15 @@ export async function storeBatches(input: BatchRow[]): Promise<void> {
 
     const known = await step(() => screensBefore(tx, batches));
     const screenBefore = new Map<BatchRow, string | null>();
-    let previous: { session: string; screen: string | null } | null = null;
+    let previous: { session: string; at: ScreenAt } | null = null;
     const steps = batches.map((batch) => {
-      const sameSession: { screen: string | null } | null = previous?.session === batch.session.id ? previous : null;
-      const start = sameSession?.screen ?? known.get(`${batch.session.id}:${batch.seq}`) ?? null;
+      // The nearest batch before this one, be it in this flush or stored already.
+      const stored = known.get(`${batch.session.id}:${batch.seq}`);
+      const here: ScreenAt | null = previous?.session === batch.session.id ? previous.at : null;
+      const start = (here && here.seq >= (stored?.seq ?? -1) ? here : stored)?.screen ?? null;
       screenBefore.set(batch, start);
       const end = lastScreen(batch.steps, start);
-      previous = { session: batch.session.id, screen: end };
+      if (end !== null) previous = { session: batch.session.id, at: { seq: batch.seq, screen: end } };
       return { session_id: batch.session.id, seq: batch.seq, steps: batch.steps, step_count: batch.steps.length, last_screen: end };
     });
     const inserted = steps.length === 0 ? [] : await step(() => tx<{ session_id: string; seq: number }[]>`

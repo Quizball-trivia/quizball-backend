@@ -16,6 +16,8 @@ export const OTHER = 'other';
 /** What one process adds to the counts of a day: names of screens and buttons, and versions; again the rest is OTHER. */
 export const MAX_NAMES_PER_DAY = 3_000;
 export const MAX_VERSIONS_PER_DAY = 50;
+/** Rows of counts one process touches in a day: a name counts again for every hour, version and kind it is seen with. */
+export const MAX_COUNT_ROWS_PER_DAY = 50_000;
 const UNKNOWN_VERSION = 'unknown';
 
 export interface ProblemRow {
@@ -69,7 +71,7 @@ export function buildBatch(
     id: phone.id, install: phone.install, user_id: null, platform: phone.platform, os: phone.os, model: phone.model,
     memory_mb: phone.memoryMb, app_version: phone.appVersion || UNKNOWN_VERSION, build: phone.build, update_id: phone.update, locale: phone.locale,
     graphics: phone.graphics, test: phone.test, country: context.country,
-    started_at: new Date(started).toISOString(), last_at: new Date(Math.min(started + lastMs, context.receivedAt)).toISOString(),
+    started_at: new Date(started).toISOString(), last_at: new Date(clampAppTime(phone.started + lastMs, context.receivedAt)).toISOString(),
     last_seq: input.seq, screens: 0, taps: 0, dead_taps: 0, angry_taps: 0, events: 0, problems: 0, crashed: false,
   };
   for (const step of input.steps) {
@@ -162,6 +164,7 @@ export class DailyNames {
   private day = 0;
   private readonly names = new Set<string>();
   private readonly versions = new Set<string>();
+  private readonly rows = new Set<string>();
 
   private allow(held: Set<string>, value: string, max: number, now: number): boolean {
     const day = georgiaDayOf(now);
@@ -169,6 +172,7 @@ export class DailyNames {
       this.day = day;
       this.names.clear();
       this.versions.clear();
+      this.rows.clear();
     }
     if (held.has(value)) return true;
     if (held.size >= max) return false;
@@ -178,6 +182,10 @@ export class DailyNames {
 
   name(screen: string, name: string, now = Date.now()): boolean {
     return this.allow(this.names, `${screen}\u0001${name}`, MAX_NAMES_PER_DAY, now);
+  }
+
+  row(key: string, now = Date.now()): boolean {
+    return this.allow(this.rows, key, MAX_COUNT_ROWS_PER_DAY, now);
   }
 
   version(version: string, now = Date.now()): boolean {
@@ -192,11 +200,14 @@ export class Counts {
   constructor(private readonly names = new DailyNames()) {}
 
   private add(kind: string, ms: number, session: Pick<SessionRow, 'platform' | 'app_version' | 'test'>, screenName: string, label: string): void {
-    const [screen, name] = this.names.name(screenName, label) ? [screenName, label] : [OTHER, kind === 't' ? OTHER : ''];
-    const version = this.names.version(session.app_version) ? session.app_version : OTHER;
+    const rest = [OTHER, kind === 't' ? OTHER : ''] as const;
+    const wanted = this.names.name(screenName, label) ? [screenName, label] as const : rest;
+    const known = this.names.version(session.app_version) ? session.app_version : OTHER;
     for (const bucket of kind === 't' ? ['d'] as const : ['d', 'h'] as const) {
       const at = new Date(bucket === 'h' ? hourOf(ms) : georgiaDayOf(ms)).toISOString();
-      const key = [bucket, kind, at, session.platform, version, session.test, screen, name].join('\u0001');
+      const keyOf = (version: string, [screen, name]: readonly [string, string]) => [bucket, kind, at, session.platform, version, session.test, screen, name].join('\u0001');
+      const [version, [screen, name]] = this.names.row(keyOf(known, wanted)) ? [known, wanted] : [OTHER, rest];
+      const key = keyOf(version, [screen, name]);
       const row = this.rows.get(key);
       if (row) row.n += 1;
       else this.rows.set(key, { bucket, kind, at, platform: session.platform, app_version: version, test: session.test, screen, name, n: 1 });

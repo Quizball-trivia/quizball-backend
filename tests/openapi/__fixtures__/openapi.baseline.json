@@ -23748,9 +23748,20 @@
     },
     "/api/v1/internal/ops/app-health-alerts": {
       "get": {
-        "summary": "App alerts due now, for the monitor that sends them (x-ops-report-token)",
+        "summary": "App alerts due now, for the monitor that sends them",
         "tags": [
           "Ops"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The shared ops secret"
+            },
+            "required": true,
+            "name": "x-ops-report-token",
+            "in": "header"
+          }
         ],
         "responses": {
           "200": {

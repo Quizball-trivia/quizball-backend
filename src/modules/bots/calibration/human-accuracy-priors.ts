@@ -3,8 +3,8 @@
  *
  * SOURCE: production, human players only, after every question was tagged again
  * (2026-12-24): 1.0 million answers to 5,269 questions with 50+ answers each,
- * grouped by the tag a question gets WITHOUT its own answers, because these
- * numbers are only used for questions nobody has answered yet. Re-measure the
+ * grouped by the tag a question gets without looking at its own answers, since
+ * these numbers mostly stand in where question_stats has none. Re-measure the
  * same way when the tags change.
  *
  * Why: without fresh question_stats the accuracy backoff lands on

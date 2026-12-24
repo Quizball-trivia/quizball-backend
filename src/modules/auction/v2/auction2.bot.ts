@@ -2,6 +2,7 @@ import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
 import { attackPower, defencePower } from '../../draft/draft.rules.js';
 import {
+  type Auction2Reaction,
   AUCTION2_BID_STEP,
   AUCTION2_DEFAULT_RATING,
   AUCTION2_FORMATIONS,
@@ -514,4 +515,42 @@ export function botTalkTactic(seed: string, seat: AuctionPlayer, lost: boolean, 
     }
   }
   return current;
+}
+
+// ── In the room: reactions ───────────────────────────────────────────────────
+
+/** What a sale looks like next to the going rate: a rating point above a minimum-price player costs about POINT_PRICE. */
+export function saleVerdict(rating: number, price: number): 'steal' | 'fair' | 'overpaid' {
+  const expected = AUCTION2_MIN_PLAYER_COST + Math.max(0, rating - REPLACEMENT_RATING) * POINT_PRICE;
+  if (price <= expected * 0.6 && expected - price >= 6 * AUCTION2_BID_STEP) return 'steal';
+  if (price >= expected * 1.5 && price - expected >= 6 * AUCTION2_BID_STEP) return 'overpaid';
+  return 'fair';
+}
+
+/**
+ * What a bot seat sends to the room when the hammer falls, if anything. Most sales pass without a word: a manager
+ * reacts to what is worth reacting to (a star, a steal, somebody overpaying, being beaten to a player), a talkative
+ * one more often than a quiet one, and never two of the same lot's reactions from one seat.
+ */
+export function botReaction(state: Auction2MatchState, seat: AuctionPlayer): { kind: Auction2Reaction; delayMs: number } | null {
+  const lot = state.currentLot;
+  if (!seat.isBot || seat.forfeited || !lot || lot.resolution !== 'sold' || lot.positionGroup === 'MGR') return null;
+  const rating = lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
+  const verdict = saleVerdict(rating, lot.winningBid);
+  const self = String(seat.botProfile?.personalitySeed ?? seat.displayName);
+  // Some managers hardly ever react; a few do at every chance.
+  const chatty = 0.35 + 0.65 * botUnit('character', self, 'chatty');
+  const roll = botUnit(state.matchId, seat.seatId, lot.lotId, 'react');
+  const which = botUnit(state.matchId, seat.seatId, lot.lotId, 'react-kind');
+  const won = lot.winnerSeatId === seat.seatId;
+  const fought = lot.bids.some((bid) => bid.seatId === seat.seatId);
+  const options: [Auction2Reaction, number][] = won
+    ? (rating >= 90 ? [['fire', 0.4]] : verdict === 'steal' ? [['fire', 0.25]] : [])
+    : verdict === 'overpaid' ? [[which < 0.6 ? 'overpaid' : 'laugh', fought ? 0.5 : 0.3]]
+      : verdict === 'steal' ? [[which < 0.65 ? 'steal' : 'shock', fought ? 0.2 : 0.35]]
+        : rating >= 92 ? [[fought ? 'shock' : 'applause', 0.22]]
+          : [];
+  const [kind, chance] = options[0] ?? [null, 0];
+  if (!kind || roll >= chance * chatty) return null;
+  return { kind, delayMs: 450 + Math.round(1_100 * botUnit(state.matchId, seat.seatId, lot.lotId, 'react-delay')) };
 }

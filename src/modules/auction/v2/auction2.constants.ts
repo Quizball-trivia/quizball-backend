@@ -21,6 +21,15 @@ export const AUCTION2_BID_STEP = 1_000_000;
 export const AUCTION2_BID_CLOCK_MS = 10_000;
 /** Ranked: once a lot has a bid, every accepted bid gives the table this much (owner 2026-12-20), not the full opening clock. */
 export const AUCTION2_RAISE_CLOCK_MS = 6_000;
+/** Ranked: the clock once only two managers are still in the lot (the leader and one rival): a duel needs less time to answer. */
+export const AUCTION2_DUEL_CLOCK_MS = 4_000;
+/** A manager whose connection is gone does not hold a lot up: his seat folds this soon after the lot opens (or after he drops). */
+export const AUCTION2_AWAY_FOLD_MS = 1_500;
+/** The presets a manager can send to the room. */
+export const AUCTION2_REACTIONS = ['applause', 'laugh', 'shock', 'fire', 'overpaid', 'steal'] as const;
+export type Auction2Reaction = (typeof AUCTION2_REACTIONS)[number];
+/** One reaction per manager in this long. */
+export const AUCTION2_REACTION_EVERY_MS = 2_000;
 /** A squad slot nobody could be bought for plays as a youth player. */
 export const AUCTION2_ACADEMY_RATING = 55;
 /** Used when a card reaches a match without a rating (content gap, never the norm). */
@@ -32,7 +41,7 @@ export const AUCTION2_POINTS = { win: 3, draw: 1 } as const;
 export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
 
 /** How long a settled lot stays on screen (rating reveal for a sale) before the next one opens. */
-export const AUCTION2_LOT_RESULT_MS = { sold: 3_500, assigned: 3_000, unsold: 2_500 } as const;
+export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 1_800 } as const;
 
 /** Breathing room between "match found" and the first lot. */
 export const AUCTION2_FIRST_LOT_DELAY_MS = 5_000;
@@ -42,65 +51,112 @@ export const AUCTION2_FIRST_LOT_DELAY_MS = 5_000;
  * to this timetable, measured from `tournamentStartedAt`. Each manager watches
  * his own game of a matchday on the pitch; everyone watches the final. The
  * match closes (rewards, history) when the timetable ends.
+ *
+ * A match writes the timetable it started its league with into its own state (`timeline`), so a deploy that changes
+ * these numbers never moves a league that is already being shown.
  */
-export const AUCTION2_TOURNAMENT_TIMELINE = {
+export interface Auction2Timeline {
   /** The finished squads side by side, then (its last `marketMs`) the market report: the steals and the flops. */
+  introMs: number;
+  marketMs: number;
+  /** One league matchday: ninety minutes on the pitch. */
+  matchdayMs: number;
+  /** The league table after each matchday. */
+  tableMs: number;
+  /** The team talk: from this matchday's table on, before every match still to come (the final too), the managers may change their tactic. */
+  changeAfterMatchday: number;
+  /** A talk after every matchday from there on, not only that one. */
+  changeEvery: boolean;
+  /** How long each talk stays open. */
+  changeMs: number;
+  /** The January transfer window: the talk between the two rounds of a home-and-away league lasts this long instead. */
+  transferMs: number;
+  /** Both semi-finals at once (five or six managers): each manager watches his own, like a matchday. */
+  semiMs: number;
+  /** The final. */
+  finalMs: number;
+  /** Added only when the final goes to penalties. */
+  shootoutMs: number;
+  /** Champion, player of the tournament, top scorer, golden glove: how long they are shown before the match closes. */
+  awardsMs: number;
+}
+
+/**
+ * Since 2026-12-24: the team talk is 10 s (7 was too short to read the opponent and choose), and the match closes as
+ * soon as the final is over, so the closing screen has its buttons and its rewards at once (it used to hold 14 s).
+ */
+export const AUCTION2_TOURNAMENT_TIMELINE: Auction2Timeline = {
   introMs: 26_000,
   marketMs: 12_000,
-  /** One league matchday: ninety minutes on the pitch. */
   matchdayMs: 40_000,
-  /** The league table after each matchday. */
   tableMs: 7_000,
-  /** The team talk: from this matchday's table on, before every match still to come (the final too), the managers may change their tactic. */
   changeAfterMatchday: 1,
-  /** A talk after every matchday from there on, not only that one. */
   changeEvery: true,
-  /** How long each talk stays open. */
-  changeMs: 7_000,
-  /** The January transfer window: the talk between the two rounds of a home-and-away league lasts this long instead. */
+  changeMs: 10_000,
   transferMs: 30_000,
-  /** Both semi-finals at once (five or six managers): each manager watches his own, like a matchday. */
   semiMs: 40_000,
-  /** The final. */
   finalMs: 60_000,
-  /** Added only when the final goes to penalties. */
   shootoutMs: 40_000,
-  /** Champion, player of the tournament, top scorer, golden glove. */
-  awardsMs: 14_000,
-} as const;
+  awardsMs: 0,
+};
+
+/** The timetable of a league that started before timetables were written into the match (before 2026-12-24). */
+export const AUCTION2_TIMELINE_LEGACY: Auction2Timeline = { ...AUCTION2_TOURNAMENT_TIMELINE, changeMs: 7_000, awardsMs: 14_000 };
+
+/** The timetable a match's league runs on: its own; the old one for a league that started without; today's before the league. */
+export function auction2TimelineOf(state: { timeline?: Auction2Timeline; tournamentStartedAt?: string | null }): Auction2Timeline {
+  return state.timeline ?? (state.tournamentStartedAt ? AUCTION2_TIMELINE_LEGACY : AUCTION2_TOURNAMENT_TIMELINE);
+}
 
 /** What the transfer window adds to the talk it replaces (none when the league has no window). */
-const transferExtraMs = (transferAfter: number | null | undefined): number => (
-  transferAfter ? AUCTION2_TOURNAMENT_TIMELINE.transferMs - AUCTION2_TOURNAMENT_TIMELINE.changeMs : 0
+const transferExtraMs = (transferAfter: number | null | undefined, t: Auction2Timeline): number => (
+  transferAfter ? t.transferMs - t.changeMs : 0
 );
 
 /**
  * Start of the replay to the end of the awards. `transferAfter`: the matchday whose talk is the transfer window
  * (auction2TransferMatchday), or null.
  */
-export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null, semis = false, semisOnPenalties = false): number {
-  const t = AUCTION2_TOURNAMENT_TIMELINE;
+export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null, semis = false, semisOnPenalties = false, t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE): number {
   // A semi-final level after ninety minutes has its shootout played out (both at once) before the final.
-  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays) * t.changeMs
+  return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays, t) * t.changeMs
     + (semis ? t.semiMs + (semisOnPenalties ? t.shootoutMs : 0) : 0) + t.finalMs
-    + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs + transferExtraMs(transferAfter);
+    + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs + transferExtraMs(transferAfter, t);
 }
 
 /** How many team talks a league of this many matchdays has: one after every matchday's table from the first one named. */
-export function auction2ChangeWindows(leagueMatchdays: number): number {
-  return Math.max(0, leagueMatchdays - AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday + 1);
+export function auction2ChangeWindows(leagueMatchdays: number, t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE): number {
+  return Math.max(0, leagueMatchdays - t.changeAfterMatchday + 1);
 }
 
 /** When the talk after this matchday's table opens and closes, in milliseconds after the replay started. */
 export function auction2ChangeWindowMs(
   matchday: number = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday,
-  transferAfter: number | null = null
+  transferAfter: number | null = null,
+  t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE
 ): { opensMs: number; closesMs: number } {
-  const t = AUCTION2_TOURNAMENT_TIMELINE;
   // A talk after the transfer window opens that much later; the window itself stays open longer.
   const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * matchday + t.changeMs * (matchday - t.changeAfterMatchday)
-    + (transferAfter && matchday > transferAfter ? transferExtraMs(transferAfter) : 0);
+    + (transferAfter && matchday > transferAfter ? transferExtraMs(transferAfter, t) : 0);
   return { opensMs, closesMs: opensMs + (transferAfter === matchday ? t.transferMs : t.changeMs) };
+}
+
+/**
+ * Where the replay stands when the screens are sent ahead (a fast forward everyone agreed to), in milliseconds after
+ * its start: the end of the squads and market report, the table after the last league matchday, and the closing screen.
+ */
+export function auction2StageStartMs(
+  stage: 'matchday1' | 'lastTable' | 'end',
+  leagueMatchdays: number,
+  options: { finalOnPenalties?: boolean; transferAfter?: number | null; semis?: boolean; semisOnPenalties?: boolean } = {},
+  t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE
+): number {
+  if (stage === 'matchday1') return t.introMs;
+  if (stage === 'lastTable') {
+    // The talk after the last matchday's table is still to come: everything before it, less that table itself.
+    return auction2ChangeWindowMs(leagueMatchdays, options.transferAfter ?? null, t).opensMs - t.tableMs;
+  }
+  return auction2TournamentDurationMs(leagueMatchdays, options.finalOnPenalties, options.transferAfter ?? null, options.semis, options.semisOnPenalties, t) - t.awardsMs;
 }
 
 /**

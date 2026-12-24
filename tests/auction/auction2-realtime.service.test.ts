@@ -413,7 +413,8 @@ describe('auction 2.0 realtime', () => {
     await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 4_000_000 });
     await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: 'another-lot', amount: 5_000_000 });
     const errors = sent.filter((s) => s.event === 'auction2:error').map((s) => s.payload.code);
-    expect(errors).toEqual(['auction2_invalid_action', 'auction2_lot_closed']);
+    // Each refusal says why: he already leads; the lot is closed.
+    expect(errors).toEqual(['auction2_bid_leader', 'auction2_lot_closed']);
 
     // A stranger cannot bid in someone else's match.
     const stranger = makeSocket('intruder');
@@ -630,21 +631,60 @@ describe('auction 2.0 realtime', () => {
 
   it('a tab that asks for a replay its player left in another tab is not seated in it again', async () => {
     const connected = new Map<string, any[]>();
-    const { io } = makeIo(connected);
+    const { io, emitted } = makeIo(connected);
+    const a = makeSocket('u1');
+    const b = makeSocket('u2');
+    connected.set('u1', [a.raw]);
+    connected.set('u2', [b.raw]);
+    // Somebody else is still watching, so the league plays on after u1 has left it.
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1', 'u2'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    b.raw.data.matchId = started.matchId;
+    for (const id of ['u1', 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${id}`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+    const left = (await store.load(started.matchId))!;
+    expect(left.phase).toBe('tournament');
+    expect(left.seats.find((seat) => seat.userId === 'u1')).toMatchObject({ leftReplay: true });
+    // The table is told he has gone; his seat frees at once.
+    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:state', payload: { event: { type: 'left', seatId: 'seat-human-1' } } });
+    expect(store.userIndex.has('u1')).toBe(false);
+    const other = makeSocket('u1');
+    await service.handleAuction2Sync(io, other.socket, started.matchId);
+    expect(other.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ code: 'auction2_match_not_found', meta: { matchId: started.matchId, reason: 'left' } }) }]);
+    expect(other.raw.data.matchId).toBeUndefined();
+
+    // The league ends for those who stayed: his place and pay reach him exactly as theirs do, and he can open the podium.
+    const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    expect(final!.rankings!.find((row) => row.userId === 'u1')).toMatchObject({ forfeited: false });
+    expect(emitted.filter((e) => e.event === 'auction2:finished').map((e) => e.target).sort()).toEqual(['user:u1', 'user:u2']);
+    const late = makeSocket('u1');
+    await service.handleAuction2Sync(io, late.socket, started.matchId);
+    expect(late.sent.map((entry) => entry.event)).toEqual(['auction2:state', 'auction2:finished']);
+    expect(late.sent[0].payload.state.phase).toBe('finished');
+  });
+
+  it('the last person watching leaves the league: it is settled at once, and his result reaches him', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
     const a = makeSocket('u1');
     connected.set('u1', [a.raw]);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     a.raw.data.matchId = started.matchId;
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
     await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    const before = Date.now();
     await service.handleAuction2Forfeit(io, a.socket, started.matchId);
-    const other = makeSocket('u1');
-    await service.handleAuction2Sync(io, other.socket, started.matchId);
-    expect(other.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ code: 'auction2_match_not_found', meta: { matchId: started.matchId, reason: 'left' } }) }]);
-    expect(other.raw.data.matchId).toBeUndefined();
+    const settled = (await store.load(started.matchId))!;
+    // No minutes of replay for nobody: finished in the same step, every talk closed, ranked as if he had stayed.
+    expect(Date.now()).toBe(before);
+    expect(settled.phase).toBe('finished');
+    expect(settled.tournamentRevised).toBe(true);
+    expect(settled.rankings!.find((row) => row.userId === 'u1')).toMatchObject({ forfeited: false });
+    expect(emitted.filter((e) => e.event === 'auction2:finished')).toEqual([expect.objectContaining({ target: 'user:u1', payload: expect.objectContaining({ matchId: started.matchId, coins: 300 }) })]);
   });
 
-  it('what a player leaves the replay with stays: no late choice from another tab, and no podium for it either', async () => {
+  it('what a player leaves the replay with stays: no late choice from another tab; the podium is his to open once it is over', async () => {
     const connected = new Map<string, any[]>();
     const { io } = makeIo(connected);
     const a = makeSocket('u1');
@@ -662,7 +702,9 @@ describe('auction 2.0 realtime', () => {
     await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
     const late = makeSocket('u1');
     await service.handleAuction2Sync(io, late.socket, started.matchId);
-    expect(late.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ meta: { matchId: started.matchId, reason: 'left' } }) }]);
+    // "Leave and get the result" (owner 2026-12-24): the result is what he comes back to.
+    expect(late.sent.map((entry) => entry.event)).toEqual(['auction2:state', 'auction2:finished']);
+    expect(late.raw.data.matchId).toBeUndefined();
   });
 
   it.each([['queue', 'board'], ['queue', 'room'], ['queue', 'unknown'], ['lobby', 'board']] as const)('someone already in another match changes nothing in a rated league (%s, %s)', async (origin, elsewhere) => {
@@ -961,5 +1003,193 @@ describe('auction 2.0 realtime', () => {
     // A save that read the match before the table was ready reaches the scheduler last.
     await service.scheduleAuction2Timers(before as any);
     expect(timers.pending.get(key)!.dueAt).toBe(shortened);
+  });
+  it('says why a bid or a fold is refused, each reason with its own code', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw, sent } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = started.matchId;
+    const open = await runUntil(io, started.matchId, (state) => (
+      state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-1') && state.currentLot!.bids.length === 0
+    ));
+    const lot = open!.currentLot!;
+    const codes = () => sent.filter((entry) => entry.event === 'auction2:error').map((entry) => [entry.payload.code, entry.payload.meta]);
+    await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 290_000_000 });
+    await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 1_000_000 });
+    await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 3_000_000 });
+    await service.handleAuction2Out(io, socket, { matchId: started.matchId, lotId: lot.lotId });
+    expect(codes()).toEqual([
+      ['auction2_bid_too_high', { max: 270_000_000 }],
+      ['auction2_bid_too_low', { min: 3_000_000 }],
+      // The bid was taken; the leader cannot then fold.
+      ['auction2_fold_leader', undefined],
+    ]);
+    // On another lot: he folds, then tries to bid after all.
+    const next = await runUntil(io, started.matchId, (state) => (
+      state?.phase === 'bidding' && state.currentLot!.lotId !== lot.lotId && state.currentLot!.eligibleSeatIds.includes('seat-human-1') && state.currentLot!.highestBidderSeatId !== 'seat-human-1'
+        && !state.currentLot!.outSeatIds.includes('seat-human-1')
+    ));
+    await service.handleAuction2Out(io, socket, { matchId: started.matchId, lotId: next!.currentLot!.lotId });
+    const still = store.states.get(started.matchId) as Auction2MatchState;
+    if (still.phase === 'bidding' && still.currentLot!.lotId === next!.currentLot!.lotId) {
+      await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: next!.currentLot!.lotId, amount: 200_000_000 });
+      expect(codes().at(-1)).toEqual(['auction2_bid_folded', undefined]);
+    }
+  });
+
+  it('folds for a manager whose connection is gone within a second and a half, tells the table, and gives his seat back when he returns', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const a = makeSocket('u1');
+    const b = makeSocket('u2');
+    connected.set('u1', [a.raw]);
+    connected.set('u2', [b.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1', 'u2'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    b.raw.data.matchId = started.matchId;
+    for (const id of ['u1', 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${id}`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+
+    // u2's connection drops: the table is told at once.
+    connected.set('u2', []);
+    await service.auction2LifecycleService.handleSocketDisconnect(io, b.socket);
+    expect((store.states.get(started.matchId) as Auction2MatchState).seats[1].awaySince).toBeTruthy();
+    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:state', payload: { event: { type: 'away', seatId: 'seat-human-2' }, state: { seats: expect.arrayContaining([expect.objectContaining({ seatId: 'seat-human-2', away: true })]) } } });
+
+    // On the next lot he needs, his seat is out of it 1.5 s after it opens, not when the clock runs down.
+    const fresh = await runUntil(io, started.matchId, (state) => (
+      state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-2') && state.currentLot!.bids.length === 0 && !state.currentLot!.outSeatIds.includes('seat-human-2')
+        && Date.parse(state.currentLot!.startedAt) === Date.now()
+    ));
+    const lot = fresh!.currentLot!;
+    const fold = timers.pending.get(`auction2_bot:${started.matchId}:seat-human-2`)!;
+    expect(fold.dueAt).toBe(Date.parse(lot.startedAt) + 1_500);
+    await runUntil(io, started.matchId, (state) => state?.currentLot?.lotId !== lot.lotId || state.currentLot.outSeatIds.includes('seat-human-2'));
+    const after = store.states.get(started.matchId) as Auction2MatchState;
+    const settled = after.currentLot?.lotId === lot.lotId ? after.currentLot : after.completedLots.find((entry) => entry.lotId === lot.lotId)!;
+    expect(settled.outSeatIds).toContain('seat-human-2');
+    expect(Date.now()).toBeLessThanOrEqual(Date.parse(lot.startedAt) + 1_500);
+
+    // Back: the table is told, and nothing folds for him any more.
+    connected.set('u2', [b.raw]);
+    emitted.length = 0;
+    await service.syncAuction2Socket(io, b.socket, started.matchId);
+    expect((store.states.get(started.matchId) as Auction2MatchState).seats[1].awaySince).toBeUndefined();
+    expect(emitted.some((entry) => entry.event === 'auction2:state' && (entry.payload as any).event.type === 'back' && (entry.payload as any).event.seatId === 'seat-human-2')).toBe(true);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-2') && state.currentLot!.bids.length === 0 && !state.currentLot!.outSeatIds.includes('seat-human-2'));
+    expect(timers.pending.has(`auction2_bot:${started.matchId}:seat-human-2`)).toBe(false);
+  });
+
+  it('never folds for a manager who is in fact connected, even if his seat is still marked away', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    const open = await runUntil(io, started.matchId, (state) => state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-1') && state.currentLot!.highestBidderSeatId !== 'seat-human-1' && !state.currentLot!.outSeatIds.includes('seat-human-1'));
+    // A mark that outlived his reconnect.
+    const marked = { ...open!, seats: open!.seats.map((seat) => (seat.seatId === 'seat-human-1' ? { ...seat, awaySince: new Date().toISOString() } : seat)) };
+    store.states.set(started.matchId, marked);
+    await service.scheduleAuction2Timers(marked);
+    const fold = timers.pending.get(`auction2_bot:${started.matchId}:seat-human-1`)!;
+    timers.pending.delete(`auction2_bot:${started.matchId}:seat-human-1`);
+    vi.setSystemTime(fold.dueAt);
+    await service.runAuction2BotTimer(io, fold.payload as never);
+    const after = store.states.get(started.matchId) as Auction2MatchState;
+    expect(after.seats[0].awaySince).toBeUndefined();
+    expect(after.currentLot!.outSeatIds).not.toContain('seat-human-1');
+  });
+
+  it('takes a guess from a manager who is out of the lot, tells only him, and shows the scouts when the hammer falls', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const { socket, raw, sent } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    const open = await runUntil(io, started.matchId, (state) => (
+      state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-1') && state.currentLot!.bids.length === 0
+    ));
+    const lot = open!.currentLot!;
+    // Still able to bid: no guess is taken.
+    await service.handleAuction2Guess(io, socket, { matchId: started.matchId, lotId: lot.lotId, min: 0, max: 10_000_000 });
+    expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_invalid_action' } });
+    await service.handleAuction2Out(io, socket, { matchId: started.matchId, lotId: lot.lotId });
+    const now = store.states.get(started.matchId) as Auction2MatchState;
+    if (now.phase !== 'bidding' || now.currentLot!.lotId !== lot.lotId) return;
+    sent.length = 0;
+    await service.handleAuction2Guess(io, socket, { matchId: started.matchId, lotId: lot.lotId, min: 0, max: 10_000_000 });
+    expect(sent.filter((entry) => entry.event === 'auction2:error')).toEqual([]);
+    // His own answer comes back to him alone; the room's copy of the state says nothing of it.
+    expect(sent.at(-1)!.payload.own.guess).toEqual({ lotId: lot.lotId, min: 0, max: 10_000_000 });
+    expect(JSON.stringify(emitted.at(-1)!.payload)).not.toContain('guess');
+    const settled = await runUntil(io, started.matchId, (state) => state?.phase !== 'bidding' || state.currentLot!.lotId !== lot.lotId);
+    const done = settled!.currentLot?.lotId === lot.lotId ? settled!.currentLot : settled!.completedLots.find((entry) => entry.lotId === lot.lotId)!;
+    const right = done.resolution !== 'unsold' && done.winningBid < 10_000_000;
+    expect(Boolean(done.scoutHits?.includes('seat-human-1'))).toBe(right);
+    expect((settled!.scout?.['seat-human-1'] ?? 0)).toBe(right ? 1 : 0);
+  });
+
+  it('sends a reaction to the room at the sender\'s seat, one every two seconds', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = started.matchId;
+    const reactions = () => emitted.filter((entry) => entry.event === 'auction2:reaction');
+    await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'fire' });
+    await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'laugh' });
+    expect(reactions()).toEqual([expect.objectContaining({ target: `match:${started.matchId}`, payload: expect.objectContaining({ seatId: 'seat-human-1', kind: 'fire' }) })]);
+    vi.setSystemTime(Date.now() + 2_000);
+    await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'steal' });
+    expect(reactions().map((entry) => (entry.payload as any).kind)).toEqual(['fire', 'steal']);
+    // Not from someone who is not at the table.
+    const stranger = makeSocket('intruder');
+    await service.handleAuction2React(io, stranger.socket, { matchId: started.matchId, kind: 'fire' });
+    expect(reactions()).toHaveLength(2);
+    expect(stranger.sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_not_in_match' } });
+  });
+
+  it('fast forwards the league when the one person watching asks: the table sees the votes, then the final table', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const { socket, raw, sent } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    const league = await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    const leagueStarted = Date.parse(league!.tournamentStartedAt!);
+
+    // "Everyone ready" on the squads and market report.
+    await service.handleAuction2Skip(io, socket, { matchId: started.matchId, stage: 'intro' });
+    expect(emitted.at(-1)).toMatchObject({ payload: { event: { type: 'skip_vote', seatId: 'seat-human-1' }, state: { skip: { stage: 'intro', seatIds: ['seat-human-1'], needed: 4 } } } });
+    // The wrong part is refused.
+    await service.handleAuction2Skip(io, socket, { matchId: started.matchId, stage: 'final' });
+    expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_invalid_action' } });
+    let state = await runUntil(io, started.matchId, (now) => !now?.skip);
+    expect(Date.now()).toBeLessThanOrEqual(leagueStarted + 3_000);
+    expect(Date.now() - Date.parse(state!.tournamentStartedAt!)).toBeGreaterThanOrEqual(26_000);
+    expect(emitted.at(-1)).toMatchObject({ payload: { event: { type: 'skipped', stage: 'intro' } } });
+
+    // Fast forward: the six matchdays are settled and the screens are at the final table.
+    await service.handleAuction2Skip(io, socket, { matchId: started.matchId, stage: 'league' });
+    state = await runUntil(io, started.matchId, (now) => !now?.skip);
+    expect(state!.tournamentRevisions).toBe(5);
+    expect(Date.now()).toBeLessThanOrEqual(leagueStarted + 6_500);
+    expect(emitted.at(-1)).toMatchObject({ payload: { event: { type: 'skipped', stage: 'league' } } });
+    // The talk before the final, then the final, play as usual: 7 s of table, 10 s of talk, 60 s of final (a shootout: 40 more).
+    const before = Date.now();
+    const final = await runUntil(io, started.matchId, (now) => now?.phase === 'finished');
+    expect(final!.phase).toBe('finished');
+    const shootout = final!.tournament!.final.penalties ? 40_000 : 0;
+    expect(Date.now() - before).toBeGreaterThanOrEqual(77_000 + shootout);
+    expect(Date.now() - before).toBeLessThanOrEqual(77_500 + shootout);
   });
 });

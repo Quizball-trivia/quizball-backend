@@ -52,6 +52,17 @@ export interface Auction2LotState {
   highestBid: number;
   /** Deadline of the open clock; null once the lot is settled. */
   clockEndsAt: string | null;
+  /** How long the clock now running was when it started (the opening clock, the raise clock or the duel clock). */
+  clockMs?: number;
+  /** Seats out of the lot because the price passed what they may bid, not because they folded. */
+  pricedOutSeatIds?: string[];
+  /**
+   * "Guess the price": what the managers who cannot bid on this lot think he will go for, by seat. Kept from the
+   * table until the hammer falls. A band is [min, max); `max` null is "or more".
+   */
+  guesses?: Record<string, { min: number; max: number | null }>;
+  /** Set when the lot settles: the seats whose guess was right. */
+  scoutHits?: string[];
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
@@ -325,6 +336,24 @@ export interface Auction2MatchState {
   format?: { rounds: 1 | 2; semis: boolean };
   /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
   raiseClockMs?: number;
+  /** The clock once only two managers are left in a lot. Absent (friendly tables, matches from before 2026-12-24): the raise clock. */
+  duelClockMs?: number;
+  /** The timetable this match's league is shown to, written when the league starts. Absent: see auction2TimelineOf. */
+  timeline?: import('./auction2.constants.js').Auction2Timeline;
+  /** Scout points: right "guess the price" answers so far, by seat. */
+  scout?: Record<string, number>;
+  /**
+   * What the table can see of the pack: how many players of each line have not been put up yet, and the next
+   * lots of the line being bought, in the order they will come (names only: a rating is never here).
+   */
+  market?: Auction2Market;
+  /** The next cards of `line`, already drawn (card keys): what `market.nextUp` shows is what comes. */
+  drawQueue?: { line: PositionGroup; keys: string[] };
+  /**
+   * A fast forward of the league replay that someone has asked for: which part, who wants it, and when each bot
+   * seat agrees (never told apart from a person's vote). It happens once every manager still watching wants it.
+   */
+  skip?: Auction2Skip;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;
@@ -341,6 +370,24 @@ export interface Auction2MatchState {
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Auction2Market {
+  left: Record<PositionGroup, number>;
+  nextUp: { name: string; positionGroup: PositionGroup; position: string | null; imageUrl: string | null }[];
+  /** The line that follows once this one is bought ('MGR': the managers); null when nothing follows. */
+  nextLine: Auction2LotPosition | null;
+}
+
+/** 'intro': the squads and the market report. 'league': every matchday still to come. 'final': the final itself. */
+export type Auction2SkipStage = 'intro' | 'league' | 'final';
+
+export interface Auction2Skip {
+  stage: Auction2SkipStage;
+  /** Managers who pressed it. */
+  seatIds: string[];
+  /** When each bot seat joins in (ISO), set with the first vote. */
+  botAt: Record<string, string>;
 }
 
 export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {

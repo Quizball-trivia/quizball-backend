@@ -114,3 +114,21 @@ export const auction2TransferSchema = z.object({
 export const auction2SyncSchema = z.object({
   matchId: z.string().min(1).max(64).optional(),
 }).optional().transform((payload) => ({ matchId: payload?.matchId }));
+
+/** "Guess the price": one of the bands on offer for the open lot, [min, max) in whole millions, `max` null for "or more". */
+export const auction2GuessSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  lotId: z.string().min(1).max(64),
+  min: z.number().int().nonnegative().max(1_000_000_000),
+  max: z.number().int().positive().max(1_000_000_000).nullable(),
+});
+
+export const auction2ReactSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  kind: z.enum(['applause', 'laugh', 'shock', 'fire', 'overpaid', 'steal']),
+});
+
+export const auction2SkipSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  stage: z.enum(['intro', 'league', 'final']),
+});

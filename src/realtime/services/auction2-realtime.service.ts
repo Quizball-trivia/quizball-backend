@@ -16,10 +16,15 @@ import {
   saveAuction2,
   skipAuction2,
 } from '../../modules/auction/v2/auction2-state.store.js';
-import { AUCTION2_BOT_TIMING, decideAuction2Bot } from '../../modules/auction/v2/auction2.bot.js';
+import { AUCTION2_BOT_TIMING, botReaction, decideAuction2Bot } from '../../modules/auction/v2/auction2.bot.js';
 import {
+  AUCTION2_AWAY_FOLD_MS,
   AUCTION2_BID_CLOCK_MS,
+  AUCTION2_DUEL_CLOCK_MS,
   AUCTION2_RAISE_CLOCK_MS,
+  AUCTION2_REACTION_EVERY_MS,
+  auction2TimelineOf,
+  type Auction2Reaction,
   AUCTION2_FIRST_LOT_DELAY_MS,
   AUCTION2_FORMATION_PICK_MS,
   AUCTION2_FORMATION_READY_LEAD_MS,
@@ -28,10 +33,16 @@ import {
   auction2FormatOf,
   auction2TournamentDurationMs,
   auction2ChangeWindowMs,
-  AUCTION2_TOURNAMENT_TIMELINE,
 } from '../../modules/auction/v2/auction2.constants.js';
 import {
+  applyAway,
   applyBid,
+  applyGuess,
+  applySkip,
+  applySkipVote,
+  nobodyWatching,
+  playOutTournament,
+  skipDueAt,
   applyFormation,
   applyLineup,
   everyoneFormationReady,
@@ -52,6 +63,8 @@ import {
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
+import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
+import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import {
   cancelRealtimeTimer,
   scheduleRealtimeTimer,
@@ -63,6 +76,9 @@ import { prepareTransferWindow, warmTransferMarket } from './auction2-transfer-m
 import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../../modules/auction/v2/auction2.transfers.js';
 import type {
   Auction2BidPayload,
+  Auction2GuessPayload,
+  Auction2ReactPayload,
+  Auction2SkipPayload,
   Auction2FormationPayload,
   Auction2LotActionPayload,
   Auction2LineupPayload,
@@ -120,6 +136,8 @@ const BID_GRACE_MS = FAST ? 40 : 350;
 const DISCONNECT_GRACE_MS = FAST ? 300 : 60_000;
 const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
 const RAISE_CLOCK_MS = harnessDelayMs(AUCTION2_RAISE_CLOCK_MS, 300);
+const DUEL_CLOCK_MS = harnessDelayMs(AUCTION2_DUEL_CLOCK_MS, 300);
+const AWAY_FOLD_MS = FAST ? 60 : AUCTION2_AWAY_FOLD_MS;
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
@@ -135,7 +153,7 @@ const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
   return auction2TournamentDurationMs(matchdays, Boolean(state.tournament?.final.penalties), state.transferWindow?.matchday ?? null,
-    Boolean(state.tournament?.semis?.length), Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
+    Boolean(state.tournament?.semis?.length), Boolean(state.tournament?.semis?.some((tie) => tie.penalties)), auction2TimelineOf(state));
 };
 
 export class Auction2ActionError extends Error {
@@ -187,7 +205,7 @@ function emitError(socket: QuizballSocket, error: unknown): void {
 const revisionDue = (state: Auction2MatchState): boolean => nextChangeMatchday(state) !== null;
 /** When the next talk closes, after the replay started. In the harness the talks close a few milliseconds apart, all inside the replay. */
 const changeWindowEndMs = (state: Auction2MatchState): number => (
-  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday, state.transferWindow?.matchday ?? null).closesMs
+  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? auction2TimelineOf(state).changeAfterMatchday, state.transferWindow?.matchday ?? null, auction2TimelineOf(state)).closesMs
 );
 
 /** What the table should be told after a transition, read off the state it produced. */
@@ -230,6 +248,21 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
       stateVersion: state.version,
     });
   }));
+  // A manager whose connection is gone does not make the table wait the clock out: his seat folds for him, a
+  // moment after the lot opens (or after he dropped). The leader cannot fold; his bid stands.
+  await Promise.all(state.seats.filter((seat) => awayFolds(state, seat)).map(async (seat) => {
+    const since = Math.max(Date.parse(lot.startedAt), Date.parse(seat.awaySince ?? lot.startedAt));
+    const dueAt = Math.max(now.getTime() + 20, (Number.isFinite(since) ? since : now.getTime()) + AWAY_FOLD_MS);
+    await scheduleRealtimeTimer('auction2_bot', `${state.matchId}:${seat.seatId}`, new Date(dueAt), {
+      kind: 'auction2_bot', matchId: state.matchId, lotId: lot.lotId, seatId: seat.seatId, stateVersion: state.version,
+    });
+  }));
+}
+
+/** A person's seat that is to fold by itself on the open lot: he is away, still in the lot, and not leading it. */
+function awayFolds(state: Auction2MatchState, seat: AuctionPlayer): boolean {
+  const lot = state.currentLot;
+  return Boolean(lot && state.phase === 'bidding' && !seat.isBot && seat.awaySince && isLiveBidder(seat, lot) && lot.highestBidderSeatId !== seat.seatId);
 }
 
 async function armBidClock(matchId: string, lotId: string, clockEndsAt: string): Promise<void> {
@@ -277,6 +310,8 @@ export async function scheduleAuction2Timers(
     case 'tournament':
       // First to the end of the change window, where the rest of the league is played; then to the end of the replay.
       await advanceAt(Date.parse(state.tournamentStartedAt ?? state.updatedAt) + (revisionDue(state) ? changeWindowEndMs(state) : tournamentMs(state)));
+      // A fast forward everyone has agreed to happens when the last bot seat has said so, well before that.
+      if (skipDueAt(state) !== null) await advanceAt(skipDueAt(state)!, 'earlier');
       return;
     case 'finished':
       return;
@@ -289,6 +324,7 @@ async function afterSave(
   event: Auction2StateEvent
 ): Promise<void> {
   emitState(io, saved, event);
+  if (event.type === 'lot_settled') planBotReactions(io, saved);
   if (saved.phase === 'finished') {
     await onFinished(io, saved);
     return;
@@ -313,18 +349,51 @@ async function onFinished(io: QuizballServer, state: Auction2MatchState): Promis
   await detachRoom(io, state.matchId);
 }
 
-const finishedPayload = (matchId: string, rank: number, userId: string, rewards: Auction2MatchRewards) => ({
-  matchId,
+/**
+ * Why a finished match paid this player no coins, when the reason is known: a "+0" with nothing next to it reads as a
+ * fault. Nothing while the pay is still on its way, or when coins were paid.
+ */
+function coinsReasonOf(state: Auction2MatchState, userId: string, rewards: Auction2MatchRewards): 'guest' | 'friendly' | 'left' | 'daily_limit' | undefined {
+  if ((rewards.coinsByUserId[userId] ?? 0) > 0) return undefined;
+  const seat = findAuction2SeatByUserId(state, userId);
+  // A practice table is the guest's table.
+  if (seat?.isGuest || state.origin === 'practice') return 'guest';
+  if (state.origin === 'lobby') return 'friendly';
+  if (seat?.forfeited) return 'left';
+  if (!rewards.persisted || rewards.unrecorded || rewards.waitingUserIds?.includes(userId)) return undefined;
+  // With the Season 3 rewards on, a finished ranked match pays inside the day's ranked allowance, and nothing past it.
+  return isRewardsEnabled() ? 'daily_limit' : undefined;
+}
+
+const finishedPayload = (state: Auction2MatchState, rank: number, userId: string, rewards: Auction2MatchRewards) => ({
+  matchId: state.matchId,
   rank,
   coins: rewards.coinsByUserId[userId] ?? 0,
   auctionPoints: rewards.apByUserId ? (rewards.apByUserId[userId] ?? 0) : null,
   ...(rewards.persisted && !rewards.waitingUserIds?.includes(userId) ? {} : { payoutPending: true }),
+  ...(coinsReasonOf(state, userId, rewards) ? { coinsReason: coinsReasonOf(state, userId, rewards) } : {}),
 });
+
+/** Bot seats react to a sale now and then, a moment after the hammer. Cosmetic: nothing is saved, a lost timer loses nothing. */
+function planBotReactions(io: QuizballServer, state: Auction2MatchState): void {
+  if (FAST) return;
+  let sent = 0;
+  for (const seat of state.seats) {
+    const reaction = botReaction(state, seat);
+    // Two at most for one sale: a room where everybody reacts to everything is noise.
+    if (!reaction || sent >= 2) continue;
+    sent += 1;
+    const timer = setTimeout(() => {
+      io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: reaction.kind, at: new Date().toISOString() });
+    }, reaction.delayMs);
+    timer.unref?.();
+  }
+}
 
 function announceResult(io: QuizballServer, state: Auction2MatchState, rewards: Auction2MatchRewards, except: ReadonlySet<string> = new Set()): void {
   for (const ranking of state.rankings ?? []) {
     if (ranking.isBot || !ranking.userId || except.has(ranking.userId)) continue;
-    io.to(`user:${ranking.userId}`).emit('auction2:finished', finishedPayload(state.matchId, ranking.rank, ranking.userId, rewards));
+    io.to(`user:${ranking.userId}`).emit('auction2:finished', finishedPayload(state, ranking.rank, ranking.userId, rewards));
   }
 }
 
@@ -435,6 +504,11 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
       return saveAuction2(prepareTransferWindow(beginTournament(current, context), context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
     if (current.phase === 'tournament') {
+      // The fast forward the table agreed on: the talks it passes are closed inside it.
+      const skipAt = skipDueAt(current);
+      if (skipAt !== null && current.skip && nowMs + slack >= skipAt) {
+        return saveAuction2(applySkip(prepareTransferWindow(current, context), current.skip.stage, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
+      }
       const startedAt = Date.parse(current.tournamentStartedAt ?? current.updatedAt);
       if (revisionDue(current)) {
         if (nowMs + slack < startedAt + changeWindowEndMs(current)) return skipAuction2({ kind: 'early' as const, state: current });
@@ -456,19 +530,28 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     await scheduleAuction2Timers(result.state);
     return;
   }
-  await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  const skipped = result.before.phase === 'tournament' && Boolean(result.before.skip) && !result.saved.skip;
+  await afterSave(io, result.saved, eventAfter(result.before, result.saved, skipped ? { type: 'skipped', stage: result.before.skip!.stage } : { type: 'sync' }));
 }
 
 export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer): Promise<void> {
   const context = engineContext();
   const result = await auction2StateStore.mutate<
-    { before: Auction2MatchState; saved: Auction2MatchState; amount: number | null } | null
-  >(payload.matchId, (current) => {
+    { before: Auction2MatchState; saved: Auction2MatchState; amount: number | null; back?: boolean } | null
+  >(payload.matchId, async (current) => {
     // Planned against an older state: whoever changed it re-planned every bot.
     if (current.version !== payload.stateVersion || current.currentLot?.lotId !== payload.lotId) return skipAuction2(null);
     // Past the deadline the lot is closed to everyone, a bot included, even if the clock timer has yet to run.
     const closesAt = current.currentLot?.clockEndsAt;
     if (!closesAt || context.now().getTime() > Date.parse(closesAt)) return skipAuction2(null);
+    const absent = current.seats.find((seat) => seat.seatId === payload.seatId && awayFolds(current, seat));
+    if (absent) {
+      // Never for a manager who is in fact here (a mark that outlived his reconnect): his seat is given back instead.
+      if (absent.userId && await userIsPresent(io, current.matchId, absent.userId)) {
+        return saveAuction2(applyAway(current, absent.seatId, false, context), (saved) => ({ before: current, saved, amount: null, back: true }));
+      }
+      return saveAuction2(applyOut(current, payload.seatId, context), (saved) => ({ before: current, saved, amount: null }));
+    }
     const decision = decideAuction2Bot(current, payload.seatId, BOT_TIMING);
     if (decision.action === 'wait') return skipAuction2(null);
     try {
@@ -488,7 +571,7 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
     }
   }, { now: context.now, onMissingState: () => null });
   if (!result) return;
-  await afterSave(io, result.saved, eventAfter(result.before, result.saved, result.amount === null
+  await afterSave(io, result.saved, eventAfter(result.before, result.saved, result.back ? { type: 'back', seatId: payload.seatId } : result.amount === null
     ? { type: 'out', seatId: payload.seatId }
     : { type: 'bid', seatId: payload.seatId, amount: result.amount }));
 }
@@ -605,7 +688,7 @@ export async function startAuction2MatchForHumans(
       seatCount,
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
-      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS }),
+      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS, duelClockMs: DUEL_CLOCK_MS }),
       // Ranked never carries a format: it always plays the default for its table.
       ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
@@ -705,7 +788,8 @@ export async function handleAuction2Bid(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
-      return saveAuction2(applyBid(current, seat.seatId, input.amount, context), (saved) => ({
+      refuseBidWithReason(current, seat, input.amount);
+      return saveAuction2(applyBid(back(current, seat, context), seat.seatId, input.amount, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {
@@ -719,6 +803,31 @@ export async function handleAuction2Bid(
     emitError(socket, error);
   }
 }
+
+/**
+ * Why a bid cannot be taken, said in a code of its own, so the screen can tell the manager what happened instead of
+ * "that did not go through". The engine refuses the same bids; this only names the reason first.
+ */
+function refuseBidWithReason(state: Auction2MatchState, seat: AuctionPlayer, amount: number): void {
+  const lot = state.currentLot;
+  if (!lot) return;
+  if (!lot.eligibleSeatIds.includes(seat.seatId) || !seatNeeds(seat, lot.positionGroup)) {
+    throw new Auction2ActionError('auction2_bid_not_needed', 'You do not need this position');
+  }
+  if (lot.outSeatIds.includes(seat.seatId)) {
+    throw lot.pricedOutSeatIds?.includes(seat.seatId)
+      ? new Auction2ActionError('auction2_bid_priced_out', 'The price has passed your maximum', { max: maxBidFor(seat) })
+      : new Auction2ActionError('auction2_bid_folded', 'You folded on this lot');
+  }
+  if (lot.highestBidderSeatId === seat.seatId) throw new Auction2ActionError('auction2_bid_leader', 'You already have the highest bid');
+  if (amount > maxBidFor(seat)) throw new Auction2ActionError('auction2_bid_too_high', 'Above your maximum bid', { max: maxBidFor(seat) });
+  if (amount < minBidFor(lot)) throw new Auction2ActionError('auction2_bid_too_low', 'Somebody has already bid more', { min: minBidFor(lot) });
+}
+
+/** Anything a manager does himself shows he is here: a seat still marked away (a reconnect the mark lost a race to) is his again. */
+const back = (state: Auction2MatchState, seat: AuctionPlayer, context: ResolvedAuctionEngineContext): Auction2MatchState => (
+  seat.awaySince ? applyAway(state, seat.seatId, false, context) : state
+);
 
 function requireSeat(state: Auction2MatchState, userId: string) {
   const seat = findAuction2SeatByUserId(state, userId);
@@ -889,7 +998,8 @@ export async function handleAuction2Out(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
-      return saveAuction2(applyOut(current, seat.seatId, context), (saved) => ({
+      if (current.currentLot?.highestBidderSeatId === seat.seatId) throw new Auction2ActionError('auction2_fold_leader', 'The highest bidder cannot fold');
+      return saveAuction2(applyOut(back(current, seat, context), seat.seatId, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {
@@ -909,7 +1019,95 @@ export function ownChoices(state: Auction2MatchState, seat: AuctionPlayer): NonN
     formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null,
     tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null,
     ...(choices && seat.seatId in choices ? { transfer: choices[seat.seatId] } : {}),
+    // His "guess the price" on the lot now open: nobody else is told until the hammer falls.
+    ...(state.currentLot?.guesses?.[seat.seatId] ? { guess: { lotId: state.currentLot.lotId, ...state.currentLot.guesses[seat.seatId] } } : {}),
   };
+}
+
+/** "Guess the price": the answer of a manager who cannot bid on the open lot. Only he is told it was taken. */
+export async function handleAuction2Guess(io: QuizballServer, socket: QuizballSocket, input: Auction2GuessPayload): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
+      return saveAuction2(applyGuess(back(current, seat, context), seat.seatId, { min: input.min, max: input.max }, context), (saved) => ({ saved, seatId: seat.seatId }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    // The table's state has a new version (the bots are planned against it); what it shows has not changed.
+    await afterSave(io, result.saved, { type: 'sync' });
+    confirmChoice(socket, result.saved, result.seatId);
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
+const lastReactionAt = new Map<string, number>();
+
+/** A reaction for the whole room, shown at the sender's seat. One per manager every two seconds; more are dropped without a word. */
+export async function handleAuction2React(io: QuizballServer, socket: QuizballSocket, input: Auction2ReactPayload): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const key = `${input.matchId}:${userId}`;
+    const now = Date.now();
+    // A little under the limit the screen keeps to, so a tap on the beat is not lost to the network.
+    if (now - (lastReactionAt.get(key) ?? 0) < AUCTION2_REACTION_EVERY_MS - 200) return;
+    lastReactionAt.set(key, now);
+    if (lastReactionAt.size > 5_000) {
+      for (const [entry, at] of lastReactionAt) if (now - at > 60_000) lastReactionAt.delete(entry);
+    }
+    const state = await auction2StateStore.load(input.matchId);
+    if (!state) throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found');
+    if (state.phase === 'finished') return;
+    const seat = requireSeat(state, userId);
+    io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
+/**
+ * "Fast forward": a manager wants the part of the league now showing skipped. It happens when every manager still
+ * watching has asked (bot seats go along a moment later, like anyone would).
+ */
+export async function handleAuction2Skip(io: QuizballServer, socket: QuizballSocket, input: Auction2SkipPayload): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      const voted = applySkipVote(back(current, seat, context), seat.seatId, input.stage, context);
+      if (voted === current) return skipAuction2(null);
+      // Nobody else to wait for: at once.
+      const dueAt = skipDueAt(voted);
+      const next = dueAt !== null && dueAt <= context.now().getTime() ? applySkip(prepareTransferWindow(voted, context), input.stage, context) : voted;
+      return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
+    }, {
+      now: context.now,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+    });
+    if (!result) return;
+    const done = !result.saved.skip;
+    await afterSave(io, result.saved, done ? { type: 'skipped', stage: input.stage } : { type: 'skip_vote', seatId: result.seatId });
+    if (!done && result.before.skip?.stage !== input.stage) showBotSkipVotes(io, result.saved);
+  } catch (error) {
+    emitError(socket, error);
+  }
+}
+
+/** Each bot seat's "me too" reaches the table when its moment comes. Shown only: the fast forward itself is on the durable timer. */
+function showBotSkipVotes(io: QuizballServer, voted: Auction2MatchState): void {
+  const stage = voted.skip?.stage;
+  for (const [seatId, at] of Object.entries(voted.skip?.botAt ?? {})) {
+    const timer = setTimeout(() => {
+      void auction2StateStore.load(voted.matchId).then((state) => {
+        if (state?.phase === 'tournament' && state.skip?.stage === stage) emitState(io, state, { type: 'skip_vote', seatId });
+      }).catch(() => undefined);
+    }, Math.max(0, Date.parse(at) - Date.now()) + 30);
+    timer.unref?.();
+  }
 }
 
 /** Seat the socket in its match room and send it the current state. False when there is nothing to rejoin; a failed read throws. */
@@ -947,8 +1145,30 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
   await scheduleAuction2Timers(state, new Date(), { backup: true }).catch((error) => {
     logger.warn({ error, matchId }, 'Auction 2.0: failed to re-arm timers on sync');
   });
-  void io;
+  // He was away and is back: the table is told, and his seat is his again.
+  if (seat.awaySince) await markAway(io, matchId, userId, false);
   return true;
+}
+
+/**
+ * Writes down that a manager's connection is gone (his seat then folds for him and no vote waits for him), or that
+ * he is back, and tells the table. `stillSo` is asked once the match is locked: a mark that lost a race to a
+ * reconnect is not written.
+ */
+async function markAway(io: QuizballServer, matchId: string, userId: string, away: boolean, stillSo?: () => Promise<boolean>): Promise<void> {
+  try {
+    const context = engineContext();
+    const result = await auction2StateStore.mutate<{ saved: Auction2MatchState; seatId: string } | null>(matchId, async (current) => {
+      const seat = findAuction2SeatByUserId(current, userId);
+      if (!seat || seat.forfeited || seat.leftReplay || current.phase === 'finished') return skipAuction2(null);
+      if (stillSo && !(await stillSo())) return skipAuction2(null);
+      const next = applyAway(current, seat.seatId, away, context);
+      return next === current ? skipAuction2(null) : saveAuction2(next, (saved) => ({ saved, seatId: seat.seatId }));
+    }, { now: context.now, onMissingState: () => null });
+    if (result) await afterSave(io, result.saved, { type: away ? 'away' : 'back', seatId: result.seatId });
+  } catch (error) {
+    logger.warn({ error, matchId, userId, away }, 'Auction 2.0: failed to mark a seat away or back');
+  }
 }
 
 /**
@@ -961,7 +1181,8 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   if (state && await seatSocket(io, socket, userId, state)) return true;
   const seat = state && findAuction2SeatByUserId(state, userId);
   if (!state && options.quietIfUnknown) return false;
-  if (!state || !seat || seat.forfeited || seat.leftReplay || state.phase !== 'finished') {
+  // Someone who left the replay for his result comes back to exactly this: the podium of the finished match.
+  if (!state || !seat || seat.forfeited || state.phase !== 'finished') {
     emitError(socket, new Auction2ActionError('auction2_match_not_found', 'This auction can no longer be joined', { matchId, reason: seat?.leftReplay ? 'left' : !seat?.forfeited ? 'gone' : seat.quit ? 'quit' : 'forfeited' }));
     return false;
   }
@@ -974,7 +1195,7 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   // Unreadable or not written yet is "still on its way": the page asks again.
   const payout: Auction2MatchRewards = await loadAuction2Payout(matchId).catch(() => null) ?? { persisted: false, coinsByUserId: {} };
   // A page that already shows its pay keeps it, instead of a made-up 0.
-  if (rank && !payout.unrecorded) socket.emit('auction2:finished', finishedPayload(matchId, rank, userId, payout));
+  if (rank && !payout.unrecorded) socket.emit('auction2:finished', finishedPayload(state, rank, userId, payout));
   return true;
 }
 
@@ -1015,6 +1236,7 @@ async function armDisconnectIfAbsent(
       new Date(Date.now() + DISCONNECT_GRACE_MS),
       { kind: 'auction2_disconnect', matchId, userId }
     );
+    await markAway(io, matchId, userId, true, async () => !(await userIsPresent(io, matchId, userId, exceptSocketId)));
   } catch (error) {
     logger.warn({ error, matchId, userId }, 'Auction 2.0: failed to arm disconnect grace');
   }
@@ -1035,7 +1257,7 @@ export async function forfeitAuction2Seat(
 ): Promise<void> {
   const context = engineContext();
   const result = await auction2StateStore.mutate<
-    { before: Auction2MatchState; saved: Auction2MatchState; seatId: string } | 'watching_only' | null
+    { before: Auction2MatchState; saved: Auction2MatchState; seatId: string; left?: true } | 'watching_only' | null
   >(
     matchId,
     async (current) => {
@@ -1048,7 +1270,11 @@ export async function forfeitAuction2Seat(
         // A disconnect changes nothing. Leaving on purpose is recorded, so that the saves still to come
         // (the team talk, the revised league) do not point him back to a match he has left.
         if (reason === 'disconnect' || seat.leftReplay) return skipAuction2('watching_only' as const);
-        return saveAuction2(markLeftReplay(current, seat.seatId, context), () => 'watching_only' as const);
+        const left = markLeftReplay(current, seat.seatId, context);
+        // The last person watching has gone: there is nobody to show the rest to, so it is settled now and
+        // everyone has a result at once instead of in several minutes.
+        const next = nobodyWatching(left) ? playOutTournament(prepareTransferWindow(left, context), context) : left;
+        return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId, left: true as const }));
       }
       // A manager who leaves while the others are ready is no longer anyone to wait for.
       return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context, reason === 'quit'), context.now().getTime()), (saved) => ({
@@ -1058,7 +1284,7 @@ export async function forfeitAuction2Seat(
     { now: context.now, onMissingState: () => null }
   );
   if (!result) return;
-  if (result === 'watching_only') {
+  if (result === 'watching_only' || result.left) {
     // A disconnect during the replay changes nothing: he can come back to it, and is paid at the end either way.
     if (reason === 'disconnect') return;
     await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);
@@ -1072,6 +1298,9 @@ export async function forfeitAuction2Seat(
       logger.warn({ error, matchId, userId }, 'Auction 2.0: failed to detach leaving sockets');
     }
     tellSeatGone(io, matchId, userId, 'left');
+    // The table is told (his seat reads "left", and a fast forward no longer waits for him). If he was the last
+    // one watching the match is over: its result reaches him like everyone else's.
+    if (result !== 'watching_only') await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'left', seatId: result.seatId }));
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');

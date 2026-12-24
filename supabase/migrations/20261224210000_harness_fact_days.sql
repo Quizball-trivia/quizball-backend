@@ -4,5 +4,7 @@
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('days.shared-player.ahead', '30'::jsonb, 'Played for Both: how many days after today should already be stored. HQ picks the missing pairs itself.'),
-  ('days.shared-player.store', 'false'::jsonb, 'Played for Both: whether HQ stores the days it makes. Off = no new days are added.')
+  ('days.shared-player.store', 'false'::jsonb, 'Played for Both: whether HQ stores the days it makes. Off = no new days are added.'),
+  ('days.dato-falso.ahead', '30'::jsonb, 'Odd One Out: how many days after today should already be stored. HQ makes the missing cards itself.'),
+  ('days.dato-falso.store', 'false'::jsonb, 'Odd One Out: whether HQ stores the days it makes. Off = no new days are added.')
 ON CONFLICT (key) DO NOTHING;

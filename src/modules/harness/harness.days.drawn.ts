@@ -10,6 +10,7 @@ import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
+import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
@@ -29,6 +30,7 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 //
 // Days made from the checked football facts (harness.days.facts.ts), each game with its own rules for a good day:
 //   shared-player  ten pairs of clubs and everyone who played for both (harness.days.pairs.ts)
+//   dato-falso     ten footballers, each with four true claims and one his career rules out (harness.days.oddone.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -36,6 +38,7 @@ type Db = typeof sql;
 
 const MAKERS = {
   'shared-player': SHARED_PLAYER,
+  'dato-falso': DATO_FALSO,
 } satisfies Record<string, DayMaker>;
 const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
@@ -194,7 +197,9 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     for (const r of rows) {
       const q = insertOf(def.table, payload, r);
       const out = await tx.unsafe<Array<{ day: string }>>(q.text, q.params as never[]);
-      if (out.length) added.push(r.day);
+      if (!out.length) continue;
+      added.push(r.day);
+      await maker?.stored?.(tx, r);
     }
     if (added.length) {
       const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;

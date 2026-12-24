@@ -3,7 +3,7 @@ import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
-import { answerSet, breathe, clues, daysApart, foldText, footballers, ruledOutLinks, seeded, text12, type Clue, type DayMaker, type Text12 } from './harness.days.facts.js';
+import { answerSet, breathe, clues, daysApart, foldText, footballers, mergeClubs, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
 // for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
@@ -25,10 +25,6 @@ export const PAIR_REST_DAYS = 60;
 const KNOWN_FAME = 12;
 /** The fame the best known, the second and the third footballer of a pair need, all three together, and how many known ones. */
 const NEEDS = { first: 25, second: 18, third: 12, together: 65, known: 4 } as const;
-/** Two lists this alike are one club under two names. */
-const SAME_CLUB = 0.85;
-/** Too few known footballers to tell whether two lists are the same club. */
-const MIN_CLUB_PLAYERS = 12;
 const CLUB_REST_DAYS = 2;
 const STAR_REST_DAYS = 5;
 const EXAMPLES = 6;
@@ -48,49 +44,26 @@ const OTHER_NAMES: Record<string, string> = { hoffenheim: '1899-hoffenheim', aug
  * can hold a club twice under two names; those are one club here.
  */
 export function pairClubs(lists: readonly Clue[], stored: readonly StoredClub[]): PairClub[] {
-  const usable = lists.filter((c) => c.players.size >= MIN_CLUB_PLAYERS);
-  const group = usable.map((_, i) => i);
-  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i]!)));
-  for (const [key, both] of together(usable.map((c) => c.players))) {
-    const [i, j] = key.split('|').map(Number) as [number, number];
-    if (both / Math.min(usable[i]!.players.size, usable[j]!.players.size) >= SAME_CLUB) group[root(i)] = root(j);
-  }
   const known = new Map<string, StoredClub>();
   for (const club of stored) {
     const label = text12(club.label);
     if (!label) continue;
     for (const name of [club.key, label.en, club.crest.replace(/^club:/, ''), OTHER_NAMES[club.key] ?? '']) if (foldText(name)) known.set(foldText(name), club);
   }
-  const clubOf = new Map<number, StoredClub>();
-  usable.forEach((c, i) => {
-    const club = known.get(foldText(refName(c.ref))) ?? known.get(foldText(c.label?.en ?? '-'));
-    if (club) clubOf.set(root(i), club);
-  });
   const out = new Map<string, PairClub>();
-  usable.forEach((c, i) => {
-    const club = clubOf.get(root(i));
-    if (!club) return;
-    const same = out.get(club.key) ?? { key: club.key, label: text12(club.label)!, crest: club.crest, refs: [], players: new Set<string>() };
-    same.refs.push(c.ref);
-    for (const p of c.players) same.players.add(p);
-    out.set(club.key, same);
-  });
+  for (const same of mergeClubs(lists)) {
+    const club = same.map((c) => known.get(foldText(refName(c.ref))) ?? known.get(foldText(c.label?.en ?? '-'))).find((c) => c !== undefined);
+    if (!club) continue;
+    const at = out.get(club.key) ?? { key: club.key, label: text12(club.label)!, crest: club.crest, refs: [], players: new Set<string>() };
+    for (const c of same) { at.refs.push(c.ref); for (const p of c.players) at.players.add(p); }
+    out.set(club.key, at);
+  }
   return [...out.values()].sort((x, y) => (x.key < y.key ? -1 : 1));
-}
-
-/** How many footballers every two lists share (`i|j`, i before j), counted footballer by footballer. */
-function together(lists: ReadonlyArray<ReadonlySet<string>>): Map<string, number> {
-  const inLists = new Map<string, number[]>();
-  lists.forEach((players, i) => { for (const p of players) (inLists.get(p) ?? inLists.set(p, []).get(p)!).push(i); });
-  const both = new Map<string, number>();
-  for (const at of inLists.values()) for (let x = 0; x < at.length; x += 1) for (let y = x + 1; y < at.length; y += 1) both.set(`${at[x]}|${at[y]}`, (both.get(`${at[x]}|${at[y]}`) ?? 0) + 1);
-  return both;
 }
 
 /** Pure: every pair good enough for a day, easiest first. `fame`: of the footballers in the clubs' lists. */
 export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string, number>): PairOption[] {
-  // How well known a club is: the fame of its fifteen best known footballers.
-  const standing = clubs.map((c) => [...c.players].map((p) => fame.get(p) ?? 0).sort((x, y) => y - x).slice(0, 15).reduce((s, f) => s + f, 0) / 15);
+  const known = clubs.map((c) => standing(c.players, fame));
   const out: PairOption[] = [];
   for (const [at, both] of together(clubs.map((c) => c.players))) {
     if (both < NEEDS.known) continue;
@@ -99,7 +72,7 @@ export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string
     const best = [...a.players].filter((p) => b.players.has(p)).sort((x, y) => (fame.get(y) ?? 0) - (fame.get(x) ?? 0) || (x < y ? -1 : 1));
     const [f1, f2, f3] = best.slice(0, 3).map((p) => fame.get(p) ?? 0) as [number, number, number];
     if (f1 < NEEDS.first || f2 < NEEDS.second || f3 < NEEDS.third || f1 + f2 + f3 < NEEDS.together) continue;
-    const ease = f1 + 0.8 * f2 + 0.6 * f3 + 15 * Math.log(both) + 0.8 * Math.min(standing[i]!, standing[j]!);
+    const ease = f1 + 0.8 * f2 + 0.6 * f3 + 15 * Math.log(both) + 0.8 * Math.min(known[i]!, known[j]!);
     out.push({ a, b, key: clubPairKey(a.key, b.key), best, ease });
   }
   return out.sort((x, y) => y.ease - x.ease || (x.key < y.key ? -1 : 1));

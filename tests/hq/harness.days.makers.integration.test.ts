@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { RELEASE, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { COUNTRIES, honoursOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /**
  * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
@@ -13,6 +13,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { dayCardsSchema } = await import('../../src/modules/dato-falso/dato-falso.rules.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
 
 const NOW = new Date('2027-03-01T15:00:00Z');
@@ -95,4 +96,46 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     });
   });
 
+  describe('Odd One Out', () => {
+    const w = universe(40, 300, 7, 5);
+    const honours = honoursOf(w);
+    const at = { id: 'df-0123456789abcdef', category: 'clubs', difficulty: 'easy', fake: 4, explain: text('Invented') };
+    const crest = (name: string) => ({ label: text(name), art: { kind: 'crest', src: `https://crests.invalid/${name.replaceAll(' ', '-')}.webp` } });
+    beforeAll(async () => {
+      await storeUniverse(db.sql, w, honours);
+      await storeCareers(db.sql, w, honours);
+      await db.sql`DELETE FROM room_pool WHERE game = 'dato_falso'`;
+      // Eight room cards carry the crests of all forty clubs, two more the trophies.
+      const groups = Array.from({ length: 8 }, (_, i) => ({ ...at, options: w.clubs.slice(i * 5, i * 5 + 5).map((c) => crest(c.name)) }));
+      const flags = [...COUNTRIES, ['fr', 'France'], ['de', 'Germany']].map(([flag, name]) => ({ label: text(name!), art: { kind: 'flag', src: `/assets/football-grid/flags/${flag}.svg` } }));
+      const cups = [['Premier League', 'FA Cup', 'La Liga', 'Copa del Rey', 'Serie A'], ['Coppa Italia', 'Champions League', 'Europa League', 'FA Cup', 'La Liga']]
+        .map((five) => ({ ...at, category: 'trophies', options: five.map((t) => ({ label: text(t), art: { kind: 'text' } })) }));
+      for (const [i, payload] of [...groups, ...cups, { ...at, category: 'leagues', options: flags }].entries()) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('dato_falso', ${`df${i}`}, 'easy', ${`df-${i}`}, ${db.sql.json(payload as never)})`;
+    });
+    beforeEach(async () => {
+      await db.sql`DELETE FROM dato_falso_days`;
+      await db.sql`DELETE FROM dato_falso_ledger`;
+      await switchTo('days.dato-falso.ahead', 2);
+      await switchTo('days.dato-falso.store', true);
+    });
+
+    it('stores nothing while its switch is off', async () => {
+      await switchTo('days.dato-falso.store', false);
+      expect(await drawnDays.build('dato-falso', 'test', NOW)).toEqual([]);
+    });
+
+    it('stores whole days and enters their footballers in the ledger, never one the rooms have a card about', async () => {
+      const room = w.players.slice(0, 40);
+      for (const p of room) await db.sql`INSERT INTO dato_falso_ledger (side, card_id, player_id, player_name) VALUES ('room', ${`r-${p.id}`}, ${p.id}, ${p.name.toLowerCase()})`;
+      expect(await drawnDays.build('dato-falso', 'test', NOW)).toEqual(['2027-03-01', '2027-03-02', '2027-03-03']);
+      expect(await drawnDays.build('dato-falso', 'test', NOW)).toEqual([]);
+      const rows = await db.sql<Array<{ day: string; cards: unknown }>>`SELECT day::text AS day, cards FROM dato_falso_days ORDER BY day`;
+      const cards = rows.flatMap((r) => dayCardsSchema.parse(r.cards).cards.map((c) => ({ day: r.day, card: c })));
+      expect(cards).toHaveLength(30);
+      const rooms = new Set(room.map((p) => p.id));
+      expect(cards.some((c) => rooms.has(c.card.player.id))).toBe(false);
+      const ledger = await db.sql<Array<{ day: string; id: string }>>`SELECT day::text AS day, player_id AS id FROM dato_falso_ledger WHERE side = 'daily'`;
+      expect(ledger.map((r) => `${r.day}|${r.id}`).sort()).toEqual(cards.map((c) => `${c.day}|${c.card.player.id}`).sort());
+    });
+  });
 });

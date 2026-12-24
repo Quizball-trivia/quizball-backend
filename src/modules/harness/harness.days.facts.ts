@@ -24,6 +24,8 @@ export interface DayMaker {
   lock: string;
   /** The missing days, nearest first; fewer than asked when what is good enough runs out. */
   rows(tx: Db, days: readonly string[], seedOf?: () => number): Promise<MadeDay[]>;
+  /** What else the game writes when a day is stored, in the same transaction. */
+  stored?(tx: Db, row: MadeDay): Promise<void>;
 }
 
 /** Making days takes real work: a round makes at most this many, and the next round the rest. */
@@ -74,12 +76,52 @@ export interface Footballer {
   fame: number;
 }
 
-export interface Clue { ref: string; family: string; label: Text12 | null; players: Set<string> }
+/** `how`: what the clue asks for; one trophy can be asked in two ways (played in the campaign, or in the squad). */
+export interface Clue { ref: string; family: string; how: string; label: Text12 | null; players: Set<string> }
+
+/** How many footballers every two lists share (`i|j`, i before j), counted footballer by footballer. */
+export function together(lists: ReadonlyArray<ReadonlySet<string>>): Map<string, number> {
+  const inLists = new Map<string, number[]>();
+  lists.forEach((players, i) => { for (const p of players) (inLists.get(p) ?? inLists.set(p, []).get(p)!).push(i); });
+  const both = new Map<string, number>();
+  for (const at of inLists.values()) for (let x = 0; x < at.length; x += 1) for (let y = x + 1; y < at.length; y += 1) both.set(`${at[x]}|${at[y]}`, (both.get(`${at[x]}|${at[y]}`) ?? 0) + 1);
+  return both;
+}
+
+/** Two lists this alike are one club under two names. */
+const SAME_CLUB = 0.85;
+/** Too few known footballers to tell whether two lists are the same club. */
+export const MIN_CLUB_PLAYERS = 12;
+
+/** Pure: the answer set can hold a club twice under two names. Its lists, put together club by club. */
+export function mergeClubs(lists: readonly Clue[]): Clue[][] {
+  const usable = lists.filter((c) => c.players.size >= MIN_CLUB_PLAYERS);
+  const group = usable.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i]!)));
+  for (const [key, both] of together(usable.map((c) => c.players))) {
+    const [i, j] = key.split('|').map(Number) as [number, number];
+    if (both / Math.min(usable[i]!.players.size, usable[j]!.players.size) >= SAME_CLUB) group[root(i)] = root(j);
+  }
+  const merged = new Map<number, Clue[]>();
+  usable.forEach((c, i) => merged.set(root(i), [...(merged.get(root(i)) ?? []), c]));
+  return [...merged.values()];
+}
+
+/** How well known a club is: the mean fame of its fifteen best known footballers. */
+export const standing = (players: Iterable<string>, fame: ReadonlyMap<string, number>): number =>
+  [...players].map((p) => fame.get(p) ?? 0).sort((x, y) => y - x).slice(0, 15).reduce((s, f) => s + f, 0) / 15;
 
 /** The answer set in use. */
 export async function answerSet(tx: Db): Promise<string> {
   const [row] = await tx<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
   if (!row) throw new Error('No checked answer set is in use, so there are no facts to make a day from');
+  return row.id;
+}
+
+/** The newest footballer release: how famous everyone is today. */
+export async function newestRelease(tx: Db): Promise<string> {
+  const [row] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
+  if (!row) throw new Error('No footballer release is here, so nobody knows who is famous');
   return row.id;
 }
 
@@ -123,14 +165,14 @@ export async function footballers(tx: Db, version: string, release: string, minF
 
 /** What the answer set lists for these footballers in the given families of clues, with each clue's text. */
 export async function clues(tx: Db, version: string, families: readonly string[], among: readonly Footballer[]): Promise<Clue[]> {
-  const rows = await tx<Array<{ ref: string; family: string; players: string[] }>>`
+  const rows = await tx<Array<{ ref: string; family: string; how: string; players: string[] }>>`
     WITH among AS MATERIALIZED (SELECT unnest(${tx.array(among.map((p) => p.id))}::uuid[]) AS id)
-    SELECT d.entity_ref AS ref, d.family, array_agg(cp.football_player_id::text) AS players
+    SELECT d.entity_ref AS ref, d.family, d.predicate AS how, array_agg(cp.football_player_id::text) AS players
       FROM football_grid_criterion_definitions d
       JOIN football_grid_criterion_players cp ON cp.definition_id = d.id AND cp.judge_version_id = ${version}
       JOIN among ON among.id = cp.football_player_id
      WHERE d.family = ANY(${tx.array([...families])}::text[])
-     GROUP BY d.entity_ref, d.family`;
+     GROUP BY d.entity_ref, d.family, d.predicate`;
   // The newest published wording of each clue.
   const labels = await tx<Array<{ ref: string; label: Record<string, string | null> }>>`
     SELECT DISTINCT ON (d.entity_ref) d.entity_ref AS ref,
@@ -143,7 +185,7 @@ export async function clues(tx: Db, version: string, families: readonly string[]
      WHERE b.judge_version_id = ${version} AND b.status = 'bound'
      ORDER BY d.entity_ref, c.created_at DESC, c.id`;
   const textOf = new Map(labels.map((l) => [l.ref, text12(l.label)]));
-  return rows.map((r) => ({ ref: r.ref, family: r.family, label: textOf.get(r.ref) ?? null, players: new Set(r.players) }));
+  return rows.map((r) => ({ ref: r.ref, family: r.family, how: r.how, label: textOf.get(r.ref) ?? null, players: new Set(r.players) }));
 }
 
 /** Of these links (a footballer and a clue), those his career rules out, as `id|ref`. A clue nobody ruled out proves nothing. */

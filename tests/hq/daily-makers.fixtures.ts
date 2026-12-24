@@ -11,15 +11,15 @@ export const uuid = (i: number): string => `00000000-0000-4000-8000-${String(i).
 export interface Club { ref: string; key: string; name: string }
 export interface Player { id: string; name: string; fame: number; clubs: string[] }
 
-/** `clubs` invented clubs and `players` footballers, best known first, each at two to four of the clubs. */
-export function universe(clubs: number, players: number, seed = 7): { clubs: Club[]; players: Player[] } {
+/** `clubs` invented clubs and `players` footballers, best known first, each at `least` to `least + 2` of the clubs. */
+export function universe(clubs: number, players: number, seed = 7, least = 2): { clubs: Club[]; players: Player[] } {
   const random = seeded(seed);
   const all = Array.from({ length: clubs }, (_, i) => ({ ref: `club:${word(i).toLowerCase()}-fc`, key: `${word(i).toLowerCase()}-fc`, name: `${word(i)} FC` }));
   return {
     clubs: all,
     players: Array.from({ length: players }, (_, i) => {
       const at = new Set<string>();
-      const spells = 2 + Math.floor(random() * 3);
+      const spells = least + Math.floor(random() * 3);
       while (at.size < spells) at.add(all[Math.floor(random() * clubs)]!.ref);
       return { id: uuid(i + 1), name: `${word(i + 5)} ${word(i * 7 + 3)}son`, fame: Math.max(1, Math.round(100 * (1 - i / players) ** 1.4)), clubs: [...at] };
     }),
@@ -27,7 +27,7 @@ export function universe(clubs: number, players: number, seed = 7): { clubs: Clu
 }
 
 export const listsOf = (u: { clubs: Club[]; players: Player[] }, minFame = 12): Clue[] =>
-  u.clubs.map((c) => ({ ref: c.ref, family: 'club', label: text(c.name), players: new Set(u.players.filter((p) => p.fame >= minFame && p.clubs.includes(c.ref)).map((p) => p.id)) }));
+  u.clubs.map((c) => ({ ref: c.ref, family: 'club', how: 'invented', label: text(c.name), players: new Set(u.players.filter((p) => p.fame >= minFame && p.clubs.includes(c.ref)).map((p) => p.id)) }));
 
 export const RELEASE = '2026-01-01-invented';
 export const VERSION = uuid(900_001);
@@ -43,6 +43,8 @@ export async function storeUniverse(sql: postgres.Sql, u: { clubs: Club[]; playe
   await sql`DELETE FROM football_grid_content_releases`;
   await sql`DELETE FROM football_grid_ruled_out`;
   await sql`DELETE FROM football_grid_ruled_out_clues`;
+  await sql`DELETE FROM football_grid_sheets`;
+  await sql`DELETE FROM football_grid_ar_names`;
   await sql`DELETE FROM wordgame_players`;
   await sql`DELETE FROM wordgame_releases`;
   await sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES (${RELEASE}, 'invented-fingerprint', 1, ${u.players.length})`;
@@ -53,10 +55,60 @@ export async function storeUniverse(sql: postgres.Sql, u: { clubs: Club[]; playe
   const all = [...listsOf(u, 0), ...more];
   for (const [i, c] of all.entries()) {
     const definition = uuid(800_000 + i);
-    await sql`INSERT INTO football_grid_criterion_definitions (id, definition_key, family, subtype, entity_ref, semantic_version, predicate) VALUES (${definition}, ${`def:${c.ref}`}, ${c.family}, 'invented', ${c.ref}, 1, 'invented')`;
+    await sql`INSERT INTO football_grid_criterion_definitions (id, definition_key, family, subtype, entity_ref, semantic_version, predicate) VALUES (${definition}, ${`def:${c.ref}:${c.how}`}, ${c.family}, 'invented', ${c.ref}, 1, ${c.how})`;
     const l = c.label!;
     await sql`INSERT INTO football_grid_criteria ${sql([{ id: uuid(700_000 + i), release_id: uuid(900_002), criterion_key: c.ref, family: c.family, subtype: 'invented', difficulty: 'easy', familiarity_score: 50, ...Object.fromEntries(LANGS.map((x) => [`label_${x}`, l[x]])) }] as never[])}`;
     await sql`INSERT INTO football_grid_criterion_bindings (judge_version_id, criterion_id, definition_id, status, reason) VALUES (${VERSION}, ${uuid(700_000 + i)}, ${definition}, 'bound', 'invented')`;
     if (c.players.size) await sql`INSERT INTO football_grid_criterion_players ${sql([...c.players].map((id) => ({ judge_version_id: VERSION, definition_id: definition, football_player_id: id, proof_ref: 'invented' })))}`;
   }
+}
+
+export const BORN = '1985-03-04';
+const TROPHIES = { 'trophy:premier-league-title': 'Premier League', 'trophy:fa-cup': 'FA Cup', 'trophy:la-liga-title': 'La Liga', 'trophy:copa-del-rey': 'Copa del Rey', 'trophy:serie-a-title': 'Serie A',
+  'trophy:coppa-italia': 'Coppa Italia', 'trophy:uefa-champions-league': 'UEFA Champions League', 'trophy:uefa-europa-league': 'UEFA Europa League' } as const;
+
+const LEAGUES = { 'league:premier-league': 'England', 'league:la-liga': 'Spain', 'league:serie-a': 'Italy' };
+/** The countries of those leagues, as the stored cards show them. */
+export const COUNTRIES = [['gb-eng', 'England'], ['es', 'Spain'], ['it', 'Italy']] as const;
+
+/** Four to six trophies for every footballer, the leagues he played in, and the decade everyone was born in. */
+export function honoursOf(u: { players: Player[] }, seed = 21): Clue[] {
+  const random = seeded(seed);
+  const won = new Map(Object.keys(TROPHIES).map((t) => [t, new Set<string>()]));
+  for (const p of u.players) for (const t of [...won.keys()].map((t) => ({ t, at: random() })).sort((a, b) => a.at - b.at).slice(0, 4 + Math.floor(random() * 3))) won.get(t.t)!.add(p.id);
+  return [
+    ...[...won].map(([ref, players]) => ({ ref, family: 'trophy_award', how: 'winning-campaign-appearance', label: text(TROPHIES[ref as keyof typeof TROPHIES]), players })),
+    ...Object.entries(LEAGUES).map(([ref, name], i) => ({ ref, family: 'league', how: 'invented', label: text(name), players: new Set(u.players.filter((_, j) => j % 4 !== i).map((p) => p.id)) })),
+    { ref: 'wildcard:born-1980s', family: 'wildcard', how: 'invented', label: text('Born in the 1980s'), players: new Set(u.players.map((p) => p.id)) },
+  ];
+}
+
+/** The career page of an invented footballer whose career is over, and the bits of the clues it rules out. */
+export function pageOf(p: Player, u: { clubs: Club[] }, more: readonly Clue[]): Record<string, unknown> {
+  const names = new Map(u.clubs.map((c) => [c.ref, c.name]));
+  return {
+    page: p.name, born: BORN,
+    clubs: p.clubs.map((c, i) => `${2004 + i * 2}-${2006 + i * 2} ${names.get(c)} [${20 + i} league games]`),
+    honours: more.filter((c) => c.family === 'trophy_award' && c.players.has(p.id)).map((c) => `${names.get(p.clubs[0]!)}: ${TROPHIES[c.ref as keyof typeof TROPHIES]} 2009\u201310`),
+  };
+}
+
+/** Career pages, ruled-out clues, portraits and Arabic names for everyone. */
+export async function storeCareers(sql: postgres.Sql, u: { clubs: Club[]; players: Player[] }, more: Clue[]): Promise<void> {
+  await sql`CREATE SCHEMA IF NOT EXISTS storage`;
+  await sql`CREATE TABLE IF NOT EXISTS storage.objects (bucket_id text, name text)`;
+  await sql`DELETE FROM storage.objects`;
+  await sql`DELETE FROM football_players WHERE id = ANY(${u.players.map((p) => p.id)})`;
+  const refs = [...u.clubs.map((c) => c.ref), ...more.map((c) => c.ref)];
+  const lists = new Map([...listsOf(u, 0), ...more].map((c) => [c.ref, c.players]));
+  await sql`INSERT INTO football_grid_ruled_out_clues ${sql(refs.map((clue_key, bit) => ({ clue_key, bit })))}`;
+  await sql`INSERT INTO football_players ${sql(u.players.map((p, i) => ({ id: p.id, transfermarkt_id: String(5_000_000 + i), name: p.name, date_of_birth: BORN, data_quality_status: 'usable' })))}`;
+  for (const [i, p] of u.players.entries()) {
+    const bits = refs.map((r) => (lists.get(r)!.has(p.id) ? '0' : '1')).join('');
+    await sql`INSERT INTO football_grid_ruled_out (player_id, source_id, dob, release, clues, expires_at) VALUES (${p.id}, ${String(5_000_000 + i)}, ${BORN}, 'invented', ${bits}::text::varbit, now() + interval '1 day')`;
+    await sql`INSERT INTO football_grid_sheets (key, page_url, observed_at, digest, sheet, expires_at)
+      VALUES (${`player:${p.id}`}, 'https://en.wikipedia.org/wiki/Invented', now(), 'invented', ${sql.json(pageOf(p, u, more) as never)}, now() + interval '1 day')`;
+  }
+  await sql`INSERT INTO football_grid_ar_names ${sql(u.players.map((p) => ({ football_player_id: p.id, name_ar: `${p.name} ar` })))}`;
+  await sql`INSERT INTO storage.objects ${sql(u.players.map((p) => ({ bucket_id: 'imgs', name: `football-grid/v1/players/${p.id}.webp` })))}`;
 }

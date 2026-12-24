@@ -169,9 +169,9 @@ async function counts(): Promise<Map<string, Counted>> {
   const dated = new Set(columns.map((c) => c.t));
   const day = (column: string) => `(${column} AT TIME ZONE 'Asia/Tbilisi')::date::text`;
   const recent = (column: string) => `${column} > now() - interval '${DAYS + 1} days'`;
-  const place = (key: string, from: string, live: string, group: string, at = 'created_at') => ({
-    total: `SELECT ${key} AS key, count(*)::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
-    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(*)::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
+  const place = (key: string, from: string, live: string, group: string, at = 'created_at', each = '*') => ({
+    total: `SELECT ${key} AS key, count(${each})::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
+    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(${each})::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
   });
   const places = [
     place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, 'questions', `status = 'published' AND visibility = 'public'`, `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
@@ -179,7 +179,8 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
-    place(`'packs'`, 'auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id', `p.status = 'active'`, 'c.pack_id', 'c.created_at'),
+    // A footballer counts once, on the day his first card was made: packs share him, and one that is put together again has new cards.
+    place(`'packs'`, `(SELECT c.football_player_id AS man, c.pack_id, min(c.created_at) OVER (PARTITION BY c.football_player_id) AS created_at FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active') m`, 'true', 'pack_id', 'created_at', 'DISTINCT man'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),

@@ -11,6 +11,7 @@ import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -96,6 +97,13 @@ export const harnessController = {
   /** The live map: who makes each game's content, from what, and what is running now. */
   async contentFlow(_req: Request, res: Response): Promise<void> {
     res.json(await contentFlow.view());
+  },
+  /** What each country is shown more or less of in Kick Off. */
+  async marketMix(_req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.view());
+  },
+  async setMarketMix(req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.set(req.validated.body as SetMarketMixBody, userId(req)));
   },
   /** Every game: who makes what it asks, whether that works, and how much was made lately. */
   async gameLines(_req: Request, res: Response): Promise<void> {

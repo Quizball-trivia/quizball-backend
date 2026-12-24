@@ -198,7 +198,7 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 
 // ── new questions from the bank ────────────────────────────────────────────
 
-const PICTURE = /\b(pictured?|image|photo(graph)?|shown|look at|logo above|seen here)\b/i;
+const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
 /** Wording that stops being true by itself. */
 const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa'.split(' '));
@@ -326,7 +326,8 @@ async function pendingQuestions(db: Db, wanted: number): Promise<Asked[]> {
   const judged = await judgements(db, rows.map((r) => r.item_id));
   const out: Asked[] = [];
   for (const row of rows) {
-    // Changed since it was put on the list, or judged not good enough as it reads now: off the list, a person can still switch it on.
+    // Changed since it was put on the list, or judged not good enough as it reads now: off the list, until a pool load
+    // puts it on again.
     const j = judged.get(row.item_id);
     if (contentHash(row.payload) !== row.content_hash || (j && j.verdict !== 'good' && j.text_hash === englishHash(row.payload))) {
       await db`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${row.item_id}`;
@@ -687,7 +688,9 @@ async function settle(round: Round): Promise<void> {
     const POOR = 'The quality judge does not call it good as it reads now';
     let writerLeft: boolean | undefined;
     for (const r of results) {
-      for (const j of r.judged) {
+      // Turned down for its quality alone: no check is kept, so a better judgement later brings it back.
+      const poor = r.outcome === 'added' && !goodEnough(r.asked);
+      for (const j of poor ? [] : r.judged) {
         // Dated when the round drew the question: a version edited while it was out (after the draw) is newer than its
         // check, so it comes back as a new version.
         // "Could not confirm it" does not take back what the same checker found last time.
@@ -716,7 +719,7 @@ async function settle(round: Round): Promise<void> {
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';
         else if (twin) r.turnedDownWhy = 'A live question already asks the same';
-        else if (!goodEnough(r.asked)) r.turnedDownWhy = POOR;
+        else if (poor) r.turnedDownWhy = POOR;
         else if (!(await lets(r.asked))) r.turnedDownWhy = LET_DOWN;
         else await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = ${GAME} AND item_id = ${r.asked.id} AND NOT enabled`;
       } else if (r.outcome === 'added') {
@@ -726,7 +729,6 @@ async function settle(round: Round): Promise<void> {
         // From the bank: only if the bank still has it, still allowed in ranked play, and word for word as checked.
         const gone = !twin && (held.has(r.asked.id) || (c.bankId ? !(await stillInBank(tx, c.bankId, c.payload.category as Record<string, unknown>, r.asked.hash)) : false));
         if (gone) r.turnedDownWhy = held.has(r.asked.id) ? HELD : 'The bank question changed or was withdrawn while it was checked';
-        const poor = !twin && !gone && !goodEnough(r.asked);
         const refused = !twin && !gone && (poor || !(await lets(r.asked)));
         if (refused) r.turnedDownWhy = poor ? POOR : LET_DOWN;
         const put = twin || gone || refused ? [] : await tx`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags)

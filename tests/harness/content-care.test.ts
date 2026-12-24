@@ -181,6 +181,9 @@ describe('the daily check of questions', () => {
     expect(fromBank(bank(), category)?.payload).toMatchObject({ correctIndex: 1, category });
     expect(fromBank(bank({}, 'Who is the current captain of Crater City?'), category)).toBeNull();
     expect(fromBank(bank({}, 'Which club is pictured?'), category)).toBeNull();
+    expect(fromBank(bank({}, 'Which club is shown here?'), category)).toBeNull();
+    // A card is shown to a player, not a picture to us.
+    expect(fromBank(bank({}, 'Which striker was shown a red card in the invented Ring Final?'), category)).not.toBeNull();
     expect(fromBank(bank({ image: { url: 'x' } }), category)).toBeNull();
     // A row of another shape is passed over, not thrown on: one bad bank row must not lose the round.
     expect(fromBank(bank({ options: { a: 1 } } as never), category)).toBeNull();

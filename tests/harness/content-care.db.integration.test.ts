@@ -235,6 +235,11 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await db.sql`SELECT item_id FROM room_pool WHERE enabled AND (item_id = ${poolId(id)} OR item_id LIKE 'waits-%')`).toHaveLength(0);
     const [{ result }] = await db.sql<Array<{ result: { added: number; turnedDown: number } }>>`SELECT result FROM harness.content_rounds WHERE status = 'done'`;
     expect(result).toMatchObject({ added: 0, turnedDown: 2 });
+    // Judged good again later: it was never checked as far as anyone knows, so it gets its turn.
+    await judgeIt(id, prompt);
+    await contentCare.runDue();
+    const [{ asked: next }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(next.filter((a) => a.candidate).map((a) => a.id)).toEqual([poolId(id)]);
   });
 
   it('keeps a bank question in Kick Off (live, waiting, or made into a number question) out of shows and Weekend League draws', async () => {

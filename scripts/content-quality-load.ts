@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { z } from 'zod';
-import { englishHash } from '../src/modules/room/content-checks.js';
+import { englishHash, ZONE_PUBLISH_LOCK } from '../src/modules/room/content-checks.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -56,6 +56,8 @@ try {
     const written = await sql.begin(async (t) => {
       const tx = t as unknown as typeof sql;
       await tx`SET LOCAL statement_timeout = '60s'`;
+      // Every Kick Off publisher takes it: none decides on a verdict this load is replacing.
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
       let n = 0;
       for (let i = 0; i < judged.length; i += 500) {
         n += (await tx`

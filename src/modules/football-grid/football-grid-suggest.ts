@@ -21,6 +21,13 @@ export function normalizeGridSearchText(value: string): string {
 
 const byCode = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** The well-known footballers first; the others only fill the lines that are left, never one with a name already shown. */
+export function fillSuggestions(known: GridSuggestion[], others: readonly GridSuggestion[], limit = GRID_SUGGEST_LIMIT): GridSuggestion[] {
+  if (known.length >= limit || others.length === 0) return known;
+  const shown = new Set(known.map((row) => normalizeGridSearchText(row.nameEn)));
+  return [...known, ...others.filter((row) => !shown.has(normalizeGridSearchText(row.nameEn)))].slice(0, limit);
+}
+
 /** Every word of every name, sorted, each pointing at the footballers written with it. */
 export class GridSuggestIndex {
   /** Short beginnings are typed by everyone and match the most names: their answers are kept. */

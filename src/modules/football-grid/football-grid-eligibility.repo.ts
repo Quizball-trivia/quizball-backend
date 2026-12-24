@@ -221,6 +221,22 @@ export const footballGridEligibilityRepo = {
     return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));
   },
 
+  /**
+   * The little-known footballers of one answer list (rank_score below 0), a page at a time: accepted when typed, and
+   * offered while typing only where the well-known ones leave room. Never part of the list every client downloads.
+   */
+  async getLittleKnownPage(versionId: string, after: string | null, limit: number): Promise<Array<{ id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr: string | null }>> {
+    const rows = await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar: string | null }>>`
+      SELECT jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
+        FROM football_grid_judge_players jp
+        LEFT JOIN football_grid_ar_names arabic ON arabic.football_player_id = jp.football_player_id
+       WHERE jp.judge_version_id = ${versionId} AND jp.rank_score < 0
+         AND (${after}::uuid IS NULL OR jp.football_player_id > ${after}::uuid)
+       ORDER BY jp.football_player_id LIMIT ${limit}
+    `;
+    return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));
+  },
+
   async insertShadowVerdict(input: {
     commandInboxId: string;
     matchId: string;

@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/football-grid/football-grid-eligibility.repo.js', () => ({
-  footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [] },
+  footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [], getActiveVersion: vi.fn(async () => 'answers-1'), getLittleKnownPage: vi.fn(async () => []) },
 }));
 import { sql } from '../../src/db/index.js';
+import { footballGridEligibilityRepo } from '../../src/modules/football-grid/football-grid-eligibility.repo.js';
 import { footballGridTypeaheadController, loadGridRoster, resetFootballGridTypeaheadCache, warmGridRoster } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
 
 const query = sql as unknown as ReturnType<typeof vi.fn>;
@@ -102,8 +103,35 @@ it('suggests from the renamed roster even when an older load finishes last, and 
   query.mockReturnValueOnce(new Promise((done) => { resolve = done; })).mockResolvedValue(rows('Ivo Newman'));
   const early = ask('ivo');
   resetFootballGridTypeaheadCache();
-  expect(await ask('ivo')).toEqual({ names: ['Ivo Newman'], cache: 'public, max-age=600' });
+  expect((await ask('ivo')).names).toEqual(['Ivo Newman']);
   resolve(rows('Ivo Oldman'));
   expect((await early).names).toEqual(['Ivo Newman']);
-  expect((await ask('ivo')).names).toEqual(['Ivo Newman']);
+  await vi.waitFor(async () => expect(await ask('ivo')).toEqual({ names: ['Ivo Newman'], cache: 'public, max-age=600' }));
+});
+
+it('offers little-known footballers where the well-known ones leave room, and reads each answer list once', async () => {
+  const person = (id: string, nameEn: string) => ({ id, nameEn, nameKa: null, nameRu: null, nameEl: null, nameAr: null });
+  const page = vi.mocked(footballGridEligibilityRepo.getLittleKnownPage);
+  page.mockClear();
+  vi.mocked(footballGridEligibilityRepo.getActiveVersion).mockResolvedValue('answers-2');
+  page.mockResolvedValue([person('9', 'Quill Marrow'), person('8', 'Quill Known'), person('7', 'Quilla Best')]);
+  query.mockResolvedValue([{ release_id: 'a', release_key: 'v1', id: '1', name_en: 'Quill Known' }]);
+  await loadGridRoster();
+  await vi.waitFor(async () => expect((await ask('quill')).names).toEqual(['Quill Known', 'Quilla Best', 'Quill Marrow']));
+  expect((await ask('quill')).cache).toContain('public');
+  expect((await loadGridRoster())?.players.map((player) => player.nameEn)).toEqual(['Quill Known']);
+  expect(page).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the names it has while a new answer list cannot be read, and tries again at the next refresh', async () => {
+  const page = vi.mocked(footballGridEligibilityRepo.getLittleKnownPage);
+  vi.mocked(footballGridEligibilityRepo.getActiveVersion).mockResolvedValue('answers-3');
+  page.mockClear();
+  page.mockRejectedValueOnce(new Error('busy'));
+  query.mockResolvedValue(rows('Quill Known'));
+  await loadGridRoster();
+  await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(1));
+  expect((await ask('quill')).names[0]).toBe('Quill Known');
+  resetFootballGridTypeaheadCache();
+  await vi.waitFor(async () => { await loadGridRoster(); expect(page).toHaveBeenCalledWith('answers-3', null, expect.any(Number)); });
 });

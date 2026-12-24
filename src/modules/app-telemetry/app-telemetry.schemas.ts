@@ -16,7 +16,7 @@ const MAX_INFO_KEYS = 40;
 /** Keys are written in the app's code, never by a person. Text only under these: under any other it could be anything. */
 const INFO_KEY = /^[a-z]\w{0,39}$/i;
 const INFO_TEXTS: ReadonlySet<string> = new Set(['reason', 'signal']);
-const SENSITIVE_KEY = /email|phone|password|token|nick|user_?name/i;
+const SENSITIVE_KEY = /mail|phone|mobile|pass|pwd|token|secret|key|jwt|cookie|credential|session|code|otp|pin$|nick|user_?name/i;
 
 const text = (max: number) => z.string().transform((value) => safeText(value, max));
 const field = (max: number) => z.string().transform((value) => safeField(value, max));

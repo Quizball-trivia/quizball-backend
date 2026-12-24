@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
 import { decide, fromBank, judge, judgeWithEvidence, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
-import { contentHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
+import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const SAMPLE: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
@@ -155,6 +155,12 @@ describe('the daily check of questions', () => {
     expect(contentHash(p)).not.toBe(contentHash({ ...p, options: [{ en: '1', ka: '2' }] }));
     expect(contentHash(p)).not.toBe(contentHash({ ...p, correctIndex: 1 }));
     expect(contentHash(p)).not.toBe(contentHash({ ...p, category: { id: 'd' } }));
+  });
+  it('judges the English wording: another wording is another question, a corrected translation is not', () => {
+    const p = { prompt: { en: 'Which moon?', ka: 'ა' }, options: [{ en: 'Io', ka: 'ა' }, { en: 'Rhea', ka: 'ბ' }], correctIndex: 0, category: { id: 'c' } };
+    expect(englishHash(p)).toBe(englishHash({ ...p, id: 'x', prompt: { en: ' Which moon? ', ka: 'სხვა' }, category: { id: 'd' } }));
+    for (const other of [{ prompt: { en: 'Which star?' } }, { options: [{ en: 'Io' }, { en: 'Titan' }] }, { correctIndex: 1 }]) expect(englishHash({ ...p, ...other })).not.toBe(englishHash(p));
+    expect(englishHash({ prompt: { en: 'How many?' }, value: 3 })).not.toBe(englishHash({ prompt: { en: 'How many?' }, value: 4 }));
   });
   it('takes a bank question only when it is whole, lasting and in every language', () => {
     const bank = (over: object = {}, prompt = 'Which club did Zorb captain in the Lunar Final?') => ({

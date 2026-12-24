@@ -4,7 +4,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, contentHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { rankedBankSql } from '../room/room.repo.js';
 import { zoneCategoryCatalog, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '../room/games/zone-match/zone-match.categories.js';
@@ -25,7 +25,8 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 // Both read every language as well: a translation that asks something else is an objection like any other.
 // New questions come first from the writer (harness.content_write_items, what HQ's
 // "Write more" asked for), then from the published question bank for the categories that
-// have the fewest. Checkers fail too, so a round whose answers look like a broken
+// have the fewest: only those the quality judge called good (content_quality), or that
+// were made under the editors' rules (a contract with `bar`). Checkers fail too, so a round whose answers look like a broken
 // checker changes nothing (see `trouble`), and no day switches off more than a few.
 
 type Db = typeof sql;
@@ -35,8 +36,8 @@ const PER_ROUND = 20;
 const NEW_PER_ROUND = 5;
 /** Written questions one round asks about at most: they wait for nothing else. */
 const WRITTEN_PER_ROUND = 10;
-/** A category with this many questions gets no new ones. */
-const ENOUGH = 80;
+/** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
+const ENOUGH = 300;
 const CHECKERS = [{ slug: 'answer-checker-codex', checker: 'codex' }, { slug: 'answer-checker-claude', checker: 'claude' }] as const;
 
 type Reader = <T extends readonly unknown[]>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T>;
@@ -203,7 +204,7 @@ export function sameQuestion(a: string, b: string): boolean {
   return both / Math.max(1, x.size + y.size - both) >= 0.6;
 }
 
-export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[] }
+export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[]; good?: string | null; barred?: boolean }
 /** Pure: a bank question as Kick Off stores it, or null when it cannot be one. */
 const BANK_TEXT = z.record(z.string(), z.string().nullable().optional());
 const BANK_SHAPE = z.object({
@@ -336,11 +337,16 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
   for (const c of thin) {
     if (out.length >= wanted) break;
     const rows = await db<BankRow[]>`
-      WITH ${bank.held}
+      WITH ${bank.held},
+      by_the_rules AS (SELECT DISTINCT i.question_id AS id FROM harness.items i JOIN harness.contracts k ON k.mode = i.mode AND k.version = i.contract_version
+                        WHERE i.category_id = ${c.id}::uuid AND i.stage = 'live' AND i.question_id IS NOT NULL AND coalesce((k.body ->> 'bar')::int, 0) > 0)
       SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload,
-             ARRAY(SELECT k.content_hash FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16)) AS checked
+             ARRAY(SELECT k.content_hash FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16)) AS checked,
+             judged.text_hash AS good, made.id IS NOT NULL AS barred
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE q.category_id = ${c.id}::uuid AND ${bank.allowed}
+        LEFT JOIN content_quality judged ON judged.game = ${GAME} AND judged.verdict = 'good' AND judged.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16)
+        LEFT JOIN by_the_rules made ON made.id = q.id
+       WHERE q.category_id = ${c.id}::uuid AND ${bank.allowed} AND (judged.item_id IS NOT NULL OR made.id IS NOT NULL)
          AND NOT EXISTS (SELECT 1 FROM room_pool r WHERE r.game = ${GAME} AND r.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16))
        ORDER BY random() LIMIT 120`;
     for (const row of rows) {
@@ -348,6 +354,8 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
       // This very version was checked before: not again. Told by what it says, not by when it was edited (an edit's
       // time is when its transaction began, which can be before a round that still saw the old version).
       if (candidate && row.checked?.includes(contentHash(candidate.payload))) continue;
+      // Judged good as it reads now, not in an earlier wording.
+      if (candidate && !row.barred && row.good !== englishHash(candidate.payload)) continue;
       // Not one the pool asks already, nor one a writer handed in for this same round.
       if (!candidate || [...c.prompts, ...alsoAsked].some((p) => sameQuestion(p, row.prompt.en ?? ''))) continue;
       c.prompts.push(row.prompt.en ?? '');

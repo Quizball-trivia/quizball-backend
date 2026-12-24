@@ -88,6 +88,23 @@ describe('POST /api/v1/app/telemetry', () => {
     expect(__test.bytes()).toBe(Buffer.byteLength(JSON.stringify(body)));
   });
 
+  it('leaves the login service alone when many tokens come at once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Math.ceil(Date.now() / 60_000) * 60_000 + 60_000 });
+    try {
+      auth.verify.mockClear();
+      for (let i = 0; i < 65; i += 1) {
+        const session = phone({ install: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` });
+        expect((await post(batch({ session }), { authorization: `Bearer ${jwt(3600 + i)}` })).status).toBe(204);
+      }
+      expect(auth.verify).toHaveBeenCalledTimes(60);
+      vi.setSystemTime(Date.now() + 60_000);
+      await post(batch(), { authorization: `Bearer ${jwt(7200)}` });
+      expect(auth.verify).toHaveBeenCalledTimes(61);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not even look at the login when there is no room', async () => {
     auth.verify.mockClear();
     const { stopAppTelemetry } = await import('../../src/modules/app-telemetry/app-telemetry.queue.js');

@@ -125,6 +125,19 @@ describe('app telemetry queue', () => {
     expect(__test.size()).toBe(0);
   });
 
+  it('gives up only the batch that always runs out of time', async () => {
+    const late = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    store.error = (batches: { seq: number }[]) => (batches.some((b) => b.seq === 1) ? late : null);
+    for (let i = 0; i < 4; i += 1) enqueueBatch(row(i));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // Twice together, then everybody alone; the one in trouble five times in all.
+    expect(seqs()).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [1], [1], [2], [3]]);
+    expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
+    enqueueBatch(row(5));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seqs().at(-1)).toEqual([5]);
+  });
+
   it('empties itself at shutdown, also during a pause, and takes nothing after', async () => {
     store.error = down();
     enqueueBatch(row(1));

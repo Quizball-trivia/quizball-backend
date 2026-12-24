@@ -1,5 +1,5 @@
 import { botFormation, botOpeningTactic, botTalkTactic } from './auction2.bot.js';
-import { deckBandOf } from './auction2.packs.js';
+import { AUCTION2_DECK_RULE, deckBandOf } from './auction2.packs.js';
 import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -97,6 +97,8 @@ export interface CreateAuction2MatchInput {
   locale?: Auction2MatchState['locale'];
   origin?: AuctionMatchOrigin;
   sourceLobbyId?: string;
+  /** Cards this table was dealt lately (`dealKeyOf`): the match's deck is dealt around them. */
+  avoidCardKeys?: readonly string[];
   category?: Auction2MatchCategory | null;
   /** There is a manager for every seat: after the forwards, the table bids for managers. */
   managers?: boolean;
@@ -168,6 +170,8 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     locale: input.locale ?? 'en',
     origin: input.origin ?? 'queue',
     ...(input.sourceLobbyId ? { sourceLobbyId: input.sourceLobbyId } : {}),
+    ...(input.avoidCardKeys?.length ? { avoidCardKeys: [...input.avoidCardKeys] } : {}),
+    deckRule: AUCTION2_DECK_RULE,
     category: input.category ?? null,
     ...(input.bidClockMs ? { bidClockMs: input.bidClockMs } : {}),
     ...(input.raiseClockMs ? { raiseClockMs: input.raiseClockMs } : {}),

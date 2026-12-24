@@ -138,6 +138,29 @@ describe('safeStack', () => {
     expect(safeStack('a@index.bundle:1:2\n    at x (password=zorb)\n    at y (moon.ts:1:2)', 200)).toBe('a@index.bundle:1:2\n    at x (password=<token>\n    at y (moon.ts:1:2)');
   });
 
+  it('hides a phone number and a login code in a frame, not a place in the code', () => {
+    expect(safeStack('    at x (phone=5551234567)\n    at y (code=123456)\n    at z (moon.ts?otp=123456:1:2)', 12_000)).toBe('    at x (phone=<phone>)\n    at y (code=<token>)\n    at z (moon.ts:1:2)');
+    for (const frame of ['3   Moon  0x0000000104a2b3c4 -[Moon showCode:] + 123456', '    at getCode (phone.ts:1234567:12)', 'code@phone.js:123456:1']) expect(safeStack(frame, 12_000)).toBe(frame);
+  });
+
+  it('hides what a sentence says is no password', () => {
+    for (const clean of [safeText, safeStack]) {
+      for (const [said, kept] of [
+        ['zorb is not a valid password', '<token> is not a valid password'],
+        ['Login failed: zorb moon was not the right password.', 'Login failed: <token> was not the right password.'],
+        ['Error: the value zorb is an invalid token', 'Error: the value <token> is an invalid token'],
+        ["zorb doesn't match your password", "<token> doesn't match your password"],
+      ] as const) expect(clean(said, 1000)).toBe(kept);
+      for (const same of ['Wrong password or name.', 'The provided string is not a valid token', 'Error: undefined is not a valid password', 'This is not a valid password', 'Moon is far. Wrong password']) expect(clean(same, 1000)).toBe(same);
+    }
+  });
+
+  it('knows a name that stands past the cut of its line', () => {
+    for (const length of [250, 700, 2100, 2500, 5000]) {
+      expect(safeStack(`${'moon '.repeat(length / 5)}password:\nzorb\n    at x (moon.ts:1:2)`, 12_000)).not.toContain('zorb');
+    }
+  });
+
   it('keeps no half of a secret that a cut goes through', () => {
     const jwt = `eyJhbGciOiJIUzI1NiJ9.${'zorb'.repeat(40)}.sig`;
     for (let before = 80; before <= 520; before += 1) {
@@ -153,7 +176,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200)]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300)]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

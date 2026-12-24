@@ -47,6 +47,14 @@ describe('usefulFrame', () => {
     ].join('\n'))).toBe('MoonScreen');
   });
 
+  it('knows a system library by its name wherever it lies, and an ordinary name in our own file', () => {
+    const game = '#02 pc 0000000000123456  /data/app/~~x==/moon-1/lib/arm64/libgame.so (spin+12)';
+    expect(usefulFrame(`#00 pc 0000000000012345  /system/lib64/libc.so (moonwalk+12)\n#01 pc 0000000000012345  /apex/com.android.art/lib64/libart.so (orbit+1)\n${game}`)).toBe('spin libgame.so');
+    expect(usefulFrame('#00 pc 0000000000123456  /data/app/moon-1/base.apk!libgame.so (spin+12)')).toBe('spin libgame.so');
+    for (const name of ['next', 'value', 'apply']) expect(usefulFrame(`    at ${name} (src/QuestionFlow.ts:1:2)\n    at spin (src/moon.ts:1:2)`)).toBe(`${name} QuestionFlow.ts`);
+    expect(usefulFrame('    at next (node_modules/moon/index.js:1:2)\n    at next (InternalBytecode.js:1:2)\n    at value (index.bundle:1:2)\n    at spin (src/moon.ts:1:2)')).toBe('spin moon.ts');
+  });
+
   it('falls back to any frame, and to nothing', () => {
     expect(usefulFrame('at tryCatch (address at index.android.bundle:1:1)')).toBe('tryCatch');
     expect(usefulFrame('no frames here')).toBe('');

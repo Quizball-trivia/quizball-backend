@@ -34,14 +34,17 @@ const post = (body: unknown, headers: Record<string, string> = {}) => request(ap
 // One server for the file: supertest would open a port per request.
 beforeAll(() => new Promise<void>((resolve) => { app = createServer(createApp()).listen(0, '127.0.0.1', resolve); }));
 afterAll(() => { app.close(); });
+/** Only the clock stands still, at the start of a minute; the timers of HTTP go on. */
+const freeze = () => vi.useFakeTimers({ toFake: ['Date'], now: Math.ceil(Date.now() / 60_000) * 60_000 });
 beforeEach(() => {
+  freeze();
   budget.reset();
   __test.reset();
   store.calls.length = 0;
   store.error = null;
   config.APP_TELEMETRY_ENABLED = true;
 });
-afterEach(() => { __test.reset(); });
+afterEach(() => { __test.reset(); vi.useRealTimers(); });
 
 const jwt = (seconds: number) => ['{"alg":"none"}', JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + seconds - 1 })]
   .map((part) => Buffer.from(part).toString('base64url')).join('.') + '.good';
@@ -73,9 +76,9 @@ describe('POST /api/v1/app/telemetry', () => {
 
   it('does not trust a login longer than its token lasts', async () => {
     auth.verify.mockClear();
-    const token = jwt(1);
+    const token = jwt(2);
     await post(batch(), { authorization: `Bearer ${token}` });
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    vi.setSystemTime(Date.now() + 1_100);
     await post(batch(), { authorization: `Bearer ${token}` });
     await flushAppTelemetry();
     expect(store.calls[0]).toMatchObject([{ login: { subject: 'zorb' } }, { login: null }]);
@@ -89,7 +92,8 @@ describe('POST /api/v1/app/telemetry', () => {
   });
 
   it('leaves the login service alone when many tokens come at once', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: Math.ceil(Date.now() / 60_000) * 60_000 + 60_000 });
+    // A minute of its own: the tests before have used some checks.
+    vi.setSystemTime(Date.now() + 5 * 60_000);
     config.NODE_ENV = 'staging';
     let sent = 0;
     const checked = async (ip: string, n: number) => {
@@ -107,7 +111,6 @@ describe('POST /api/v1/app/telemetry', () => {
       expect(await checked('192.0.2.1', 2)).toBe(2);
     } finally {
       config.NODE_ENV = 'local';
-      vi.useRealTimers();
     }
   });
 

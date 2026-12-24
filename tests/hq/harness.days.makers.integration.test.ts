@@ -590,6 +590,16 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(rows.map((r) => tenableListSchema.parse(r.content).topicKey).sort()).toEqual(['b-1', 'e-1']);
     });
 
+    it('says for which languages the rooms have the fewest lists of a level', async () => {
+      const add = (id: string, level: string, tags: string[]) => db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('tenable', ${id}, ${level}, ${id}, ${db.sql.json(waiting(20) as never)}, ${tags})`;
+      for (const [id, level, tags] of [['h1', 'hard', ['player']], ['h2', 'hard', ['aud:all', 'player']], ['h3', 'hard', ['aud:ka', 'aud:ru']], ['e1', 'easy', ['player']]] as const) await add(id, level, [...tags]);
+      const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+      const note = new Map((await SHELVES.room.groups('tenable')).map((g) => [g.key, g.note]));
+      await db.sql`DELETE FROM room_pool WHERE game = 'tenable'`;
+      expect(note.get('hard')).toMatch(/^Only 2 of them for Arabic, English, French and 7 more languages/);
+      expect(note.get('easy')).toBe('');
+    });
+
     it('stores no list that was corrected, taken out, called bad or given away since it was picked', async () => {
       const rows = await TOP_TEN.rows(db.sql as never, ['2027-03-01', '2027-03-03', '2027-03-04', '2027-03-05', '2027-03-06'], '2027-03-01');
       const spoilt = async () => { const gone = await TOP_TEN.spoilt!(db.sql as never, rows); return rows.filter((r) => gone.has(r.day)).map((r) => tenableListSchema.parse(r.content).topicKey).sort(); };

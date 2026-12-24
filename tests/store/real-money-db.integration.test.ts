@@ -202,10 +202,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const us = await realMoneyService.listOffers(me.id, US);
       expect(us.tier).toBe('standard');
       const price = (list: typeof us) => Object.fromEntries(list.offers.map((o) => [o.slug, o.quote.priceCents]));
-      expect(price(us)).toEqual({ s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
+      expect(price(us)).toEqual({ s3_fan_kit: 499, s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
       const ge = await realMoneyService.listOffers(me.id, GE);
       expect(ge.tier).toBe('reduced');
-      expect(price(ge)).toEqual({ s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
+      expect(price(ge)).toEqual({ s3_fan_kit: 299, s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
       expect(ge.offers.every((o) => o.quote.tier === 'reduced' && o.standardPriceCents > o.quote.priceCents)).toBe(true);
       expect(price(await realMoneyService.listOffers(me.id, { country: 'GE', standard: true }))).toEqual(price(us));
       expect((await realMoneyService.listOffers(me.id, { country: null })).tier).toBe('standard');
@@ -1399,6 +1399,140 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await claimRow(other.id)).toBeNull();
     });
   });
+  describe('Fan Kit (owner 12-25: made from the favourite club and the country, once per club)', () => {
+    const KIT = 's3_fan_kit';
+    const fan = async (club: string | null, country: string | null, startCoins = 0) => {
+      const me = await user(startCoins);
+      await db.sql`UPDATE users SET favorite_club = ${club}, country = ${country} WHERE id = ${me.id}`;
+      return me;
+    };
+    const buy = async (me: Buyer, pick?: string, pricing: { country: string | null } = US) => {
+      const { quoteHash } = pick ? (await offer(me.id, KIT, pricing)).choices!.find((c) => c.slug === pick)! : await offer(me.id, KIT, pricing);
+      const choice = pick ?? (await offer(me.id, KIT, pricing)).quote.choice ?? undefined;
+      const result = await realMoneyService.createCheckout(me, KIT, quoteHash, { ...pricing, choice });
+      return { ...result, sessionId: result.url.split('/').pop()! };
+    };
+
+    it('offers the club and country shirts with a quote per version, and grants the picked ones', async () => {
+      const me = await fan('FC Barcelona', 'GE');
+      const kit = await offer(me.id, KIT);
+      expect(kit).toMatchObject({ limit: 'club', claimed: false, fanKit: { kind: 'full', club: 'fc-barcelona', country: 'GE' } });
+      expect(kit.choices).toHaveLength(6);
+      expect(kit.quote.choice).toBe('avatar_jersey_barcelona+avatar_jersey_georgia_retro');
+      expect(kit.quote).toMatchObject({ coins: 10_000, totalCoins: 10_000, converted: [], kit: { claim: 'fan_kit_club_fc-barcelona' } });
+      expect(kit.quote.items).toHaveLength(4);
+      // The celebration and the animation don't change from one look to the next.
+      expect((await offer(me.id, KIT)).quoteHash).toBe(kit.quoteHash);
+      expect(kit.contents!.filter((line) => line.line === 'option')).toHaveLength(5);
+      expect(kit.contents!.filter((line) => line.line === 'fixed').map((line) => line.slot).sort()).toEqual(['card_animation', 'celebration']);
+
+      const pick = 'avatar_jersey_barcelona_retro+avatar_jersey_georgia_90s';
+      const { sessionId, quote } = await buy(me, pick);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      expect(await coins(me.id)).toBe(10_000);
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_barcelona_retro')).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_barcelona')).toBe(0);
+      expect(await claimRow(me.id, 'fan_kit_club_fc-barcelona')).toMatchObject({ status: 'granted' });
+
+      // Once per club: this one is used, another club's kit is new and has another celebration and animation.
+      const again = await offer(me.id, KIT);
+      expect(again.claimed).toBe(true);
+      await expect(realMoneyService.createCheckout(me, KIT, again.quoteHash, { ...US, choice: again.quote.choice })).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      await db.sql`UPDATE users SET favorite_club = 'Chelsea FC' WHERE id = ${me.id}`;
+      const next = await offer(me.id, KIT);
+      expect(next).toMatchObject({ claimed: false, fanKit: { club: 'chelsea' } });
+      const extras = (q: typeof quote) => q.items.filter((i) => i.from === 'extra').map((i) => i.slug);
+      expect(extras(next.quote).some((slug) => extras(quote).includes(slug))).toBe(false);
+    });
+
+    it('a shirt already owned pays nothing: the other version is shown first, and it is left out when picked', async () => {
+      const me = await fan('Liverpool FC', 'GB');
+      await grant(me.id, 'avatar_jersey_liverpool');
+      await grant(me.id, 'avatar_jersey_england_home');
+      const kit = await offer(me.id, KIT);
+      expect(kit.fanKit!.slots.map((slot) => slot.options.map((o) => o.owned))).toEqual([[true, false], [true], [false], [false], [false]]);
+      expect(kit.quote.choice).toBe('avatar_jersey_liverpool_retro');
+      expect(kit.quote.items.filter((i) => i.type === 'avatar').map((i) => i.slug)).toEqual(['avatar_jersey_liverpool_retro', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland']);
+      const same = kit.choices!.find((c) => c.slug === 'avatar_jersey_liverpool')!;
+      expect(same.quote).toMatchObject({ converted: [], totalCoins: 10_000 });
+      const { sessionId } = await buy(me, 'avatar_jersey_liverpool');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(10_000);
+      expect(await qty(me.id, 'avatar_jersey_liverpool')).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_wales')).toBe(1);
+    });
+
+    it('a shirt bought with coins while the payment was open is paid back as coins', async () => {
+      const me = await fan('Celtic', 'NG');
+      const { sessionId } = await buy(me);
+      await grant(me.id, 'avatar_jersey_celtic');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(17_500);
+    });
+
+    it('two kits paid at once never pay out the shirts they share', async () => {
+      const me = await fan(null, 'GB');
+      const nations = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      const club = await buy(me);
+      await fulfil(stripe.paid(nations.sessionId));
+      await fulfil(stripe.paid(club.sessionId));
+      expect(await coins(me.id)).toBe(20_000);
+      expect(await qty(me.id, 'avatar_jersey_celtic')).toBe(1);
+      expect((await purchase(club.sessionId)).grant_result).toMatchObject({ skipped: expect.arrayContaining(['avatar_jersey_wales']) });
+    });
+
+    it('a changed club refuses the old quote; a payment already open still gives the kit it was for', async () => {
+      const me = await fan('Arsenal', 'BR');
+      const old = await offer(me.id, KIT);
+      const { sessionId, quote } = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: old.quote.choice })).rejects.toMatchObject({ statusCode: 400 });
+      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: 'avatar_jersey_brazil' })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
+      await fulfil(stripe.paid(sessionId));
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(1);
+      expect(await claimRow(me.id, 'fan_kit_club_arsenal')).toMatchObject({ status: 'granted' });
+      expect(await offer(me.id, KIT)).toMatchObject({ claimed: false });
+    });
+
+    it('a newer checkout for the same club replaces the open one, which can no longer be paid', async () => {
+      const me = await fan('Chelsea', 'TR');
+      const first = await buy(me);
+      const second = await buy(me, 'avatar_jersey_chelsea_retro+avatar_jersey_turkey_retro');
+      expect((await purchase(first.sessionId)).status).toBe('failed');
+      await fulfil(stripe.paid(second.sessionId));
+      expect(await qty(me.id, 'avatar_jersey_chelsea_retro')).toBe(1);
+      expect(await coins(me.id)).toBe(10_000);
+    });
+
+    it('works at the reduced price, and a full refund takes the shirts and coins back while the claim stays used', async () => {
+      const me = await fan('Galatasaray', 'GE');
+      const { sessionId, quote } = await buy(me, undefined, GE);
+      expect(quote).toMatchObject({ tier: 'reduced', priceCents: 299 });
+      const session = stripe.authorized(sessionId, 'GE');
+      await settle(session);
+      expect(await coins(me.id)).toBe(10_000);
+      expect(await qty(me.id, quote.items[0]!.slug)).toBe(1);
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
+      expect(await coins(me.id)).toBe(0);
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(0);
+      expect(await offer(me.id, KIT, GE)).toMatchObject({ claimed: true, claimRefunded: true });
+    });
+
+    it('someone who owns every celebration is paid coins for the one inside', async () => {
+      const me = await fan('Celtic', 'NG');
+      await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products WHERE type = 'cosmetic' AND metadata->>'slot' = 'celebration' AND is_active`;
+      const { quote } = await offer(me.id, KIT);
+      expect(quote.converted).toHaveLength(1);
+      expect(quote.totalCoins).toBe(10_000 + quote.converted[0]!.coins);
+    });
+  });
+
   describe('Season Pass (owner 12-03: every Season Road item now, once per season)', () => {
     const PASS = 's3_season_pass';
     const ROAD_BALL = 'zm_ball_season3_road';

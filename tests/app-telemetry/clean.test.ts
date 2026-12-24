@@ -149,9 +149,13 @@ describe('safeStack', () => {
         ['zorb is not a valid password', '<token> is not a valid password'],
         ['Login failed: zorb moon was not the right password.', 'Login failed: <token> was not the right password.'],
         ['Error: the value zorb is an invalid token', 'Error: the value <token> is an invalid token'],
+        ['zorb is not a valid access token', '<token> is not a valid access token'],
+        ['zorb is an expired token', '<token> is an expired token'],
+        ['zorb is too short for a password', '<token> is too short for a password'],
+        ["zorb can't be used as password", "<token> can't be used as password"],
         ["zorb doesn't match your password", "<token> doesn't match your password"],
       ] as const) expect(clean(said, 1000)).toBe(kept);
-      for (const same of ['Wrong password or name.', 'The provided string is not a valid token', 'Error: undefined is not a valid password', 'This is not a valid password', 'Moon is far. Wrong password']) expect(clean(same, 1000)).toBe(same);
+      for (const same of ['Wrong password or name.', 'The provided string is not a valid token', 'Error: undefined is not a valid password', 'This is not a valid password', 'Moon is far. Wrong password', 'Keychain item contains no password']) expect(clean(same, 1000)).toBe(same);
     }
   });
 
@@ -176,6 +180,8 @@ describe('safeStack', () => {
     const frame = '    at spin (moon.ts:1:2)';
     expect(safeStack(`Error: password="a\n    at zorb (zorb.ts:1:2)\nzorb"\n${frame}\n${frame}`, 12_000)).toBe(`Error: password=<token>\n${frame}\n${frame}`);
     expect(safeStack(`Error: token: 'x' password="a\n    at zorb (zorb.ts:1:2)\nzorb", b\n${frame}`, 12_000)).not.toContain('zorb');
+    const java = 'JSONException: Unterminated string of {"token":"zorb\n\tat org.json.JSONTokener.next(JSONTokener.java:200)\nCaused by: java.io.IOException: Cannot open "cache"\n\tat io.moon.Store.open(Store.kt:9)';
+    expect(safeStack(java, 12_000)).toBe(java.replace('"zorb', '<token>'));
     expect(safeStack(`Error: password="zorb\n${frame}\n${frame}`, 12_000)).toBe(`Error: password=<token>\n${frame}\n${frame}`);
   });
 
@@ -200,7 +206,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300), `https://${'a@'.repeat(6000)}`, 'https://a:'.repeat(1200), `https://${'a'.repeat(12_000)}`, `${'“a'.repeat(6000)} password`, `${"'a \"b `c ".repeat(1300)}password`, 'password="a\n    at x (a.ts:1:2)\n'.repeat(400)]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300), `https://${'a@'.repeat(6000)}`, 'https://a:'.repeat(1200), `https://${'a'.repeat(12_000)}`, `${'“a'.repeat(6000)} password`, `${"'a \"b `c ".repeat(1300)}password`, 'password="a\n    at x (a.ts:1:2)\n'.repeat(400), `${'\\'.repeat(12_000)} password`, 'https://'.repeat(1500), '/a'.repeat(6000), `${'\\\\"a'.repeat(3000)} password`]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

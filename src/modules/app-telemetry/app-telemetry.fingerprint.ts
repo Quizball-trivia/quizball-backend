@@ -24,7 +24,7 @@ export function maskMessage(message: string): string {
 
 /** Code every error passes through: it says nothing about whose error it is. */
 const PLUMBING = /node_modules|InternalBytecode|react-native\/|\[native code\]|\(native\)|regenerator|^(?:anonymous|<anonymous>|\?anon_\d*_?|global code|eval|value|next|_next|step|_step|asyncGeneratorStep|tryCatch|invoke|apply|call|Promise|new Promise|construct|_construct|_callSuper|emit|callFunctionReturnFlushedQueue|__callFunction|__guard|__invokeCallbacks|flushedQueue|runApplication)$/i;
-const NATIVE_PLUMBING = /^(?:libsystem_|abort_message|libswift|libc\+\+|lib(?:c|m|art|base|log)\.so|art::|(?:java|javax|kotlin|kotlinx|android|androidx|dalvik|com\.android|com\.facebook\.(?:react|jni|yoga)|libdispatch|libobjc|CoreFoundation|UIKitCore|abort|raise|__pthread_kill|pthread_kill|objc_exception_throw|__exceptionPreprocess)\b)/;
+const NATIVE_PLUMBING = /^(?:libsystem_|abort_message|libswift|libc\+\+|lib(?:c|m|art|base|log)\.so|art::|(?:java|javax|kotlin|kotlinx|android|androidx|dalvik|com\.android|com\.facebook\.(?:react|jni|yoga)|libdispatch|libobjc|(?:Core)?Foundation|GraphicsServices|dyld|UIKitCore|abort|raise|__pthread_kill|pthread_kill|objc_exception_throw|__exceptionPreprocess)\b)/;
 const SOURCE_FILE = /\.(?:[jt]sx?|kt|java|swift|mm?|cpp|cs)$/i;
 const BUNDLE = /(?:\.bundle|\.jsbundle|\.hbc|address at|index\.(?:android|ios))/i;
 

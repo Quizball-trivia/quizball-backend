@@ -82,6 +82,8 @@ const configSchema = z.object({
   // Mobile app telemetry (POST /api/v1/app/telemetry). On unless 'false'/'0'; off = 404 and the app stops sending.
   APP_TELEMETRY_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Above this size of its tables only crashes are kept.
+  APP_TELEMETRY_MAX_DISK_GB: z.coerce.number().positive().max(100).default(5),
   // Background sweep that recomputes CMS/HQ Analytics caches every 8 min. Off unless 'true'/'1': on prod it kept
   // heavy analytics.events scans running back to back and starved gameplay of CPU (2026-12-11).
   ANALYTICS_BOARD_WARMER_ENABLED: z.string().optional()

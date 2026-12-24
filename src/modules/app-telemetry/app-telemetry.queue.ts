@@ -4,7 +4,8 @@
  * front, together with what is waiting of the same session, and its sender waits (briefly) until it is stored.
  *
  * Best effort: a failed write goes back into the queue and is tried again after a growing pause; the queue is lost
- * with the process. When there is no room the phone keeps the batch and sends it again.
+ * with the process. A batch that keeps running out of time goes alone and last, and is given up in the end, so that it cannot
+ * stop the others. When there is no room the phone keeps the batch and sends it again.
  */
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
@@ -15,6 +16,9 @@ const MAX_BATCHES = 2_000;
 const MAX_BYTES = 32 * 1024 * 1024;
 const FLUSH_MS = 3_000;
 const MAX_PAUSE_MS = 60_000;
+/** Writes that ran out of time before a batch goes alone, and before it is given up. */
+const TIMEOUTS_TO_ALONE = 2;
+const MAX_TIMEOUTS = 5;
 const MAX_BATCHES_PER_WRITE = 50;
 const MAX_BYTES_PER_WRITE = 1024 * 1024;
 const URGENT_WAIT_MS = 3_000;
@@ -23,6 +27,9 @@ const SHUTDOWN_DRAIN_MS = 3_000;
 
 interface Queued {
   batch: BatchRow;
+  timeouts?: number;
+  /** `written` at its last timeout. */
+  writtenThen?: number;
   /** Set while its sender waits for the answer. */
   settle?: (error?: Error) => void;
 }
@@ -33,6 +40,8 @@ let queue: Queued[] = [];
 let held = { batches: 0, bytes: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
 let flushing: Promise<void> | null = null;
+/** Writes that worked. */
+let written = 0;
 let stopped = false;
 let failures = 0;
 let pausedUntil = 0;
@@ -114,6 +123,8 @@ export async function storeUrgently(batch: BatchRow): Promise<void> {
   });
 }
 
+const goesAlone = (item: Queued) => (item.timeouts ?? 0) >= TIMEOUTS_TO_ALONE;
+
 function takeChunk(): Queued[] {
   const chunk: Queued[] = [];
   let bytes = 0;
@@ -121,7 +132,7 @@ function takeChunk(): Queued[] {
     let count = 0;
     while (count < source.length && chunk.length < MAX_BATCHES_PER_WRITE) {
       bytes += source[count]!.batch.bytes;
-      if (chunk.length > 0 && bytes > MAX_BYTES_PER_WRITE) break;
+      if (chunk.length > 0 && (bytes > MAX_BYTES_PER_WRITE || goesAlone(source[count]!) || goesAlone(chunk[0]!))) break;
       chunk.push(source[count]!);
       count += 1;
     }
@@ -137,6 +148,9 @@ function isHopeless(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code !== 'string' || /^2[23]/.test(code);
 }
+
+/** Out of time: a slow database, or this very batch. A lost connection says nothing about the batch. */
+const ranOutOfTime = (error: unknown) => error instanceof TelemetryWriteTimeout || (error as { code?: unknown } | null)?.code === '57014';
 
 async function write(chunk: Queued[]): Promise<void> {
   try {
@@ -161,6 +175,7 @@ async function write(chunk: Queued[]): Promise<void> {
     chunk[0]!.settle?.(new AppError('This telemetry batch cannot be stored', 400, ErrorCode.BAD_REQUEST));
     return;
   }
+  written += 1;
   release(chunk);
   for (const item of chunk) item.settle?.();
 }
@@ -181,7 +196,19 @@ async function runFlush(): Promise<void> {
       const waiting = left.filter((q) => q.settle);
       release(waiting);
       for (const item of waiting) item.settle!(busy());
-      queue = [...left.filter((q) => !waiting.includes(q)), ...queue];
+      let stay = left.filter((q) => !waiting.includes(q));
+      if (ranOutOfTime(cause)) {
+        for (const item of stay) {
+          // Alone, it is only to blame while others are written: otherwise it is the database.
+          if (!goesAlone(item) || written > item.writtenThen!) item.timeouts = (item.timeouts ?? 0) + 1;
+          item.writtenThen = written;
+        }
+        const given = stay.filter((q) => stay.length === 1 && q.timeouts! >= MAX_TIMEOUTS);
+        droppedSinceLog += given.length;
+        release(given);
+        stay = stay.filter((q) => !given.includes(q));
+      }
+      queue = stay.length === 1 && goesAlone(stay[0]!) ? [...queue, ...stay] : [...stay, ...queue];
     }
   }
 }

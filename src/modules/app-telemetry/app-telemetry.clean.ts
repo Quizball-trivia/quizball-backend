@@ -2,8 +2,38 @@
 import { cleanText, isUuidShaped, normalizePath } from '../../core/analytics/first-party.js';
 
 const JWT = /\beyJ[\w-]{4,}\.[\w-]+(?:\.[\w-]*)?/g;
-const BEARER = /\b(bearer)\s+[\w.~+/-]+=*/gi;
-const NAMED_SECRET = /\b((?:access|refresh|auth|id)?[_-]?token|password|passwd|secret|api[_-]?key|authorization)(["']?\s*[=:]\s*["']?)(?!<)[^\s"',;&)}]+/gi;
+const BEARER = /\b(bearer|authorization\s+basic)\s+[\w.~+/-]+=*/gi;
+const NAMES = '(?:token|password|passwd|passphrase|passcode|pwd|secret|jwt|credential|cookie|private[_ -]?key|api[_ -]?key|authorization)(?:s|[_-]?(?:key|value|hash))?';
+/**
+ * What follows a name like "password", spaces and all, for a password may hold some: to the closing quote (which can itself
+ * be escaped), or without quotes to the end of the line or the next field.
+ */
+const NAMED_SECRET = new RegExp(
+  `(?<![\\w-])(?<name>[\\w-]{0,40}?${NAMES}\\\\*["']?\\s{0,9}[=:]\\s{0,9})(?:`
+  + '(?<escaped>\\\\+["\'])[^\\n]*?(?:(?<!\\\\)\\k<escaped>|$)'
+  + '|(?<quote>["\'`])(?:(?:\\\\[^]|(?!\\k<quote>)[^\\\\]){0,300}\\k<quote>|[^\\n]*)'
+  + '|(?!\\s|(?:null|true|false|undefined|<token>)(?:$|[\\s,;&)}\\]]))'
+  + '(?<bare>(?:[^\\s,;&)}\\]]|[^\\S\\n]+(?=\\S)|[,;](?=[^\\s"\'\\\\])|[)}\\]](?=\\w)|&(?=\\w)(?![\\w.%-]{1,40}=))+))',
+  'gim',
+);
+/** One cookie follows another, on one line. */
+const COOKIES = /\b((?:set-)?cookie\s{0,9}[=:]\s{0,9})(?!\\*["'])[^\s][^\n]*/gi;
+const COMPLAINT = /\b(?:(unexpected)|invalid(?:\s+\w{1,20})?)\s+$/i;
+
+/** "Unexpected token: < at line 3" and "Invalid Refresh Token: Already Used" say what went wrong, not a token. */
+function isComplaint(before: string, said: string): boolean {
+  const about = COMPLAINT.exec(before);
+  return about !== null && said.split(/\s+/).every((word) => /^[a-z'<>{}().-]{1,15}$/i.test(word) || (about[1] !== undefined && /^\d{1,6}$/.test(word)));
+}
+
+function hideNamed(value: string): string {
+  return value.replace(COOKIES, '$1<token>').replace(NAMED_SECRET, (match: string, ...rest: unknown[]) => {
+    const { name, escaped, quote, bare } = rest.at(-1) as Record<string, string | undefined>;
+    const at = rest.at(-3) as number;
+    if (bare && isComplaint(value.slice(Math.max(0, at - 40), at), bare)) return match;
+    return `${name}${escaped ?? quote ?? ''}<token>${escaped ?? quote ?? ''}`;
+  });
+}
 const EMAIL = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}/g;
 const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 const URL_LOGIN = /(https?:\/\/)[^\s/@]{1,200}@/gi;
@@ -29,12 +59,11 @@ function looksRandom(word: string): boolean {
 
 /** Logins, tokens, e-mails and URL queries. Safe for a line of a stack: names, files and positions stay. */
 export function scrubSecrets(value: string): string {
-  return value
+  return hideNamed(value
     .replace(URL_LOGIN, '$1')
     .replace(QUERY, (match, path: string) => path + (/(?::\d+){1,2}$/.exec(match)?.[0] ?? ''))
     .replace(JWT, '<token>')
-    .replace(BEARER, '$1 <token>')
-    .replace(NAMED_SECRET, '$1$2<token>')
+    .replace(BEARER, '$1 <token>'))
     .replace(EMAIL, (match) => (SOURCE_FILE.test(match) ? match : '<email>'))
     .replace(HEX_SECRET, '<token>')
     .replace(LONG_WORD, (word) => (looksRandom(word) ? '<token>' : word))

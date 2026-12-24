@@ -24,7 +24,7 @@ import { createApp } from '../../src/app.js';
 import { config } from '../../src/core/config.js';
 import { MAX_PER_INSTALL_PER_MINUTE } from '../../src/http/routes/app-telemetry.routes.js';
 import { __test, flushAppTelemetry } from '../../src/modules/app-telemetry/app-telemetry.queue.js';
-import { __test as budget, MAX_BYTES_PER_IP_PER_MINUTE, spendBudget } from '../../src/modules/app-telemetry/app-telemetry.budget.js';
+import { __test as budget, MAX_BYTES_PER_IP_PER_MINUTE, PROBLEM_COST, spendBudget } from '../../src/modules/app-telemetry/app-telemetry.budget.js';
 import { bucketIp } from '../../src/core/ip-bucket.js';
 import { batch, phone, problem } from './fixtures.js';
 
@@ -88,6 +88,29 @@ describe('POST /api/v1/app/telemetry', () => {
     expect(__test.bytes()).toBe(Buffer.byteLength(JSON.stringify(body)));
   });
 
+  it('leaves the login service alone when many tokens come at once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Math.ceil(Date.now() / 60_000) * 60_000 + 60_000 });
+    config.NODE_ENV = 'staging';
+    let sent = 0;
+    const checked = async (ip: string, n: number) => {
+      auth.verify.mockClear();
+      for (let i = 0; i < n; i += 1) {
+        const session = phone({ install: `00000000-0000-4000-8000-${String(sent += 1).padStart(12, '0')}` });
+        expect((await post(batch({ session }), { 'x-real-ip': ip, authorization: `Bearer ${jwt(3600 + sent)}` })).status).toBe(204);
+      }
+      return auth.verify.mock.calls.length;
+    };
+    try {
+      // Twenty for an address, sixty for all of them, and the next minute everybody again.
+      expect([await checked('192.0.2.1', 22), await checked('192.0.2.2', 22), await checked('192.0.2.3', 22), await checked('192.0.2.4', 2)]).toEqual([20, 20, 20, 0]);
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await checked('192.0.2.1', 2)).toBe(2);
+    } finally {
+      config.NODE_ENV = 'local';
+      vi.useRealTimers();
+    }
+  });
+
   it('does not even look at the login when there is no room', async () => {
     auth.verify.mockClear();
     const { stopAppTelemetry } = await import('../../src/modules/app-telemetry/app-telemetry.queue.js');
@@ -101,6 +124,19 @@ describe('POST /api/v1/app/telemetry', () => {
     expect((await post(batch())).status).toBe(429);
     expect((await post({ v: 1, junk: true })).status).toBe(429);
     expect(__test.size()).toBe(0);
+  });
+
+  it('counts a problem for more than its text, as it takes more room', async () => {
+    for (const ip of ['127.0.0.1', '::ffff:127.0.0.1', '::1']) spendBudget(bucketIp(ip), MAX_BYTES_PER_IP_PER_MINUTE - 10 * PROBLEM_COST, false);
+    const session = phone();
+    expect((await post(batch({ session, problems: Array.from({ length: 10 }, () => problem(session.id)) }))).status).toBe(429);
+    expect((await post(batch())).status).toBe(204);
+  });
+
+  it('charges a made-up list of problems no more than a real one', async () => {
+    const problems = [{ fatal: true }, ...Array<number>(3_900).fill(0)];
+    for (let i = 0; i < 40; i += 1) expect((await post({ problems })).status).toBe(400);
+    expect((await post(batch())).status).toBe(204);
   });
 
   it('ignores a session that started more than 40 days ago', async () => {

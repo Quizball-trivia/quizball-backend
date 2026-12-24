@@ -125,6 +125,36 @@ describe('app telemetry queue', () => {
     expect(__test.size()).toBe(0);
   });
 
+  it('gives up only the batch that always runs out of time', async () => {
+    const late = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    store.error = (batches: { seq: number }[]) => (batches.some((b) => b.seq === 1) ? late : null);
+    for (let i = 0; i < 4; i += 1) enqueueBatch(row(i));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // Twice together, then everybody alone and the one in trouble last.
+    expect(seqs().slice(0, 7)).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [2], [3], [1]]);
+    // With nothing else to write it may as well be the database, so it stays; it goes once others are written and it is not.
+    expect(__test.size()).toBe(1);
+    enqueueBatch(row(5));
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
+    expect(seqs()).toContainEqual([5]);
+  });
+
+  it('loses nothing while the whole database is slow for minutes', async () => {
+    store.error = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    enqueueBatch(row(0));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    for (let i = 1; i < 300; i += 1) {
+      enqueueBatch(row(i));
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(__test.size()).toBe(300);
+    store.error = null;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(__test.size()).toBe(0);
+    expect(new Set(seqs().flat()).size).toBe(300);
+  });
+
   it('empties itself at shutdown, also during a pause, and takes nothing after', async () => {
     store.error = down();
     enqueueBatch(row(1));

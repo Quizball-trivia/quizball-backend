@@ -17,6 +17,12 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
+  // bank categories that should get in (harness.classic_health reads these).
+  'classic.kick_off.on': z.boolean(),
+  'classic.kick_off.target': z.number().int().min(1).max(300),
+  'classic.kick_off.per_day': z.number().int().min(0).max(500),
+  'classic.kick_off.next': z.array(z.string().trim().regex(/^[a-z0-9-]{1,80}$/)).max(50),
   // What the desk agents are told about the company.
   'company.profile': z.string().trim().min(20).max(4000),
   // The Day Builder: how many days ahead Football Clues should be stored, and whether finished rounds become days.
@@ -258,3 +264,12 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 /** The content map: how many days to show, and one day of one game. */
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
+
+/** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
+export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });
+export const gameItemsQuerySchema = z.object({
+  group: z.string().regex(/^[\w-]{1,64}$/).optional(),
+  q: z.string().trim().min(3).max(80).optional(),
+  page: z.coerce.number().int().min(0).max(2000).default(0),
+});
+export type GameItemsQuery = z.infer<typeof gameItemsQuerySchema>;

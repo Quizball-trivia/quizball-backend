@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
+import { makerWorked, makerIsOn } from '../harness/harness.maker-switches.js';
 
 /**
  * Checking one typed answer of a question that has many right answers, for any game. Two steps: `recall` asks a small
@@ -41,7 +42,8 @@ const READING = {
 let client: Anthropic | null = null;
 const api = (): Anthropic => (client ??= new Anthropic({ apiKey: config.ANTHROPIC_API_KEY, maxRetries: 0 }));
 
-export const checksEnabled = (): boolean => Boolean(config.ANTHROPIC_API_KEY);
+/** HQ can switch the live check off (Makers): then an answer no list knows is refused at once. */
+export const checksEnabled = (): boolean => Boolean(config.ANTHROPIC_API_KEY) && makerIsOn('live-answer-check');
 
 /** Pure: a model's reply as a reading; null when it is not one. Nothing is accepted without a name. */
 export function readingOf(value: unknown): Reading | null {
@@ -87,8 +89,11 @@ const asked = (question: OpenQuestion, typed: string): string =>
 async function guarded<T>(step: string, run: () => Promise<T | null>): Promise<T | null> {
   if (!checksEnabled()) return null;
   try {
-    return await run();
+    const out = await run();
+    makerWorked('live-answer-check', 'ok', '');
+    return out;
   } catch (error) {
+    makerWorked('live-answer-check', 'failed', error instanceof Anthropic.APIConnectionTimeoutError ? 'The AI did not answer in time' : error instanceof Anthropic.APIError ? `The AI refused the request (${error.status ?? 'no answer'})` : 'The check stopped on an error');
     if (error instanceof Anthropic.APIConnectionTimeoutError) logger.warn({ step }, 'Answer check timed out');
     else if (error instanceof Anthropic.APIError) logger.warn({ step, status: error.status }, 'Answer check request failed');
     else logger.warn({ step, err: error }, 'Answer check failed');

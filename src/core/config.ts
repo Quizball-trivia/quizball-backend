@@ -795,6 +795,8 @@ const configSchema = z.object({
   // Quiz-page agent: sha256 (hex) of its bearer token and the user its writes are recorded as. Both unset = off.
   CAMPAIGN_AGENT_TOKEN_SHA256: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^[a-f0-9]{64}$/).optional()),
   CAMPAIGN_AGENT_USER_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().uuid().optional()),
+  // Machines that run content makers for HQ: "server=<sha256 of its token>,facts=…,desk=…". Unset = the route answers 404.
+  HQ_MACHINE_TOKENS_SHA256: z.string().optional(),
   // Where player contact/feedback submissions are emailed.
   FEEDBACK_RECIPIENT_EMAIL: z.string().email().default("nika@quizball.io"),
 });

@@ -30,7 +30,7 @@ export const writerRunsHere = (): boolean => config.NODE_ENV !== 'staging' && is
 /** Taken by everything that adds a request (HQ's button and the daily writer): the limit cannot be passed twice at once. */
 export const REQUESTS_LOCK = 'content_write_requests';
 /** The questions a category already asks, shown to the writer so it writes none twice. Capped: the prompt has a size. */
-const ASKED_SHOWN = 400;
+const ASKED_SHOWN = 700;
 const DAILY = DAILY_WRITER;
 
 async function policy<T>(db: Db, name: 'on' | 'per_day', fallback: T): Promise<T> {

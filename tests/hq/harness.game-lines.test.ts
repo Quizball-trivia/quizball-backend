@@ -1,0 +1,173 @@
+import { describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
+const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
+const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
+const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
+
+const now = new Date('2026-12-24T12:00:00Z');
+const seats = new Map([['cx', { id: 'cx', provider: 'codex', blocked: true, says: 'You’ve hit your usage limit. Visit the page or try again at Dec 26th, 2026 10:02 PM.' }], ['cl', { id: 'cl', provider: 'claude', blocked: false, says: null }]]);
+type Maker = Parameters<typeof lineStatus>[0]['makers'][number];
+const maker = (over: Partial<Maker> = {}, steps: Array<Partial<Maker['steps'][number]>> = [{}]): Maker => ({
+  key: 'days', name: 'Day Builder', run: 'agents', state: 'quiet', doing: null, ...over,
+  steps: steps.map((s) => ({ name: 'Write', agentName: 'Writer', running: 0, queued: 0, stuck: '', does: '', ...s })),
+}) as unknown as Maker;
+const status = (over: Partial<Parameters<typeof lineStatus>[0]>) => lineStatus({ state: 'on', makers: [maker()], daysLeft: null, made: 0, lastMadeAt: null, unit: ['day', 'days'], now, ...over });
+
+describe('each game', () => {
+  it('tells what every step of an agents’ line does, and names no step that is gone', () => {
+    for (const [key, words] of Object.entries(STEP_WORDS)) expect(MAKERS.find((m) => m.key === key)?.steps.map((s) => s.name), key).toEqual(Object.keys(words!));
+    expect(MAKERS.filter((m) => m.run === 'agents' && m.steps.length > 0 && !STEP_WORDS[m.key]).map((m) => m.key)).toEqual([]);
+  });
+
+  it('has a list to open for every game that is drawn', () => {
+    expect(Object.keys(ROUTES).filter((g) => !GAME_SHELVES[g]?.length)).toEqual([]);
+    for (const keys of Object.values(GAME_SHELVES)) for (const k of keys) expect(SHELVES[k]).toBeDefined();
+  });
+
+  it('says why work waits, and nothing when it only waits its turn', () => {
+    expect(stuckBecause([{ kind: 'a', game: null, n: 4, error: null }], seats)).toBe('');
+    expect(stuckBecause([{ kind: 'a', game: null, n: 2, error: 'waiting for an account: cx: blocked; cl: would run on the writer’s own model' }], seats))
+      .toBe('2 pieces of work wait: the GPT account has used up its limit until Dec 26, 2026 10:02 PM. The other AI may not take over, because it wrote this itself.');
+    expect(seatFreeAt('something else')).toBe('');
+  });
+
+  it('puts the worst thing first', () => {
+    expect(status({ state: 'retired', made: 3 }).tone).toBe('waste');
+    expect(status({ state: 'retired' }).tone).toBe('off');
+    expect(status({ daysLeft: 2, makers: [maker({}, [{ name: 'Check facts', stuck: 'no seat' }])] })).toMatchObject({ tone: 'short', says: '2 days left, and check facts is stuck' });
+    expect(status({ makers: [maker({}, [{ stuck: 'no seat', running: 1 }])] }).tone).toBe('stuck');
+    expect(status({ makers: [maker({}, [{ running: 1 }])] })).toMatchObject({ tone: 'working', says: 'Writer: write' });
+    expect(status({ makers: [maker({ run: 'person' })], daysLeft: 10 }).tone).toBe('short');
+    expect(status({ makers: [maker({ run: 'person' })] }).tone).toBe('hand');
+    expect(status({ makers: [maker({ state: 'off' })] }).tone).toBe('off');
+    expect(status({ made: 2 }).tone).toBe('ok');
+    expect(status({ daysLeft: 90 }).label).toBe('Full');
+    expect(status({ missing: true }).label).toBe('Not live yet');
+    expect(status({}).tone).toBe('quiet');
+  });
+
+  it('counts a day in Georgia, oldest first', () => {
+    const days = lastDays(new Map([['2026-12-25', 7]]), new Date('2026-12-24T21:00:00Z'));
+    expect(days).toHaveLength(14);
+    expect(days.at(-1)).toEqual({ day: '2026-12-25', n: 7 });
+    expect(days[0]!.day).toBe('2026-12-12');
+  });
+
+  it('opens a calendar on today and everything else on all of it', () => {
+    const groups = [{ key: 'd1', note: 'Played' }, { key: 'd2', note: 'Today' }] as never;
+    expect(firstGroup({ key: 'days', groups })).toBe('d2');
+    expect(firstGroup({ key: 'kickoff', groups })).toBe('');
+  });
+
+  it('counts the kinds of questions with what the editors want of each', () => {
+    const mix = kickoffMix([{ kind: null, n: 10 }, { kind: 'goal_minute', n: 2 }, { kind: 'final_year', n: 3 }, { kind: 'debut_year', n: 1 }, { kind: 'brand_new', n: 5 }]);
+    expect(mix[0]).toEqual({ name: 'Four options', n: 10, wish: null });
+    expect(mix.find((r) => r.name === 'The year something happened')).toMatchObject({ n: 4, wish: 'more' });
+    expect(mix.find((r) => r.wish === 'never')).toMatchObject({ n: 2 });
+    expect(mix.find((r) => r.name === 'Height')).toMatchObject({ n: 0, wish: 'more' });
+    expect(mix.at(-1)).toEqual({ name: 'Other numbers', n: 5, wish: null });
+    expect(mix.some((r) => r.name === 'Shirt numbers')).toBe(false);
+  });
+
+  it('counts the question line for Kick Off only while it writes for Kick Off', () => {
+    const parts = (on: boolean) => ({
+      flow: { games: [] }, agents: new Map(), builder: null, on: (k: string) => on && k === 'classic.kick_off.on',
+      counts: [{ kind: 'make', status: 'running', n: 2, last: now }, { kind: 'make', status: 'done', n: 9, last: now }],
+    }) as never;
+    const read = { waiting: [{ kind: 'make', game: null, n: 4, error: 'waiting for an account' }], seats: new Map(), notStored: new Set<string>() } as never;
+    const line = (on: boolean) => gameMakers('zone-match', parts(on), read, now).find((m) => m.key === 'questions')!;
+    expect(line(true)).toMatchObject({ state: 'working', running: 2, done24h: 9 });
+    expect(line(false)).toMatchObject({ state: 'off', running: 0, done24h: 0 });
+    expect(line(false).steps.some((s) => s.stuck)).toBe(false);
+    expect(routesNow('zone-match', () => false).map((r) => r.maker)).toEqual(['kickoff', 'oldline']);
+    expect(gameMakers('ranked', parts(false), read, now).find((m) => m.key === 'questions')).toMatchObject({ state: 'working' });
+  });
+
+  it('calls another AI a stand-in, not a newer version of the same one', () => {
+    const line = MAKERS.find((m) => m.key === 'questions')!;
+    const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', model, used, status: 'active' }]]), () => false, null, now).steps[0]!;
+    expect(step('claude-sonnet-5-6', 'claude-sonnet-5-5')).toMatchObject({ standIn: false, model: 'claude-sonnet-5-6' });
+    expect(step('gpt-6.1-sol', 'claude-sonnet-5-6')).toMatchObject({ standIn: true, model: 'claude-sonnet-5-6' });
+    expect(step('gpt-6.1-sol', null)).toMatchObject({ standIn: false, model: 'gpt-6.1-sol' });
+  });
+});
+
+describe('snapshotCache', () => {
+  const at = (ms: number, v: number) => ({ at: new Date(ms).toISOString(), v });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('waits only for the very first answer, then serves the last one and renews it behind', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    expect((await cache.get('k', async () => at(t, 1))).v).toBe(1);
+    const slow = vi.fn(async () => at(t, 2));
+    expect((await cache.get('k', slow)).v).toBe(1);
+    expect(slow).not.toHaveBeenCalled();
+    t = 2_000;
+    expect((await cache.get('k', slow)).v).toBe(1);
+    await settle();
+    expect((await cache.get('k', slow)).v).toBe(2);
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the old answer when renewing fails', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    await cache.get('k', async () => at(t, 1));
+    t = 5_000;
+    await cache.get('k', async () => { throw new Error('db down'); });
+    await settle();
+    expect((await cache.get('k', async () => { throw new Error('db down'); })).v).toBe(1);
+  });
+
+  it('leaves a database in trouble alone for half a minute before it tries again', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    await cache.get('k', async () => at(t, 1));
+    const down = vi.fn(async () => { throw new Error('db down'); });
+    for (t of [5_000, 6_000, 34_000]) { await cache.get('k', down); await settle(); }
+    expect(down).toHaveBeenCalledTimes(1);
+    t = 35_001;
+    await cache.get('k', async () => at(t, 2));
+    await settle();
+    expect((await cache.get('k', down)).v).toBe(2);
+  });
+
+  it('takes the newer answer another server kept instead of asking the database again', async () => {
+    let t = 1_000;
+    const kept = new Map<string, string>();
+    const store = { read: async (k: string) => kept.get(k) ?? null, write: async (k: string, v: string) => kept.set(k, v) };
+    const [one, other] = [1, 2].map(() => snapshotCache<{ at: string; v: number }>('x', 100, () => store, () => t));
+    await one.get('k', async () => at(t, 1));
+    t = 9_000;
+    kept.clear();
+    await other.get('k', async () => at(t, 2));
+    await settle();
+    const never = vi.fn(async () => at(t, 3));
+    expect((await one.get('k', never)).v).toBe(2);
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  it('waits for a new answer where the work itself runs behind a page', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    await cache.get('k', async () => at(t, 1));
+    expect((await cache.fresh('k', async () => at(t, 9))).v).toBe(1);
+    t = 5_000;
+    expect((await cache.fresh('k', async () => at(t, 2))).v).toBe(2);
+  });
+
+  it('opens on what was kept before a restart, and works when the store does not', async () => {
+    const kept = new Map<string, string>();
+    const store = { read: async (k: string) => kept.get(k) ?? null, write: async (k: string, v: string) => kept.set(k, v) };
+    await snapshotCache<{ at: string; v: number }>('x', 100, () => store, () => 1_000).get('k', async () => at(1_000, 1));
+    const never = vi.fn(async () => at(1_050, 9));
+    expect((await snapshotCache<{ at: string; v: number }>('x', 100, () => store, () => 1_050).get('k', never)).v).toBe(1);
+    expect(never).not.toHaveBeenCalled();
+    const broken = { read: async () => { throw new Error('gone'); }, write: async () => { throw new Error('gone'); } };
+    expect((await snapshotCache<{ at: string; v: number }>('x', 100, () => broken).get('k', async () => at(0, 3))).v).toBe(3);
+  });
+});

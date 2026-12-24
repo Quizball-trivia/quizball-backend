@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
-import { decide, fromBank, judge, judgeWithEvidence, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { decide, fromBank, judge, judgeWithEvidence, letsIn, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
 import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -161,6 +161,17 @@ describe('the daily check of questions', () => {
     expect(englishHash(p)).toBe(englishHash({ ...p, id: 'x', prompt: { en: ' Which moon? ', ka: 'სხვა' }, category: { id: 'd' } }));
     for (const other of [{ prompt: { en: 'Which star?' } }, { options: [{ en: 'Io' }, { en: 'Titan' }] }, { correctIndex: 1 }]) expect(englishHash({ ...p, ...other })).not.toBe(englishHash(p));
     expect(englishHash({ prompt: { en: 'How many?' }, value: 3 })).not.toBe(englishHash({ prompt: { en: 'How many?' }, value: 4 }));
+  });
+
+  it('asks a bank question only when judged good as it reads now, or made under the rules and never judged otherwise', () => {
+    const [now, before] = ['a'.repeat(32), 'b'.repeat(32)];
+    expect(letsIn(now, undefined, [])).toBe(false);
+    expect(letsIn(now, { text_hash: now, verdict: 'good' }, [])).toBe(true);
+    expect(letsIn(now, { text_hash: before, verdict: 'good' }, [])).toBe(false);
+    expect(letsIn(now, undefined, [now])).toBe(true);
+    expect(letsIn(now, undefined, [before])).toBe(false);
+    for (const verdict of ['medium', 'bad']) expect(letsIn(now, { text_hash: now, verdict }, [now])).toBe(false);
+    expect(letsIn(now, { text_hash: before, verdict: 'bad' }, [now])).toBe(true);
   });
   it('takes a bank question only when it is whole, lasting and in every language', () => {
     const bank = (over: object = {}, prompt = 'Which club did Zorb captain in the Lunar Final?') => ({

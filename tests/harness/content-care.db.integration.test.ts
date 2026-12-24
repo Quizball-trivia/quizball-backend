@@ -185,18 +185,56 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await add('Which nobody-judged club won the invented Ring Cup?');
     await judgeIt(await add('Which dull club won the invented Dust Vase?'), 'Which dull club won the invented Dust Vase?', { verdict: 'medium' });
     await judgeIt(await add('Which reworded keeper saved the invented Halo Final?'), 'Which keeper saved the invented Halo Final before it was reworded?');
+    await judgeIt(await add('Which spoiled winger wore the invented Comet Boots?'), 'Which spoiled winger wore the invented Comet Boots?', { verdict: 'bad' });
     await contentCare.runDue();
     expect(await asked()).toEqual([]);
-    await contentCare.switchOn(false, 'a test');
-    await contentCare.switchOn(true, 'a test');
+    const again = async () => { await contentCare.switchOn(false, 'a test'); await contentCare.switchOn(true, 'a test'); await contentCare.runDue(); return asked(); };
     // Made for HQ under a contract with the editors' rules: its own judge has read it.
     const id = await add('Which ruled striker scored twice in the invented Corona Final?');
     await db.sql`INSERT INTO harness.contracts (mode, version, body, active) VALUES ('classic', 9901, '{"bar": 1}'::jsonb, false) ON CONFLICT DO NOTHING`;
     const [brief] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason) VALUES ('classic', 9901, ${CAT}::uuid, 'easy', 1, 'a test') RETURNING id`;
-    await db.sql`INSERT INTO harness.items (mode, contract_version, brief_id, category_id, difficulty, stage, payload, question_id) VALUES ('classic', 9901, ${brief!.id}::uuid, ${CAT}::uuid, 'easy', 'live', '{}'::jsonb, ${id}::uuid)`;
-    await contentCare.runDue();
-    expect(await asked()).toEqual(['Which ruled striker scored twice in the invented Corona Final?']);
+    const ruled = 'Which ruled striker scored twice in the invented Corona Final?';
+    const asMade = (prompt: string) => db.sql.json({ prompt: L(prompt), options: OPTIONS.map((en, i) => ({ text: L(en), is_correct: i === 2 })) });
+    await db.sql`INSERT INTO harness.items (mode, contract_version, brief_id, category_id, difficulty, stage, payload, question_id) VALUES ('classic', 9901, ${brief!.id}::uuid, ${CAT}::uuid, 'easy', 'live', ${asMade(ruled)}, ${id}::uuid)`;
+    expect(await again()).toEqual([ruled]);
+    // The judge read it since and did not like it, or somebody reworded it: it is not asked.
+    await judgeIt(id, ruled, { verdict: 'bad' });
+    expect(await again()).toEqual([]);
+    await db.sql`DELETE FROM content_quality`;
+    await db.sql`UPDATE harness.items SET payload = ${asMade('Which ruled striker scored once?')} WHERE contract_version = 9901`;
+    expect(await again()).toEqual([]);
     await db.sql`DELETE FROM harness.items WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.briefs WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.contracts WHERE version = 9901`;
+  });
+
+  it('lets nothing in that the quality judge turned down while the round was out, from the bank or waiting in the pool', async () => {
+    await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
+    const prompt = 'Which quartz keeper saved the invented Nebula Shield?';
+    let id = randomUUID();
+    while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+    await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+    await judgeIt(id, prompt);
+    const waits = { id: 'waits-1', category, prompt: L('Which marble striker lifted the invented Vapour Plate?'), options: OPTIONS.map(L), correctIndex: 1 };
+    const poor = { id: 'waits-2', category, prompt: L('Which velvet referee stopped the invented Ember Derby?'), options: OPTIONS.map(L), correctIndex: 1 };
+    for (const q of [waits, poor]) {
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${q.id}, 'easy', ${`fp-${q.id}`}, ${db.sql.json(q)}, ARRAY['mcq'], false)`;
+      await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${q.id}, ${contentHash(q)})`;
+    }
+    const say = (q: typeof waits, verdict: string) => db.sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${q.id}, ${englishHash(q)}, ${verdict}, ARRAY['a'])`;
+    // Judged poor before the round: not even asked, and off the waiting list.
+    await say(poor, 'medium');
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(asked.filter((a) => a.candidate).map((a) => a.id).sort()).toEqual(['waits-1', poolId(id)].sort());
+    expect(await db.sql`SELECT 1 FROM content_pending WHERE item_id = 'waits-2'`).toHaveLength(0);
+    // Judged poor while it is out: both checkers agree with the answers, still nothing goes in.
+    await judgeIt(id, prompt, { verdict: 'bad' });
+    await say(waits, 'bad');
+    await answer();
+    await contentCare.runDue();
+    expect(await db.sql`SELECT item_id FROM room_pool WHERE enabled AND (item_id = ${poolId(id)} OR item_id LIKE 'waits-%')`).toHaveLength(0);
+    const [{ result }] = await db.sql<Array<{ result: { added: number; turnedDown: number } }>>`SELECT result FROM harness.content_rounds WHERE status = 'done'`;
+    expect(result).toMatchObject({ added: 0, turnedDown: 2 });
   });
 
   it('keeps a bank question in Kick Off (live, waiting, or made into a number question) out of shows and Weekend League draws', async () => {

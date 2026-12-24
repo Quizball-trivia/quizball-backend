@@ -8,7 +8,7 @@ import { resolveTrustedClientIp } from '../client-ip.js';
 import { selectAuthToken } from '../middleware/auth.js';
 import { appTelemetryService } from '../../modules/app-telemetry/app-telemetry.service.js';
 import { PROBLEM_COST, refundBudget, spendBudget } from '../../modules/app-telemetry/app-telemetry.budget.js';
-import { fitsLimits, telemetrySchema, type Telemetry } from '../../modules/app-telemetry/app-telemetry.schemas.js';
+import { fitsLimits, MAX_PROBLEMS, telemetrySchema, type Telemetry } from '../../modules/app-telemetry/app-telemetry.schemas.js';
 
 /**
  * POST /api/v1/app/telemetry: steps and problems from the mobile app (docs/app-telemetry/CONTRACT.md in the workspace).
@@ -46,7 +46,7 @@ const problemsOf = (req: Request): unknown[] => {
   const problems = (req.body as { problems?: unknown } | undefined)?.problems;
   return Array.isArray(problems) ? problems : [];
 };
-const costOf = (req: Request) => sizeOf(req) + problemsOf(req).length * PROBLEM_COST;
+const costOf = (req: Request) => sizeOf(req) + Math.min(problemsOf(req).length, MAX_PROBLEMS) * PROBLEM_COST;
 
 /** Before the body is read any closer: that is the work an address must not be able to buy without end. */
 function withinBudget(req: Request, _res: Response, next: NextFunction): void {

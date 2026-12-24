@@ -23,6 +23,16 @@ describe('safeText', () => {
     ['Authorization: Basic em9yYjpvbmU=\nnext', 'Authorization: <token>\nnext'],
     ['authorization: Bearer abc.def; api key = a b&x=1', 'authorization: <token>; api key = <token>&x=1'],
     ['refresh-token: zorb,moon;one)', 'refresh-token: <token>)'],
+    ['{"token":null,"status":500,"error":"zorb missing"}', '{"token":null,"status":500,"error":"zorb missing"}'],
+    ['{"token":12345,"status":500}', '{"token":<token>,"status":500}'],
+    ['Invalid token: 482913', 'Invalid token: <token>'],
+    ['Invalid Token: zorb=1', 'Invalid Token: <token>'],
+    ['password=zorb&moon9 (x', 'password=<token>'],
+    ['password=zorb)moon&user=1', 'password=<token>&user=1'],
+    ['password: "zorb\nmoon" left', 'password: "<token>" left'],
+    ['secretKey: a, private_key=b, tokens: c, passwordHash=d, pwd=e, jwt=f', 'secretKey: <token>, private_key=<token>, tokens: <token>, passwordHash=<token>, pwd=<token>, jwt=<token>'],
+    ['Set-Cookie: sid=zorb; path=/', 'Set-Cookie: <token>'],
+    ['Authorization Basic em9yYjpvbmU=', 'Authorization Basic <token>'],
     [`key ${MIXED} rest`, 'key <token> rest'],
     [`hash ${'0a'.repeat(20)}`, 'hash <token>'],
     ['host 192.168.1.40:8081 or 10.0.0.7.', 'host <ip>:8081 or <ip>.'],
@@ -32,7 +42,7 @@ describe('safeText', () => {
     expect(safeText(dirty, 200)).toBe(clean);
   });
 
-  it.each(['0.52,0.81', '6100 ms', '503', 'Buy 500', 'Answer 2 of 10', 'Is it on/off?', '2026-12-22 07:31:46', '7b7e5a4c-1111-4222-8333-444455556666', 'Round 3: 2-1', 'version 1.2.3', 'abc::Add at 12:34:56', 'token expired', 'Wrong password or name', 'secretary: Zorb'])('leaves %j', (value) => {
+  it.each(['0.52,0.81', '6100 ms', '503', 'Buy 500', 'Answer 2 of 10', 'Is it on/off?', '2026-12-22 07:31:46', '7b7e5a4c-1111-4222-8333-444455556666', 'Round 3: 2-1', 'version 1.2.3', 'abc::Add at 12:34:56', 'token expired', 'token: null, id: undefined', 'Invalid Refresh Token: Already Used', 'Invalid Refresh Token: Refresh Token Not Found', 'JSON Parse error: Unexpected token: < at line 3', 'Wrong password or name', 'secretary: Zorb'])('leaves %j', (value) => {
     expect(safeText(value, 200)).toBe(value);
   });
 
@@ -61,7 +71,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700)]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

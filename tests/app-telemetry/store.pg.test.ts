@@ -442,11 +442,11 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
 
     await withOpenTransaction(async (deletion) => {
       await remove(deletion as unknown as typeof sql);
-      await report();
+      // Told to come back, which the queue does.
+      await expect(report()).rejects.toMatchObject({ code: '55P03' });
     });
-    expect(await owners()).toEqual([null, null]);
+    expect(await owners()).toEqual([]);
 
-    await sql.unsafe('TRUNCATE analytics.app_sessions, analytics.app_steps, analytics.app_problems');
     const waiting = async (what: string) => vi.waitFor(async () => {
       const [row] = await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND wait_event = ${what}`;
       expect(row!.n).toBeGreaterThan(0);

@@ -28,6 +28,8 @@ const SHUTDOWN_DRAIN_MS = 3_000;
 interface Queued {
   batch: BatchRow;
   timeouts?: number;
+  /** `written` at its last timeout. */
+  writtenThen?: number;
   /** Set while its sender waits for the answer. */
   settle?: (error?: Error) => void;
 }
@@ -38,6 +40,8 @@ let queue: Queued[] = [];
 let held = { batches: 0, bytes: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
 let flushing: Promise<void> | null = null;
+/** Writes that worked. */
+let written = 0;
 let stopped = false;
 let failures = 0;
 let pausedUntil = 0;
@@ -171,6 +175,7 @@ async function write(chunk: Queued[]): Promise<void> {
     chunk[0]!.settle?.(new AppError('This telemetry batch cannot be stored', 400, ErrorCode.BAD_REQUEST));
     return;
   }
+  written += 1;
   release(chunk);
   for (const item of chunk) item.settle?.();
 }
@@ -193,7 +198,11 @@ async function runFlush(): Promise<void> {
       for (const item of waiting) item.settle!(busy());
       let stay = left.filter((q) => !waiting.includes(q));
       if (ranOutOfTime(cause)) {
-        for (const item of stay) item.timeouts = (item.timeouts ?? 0) + 1;
+        for (const item of stay) {
+          // Alone, it is only to blame while others are written: otherwise it is the database.
+          if (!goesAlone(item) || written > item.writtenThen!) item.timeouts = (item.timeouts ?? 0) + 1;
+          item.writtenThen = written;
+        }
         const given = stay.filter((q) => stay.length === 1 && q.timeouts! >= MAX_TIMEOUTS);
         droppedSinceLog += given.length;
         release(given);

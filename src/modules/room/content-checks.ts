@@ -30,6 +30,16 @@ export function contentHash(payload: Record<string, unknown>): string {
 }
 
 /**
+ * What a quality judgement is about: the question, its options and its answer in English, as players would read them.
+ * Another wording is another question to judge; a corrected translation is not.
+ */
+export function englishHash(payload: Record<string, unknown>): string {
+  const en = (v: unknown) => String((v as { en?: unknown } | null | undefined)?.en ?? '').normalize('NFC').trim();
+  const options = Array.isArray(payload.options) ? payload.options.map(en) : [];
+  return createHash('md5').update(JSON.stringify([en(payload.prompt), options, payload.correctIndex ?? null, payload.value ?? null])).digest('hex');
+}
+
+/**
  * The AI reviewers whose word lets a question load, by model family: the first review (four-option answers blind), the
  * daily check, and the blind re-check. `person` is HQ's own and never imported.
  */

@@ -78,6 +78,7 @@ describe('safeText', () => {
     'Can\'t use "zorb" as password', 'The user\'s input "zorb" is not a valid password', 'couldn\'t parse {"value":"zorb","field":"password"}', 'Ce n\'est pas "zorb" mot de passe',
     'Login failed for "zorb": invalid password', 'auth/callback?code=zorb', 'moon:auth?code=zorb', 'serverAuthCode: zorb', 'encryption key: zorb', 'signing_key=zorb', '{"refresh":"zorb"}', 'session: "zorb"',
     'Unable to exchange external code: 4/0Azorbmoonstar',
+    'username=zorb', 'user_name: zorb moon', '{"userName":"zorb","room":4}', 'nickname=zorb', 'currentUsername: zorb', 'nick-name: "zorb"',
     'password%3Dzorb%26email%3Dzed%40moon.test', String.raw`{\u0022password\u0022:\u0022zorb\u0022}`, '{&quot;password&quot;:&quot;zorb&quot;}',
   ])('hides the secret in %j', (dirty) => {
     const [text, stack] = [safeText(dirty, 1000), safeStack(`${dirty}\n    at moon (index.bundle:1:2)`, 2000)];
@@ -92,7 +93,7 @@ describe('safeText', () => {
     'JSON Parse error: Unexpected token: }', "Property 'token' doesn't exist", "Cannot read property 'token' of undefined", "undefined is not an object (evaluating 'session.access_token')", 'Forgot password?', 'POST /auth/social-login-token 500',
     '{"token":null}', 'Wrong password or name', 'secretary: Zorb', 'Pass the ball', 'Failed to allocate 123456789 bytes', 'react@19.1.0', 'TokenExpiredError: jwt expired', 'https://moon.test:8081',
     'io.moon.credentials.exceptions.NoCredentialException: No credentials available', '{"side":"home","room":4,"reason":"goal"}', 'ping: timeout after 30', 'passes: 12, shots: 4', 'pinned: true', 'status code 4001',
-    'Error Domain=NSCocoaErrorDomain Code=3840', 'target footprint 536870912', 'Could not get token: errSecItemNotFound', 'Fetching the token failed: SERVICE_NOT_AVAILABLE', 'AuthorizationError Code=1001', 'OSStatus error 560557684', 'Error code: 104857', 'Failed to decode frame at 123456', 'requestCode 655360', 'versionCode 100200', 'BillingResponseCode 100500', 'Fetching the token failed: java.io.IOException: SERVICE_NOT_AVAILABLE', '{"code":"23505"}', 'BuildId: 0a1b2c3d4e5f0a1b2c3d4e5f0a1b2c3d', 'Token for <email> expired', '<token> is your code',
+    'Error Domain=NSCocoaErrorDomain Code=3840', 'target footprint 536870912', 'Could not get token: errSecItemNotFound', 'Fetching the token failed: SERVICE_NOT_AVAILABLE', 'AuthorizationError Code=1001', 'OSStatus error 560557684', 'Error code: 104857', 'Failed to decode frame at 123456', 'requestCode 655360', 'versionCode 100200', 'BillingResponseCode 100500', 'Fetching the token failed: java.io.IOException: SERVICE_NOT_AVAILABLE', '{"code":"23505"}', 'Username is already taken', 'Choose a nickname first', '{"nickname":null}', 'BuildId: 0a1b2c3d4e5f0a1b2c3d4e5f0a1b2c3d', 'Token for <email> expired', '<token> is your code',
   ])('leaves %j', (value) => {
     expect(safeText(value, 200)).toBe(value);
   });
@@ -186,12 +187,20 @@ describe('safeStack', () => {
     expect(safeText(`"${long}" is no password`, 2000)).toBe('<token> is no password');
     expect(safeText(JSON.stringify(JSON.stringify({ received: long, path: ['password'] })), 2000)).not.toContain('zorb');
     expect(safeText(`GET https://zed:${'zorb'.repeat(80)}@moon.test/a`, 1000)).toBe('GET https://moon.test/a');
+    for (const clean of [safeText, safeStack]) expect(clean(`GET https://zed:${'zorb'.repeat(4000)}@moon.test/a`, 1000)).not.toMatch(/zed|zorb/);
     const frame = '    at spin (moon.ts:1:2)';
     expect(safeStack(`Error: password="a\n    at zorb (zorb.ts:1:2)\nzorb"\n${frame}\n${frame}`, 12_000)).toBe(`Error: password=<token>\n${frame}\n${frame}`);
     expect(safeStack(`Error: token: 'x' password="a\n    at zorb (zorb.ts:1:2)\nzorb", b\n${frame}`, 12_000)).not.toContain('zorb');
     const java = 'JSONException: Unterminated string of {"token":"zorb\n\tat org.json.JSONTokener.next(JSONTokener.java:200)\nCaused by: java.io.IOException: Cannot open "cache"\n\tat io.moon.Store.open(Store.kt:9)';
     expect(safeStack(java, 12_000)).toBe(java.replace('"zorb', '<token>'));
     expect(safeStack(`Error: password="zorb\n${frame}\n${frame}`, 12_000)).toBe(`Error: password=<token>\n${frame}\n${frame}`);
+  });
+
+  it('knows a quote that closes past the last line kept', () => {
+    for (let lines = 114; lines <= 124; lines += 1) {
+      const clean = safeStack(`Error: password="a\n${'    at zorb (zorb.ts:1:2)\n'.repeat(lines)}zorb"\n    at x (moon.ts:1:2)`, 12_000);
+      expect(clean).toBe('Error: password=<token>\n    at x (moon.ts:1:2)');
+    }
   });
 
   it('knows a name that stands past the cut of its line', () => {
@@ -215,7 +224,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300), `https://${'a@'.repeat(6000)}`, 'https://a:'.repeat(1200), `https://${'a'.repeat(12_000)}`, `${'“a'.repeat(6000)} password`, `${"'a \"b `c ".repeat(1300)}password`, 'password="a\n    at x (a.ts:1:2)\n'.repeat(400), `${'\\'.repeat(12_000)} password`, 'https://'.repeat(1500), '/a'.repeat(6000), `${'\\\\"a'.repeat(3000)} password`]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300), `https://${'a@'.repeat(6000)}`, 'https://a:'.repeat(1200), `https://a:${'b:'.repeat(6000)}`, 'nickname'.repeat(1500), 'username="\n a@\n'.repeat(800), 'password="\n...\n'.repeat(900), 'a@:1\n'.repeat(2400), `https://${'a'.repeat(12_000)}`, `${'“a'.repeat(6000)} password`, `${"'a \"b `c ".repeat(1300)}password`, 'password="a\n    at x (a.ts:1:2)\n'.repeat(400), `${'\\'.repeat(12_000)} password`, 'https://'.repeat(1500), '/a'.repeat(6000), `${'\\\\"a'.repeat(3000)} password`]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

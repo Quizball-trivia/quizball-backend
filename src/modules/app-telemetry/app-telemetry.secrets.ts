@@ -25,7 +25,7 @@ const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 /** Up to the last "@": a password may hold one. */
 const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]+@/gi;
 /** A login whose "@" was cut off; a port has digits only. */
-const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]{1,200}$/i;
+const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]+$/i;
 /** The query of a URL or path, if it has one (asked for only after the match: a long list of URLs takes forever otherwise); the ":line:column" a stack frame ends with stays. */
 const QUERY = /((?:https?:\/|(?<![\w/]))\/[^\s?#'"`()]*)([?#][^\s'"`)]*)?/gi;
 /** What is left of a query: links without a slash before it. */
@@ -106,6 +106,7 @@ const NAME = new RegExp(
   + '(?:[a-z_-]{0,30}\\d?(?![\\w-]))?'
   // Words that mean something else in a football game, unless a value comes next.
   + '|(?<![a-z])(?:(?:pass|pin|otp|sid)(?:[_-]?(?:code|key|value|hash|number|id))?|parola|sifre|auth)\\d?(?=\\\\*["\'`]?\\s*(?:[=:]|%3[ad]))'
+  + '|(?:user|nick)[ _-]?name\\d?(?=\\\\*["\'`]?\\s*(?:[=:]|%3[ad]))'
   + '|(?<![a-z])(?:session|refresh)(?=\\\\*["\'`]?\\s?(?:=|:\\s?\\\\*["\'`]))',
   'i',
 );
@@ -275,6 +276,7 @@ function cleanLines(lines: string[], maxLine: number): string {
 }
 
 export const cleanMessage = (value: string, max: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n'), Infinity));
-export const cleanStack = (value: string, max: number, maxLines: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n', maxLines), MAX_LINE));
+/** The lines are counted last: the quote around a secret may close past the last one kept. */
+export const cleanStack = (value: string, max: number, maxLines: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n'), MAX_LINE).split('\n', maxLines).join('\n'));
 /** Versions, builds and models: a build number is not a phone number, nor 1.2.3.4 an address. */
 export const cleanField = (value: string, max: number): string => cleanAndCut(value, max, (text) => hideSecrets(scrubForms(text)));

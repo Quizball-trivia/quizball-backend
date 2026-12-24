@@ -4,6 +4,7 @@ import '../setup.js';
 const repo = vi.hoisted(() => ({
   version: vi.fn(), boards: vi.fn(), criteria: vi.fn(), offBoards: vi.fn(), offBoard: vi.fn(), playerNames: vi.fn(), days: vi.fn(), disagreements: vi.fn(),
   answerCounts: vi.fn(), refusals: vi.fn(), shortNames: vi.fn(), definitionsHeld: vi.fn(), playerName: vi.fn(), updates: vi.fn(), nights: vi.fn(),
+  runs: vi.fn(), inUse: vi.fn(), switchedOnBy: vi.fn(), makeup: vi.fn(), liveChecks: vi.fn(), lastNightly: vi.fn(),
 }));
 const judge = vi.hoisted(() => ({ getJudgedBoard: vi.fn(), getBoardAnswers: vi.fn(), resolveTyped: vi.fn() }));
 vi.mock('../../src/modules/football-grid/football-grid-hq.repo.js', () => ({ footballGridHqRepo: repo }));
@@ -25,6 +26,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   footballGridHqService.forgetBoards();
   repo.version.mockResolvedValue({ id: 'v1', activatedAt: null, players: 10 });
+  repo.runs.mockResolvedValue([]);
+  repo.inUse.mockResolvedValue(null);
+  repo.switchedOnBy.mockResolvedValue(null);
+  repo.liveChecks.mockResolvedValue(null);
+  repo.lastNightly.mockResolvedValue(null);
   repo.criteria.mockResolvedValue(criteria);
   repo.offBoards.mockResolvedValue([{ boardId: 'b3', reason: 'Wrong label' }]);
   repo.offBoard.mockImplementation(async (id: string) => (id === 'b3' ? 'Wrong label' : null));
@@ -150,12 +156,54 @@ describe('Tic Tac Toe in HQ', () => {
     const version = (label: string, players: number, facts: number, names: number) => ({ label, at: '2030-01-02T04:00:00Z', active: false, nightly: false, players, facts, names, boards: 9, blocked: null });
     repo.updates.mockResolvedValue([version('new', 12, 130, 70), version('old', 10, 100, 60)]);
     repo.nights.mockResolvedValue([{ night: '2030-01-02', ranAt: '2030-01-02T04:30:00Z', status: 'updated' }]);
+    repo.lastNightly.mockResolvedValue('2030-01-02T04:30:00Z');
     const early = await footballGridHqService.updates(Date.parse('2030-01-03T04:30:00Z'));
     expect(early.versions.map((row) => row.added)).toEqual([{ players: 2, facts: 30, names: 10 }, null]);
     expect(early.late).toBe(false);
     expect((await footballGridHqService.updates(Date.parse('2030-01-03T17:00:00Z'))).late).toBe(true);
     repo.nights.mockResolvedValue([]);
+    repo.lastNightly.mockResolvedValue(null);
     expect((await footballGridHqService.updates()).late).toBe(false);
+  });
+
+  it('is late only when the nightly update itself is, and never on a server without one', async () => {
+    repo.updates.mockResolvedValue([]);
+    repo.nights.mockResolvedValue([{ night: '2030-01-05', ranAt: '2030-01-05T09:00:00Z', status: 'updated' }]);
+    repo.runs.mockResolvedValue([{ id: 'r1', kind: 'sweep', ranAt: '2030-01-05T09:00:00Z', status: 'updated' }]);
+    repo.lastNightly.mockResolvedValue('2030-01-02T04:30:00Z');
+    expect(await footballGridHqService.updates(Date.parse('2030-01-05T10:00:00Z'))).toMatchObject({ late: true, nightly: true, lastNightlyAt: '2030-01-02T04:30:00Z' });
+    repo.lastNightly.mockResolvedValue(null);
+    expect(await footballGridHqService.updates(Date.parse('2030-01-09T10:00:00Z'))).toMatchObject({ late: false, nightly: false });
+  });
+
+  it('sends counts only: why a run broke is not shown, and a night\'s sources keep their known keys', async () => {
+    repo.updates.mockResolvedValue([]);
+    repo.nights.mockResolvedValue([
+      { night: '2030-01-05', ranAt: '2030-01-05T09:00:00Z', status: 'failed', note: 'Error at /home/x/private/file', sources: { footballDb: '2030-01-01', path: '/home/x', typedNights: 3, freshPlayers: 'many' } },
+      { night: '2030-01-04', ranAt: '2030-01-04T09:00:00Z', status: 'stopped', note: 'Right names that would no longer be accepted: 2.', sources: null },
+    ]);
+    repo.runs.mockResolvedValue([{ id: 'r1', kind: 'nightly', ranAt: '2030-01-05T09:00:00Z', status: 'failed', note: 'Error at /home/x' }]);
+    const result = await footballGridHqService.updates();
+    expect(result.nights.map((night) => [night.note, night.sources])).toEqual([[null, { footballDb: '2030-01-01', typedNights: 3 }], ['Right names that would no longer be accepted: 2.', null]]);
+    expect(result.runs[0].note).toBeNull();
+  });
+
+  it('shows the set in use with the run that compared and switched it on, and none when it went in another way', async () => {
+    repo.updates.mockResolvedValue([]);
+    repo.nights.mockResolvedValue([]);
+    const inUse = { id: 'v9', label: 'sweep-lumen', activatedAt: '2030-01-05T09:00:00Z', players: 12, facts: 30, names: 40, boards: { certified: 5, pointless: 1, rejected: 0, unbound: 0 }, rollout: { online: 100, solo: 100, daily: 100 } };
+    repo.inUse.mockResolvedValue(inUse);
+    const makeup = { total: 30, families: { club: 20, country: 10 }, proofs: { release: 5, records: 25, twin: 0, other: 0 } };
+    repo.makeup.mockResolvedValue(makeup);
+    const check = { id: 'r1', candidateLabel: 'sweep-lumen', compared: true, lost: 0, rightTyped: 100, rightAfter: 98 };
+    repo.switchedOnBy.mockResolvedValue(check);
+    expect((await footballGridHqService.updates()).inUse).toEqual({ ...inUse, check, makeup });
+    expect(repo.switchedOnBy).toHaveBeenCalledWith('sweep-lumen');
+    // A sealed set never changes: its makeup is read once.
+    await footballGridHqService.updates();
+    expect(repo.makeup).toHaveBeenCalledTimes(1);
+    repo.inUse.mockResolvedValue(null);
+    expect((await footballGridHqService.updates()).inUse).toBeNull();
   });
 
   it('works out a change only from counts both updates recorded', async () => {

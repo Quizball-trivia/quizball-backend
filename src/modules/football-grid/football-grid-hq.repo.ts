@@ -26,9 +26,9 @@ const SWITCHED_OFF = `
   ) latest WHERE action = 'disable'`;
 
 /** A read over days of play, with a time limit of its own: the page goes without it rather than hold a connection. */
-async function activityRead<T>(query: string, values: Array<string | number>): Promise<T[]> {
-  return sql.begin(async (tx) => {
-    await tx.unsafe(`SET LOCAL statement_timeout = '20s'`);
+async function activityRead<T>(query: string, values: Array<string | number>, limit = '20s'): Promise<T[]> {
+  return sql.begin('READ ONLY', async (tx) => {
+    await tx.unsafe(`SET LOCAL statement_timeout = '${limit}'`);
     return tx.unsafe<Array<T & object>>(query, values);
   }) as unknown as Promise<T[]>;
 }
@@ -45,6 +45,37 @@ export interface HqGridNight {
   sources: { footballDb?: string; typedNights?: number; freshPlayers?: number } | null;
 }
 
+/** One run of an answers update. Numbers are null when not measured; after/lost/skipped only when `compared`. */
+export interface HqGridRun {
+  id: string; night: string; ranAt: string; kind: 'nightly' | 'sweep'; status: 'updated' | 'nothing_new' | 'stopped' | 'failed';
+  baseLabel: string | null; candidateLabel: string | null; compared: boolean;
+  rightTyped: number | null; rightInGame: number | null; rightBefore: number | null; rightAfter: number | null; lost: number | null; skipped: number | null;
+  playersAdded: number; factsAdded: number; waiting: number | null; typedNights: number | null; footballDb: string | null; note: string | null;
+}
+export interface HqGridInUse {
+  id: string; label: string; activatedAt: string | null;
+  players: number | null; facts: number | null; names: number | null;
+  boards: { certified: number | null; pointless: number | null; rejected: number | null; unbound: number | null };
+  rollout: { online: number; solo: number; daily: number } | null;
+}
+/** Stored facts of a version by kind of condition and by kind of proof. Each breakdown adds up to `total`. */
+export interface HqGridMakeup { total: number; families: Record<string, number>; proofs: { release: number; records: number; twin: number; other: number } }
+/**
+ * Names checked in games in the last days. `byModel`: the AI model gave a reading; `byCareer`: a checked career record
+ * decided; `bySheet`: the AI read a stored career page; `cached`: an earlier decision reused. Pending, timed out and unavailable checks had no decision.
+ * `accepted` are yes decisions, not finished moves; review counts cover the model's yes readings that were accepted, as they stand now.
+ */
+export interface HqGridLiveChecks {
+  days: number; total: number; accepted: number; refused: number; unsure: number; pending: number; timeout: number; unavailable: number;
+  byModel: number; byCareer: number; bySheet: number; cached: number; searched: number; ranked: number;
+  modelYes: number; awaitingReview: number; confirmed: number; overturned: number;
+}
+
+const RUN_COLUMNS = `id, night::text AS night, to_json(ran_at) #>> '{}' AS "ranAt", kind, status, base_label AS "baseLabel",
+  candidate_label AS "candidateLabel", compared, right_typed AS "rightTyped", right_in_game AS "rightInGame", right_before AS "rightBefore",
+  right_after AS "rightAfter", lost, skipped, players_added AS "playersAdded", facts_added AS "factsAdded", waiting,
+  typed_nights AS "typedNights", football_db::text AS "footballDb", note`;
+
 export const footballGridHqRepo = {
   async version(): Promise<HqGridVersion | null> {
     const [row] = await sql<Array<{ id: string; activated_at: Date | null; players: number }>>`
@@ -60,6 +91,95 @@ export const footballGridHqRepo = {
              (counts->>'players')::int AS players, (counts->>'memberships')::int AS facts, (counts->>'aliases')::int AS names,
              (counts->>'boardsCertified')::int AS boards, (counts->>'boardsNotDealt')::int AS blocked
         FROM football_grid_judge_versions WHERE activated_at IS NOT NULL AND status <> 'revoked' ORDER BY activated_at DESC LIMIT ${limit}`;
+  },
+
+  async runs(limit: number): Promise<HqGridRun[]> {
+    return sql.unsafe<HqGridRun[]>(`SELECT ${RUN_COLUMNS} FROM football_grid_answer_runs ORDER BY ran_at DESC LIMIT $1`, [limit]);
+  },
+
+  /**
+   * The run that compared this set with the one before and switched it on this time: written in the switch's own
+   * transaction, so it carries the same time. A set switched on again by hand (a rollback) has none.
+   */
+  async switchedOnBy(label: string): Promise<HqGridRun | null> {
+    const [row] = await sql.unsafe<HqGridRun[]>(
+      `SELECT ${RUN_COLUMNS} FROM football_grid_answer_runs r
+        WHERE r.candidate_label = $1 AND r.status = 'updated' AND r.compared
+          AND r.ran_at = (SELECT activated_at FROM football_grid_judge_versions WHERE label = $1)
+        LIMIT 1`, [label]);
+    return row ?? null;
+  },
+
+  /**
+   * When the nightly update last ran, whatever it found; null when it never ran here. Before run records, only a night
+   * that switched on a nightly set is surely the nightly update's (a big update writes the same kind of row), so on
+   * such a server the newest night of any kind counts: a quiet morning is not reported as a missed one.
+   */
+  async lastNightly(): Promise<string | null> {
+    const [row] = await sql<Array<{ at: string | null }>>`
+      SELECT to_json(COALESCE(
+        (SELECT max(ran_at) FROM football_grid_answer_runs WHERE kind = 'nightly'),
+        (SELECT max(ran_at) FROM football_grid_answer_nights
+          HAVING bool_or(status = 'updated' AND version_label LIKE 'nightly-%'))
+      )) #>> '{}' AS at`;
+    return row?.at ?? null;
+  },
+
+  async inUse(): Promise<HqGridInUse | null> {
+    const [row] = await sql<Array<{ id: string; label: string; activated_at: Date | null; counts: Record<string, unknown>; online: number | null; solo: number | null; daily: number | null }>>`
+      SELECT v.id, v.label, v.activated_at, v.counts, r.online_percent AS online, r.solo_percent AS solo, r.daily_percent AS daily
+        FROM football_grid_judge_versions v LEFT JOIN football_grid_judge_rollout r ON r.id = 1
+       WHERE v.status = 'active'`;
+    if (!row) return null;
+    const n = (key: string): number | null => (Number.isSafeInteger(row.counts[key]) ? row.counts[key] as number : null);
+    return {
+      id: row.id, label: row.label, activatedAt: row.activated_at?.toISOString() ?? null,
+      players: n('players'), facts: n('memberships'), names: n('aliases'),
+      boards: { certified: n('boardsCertified'), pointless: n('boardsNotDealt'), rejected: n('boardsRejected'), unbound: n('boardsUnbound') },
+      rollout: row.online === null ? null : { online: row.online, solo: row.solo!, daily: row.daily! },
+    };
+  },
+
+  /** Counted from the facts the version stores (after the builder's merges and folds), not from what went in. */
+  async makeup(versionId: string): Promise<HqGridMakeup> {
+    const rows = await activityRead<{ family: string; proof: string; n: number }>(
+      `SELECT d.family, split_part(p.proof_ref, ':', 1) AS proof, count(*)::int AS n
+         FROM football_grid_criterion_players p JOIN football_grid_criterion_definitions d ON d.id = p.definition_id
+        WHERE p.judge_version_id = $1 GROUP BY 1, 2`,
+      [versionId], '8s',
+    );
+    const makeup: HqGridMakeup = { total: 0, families: {}, proofs: { release: 0, records: 0, twin: 0, other: 0 } };
+    for (const row of rows) {
+      makeup.total += row.n;
+      makeup.families[row.family] = (makeup.families[row.family] ?? 0) + row.n;
+      const proof = row.proof === 'm' ? 'release' : row.proof === 'f' ? 'records' : row.proof === 'twin' ? 'twin' : 'other';
+      makeup.proofs[proof] += row.n;
+    }
+    return makeup;
+  },
+
+  /** The AI check of names the answers did not hold, over the last days. Counts only. */
+  async liveChecks(days: number): Promise<HqGridLiveChecks> {
+    const [row] = await activityRead<HqGridLiveChecks>(
+      `WITH c AS (
+         SELECT *, CASE WHEN model = 'cache' THEN 'cache' WHEN model = 'career' AND check_details->>'decidedBy' = 'sheet' THEN 'sheet' WHEN model = 'career' THEN 'career' WHEN verdict IS NOT NULL THEN 'model' END AS by
+           FROM football_grid_live_checks WHERE started_at > now() - make_interval(days => $1)
+       )
+       SELECT $1::int AS days, count(*)::int AS total,
+              count(*) FILTER (WHERE outcome = 'accepted')::int AS accepted, count(*) FILTER (WHERE outcome = 'refused')::int AS refused,
+              count(*) FILTER (WHERE outcome = 'unsure')::int AS unsure, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
+              count(*) FILTER (WHERE outcome = 'timeout')::int AS timeout, count(*) FILTER (WHERE outcome = 'unavailable')::int AS unavailable,
+              count(*) FILTER (WHERE by = 'model')::int AS "byModel", count(*) FILTER (WHERE by = 'career')::int AS "byCareer", count(*) FILTER (WHERE by = 'sheet')::int AS "bySheet",
+              count(*) FILTER (WHERE by = 'cache')::int AS cached, count(*) FILTER (WHERE (by = 'model' AND searched) OR check_details @? '$.search.searches ? (@ > 0)')::int AS searched,
+              count(*) FILTER (WHERE policy = 'ranked')::int AS ranked,
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted')::int AS "modelYes",
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'pending')::int AS "awaitingReview",
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'confirmed')::int AS confirmed,
+              count(*) FILTER (WHERE by IN ('model', 'sheet') AND verdict = 'yes' AND outcome = 'accepted' AND review = 'refused')::int AS overturned
+         FROM c`,
+      [days], '5s',
+    );
+    return row;
   },
 
   async nights(limit: number): Promise<HqGridNight[]> {

@@ -14,7 +14,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
-const { daysBeingRead, judgedDay, judgeSays, nextStep } = await import('../../src/modules/harness/harness.days.judge.js');
+const { daysBeingRead, judgedDay, judgeSays, nextStep, turnedDown } = await import('../../src/modules/harness/harness.days.judge.js');
 const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { BUSCAMINAS } = await import('../../src/modules/harness/harness.days.mines.js');
@@ -203,6 +203,22 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const { make, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
       expect([...make!.avoid]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
       expect(store).toEqual([]);
+    });
+
+    it('lets what only looked untrue come back after two weeks, and what was weak after half a year', async () => {
+      const ago = (days: number, again: object[]) => db.sql`INSERT INTO harness.day_readings (game, status, made, seen, result, created_at, finished_at) VALUES ('shared-player', 'done', '[]', '', ${db.sql.json({ stored: [], kept: [], again } as never)}, now() - make_interval(days => ${days}), now())`;
+      await ago(3, [{ key: 'new doubt', doubt: 'He was never there', reasons: [] }, { key: 'not read', doubt: 'not read', reasons: [] }]);
+      await ago(20, [{ key: 'old doubt', doubt: 'He was never there', reasons: [] }, { key: 'weak', doubt: '', reasons: ['dull clubs'] }, { key: 'weak too', doubt: 'He was never there', reasons: ['dull clubs'] }]);
+      await ago(200, [{ key: 'old weak', doubt: '', reasons: ['dull clubs'] }]);
+      expect([...(await turnedDown(db.sql as never, 'shared-player', SHARED_PLAYER))].sort()).toEqual(['new doubt', 'weak', 'weak too']);
+    });
+
+    it('shows the judge only the names players see', async () => {
+      const [row] = await SHARED_PLAYER.rows(db.sql as never, ['2027-03-01'], '2027-03-01');
+      const pack = row!.content as { pairs: Array<{ accepted: string[]; examples: number }> };
+      pack.pairs[0]!.examples = 1;
+      const [items] = await SHARED_PLAYER.items(db.sql as never, [row!]);
+      expect(items![0]!.text.split('best known: ')[1]!.split(', ')).toHaveLength(1);
     });
 
     it('gives a reading up when the job failed, and makes the days again three hours later', async () => {

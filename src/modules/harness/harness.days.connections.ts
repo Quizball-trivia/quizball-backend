@@ -74,7 +74,7 @@ export function clubLink(key: string, text: Text12, same: readonly Clue[], fame:
     key, kind: 'club', text, near: country, known: standing(players, fame),
     cell: (id, career, made, day) => {
       if (players.has(id)) return mentions(career, names, true) ? 'yes' : 'maybe';
-      return rulesOut(career, refs) && !mentions(career, names) ? settled(!mayMove(career, made, day, country)) : 'maybe';
+      return career.whole && rulesOut(career, refs) && !mentions(career, names) ? settled(!mayMove(career, made, day, country)) : 'maybe';
     },
   };
 }
@@ -104,7 +104,7 @@ export function nationLink(key: string, text: Text12, countries: readonly Clue[]
     key, kind: 'nation', text, near: 'nation', known: 60,
     cell: (id, career, made) => {
       if (players.has(id)) return career.nations.some((n) => n.caps > 0 && names.includes(foldText(n.name))) ? 'yes' : 'maybe';
-      if (!rulesOut(career, refs) || career.nations.some((n) => names.some((x) => foldText(n.name).includes(x)))) return 'maybe';
+      if (!career.whole || !rulesOut(career, refs) || career.nations.some((n) => names.some((x) => foldText(n.name).includes(x)))) return 'maybe';
       // More than three caps for a country tie him to it.
       return careerOver(career, made) || career.nations.some((n) => n.caps > 3) ? 'no' : 'open';
     },

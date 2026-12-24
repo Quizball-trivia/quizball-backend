@@ -7,13 +7,14 @@ const { decideDays: decide, itemId, withAnswer } = await import('../../src/modul
 const made = (day: string, keys: string[]): Reading['made'][number] =>
   ({ day, row: { day, number: 1, contentVersion: 1, content: {} }, items: keys.map((key) => ({ key, text: `Text of ${key}` })) });
 const said = (day: string, i: number, over: Partial<Verdict> = {}): Verdict => ({ id: itemId(day, i), verdict: 'good', reasons: [], right: 50, doubt: '', why: '', ...over });
+const AT = '2027-02-20T00:00:00.000Z';
 const DAYS = [made('2027-03-01', ['a', 'b']), made('2027-03-02', ['c', 'd'])];
-const decideDays = (days: Reading['made'], answer: Verdict[], tries: ReadonlyMap<string, number>) => decide(withAnswer(days, answer), tries);
+const decideDays = (days: Reading['made'], answer: Verdict[], tries: ReadonlyMap<string, number>) => decide(withAnswer(days, answer, AT), tries);
 const fine = [said('2027-03-01', 0), said('2027-03-01', 1, { verdict: 'ok' }), said('2027-03-02', 0), said('2027-03-02', 1)];
 
 describe('what the Day Judge said decides which days are stored', () => {
   it('stores days whose every puzzle is good or ok', () => {
-    expect(decideDays(DAYS, fine, new Map())).toEqual({ store: withAnswer(DAYS, fine), let: [], again: [] });
+    expect(decideDays(DAYS, fine, new Map())).toEqual({ store: withAnswer(DAYS, fine, AT), let: [], again: [] });
   });
 
   it('sends back the whole day of a weak puzzle, and keeps why', () => {

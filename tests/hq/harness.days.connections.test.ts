@@ -46,6 +46,7 @@ describe('Connections links', () => {
     expect(mine.cell(star.id, his, DAY, DAY)).toBe('yes');
     expect(mine.cell(star.id, { ...his, spells: his.spells.map((s) => ({ ...s, games: 0 })) }, DAY, DAY)).toBe('maybe');
     expect(other.cell(star.id, his, DAY, DAY)).toBe('no');
+    expect(other.cell(star.id, { ...his, whole: false }, DAY, DAY)).toBe('maybe');
     expect(other.cell(star.id, { ...his, never: new Set() }, DAY, DAY)).toBe('maybe');
   });
 

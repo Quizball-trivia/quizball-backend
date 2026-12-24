@@ -695,16 +695,21 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(m.judge.resolveTyped(swappedGame, 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: other.player_id });
     expect([...(await footballGridKeptOnBoards(joinedAnswers, swapped.answers, [slipped, typed])).kept]).toEqual([typed]);
     // A surname two of the square share moves to the other one when he comes near the first in fame: no loss, either is meant.
-    const shared = await join0('shared', { ...other, player_id: randomUUID(), name_en: 'Aldo Tollo' }, joinedLabel.label);
+    const sharer = { ...other, player_id: randomUUID(), name_en: 'Aldo Tollo' };
+    const shared = await join0('shared', sharer, joinedLabel.label);
     const knownAs = (first: number, second: number) => {
       const renown = new Map([[firstId, first]]);
       return { ...shared.answers, data: { ...shared.answers.data, renown: { get: (id: string) => renown.get(id) ?? second } as unknown as typeof shared.answers.data.renown } };
     };
     const surname = { ...typed, text: 'Tollo' };
-    const readsAs = (answers: typeof shared.answers) => footballGridBoardReader(answers, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text).playerId;
-    const firstId = footballGridBoardReader({ ...shared.answers, data: { ...shared.answers.data, renown: new Map() } }, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text).playerId!;
-    expect(readsAs(knownAs(20, 40))).not.toBe(firstId);
-    expect(readsAs(knownAs(21, 40))).toBe(firstId);
+    const readsAs = (answers: typeof shared.answers) => footballGridBoardReader(answers, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text);
+    const firstRead = readsAs({ ...shared.answers, data: { ...shared.answers.data, renown: new Map() } });
+    expect(firstRead.outcome).toBe('correct');
+    const firstId = firstRead.playerId!;
+    expect([freshId, sharer.player_id]).toContain(firstId);
+    const secondId = firstId === freshId ? sharer.player_id : freshId;
+    expect(readsAs(knownAs(20, 40))).toMatchObject({ outcome: 'correct', playerId: secondId });
+    expect(readsAs(knownAs(21, 40))).toMatchObject({ outcome: 'correct', playerId: firstId });
     expect([...(await footballGridKeptOnBoards(knownAs(20, 40), knownAs(21, 40), [surname])).kept]).toEqual([surname]);
     // A name the square check doubts, though no board refuses it, is given back.
     const doubted = { ...typed, text: 'Фенн Иванович Толло' };

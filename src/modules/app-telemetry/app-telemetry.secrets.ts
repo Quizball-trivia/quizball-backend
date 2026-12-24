@@ -6,11 +6,11 @@
 
 const JWT = /\beyJ[\w-]{4,}(?:\.[\w-]*){0,2}/g;
 const BEARER = /\b(bearer|authorization\s+basic)\s+[\w.~+/-]+=*/gi;
-const BASIC = /\b(basic\s+)([\w+/]{8,}={0,2})/gi;
+const BASIC = /\b(basic(?:\s+|\s?:\s?)\\*["']?)([\w+/]{8,}={0,2})/gi;
 /** An encoded login mixes the cases or has other signs; "Basic Authentication" does not. */
 const ENCODED = /[\d=+/]|[a-z][A-Z]|[A-Z]{2}[A-Z]*[a-z]/;
 /** Keys that say themselves what they are. */
-const KNOWN_KEY = /\b(?:A[KS]IA[A-Z0-9]{16}|[srp]k_(?:live|test)_\w+|gh[oprsu]_\w{20,}|AIza[\w-]{30,}|4\/0[A-Za-z][\w-]{10,})/g;
+const KNOWN_KEY = /\b(?:A[KS]IA[A-Z0-9]{16}|[srp]k_(?:live|test)_\w+|gh[oprsu]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|sk-(?:ant|proj)-[\w-]{16,}|sb_secret_[\w-]{10,}|whsec_\w{16,}|GOCSPX-[\w-]{16,}|AIza[\w-]{30,}|4\/0[A-Za-z][\w-]{10,})/g;
 const CODE_WORD = '(?:t?otp|pin|passcode|(?:verification|confirmation|sms|login|one[ -]?time|security|auth\\w{0,10}|access|reset)[ _-]?code)';
 const ONE_TIME_CODE = new RegExp(`\\b(${CODE_WORD}(?![a-z])[^\\d\\n]{0,30})\\d{4,8}(?!\\d)`, 'gi');
 /** Any other "code" is an error's, unless it has the six digits of a login code. */
@@ -38,8 +38,10 @@ const PLUS_PHONE = /(?<![\w.])\+\d[\d\s().-]{7,20}\d/g;
 const NAMED_PHONE = /\b((?:phone|mobile|tel)\w{0,10}\\*["']?\s{0,9}[:=]\s{0,9}\\*["']?)\+?\d[\d\s().-]{5,20}\d/gi;
 /** In a frame only right after its label: "showCode + 123456" is a place in the code. */
 const CODE_IN_FRAME = new RegExp(`((?:code|${CODE_WORD})\\\\*["']?\\s?[=:]\\s?\\\\*["']?)\\d{6}(?!\\d)`, 'gi');
-const NOT_INSIDE_A_NUMBER = '(?<![\\w.,:#-])';
+const NOT_INSIDE_A_NUMBER = '(?<![\\w.,#-]|\\d:)';
 const PHONES = [
+  // 0532-123-4567, 1-555-123-4567, 8-916-123-45-67, 995-599-12-34-56
+  `${NOT_INSIDE_A_NUMBER}(?:(?:\\d{1,3}[\\s-])?\\d{3,4}[\\s-]\\d{3}[\\s-]\\d{2}[\\s-]?\\d{2}|\\d{3}[\\s-]\\d{3}(?:[\\s-]\\d{2}){3})(?![\\w.,:-]*\\d)`,
   // 0555 12 34 56, 06.12.34.56.78, 599.12.34.56
   `${NOT_INSIDE_A_NUMBER}(?:0\\d{3,4}\\s\\d{6,7}|0\\d{3}[\\s-]\\d{2,3}[\\s-]\\d{2}[\\s-]\\d{2}|0\\d(?:[\\s.-]\\d{2}){4}|\\d{3}(?:\\.\\d{2}){3})(?![\\w.-]*\\d)`,
   // 555.123.4567, (11) 91234-5678, 55 1234 5678

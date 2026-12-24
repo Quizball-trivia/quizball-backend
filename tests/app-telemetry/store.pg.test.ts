@@ -11,7 +11,7 @@ vi.mock('../../src/db/index.js', () => ({
 }));
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => null }));
 const { storeBatches } = await import('../../src/modules/app-telemetry/app-telemetry.store.js');
-const { oldestKept, sweepAppTelemetry } = await import('../../src/modules/app-telemetry/app-telemetry.sweeper.js');
+const { checkDiskUse, oldestKept, sweepAppTelemetry } = await import('../../src/modules/app-telemetry/app-telemetry.sweeper.js');
 const { appHealthService } = await import('../../src/modules/app-telemetry/app-health.service.js');
 const { buildBatch } = await import('../../src/modules/app-telemetry/app-telemetry.rows.js');
 const { telemetrySchema } = await import('../../src/modules/app-telemetry/app-telemetry.schemas.js');
@@ -446,6 +446,13 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     expect(await sweepAppTelemetry(1)).toMatchObject({ steps: 3500, groups: 1 });
     expect((await oldestKept()).steps).toBeNull();
     expect((await everything()).groups.map((g) => g.fingerprint)).toEqual(['a']);
+  });
+
+  it('knows how much disk its tables take', async () => {
+    const before = await checkDiskUse();
+    expect(before).toBeGreaterThan(0);
+    await sql`INSERT INTO analytics.app_steps SELECT gen_random_uuid(), 0, '[]', 0, NULL, now() FROM generate_series(1, 3000)`;
+    expect(await checkDiskUse()).toBeGreaterThan(before + 100_000);
   });
 
   it('cleans the other tables when one fails', async () => {

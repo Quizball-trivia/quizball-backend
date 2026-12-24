@@ -55,6 +55,10 @@ describe('usefulFrame', () => {
     expect(usefulFrame('    at next (node_modules/moon/index.js:1:2)\n    at next (InternalBytecode.js:1:2)\n    at value (index.bundle:1:2)\n    at spin (src/moon.ts:1:2)')).toBe('spin moon.ts');
   });
 
+  it('knows the libraries of iOS', () => {
+    expect(usefulFrame('0  libsystem_kernel.dylib  0x0000000104 libsystem_kernel.dylib + 1\n1  Foundation  0x0000000104 Foundation + 2\n2  Moon  0x0000000104 Moon + 3')).toBe('Moon(+3)');
+  });
+
   it('falls back to any frame, and to nothing', () => {
     expect(usefulFrame('at tryCatch (address at index.android.bundle:1:1)')).toBe('tryCatch');
     expect(usefulFrame('no frames here')).toBe('');

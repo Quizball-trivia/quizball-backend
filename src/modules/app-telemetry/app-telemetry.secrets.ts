@@ -24,8 +24,8 @@ const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]+@/gi;
 /** A login whose "@" was cut off; a port has digits only. */
 const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]{1,200}$/i;
-/** The query of a URL or path; the ":line:column" a stack frame ends with stays. */
-const QUERY = /((?:https?:\/|(?<![\w/]))\/[^\s?#'"`()]*)[?#][^\s'"`)]*/gi;
+/** The query of a URL or path, if it has one (asked for only after the match: a long list of URLs takes forever otherwise); the ":line:column" a stack frame ends with stays. */
+const QUERY = /((?:https?:\/|(?<![\w/]))\/[^\s?#'"`()]*)([?#][^\s'"`)]*)?/gi;
 /** What is left of a query: links without a slash before it. */
 const BARE_QUERY = /(?<=[\w/])\?[\w.%-]{1,40}=[^\s'"`)]*/g;
 const HEX_SECRET = /(?<![0-9a-zA-Z]|BuildId: )(?=[0-9a-f]*[a-f])[0-9a-f]{32,}(?![0-9a-zA-Z])/gi;
@@ -67,7 +67,7 @@ function scrubForms(line: string, place: (link: string) => string = noPlace): st
   return line
     .replace(URL_LOGIN, '$1')
     .replace(HALF_URL_LOGIN, '$1')
-    .replace(QUERY, (match, path: string) => path + place(match))
+    .replace(QUERY, (match, path: string, query?: string) => (query ? path + place(match) : match))
     .replace(BARE_QUERY, place)
     .replace(JWT, '<token>')
     .replace(KNOWN_KEY, '<token>')
@@ -155,11 +155,11 @@ function harmlessEnd(text: string, start: number, freely: boolean): number {
 const OF_CODE = '(\\b(?:property|reading|evaluating|variable|module|component|function|method|field|prop|type|class) )?';
 /** An apostrophe inside a word opens nothing. */
 const QUOTED_BEFORE = new RegExp(`${OF_CODE}((?<![a-z\\d\\u0080-\\uffff])'|["\`“‘«„])((?:(?!\\2)[^\\n"”’»“])+)(["'\`”’»“])(\\s*:)?`, 'gi');
-/** JSON inside JSON. */
-const ESCAPED_BEFORE = new RegExp(`${OF_CODE}(\\\\+["'])((?:(?!\\2)[^\\n])+)(\\2)(\\s*:)?`, 'gi');
+/** JSON inside JSON. Looked for from the first backslash of a run only, or a long run takes forever. */
+const ESCAPED_BEFORE = new RegExp(`${OF_CODE}((?<!\\\\)\\\\+["'])((?:(?!\\2)[^\\n])+)(\\2)(\\s*:)?`, 'gi');
 const WORD_BEFORE = /(?<!\S)(?=\S*\d)(?=\S*[a-z])[^\s"'{}[\]<>]{6,}(?!\S)|(?<![\w./:-])(?=[a-z]*\d)(?=\d*[a-z])\w{6,}(?![\w./:-])/gi;
 /** `zorb is not a valid password`: what such a sentence is about, with the sentence's own words left. */
-const SAID_BEFORE = /(?<=^|\n|[.:;,!?]\s|[([])([^\n]{1,200}?)(?=\s(?:(?:is|are|was|were)(?:\s(?:not|no|never))?|(?:isn|wasn|aren|doesn|didn)['’]t|(?:does|did|do)\snot|cannot\sbe|must\snot\sbe|contains|matches)(?:\s(?:match|contain|equal|an?|the|your|my|this|any|no|valid|invalid|correct|incorrect|right|wrong|good|weak|strong|known|used|accepted|allowed|as|for)){0,5}\s$)/i;
+const SAID_BEFORE = /(?<=^|\n|[.:;,!?]\s|[([])([^\n]{1,200}?)(?=\s(?:(?:is|are|was|were)(?:\s(?:not|no|never))?|(?:isn|wasn|aren|doesn|didn)['’]t|(?:does|did|do)\snot|can(?:\s?not|['’]t)\sbe|must\snot\sbe|matches)(?:\s(?:match|contain|equal|an?|the|your|my|this|any|no|valid|invalid|correct|incorrect|right|wrong|good|weak|strong|known|unknown|expired|revoked|common|acceptable|used|accepted|allowed|access|refresh|too|short|long|as|for)){0,6}\s$)/i;
 const SENTENCE_WORD = /^(?:it|that|which|what|there|here|value|text|response|request|result|data|argument|parameter|provided|given|received|entered|expected|actual|new|old|server|client|account|you|we|sent|type)$/i;
 const LOCATION = /^\(?(?:0x[0-9a-f]+|[\w./@-]+(?::\d+){1,2}|v?\d+(?:\.\d+)+)[),.:]?$/i;
 const MARK = /^<\w+>$/;
@@ -180,6 +180,7 @@ function hideSaid(before: string): string {
   });
 }
 
+const NEXT_ERROR = /^\s*(?:Caused by|Suppressed): /;
 const QUOTED_VALUE = new RegExp(`(?:${NAME.source})\\\\*["'\`]?\\s*(?:=|:|%3[ad])\\s*(\\\\*["'\`])`, 'gi');
 /** The quote around a value that has not ended yet: the next line belongs to it, whatever it looks like. */
 function openQuote(message: string): string | undefined {
@@ -253,7 +254,8 @@ function cleanLines(lines: string[], maxLine: number): string {
     if (isFrame && message.length) {
       const quote = openQuote(message.join('\n'));
       // Never closed: then only what stands before the frames is the value.
-      if (quote) quoted = lines.findIndex((later, at) => at >= index && later.includes(quote));
+      if (quote) quoted = lines.findIndex((later, at) => at >= index && (later.includes(quote) || NEXT_ERROR.test(later)));
+      if (quoted >= index && NEXT_ERROR.test(lines[quoted]!)) quoted = -1;
     }
     // A frame's own secrets make it no message: they go first, as does what the cut would leave of it.
     if (isFrame && index > quoted) {

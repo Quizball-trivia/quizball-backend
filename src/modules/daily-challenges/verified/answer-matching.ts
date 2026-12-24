@@ -241,6 +241,50 @@ function normalizeName(value: string): string {
   return normalizeAnswer(out.replace(/ı/g, 'i').replace(/İ/g, 'i'));
 }
 
+/** Small words that open a nickname in one language and not in another ("the", "el"): no reason to read it as unseen. */
+const ARTICLES = new Set(['the', 'el', 'la', 'il', 'lo', 'le', 'los', 'las', 'o', 'a', 'os', 'as', 'der', 'die', 'das', 'den', 'al', 'ο', 'η', 'το', 'ال']);
+const withoutArticle = (words: string[]): string => {
+  while (words.length > 1 && ARTICLES.has(words[0].toLowerCase())) words.shift();
+  return words.join(' ');
+};
+const bareName = (value: string): string => withoutArticle(tokens(normalizeName(value)));
+const spelled = (value: string): string[] => value.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Georgian and Russian put endings on names ("ჰერონმა"): there the name may go on for up to three letters. */
+const BENDS = /[\u10a0-\u10ff\u0400-\u04ff]/;
+function clueSays(clue: { text: string; bends: boolean }, name: string): boolean {
+  if (containsWholeWord(clue.text, name)) return true;
+  return clue.bends && name.length > 3 && clue.text.split(' ').some((_, i, words) => {
+    const from = words.slice(i).join(' ');
+    return from.startsWith(name) && from.slice(name.length).split(' ')[0]!.length <= 3;
+  });
+}
+
+/**
+ * Who Am I's check: a nickname answers until an open clue says it. "They call me the Night Heron" gives that name away,
+ * so typing it back names nobody. His own name, whole or in part or one letter off, always counts.
+ */
+export function matchesUnseenName(input: string, accepted: readonly string[], displayAnswer: string, clues: readonly string[], reading?: AnswerReading): boolean {
+  const own = normalizeName(displayAnswer);
+  const ownWords = [own, ...tokens(own)].filter((word) => word.length > 3);
+  const read = clues.map((clue) => ({ text: normalizeName(clue), bends: BENDS.test(clue) }));
+  // Up to three letters only as they are written: the code "AUS" is not the German word "aus".
+  const written = new Set(clues.flatMap(spelled));
+  const inClues = (name: string) => {
+    const bare = bareName(name);
+    if (!bare || containsWholeWord(own, bare) || ownWords.some((word) => editDistance(word, bare) <= 1)) return false;
+    if (bare.length > 3) return read.some((clue) => clueSays(clue, bare));
+    const whole = normalizeName(name);
+    return written.has(withoutArticle(spelled(name))) || (whole !== bare && read.some((clue) => containsWholeWord(clue.text, whole)));
+  };
+  // A short one is judged by the listed names alone: typed small, the code "aus" looks like the word in the clue.
+  if (bareName(input).length > 3 && inClues(input)) return false;
+  const seen = [...new Set(accepted.filter(inClues).map(bareName))];
+  // Another listed spelling of a name that was said ("Heronn") goes with it.
+  const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);
+  return fuzzyMatchesAnswer(input, accepted.filter((name) => !said(bareName(name))), reading);
+}
+
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
 export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>
   fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, ...(names === undefined ? {} : { names }) });

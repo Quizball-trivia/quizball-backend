@@ -170,6 +170,10 @@ export interface FootballGridNamesake {
  */
 export interface FootballGridNameUniverse {
   holders(matchKey: string): readonly FootballGridNamesake[];
+  /** Everything a footballer of the releases is called. */
+  spellingsOf?(playerId: string): readonly FootballGridAliasRecord[];
+  /** Whether it is the name he goes by, whole. */
+  isWholeName?(playerId: string, matchKey: string): boolean;
   /** True while footballers beyond the board are still loading: a typo cannot be told from their names, so none is forgiven. */
   pending?(): boolean;
 }
@@ -255,6 +259,8 @@ export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse)
       if (!holders) seen.set(matchKey, (holders = universe.holders(matchKey)));
       return holders;
     },
+    spellingsOf: (playerId) => universe.spellingsOf?.(playerId) ?? [],
+    isWholeName: (playerId, matchKey) => universe.isWholeName?.(playerId, matchKey) ?? false,
     pending: () => pending,
   };
 }
@@ -267,12 +273,15 @@ export function footballGridNameUniverse(
   releases: Iterable<AliasesByPlayer>,
   more?: FootballGridNameUniverse | null,
 ): FootballGridNameUniverse {
-  const indexes = [...new Set(releases)].map(releaseIndex);
+  const lists = [...new Set(releases)];
+  const indexes = lists.map(releaseIndex);
   return {
     holders(matchKey) {
       const found = indexes.flatMap((index) => index.get(matchKey) ?? []);
       return more ? [...found, ...more.holders(matchKey)] : found;
     },
+    spellingsOf: (playerId) => lists.flatMap((aliases) => aliases.get(playerId) ?? []),
+    isWholeName: (playerId, matchKey) => (more?.holders(matchKey) ?? []).some((holder) => holder.playerId === playerId),
     pending: () => more?.pending?.() ?? false,
   };
 }
@@ -280,35 +289,68 @@ export function footballGridNameUniverse(
 interface Entry {
   alias: FootballGridAliasRecord;
   key: string;
+  /** See wordSetKey. */
+  wordSet: string | null;
+  /** Which letters the key has, one bit each (letters 32 apart share one): see lettersFit. */
+  letters: number;
 }
 
-interface EntryIndex {
-  byKey: Map<string, Entry[]>;
-  byWordSet: Map<string, Entry[]>;
-  /** By key length, then by key: a typo distance is computed once per distinct key. */
-  byLength: Map<number, Map<string, Entry[]>>;
+/** A board's spellings, footballer by footballer. The lists are shared by every board that has him. */
+type EntryIndex = readonly (readonly Entry[])[];
+
+function lettersOf(key: string): number {
+  let letters = 0;
+  for (let i = 0; i < key.length; i += 1) letters |= 1 << (key.charCodeAt(i) & 31);
+  return letters;
 }
 
-function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
+/** False only for texts more than `limit` slips apart: one slip takes away or brings in at most two letters. */
+function lettersFit(one: number, other: number, limit: number): boolean {
+  let differ = one ^ other;
+  for (let allowed = 2 * limit; differ !== 0; allowed -= 1) {
+    if (allowed === 0) return false;
+    differ &= differ - 1;
+  }
+  return true;
 }
 
-function indexEntries(aliases: readonly FootballGridAliasRecord[]): EntryIndex {
-  const index: EntryIndex = { byKey: new Map(), byWordSet: new Map(), byLength: new Map() };
+function entriesOf(aliases: readonly FootballGridAliasRecord[]): Entry[] {
+  const entries: Entry[] = [];
   for (const alias of aliases) {
     const key = footballGridMatchKey(alias.normalizedAlias);
     if (!key) continue;
-    const entry = { alias, key };
-    push(index.byKey, key, entry);
     const wordSet = wordSetKey(key);
-    if (wordSet) push(index.byWordSet, wordSet, entry);
-    let sameLength = index.byLength.get(key.length);
-    if (!sameLength) index.byLength.set(key.length, (sameLength = new Map()));
-    push(sameLength, key, entry);
+    entries.push({ alias, key, wordSet: wordSet === key ? key : wordSet, letters: lettersOf(key) });
   }
-  return index;
+  return entries;
+}
+
+/** The board's spellings that are the text, and those with its words in any order. */
+function spellingsLike(indexes: readonly EntryIndex[], key: string, wordSet: string | null): { named: FootballGridAliasRecord[]; reordered: FootballGridAliasRecord[] } {
+  const [named, reordered]: FootballGridAliasRecord[][] = [[], []];
+  for (const index of indexes) {
+    for (const entries of index) {
+      for (const entry of entries) {
+        if (entry.key === key) named.push(entry.alias);
+        if (wordSet !== null && entry.wordSet === wordSet) reordered.push(entry.alias);
+      }
+    }
+  }
+  return { named, reordered };
+}
+
+/** The spellings up to `limit` letters longer or shorter that `near` lets through, by key: added to `found`, in the board's order. */
+function addNearKeys(found: Map<string, Entry[]>, index: EntryIndex, text: string, limit: number, near: (key: string) => boolean): Map<string, Entry[]> {
+  const letters = lettersOf(text);
+  for (const entries of index) {
+    for (const entry of entries) {
+      if (Math.abs(entry.key.length - text.length) > limit || !lettersFit(letters, entry.letters, limit)) continue;
+      const same = found.get(entry.key);
+      if (same) same.push(entry);
+      else if (near(entry.key)) found.set(entry.key, [entry]);
+    }
+  }
+  return found;
 }
 
 // Board content (its alias array and its names array) is cached per board/match: the index work runs once per board.
@@ -317,8 +359,43 @@ const formIndexes = new WeakMap<readonly FootballGridPlayerNameRecord[], EntryIn
 
 function cachedIndex<T extends object>(cache: WeakMap<T, EntryIndex>, source: T, build: () => readonly FootballGridAliasRecord[]): EntryIndex {
   let index = cache.get(source);
-  if (!index) cache.set(source, (index = indexEntries(build())));
+  if (!index) cache.set(source, (index = [entriesOf(build())]));
   return index;
+}
+
+/** Work between two pauses of FootballGridSharedSpellings.prepare. */
+const PREPARE_SLICE_MS = 4;
+
+/**
+ * The spellings of an answer list's footballers, worked out once per footballer: thousands of boards list the same men,
+ * and working them out again for each board cost it megabytes and stopped the process for its first answer.
+ */
+export class FootballGridSharedSpellings {
+  private readonly byPlayer = new Map<string, { names: FootballGridPlayerNameRecord; published: readonly Entry[]; forms: readonly Entry[] }>();
+
+  constructor(private readonly aliasesByPlayer: AliasesByPlayer) {}
+
+  /** Before a board's first answer, letting other requests run in between. Both arrays keep their identity: answers are read by them. */
+  async prepare(aliases: readonly FootballGridAliasRecord[], players: readonly FootballGridPlayerNameRecord[]): Promise<void> {
+    let start = performance.now();
+    const published: Array<readonly Entry[]> = [];
+    const forms: Array<readonly Entry[]> = [];
+    for (const player of players) {
+      let own = this.byPlayer.get(player.playerId);
+      if (own?.names !== player) {
+        own = { names: player, published: own?.published ?? entriesOf(this.aliasesByPlayer.get(player.playerId) ?? []), forms: entriesOf(footballGridNameFormCandidates([player])) };
+        this.byPlayer.set(player.playerId, own);
+        if (performance.now() - start > PREPARE_SLICE_MS) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          start = performance.now();
+        }
+      }
+      published.push(own.published);
+      forms.push(own.forms);
+    }
+    aliasIndexes.set(aliases, published);
+    formIndexes.set(players, forms);
+  }
 }
 
 function diagnostics(
@@ -450,7 +527,17 @@ function slipDistance(text: string, name: string): number {
   return distance > 1 ? Infinity : distance;
 }
 
-export function resolveFootballGridAnswer(input: {
+/** First letters people write for one another when they only heard the name. */
+const SOUND_ALIKE = ['ckq', 'ijy', 'gj', 'vw', 'szx', 'ქკყ', 'თტ', 'ფპ', 'ცძწ', 'ჩჭ', 'ჟჯ', 'ვუ', 'ხჰ', 'еэ', 'ий', 'ву', 'гх'];
+const soundsAlike = (a: string, b: string): boolean =>
+  a[0] === b[0] || SOUND_ALIKE.some((letters) => letters.includes(a[0]) && letters.includes(b[0]));
+/** Every word of it, where both have as many ("van Dorck"). */
+const startsAlike = (text: string, name: string): boolean => {
+  const [typed, listed] = [text.split(' '), name.split(' ')];
+  return typed.length === listed.length ? typed.every((word, i) => soundsAlike(word, listed[i])) : soundsAlike(text, name);
+};
+
+interface FootballGridAnswerInput {
   submittedText: string;
   /** The board's aliases. Keep the array's identity stable per board: its index is cached on it. */
   aliases: readonly FootballGridAliasRecord[];
@@ -458,7 +545,8 @@ export function resolveFootballGridAnswer(input: {
   validPlayerIds: Iterable<string>;
   boardPlayerIds: Iterable<string>;
   usedPlayerIds: Iterable<string>;
-  validPlayerNames: FootballGridPlayerNameRecord[];
+  /** The right answers' names: read only without `boardPlayerNames`. */
+  validPlayerNames?: FootballGridPlayerNameRecord[];
   /**
    * Every board player's names (stable identity per board, its index is cached on it): other board players' name forms
    * then compete with the right answers' in the exact and typo readings. Without it only the valid names are read.
@@ -476,7 +564,31 @@ export function resolveFootballGridAnswer(input: {
   squareDecidesSlips?: boolean;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */
   exactOnly?: boolean;
-}): FootballGridResolvedAnswer {
+}
+
+/** What one text found on the board: read twice, looked for once. */
+interface Found {
+  like?: ReturnType<typeof spellingsLike>;
+  near?: Map<string, Entry[]>;
+}
+
+/**
+ * The text read as it stands, and when that gives no right answer read once more past the little-known footballers who
+ * only share a surname or nickname with it, or are merely spelt like it: a list holds tens of thousands of them, and
+ * nobody who types a famous surname means one of them. The credit then goes to a well-known right answer only, and a
+ * little-known footballer's whole name still stands as typed.
+ */
+export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
+  const found: Found = {};
+  const read = readAnswer(input, found, false);
+  if (read.outcome === 'correct' || read.outcome === 'already_used' || !input.renown || read.diagnostics.candidateCount === 0) return read;
+  const past = readAnswer(input, found, true);
+  // The right answer played already: he is said to be, and one more right answer of that name asks for more, as ever.
+  const played = past.outcome === 'already_used' || past.diagnostics.reason === 'multiple_cell_candidates';
+  return past.outcome === 'correct' || (read.outcome === 'wrong' && played) ? past : read;
+}
+
+function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnown: boolean): FootballGridResolvedAnswer {
   const normalizedInput = normalizeFootballGridAnswer(input.submittedText);
   if (!normalizedInput) {
     return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput, diagnostics: diagnostics('empty_input', 'none') };
@@ -489,9 +601,26 @@ export function resolveFootballGridAnswer(input: {
     cachedIndex(aliasIndexes, input.aliases, () => input.aliases),
     input.boardPlayerNames
       ? cachedIndex(formIndexes, input.boardPlayerNames, () => footballGridNameFormCandidates([...input.boardPlayerNames!]))
-      : indexEntries(footballGridNameFormCandidates(input.validPlayerNames)),
+      : [entriesOf(footballGridNameFormCandidates(input.validPlayerNames ?? []))],
   ];
-  const players = input.boardPlayerNames ?? input.validPlayerNames;
+  const players = input.boardPlayerNames ?? input.validPlayerNames ?? [];
+  const isLittleKnown = (alias: FootballGridAliasRecord): boolean => (input.renown?.get(alias.playerId) ?? 0) <= LITTLE_KNOWN;
+  /**
+   * Part of a longer name of his: a surname, a first name. With no longer one known it is his whole name, and so is the
+   * name he goes by, however long the one in his passport; one word of a longer name never is.
+   */
+  const isPartOfName = (alias: FootballGridAliasRecord): boolean => {
+    const own = footballGridMatchKey(alias.normalizedAlias);
+    if (own.includes(' ') && (input.universe?.isWholeName?.(alias.playerId, own)
+      || players.some((player) => player.playerId === alias.playerId && ownNames(player).includes(own)))) return false;
+    const key = ` ${own} `;
+    const longer = (name: string): boolean => name.length + 2 > key.length && ` ${name} `.includes(key);
+    return (input.universe?.spellingsOf?.(alias.playerId) ?? []).some((other) => longer(footballGridMatchKey(other.normalizedAlias)))
+      || players.some((player) => player.playerId === alias.playerId && ownNames(player).some(longer));
+  };
+  /** Whether a spelling takes part: see resolveFootballGridAnswer. */
+  const counts = (alias: FootballGridAliasRecord): boolean =>
+    !pastLittleKnown || validRank.has(alias.playerId) || !isLittleKnown(alias) || !isPartOfName(alias);
   const classify = (candidates: FootballGridAliasRecord[], method: Method) =>
     classifyCandidates({ candidates, validRank, usedPlayerIds, normalizedInput, method, players, renown: input.renown });
 
@@ -500,17 +629,19 @@ export function resolveFootballGridAnswer(input: {
   // are read together and the cell decides: a surname naming another cell's player and this cell's (by his name
   // form alone) is this cell's; a text that only names footballers outside the cell is refused, read as a typo only when
   // they are little known and the right answer is not (betterKnownSlips).
-  const folded = [
-    ...indexes.flatMap((index) => (index.byKey.get(matchKey) ?? []).map((entry) => entry.alias)),
+  const wordSet = wordSetKey(matchKey);
+  const like = (found.like ??= spellingsLike(indexes, matchKey, wordSet));
+  const named = [
+    ...like.named,
     ...(input.universe?.holders(matchKey) ?? []).map(universeRecord),
   ];
+  const folded = named.filter(counts);
 
-  const wordSet = wordSetKey(matchKey);
   // The universe is keyed by exact name, so its footballers are looked up in each other word order ("Bellingham Jobe").
   const inOtherOrders = (): FootballGridAliasRecord[] => (wordSet === null ? [] : [
-    ...indexes.flatMap((index) => (index.byWordSet.get(wordSet) ?? []).map((entry) => entry.alias)),
+    ...like.reordered,
     ...(input.universe ? otherWordOrders(matchKey).flatMap((key) => input.universe!.holders(key)).map(universeRecord) : []),
-  ]);
+  ].filter(counts));
   const betterKnownSlips = (): FootballGridAliasRecord[] => {
     const { renown } = input;
     if (!renown || input.exactOnly || input.universe?.pending?.() || matchKey.length < SLIP_MIN_LENGTH) return [];
@@ -524,9 +655,11 @@ export function resolveFootballGridAnswer(input: {
         .some((name) => name && normalizeFootballGridAnswer(name) === alias.normalizedAlias));
     let distance = 1;
     let nearest: FootballGridAliasRecord[] = [];
+    const oneSlipAway = indexes.map((index) => addNearKeys(new Map(), index, matchKey, 1, (key) => texts.some((text) => slipDistance(text, key) <= 1)));
     for (let length = Math.max(SLIP_MIN_LENGTH, matchKey.length - 1); length <= matchKey.length + 1; length += 1) {
-      for (const [source, index] of indexes.entries()) {
-        for (const [key, entries] of index.byLength.get(length) ?? []) {
+      for (const [source, keys] of oneSlipAway.entries()) {
+        for (const [key, entries] of keys) {
+          if (key.length !== length) continue;
           const away = Math.min(...texts.map((text) => slipDistance(text, key)));
           if (away > distance) continue;
           const near = entries.map((entry) => entry.alias).filter((alias) => (validRank.has(alias.playerId)
@@ -575,7 +708,7 @@ export function resolveFootballGridAnswer(input: {
   // name — the patronymic, or the one middle word of three — at exact fidelity only.
   if (!input.exactOnly) {
     const rereads = withoutMiddleName(normalizedInput)
-      .map((shortened) => resolveFootballGridAnswer({ ...input, submittedText: shortened, exactOnly: true }))
+      .map((shortened) => readAnswer({ ...input, submittedText: shortened, exactOnly: true }, {}, pastLittleKnown))
       .filter((reread) => reread.diagnostics.reason !== 'no_matching_alias');
     // The readings are read together, as one: a used and an unused right answer between them is ambiguous, as for a
     // shared name; otherwise the clearly best-known right answer wins, as everywhere.
@@ -605,21 +738,20 @@ export function resolveFootballGridAnswer(input: {
   const receives = (entry: Entry) => validRank.has(entry.alias.playerId)
     && (entry.alias.acceptancePolicy === 'safe_typo' || (longEnough && entry.key.length >= NAME_FORM_TYPO_MIN_LENGTH));
   // Nearest over every board name first (one distance per distinct key); who may be credited is decided after.
-  const byKey = new Map<string, Entry[]>();
-  for (let length = matchKey.length - limit; length <= matchKey.length + limit; length += 1) {
-    for (const index of indexes) {
-      for (const [key, entries] of index.byLength.get(length) ?? []) {
-        const same = byKey.get(key);
-        if (same) same.push(...entries);
-        else byKey.set(key, [...entries]);
-      }
-    }
+  if (!found.near) {
+    found.near = new Map();
+    for (const index of indexes) addNearKeys(found.near, index, matchKey, limit, (key) => boundedTypoDistance(matchKey, key, limit) <= limit);
   }
+  // A text that is, letter for letter, a little-known footballer's surname is one letter off at most, and starts alike.
+  const isSurname = named.length > folded.length;
   let minimumDistance = limit + 1;
   let nearest: Entry[] = [];
-  for (const [key, entries] of byKey) {
-    const distance = boundedTypoDistance(matchKey, key, Math.min(limit, minimumDistance));
-    if (distance > limit) continue;
+  for (const [key, all] of [...found.near].sort(([a], [b]) => a.length - b.length)) {
+    const distance = boundedTypoDistance(matchKey, key, limit);
+    if (isSurname && (distance > 1 || !startsAlike(matchKey, key))) continue;
+    // A misspelt name is nobody's as typed: here a little-known footballer does not count at all.
+    const entries = pastLittleKnown ? all.filter((entry) => !isLittleKnown(entry.alias)) : all;
+    if (entries.length === 0) continue;
     if (distance < minimumDistance) {
       minimumDistance = distance;
       nearest = [...entries];

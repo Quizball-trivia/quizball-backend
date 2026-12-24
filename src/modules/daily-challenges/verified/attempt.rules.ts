@@ -8,7 +8,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
-import { fuzzyMatchesAnswer, matchesName, normalizeAnswer } from './answer-matching.js';
+import { fuzzyMatchesAnswer, matchesName, matchesUnseenName, normalizeAnswer } from './answer-matching.js';
 import { readCountdown } from './countdown.read.js';
 import type { PassChainUnread } from '../pass-chain.resolve.js';
 import { CD_CLUE_COSTS, freeCluesFor, isClueKey, type CdClueKey } from '../../partners/games/card-detective/cd-partner.rules.js';
@@ -358,7 +358,7 @@ const cluesRules: AttemptRules<CluesItem, CluesState, { type: 'guess'; text: str
   }),
   action: z.object({ type: z.literal('guess'), text: text().min(1) }),
   act(item, s, action, ctx) {
-    if (fuzzyMatchesAnswer(action.text, item.acceptedAnswers)) {
+    if (matchesUnseenName(action.text, item.acceptedAnswers, item.displayAnswer, item.clues.slice(0, s.revealed).map((clue) => clue.content))) {
       const points = cluesPoints(s.revealed);
       return { state: { ...s, resolved: true, cause: 'answered', answered: true, solved: true, points }, feedback: { correct: true, points } };
     }

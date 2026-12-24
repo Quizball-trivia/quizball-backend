@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
+import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
@@ -69,6 +70,19 @@ const wrong = (text: string) => ({ text, mark: 'wrong' as const });
 const plain = (text: string) => ({ text, mark: null });
 const many = (names: string[], shown = 60) => names.slice(0, shown).join(', ') + (names.length > shown ? ` and ${names.length - shown} more` : '');
 
+/** What is shown and read of one thing at most: the longest lists of answers have about sixty. */
+export const LINES = 60;
+/** Pure: the first lines. When there are more, the last one says how many, so nobody takes a list for complete that is not. */
+export const upTo = (lines: ShelfItem['lines'], most: number): ShelfItem['lines'] =>
+  (lines.length > most ? [...lines.slice(0, most - 1), { text: `and ${lines.length - most + 1} more`, mark: lines[most - 1]!.mark }] : lines);
+
+/** The positions as the player sees them: older line-ups are stored mirrored and turned round when they are served. */
+function lineUp(p: J): J[] {
+  const slots = arr(p.slots).map(obj);
+  if (!slots.every((s) => typeof s.x === 'number' && typeof s.y === 'number' && typeof s.position === 'string')) return slots;
+  return missingXiServedSlots({ slots: slots as Array<J & MissingXiLayoutSlot>, verified: { source: str(obj(p.verified).source) }, layout_version: Number(p.layout_version) || null });
+}
+
 /** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. */
 export function questionLines(type: string, payload: unknown): ShelfItem['lines'] {
   const p = obj(payload);
@@ -92,13 +106,13 @@ export function questionLines(type: string, payload: unknown): ShelfItem['lines'
       case 'countdown_list':
         return arr(p.answer_groups).map(obj).map((g) => right(en(g.display)));
       case 'missing_xi':
-        return arr(p.slots).map(obj).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
+        return lineUp(p).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
       case 'pass_chain':
         return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).map((s) => en(s.via)).join(' → '))];
       default: return [];
     }
   })();
-  return lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text).slice(0, 40);
+  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text), LINES);
 }
 
 /** Pure: the question itself. Some kinds keep it in the payload, and a few have none of their own. */
@@ -160,7 +174,7 @@ export interface ShelfDef {
 
 // ── the question bank ──
 
-const TYPE_NAMES: Readonly<Record<string, string>> = {
+export const TYPE_NAMES: Readonly<Record<string, string>> = {
   mcq_single: 'Multiple choice', true_false: DAILY_CHALLENGE_DEFINITIONS.trueFalse.title.en, clue_chain: DAILY_CHALLENGE_DEFINITIONS.clues.title.en,
   countdown_list: DAILY_CHALLENGE_DEFINITIONS.countdown.title.en, put_in_order: DAILY_CHALLENGE_DEFINITIONS.putInOrder.title.en,
   imposter_multi_select: DAILY_CHALLENGE_DEFINITIONS.imposter.title.en, career_path: DAILY_CHALLENGE_DEFINITIONS.careerPath.title.en,
@@ -350,6 +364,23 @@ export function markSection(line: string): { text: string; mark: LineMark } {
   return plain(line);
 }
 
+/** Pure: which languages have the fewest sets to draw from, when not all have the same. */
+export function fewestSets(counts: ReadonlyMap<string, number>): string {
+  const least = Math.min(...counts.values());
+  if (counts.size === 0 || least === Math.max(...counts.values())) return '';
+  const who = [...counts].filter(([, n]) => n === least).map(([code]) => languageName(code)).sort();
+  return `Only ${least} of them for ${who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more languages` : who.join(', ')}: a set made for one country is dealt only there`;
+}
+/** Per level, how many sets a table can be dealt in each language: one without a country of its own is for everybody. */
+async function setsByLanguage(game: string): Promise<Map<string, string>> {
+  const rows = await sql<Array<{ level: string; lang: string; n: number }>>`
+    SELECT p.difficulty AS level, l.lang, count(*) FILTER (WHERE 'aud:all' = ANY(p.tags) OR 'aud:' || l.lang = ANY(p.tags) OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS t WHERE t LIKE 'aud:%'))::int AS n
+      FROM room_pool p CROSS JOIN unnest(${[...ROOM_LOCALES]}::text[]) AS l(lang) WHERE p.game = ${roomGame(game)} AND p.enabled GROUP BY 1, 2`;
+  const by = new Map<string, Map<string, number>>();
+  for (const r of rows) by.set(r.level, (by.get(r.level) ?? new Map<string, number>()).set(r.lang, r.n));
+  return new Map([...by].map(([level, counts]) => [level, fewestSets(counts)]));
+}
+
 const room: ShelfDef = {
   title: 'Sets for playing with friends and online', group: ['level', 'levels'], item: ['set', 'sets'],
   groups: async (game) => {
@@ -359,7 +390,8 @@ const room: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last
         FROM room_pool WHERE game = ${roomGame(game)} ${game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``} GROUP BY 1, 3`;
     const name = (k: string) => (game === 'aproximado' ? (ROOM_KINDS[k] ?? k) : game === 'codenames' ? languageName(k) : k);
-    return groupsOf(rows.map((r) => ({ ...r, name: name(r.key ?? '') }))).sort(byStock);
+    const notes = game === 'tenable' ? await setsByLanguage(game) : null;
+    return groupsOf(rows.map((r) => ({ ...r, name: name(r.key ?? ''), note: notes?.get(r.key ?? '') }))).sort(byStock);
   },
   items: async (game, { group, page, ids }) => {
     // Codenames had picture cards before its words: those have no language and are not words.

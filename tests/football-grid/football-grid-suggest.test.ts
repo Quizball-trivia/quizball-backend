@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { GridSuggestIndex } from '../../src/modules/football-grid/football-grid-suggest.js';
+import { fillSuggestions, GridSuggestIndex } from '../../src/modules/football-grid/football-grid-suggest.js';
 import { footballGridSuggestQuerySchema } from '../../src/modules/football-grid/football-grid-solo.schemas.js';
 
 const p = (id: string, nameEn: string, rest: object = {}) => ({ id, nameEn, nameKa: null, nameRu: null, nameEl: null, nameAr: null, ...rest });
@@ -36,5 +36,15 @@ describe('Tic Tac Toe name search', () => {
     expect(index.search('quill', 'en')).toHaveLength(6);
     expect(footballGridSuggestQuerySchema.safeParse({ q: 'ivo', locale: 'en', boardId: 'x' }).success).toBe(false);
     expect(footballGridSuggestQuerySchema.safeParse({ q: 'i' }).success).toBe(false);
+  });
+
+  it('fills the lines left with others, never past six and never a name twice', () => {
+    const rows = (...names: string[]) => names.map((nameEn, i) => ({ id: `${nameEn}${i}`, nameEn }));
+    const names = (list: Array<{ nameEn: string }>) => list.map((row) => row.nameEn);
+    expect(names(fillSuggestions(rows('Ivo Quill'), rows('Ívo Quill', 'Ivor Marsh')))).toEqual(['Ivo Quill', 'Ivor Marsh']);
+    // The same footballer under another name.
+    expect(fillSuggestions([{ id: '1', nameEn: 'Ivo Quill' }], [{ id: '1', nameEn: 'Ivo Anders Quill' }])).toEqual([{ id: '1', nameEn: 'Ivo Quill' }]);
+    expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E'), rows('F', 'G')))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E', 'F'), rows('G')))).toHaveLength(6);
   });
 });

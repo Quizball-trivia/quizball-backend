@@ -190,14 +190,17 @@ export const footballGridEligibilityRepo = {
   },
 
   /**
-   * How well known each footballer of a version is: how many facts (clubs, trophies, teammates…) it holds of him, and
-   * never little known when he was once valued as a star (a young one has few facts yet).
+   * How well known each footballer of a version is: how many facts (clubs, trophies, teammates…) it holds of him, never
+   * more than little known when the version says he is, and never little known when he was once valued as a star (a young
+   * one has few facts yet).
    */
   async getRenown(versionId: string): Promise<Map<string, number>> {
     const rows = await sql<Array<{ id: string; renown: number }>>`
       SELECT coalesce(facts.id, star.id) AS id, greatest(coalesce(facts.n, 0), CASE WHEN star.id IS NULL THEN 0 ELSE ${LITTLE_KNOWN + 1}::int END) AS renown
-        FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
-               WHERE judge_version_id = ${versionId} GROUP BY football_player_id) facts
+        FROM (SELECT held.id, CASE WHEN jp.rank_score < 0 THEN least(held.n, ${LITTLE_KNOWN}::int) ELSE held.n END AS n
+                FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
+                       WHERE judge_version_id = ${versionId} GROUP BY football_player_id) held
+                LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = ${versionId} AND jp.football_player_id = held.id) facts
         FULL JOIN (SELECT id FROM football_players WHERE peak_value_eur >= ${STAR_VALUE_EUR}) star ON star.id = facts.id
     `;
     return new Map(rows.map((row) => [row.id, row.renown]));
@@ -217,6 +220,22 @@ export const footballGridEligibilityRepo = {
         JOIN football_grid_judge_versions v ON v.id = jp.judge_version_id AND (v.status = 'active' OR (v.status = 'ready' AND v.activated_at IS NOT NULL))
        WHERE jp.rank_score >= 0
        ORDER BY jp.football_player_id, (v.status = 'active') DESC, v.ready_at DESC
+    `;
+    return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));
+  },
+
+  /**
+   * The little-known footballers of one answer list (rank_score below 0), a page at a time: accepted when typed, and
+   * offered while typing only where the well-known ones leave room. Never part of the list every client downloads.
+   */
+  async getLittleKnownPage(versionId: string, after: string | null, limit: number): Promise<Array<{ id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr: string | null }>> {
+    const rows = await sql<Array<{ football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar: string | null }>>`
+      SELECT jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
+        FROM football_grid_judge_players jp
+        LEFT JOIN football_grid_ar_names arabic ON arabic.football_player_id = jp.football_player_id
+       WHERE jp.judge_version_id = ${versionId} AND jp.rank_score < 0
+         AND (${after}::uuid IS NULL OR jp.football_player_id > ${after}::uuid)
+       ORDER BY jp.football_player_id LIMIT ${limit}
     `;
     return rows.map((row) => ({ id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }));
   },

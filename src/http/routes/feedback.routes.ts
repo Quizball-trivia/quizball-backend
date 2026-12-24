@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
+import { CLIENT_PLATFORM_HEADER, knownPlatform } from '../../core/client-platform.js';
 import { validate, authMiddleware } from '../middleware/index.js';
 import { season3MatchSchema, season3ResponseSchema } from '../../modules/feedback/season3.schemas.js';
 import { season3Service } from '../../modules/feedback/season3.service.js';
@@ -19,7 +20,7 @@ router.post('/season3/dismiss',authMiddleware,validate({body:season3MatchSchema}
   await season3Service.dismiss(req.user!.id,season3MatchSchema.parse(req.validated.body).matchId);res.json({ok:true});
 });
 router.post('/season3',authMiddleware,validate({body:season3ResponseSchema}),async(req,res)=>{
-  res.json(await season3Service.submit(req.user!.id,season3ResponseSchema.parse(req.validated.body),{userId:req.user!.id,username:req.user!.nickname,email:req.user!.email}));
+  res.json(await season3Service.submit(req.user!.id,season3ResponseSchema.parse(req.validated.body),{userId:req.user!.id,username:req.user!.nickname,email:req.user!.email,platform:knownPlatform(req.headers[CLIENT_PLATFORM_HEADER])}));
 });
 
 router.post('/', validate({ body: submitFeedbackBodySchema }), feedbackController.submit);

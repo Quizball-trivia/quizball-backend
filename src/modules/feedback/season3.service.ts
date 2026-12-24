@@ -1,3 +1,4 @@
+import { PLATFORM_LABEL } from '../../core/client-platform.js';
 import { config } from '../../core/config.js';
 import { BadRequestError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
@@ -20,10 +21,10 @@ export const season3Service = {
   async submit(userId:string,input:Season3Response,user:FeedbackSubmitter) {
     const payload = input.kind==='idea' ? {
       from:config.RESEND_FROM_EMAIL,to:['nika@quizball.io'],subject:'[Quizball] Season 3 feedback',
-      html:`<h2>Season 3 feedback</h2><p>Player: ${escapeSeason3Html(user.username??userId)}</p><p>Account: ${escapeSeason3Html(userId)}</p><p>Language: ${input.locale}</p><p style="white-space:pre-wrap">${escapeSeason3Html(input.idea)}</p>`,
+      html:`<h2>Season 3 feedback</h2><p>Player: ${escapeSeason3Html(user.username??userId)}</p><p>Account: ${escapeSeason3Html(userId)}</p>${user.platform?`<p>From: ${PLATFORM_LABEL[user.platform]}</p>`:''}<p>Language: ${input.locale}</p><p style="white-space:pre-wrap">${escapeSeason3Html(input.idea)}</p>`,
       ...(user.email?{reply_to:user.email}:{}),
     }:undefined;
-    const result = await season3Repo.act(userId,input.matchId,'submit',input,payload,season3ProductionEmail());
+    const result = await season3Repo.act(userId,input.matchId,'submit',input,payload,season3ProductionEmail(),user.platform??null);
     if(!result.saved) throw new BadRequestError('Survey expired or unavailable');
     return {ok:true};
   },

@@ -3,6 +3,7 @@ import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
+import { LATE_ANSWER_MS } from '../modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
 import { partyCompletionDbTaskLimiter } from './party-completion-work.js';
 import { isRetired } from './serving-servers.js';
@@ -933,6 +934,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
       ack?.({
         sentAt: Number(payload?.sentAt ?? Date.now()),
         serverNow: new Date().toISOString(),
+        // This server judges this socket's answers; the match itself may have been moved on by a newer or older one.
+        zoneLateMs: LATE_ANSWER_MS,
       });
     });
 

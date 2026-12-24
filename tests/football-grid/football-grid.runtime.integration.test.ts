@@ -3172,4 +3172,28 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     `).rejects.toThrow(/append-only/);
   });
 
+  it('lets every background poll of open matches use an index instead of reading the whole table', async (context) => {
+    if (!hasRuntimeDb(context)) return;
+    const polls: Array<[string, string]> = [
+      ['football_grid_matches_open_deadline_idx', `SELECT match_id FROM football_grid_matches
+        WHERE phase <> 'terminal' AND phase_deadline_at <= clock_timestamp() ORDER BY phase_deadline_at, match_id LIMIT 100`],
+      ['football_grid_matches_open_deadline_idx', `SELECT match_id FROM football_grid_matches
+        WHERE phase = 'turn' AND bot_user_id = current_player_user_id AND bot_action_deadline_at <= clock_timestamp()
+        ORDER BY bot_action_deadline_at, match_id LIMIT 100`],
+      ['football_grid_matches_open_deadline_idx', `SELECT match_id FROM football_grid_matches
+        WHERE phase = 'service_interruption' AND phase_deadline_at IS NULL AND pending_command_id IS NULL`],
+      ['football_grid_matches_pending_command_idx', `SELECT 1 FROM football_grid_matches WHERE pending_command_id = '${randomUUID()}'`],
+      ['football_grid_matches_series_idx', `SELECT board_id FROM football_grid_matches WHERE series_id = '${randomUUID()}'`],
+      ['football_grid_series_rematch_due_idx', `SELECT id FROM football_grid_series
+        WHERE status = 'rematch_pending' AND rematch_expires_at <= clock_timestamp() ORDER BY rematch_expires_at, id LIMIT 100`],
+    ];
+    await db.begin(async (tx) => {
+      // The test tables are tiny, where a full read is always cheapest: this asks only whether the index can answer.
+      await tx`SET LOCAL enable_seqscan = off`;
+      for (const [index, query] of polls) {
+        const plan = await tx.unsafe<Array<{ 'QUERY PLAN': string }>>(`EXPLAIN ${query}`);
+        expect(plan.map((row) => row['QUERY PLAN']).join('\n'), query).toContain(index);
+      }
+    });
+  });
 });

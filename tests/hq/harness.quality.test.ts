@@ -12,7 +12,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 const { asOne, nextPlaces, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
 const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
-const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, LINES, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { englishHash } = await import('../../src/modules/room/content-checks.js');
 const { SAME_AS } = await import('../../src/modules/harness/harness.games.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
@@ -41,6 +41,27 @@ describe('what is read', () => {
     expect(asOne([])).toEqual([]);
     expect(readText(item('a'))).toBe('Moon a\n   *Vexor\n   Pell');
     expect(readText(item('a', { lines: [{ text: 'Vexor', mark: 'right' }] }))).toBe('Moon a\n   Vexor');
+  });
+
+  it('never lets a list look complete that is not', () => {
+    const answers = (n: number) => questionLines('countdown_list', { answer_groups: Array.from({ length: n }, (_, i) => ({ display: { en: `Vexor ${i + 1}` } })) });
+    expect(answers(LINES)).toHaveLength(LINES);
+    expect(answers(LINES).at(-1)).toEqual({ text: `Vexor ${LINES}`, mark: 'right' });
+    expect(answers(LINES + 5)).toHaveLength(LINES);
+    expect(answers(LINES + 5).at(-1)).toEqual({ text: 'and 6 more', mark: 'right' });
+    expect(readText(item('a', { lines: answers(LINES + 5) }))).toMatch(/Vexor 59\n {3}and 6 more$/);
+    const names = Array.from({ length: 60 }, (_, i) => `Pell Vexor ${i}`).join(', ');
+    expect(readText(item('a', { lines: [{ text: names, mark: 'right' }] }))).toBe(`Moon a\n   ${names}`);
+    expect(readText(item('a', { lines: [{ text: 'x'.repeat(2000), mark: 'right' }] }))).toMatch(/x… \(cut here, it goes on\)$/);
+  });
+
+  it('shows a line-up as the player sees it: the older ones are stored mirrored', () => {
+    const slot = (number: number, name: string, position: string, x: number, y: number) => ({ number, name: { en: name }, position, x, y });
+    const slots = [slot(1, 'Vexor', 'GK', 50, 90), slot(2, 'Pell', 'LB', 10, 70), slot(5, 'Dru', 'CB', 35, 70), slot(6, 'Ool', 'CB', 65, 70), slot(3, 'Zib', 'RB', 90, 70), slot(9, 'Quo', 'CF', 50, 20)];
+    const seen = (p: object) => questionLines('missing_xi', { slots, ...p }).map((l) => l.text);
+    expect(seen({ verified: { source: 'uefa' } })).toEqual(['1 Vexor GK', '2 Pell RB', '5 Dru CB', '6 Ool CB', '3 Zib LB', '9 Quo CF']);
+    for (const right of [{ verified: { source: 'uefa' }, layout_version: 2 }, { verified: { source: 'other' } }, {}]) expect(seen(right)[1]).toBe('2 Pell LB');
+    expect(questionLines('missing_xi', { verified: { source: 'uefa' }, slots: [{ number: 4, name: { en: 'Moss' }, position: 'CB' }] })).toEqual([{ text: '4 Moss CB', mark: 'right' }]);
   });
 
   it('is a new thing to read with other words, another right answer or another option, not with other spaces', () => {
@@ -200,6 +221,22 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a moon', ['Vexor'])} WHERE id = 'moon-a'`;
     expect(await qualityReader.dropOld()).toBe(1);
     await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
+  });
+
+  it('reads again what was called weak or untrue before the rules of its game changed', async () => {
+    const said = (game: string, shelf: string, id: string, at: string, verdict: string, doubt = '', tags: string[] = []) =>
+      db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, doubt, model, read_at) VALUES (${game}, ${shelf}, ${id}, 'Moon', '[]', ${tags}, ${verdict}, ${doubt}, 'm', ${at})`;
+    const [before, after] = ['2026-12-24T10:00:00Z', '2026-12-26T10:00:00Z'];
+    await said('minuto', 'days', 'weak', before, 'bad');
+    await said('minuto', 'days', 'doubted', before, 'good', 'Which goal of his?');
+    await said('minuto', 'days', 'good', before, 'good');
+    await said('minuto', 'days', 'new', after, 'bad');
+    await said('duels', 'duel', 'minuto:1', before, 'bad');
+    await said('duels', 'duel', 'pistas:1', before, 'bad');
+    await said('daily-challenges', 'types', 'list', before, 'bad', '', ['easy', 'Countdown Challenge']);
+    await said('daily-challenges', 'types', 'other', before, 'bad', '', ['easy', 'High Low']);
+    expect(await qualityReader.dropOutdated()).toBe(4);
+    expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['good', 'new', 'other', 'pistas:1']);
   });
 
   it('asks every list kept in a table for some of its questions by name', async () => {

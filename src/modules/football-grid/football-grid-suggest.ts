@@ -40,6 +40,13 @@ export function normalizeGridSearchText(value: string): string {
 
 const byCode = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** The well-known footballers first; the others only fill the lines that are left, never a footballer or a name already shown. */
+export function fillSuggestions(known: GridSuggestion[], others: readonly GridSuggestion[], limit = GRID_SUGGEST_LIMIT): GridSuggestion[] {
+  const ids = new Set(known.map((row) => row.id));
+  const names = new Set(known.map((row) => normalizeGridSearchText(row.nameEn)));
+  return [...known, ...others.filter((row) => !ids.has(row.id) && !names.has(normalizeGridSearchText(row.nameEn)))].slice(0, limit);
+}
+
 /** Every word of every name, sorted, each pointing at the footballers written with it. */
 export class GridSuggestIndex {
   /** Short beginnings are typed by everyone and match the most names: their answers are kept. */

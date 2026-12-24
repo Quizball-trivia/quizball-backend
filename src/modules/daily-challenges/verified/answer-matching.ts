@@ -254,8 +254,10 @@ const spelled = (value: string): string[] => value.split(/[^\p{L}\p{N}]+/u).filt
 const BENDS = /[\u10a0-\u10ff\u0400-\u04ff]/;
 function clueSays(clue: { text: string; bends: boolean }, name: string): boolean {
   if (containsWholeWord(clue.text, name)) return true;
-  const at = clue.bends && name.length > 3 ? ` ${clue.text}`.indexOf(` ${name}`) : -1;
-  return at >= 0 && (clue.text.slice(at + name.length).split(' ')[0]?.length ?? 9) <= 3;
+  return clue.bends && name.length > 3 && clue.text.split(' ').some((_, i, words) => {
+    const from = words.slice(i).join(' ');
+    return from.startsWith(name) && from.slice(name.length).split(' ')[0]!.length <= 3;
+  });
 }
 
 /**

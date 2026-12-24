@@ -28,6 +28,14 @@ describe('usefulFrame', () => {
     expect(usefulFrame('spinZorb@main.jsbundle:1:12345\nglobal code@main.jsbundle:1:1')).toBe('spinZorb');
     expect(usefulFrame('at com.moon.zorb.Spinner.spin(Spinner.java:120)')).toBe('com.moon.zorb.Spinner.spin Spinner.java');
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 __pthread_kill + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
+    expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 libsystem_kernel.dylib + 8\n1   Moon  0x0000000104a2 Moon + 4128')).toBe('Moon(+4128)');
+    // Without a symbol the address stands there, another one at every start.
+    expect(usefulFrame('0   Moon  0x0000000104a2 0x104a00000 + 4128')).toBe('Moon(+4128)');
+    expect(usefulFrame('/lib/libmoon.so\nmoon::zorb::Spinner::spin(int)')).toBe('moon::zorb::Spinner::spin');
+    expect(usefulFrame('0   libswiftCore.dylib  0x01 libswiftCore.dylib + 300\n1   Moon  0x0104a2 Moon + 4128')).toBe('Moon(+4128)');
+    expect(usefulFrame('#00 pc 000000000001a2b4  libmoon.so')).toBe('libmoon.so(+1a2b4)');
+    expect(usefulFrame('Error: view 1234 in moon::Zorb::spin(int)')).toBe('');
+    expect(usefulFrame('0   libsystem_malloc.dylib  0x00000001 nano_free + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
     expect(usefulFrame('#00 pc 000abc  /data/app/x/lib/arm64/libmoon.so (spinZorb+12)')).toBe('spinZorb libmoon.so');
   });
 
@@ -39,6 +47,18 @@ describe('usefulFrame', () => {
       'at java.util.ArrayList.get(ArrayList.java:4)',
       'at MoonScreen (address at index.android.bundle:1:99)',
     ].join('\n'))).toBe('MoonScreen');
+  });
+
+  it('knows a system library by its name wherever it lies, and an ordinary name in our own file', () => {
+    const game = '#02 pc 0000000000123456  /data/app/~~x==/moon-1/lib/arm64/libgame.so (spin+12)';
+    expect(usefulFrame(`#00 pc 0000000000012345  /system/lib64/libc.so (moonwalk+12)\n#01 pc 0000000000012345  /apex/com.android.art/lib64/libart.so (orbit+1)\n${game}`)).toBe('spin libgame.so');
+    expect(usefulFrame('#00 pc 0000000000123456  /data/app/moon-1/base.apk!libgame.so (spin+12)')).toBe('spin libgame.so');
+    for (const name of ['next', 'value', 'apply']) expect(usefulFrame(`    at ${name} (src/QuestionFlow.ts:1:2)\n    at spin (src/moon.ts:1:2)`)).toBe(`${name} QuestionFlow.ts`);
+    expect(usefulFrame('    at next (node_modules/moon/index.js:1:2)\n    at next (InternalBytecode.js:1:2)\n    at value (index.bundle:1:2)\n    at spin (src/moon.ts:1:2)')).toBe('spin moon.ts');
+  });
+
+  it('knows the libraries of iOS', () => {
+    expect(usefulFrame('0  libsystem_kernel.dylib  0x0000000104 libsystem_kernel.dylib + 1\n1  Foundation  0x0000000104 Foundation + 2\n2  Moon  0x0000000104 Moon + 3')).toBe('Moon(+3)');
   });
 
   it('falls back to any frame, and to nothing', () => {

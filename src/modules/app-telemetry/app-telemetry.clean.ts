@@ -13,24 +13,18 @@ const NAMED_SECRET = new RegExp(
   + '(?<escaped>\\\\+["\'])[^\\n]*?(?:(?<!\\\\)\\k<escaped>|$)'
   + '|(?<quote>["\'`])(?:(?:\\\\[^]|(?!\\k<quote>)[^\\\\]){0,300}\\k<quote>|[^\\n]*)'
   + '|(?!\\s|(?:null|true|false|undefined|<token>)(?:$|[\\s,;&)}\\]]))'
-  + '(?<bare>(?:[^\\s,;&)}\\]]|[^\\S\\n]+(?=\\S)|[,;](?=[^\\s"\'\\\\])|[)}\\]](?=\\w)|&(?=\\w)(?![\\w.%-]{1,40}=))+))',
+  + '(?:(?:[^\\s,;&)}\\]]|[^\\S\\n]+(?=\\S)|[,;](?=[^\\s"\'\\\\])|[)}\\]](?=\\w)|&(?=\\w)(?![\\w.%-]{1,40}=))+))',
   'gim',
 );
 /** One cookie follows another, on one line. */
 const COOKIES = /\b((?:set-)?cookie\s{0,9}[=:]\s{0,9})(?!\\*["'])[^\s][^\n]*/gi;
-const COMPLAINT = /\b(?:(unexpected)|invalid(?:\s+\w{1,20})?)\s+$/i;
-
-/** "Unexpected token: < at line 3" and "Invalid Refresh Token: Already Used" say what went wrong, not a token. */
-function isComplaint(before: string, said: string): boolean {
-  const about = COMPLAINT.exec(before);
-  return about !== null && said.split(/\s+/).every((word) => /^[a-z'<>{}().-]{1,15}$/i.test(word) || (about[1] !== undefined && /^\d{1,6}$/.test(word)));
-}
+/** What parsers and the login service say after "token:". Only these very words: anything else may be the token. */
+const COMPLAINTS = /^token:\s(?:(?:refresh token )?not found|already used|expired|malformed|(?:[^\w\s]|undefined|end of (?:file|input))(?: at line \d{1,6})?)$/i;
 
 function hideNamed(value: string): string {
   return value.replace(COOKIES, '$1<token>').replace(NAMED_SECRET, (match: string, ...rest: unknown[]) => {
-    const { name, escaped, quote, bare } = rest.at(-1) as Record<string, string | undefined>;
-    const at = rest.at(-3) as number;
-    if (bare && isComplaint(value.slice(Math.max(0, at - 40), at), bare)) return match;
+    const { name, escaped, quote } = rest.at(-1) as Record<string, string | undefined>;
+    if (COMPLAINTS.test(match)) return match;
     return `${name}${escaped ?? quote ?? ''}<token>${escaped ?? quote ?? ''}`;
   });
 }
@@ -49,7 +43,7 @@ const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
 const IPV4 = new RegExp(`(?<![\\w.])(?:${OCTET}\\.){3}${OCTET}(?!\\w|\\.\\d)`, 'g');
 /** Written out, or shortened with "::"; the caller tells the latter from C++ names, which hold no digit there. */
 const IPV6 = /(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?)(?![\w:])/gi;
-const scrubAddresses = (value: string) => value.replace(IPV4, '<ip>').replace(IPV6, (match) => (/\d/.test(match) ? '<ip>' : match));
+const scrubAddresses = (value: string) => value.replace(IPV4, '<ip>').replace(IPV6, (match) => (match.includes('::') && !/\d/.test(match) ? match : '<ip>'));
 
 /** Random letters of both cases with several digits; ids with hyphens (uuids) and mangled C++ names are neither. */
 function looksRandom(word: string): boolean {

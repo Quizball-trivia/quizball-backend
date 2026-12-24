@@ -6,7 +6,7 @@ import type { SeenIn, VersionOf } from './app-telemetry.versions.js';
 
 export const NEW_FOR = '48 hours';
 const MAX_SESSION_BATCHES = 1_000;
-const MAX_SESSION_STEPS = 5_000;
+export const MAX_SESSION_STEPS = 5_000;
 export const MAX_SESSION_PROBLEMS = 200;
 export const MAX_ALERT_CRASHES = 50;
 
@@ -227,13 +227,13 @@ export const appHealthRepo = {
     return row ?? null;
   },
 
-  /** The first batches of a session, up to a number of steps; `batches` tells whether there were more. */
+  /** The first batches of a session, until they hold the steps that are shown; `cut` tells whether there is more. */
   steps(tx: Tx, id: string) {
-    return tx<{ seq: number; steps: Step[]; batches: number }[]>`
+    return tx<{ seq: number; steps: Step[]; cut: boolean }[]>`
       WITH b AS (
-        SELECT seq, sum(step_count) OVER (ORDER BY seq) - step_count AS before
+        SELECT seq, step_count, sum(step_count) OVER (ORDER BY seq) - step_count AS before
           FROM (SELECT seq, step_count FROM analytics.app_steps WHERE session_id = ${id} ORDER BY seq LIMIT ${MAX_SESSION_BATCHES + 1}) f)
-      SELECT s.seq, s.steps, (SELECT count(*) FROM b)::int AS batches
+      SELECT s.seq, s.steps, (SELECT count(*) > ${MAX_SESSION_BATCHES} OR bool_or(before + step_count > ${MAX_SESSION_STEPS}) FROM b) AS cut
         FROM b JOIN analytics.app_steps s ON s.session_id = ${id} AND s.seq = b.seq
        WHERE b.before < ${MAX_SESSION_STEPS} ORDER BY s.seq LIMIT ${MAX_SESSION_BATCHES}`;
   },

@@ -366,7 +366,13 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     await send(...Array.from({ length: 14 }, (_, seq) => batch({ session, seq, steps: Array.from({ length: 400 }, (_s, i) => [seq * 400 + i, 'e', 'spin']) })));
     const replay = await appHealthService.session(session.id);
     expect(replay).toMatchObject({ stepsCut: true, problemsCut: false });
-    expect([replay.steps.length, replay.steps[0]![0], replay.steps.at(-1)![0]]).toEqual([5_200, 0, 5_199]);
+    expect([replay.steps.length, replay.steps[0]![0], replay.steps.at(-1)![0]]).toEqual([5_000, 0, 4_999]);
+
+    // Just as many as are shown, and a last batch with none: nothing is missing.
+    const whole = phone();
+    await send(...Array.from({ length: 13 }, (_, seq) => batch({ session: whole, seq, steps: Array.from({ length: seq === 12 ? 200 : 400 }, (_s, i) => [seq * 400 + i, 'e', 'spin']) })), batch({ session: whole, seq: 13, steps: [] }));
+    const complete = await appHealthService.session(whole.id);
+    expect([complete.steps.length, complete.stepsCut]).toEqual([5_000, false]);
   });
 
   it('finds sessions by player, phone and problems, page by page, and replays one', async () => {

@@ -42,7 +42,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hq', how: 'HQ makes each day itself from the rounds a person loaded, the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Friend duels', 'Football Tic Tac Toe'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
-  tenable: { content: 'A top-10 list', madeIn: 'hand', how: 'Built from files, loaded by a person', shares: ['Tenable rooms', 'the footballer data'] },
+  tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead (off until its switch is turned on)', shares: ['Tenable rooms', 'the footballer data'] },
   darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person', shares: ['Darts 501 rooms'] },
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Connections rooms', 'Football Tic Tac Toe'] },

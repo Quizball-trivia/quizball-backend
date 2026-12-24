@@ -43,6 +43,8 @@ export interface DayMaker {
   apart?: string;
   /** Faults of one dealing, which say nothing against the puzzle itself: it may come back with other footballers. */
   dealt?: readonly string[];
+  /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
+  spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
 }

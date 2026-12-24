@@ -79,6 +79,7 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'daily-challenges:types:football_logic': 'The question is in its pictures, which a reader of text does not see',
   'pistas:rounds': 'Read by two checkers before it becomes a day',
   'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels', 'duels:duel:ultimo': 'Not offered in friend duels',
+  'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
   'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',
   'draft:days': 'A draw of rules, no question', 'football-race:days': 'A draw from match records, no question', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',

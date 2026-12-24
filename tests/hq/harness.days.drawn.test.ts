@@ -56,6 +56,6 @@ describe('drawn days', () => {
       expect(CONTENT_FACTS[key]!.madeIn).toBe('hq');
     }
     expect(isDrawnGame('name-chain')).toBe(true);
-    expect(isDrawnGame('tenable')).toBe(false);
+    expect(isDrawnGame('darts501')).toBe(false);
   });
 });

@@ -6,7 +6,8 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
-import { judgedDay, judgeSays } from './harness.days.judge.js';
+import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
@@ -707,7 +708,64 @@ const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>
 };
 export const shelfWords = (game: string, key: ShelfKey): Pick<ShelfDef, 'title' | 'group' | 'item'> => WORDS[`${game}:${key}`] ?? (game !== 'duels' && key === 'duel' ? { ...SHELVES.duel, group: ['level', 'levels'] } : SHELVES[key]);
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
+/** The ways a script counts a Top 10 list (harness.top_lists.family), as HQ names them. */
+const LIST_KINDS: Readonly<Record<string, string>> = {
+  'season-scorers': 'Top scorers of a season', 'big-five-scorers': 'Top scorers of the five big leagues', 'window-scorers': 'Most goals over the years', 'window-apps': 'Most matches over the years',
+  'club-scorers': "A club's top scorers", 'club-apps': 'Most matches for a club', 'country-scorers': 'Most goals from one country', 'country-apps': 'Most matches from one country', countries: 'Countries by goals',
+  'best-season': 'Best scoring seasons', 'hat-tricks': 'Hat-tricks', penalties: 'Penalties', 'from-the-bench': 'Goals as a substitute', 'last-minute': 'Last-minute goals', young: 'Goals before 21', teenagers: 'Goals by teenagers',
+  veterans: 'Goals after 35', against: 'Goals against one club', 'clean-sheets': 'Clean sheets', knockout: 'Goals in knockout rounds', table: 'Final tables', 'clubs-window': 'Clubs over the years', coaches: 'Coaches',
+};
+/** Why a waiting list can no longer be given to a day. */
+const NOT_FREE = { 'taken out': 'Taken out', bad: 'The team called it bad', 'turned down': 'The Day Judge turned it down', used: 'Used already', 'in a room': 'Shares four or more names with a room list, which would give the day away', 'like a day': 'Nearly the same ten as another day' } as const;
+interface WaitingRow { id: string; family: string; tier: string; created_at: Date; state: keyof typeof NOT_FREE | 'free' }
+/** Every list and where it stands, the free ones first. */
+async function waitingRows(): Promise<WaitingRow[]> {
+  const rows = await sql<Array<Omit<WaitingRow, 'state'> & { off: boolean; bad: boolean; eids: string[] }>>`
+    SELECT l.topic_key AS id, l.family, l.list->>'tier' AS tier, l.created_at, l.off_at IS NOT NULL AS off, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(l.list->'slots') AS s) AS eids,
+           EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
+      FROM harness.top_lists l ORDER BY l.topic_key`;
+  const stands = standingOf(await usedLists(sql));
+  const down = await turnedDown(sql, 'tenable', TOP_TEN);
+  const out = rows.map(({ off, bad, eids, ...r }): WaitingRow => { const at = stands(r.id, eids); return { ...r, state: at === 'used' ? at : off ? 'taken out' : bad ? 'bad' : down.has(r.id) ? 'turned down' : at }; });
+  return [...out.filter((r) => r.state === 'free'), ...out.filter((r) => r.state !== 'free')];
+}
+const waiting: ShelfDef = {
+  title: 'Lists waiting for a day', group: ['kind', 'kinds'], item: ['list', 'lists'],
+  groups: async () => {
+    const fortnight = Date.now() - 14 * 86_400_000;
+    const counts = new Map<string, CountRow>();
+    for (const r of await waitingRows()) {
+      const at = `${r.family}|${r.tier}`;
+      const c = counts.get(at) ?? { key: r.family, name: LIST_KINDS[r.family] ?? r.family, split: r.tier, live: 0, off: 0, fresh: 0, last: r.created_at };
+      const free = r.state === 'free' ? 1 : 0;
+      counts.set(at, { ...c, live: c.live + free, off: c.off + 1 - free, fresh: c.fresh + (r.created_at.getTime() > fortnight ? 1 : 0), last: c.last && c.last > r.created_at ? c.last : r.created_at });
+    }
+    return groupsOf([...counts.values()]).sort(byStock);
+  },
+  items: async (_game, { group, page, ids }) => {
+    const all = (await waitingRows()).filter((r) => (!group || r.family === group) && (!ids || ids.includes(r.id)));
+    const state = new Map(all.slice(page * SHELF_PAGE, (page + 1) * SHELF_PAGE).map((r) => [r.id, r.state]));
+    const rows = await sql<Array<{ id: string; list: TopList['list']; said: string; finds: number | null; used: string | null; created_at: Date }>>`
+      SELECT l.topic_key AS id, l.list, l.said, l.finds, l.created_at, (SELECT CASE WHEN count(*) > 0 THEN coalesce(min(t.day)::text, 'a room') END FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) AS used
+        FROM harness.top_lists l WHERE l.topic_key = ANY(${sql.array([...state.keys()])}::text[]) ORDER BY array_position(${sql.array([...state.keys()])}::text[], l.topic_key)`;
+    const release = rows.length ? await releasesInUse(sql) : new Map<string, string>();
+    const names = new Map<string, string>();
+    for (const kind of new Set(rows.map((r) => r.list.kind))) {
+      const found = await entityNames({ kind, release: release.get(kind) ?? '' }, rows.filter((r) => r.list.kind === kind).flatMap((r) => r.list.slots.map((s) => s.eid)));
+      for (const [id, name] of found) names.set(id, name);
+    }
+    return {
+      total: all.length,
+      items: rows.map((r) => ({
+        id: r.id, title: en(r.list.title), lines: r.list.slots.map((s, i) => right(`${i + 1}. ${names.get(s.eid) ?? '?'} ${s.figure.value}`)), tags: [r.list.tier, ...(r.finds === null ? [] : [`a fan finds ${r.finds} of 10`])],
+        missing: missingIn(r.list.title), madeBy: 'A script, from match records; read by an AI editor', madeAt: iso(r.created_at), live: state.get(r.id) === 'free', sources: [],
+        note: ((s) => (r.used ? (r.used === 'a room' ? 'Used in a room' : `Used on ${dayText(r.used)}`) : !s || s === 'free' ? r.said : NOT_FREE[s]))(state.get(r.id)),
+      })),
+    };
+  },
+};
+
+export const SHELVES = { bank, refused, types, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
@@ -715,7 +773,7 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   ranked: ['bank', 'refused'], friendly: ['bank', 'refused'], 'party-quiz': ['bank', 'refused'], 'free-kicks': ['bank', 'refused'], 'weekend-league': ['bank', 'refused'],
   'daily-challenges': ['types'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
-  tenable: ['days', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
+  tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
   'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

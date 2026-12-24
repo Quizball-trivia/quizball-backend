@@ -105,7 +105,7 @@ export const MAKERS: readonly MakerDef[] = [
   },
   {
     key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. For the games made from football facts an AI editor reads every day first, and weak ones are made again.',
-    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas'] }],
+    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable'] }],
   },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
@@ -134,9 +134,9 @@ interface GameRoutes {
 const BANK: GameRoutes = { store: 'bank', routes: [{ maker: 'questions', reads: ['pages'] }, { maker: 'oldline', reads: ['memory'] }] };
 const day = (maker: FlowMaker, ...reads: FlowInput[]): GameRoutes => ({ store: 'calendar', routes: [{ maker, reads }] });
 /** A game HQ makes days for once its switch is on; until then a person does. */
-const madeDay = (game: string, ...before: FlowInput[]): GameRoutes => {
+const madeDay = (game: string, from: FlowInput, ...before: FlowInput[]): GameRoutes => {
   const store = `days.${game}.store`;
-  return { store: 'calendar', routes: [{ maker: 'draw', reads: ['answers'], when: store }, { maker: 'hand', reads: before, unless: store }] };
+  return { store: 'calendar', routes: [{ maker: 'draw', reads: [from], when: store }, { maker: 'hand', reads: before, unless: store }] };
 };
 const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes });
 
@@ -159,12 +159,12 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'grid-daily': day('draw', 'answers'),
   'football-race': day('draw', 'records'),
   minuto: day('days', 'records'),
-  tenable: day('hand', 'pages'),
-  buscaminas: madeDay('buscaminas', 'matchdata'),
+  tenable: madeDay('tenable', 'matchdata', 'pages'),
+  buscaminas: madeDay('buscaminas', 'answers', 'matchdata'),
   darts501: day('hand', 'matchdata'),
-  conexiones: madeDay('conexiones', 'answers', 'matchdata'),
-  'dato-falso': madeDay('dato-falso', 'answers', 'records'),
-  'shared-player': madeDay('shared-player', 'answers', 'matchdata'),
+  conexiones: madeDay('conexiones', 'answers', 'answers', 'matchdata'),
+  'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
+  'shared-player': madeDay('shared-player', 'answers', 'answers', 'matchdata'),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),

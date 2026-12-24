@@ -26,6 +26,12 @@ export const russianTextSource = (list: Pick<TenableList, 'title' | 'note'>): st
 export const FIGURE_UNITS = ['goals', 'apps', 'caps', 'titles', 'eur_m', 'assists', 'wins', 'points', 'seasons', 'year', 'none'] as const;
 export type FigureUnit = (typeof FIGURE_UNITS)[number];
 
+/** Ten different names, counting the ones that stand for the same answer. */
+export function tenDifferent(list: { slots: ReadonlyArray<{ eid: string; also?: string[] }> }, ctx: z.RefinementCtx): void {
+  const named = list.slots.flatMap((s) => [s.eid, ...(s.also ?? [])]);
+  if (new Set(named).size !== named.length) ctx.addIssue({ code: 'custom', message: 'a list names ten different entities', path: ['slots'] });
+}
+
 /**
  * One hidden top-10 list, the unit of the solo days and of the room pool. `slots` are entity ids of the list's kind,
  * best first; nothing in it may reach a client before the list (or its day) is revealed.
@@ -48,10 +54,7 @@ export const tenableListSchema = z.object({
     /** Other entities that are the same answer on this list: a country whose totals are joined to this one's, or its earlier name. */
     also: z.array(z.string().min(1).max(64)).min(1).max(6).optional(),
   }).strict()).length(SLOTS),
-}).strict().superRefine((list, ctx) => {
-  const named = list.slots.flatMap((s) => [s.eid, ...(s.also ?? [])]);
-  if (new Set(named).size !== named.length) ctx.addIssue({ code: 'custom', message: 'a list names ten different entities', path: ['slots'] });
-});
+}).strict().superRefine(tenDifferent);
 export type TenableList = z.infer<typeof tenableListSchema>;
 
 /**

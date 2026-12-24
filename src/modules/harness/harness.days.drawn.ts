@@ -176,19 +176,23 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
-    const rows = await maker.rows(sql, round, today, undefined, plan.make.avoid, plan.make.kept);
-    if (rows.length < round.length) {
+    const made = await maker.rows(sql, round, today, undefined, plan.make.avoid, plan.make.kept);
+    if (made.length < round.length) {
       // Until the game's next day begins: 00:00 in Buenos Aires.
       restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
-      logger.warn({ game, made: rows.length, wanted: round.length }, 'Not enough good content left to make every missing day');
+      logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
     }
-    if (rows.length === 0) return [];
-    const items = await maker.items(sql, rows);
+    if (made.length === 0) return [];
+    const puzzles = await maker.items(sql, made);
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const missing = new Set(await missingNow(tx, game, now));
       // Somebody stored days meanwhile: these were made without knowing them, so they could ask the same. The next round makes new ones.
-      if (rows.some((r) => !missing.has(r.day))) return [];
+      if (made.some((r) => !missing.has(r.day))) return [];
+      const spoilt = await maker.spoilt?.(tx, made);
+      const items = puzzles.filter((_, i) => !spoilt?.has(made[i]!.day));
+      const rows = made.filter((r) => !spoilt?.has(r.day));
+      if (rows.length === 0) return [];
       if (!(await judging(tx))) return store(tx, game, maker.column, rows, by);
       return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, plan.make!), by);
     }) as string[];

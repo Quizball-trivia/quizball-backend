@@ -20,6 +20,11 @@ CREATE TABLE harness.top_lists (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE harness.top_lists ENABLE ROW LEVEL SECURITY;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT ALL ON harness.top_lists TO service_role;
+  END IF;
+END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('days.tenable.ahead', '30'::jsonb, 'Top 10: how many days after today should already be stored. HQ picks the missing lists itself.'),

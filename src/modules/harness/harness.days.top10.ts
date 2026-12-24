@@ -3,11 +3,11 @@ import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
 import { ENTITY_KINDS, TENABLE_MATCHER_VERSION, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
-import { listProblems, tenableListSchema, TENABLE_LOCALES, type TenableList } from '../tenable/tenable.content.js';
+import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
-import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type MadeDay } from './harness.days.facts.js';
+import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
 // them out from our match records (never a list whose tenth and eleventh are level) and an AI editor reads each one.
@@ -32,7 +32,7 @@ export const topListSchema = tenableListSchema.innerType().omit({ id: true, rele
   for (const [name, text] of [['title', list.title], ['note', list.note]] as const) {
     if (text) for (const locale of TENABLE_LOCALES) if (!text[locale]) ctx.addIssue({ code: 'custom', message: `no ${locale}`, path: [name] });
   }
-  if (new Set(list.slots.map((s) => s.eid)).size !== list.slots.length) ctx.addIssue({ code: 'custom', message: 'a name twice', path: ['slots'] });
+  tenDifferent(list, ctx);
 });
 
 /** Another list with this many of the same names, ever, is nearly the same list. */
@@ -60,15 +60,31 @@ export function clash(day: string, option: TopList, around: readonly NearList[])
   return bad;
 }
 
-/** Pure: which of the lists may be used at all. `rooms`: the names of each room list; `days`: of each day's, ever. */
-export function freeLists(options: readonly TopList[], topics: ReadonlySet<string>, rooms: ReadonlyArray<readonly string[]>, days: ReadonlyArray<readonly string[]>, avoid: ReadonlySet<string>): TopList[] {
-  const shares = (lists: ReadonlyArray<readonly string[]>, names: ReadonlySet<string>, n: number) => lists.some((l) => l.filter((e) => names.has(e)).length >= n);
-  return options.filter((o) => {
-    if (topics.has(o.key) || avoid.has(o.key)) return false;
-    const names = new Set(o.list.slots.map((s) => s.eid));
-    return !shares(rooms, names, OVERLAP_ENTITIES) && !shares(days, names, SAME_LIST);
-  });
+/** Pure: the most names one of the lists shares with the names asked about. */
+export function mostShared(lists: ReadonlyArray<readonly string[]>): (eids: readonly string[]) => number {
+  const inLists = new Map<string, number[]>();
+  lists.forEach((l, i) => { for (const e of new Set(l)) (inLists.get(e) ?? inLists.set(e, []).get(e)!).push(i); });
+  return (eids) => {
+    const shared = new Map<number, number>();
+    for (const e of new Set(eids)) for (const i of inLists.get(e) ?? []) shared.set(i, (shared.get(i) ?? 0) + 1);
+    return Math.max(0, ...shared.values());
+  };
 }
+
+/** What was ever given out: `side` is 'day', 'room', or 'reserved' for a list anybody can read already. */
+export interface Used { side: string; topic: string; eids: string[] }
+export type Standing = 'free' | 'used' | 'in a room' | 'like a day';
+
+/** Pure: whether a list may still be given to a day, or why not. */
+export function standingOf(used: readonly Used[]): (key: string, eids: readonly string[]) => Standing {
+  const topics = new Set(used.map((u) => u.topic));
+  const rooms = mostShared(used.filter((u) => u.side !== 'day').map((u) => u.eids));
+  const days = mostShared(used.filter((u) => u.side === 'day').map((u) => u.eids));
+  return (key, eids) => (topics.has(key) ? 'used' : rooms(eids) >= OVERLAP_ENTITIES ? 'in a room' : days(eids) >= SAME_LIST ? 'like a day' : 'free');
+}
+export const usedLists = (tx: Db): Promise<Used[]> => tx<Used[]>`SELECT side, topic_key AS topic, eids FROM tenable_content_ledger`;
+
+const eidsOf = (list: Pick<TenableList, 'slots'>): string[] => list.slots.map((s) => s.eid);
 
 /** Pure: the list for a day, or null when none is left. The best fitting ones share the chance, so no two runs of the calendar look alike. */
 export function pickList(day: string, options: readonly TopList[], around: readonly NearList[], seed: number): TopList | null {
@@ -82,10 +98,10 @@ export function pickList(day: string, options: readonly TopList[], around: reado
   return best;
 }
 
-export const nearOf = (day: string, o: TopList): NearList => ({ day, kind: o.list.kind, tier: o.list.tier, family: o.family, about: o.about, eids: o.list.slots.map((s) => s.eid) });
+export const nearOf = (day: string, o: TopList): NearList => ({ day, kind: o.list.kind, tier: o.list.tier, family: o.family, about: o.about, eids: eidsOf(o.list) });
 
 /** Pure: a chosen list as the game stores it. */
-export function topDay(day: string, release: string, o: TopList): MadeDay {
+export function topDay(day: string, release: string, o: Pick<TopList, 'key' | 'list'>): MadeDay {
   const list = tenableListSchema.parse({ id: o.key, topicKey: o.key, release, matcher: TENABLE_MATCHER_VERSION, ...o.list });
   return { day, number: tenableCalendar.dayNumber(day), contentVersion: contentHash(list), content: list };
 }
@@ -101,42 +117,66 @@ export async function releasesInUse(tx: Db): Promise<Map<EntityKind, string>> {
   return new Map(rows.map((r) => [r.kind, r.release]));
 }
 
-const everyAlphabet = (list: TenableList, d: Directory): boolean => [d, d.russian, d.greek, d.arabic].every((x) => !x || listProblems(list, x).length === 0);
+/** Whether all ten can be typed or picked in every alphabet the game reads. */
+export const everyAlphabet = (list: TenableList, d: Directory): boolean => [d, d.russian, d.greek, d.arabic].every((x) => !x || listProblems(list, x).length === 0);
 
-export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
-  const stored = await tx<Array<{ key: string; family: string; about: string[]; list: unknown }>>`
-    SELECT topic_key AS key, family, about, list FROM harness.top_lists l
-     WHERE off_at IS NULL AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') ORDER BY topic_key`;
+/** The lists that wait, without what was taken out and what the team called bad on their shelf. */
+const waitingLists = (tx: Db, keys?: readonly string[]) => tx<Array<{ key: string; family: string; about: string[]; list: unknown }>>`
+  SELECT topic_key AS key, family, about, list FROM harness.top_lists l
+   WHERE off_at IS NULL AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad')
+     ${keys ? tx`AND topic_key = ANY(${tx.array([...keys])}::text[])` : tx``} ORDER BY topic_key`;
+
+/** The days whose list may not be stored any more: corrected, taken out or called bad since, or given away by a room list loaded since. */
+export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<string>> {
+  const made = rows.map((r) => ({ row: r, list: tenableListSchema.parse(r.content) }));
+  const now = new Map((await waitingLists(tx, made.map((m) => m.list.topicKey))).flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [[r.key, p.data as TopList] as const] : []; }));
+  const stands = standingOf(await usedLists(tx));
+  return new Set(made.filter(({ row, list }) => {
+    const o = now.get(list.topicKey);
+    return !o || contentHash(list) !== topDay(row.day, list.release, o).contentVersion || stands(o.key, eidsOf(list)) !== 'free';
+  }).map((m) => m.row.day));
+}
+
+export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
   if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
-  const ledger = await tx<Array<{ side: string; topic: string; eids: string[] }>>`SELECT side, topic_key AS topic, eids FROM tenable_content_ledger`;
+  const used = await usedLists(tx);
   const near = await tx<NearList[]>`
     SELECT d.day::text AS day, d.list->>'kind' AS kind, d.list->>'tier' AS tier, t.family, coalesce(t.about, '{}') AS about, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(d.list->'slots') AS s) AS eids
       FROM tenable_days d LEFT JOIN harness.top_lists t ON t.topic_key = d.list->>'topicKey'
      WHERE d.day BETWEEN ${days[0]!}::date - ${NEAR_DAYS}::int AND ${days[days.length - 1]!}::date + ${NEAR_DAYS}::int`;
   const turn = pacer();
-  let free = freeLists(all, new Set(ledger.map((l) => l.topic)), ledger.filter((l) => l.side !== 'day').map((l) => l.eids), ledger.filter((l) => l.side === 'day').map((l) => l.eids), avoid);
+  const stands = standingOf(used);
+  let free = all.filter((o) => !avoid.has(o.key) && stands(o.key, eidsOf(o.list)) === 'free');
   await turn();
   const release = await releasesInUse(tx);
   const around = [...near];
   const out: MadeDay[] = [];
+  const unreadable: string[] = [];
+  // A list the judge liked, on a day that was put together again for another reason, stays on its day and is not read twice.
+  const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key)); return o ? [[day, o] as const] : []; }));
+  const held = new Set(liked.values());
   for (const day of days) {
-    for (;;) {
-      const o = pickList(day, free, around, seedOf());
-      if (!o) return out;
+    while (free.length) {
+      const mine = liked.get(day);
+      const o = mine && free.includes(mine) ? mine : pickList(day, free.filter((f) => !held.has(f)), around, seedOf());
+      if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);
       const row = by && topDay(day, by, o);
       await turn();
       // A name the game cannot read makes the list unplayable: the next best takes the day.
-      if (!row || !everyAlphabet(row.content as TenableList, await tenableDirectories.get(o.list.kind, by))) continue;
+      if (!row || !everyAlphabet(row.content as TenableList, await tenableDirectories.get(o.list.kind, by))) { unreadable.push(o.key); continue; }
       out.push(row);
       around.push(nearOf(day, o));
       // Two days made in one round must not be nearly the same list either.
-      free = freeLists(free, new Set(), [], [o.list.slots.map((s) => s.eid)], new Set());
+      const alike = mostShared([eidsOf(o.list)]);
+      free = free.filter((f) => alike(eidsOf(f.list)) < SAME_LIST);
       break;
     }
   }
+  if (unreadable.length) logger.warn({ lists: unreadable }, 'Top 10 lists with a name the game cannot read');
   return out;
 }
 
@@ -155,12 +195,12 @@ async function topItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Promi
   return lists.map((l) => {
     const unit = l.slots[0]!.figure.unit;
     const word = UNITS[unit] ?? unit;
-    return [{ key: l.topicKey, text: `${l.title.en}${word ? ` (${word})` : ''} | ${l.slots.map((s, i) => `${i + 1}. ${names.get(`${l.kind}:${s.eid}`) ?? s.eid} ${s.figure.value}`).join(', ')}` }];
+    return [{ key: l.topicKey, text: `${l.title.en}${word ? ` (${word})` : ''}${l.note ? ` | The note under the title: ${l.note.en}` : ''} | ${l.slots.map((s, i) => `${i + 1}. ${names.get(`${l.kind}:${s.eid}`) ?? s.eid} ${s.figure.value}`).join(', ')}` }];
   });
 }
 
 export const TOP_TEN: DayMaker = {
-  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems,
+  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems, spoilt: spoiltDays,
   // The same line the seed script writes: no later list may have this topic, and no room list may share its names.
   stored: async (tx, row) => {
     const list = row.content as TenableList;

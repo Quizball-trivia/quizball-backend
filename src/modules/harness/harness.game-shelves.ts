@@ -7,7 +7,7 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays } from './harness.days.judge.js';
-import { releasesInUse, type TopList } from './harness.days.top10.js';
+import { releasesInUse, standingOf, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
@@ -715,20 +715,33 @@ const LIST_KINDS: Readonly<Record<string, string>> = {
   'best-season': 'Best scoring seasons', 'hat-tricks': 'Hat-tricks', penalties: 'Penalties', 'from-the-bench': 'Goals as a substitute', 'last-minute': 'Last-minute goals', young: 'Goals before 21', teenagers: 'Goals by teenagers',
   veterans: 'Goals after 35', against: 'Goals against one club', 'clean-sheets': 'Clean sheets', knockout: 'Goals in knockout rounds', table: 'Final tables', 'clubs-window': 'Clubs over the years', coaches: 'Coaches',
 };
+/** Why a waiting list can no longer be given to a day. */
+const NOT_FREE = { 'taken out': 'Taken out', bad: 'The team called it bad', used: 'Used already', 'in a room': 'Shares four or more names with a room list, which would give the day away', 'like a day': 'Nearly the same ten as another day' } as const;
+interface WaitingRow { id: string; family: string; tier: string; created_at: Date; state: keyof typeof NOT_FREE | 'free' }
+/** Every list and where it stands, the free ones first. */
+async function waitingRows(): Promise<WaitingRow[]> {
+  const rows = await sql<Array<Omit<WaitingRow, 'state'> & { off: boolean; bad: boolean; eids: string[] }>>`
+    SELECT l.topic_key AS id, l.family, l.list->>'tier' AS tier, l.created_at, l.off_at IS NOT NULL AS off, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(l.list->'slots') AS s) AS eids,
+           EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
+      FROM harness.top_lists l ORDER BY l.topic_key`;
+  const stands = standingOf(await usedLists(sql));
+  const out = rows.map(({ off, bad, eids, ...r }): WaitingRow => { const at = stands(r.id, eids); return { ...r, state: at === 'used' ? at : off ? 'taken out' : bad ? 'bad' : at }; });
+  return [...out.filter((r) => r.state === 'free'), ...out.filter((r) => r.state !== 'free')];
+}
 const waiting: ShelfDef = {
   title: 'Lists waiting for a day', group: ['kind', 'kinds'], item: ['list', 'lists'],
   groups: async () => {
-    const rows = await sql<CountRow[]>`
-      SELECT l.family AS key, NULL AS name, l.list->>'tier' AS split, count(*) FILTER (WHERE l.off_at IS NULL AND NOT u.used)::int AS live, count(*) FILTER (WHERE l.off_at IS NOT NULL OR u.used)::int AS off,
-             count(*) FILTER (WHERE l.created_at > now() - interval '14 days')::int AS fresh, max(l.created_at) AS last
-        FROM harness.top_lists l CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) AS used) u GROUP BY 1, 3`;
-    return groupsOf(rows.map((r) => ({ ...r, name: LIST_KINDS[r.key ?? ''] ?? r.key }))).sort(byStock);
+    const fortnight = Date.now() - 14 * 86_400_000;
+    return groupsOf((await waitingRows()).map((r) => ({
+      key: r.family, name: LIST_KINDS[r.family] ?? r.family, split: r.tier, live: r.state === 'free' ? 1 : 0, off: r.state === 'free' ? 0 : 1, fresh: r.created_at.getTime() > fortnight ? 1 : 0, last: r.created_at,
+    }))).sort(byStock);
   },
   items: async (_game, { group, page, ids }) => {
-    const rows = await sql<Array<{ id: string; list: TopList['list']; said: string; finds: number | null; off: boolean; used: string | null; created_at: Date; total: number }>>`
-      SELECT l.topic_key AS id, l.list, l.said, l.finds, l.off_at IS NOT NULL AS off, u.used, l.created_at, count(*) OVER ()::int AS total
-        FROM harness.top_lists l CROSS JOIN LATERAL (SELECT CASE WHEN count(*) > 0 THEN coalesce(min(t.day)::text, 'a room') END AS used FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) u
-       WHERE ${group ? sql`l.family = ${group}` : sql`true`} ${only(sql`l.topic_key`, ids)} ORDER BY (l.off_at IS NOT NULL OR u.used IS NOT NULL), l.topic_key LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    const all = (await waitingRows()).filter((r) => (!group || r.family === group) && (!ids || ids.includes(r.id)));
+    const state = new Map(all.slice(page * SHELF_PAGE, (page + 1) * SHELF_PAGE).map((r) => [r.id, r.state]));
+    const rows = await sql<Array<{ id: string; list: TopList['list']; said: string; finds: number | null; used: string | null; created_at: Date }>>`
+      SELECT l.topic_key AS id, l.list, l.said, l.finds, l.created_at, (SELECT CASE WHEN count(*) > 0 THEN coalesce(min(t.day)::text, 'a room') END FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) AS used
+        FROM harness.top_lists l WHERE l.topic_key = ANY(${sql.array([...state.keys()])}::text[]) ORDER BY array_position(${sql.array([...state.keys()])}::text[], l.topic_key)`;
     const release = rows.length ? await releasesInUse(sql) : new Map<string, string>();
     const names = new Map<string, string>();
     for (const kind of new Set(rows.map((r) => r.list.kind))) {
@@ -736,11 +749,11 @@ const waiting: ShelfDef = {
       for (const [id, name] of found) names.set(id, name);
     }
     return {
-      total: rows[0]?.total ?? 0,
+      total: all.length,
       items: rows.map((r) => ({
         id: r.id, title: en(r.list.title), lines: r.list.slots.map((s, i) => right(`${i + 1}. ${names.get(s.eid) ?? '?'} ${s.figure.value}`)), tags: [r.list.tier, ...(r.finds === null ? [] : [`a fan finds ${r.finds} of 10`])],
-        missing: missingIn(r.list.title), madeBy: 'A script, from match records; read by an AI editor', madeAt: iso(r.created_at), live: !r.off && !r.used, sources: [],
-        note: r.off ? 'Taken out' : r.used ? (r.used === 'a room' ? 'Used in a room' : `Used on ${dayText(r.used)}`) : r.said,
+        missing: missingIn(r.list.title), madeBy: 'A script, from match records; read by an AI editor', madeAt: iso(r.created_at), live: state.get(r.id) === 'free', sources: [],
+        note: ((s) => (r.used ? (r.used === 'a room' ? 'Used in a room' : `Used on ${dayText(r.used)}`) : !s || s === 'free' ? r.said : NOT_FREE[s]))(state.get(r.id)),
       })),
     };
   },

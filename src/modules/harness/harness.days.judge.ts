@@ -199,9 +199,12 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   // Somebody loaded a day or a room question meanwhile, so these could ask the same: they are put together again from what
   // was good, against what is there now.
   const changed = open.seen !== (await seenNow(tx, maker));
-  const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : said;
+  const spoilt = changed ? new Set<string>() : (await maker.spoilt?.(tx, said.store.map((s) => s.row))) ?? new Set<string>();
+  const good = { ...said, store: said.store.filter((s) => !spoilt.has(s.day)), let: said.let.filter((f) => !spoilt.has(f.day)) };
+  const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : good;
   await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
   const back = new Set(again.map((a) => a.day)).size;
+  if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
   if (changed) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
   return { store: store.map((s) => s.row), make: null };

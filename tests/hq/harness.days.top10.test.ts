@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { clash, freeLists, nearOf, pickList, topDay, topListSchema } = await import('../../src/modules/harness/harness.days.top10.js');
+const { clash, mostShared, nearOf, pickList, standingOf, topDay, topListSchema } = await import('../../src/modules/harness/harness.days.top10.js');
 const { TENABLE_LOCALES, tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 type TopList = Parameters<typeof pickList>[1][number];
 
@@ -24,13 +24,25 @@ describe('Top 10 days', () => {
     expect(topListSchema.safeParse({ ...list, title: { ...list.title, ar: undefined } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, note: { en: 'Only English' } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, slots: [...list.slots.slice(0, 9), list.slots[0]] }).success).toBe(false);
+    // A second name for an answer must not be another answer: the game would refuse to store the day.
+    const also = (eid: string) => ({ ...list, slots: [{ ...list.slots[0]!, also: [eid] }, ...list.slots.slice(1)] });
+    expect(topListSchema.safeParse(also('moon:other')).success).toBe(true);
+    expect(topListSchema.safeParse(also(list.slots[4]!.eid)).success).toBe(false);
   });
 
-  it('leaves out a topic used before, one that was turned down, a list a room could give away and one that is nearly another day', () => {
-    const [used, bad, room, twin, fine] = [listOf(), listOf(), listOf(), listOf(), listOf()] as [TopList, TopList, TopList, TopList, TopList];
-    const eids = (o: TopList) => o.list.slots.map((s) => s.eid);
-    const out = freeLists([used, bad, room, twin, fine], new Set([used.key]), [eids(room).slice(0, 4), eids(fine).slice(0, 3)], [eids(twin).slice(0, 8), eids(fine).slice(0, 7)], new Set([bad.key]));
-    expect(out.map((o) => o.key)).toEqual([fine.key]);
+  it('knows a topic used before, a list a room could give away and one that is nearly another day', () => {
+    const [used, room, open, twin, fine] = [listOf(), listOf(), listOf(), listOf(), listOf()] as [TopList, TopList, TopList, TopList, TopList];
+    const eids = (o: TopList, n = 10) => o.list.slots.slice(0, n).map((s) => s.eid);
+    const stands = standingOf([
+      { side: 'day', topic: used.key, eids: [] }, { side: 'room', topic: 'a', eids: eids(room, 4) }, { side: 'reserved', topic: 'b', eids: eids(open, 4) },
+      { side: 'day', topic: 'c', eids: eids(twin, 8) }, { side: 'room', topic: 'd', eids: eids(fine, 3) }, { side: 'day', topic: 'e', eids: eids(fine, 7) },
+    ]);
+    expect([used, room, open, twin, fine].map((o) => stands(o.key, eids(o)))).toEqual(['used', 'in a room', 'in a room', 'like a day', 'free']);
+  });
+
+  it('counts the names two lists share, each once', () => {
+    const shared = mostShared([['a', 'b', 'c'], ['c', 'd', 'd']]);
+    expect([shared(['a', 'c']), shared(['d', 'd']), shared(['x'])]).toEqual([2, 1, 0]);
   });
 
   it('sees every reason a list does not fit beside the days around it', () => {

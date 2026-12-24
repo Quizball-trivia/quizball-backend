@@ -91,6 +91,9 @@ const configSchema = z.object({
   DB_INFLIGHT_LIMIT: z.coerce.number().int().min(1).max(30).default(12),
   DB_QUEUE_LIMIT: z.coerce.number().int().min(0).max(1_000).default(12),
   DB_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(1500),
+  // A connection silent this long while it owes an answer is dropped. Keep it above the 60 s Supavisor lets a statement
+  // wait for a server plus the 30 s it may then run: a write dropped before that is done anyway.
+  DB_REPLY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(100_000),
   DB_MAX_LIFETIME_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
   /**
    * Prepared statements for operator scripts on a session connection (one round trip per query instead of two). Never

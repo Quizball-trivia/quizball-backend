@@ -158,7 +158,7 @@ interface Counted { stock: number; groups: number; last: string | null; byDay: M
 /** Where the count of a game is kept. A calendar game is counted in days. */
 const COUNT_KEY: Readonly<Record<string, string>> = {
   ranked: 'bank', friendly: 'bank', 'party-quiz': 'bank', 'free-kicks': 'bank', 'weekend-league': 'bank', 'daily-challenges': 'types', 'partner-games': 'partner', 'zone-match': 'room:zone_match',
-  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'cards', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
+  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
 };
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
@@ -179,7 +179,7 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
-    place(`'cards'`, 'player_clue_cards', `status = 'published' AND locale = 'en'`, 'difficulty'),
+    place(`'packs'`, 'auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id', `p.status = 'active'`, 'c.pack_id', 'c.created_at'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),

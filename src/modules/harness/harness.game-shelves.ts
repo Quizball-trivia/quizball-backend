@@ -500,8 +500,41 @@ const sky: ShelfDef = {
   },
 };
 
+const million = (v: string | null): string => (v === null ? '' : `€${Math.round(Number(v) / 100_000) / 10} million`);
+/** What players bid on in Auction: footballers by name, in packs. Their figures are worked out from our records. */
+const packs: ShelfDef = {
+  title: 'Packs', group: ['pack', 'packs'], item: ['card', 'cards'], search: true,
+  groups: async () => {
+    const rows = await sql<CountRow[]>`
+      SELECT p.slug AS key, p.title ->> 'en' AS name, coalesce(c.position_group, f.position_group) AS split, count(c.*) FILTER (WHERE p.status = 'active')::int AS live, count(c.*) FILTER (WHERE p.status <> 'active')::int AS off,
+             count(*) FILTER (WHERE c.created_at > now() - interval '14 days')::int AS fresh, max(c.created_at) AS last,
+             CASE WHEN cardinality(p.audience_countries) > 0 THEN 'For players in ' || array_to_string(p.audience_countries, ', ') ELSE '' END AS note
+        FROM auction_packs p JOIN auction_pack_cards c ON c.pack_id = p.id JOIN football_players f ON f.id = c.football_player_id GROUP BY p.id, 3 ORDER BY p.sort_order, p.slug`;
+    return groupsOf(rows.map((r) => ({ ...r, split: r.split && (POSITIONS[r.split] ?? r.split) })));
+  },
+  items: async (_game, { group, q, page, ids }) => {
+    const rows = await sql<Array<{ id: string; name: string; pack: string; status: string; position: string | null; club: string | null; nation: string | null; now_eur: string | null; peak_eur: string | null; rating: number | null; created_at: Date; total: number }>>`
+      SELECT p.slug || ':' || f.id AS id, f.name, p.title ->> 'en' AS pack, p.status, coalesce(c.position_group, f.position_group) AS position, f.current_club AS club, f.nationality AS nation,
+             f.current_value_eur AS now_eur, f.peak_value_eur AS peak_eur, f.auction_rating AS rating, c.created_at, count(*) OVER ()::int AS total
+        FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id JOIN football_players f ON f.id = c.football_player_id
+       WHERE true ${only(sql`(p.slug || ':' || f.id)`, ids)} ${group ? sql`AND p.slug = ${group}` : sql``} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
+       ORDER BY f.current_value_eur DESC NULLS LAST, f.name, p.sort_order, p.slug, f.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => ({
+        id: r.id, title: r.name,
+        lines: [
+          [POSITIONS[r.position ?? ''] ?? '', r.club ?? '', r.nation ?? ''].filter(Boolean).join(', '),
+          [r.club && r.now_eur && `Worth ${million(r.now_eur)} now`, r.peak_eur && `${million(r.peak_eur)} at his best`, r.rating !== null && `rating ${r.rating}`].filter(Boolean).join(', '),
+        ].filter(Boolean).map(plain),
+        tags: [r.pack], missing: [], madeBy: 'Code, from our records', madeAt: iso(r.created_at), live: r.status === 'active', sources: [], note: '',
+      })),
+    };
+  },
+};
+
 const cards: ShelfDef = {
-  title: 'Footballer cards', group: ['level', 'levels'], item: ['card', 'cards'], search: true,
+  title: 'Clue cards (older Auction)', group: ['level', 'levels'], item: ['card', 'cards'], search: true,
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT difficulty AS key, NULL AS name, NULL AS split, count(*) FILTER (WHERE status = 'published')::int AS live, count(*) FILTER (WHERE status <> 'published')::int AS off,
@@ -671,7 +704,7 @@ const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>
 };
 export const shelfWords = (game: string, key: ShelfKey): Pick<ShelfDef, 'title' | 'group' | 'item'> => WORDS[`${game}:${key}`] ?? (game !== 'duels' && key === 'duel' ? { ...SHELVES.duel, group: ['level', 'levels'] } : SHELVES[key]);
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
+export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
@@ -681,5 +714,5 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
   tenable: ['days', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
-  'football-grid': ['boards'], auction: ['cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
+  'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

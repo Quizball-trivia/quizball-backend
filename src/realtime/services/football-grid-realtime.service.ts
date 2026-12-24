@@ -296,7 +296,7 @@ async function processTerminalDeliveries(
     );
   }
   const rewards = await footballGridSettlementService.settleMatch(state.matchId);
-  // The rank and the karma now, not at the reconciler's next pass: a wait must be known before the next search.
+  // The rank and the karma now, not at the reconciler's next pass.
   if (rankLayerKnown()) {
     await rankRepo.gridContest(state.matchId).then((contest) => rankSettleService.settle('grid', contest))
       .catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Tic Tac Toe rank waits for the reconciler'));

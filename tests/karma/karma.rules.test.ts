@@ -1,30 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { applyKarma, bandOf, botAnswer, standingAt, voteState, KARMA_VOTE_MS } from '../../src/modules/karma/karma.rules.js';
+import { applyKarma, bandOf, botAnswer, voteState, KARMA_VOTE_MS } from '../../src/modules/karma/karma.rules.js';
 
 const now = new Date('2026-12-26T12:00:00Z');
 const at = (ms: number) => new Date(now.getTime() + ms);
-const minutes = (d: Date | null) => (d ? (d.getTime() - now.getTime()) / 60_000 : null);
 
 describe('karma rules', () => {
-  it('finishing gives 1 up to 100; quitting costs 10, a lost connection 5', () => {
-    expect(applyKarma({ score: 100, blockedUntil: null }, 'finished', now)).toMatchObject({ score: 100, delta: 0, blockedUntil: null });
-    expect(applyKarma({ score: 84, blockedUntil: null }, 'finished', now)).toMatchObject({ score: 85, delta: 1 });
-    expect(applyKarma({ score: 100, blockedUntil: null }, 'quit', now)).toMatchObject({ score: 90, waitMs: 0 });
-    expect(applyKarma({ score: 100, blockedUntil: null }, 'away', now).score).toBe(95);
-  });
-  it('the wait follows the colour the leave ends in', () => {
-    expect(minutes(applyKarma({ score: 84, blockedUntil: null }, 'quit', now).blockedUntil)).toBe(5);
-    expect(minutes(applyKarma({ score: 60, blockedUntil: null }, 'quit', now).blockedUntil)).toBe(30);
-    expect(minutes(applyKarma({ score: 42, blockedUntil: null }, 'quit', now).blockedUntil)).toBe(24 * 60);
-    expect([80, 79, 60, 59, 40, 39].map(bandOf)).toEqual(['good', 'yellow', 'yellow', 'red', 'red', 'suspended']);
-  });
-  it('a finished match never shortens a wait, and a served suspension starts again at 40', () => {
-    const until = at(60_000);
-    expect(applyKarma({ score: 70, blockedUntil: until }, 'finished', now).blockedUntil).toEqual(until);
-    const row = { score: 32, blocked_until: until };
-    expect(standingAt(row, now)).toEqual({ score: 32, blockedUntil: until });
-    expect(standingAt(row, at(60_000))).toEqual({ score: 40, blockedUntil: null });
-    expect(standingAt(null, now)).toEqual({ score: 100, blockedUntil: null });
+  it('finishing gives 1 up to 100; quitting costs 10 and a lost connection 5, never below 0', () => {
+    expect(applyKarma(100, 'finished')).toEqual({ score: 100, delta: 0 });
+    expect(applyKarma(84, 'finished')).toEqual({ score: 85, delta: 1 });
+    expect(applyKarma(100, 'quit')).toEqual({ score: 90, delta: -10 });
+    expect(applyKarma(100, 'away')).toEqual({ score: 95, delta: -5 });
+    expect(applyKarma(4, 'quit')).toEqual({ score: 0, delta: -4 });
+    expect([80, 79, 60, 59, 0].map(bandOf)).toEqual(['good', 'yellow', 'yellow', 'red', 'red']);
   });
   it('a vote passes only when every seat said yes in time', () => {
     const vote = (answers: Array<[string, boolean, number]>) => ({ started_by: 'a', seats: 3, expires_at: at(KARMA_VOTE_MS), answers: answers.map(([userId, yes, ms]) => ({ userId, yes, at: at(ms).toISOString() })) });

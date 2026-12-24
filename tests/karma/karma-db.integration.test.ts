@@ -59,13 +59,11 @@ describe.skipIf(!url)('Karma on real Postgres', { timeout: 30_000 }, () => {
     const [a, b] = [await user(), await user()];
     await set(a, 50); await set(b, 84);
     const quit = await seat('room', 'zone_match', [a, b]);
-    expect((await karmaService.forMatch(b, 'room', quit)).leave).toEqual({ score: 74, band: 'yellow', waitMinutes: 5 });
+    expect((await karmaService.forMatch(b, 'room', quit)).leave).toEqual({ score: 74, band: 'yellow' });
     await karmaService.markQuit('room', quit, b);
     await end('room', 'zone_match', quit, [a, b], [b]);
     await rankSettleService.settle('room', quit);
     expect([await score(a), await score(b)]).toEqual([51, 74]);
-    expect((await karmaService.blockedUntil(b))?.blockedUntil).toBeTruthy();
-    expect(await karmaService.blockedUntil(a)).toBeNull();
     expect((await rankService.resultFor(b, 'room', quit)).karma).toEqual({ delta: -10, score: 74 });
     const lost = await seat('room', 'zone_match', [a, b]);
     await end('room', 'zone_match', lost, [a, b], [b]);
@@ -151,12 +149,11 @@ describe.skipIf(!url)('Karma on real Postgres', { timeout: 30_000 }, () => {
     expect(await karmaService.movedAt('auction', m, t + 5000)).toBe(false);
   });
 
-  it('signing up takes the lower karma and the wait along', async () => {
+  it('signing up takes the lower karma along', async () => {
     const [guest, member] = [await user(), await user()];
-    const until = new Date(Date.now() + 3_600_000);
-    await db.sql`INSERT INTO player_karma (user_id, score, blocked_until) VALUES (${guest}, 55, ${until}), (${member}, 90, NULL)`;
+    await set(guest, 55); await set(member, 90);
     await db.sql.begin((tx) => karmaService.claimTx(tx as never, guest, member));
-    expect(await karmaService.blockedUntil(member)).toMatchObject({ score: 55, blockedUntil: until.toISOString() });
+    expect(await score(member)).toBe(55);
   });
 
   it('Auction: a vote that passes after a quit does not cover the one who left, even when the quit is counted late', async () => {

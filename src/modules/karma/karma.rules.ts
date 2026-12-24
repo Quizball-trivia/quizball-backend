@@ -5,34 +5,16 @@ export const KARMA_GAMES: ReadonlySet<string> = new Set(['zone_match', 'football
 
 export const KARMA_MAX = 100;
 export type KarmaReason = 'finished' | 'quit' | 'away';
-export type KarmaBand = 'good' | 'yellow' | 'red' | 'suspended';
+export type KarmaBand = 'good' | 'yellow' | 'red';
 
 /** Finishing; pressing Leave; losing the connection and not coming back. */
 export const KARMA_DELTA: Readonly<Record<KarmaReason, number>> = { finished: 1, quit: -10, away: -5 };
 
-const MINUTE = 60_000;
-/** How long a leave keeps the player out of ranked, by the band it leaves them in. */
-export const KARMA_WAIT_MS: Readonly<Record<KarmaBand, number>> = { good: 0, yellow: 5 * MINUTE, red: 30 * MINUTE, suspended: 24 * 60 * MINUTE };
-/** Where a suspended player starts again. */
-export const KARMA_AFTER_SUSPENSION = 40;
+export const bandOf = (score: number): KarmaBand => (score >= 80 ? 'good' : score >= 60 ? 'yellow' : 'red');
 
-export const bandOf = (score: number): KarmaBand => (score >= 80 ? 'good' : score >= 60 ? 'yellow' : score >= 40 ? 'red' : 'suspended');
-
-export interface KarmaStanding { score: number; blockedUntil: Date | null }
-
-/** A standing as it is at `now`: a wait that is over is gone, and a served suspension puts the score back to 40. */
-export function standingAt(row: { score: number; blocked_until: Date | string | null } | null | undefined, now: Date): KarmaStanding {
-  if (!row) return { score: KARMA_MAX, blockedUntil: null };
-  const until = row.blocked_until ? new Date(row.blocked_until) : null;
-  const waiting = until !== null && until.getTime() > now.getTime();
-  return { score: !waiting && bandOf(row.score) === 'suspended' ? KARMA_AFTER_SUSPENSION : row.score, blockedUntil: waiting ? until : null };
-}
-
-export function applyKarma(before: KarmaStanding, reason: KarmaReason, now: Date): KarmaStanding & { delta: number; waitMs: number } {
-  const score = Math.max(0, Math.min(KARMA_MAX, before.score + KARMA_DELTA[reason]));
-  const waitMs = reason === 'finished' ? 0 : KARMA_WAIT_MS[bandOf(score)];
-  const until = Math.max(before.blockedUntil?.getTime() ?? 0, waitMs > 0 ? now.getTime() + waitMs : 0);
-  return { score, delta: score - before.score, waitMs, blockedUntil: until > 0 ? new Date(until) : null };
+export function applyKarma(before: number, reason: KarmaReason): { score: number; delta: number } {
+  const score = Math.max(0, Math.min(KARMA_MAX, before + KARMA_DELTA[reason]));
+  return { score, delta: score - before };
 }
 
 // ── The vote to play a match without karma ───────────────────────────────────

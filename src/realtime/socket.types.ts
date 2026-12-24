@@ -1,5 +1,4 @@
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
-import type { KarmaBand } from '../modules/karma/karma.rules.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
 import type { AvatarCustomization } from '../modules/users/avatar-customization.js';
@@ -1983,7 +1982,6 @@ export interface ServerToClientEvents {
   'karma:state': (data: KarmaMatchView) => void;
   /** A vote moved: ask again. */
   'karma:changed': () => void;
-  'karma:blocked': (data: { score: number; band: KarmaBand; waitMs: number }) => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;
   'room:command_result': (data: { matchId: string; commandId: string; ok: boolean; code?: string }) => void;
   'room:error': (data: ErrorPayload & { matchId?: string }) => void;

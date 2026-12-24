@@ -1,12 +1,10 @@
--- Karma: one score per player over the ranked games (100 to start). Leaving a ranked match lowers it and makes the
--- player wait before the next one; finishing raises it. Read and written only while KARMA_ENABLED is on.
+-- Karma: one score per player over the ranked games (100 to start). Leaving a ranked match lowers it, finishing
+-- raises it. It never keeps anyone out of a match. Read and written only while KARMA_ENABLED is on.
 SET LOCAL lock_timeout = '3s';
 
 CREATE TABLE public.player_karma (
   user_id       uuid PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
   score         integer NOT NULL DEFAULT 100 CHECK (score BETWEEN 0 AND 100),
-  -- No ranked search before this moment.
-  blocked_until timestamptz,
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 

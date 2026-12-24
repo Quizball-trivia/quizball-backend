@@ -1077,7 +1077,7 @@ export async function forfeitAuction2Seat(
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');
-  // Started first, so the wait is known when the leaver searches again. The table never waits for it: the timers below
+  // The table never waits for it: the timers below
   // belong to this save, and a bid made meanwhile would lose its computer replies to them.
   const karma = result.saved.rated ? karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away') : null;
 

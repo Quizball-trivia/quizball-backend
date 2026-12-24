@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { karmaRealtimeService } from './karma-realtime.service.js';
 import { config } from '../../core/config.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -448,10 +447,6 @@ export const zoneMatchMatchmakingService = {
       socket.emit('error', { code: 'ZONE_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
       return;
     }
-    if (!start.resume && await karmaRealtimeService.refuseSearch(socket)) {
-      socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
-      return;
-    }
     // Answers go to this tab only: other tabs did not ask (and a screen there checks the ids it holds anyway).
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async (): Promise<QueuedZoneSearch | false> => {
       // Cancelled while it waited: nothing else happens (preparing would leave a lobby the player is in now).
@@ -480,11 +475,6 @@ export const zoneMatchMatchmakingService = {
         }
         if (existing) await removeSearch(existing);
         else await redis.hDel(USER_MAP_KEY, userId);
-      }
-      // A page that resumes (a reload, the Back button) with nothing to follow would start a new search.
-      if (start.resume && await karmaRealtimeService.refuseSearch(socket)) {
-        socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
-        return false;
       }
       const now = Date.now();
       const search: QueuedZoneSearch = {

@@ -5,20 +5,18 @@ import { db } from '../rank/rank.db.js';
 import { rankRepo } from '../rank/rank.repo.js';
 import type { AdmittedSeat, RatedSource } from '../rank/rank.types.js';
 import {
-  applyKarma, bandOf, botAnswer, KARMA_GAMES, KARMA_VOTE_MS, KARMA_WAIT_MS, standingAt, voteState,
+  applyKarma, bandOf, botAnswer, KARMA_GAMES, KARMA_MAX, KARMA_VOTE_MS, voteState,
   type KarmaAnswer, type KarmaBand, type KarmaReason, type KarmaVoteRow, type KarmaVoteState,
 } from './karma.rules.js';
 
-type KarmaRow = { score: number; blocked_until: Date | null };
-
-export interface KarmaView { score: number; band: KarmaBand; blockedUntil: string | null }
+export interface KarmaView { score: number; band: KarmaBand }
 export interface KarmaMatchView {
   source: RatedSource;
   matchId: string;
   /** Null: karma is off here (switched off, not a ranked match, or nobody's to lose). */
   me: KarmaView | null;
   /** What pressing Leave now would do. */
-  leave: { score: number; band: KarmaBand; waitMinutes: number } | null;
+  leave: { score: number; band: KarmaBand } | null;
   /** The others at the table, by colour only: their score is theirs. */
   rivals: Array<{ userId: string; band: KarmaBand }>;
   /** Everyone agreed to play this match without karma. */
@@ -31,10 +29,7 @@ export class KarmaVoteError extends Error {}
 
 export const karmaOn = (): boolean => config.KARMA_ENABLED;
 
-const view = (row: KarmaRow | null | undefined, now: Date): KarmaView => {
-  const s = standingAt(row, now);
-  return { score: s.score, band: bandOf(s.score), blockedUntil: s.blockedUntil?.toISOString() ?? null };
-};
+const view = (score: number): KarmaView => ({ score, band: bandOf(score) });
 
 /** The contest karma is counted by (a Tic Tac Toe series is one) and who sits at it. Null: not a ranked match with karma. */
 async function tableOf(source: RatedSource, askedId: string) {
@@ -52,22 +47,22 @@ const passed = (votes: KarmaVoteRow[], now: Date): boolean => votes.some((vote) 
 const counts = (seat: AdmittedSeat): boolean => seat.kind === 'bot' || !seat.unrated;
 
 /** Moves one player's karma for one match, once. */
-async function moveTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; seatUserId: string; userId: string; reason: KarmaReason }, now: Date): Promise<void> {
+async function moveTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; seatUserId: string; userId: string; reason: KarmaReason }): Promise<void> {
   // The player's row first: two matches of one player settle one after the other.
   await db(tx)`INSERT INTO player_karma (user_id) VALUES (${input.userId}) ON CONFLICT (user_id) DO NOTHING`;
-  const [row] = await db(tx)<KarmaRow[]>`SELECT score, blocked_until FROM player_karma WHERE user_id = ${input.userId} FOR UPDATE`;
-  const after = applyKarma(standingAt(row, now), input.reason, now);
+  const [row] = await db(tx)<Array<{ score: number }>>`SELECT score FROM player_karma WHERE user_id = ${input.userId} FOR UPDATE`;
+  const after = applyKarma(row.score, input.reason);
   const written = await db(tx)`
     INSERT INTO karma_events (source, match_id, seat_user_id, user_id, reason, delta, score_after)
     VALUES (${input.source}, ${input.matchId}, ${input.seatUserId}, ${input.userId}, ${input.reason}, ${after.delta}, ${after.score})
     ON CONFLICT (source, match_id, seat_user_id) DO NOTHING`;
   if (written.count === 0) return;
-  await db(tx)`UPDATE player_karma SET score = ${after.score}, blocked_until = ${after.blockedUntil}, updated_at = now() WHERE user_id = ${input.userId}`;
+  await db(tx)`UPDATE player_karma SET score = ${after.score}, updated_at = now() WHERE user_id = ${input.userId}`;
 }
 
 export const karmaService = {
   /** In the transaction that settles a rated match: who walked out loses karma, everyone else gains a little. */
-  async settleTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; gameKey: string; endedAt: Date | string; people: ReadonlyArray<{ seatUserId: string; userId: string; forfeit: boolean }> }, now = new Date()): Promise<void> {
+  async settleTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; gameKey: string; endedAt: Date | string; people: ReadonlyArray<{ seatUserId: string; userId: string; forfeit: boolean }> }): Promise<void> {
     if (!karmaOn() || !KARMA_GAMES.has(input.gameKey) || input.people.length === 0) return;
     // As the vote stood when the match ended: leaving does not wait for the last answers.
     const votes = await votesOf(input.source, input.matchId, tx);
@@ -78,7 +73,7 @@ export const karmaService = {
       // A vote that passed only after this player had left does not cover them (an Auction plays on without them).
       if (off && (!leftAt || passed(votes, new Date(leftAt)))) continue;
       const reason: KarmaReason = !person.forfeit ? 'finished' : quits.has(person.seatUserId) ? 'quit' : 'away';
-      await moveTx(tx, { source: input.source, matchId: input.matchId, seatUserId: person.seatUserId, userId: person.userId, reason }, now);
+      await moveTx(tx, { source: input.source, matchId: input.matchId, seatUserId: person.seatUserId, userId: person.userId, reason });
     }
   },
 
@@ -103,30 +98,18 @@ export const karmaService = {
       const table = await tableOf('auction', matchId);
       if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot' && counts(s))) return;
       if (passed(await votesOf('auction', matchId), now)) return;
-      await sql.begin((tx) => moveTx(tx as unknown as TransactionSql, { source: 'auction', matchId, seatUserId: userId, userId, reason }, now));
+      await sql.begin((tx) => moveTx(tx as unknown as TransactionSql, { source: 'auction', matchId, seatUserId: userId, userId, reason }));
     } catch (error) {
       // The table's own settlement counts whoever is not counted yet.
       logger.warn({ err: error, matchId }, 'Karma: an Auction leave waits for the table to settle');
     }
   },
 
-  /** The wait a player still has before the next ranked match. An unreadable one never keeps anyone out. */
-  async blockedUntil(userId: string): Promise<KarmaView | null> {
-    if (!karmaOn()) return null;
-    try {
-      const mine = (await this.of([userId])).get(userId)!;
-      return mine.blockedUntil ? mine : null;
-    } catch (error) {
-      logger.warn({ err: error, userId }, 'Karma could not be read; the search goes ahead');
-      return null;
-    }
-  },
-
-  async of(userIds: readonly string[], now = new Date()): Promise<Map<string, KarmaView>> {
-    const rows = userIds.length === 0 ? [] : await sql<Array<KarmaRow & { user_id: string }>>`
-      SELECT user_id, score, blocked_until FROM player_karma WHERE user_id = ANY(${[...userIds]}::uuid[])`;
-    const byId = new Map(rows.map((r) => [r.user_id, r]));
-    return new Map(userIds.map((id) => [id, view(byId.get(id), now)]));
+  async of(userIds: readonly string[]): Promise<Map<string, KarmaView>> {
+    const rows = userIds.length === 0 ? [] : await sql<Array<{ user_id: string; score: number }>>`
+      SELECT user_id, score FROM player_karma WHERE user_id = ANY(${[...userIds]}::uuid[])`;
+    const byId = new Map(rows.map((r) => [r.user_id, r.score]));
+    return new Map(userIds.map((id) => [id, view(byId.get(id) ?? KARMA_MAX)]));
   },
 
   /** What one match did to a player's karma, for the result screen. */
@@ -142,19 +125,19 @@ export const karmaService = {
     const table = karmaOn() ? await tableOf(source, askedId) : null;
     if (!table?.seats.some((s) => s.userId === userId && counts(s))) return none;
     const [all, votes, over] = await Promise.all([
-      this.of(table.seats.map((s) => s.userId), now),
+      this.of(table.seats.map((s) => s.userId)),
       votesOf(source, table.matchId),
       this.isOver(source, table.matchId),
     ]);
     const me = all.get(userId)!;
-    const quit = applyKarma({ score: me.score, blockedUntil: null }, 'quit', now);
+    const quit = applyKarma(me.score, 'quit');
     const off = passed(votes, now);
     const last = votes.at(-1);
     const state = last ? voteState(last, now) : null;
     return {
       ...none,
       me,
-      leave: off ? null : { score: quit.score, band: bandOf(quit.score), waitMinutes: KARMA_WAIT_MS[bandOf(quit.score)] / 60_000 },
+      leave: off ? null : view(quit.score),
       rivals: table.seats.filter((s) => s.userId !== userId).map((s) => ({ userId: s.userId, band: all.get(s.userId)!.band })),
       off,
       vote: last && state ? {
@@ -215,12 +198,12 @@ export const karmaService = {
     return (await votesOf(source, table.matchId)).some((v) => v.answers.some((a) => Date.parse(a.at) === at) && voteState(v, new Date(at - 1)).state === 'open');
   },
 
-  /** A guest signed up: the account takes over the lower score and the longer wait. */
+  /** A guest signed up: the account takes over the lower score. */
   async claimTx(tx: TransactionSql, guestUserId: string, memberUserId: string): Promise<void> {
     if (!karmaOn()) return;
     await db(tx)`
-      INSERT INTO player_karma AS mine (user_id, score, blocked_until)
-      SELECT ${memberUserId}::uuid, score, blocked_until FROM player_karma WHERE user_id = ${guestUserId}
-      ON CONFLICT (user_id) DO UPDATE SET score = LEAST(mine.score, EXCLUDED.score), blocked_until = GREATEST(mine.blocked_until, EXCLUDED.blocked_until), updated_at = now()`;
+      INSERT INTO player_karma AS mine (user_id, score)
+      SELECT ${memberUserId}::uuid, score FROM player_karma WHERE user_id = ${guestUserId}
+      ON CONFLICT (user_id) DO UPDATE SET score = LEAST(mine.score, EXCLUDED.score), updated_at = now()`;
   },
 };

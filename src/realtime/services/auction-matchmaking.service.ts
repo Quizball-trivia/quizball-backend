@@ -1,5 +1,4 @@
 import { assertCapability } from '../../modules/users/capabilities.js';
-import { karmaRealtimeService } from './karma-realtime.service.js';
 import { randomUUID } from 'crypto';
 import { emitAuctionMatchFound, botPlayerSummaries } from './auction-prematch.js';
 import { ErrorCode } from '../../core/errors.js';
@@ -312,11 +311,6 @@ export const auctionMatchmakingService = {
       return;
     }
 
-    if (!input.resume && await karmaRealtimeService.refuseSearch(socket)) {
-      tellStopped(null);
-      return;
-    }
-
     // It only dresses the waiting room: read alongside the queue checks, and dropped if it is not ready with them.
     const cardRead = isAuction2Enabled() && !legacyClient ? loadQueuedCard(user.id, user.nickname ?? 'Player') : Promise.resolve(undefined);
 
@@ -340,8 +334,6 @@ export const auctionMatchmakingService = {
           cardRead,
           new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), QUEUED_CARD_WAIT_MS); }),
         ]);
-        // Read before the lock every search shares: a slow read here holds up nobody else.
-        const karmaWait = input.resume ? await karmaRealtimeService.waitOf(socket) : null;
         const lockOutcome = await withAuctionMatchmakingLock(async () => {
           // The pre-lock guards are STALE by now (the bounded wait can be
           // seconds; a previous search may have committed into a match in the
@@ -396,12 +388,6 @@ export const auctionMatchmakingService = {
               };
             }
             await redis.hDel(AUCTION_MM_USER_MAP_KEY, user.id);
-          }
-          // A page that resumes (a reload, the Back button) with nothing to follow would start a new search.
-          if (karmaWait) {
-            socket.emit('karma:blocked', karmaWait);
-            tellStopped(null);
-            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
           }
 
           const now = Date.now();

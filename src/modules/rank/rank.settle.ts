@@ -127,8 +127,8 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     if (me.owner.kind === 'user' && me.side.result === 'win') await grantItemsForRankedWinsInTx(tx, me.owner.ratedId, admission.season_id);
   }
   // Beside the rank: karma that cannot be written never holds up a result.
-  const people = table.filter((x) => x.owner.seat.kind !== 'bot' && !gone.has(x.owner.person)).map((x) => ({ seatUserId: x.side.userId, userId: x.owner.person, forfeit: x.side.forfeit }));
-  await besideTx(tx, (sp) => karmaService.settleTx(sp, { source, matchId, gameKey: admission.game_key, people }), (error) => {
+  const people = table.filter((x) => x.owner.seat.kind !== 'bot' && !x.owner.seat.unrated && !gone.has(x.owner.person)).map((x) => ({ seatUserId: x.side.userId, userId: x.owner.person, forfeit: x.side.forfeit }));
+  await besideTx(tx, (sp) => karmaService.settleTx(sp, { source, matchId, gameKey: admission.game_key, endedAt: at, people }), (error) => {
     logger.error({ err: error, source, matchId }, 'Karma could not be written; the match settled without it');
   });
   return done(false);

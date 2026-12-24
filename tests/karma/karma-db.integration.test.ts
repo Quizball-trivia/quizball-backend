@@ -128,4 +128,34 @@ describe.skipIf(!url)('Karma on real Postgres', { timeout: 30_000 }, () => {
     expect(await score(b)).toBe(100);
     expect((await karmaService.forMatch(a, 'room', m)).me).toBeNull();
   });
+
+  it('leaving before the last answer is given is not made free by it', async () => {
+    const [a, bot] = [await user(), await user(true)];
+    const m = await seat('room', 'zone_match', [a], [bot]);
+    const { later } = await karmaService.answer(a, 'room', m, { start: true });
+    // A computer seat that agrees, three seconds from now.
+    await db.sql`UPDATE karma_votes SET answers = ${db.sql.json([{ userId: a, yes: true, at: new Date().toISOString() }, { userId: bot, yes: true, at: new Date(Date.now() + 3_000).toISOString() }] as never)} WHERE match_id = ${m}`;
+    expect(later.length).toBeLessThanOrEqual(1);
+    await end('room', 'zone_match', m, [bot, a], [a]);
+    expect(await score(a)).toBe(95);
+  });
+
+  it('a written-ahead answer is told only while the vote it belongs to is open', async () => {
+    const [a, b] = [await user(), await user()];
+    const m = await seat('auction', 'auction', [a, b], [await user(true), await user(true)]);
+    const t = Date.now();
+    const at = (ms: number) => new Date(t + ms).toISOString();
+    await db.sql`INSERT INTO karma_votes (source, match_id, started_by, answers, seats, expires_at) VALUES ('auction', ${m}, ${a},
+      ${db.sql.json([{ userId: a, yes: true, at: at(0) }, { userId: 'x', yes: true, at: at(3000) }, { userId: b, yes: false, at: at(4000) }, { userId: 'y', yes: true, at: at(5000) }] as never)}, 4, ${at(20_000)})`;
+    expect(await karmaService.movedAt('auction', m, t + 3000)).toBe(true);
+    expect(await karmaService.movedAt('auction', m, t + 5000)).toBe(false);
+  });
+
+  it('signing up takes the lower karma and the wait along', async () => {
+    const [guest, member] = [await user(), await user()];
+    const until = new Date(Date.now() + 3_600_000);
+    await db.sql`INSERT INTO player_karma (user_id, score, blocked_until) VALUES (${guest}, 55, ${until}), (${member}, 90, NULL)`;
+    await db.sql.begin((tx) => karmaService.claimTx(tx as never, guest, member));
+    expect(await karmaService.blockedUntil(member)).toMatchObject({ score: 55, blockedUntil: until.toISOString() });
+  });
 });

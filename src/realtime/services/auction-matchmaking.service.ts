@@ -395,6 +395,11 @@ export const auctionMatchmakingService = {
             }
             await redis.hDel(AUCTION_MM_USER_MAP_KEY, user.id);
           }
+          // A page that resumes (a reload, the Back button) with nothing to follow would start a new search.
+          if (input.resume && await karmaRealtimeService.refuseSearch(socket)) {
+            tellStopped(null);
+            return { claims: [] as ClaimedAuctionGroup[], search: null, group: [], reattached: false, queueDepth: 0, pairingBlocked: false };
+          }
 
           const now = Date.now();
           const search: QueuedAuctionSearch = {

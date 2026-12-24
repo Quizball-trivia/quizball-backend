@@ -3,7 +3,7 @@ import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { db } from '../rank/rank.db.js';
 import { rankRepo } from '../rank/rank.repo.js';
-import type { RatedSource } from '../rank/rank.types.js';
+import type { AdmittedSeat, RatedSource } from '../rank/rank.types.js';
 import {
   applyKarma, bandOf, botAnswer, KARMA_GAMES, KARMA_VOTE_MS, KARMA_WAIT_MS, standingAt, voteState,
   type KarmaAnswer, type KarmaBand, type KarmaReason, type KarmaVoteRow, type KarmaVoteState,
@@ -23,7 +23,7 @@ export interface KarmaMatchView {
   rivals: Array<{ userId: string; band: KarmaBand }>;
   /** Everyone agreed to play this match without karma. */
   off: boolean;
-  vote: { state: KarmaVoteState; yes: number; seats: number; mine: boolean | null; startedByMe: boolean; endsInMs: number } | null;
+  vote: { /** Which of the match's votes this is. */ id: number; state: KarmaVoteState; yes: number; seats: number; mine: boolean | null; startedByMe: boolean; endsInMs: number } | null;
   canStartVote: boolean;
 }
 
@@ -48,6 +48,9 @@ const votesOf = (source: RatedSource, matchId: string, tx?: TransactionSql) => d
 
 const passed = (votes: KarmaVoteRow[], now: Date): boolean => votes.some((vote) => voteState(vote, now).state === 'passed');
 
+/** Whose karma can move at this table, and so who votes: not a guest seat admitted as unrated (nothing of it is kept). */
+const counts = (seat: AdmittedSeat): boolean => seat.kind === 'bot' || !seat.unrated;
+
 /** Moves one player's karma for one match, once. */
 async function moveTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; seatUserId: string; userId: string; reason: KarmaReason }, now: Date): Promise<void> {
   // The player's row first: two matches of one player settle one after the other.
@@ -64,9 +67,10 @@ async function moveTx(tx: TransactionSql, input: { source: RatedSource; matchId:
 
 export const karmaService = {
   /** In the transaction that settles a rated match: who walked out loses karma, everyone else gains a little. */
-  async settleTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; gameKey: string; people: ReadonlyArray<{ seatUserId: string; userId: string; forfeit: boolean }> }, now = new Date()): Promise<void> {
+  async settleTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; gameKey: string; endedAt: Date | string; people: ReadonlyArray<{ seatUserId: string; userId: string; forfeit: boolean }> }, now = new Date()): Promise<void> {
     if (!karmaOn() || !KARMA_GAMES.has(input.gameKey) || input.people.length === 0) return;
-    if (passed(await votesOf(input.source, input.matchId, tx), now)) return;
+    // As the vote stood when the match ended: leaving does not wait for the last answers.
+    if (passed(await votesOf(input.source, input.matchId, tx), new Date(input.endedAt))) return;
     const quits = new Set((await db(tx)<Array<{ user_id: string }>>`SELECT user_id FROM karma_quits WHERE source = ${input.source} AND match_id = ${input.matchId}`).map((r) => r.user_id));
     for (const person of [...input.people].sort((a, b) => (a.userId < b.userId ? -1 : 1))) {
       const reason: KarmaReason = !person.forfeit ? 'finished' : quits.has(person.seatUserId) ? 'quit' : 'away';
@@ -74,12 +78,12 @@ export const karmaService = {
     }
   },
 
-  /** Before a Kick Off or Tic Tac Toe seat is given up on purpose. Only a match that settles as a walk-out reads it. */
-  async markQuit(source: 'room' | 'grid', askedId: string, userId: string): Promise<void> {
+  /** Before a seat is given up on purpose. Only a match that settles as a walk-out reads it. */
+  async markQuit(source: RatedSource, askedId: string, userId: string): Promise<void> {
     if (!karmaOn()) return;
     try {
       const table = await tableOf(source, askedId);
-      if (!table?.seats.some((s) => s.userId === userId)) return;
+      if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot' && counts(s))) return;
       await sql`INSERT INTO karma_quits (source, match_id, user_id) VALUES (${source}, ${table.matchId}, ${userId}) ON CONFLICT DO NOTHING`;
     } catch (error) {
       logger.warn({ err: error, source, matchId: askedId }, 'Karma: a quit could not be noted; it counts as a lost connection');
@@ -89,10 +93,11 @@ export const karmaService = {
   /** An Auction seat given up: counted at once, as its table plays on without its manager. */
   async leftAuction(matchId: string, userId: string, reason: 'quit' | 'away'): Promise<void> {
     if (!karmaOn()) return;
+    const now = new Date();
     try {
+      if (reason === 'quit') await this.markQuit('auction', matchId, userId);
       const table = await tableOf('auction', matchId);
-      if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot')) return;
-      const now = new Date();
+      if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot' && counts(s))) return;
       if (passed(await votesOf('auction', matchId), now)) return;
       await sql.begin((tx) => moveTx(tx as unknown as TransactionSql, { source: 'auction', matchId, seatUserId: userId, userId, reason }, now));
     } catch (error) {
@@ -131,7 +136,7 @@ export const karmaService = {
   async forMatch(userId: string, source: RatedSource, askedId: string, now = new Date()): Promise<KarmaMatchView> {
     const none: KarmaMatchView = { source, matchId: askedId, me: null, leave: null, rivals: [], off: false, vote: null, canStartVote: false };
     const table = karmaOn() ? await tableOf(source, askedId) : null;
-    if (!table?.seats.some((s) => s.userId === userId)) return none;
+    if (!table?.seats.some((s) => s.userId === userId && counts(s))) return none;
     const [all, votes, over] = await Promise.all([
       this.of(table.seats.map((s) => s.userId), now),
       votesOf(source, table.matchId),
@@ -149,10 +154,11 @@ export const karmaService = {
       rivals: table.seats.filter((s) => s.userId !== userId).map((s) => ({ userId: s.userId, band: all.get(s.userId)!.band })),
       off,
       vote: last && state ? {
+        id: votes.length,
         state: state.state, yes: state.yes, seats: state.seats, startedByMe: last.started_by === userId,
         mine: state.given.find((a) => a.userId === userId)?.yes ?? null, endsInMs: Math.max(0, new Date(last.expires_at).getTime() - now.getTime()),
       } : null,
-      canStartVote: !over && !off && state?.state !== 'open' && !votes.some((v) => v.started_by === userId),
+      canStartVote: !over && table.seats.filter(counts).length > 1 && !off && state?.state !== 'open' && !votes.some((v) => v.started_by === userId),
     };
   },
 
@@ -162,11 +168,12 @@ export const karmaService = {
     return row?.over === true;
   },
 
-  /** Answers the open vote; starts one when `start`. Returns the people at the table, who are told that it moved. */
-  async answer(userId: string, source: RatedSource, askedId: string, answer: { start: true } | { yes: boolean }, now = new Date()): Promise<string[]> {
+  /** Answers the open vote; starts one when `start`. Returns the people at the table, who are told that it moved, and when answers written ahead are given. */
+  async answer(userId: string, source: RatedSource, askedId: string, answer: { start: true } | { yes: boolean }, now = new Date()): Promise<{ people: string[]; later: number[] }> {
     const table = karmaOn() ? await tableOf(source, askedId) : null;
-    if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot')) throw new KarmaVoteError('not_available');
+    if (!table?.seats.some((s) => s.userId === userId && s.kind !== 'bot' && counts(s))) throw new KarmaVoteError('not_available');
     if (await this.isOver(source, table.matchId)) throw new KarmaVoteError('match_over');
+    let later: number[] = [];
     await sql.begin(async (raw) => {
       const tx = raw as unknown as TransactionSql;
       // One change of a match's votes at a time.
@@ -179,9 +186,10 @@ export const karmaService = {
         if (open || passed(votes, now) || votes.some((v) => v.started_by === userId)) throw new KarmaVoteError('not_available');
         // Whoever left already has no say.
         const left = new Set((await db(tx)<Array<{ id: string }>>`SELECT seat_user_id AS id FROM karma_events WHERE source = ${source} AND match_id = ${table.matchId}`).map((r) => r.id));
-        const seats = table.seats.filter((s) => !left.has(s.userId));
+        const seats = table.seats.filter((s) => counts(s) && !left.has(s.userId));
         if (seats.length < 2) throw new KarmaVoteError('not_available');
         const answers: KarmaAnswer[] = [{ userId, yes: true, at: now.toISOString() }, ...seats.filter((s) => s.kind === 'bot').map((s) => botAnswer(table.matchId, userId, s.userId, now))];
+        later = answers.slice(1).map((a) => Date.parse(a.at)).filter((at) => at < now.getTime() + KARMA_VOTE_MS);
         await db(tx)`
           INSERT INTO karma_votes (source, match_id, started_by, answers, seats, started_at, expires_at)
           VALUES (${source}, ${table.matchId}, ${userId}, ${db(tx).json(answers as never)}, ${seats.length}, ${now}, ${new Date(now.getTime() + KARMA_VOTE_MS)})`;
@@ -193,6 +201,22 @@ export const karmaService = {
         UPDATE karma_votes SET answers = answers || ${db(tx).json([{ userId, yes: answer.yes, at: now.toISOString() }] as never)}
         WHERE source = ${source} AND match_id = ${table.matchId} AND started_by = ${open.started_by}`;
     });
-    return table.seats.filter((s) => s.kind !== 'bot').map((s) => s.userId);
+    return { people: table.seats.filter((s) => s.kind !== 'bot').map((s) => s.userId), later };
+  },
+
+  /** Whether an answer given at `at` still counted: nobody had ended that vote before it. */
+  async movedAt(source: RatedSource, askedId: string, at: number): Promise<boolean> {
+    const table = await tableOf(source, askedId);
+    if (!table || await this.isOver(source, table.matchId)) return false;
+    return (await votesOf(source, table.matchId)).some((v) => v.answers.some((a) => Date.parse(a.at) === at) && voteState(v, new Date(at - 1)).state === 'open');
+  },
+
+  /** A guest signed up: the account takes over the lower score and the longer wait. */
+  async claimTx(tx: TransactionSql, guestUserId: string, memberUserId: string): Promise<void> {
+    if (!karmaOn()) return;
+    await db(tx)`
+      INSERT INTO player_karma AS mine (user_id, score, blocked_until)
+      SELECT ${memberUserId}::uuid, score, blocked_until FROM player_karma WHERE user_id = ${guestUserId}
+      ON CONFLICT (user_id) DO UPDATE SET score = LEAST(mine.score, EXCLUDED.score), blocked_until = GREATEST(mine.blocked_until, EXCLUDED.blocked_until), updated_at = now()`;
   },
 };

@@ -35,10 +35,12 @@ describe('karma rules', () => {
     expect(voteState(vote([['a', true, 0], ['b', false, 10]]), at(10)).state).toBe('rejected');
     expect(voteState(vote([['a', true, 0], ['b', true, 10]]), at(KARMA_VOTE_MS)).state).toBe('rejected');
   });
-  it('a computer seat answers in time, always the same, and mostly no', () => {
+  it('a computer seat answers the same however often it is asked, mostly no, and now and then too late', () => {
     const answers = Array.from({ length: 2000 }, (_, i) => botAnswer(`m${i}`, 'a', 'b', now));
     expect(botAnswer('m1', 'a', 'b', now)).toEqual(answers[1]);
-    expect(answers.every((a) => Date.parse(a.at) < now.getTime() + KARMA_VOTE_MS)).toBe(true);
+    const late = answers.filter((a) => Date.parse(a.at) > now.getTime() + KARMA_VOTE_MS).length / answers.length;
+    expect(late).toBeGreaterThan(0.03);
+    expect(late).toBeLessThan(0.25);
     const share = answers.filter((a) => a.yes).length / answers.length;
     expect(share).toBeGreaterThan(0.3);
     expect(share).toBeLessThan(0.4);

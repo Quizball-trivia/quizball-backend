@@ -1027,6 +1027,8 @@ function tellSeatGone(io: QuizballServer, matchId: string, userId: string, reaso
   io.to(`user:${userId}`).emit('auction2:error', { code: 'auction2_match_not_found', message: 'You have left this auction', meta: { matchId, reason } });
 }
 
+const KARMA_WAIT_FOR_WRITE_MS = 1_500;
+
 export async function forfeitAuction2Seat(
   io: QuizballServer,
   matchId: string,
@@ -1077,7 +1079,15 @@ export async function forfeitAuction2Seat(
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');
-  if (result.saved.rated) await karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away');
+  // Before the leaver is let go, so the wait is known when they search again; a slow database never holds up the table.
+  if (result.saved.rated) {
+    let giveUp: NodeJS.Timeout | undefined;
+    await Promise.race([
+      karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away'),
+      new Promise<void>((resolve) => { giveUp = setTimeout(resolve, KARMA_WAIT_FOR_WRITE_MS); }),
+    ]);
+    clearTimeout(giveUp);
+  }
 
   await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);
   try {

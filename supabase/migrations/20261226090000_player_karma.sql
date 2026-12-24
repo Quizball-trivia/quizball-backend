@@ -27,7 +27,7 @@ CREATE INDEX karma_events_user_idx ON public.karma_events (user_id, created_at D
 
 -- "I am leaving", said on purpose: tells a quit from a lost connection when the match settles.
 CREATE TABLE public.karma_quits (
-  source     text NOT NULL CHECK (source IN ('room', 'grid')),
+  source     text NOT NULL CHECK (source IN ('room', 'grid', 'auction')),
   match_id   uuid NOT NULL,
   user_id    uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),

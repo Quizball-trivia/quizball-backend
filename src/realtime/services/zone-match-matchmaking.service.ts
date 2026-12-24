@@ -481,6 +481,11 @@ export const zoneMatchMatchmakingService = {
         if (existing) await removeSearch(existing);
         else await redis.hDel(USER_MAP_KEY, userId);
       }
+      // A page that resumes (a reload, the Back button) with nothing to follow would start a new search.
+      if (start.resume && await karmaRealtimeService.refuseSearch(socket)) {
+        socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
+        return false;
+      }
       const now = Date.now();
       const search: QueuedZoneSearch = {
         searchId: randomUUID(),

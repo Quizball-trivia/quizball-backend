@@ -1212,6 +1212,11 @@ export const footballGridMatchmakingService = {
           if (existing) await removeSearch(existing);
           else await redis.hDel(USER_MAP_KEY, userId);
         }
+        // A page that resumes (a reload, the Back button) with nothing to follow would start a new search.
+        if (input.resume && await karmaRealtimeService.refuseSearch(socket)) {
+          cancelled = true;
+          return false;
+        }
         const now = Date.now();
         const search: QueuedGridSearch = {
           searchId: randomUUID(),

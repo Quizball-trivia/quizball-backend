@@ -1,0 +1,418 @@
+import { randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+/**
+ * The Question Checker on real Postgres: a round is ordered at night, answered through the database function the worker
+ * calls, settled, and carried out everywhere the question is played. Invented questions only.
+ *   QUESTION_CHECKER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_qcheck
+ */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
+const { questionChecker, nightOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
+const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
+
+const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
+const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${l} ${en}`]));
+const CAT = '7c7c7c7c-7777-4777-8777-7777777c7c7c';
+const OPTIONS = ['Crater City', 'Dust United', 'Orbit Town', 'Rover FC'];
+const MIDNIGHT = new Date('2026-12-26T20:30:00Z'); // 00:30 in Tbilisi
+type Q = { id: string; question: string; options: Record<string, string>; category: string };
+type Say = (checker: string, q: Q) => { wrong?: boolean; verdict?: string; note?: string } | undefined;
+
+describe('the night and the shape of a question', () => {
+  it('works from 23:00 to 11:00 in Tbilisi, one night across midnight', () => {
+    expect(nightOf(new Date('2026-12-26T18:59:00Z')).night).toBe(false);
+    expect(nightOf(new Date('2026-12-26T19:00:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
+    expect(nightOf(new Date('2026-12-27T06:59:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
+    expect(nightOf(new Date('2026-12-27T07:00:00Z')).night).toBe(false);
+  });
+  it('takes four options or true and false, with exactly one right', () => {
+    const options = (n: number, right: number[]) => Array.from({ length: n }, (_, i) => ({ text: L(`o${i}`), is_correct: right.includes(i) }));
+    expect(closedQuestion({ category_id: CAT, prompt: L('Who?'), options: options(4, [2]) })).toMatchObject({ correctIndex: 2 });
+    expect(closedQuestion({ category_id: CAT, prompt: L('True?'), options: options(2, [0]) })).toMatchObject({ correctIndex: 0 });
+    for (const bad of [options(4, []), options(4, [1, 2]), options(1, [0]), [{ text: {}, is_correct: true }, { text: L('b') }]]) expect(closedQuestion({ category_id: CAT, prompt: L('Who?'), options: bad })).toBeNull();
+  });
+});
+
+describe('a statement, and what a repairer hands in', () => {
+  it('reads "the statement is false" as an answer, not as a fault, and C as no option', () => {
+    const asked = { order: [1, 0], correctIndex: 1 };
+    const said = (answer: string, verdict: string) => ({ id: 'a', answer, verdict, how: 'known', note: null, url: null });
+    expect(twoWay(asked, said('A', 'wrong'))!.verdict).toBe('unsure');
+    expect(twoWay(asked, said('B', 'wrong'))!.verdict).toBe('wrong');
+    expect(twoWay(asked, said('A', 'ambiguous'))!.verdict).toBe('ambiguous');
+    expect(twoWay(asked, said('C', 'ok'))).toMatchObject({ answer: null, verdict: 'unsure' });
+    expect(twoWay({ order: [0, 1, 2, 3], correctIndex: 0 }, said('A', 'wrong'))!.verdict).toBe('wrong');
+  });
+  it('takes only a whole new wording in every language', () => {
+    const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const before = { prompt: T('Who won?'), options: OPTIONS.map(T), correctIndex: 1 };
+    const fixed = { id: 'q', action: 'fixed' as const, question: T('Who won in 2041?'), options: before.options, answer: 'B', note: 'n' };
+    expect(proposal(before, fixed)).toEqual({ ...before, prompt: fixed.question });
+    expect(proposal(before, { ...fixed, question: before.prompt })).toBe('Nothing was changed');
+    expect(proposal(before, { ...fixed, question: before.prompt, answer: 'C' })).toMatchObject({ correctIndex: 2 });
+    expect(proposal(before, { ...fixed, answer: 'E' })).toMatch(/not complete/);
+    expect(proposal(before, { ...fixed, options: before.options.slice(1) })).toMatch(/not complete/);
+    expect(proposal(before, { ...fixed, question: { ...fixed.question, ka: '' } })).toMatch(/Missing in: ka/);
+    expect(proposal(before, { ...fixed, question: T('Which club is pictured?') })).toMatch(/picture/);
+    expect(proposal(before, { id: 'q', action: 'leave_off', note: 'It keeps changing' })).toBe('It keeps changing');
+    // True stays left and False right, whichever way round they come back.
+    const statement = { prompt: T('Rover FC won in 2041.'), options: ['True', 'False'].map(T), correctIndex: 0 };
+    const turned = { ...fixed, question: statement.prompt, options: [...statement.options].reverse(), answer: 'A' };
+    expect(proposal(statement, turned)).toEqual({ ...statement, correctIndex: 1 });
+    expect(proposal(statement, { ...turned, options: ['Yes', 'No'].map(T) })).toMatch(/two options/);
+  });
+});
+
+describe.skipIf(!url)('the Question Checker on real Postgres', () => {
+  afterAll(async () => { await db.sql?.end(); });
+  const ids: string[] = [];
+  const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[] } = {}) => {
+    const id = randomUUID();
+    const options = over.type === 'true_false' ? ['True', 'False'] : OPTIONS;
+    await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt, created_at) VALUES (${id}::uuid, ${CAT}::uuid, ${over.type ?? 'mcq_single'}, 'easy', 'published', ${db.sql.json(L(`Which moon club won invented cup ${n}?`))}, now() - make_interval(hours => ${n}))`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: over.type ?? 'mcq_single', options: options.map((en, i) => ({ id: String(i), text: L(en), is_correct: (over.rights ?? [1]).includes(i) })), ...(over.image ? { image: { url: 'x' } } : {}) })})`;
+    return id;
+  };
+  beforeEach(async () => {
+    await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks WHERE game = 'bank'`; await db.sql`DELETE FROM harness.question_check_tests`;
+    await db.sql`DELETE FROM campaign_quizzes WHERE slug = 'moon-league'`; await db.sql`DELETE FROM partner_content_pool`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
+    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid`;
+    await db.sql`INSERT INTO categories (id, slug, name) VALUES (${CAT}::uuid, 'moon-league-check', ${db.sql.json(L('Moon League'))}) ON CONFLICT (id) DO NOTHING`;
+    ids.length = 0;
+    for (let n = 0; n < 12; n += 1) ids.push(await add(n));
+    for (let n = 0; n < 2; n += 1) await db.sql`INSERT INTO harness.question_check_tests (category, payload, fault) VALUES ('Moon League', ${db.sql.json({ prompt: L(`Which club won wrong cup ${n}?`), options: OPTIONS.map(L), correctIndex: 0 })}, 'the wrong club is marked')`;
+    await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    await questionChecker.switchOn(true, 'a test');
+  });
+  const round = async () => (await db.sql<Array<{ asked: Array<{ id: string; order: number[]; correctIndex: number; test?: boolean }> }>>`SELECT asked FROM harness.content_rounds WHERE game = 'bank' AND status = 'checking'`)[0];
+  const last = async () => (await db.sql<Array<{ status: string; result: Record<string, unknown>; error: string | null }>>`SELECT status, result, error FROM harness.content_rounds WHERE game = 'bank' AND status <> 'checking' ORDER BY number DESC LIMIT 1`)[0]!;
+  const statusOf = async (id: string) => (await db.sql<Array<{ status: string }>>`SELECT status FROM questions WHERE id = ${id}::uuid`)[0]!.status;
+  /** Both agents answer through the function the worker calls; without `say` they know the right answer. */
+  async function answer(say: Say = () => undefined) {
+    const jobs = await db.sql<Array<{ id: string; input: { checker: string; questions: Q[] } }>>`
+      UPDATE harness.jobs SET status = 'running', lease_owner = 't', lease_token = gen_random_uuid(), lease_until = now() + interval '5 min', started_at = clock_timestamp() WHERE kind = 'content_check' AND status = 'queued' RETURNING id, input`;
+    const { asked } = (await round())!;
+    for (const job of jobs) {
+      const items = job.input.questions.map((q) => {
+        const a = asked.find((x) => x.id === q.id)!;
+        // Without a word from the test they know every answer, and so notice what is planted.
+        const said = say(job.input.checker, q) ?? (a.test ? { wrong: true } : undefined);
+        const right = a.order.indexOf(a.correctIndex);
+        return { id: q.id, answer: 'ABCD'[said?.wrong ? (right + 1) % a.order.length : right], value: null, verdict: said?.verdict ?? 'ok', how: 'web', note: said?.note ?? null, url: 'https://stats.moonleague.org/proof', translations: [] };
+      });
+      const model = job.input.checker === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-5';
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
+      const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_check_done(${job.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job.id}::uuid), ${run!.id}::uuid, ${db.sql.json(items)}) AS ok`;
+      expect(ok).toBe(true);
+      await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${job.id}::uuid`;
+    }
+    return jobs;
+  }
+
+  it('orders nothing by day, and at night one round at a time without our answer', async () => {
+    await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    expect(await round()).toBeUndefined();
+    await add(99, { image: true });
+    await Promise.all([questionChecker.runDue(MIDNIGHT), questionChecker.runDue(MIDNIGHT)]);
+    const jobs = await db.sql<Array<{ input: { questions: Q[] } }>>`SELECT input FROM harness.jobs WHERE kind = 'content_check' AND status = 'queued'`;
+    expect(jobs).toHaveLength(2);
+    const planted = (await round())!.asked.filter((a) => a.test).map((a) => a.id);
+    expect(planted).toHaveLength(2);
+    expect(jobs[0]!.input.questions.map((q) => q.id).filter((id) => !planted.includes(id)).sort()).toEqual([...ids].sort());
+    expect(jobs[0]!.input.questions[0]!.category).toBe('Moon League');
+    expect(JSON.stringify(jobs[0]!.input)).not.toMatch(/correctIndex|"order"|"test"|is_correct/);
+  });
+
+  it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[0]!}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?') })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${ids[0]!}::uuid)`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((checker, q) => (q.id === ids[0] ? { wrong: true } : q.id === ids[1] && checker === 'codex' ? { verdict: 'ambiguous', note: 'two clubs fit' } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 10, switchedOff: 1, secondLook: 1 } });
+    const on = async () => [await statusOf(ids[0]!), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
+    expect(await on()).toEqual(['archived', false, false]);
+    expect(await statusOf(ids[1]!)).toBe('published');
+    const status = await questionChecker.status();
+    expect(status).toMatchObject({ on: true, total: 11, asked: 11 });
+    expect(status.off).toMatchObject([{ id: ids[0], category: 'Moon League' }]);
+    expect(status.off[0]!.reason).toContain('gave another answer');
+
+    await questionChecker.putBack(ids[0]!, 'Ada');
+    expect(await on()).toEqual(['published', true, true]);
+    await expect(questionChecker.putBack(ids[0]!, 'Ada')).rejects.toThrow();
+    // Theirs as it reads: the checkers may say what they like.
+    await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await statusOf(ids[0]!)).toBe('published');
+  });
+
+  it('asks a doubted question again first, and after three single objections leaves it for a person', async () => {
+    for (let n = 0; n < 3; n += 1) {
+      await questionChecker.runDue(MIDNIGHT);
+      expect((await round())!.asked.some((a) => a.id === ids[5])).toBe(true);
+      await answer((checker, q) => (q.id === ids[5] && checker === 'claude' ? { verdict: 'stale', note: 'will change' } : undefined));
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    }
+    const { doubts } = await questionChecker.status();
+    expect(doubts).toMatchObject([{ id: ids[5], reason: 'claude: stale (will change)' }]);
+    expect(await statusOf(ids[5]!)).toBe('published');
+  });
+
+  it('starts with new questions, then the ones asked longest ago', async () => {
+    await db.sql`UPDATE harness.policies SET value = '4'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    const night = (n: number) => new Date(MIDNIGHT.getTime() + n * 86_400_000);
+    const seen: string[][] = [];
+    for (let n = 0; n < 4; n += 1) {
+      await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day'`;
+      await db.sql`DELETE FROM harness.content_rounds WHERE status <> 'checking'`;
+      await questionChecker.runDue(night(n));
+      seen.push((await round())!.asked.filter((a) => !a.test).map((a) => a.id).sort());
+      await answer();
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    }
+    await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    expect(seen.map((s) => s.map((id) => ids.indexOf(id)).sort((a, b) => a - b))).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [0, 1, 2, 3]]);
+  });
+
+  it('leaves a question of a quiz page on, and puts the page up for its own check', async () => {
+    await db.sql`INSERT INTO campaign_quizzes (slug, title, internal_name, question_set_slug, h1, seo_title, breadcrumb_label, status, question_source, next_refresh_at)
+      VALUES ('moon-league', 'Moon', 'Moon', 'moon-league', 'Moon', 'Moon', 'Moon', 'published', 'existing', now() + interval '10 days')`;
+    await db.sql`INSERT INTO campaign_quiz_questions (quiz_slug, question_id, difficulty, display_order) VALUES ('moon-league', ${ids[2]!}::uuid, 'easy', 1)`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_c, q) => (q.id === ids[2] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await last()).toMatchObject({ result: { switchedOff: 0, pages: 1 } });
+    expect(await statusOf(ids[2]!)).toBe('published');
+    const [{ due }] = await db.sql<Array<{ due: boolean }>>`SELECT next_refresh_at <= now() AS due FROM campaign_quizzes WHERE slug = 'moon-league'`;
+    expect(due).toBe(true);
+  });
+
+  it('mixes in known wrong questions the checkers cannot tell apart, and switches itself off when they stop noticing them', async () => {
+    const planted = async () => new Set((await db.sql<Array<{ id: string }>>`SELECT id FROM harness.question_check_tests`).map((r) => r.id));
+    const tests = await planted();
+    await questionChecker.runDue(MIDNIGHT);
+    const [{ questions }] = (await db.sql<Array<{ input: { questions: Q[] } }>>`SELECT input FROM harness.jobs WHERE kind = 'content_check' AND status = 'queued'`).map((j) => j.input);
+    const shapes = new Set(questions.map((q) => Object.keys(q).sort().join()));
+    expect([questions.length, shapes.size]).toEqual([14, 1]);
+    await answer((_c, q) => (tests.has(q.id) ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 12, tests: { planted: 2, caught: 2, codex: 2, claude: 2 } } });
+    // From now on they believe every one of them.
+    for (let n = 0; n < 12 && (await questionChecker.status()).on; n += 1) { await answer(() => ({})); await questionChecker.runDue(MIDNIGHT); }
+    expect((await questionChecker.status()).on).toBe(false);
+    expect(await last()).toMatchObject({ status: 'held' });
+    expect((await last()).error).toMatch(/one checker \(codex\) noticed only 2 of the last 20/);
+    // Looked at and switched on again: the old score does not count any more.
+    await questionChecker.switchOn(true, 'a test');
+    for (let n = 0; n < 3; n += 1) { await questionChecker.runDue(MIDNIGHT); await answer(); }
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await questionChecker.status()).on).toBe(true);
+  });
+
+  it('cannot be switched on without questions known to be wrong', async () => {
+    await questionChecker.switchOn(false, 'a test');
+    await db.sql`DELETE FROM harness.question_check_tests`;
+    await expect(questionChecker.switchOn(true, 'a test')).rejects.toThrow(/known to be wrong/);
+  });
+
+  it('is not held up by pictures, broken questions, kept ones or a round that failed', async () => {
+    for (let n = 0; n < 115; n += 1) await add(-1000 - n, { image: true });
+    const broken = await add(-2000, { rights: [1, 2] });
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.filter((a) => !a.test).map((a) => a.id).sort()).toEqual([...ids].sort());
+    expect((await questionChecker.status()).doubts.map((d) => d.id)).toEqual([broken]);
+    // The round fails: with other questions waiting, those come first next time.
+    await db.sql`UPDATE harness.jobs SET status = 'failed', finished_at = now(), error = 'no account' WHERE kind = 'content_check' AND status = 'queued'`;
+    const more: string[] = [];
+    for (let n = 0; n < 18; n += 1) more.push(await add(500 + n));
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.filter((a) => !a.test).map((a) => a.id).sort()).toEqual([...more].sort());
+    // One a person keeps as it reads, one a checker leaves out: both had their turn.
+    const text = await db.sql<Array<{ id: string; prompt: Record<string, string>; options: Array<{ text: Record<string, string> }> }>>`SELECT q.id, q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${more[0]!}::uuid`;
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('bank', ${more[0]!}, 'person', ${contentHash({ prompt: text[0]!.prompt, options: text[0]!.options.map((o) => o.text), correctIndex: 1, category: { id: CAT } })}, 'ok', 'known')`;
+    await answer((_c, q) => (q.id === more[0] ? { wrong: true } : undefined));
+    await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    expect(await statusOf(more[0]!)).toBe('published');
+    expect((await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${more[0]!}::uuid`)).toHaveLength(1);
+  });
+
+  it('carries on when the database refuses to let a question go, and leaves it to a person', async () => {
+    await db.sql`INSERT INTO campaign_quizzes (slug, title, internal_name, question_set_slug, h1, seo_title, breadcrumb_label, status, question_source)
+      VALUES ('moon-league', 'Moon', 'Moon', 'moon-league', 'Moon', 'Moon', 'Moon', 'draft', 'manual')`;
+    await db.sql`INSERT INTO campaign_quiz_manual_questions (quiz_slug, question_id) VALUES ('moon-league', ${ids[2]!}::uuid)`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_c, q) => ([ids[2], ids[3]].includes(q.id) ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await last()).toMatchObject({ status: 'done', result: { switchedOff: 1, pages: 1 } });
+    expect([await statusOf(ids[2]!), await statusOf(ids[3]!)]).toEqual(['published', 'archived']);
+    expect((await questionChecker.status()).doubts.map((d) => d.id)).toEqual([ids[2]]);
+  });
+
+  it('leaves a true or false question on when the checkers call its statement false, and shows no language it is not written in', async () => {
+    const id = await add(-5, { type: 'true_false' });
+    await db.sql`UPDATE questions SET prompt = prompt - 'ar' WHERE id = ${id}::uuid`;
+    await questionChecker.runDue(MIDNIGHT);
+    const [{ input }] = await db.sql<Array<{ input: { questions: Array<Q & { otherLanguages: Record<string, string> }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'content_check' AND status = 'queued'`;
+    expect(Object.keys(input.questions.find((q) => q.id === id)!.otherLanguages)).not.toContain('ar');
+    expect(JSON.stringify(input)).not.toContain('undefined');
+    await answer((_c, q) => (q.id === id ? { verdict: 'wrong', note: 'the statement is false' } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await statusOf(id)).toBe('published');
+  });
+
+  describe('repairs', () => {
+    const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const fix = (id: string, over: object = {}) => ({ id, action: 'fixed', note: 'The year was missing', source: 'https://moon', question: T(`Which moon club won cup ${id} in 2041?`), options: OPTIONS.map(T), answer: 'C', ...over });
+    const poolId = async (id: string) => (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    const states = async () => Object.fromEntries((await db.sql<Array<{ question_id: string; state: string; note: string | null }>>`SELECT question_id, state, note FROM harness.question_repairs`).map((r) => [r.question_id, r.state]));
+    /** Takes the first `n` questions off, and hands in what the repairer says about them. */
+    async function repaired(n: number, say: (id: string, i: number) => object) {
+      await db.sql`DELETE FROM harness.question_repairs`;
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (ids.slice(0, n).includes(q.id) ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+      const [job] = await db.sql<Array<{ id: string; run: string; input: { questions: Array<{ id: string; answer: string; objections: string }> } }>>`
+        UPDATE harness.jobs SET status = 'running', lease_owner = 't', lease_token = gen_random_uuid(), lease_until = now() + interval '5 min', started_at = clock_timestamp() WHERE kind = 'content_repair' AND status = 'queued' RETURNING id, input`;
+      expect(job!.input.questions.map((q) => q.id).sort()).toEqual(ids.slice(0, n).sort());
+      expect(job!.input.questions[0]).toMatchObject({ answer: 'B', objections: expect.stringContaining('gave another answer') });
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', 'claude-opus-5-5', 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job!.id}::uuid RETURNING id`;
+      const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_repair_done(${job!.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job!.id}::uuid), ${run!.id}::uuid, ${db.sql.json(ids.slice(0, n).map(say) as never)}) AS ok`;
+      expect(ok).toBe(true);
+      await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${job!.id}::uuid`;
+      // The round under way ends, and the next one carries what was proposed.
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      if (!(await round())!.asked.some((a) => 'repair' in a)) { await answer(); await questionChecker.runDue(MIDNIGHT); }
+    }
+
+    it('brings a question back with its new text everywhere, when both checkers agree with it', async () => {
+      const pool = await poolId(ids[0]!);
+      const category = { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null };
+      const old = { id: pool, category, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qr', ${db.sql.json(old)}, ARRAY['mcq'])`;
+      for (const checker of ['fable', 'neon']) await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('zone_match', ${pool}, ${checker}, ${contentHash(old)}, 'ok', 'known') ON CONFLICT DO NOTHING`;
+      await db.sql`UPDATE questions SET explanation = ${db.sql.json(L('It is Dust United.'))} WHERE id = ${ids[0]!}::uuid`;
+      await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${ids[0]!}::uuid)`;
+      await repaired(3, (id, i) => (i === 2 ? { id, action: 'leave_off', note: 'It keeps changing' } : fix(id)));
+      expect(await states()).toEqual({ [ids[0]!]: 'proposed', [ids[1]!]: 'proposed', [ids[2]!]: 'failed' });
+      expect(await statusOf(ids[0]!)).toBe('archived');
+      await db.sql`UPDATE harness.question_watch SET off_with = jsonb_set(off_with, '{pool}', (off_with->'pool') || '["zs-made-by-hand"]') WHERE question_id = ${ids[0]!}::uuid`;
+      // Both agree with the first; one still objects to the second.
+      await answer((checker, q) => (q.id === ids[1] && checker === 'claude' ? { verdict: 'ambiguous', note: 'still two clubs' } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await last()).toMatchObject({ status: 'done', result: { repaired: 1, stayOff: 1 } });
+      expect(await states()).toEqual({ [ids[0]!]: 'back', [ids[1]!]: 'failed', [ids[2]!]: 'failed' });
+      const [q] = await db.sql<Array<{ status: string; en: string; right: string; ids: string }>>`SELECT q.status, q.prompt->>'en' AS en, (SELECT string_agg(o->'text'->>'en', ',') FROM jsonb_array_elements(p.payload->'options') o WHERE (o->>'is_correct')::boolean) AS right,
+        (SELECT string_agg(o->>'id', '') FROM jsonb_array_elements(p.payload->'options') o) AS ids FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${ids[0]!}::uuid`;
+      expect(q).toEqual({ status: 'published', en: `Which moon club won cup ${ids[0]} in 2041?`, right: 'Orbit Town', ids: '0123' });
+      const [copy] = await db.sql<Array<{ enabled: boolean; payload: { prompt: { en: string }; correctIndex: number } }>>`SELECT enabled, payload FROM room_pool WHERE item_id = ${pool}`;
+      expect(copy).toMatchObject({ enabled: true, payload: { prompt: { en: q!.en }, correctIndex: 2 } });
+      // What two reviewers said of the old text no longer lets it in; what the checkers said of the new one does.
+      const checks = await db.sql<Array<{ checker: string; content_hash: string; verdict: string; review_run: string | null; checked_at: Date }>>`SELECT checker, content_hash, verdict, review_run, checked_at FROM content_checks WHERE game = 'zone_match' AND item_id = ${pool}`;
+      expect(loadable(checks, contentHash(copy!.payload), 'mcq')).toBe(true);
+      expect(loadable(checks, contentHash(old), 'mcq')).toBe(false);
+      expect((await db.sql`SELECT explanation FROM questions WHERE id = ${ids[0]!}::uuid`)[0]!.explanation).toBeNull();
+      expect((await db.sql`SELECT message FROM harness.events WHERE message LIKE ${`%${ids[0]!}%`}`).map((e) => e.message)).toEqual([expect.stringContaining('zs-made-by-hand')]);
+      expect((await db.sql`SELECT active FROM partner_content_pool`)[0]!.active).toBe(true);
+      const status = await questionChecker.status();
+      expect(status.repaired).toMatchObject([{ id: ids[0], before: 'Which moon club won invented cup 0?', note: 'The year was missing' }]);
+      expect(status.off.map((o) => [o.id, o.repair]).sort()).toEqual([[ids[1], 'failed'], [ids[2], 'failed']].sort());
+      // Not repaired a second time while it stays off.
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status = 'queued'`).toHaveLength(0);
+    });
+
+    it('leaves alone what a person put back or changed meanwhile', async () => {
+      await repaired(2, (id) => fix(id));
+      await questionChecker.putBack(ids[0]!, 'Ada');
+      await db.sql`UPDATE questions SET prompt = prompt || '{"en": "Rewritten by hand?"}' WHERE id = ${ids[1]!}::uuid`;
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'failed', [ids[1]!]: 'failed' });
+      expect((await db.sql`SELECT prompt->>'en' AS en FROM questions WHERE id = ANY(${ids.slice(0, 2)}::uuid[]) ORDER BY en`).map((r) => r.en)).toEqual(['Rewritten by hand?', 'Which moon club won invented cup 0?']);
+    });
+
+    it('drops a repair round nobody answers, and one the switch ends', async () => {
+      await db.sql`DELETE FROM harness.question_repairs`;
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'writing' });
+      await questionChecker.switchOn(false, 'a test');
+      expect(await states()).toEqual({});
+      expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status IN ('queued', 'running')`).toHaveLength(0);
+    });
+
+    /** Both turn these down; nothing else happens to them yet. */
+    async function off(which: string[]) {
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (which.includes(q.id) ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+    }
+    const failRound = async () => { await db.sql`UPDATE harness.jobs SET status = 'failed', error = 'timed out', finished_at = now() WHERE kind = 'content_repair' AND status = 'queued'`; };
+
+    it('gives a question published by hand and turned down again a new repair, and the next round still opens', async () => {
+      await repaired(1, (id) => fix(id));
+      expect(await states()).toEqual({ [ids[0]!]: 'proposed' });
+      await db.sql`UPDATE questions SET status = 'published', updated_at = now() WHERE id = ${ids[0]!}::uuid`;
+      for (let n = 0; n < 6 && (await statusOf(ids[0]!)) === 'published'; n += 1) { await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined)); await questionChecker.runDue(MIDNIGHT); }
+      expect(await statusOf(ids[0]!)).toBe('archived');
+      expect((await db.sql`SELECT state FROM harness.question_repairs WHERE question_id = ${ids[0]!}::uuid ORDER BY created_at, state`).map((r) => r.state)).toEqual(['failed', 'writing']);
+      expect(await round()).toBeDefined();
+    });
+
+    it('hands a question to a person once two repair rounds came to nothing, and the others get their turn', async () => {
+      await db.sql`DELETE FROM harness.question_repairs`;
+      const repairer = (status: string) => db.sql`UPDATE harness.agents SET status = ${status} WHERE slug = 'question-repairer'`;
+      await repairer('paused');
+      await off(ids.slice(0, 2)); await off(ids.slice(2, 4));
+      await repairer('active'); await questionChecker.runDue(MIDNIGHT);
+      const asked = async () => (await db.sql<Array<{ asked: Array<{ id: string }> }>>`SELECT asked FROM harness.content_rounds WHERE game = 'bank_repair' ORDER BY number`).map((r) => r.asked.map((a) => a.id).sort());
+      for (let n = 0; n < 4; n += 1) { await failRound(); await questionChecker.runDue(MIDNIGHT); }
+      const rounds = await asked();
+      // Four questions, three to a round: the fourth is first in the second round.
+      expect(new Set([...rounds[0]!, ...rounds[1]!])).toEqual(new Set(ids.slice(0, 4)));
+      expect(Object.values(await states()).filter((s) => s === 'failed')).toHaveLength(4);
+      expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status IN ('queued', 'running')`).toHaveLength(0);
+    });
+
+    it('orders no repair for a question a person published and took off again', async () => {
+      await db.sql`DELETE FROM harness.question_repairs`;
+      await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'question-repairer'`;
+      await off([ids[0]!]);
+      await db.sql`UPDATE questions SET status = 'archived', updated_at = clock_timestamp() + interval '1 second' WHERE id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = 'question-repairer'`;
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({});
+    });
+
+    it('gives up a repair round whose hand-in cannot be read', async () => {
+      await db.sql`DELETE FROM harness.question_repairs`;
+      await off([ids[0]!]);
+      const [r] = await db.sql<Array<{ id: string }>>`SELECT id FROM harness.content_rounds WHERE game = 'bank_repair' AND status = 'checking'`;
+      await db.sql`INSERT INTO harness.content_round_answers (round_id, checker, model, items) VALUES (${r!.id}, 'repairer', 'm', ${db.sql.json([fix(ids[0]!, { note: 5 })] as never)})`;
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await round()).toBeDefined();
+      await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '4 hours' WHERE id = ${r!.id}`;
+      await questionChecker.runDue(MIDNIGHT);
+      expect((await db.sql`SELECT status FROM harness.content_rounds WHERE id = ${r!.id}`)[0]!.status).toBe('failed');
+    });
+
+    it('closes a repair the database refuses', async () => {
+      await repaired(1, (id) => fix(id));
+      await db.sql.unsafe(`CREATE FUNCTION public.qc_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'published' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$; CREATE TRIGGER qc_refuse BEFORE UPDATE ON questions FOR EACH ROW EXECUTE FUNCTION public.qc_refuse()`);
+      try { await answer(); await questionChecker.runDue(MIDNIGHT); } finally { await db.sql.unsafe('DROP TRIGGER qc_refuse ON questions; DROP FUNCTION public.qc_refuse()'); }
+      expect(await states()).toEqual({ [ids[0]!]: 'failed' });
+      expect((await last()).status).toBe('done');
+    });
+  });
+});

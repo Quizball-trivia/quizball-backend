@@ -577,7 +577,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await repairer('paused');
       // Both were off before, with no copy to switch off, and were published by hand since.
       for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
-        ${db.sql.json({ pool: [], partner: [], category: CAT, text: { prompt: T(`Who won old final ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
+        ${db.sql.json({ pool: [], partner: [], category: CAT, text: { prompt: i ? { ...T('Who lost moon final 1?'), en: 'Who won old final 1?', ka: 'ძველი' } : T('Who won old final 0?'), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
       await db.sql`UPDATE questions SET prompt = ${db.sql.json({ ...T('Who won old final 0?'), en: 'Who won moon final 0?', ka: 'სწორი' })} WHERE id = ${ids[0]!}::uuid`;
       await off(ids.slice(0, 2));
       expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/^the old text is still there in Spanish, .*Arabic\. The checkers read it again$/);

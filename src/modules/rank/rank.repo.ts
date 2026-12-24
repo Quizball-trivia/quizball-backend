@@ -28,6 +28,9 @@ function guestRecordSql(subject: ReturnType<typeof sql>) {
           )`;
 }
 
+/** Older than any match (ten years). */
+const ANY_AGE_MINUTES = 10 * 366 * 24 * 60;
+
 export const rankRepo = {
   /** A single snapshot, including pending matches, so signup needn't wait on sequential reads. */
   async guestPreview(sessionId: string) {
@@ -266,13 +269,15 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
 
   /**
    * Rated room matches that ended without an outcome row (ended by a replica from before the rank layer): the
-   * reconciler writes their outcome from the stored result.
+   * reconciler writes their outcome from the stored result. `minutes`: only those that ended that recently (an index
+   * read); without it every rated match is gone through.
    */
-  async endedWithoutOutcome(limit: number, skip: readonly string[] = []): Promise<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>> {
+  async endedWithoutOutcome(limit: number, skip: readonly string[] = [], minutes: number = ANY_AGE_MINUTES): Promise<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>> {
     return sql<Array<{ match_id: string; status: 'completed' | 'cancelled'; state: unknown; result: unknown }>>`
       SELECT m.id AS match_id, m.status, m.state, m.result FROM rated_admissions a
       JOIN room_matches m ON m.id = a.match_id
       WHERE a.source = 'room' AND m.status IN ('completed', 'cancelled') AND m.ended_at < clock_timestamp() - interval '10 seconds'
+        AND m.ended_at > statement_timestamp() - make_interval(mins => ${minutes}::int)
         AND NOT (m.id = ANY(${[...skip]}::uuid[]))
         AND NOT EXISTS (SELECT 1 FROM rated_outcomes o WHERE o.source = a.source AND o.match_id = a.match_id)
       ORDER BY m.ended_at LIMIT ${limit}`;
@@ -496,7 +501,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   },
 
   /** Sign-ups whose guest rank was never moved (the claim failed inside the sign-up): the reconciler claims them. */
-  async unclaimedSignups(limit: number): Promise<Array<{ guest_user_id: string; member_user_id: string }>> {
+  async unclaimedSignups(limit: number, minutes: number = 30 * 24 * 60): Promise<Array<{ guest_user_id: string; member_user_id: string }>> {
     return sql<Array<{ guest_user_id: string; member_user_id: string }>>`
       SELECT j.guest_user_id, j.linked_user_id AS member_user_id FROM guest_journeys j
       JOIN users m ON m.id = j.linked_user_id
@@ -506,7 +511,7 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
       WHERE (j.link_type = 'signup' OR (m.created_at > j.linked_at - interval '24 hours'
               AND NOT EXISTS (SELECT 1 FROM rating_changes c WHERE c.rated_user_id = m.id AND c.event_at < j.linked_at)))
         AND NOT m.is_deleted AND m.deleted_at IS NULL
-        AND j.guest_user_id IS NOT NULL AND j.linked_at > now() - interval '30 days'
+        AND j.guest_user_id IS NOT NULL AND j.linked_at > now() - make_interval(mins => ${minutes}::int)
         AND NOT EXISTS (SELECT 1 FROM rank_claims c WHERE c.guest_user_id = j.guest_user_id OR c.member_user_id = j.linked_user_id)
         AND (EXISTS (SELECT 1 FROM game_ratings g WHERE g.subject_id = j.guest_user_id)
           OR EXISTS (SELECT 1 FROM rated_outcomes o JOIN rated_admissions a ON a.source = o.source AND a.match_id = o.match_id

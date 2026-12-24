@@ -136,9 +136,10 @@ const RECONCILE_MS = 5_000;
 const outcomeRetryAt = new Map<string, number>();
 const OUTCOME_RETRY_MS = 60_000;
 /**
- * What went missing (tables that ended without an outcome, sign-ups whose claim failed) is looked for on every 12th pass
- * (once a minute): those reads go through every rated match and guest. Queued outcomes are settled on every pass.
+ * What went missing (tables that ended without an outcome, sign-ups whose claim failed) is looked for among the last
+ * minutes on every pass, and through every rated match and guest only on every 12th (once a minute).
  */
+const RECENT_MINUTES = 10;
 const LOST_EVERY = 12;
 let passes = 0;
 let recoverLost: (() => Promise<void>) | null = null;
@@ -178,7 +179,7 @@ export const rankSettleService = {
     if (!(await rankLayerReady())) return 0;
     let done = 0;
     const waiting = [...outcomeRetryAt].filter(([, at]) => at > Date.now()).map(([id]) => id);
-    for (const missing of lost ? await rankRepo.endedWithoutOutcome(limit, waiting) : []) {
+    for (const missing of await rankRepo.endedWithoutOutcome(limit, waiting, lost ? undefined : RECENT_MINUTES)) {
       // One at a time: a match whose outcome cannot be written must not hold up the others or the settlements below.
       await sql.begin(async (tx) => {
         const admission = await rankRepo.admission(tx, 'room', missing.match_id);
@@ -197,7 +198,7 @@ export const rankSettleService = {
     for (const due of await rankRepo.dueOutcomes(limit)) if (await this.settle(due.source, due.match_id)) done += 1;
     // A sign-up whose claim failed inside it (the sign-up never waits on the rank layer) is claimed here, after the
     // settlements above (a guest whose only match came to nothing has no record to claim).
-    for (const signup of lost && rankClaimsOn() ? await rankRepo.unclaimedSignups(limit) : []) {
+    for (const signup of rankClaimsOn() ? await rankRepo.unclaimedSignups(limit, lost ? undefined : RECENT_MINUTES) : []) {
       await sql.begin((tx) => claimGuestRankTx(tx, signup.guest_user_id, signup.member_user_id, 'signup')).catch((error) => logger.warn({ err: error }, 'Guest rank claim retry failed'));
     }
     return done;

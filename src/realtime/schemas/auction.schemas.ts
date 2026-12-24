@@ -113,9 +113,7 @@ export const auction2TransferSchema = z.object({
 /** "Am I in a match?": with no id the server answers for the caller's own live match, or stays silent. */
 export const auction2SyncSchema = z.object({
   matchId: z.string().min(1).max(64).optional(),
-  /** With an id: only ask whether that match is over and what it paid. Never answered with its state. */
-  resultOnly: z.boolean().optional(),
-}).optional().transform((payload) => ({ matchId: payload?.matchId, resultOnly: payload?.resultOnly === true }));
+}).optional().transform((payload) => ({ matchId: payload?.matchId }));
 
 /** "Guess the price": one of the bands on offer for the open lot, [min, max) in whole millions, `max` null for "or more". */
 export const auction2GuessSchema = z.object({

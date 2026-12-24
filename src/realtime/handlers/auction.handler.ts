@@ -115,7 +115,7 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
   socket.on('auction2:sync', async (payload) => {
     const parsed = auction2SyncSchema.safeParse(payload);
     if (!parsed.success) return invalid('auction2:sync', parsed.error);
-    await handleAuction2Sync(io, socket, parsed.data.matchId, parsed.data.resultOnly);
+    await handleAuction2Sync(io, socket, parsed.data.matchId);
   });
   socket.on('auction2:forfeit', async (payload) => {
     const parsed = auction2MatchRefSchema.safeParse(payload);

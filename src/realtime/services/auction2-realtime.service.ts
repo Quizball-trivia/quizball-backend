@@ -1199,20 +1199,9 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   return true;
 }
 
-export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string, resultOnly = false): Promise<void> {
+export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string): Promise<void> {
   try {
     const userId = requireUserId(socket);
-    if (matchId && resultOnly) {
-      // "Is the league I left over, and where did I come?" from a page that is not that match's screen (it may be
-      // showing another match): the result alone, or silence. Never the match's state, which would take the screen over.
-      const state = await auction2StateStore.load(matchId);
-      const seat = state && findAuction2SeatByUserId(state, userId);
-      const rank = state?.phase === 'finished' && seat && !seat.forfeited ? state.rankings?.find((row) => row.userId === userId)?.rank : undefined;
-      if (!state || !rank) return;
-      const payout: Auction2MatchRewards = await loadAuction2Payout(matchId).catch(() => null) ?? { persisted: false, coinsByUserId: {} };
-      socket.emit('auction2:finished', finishedPayload(state, rank, userId, payout));
-      return;
-    }
     if (!matchId) {
       // A screen that just mounted asking "am I in a match?": no match is an answer, not an error.
       const active = await auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null);

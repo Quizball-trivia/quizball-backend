@@ -24,6 +24,15 @@ vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () =
     return catalog.direct;
   },
 }));
+// What the players' markets see more or less of (even unless a test says otherwise).
+const { mix } = vi.hoisted(() => ({ mix: { weights: {} as Record<string, number>, one: null as Record<string, number> | null, asked: [] as string[][] } }));
+vi.mock('../../src/modules/markets/market-mix.service.js', () => ({
+  marketMixRepo: {},
+  marketMixService: { forMatch: async (_game: string, ids: string[]) => {
+    mix.asked.push(ids);
+    return { category: (id: string) => mix.weights[id] ?? 1, oneCategory: (id: string) => (mix.one ?? mix.weights)[id] ?? 1, tag: () => 1 };
+  } },
+}));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ getCategoryStats: (...args: unknown[]) => stats(...args) }));
 
 // Invented content only (the repo is public): made-up categories, questions and numbers.
@@ -75,6 +84,7 @@ beforeEach(() => {
   catalog.merged = null;
   catalog.down = false;
   catalog.direct = null;
+  Object.assign(mix, { weights: {}, one: null, asked: [] });
   stats.mockReset();
   stats.mockImplementation(async (users: string[]) => new Map(users.map((u) => [u, {}])));
 });
@@ -265,6 +275,65 @@ describe('zone match draft: the deal', () => {
       expect(pack.draft).toBeUndefined();
       expect(pack.categories).toHaveLength(12);
     }
+  });
+
+  describe("with a market's settings", () => {
+    const wide = Array.from({ length: 40 }, (_, i) => ({ id: `cat${i}`, name: text(`Category ${i}`), imageUrl: null, icon: null }));
+    const pool = [...mcqRows(wide), ...statRows(wide)];
+    const times = async (n: number, id: string, make: () => Promise<ZoneMatchContent>) => {
+      let seen = 0;
+      for (let i = 0; i < n; i += 1) if ((await make()).categories.some((c) => c.id === id)) seen += 1;
+      return seen;
+    };
+    const random = async () => zoneMatchPackSchema.parse((await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: 2 }))!.content);
+    beforeEach(() => { catalog.ids = wide.map((c) => c.id); });
+
+    it('offers what is turned up far more often, and what is set to never not at all, drafted or at random', async () => {
+      mix.weights = { cat1: 500, cat2: 0 };
+      for (const make of [() => deal([HUMAN, OTHER], pool), random]) {
+        expect(await times(30, 'cat1', make)).toBeGreaterThan(25);
+        expect(await times(30, 'cat2', make)).toBe(0);
+      }
+    });
+
+    it('still fills a match when almost everything is set to never', async () => {
+      mix.weights = Object.fromEntries(wide.slice(3).map((c) => [c.id, 0]));
+      const pack = await deal([HUMAN, OTHER], pool);
+      expect(pack.draft!.pool).toHaveLength(14);
+      expect(pack.draft!.pool).toEqual(expect.arrayContaining(['cat0', 'cat1', 'cat2']));
+    });
+
+    it('leaves the joined card out, parts and all, when it is set to never', async () => {
+      catalog.merged = { into: 'cat0', ids: catalog.ids.slice(0, 10) };
+      mix.weights = { cat0: 0 };
+      for (let i = 0; i < 10; i += 1) {
+        const pack = await deal([HUMAN, OTHER], pool);
+        expect(pack.draft!.pool.filter((id) => catalog.merged!.ids.includes(id))).toEqual([]);
+      }
+    });
+
+    it('always offers the joined card when the player who decides it sees it as usual, whatever the average', async () => {
+      catalog.merged = { into: 'cat0', ids: catalog.ids.slice(0, 10) };
+      mix.weights = { cat0: 0.5 };
+      mix.one = {};
+      for (let i = 0; i < 10; i += 1) expect((await deal([HUMAN, OTHER], pool)).draft!.pool).toContain('cat0');
+    });
+
+    it('deals each category about as often as HQ tells the team', async () => {
+      const { chancesFor } = await import('../../src/modules/harness/harness.market-mix.js');
+      catalog.merged = { into: 'cat0', ids: catalog.ids.slice(0, 10) };
+      mix.weights = { cat0: 1 / 3, cat11: 8, cat12: 3, cat13: 1 / 3 };
+      const said = chancesFor(wide.map((c, i) => ({ id: c.id, worldCup: i === 0 ? 'card' as const : i < 10 ? 'part' as const : null })), (id) => mix.weights[id] ?? 1);
+      const seen = new Map<string, number>();
+      const rounds = 250;
+      for (let i = 0; i < rounds; i += 1) for (const id of (await deal([HUMAN, OTHER], pool)).draft!.pool) seen.set(id, (seen.get(id) ?? 0) + 1);
+      for (const id of ['cat0', 'cat11', 'cat12', 'cat13', 'cat20']) expect(Math.abs((seen.get(id) ?? 0) / rounds - said[id]), id).toBeLessThan(0.13);
+    });
+
+    it('asks about the people only', async () => {
+      expect((await deal([HUMAN, { ...OTHER, isBot: true }], pool)).draft!.pool).toHaveLength(14);
+      expect(mix.asked).toEqual([[HUMAN.userId]]);
+    });
   });
 
   it('still fills the random deal from 75 categories when the catalog cannot be read, from the category ids alone', async () => {

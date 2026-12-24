@@ -21,6 +21,16 @@ export function invalidateMarketsCache(): void {
   cache = null;
 }
 
+/** As forPlayers, but a failed read throws: for a caller that must tell "no market" from "unknown". */
+export async function playerMarkets(userIds: string[]): Promise<Array<string | null>> {
+  const [defs, players] = await Promise.all([definitions(), marketsRepo.listPlayerCountries(userIds)]);
+  const withoutCountry = players.filter((player) => !player.country).map((player) => player.id);
+  const current = withoutCountry.length > 0
+    ? await getCurrentCountriesForUsers(withoutCountry)
+    : new Map<string, string>();
+  return players.map((player) => marketForCountry(defs, player.country ?? current.get(player.id)));
+}
+
 /**
  * Every lookup here fails closed: if markets cannot be read, players are
  * treated as having no market. They then get everything that is for all
@@ -51,12 +61,7 @@ export const marketsService = {
     const unique = [...new Set(userIds)].filter(Boolean);
     if (unique.length === 0) return [];
     try {
-      const [defs, players] = await Promise.all([definitions(), marketsRepo.listPlayerCountries(unique)]);
-      const withoutCountry = players.filter((player) => !player.country).map((player) => player.id);
-      const current = withoutCountry.length > 0
-        ? await getCurrentCountriesForUsers(withoutCountry)
-        : new Map<string, string>();
-      return players.map((player) => marketForCountry(defs, player.country ?? current.get(player.id)));
+      return await playerMarkets(unique);
     } catch (error) {
       logger.warn({ error, userIds: unique }, 'Market lookup failed; treating players as having no market');
       return unique.map(() => null);

@@ -1,3 +1,4 @@
+import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
 import type { AvatarCustomization } from '../modules/users/avatar-customization.js';
 import type { I18nField } from '../db/types.js';
@@ -308,6 +309,8 @@ export interface MatchQuestionPayload {
   deadlineAt: string;
   serverNow?: string;
   correctIndex?: number;
+  /** Party Quiz: what a tap is held against for an instant right or wrong (`key` is the qIndex). */
+  tapCheck?: AnswerCheck;
   phaseKind?: MatchPhaseKind;
   phaseRound?: number | null;
   shooterSeat?: 1 | 2 | null;

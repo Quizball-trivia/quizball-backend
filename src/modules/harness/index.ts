@@ -5,6 +5,8 @@ export { startGameBuildLoop, stopGameBuildLoop } from './harness.game-builds.js'
 export * from './harness.schemas.js';
 export { agentSlugParamSchema, makerParamSchema, makerSyncBodySchema, switchMakerBodySchema } from './harness.makers.js';
 export { footballClubParamSchema, footballCopySchema, footballPeopleQuerySchema } from './harness.football.js';
+export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './harness.marks.js';
+export { setMarketMixBodySchema } from './harness.market-mix.js';
 export { tryAnswerBodySchema } from './harness.try-answer.js';
 export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refusedReportSchema } from './harness.refused.js';
 export { startMakerSwitches } from './harness.maker-switches.js';

@@ -11,6 +11,8 @@ import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
+import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -97,17 +99,39 @@ export const harnessController = {
   async contentFlow(_req: Request, res: Response): Promise<void> {
     res.json(await contentFlow.view());
   },
+  /** What each country is shown more or less of in Kick Off. */
+  async marketMix(_req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.view());
+  },
+  async setMarketMix(req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.set(req.validated.body as SetMarketMixBody, userId(req)));
+  },
   /** Every game: who makes what it asks, whether that works, and how much was made lately. */
   async gameLines(_req: Request, res: Response): Promise<void> {
     res.json(withAge(await gameLines.list()));
   },
   async gameLine(req: Request, res: Response): Promise<void> {
-    res.json(withAge(await gameLines.one((req.validated.params as { game: string }).game)));
+    const { game } = req.validated.params as { game: string };
+    const line = await gameLines.one(game);
+    // Read now: the line itself may be a few seconds old, and a mark just made must be on it.
+    const first = line.first && { ...line.first, page: await contentMarks.onPage(game, line.first.shelf, line.first.page, userId(req)) };
+    res.json(withAge({ ...line, first }));
   },
   /** The questions themselves, by category, kind or day. */
   async gameItems(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
-    res.json(await gameLines.items(game, shelf, req.validated.query as GameItemsQuery));
+    res.json(await contentMarks.onPage(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
+  },
+  /** Good or bad, and why: one person's word on one item. */
+  async setMark(req: Request, res: Response): Promise<void> {
+    const { game, shelf } = req.validated.params as { game: string; shelf: string };
+    res.json(await contentMarks.set(game, gameLines.shelf(game, shelf), req.validated.body as SetMarkBody, userId(req)));
+  },
+  async marks(req: Request, res: Response): Promise<void> {
+    res.json(await contentMarks.view(req.validated.query as MarksQuery));
+  },
+  async settleMark(req: Request, res: Response): Promise<void> {
+    res.json(await contentMarks.settle((req.validated.params as { id: string }).id, (req.validated.body as { settled: boolean }).settled, userId(req)));
   },
   /** How each game judges answers, and what the last check of real answers found. */
   async answerChecks(_req: Request, res: Response): Promise<void> {

@@ -45,6 +45,10 @@ import {
   itemParamSchema,
   policyKeyParamSchema,
   setDirectionBodySchema,
+  marksQuerySchema,
+  setMarkBodySchema,
+  setMarketMixBodySchema,
+  settleMarkBodySchema,
   setPolicyBodySchema,
   seatParamSchema,
   setSeatEmailBodySchema,
@@ -79,6 +83,11 @@ router.get('/football', harnessController.football);
 router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
+router.put('/content/games/:game/:shelf/mark', validate({ params: gameItemsParamSchema, body: setMarkBodySchema }), harnessController.setMark);
+router.get('/content/marks', validate({ query: marksQuerySchema }), harnessController.marks);
+router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body: settleMarkBodySchema }), harnessController.settleMark);
+router.get('/market-mix', harnessController.marketMix);
+router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
 router.get('/makers', harnessController.makers);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);

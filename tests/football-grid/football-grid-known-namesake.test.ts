@@ -74,4 +74,12 @@ describe('a surname several right answers share', () => {
       expect(resolve('Ванек Петрович Дорович', valid)).toMatchObject({ outcome: 'correct', playerId: 'middle' });
     }
   });
+
+  it('keeps the first in the square unless another is at least twice as well known', () => {
+    const at = (son: number, father: number) => resolve('Velmor', ['son', 'father'], { known: new Map([['son', son], ['father', father]]) }).playerId;
+    expect(at(14, 15)).toBe('son');
+    expect(at(20, 39)).toBe('son');
+    expect(at(20, 40)).toBe('father');
+    expect(at(60, 3)).toBe('son');
+  });
 });

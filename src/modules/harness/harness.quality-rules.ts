@@ -13,6 +13,8 @@ export interface ReadPlace {
   whole?: true;
   name: string;
   about: string;
+  /** When `about`, or what the reader is shown, last changed: what was called weak or untrue before is read again. */
+  since?: string;
 }
 
 const TRUE_FALSE = 'A statement, true or false; the right word is marked. GOOD: it is surprising or tempting, and about something fans care about.';
@@ -23,14 +25,17 @@ const HIGHER = 'Two clubs or players at a time: which has more? The numbers are 
 const CLOSEST = 'Everybody types a number, the closest wins. GOOD: a famous number a fan can estimate and that is fun to know. BAD: a blind lottery nobody talks about, or a line out of a database.';
 const LONGSHOT = 'Everybody types one answer; the rarest right answer wins the most points. GOOD: many right answers, from obvious ones to clever ones, and clear about what counts.';
 const CLUES = 'Clues about one footballer appear one after another; the player types his name, earlier is worth more. The first three are always short (continent, position, decade). GOOD: the later ones tell something of him, the last one makes a fan say "of course", and he is worth remembering.';
-const MINUTE = 'A goal is named; the player says in which minute it was scored, and close is worth points. GOOD: a goal people remember from a match people remember. BAD: an ordinary goal: its minute is a lottery.';
+const MINUTE = 'A goal is named; the player says in which minute it was scored, and close is worth points. The player also sees the score the goal made and how the match ended, so it is clear which goal of a man is meant. GOOD: a goal people remember from a match people remember. BAD: an ordinary goal: its minute is a lottery.';
 const MINES = 'A claim and a grid of footballers: most fit, four do not (the mines). The player opens those who fit. GOOD: a claim fans can reason about, footballers people know, mines that tempt. BAD: mines nobody would ever open, or a claim nobody can judge.';
 const BOTH = 'Two clubs; the player types a footballer who played for both. GOOD: clubs fans know, and some known men who did. BAD: small clubs, or a link hardly anybody can name.';
 const ODD = 'A footballer and five claims of one kind; one is false and the player taps it. GOOD: a known footballer and a false one that tempts. BAD: a false one nobody would believe, or a kind nobody can know.';
 const BOARD = 'Sixteen footballers, four hidden groups of four. GOOD: each group is a clear idea, some footballers could belong to two groups so there is something to think about, and they are known. BAD: dull groups (born in one year), or names that fit two groups with no way to tell.';
-const TOP = 'The player names the ten of a ranked list. GOOD: a list people talk about, with some easy names and some hard ones. The numbers are behind the names.';
-const DARTS = 'Everybody starts at 501 and names footballers who fit the subject; each takes off his number there (appearances or goals). GOOD: a club or competition fans know, with many names a fan can give.';
+const TOP = 'The player names the ten of a ranked list. The page says up to which day a running total counts, though it is not given here, so a running total is not out of date for being one. A list like "the last ten to do it" can be. GOOD: a list people talk about, with some easy names and some hard ones. The numbers are behind the names.';
+const DARTS = 'Everybody starts at 501 and names footballers who fit the subject; each takes off his number there (appearances or goals). GOOD: a club or competition fans know, with many names a fan can give. The page says up to which day the numbers count.';
 const FOUR = 'Four options, one right (marked), about ten seconds, two players against each other. GOOD: about a moment, player, club or story fans remember; all three wrong options tempt.';
+
+/** From here on long lists are read whole, and the reader knows what else the page shows. */
+const READ_WHOLE = '2026-12-25T00:00:00Z';
 
 export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'ranked', shelf: 'bank', name: 'The question bank', about: FOUR },
@@ -40,7 +45,7 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'daily-challenges', shelf: 'types', group: 'stat_sniper', name: 'Daily: Closest Wins', about: CLOSEST },
   { game: 'daily-challenges', shelf: 'types', group: 'missing_xi', name: 'Daily: Missing XI', about: 'The line-up of one match with shirt numbers and positions; the player fills in the names. GOOD: a match people remember, of teams people know, and the title says which match it is.' },
   { game: 'daily-challenges', shelf: 'types', group: 'career_path', name: 'Daily: Career Path', about: CAREER },
-  { game: 'daily-challenges', shelf: 'types', group: 'countdown_list', name: 'Daily: Countdown', about: COUNTDOWN },
+  { game: 'daily-challenges', shelf: 'types', group: 'countdown_list', name: 'Daily: Countdown', about: COUNTDOWN, since: READ_WHOLE },
   { game: 'daily-challenges', shelf: 'types', group: 'pass_chain', name: 'Daily: Pass Chain', about: 'The player gets from the first footballer to the second through clubs and team mates in as few passes as possible. GOOD: both are well known, and a fan can find the way between them.' },
   { game: 'daily-challenges', shelf: 'types', group: 'imposter_multi_select', name: 'Daily: Pick’em', about: PICK },
   { game: 'daily-challenges', shelf: 'types', group: 'high_low', name: 'Daily: High Low', about: HIGHER },
@@ -52,10 +57,10 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'orshabatoba', shelf: 'show', name: 'Monday show: Longshot', about: `${LONGSHOT} It is played live on a stage, so it should be funny or surprising to talk about.` },
   { game: 'sky-shot', shelf: 'sky', name: 'Sky Shot', about: LONGSHOT },
   { game: 'pistas', shelf: 'days', name: 'Who Am I?', about: CLUES },
-  { game: 'minuto', shelf: 'days', name: 'What Minute?', about: MINUTE },
+  { game: 'minuto', shelf: 'days', name: 'What Minute?', about: MINUTE, since: READ_WHOLE },
   { game: 'buscaminas', shelf: 'days', name: 'Minesweeper', about: MINES },
-  { game: 'tenable', shelf: 'days', whole: true, name: 'Top 10: days', about: TOP },
-  { game: 'tenable', shelf: 'room', name: 'Top 10: lists for friends and online', about: TOP },
+  { game: 'tenable', shelf: 'days', whole: true, name: 'Top 10: days', about: TOP, since: READ_WHOLE },
+  { game: 'tenable', shelf: 'room', name: 'Top 10: lists for friends and online', about: TOP, since: READ_WHOLE },
   { game: 'darts501', shelf: 'days', whole: true, name: 'Darts 501: days', about: DARTS },
   { game: 'darts501', shelf: 'room', name: 'Darts 501: boards for friends and online', about: DARTS },
   { game: 'conexiones', shelf: 'days', whole: true, name: 'Connections: days', about: BOARD },
@@ -65,7 +70,7 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'shared-player', shelf: 'days', name: 'Played for Both: days', about: BOTH },
   { game: 'shared-player', shelf: 'room', name: 'Played for Both: pairs for friends', about: BOTH },
   { game: 'aproximado', shelf: 'room', name: 'Closest Wins', about: CLOSEST },
-  { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE },
+  { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE, since: READ_WHOLE },
   { game: 'duels', shelf: 'duel', group: 'buscaminas', name: 'Friend duels: Minesweeper', about: MINES },
   { game: 'duels', shelf: 'duel', group: 'pistas', name: 'Friend duels: Who Am I?', about: CLUES },
   { game: 'squad-spin', shelf: 'spins', name: 'Squad Spin', about: 'Three or more reels stop on a club, a country and a position; the player names a footballer who fits. GOOD: at least one known man fits and a fan can think of him. BAD: a corner of football nobody knows.' },

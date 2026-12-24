@@ -282,14 +282,15 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   return chosen.map((c) => pairsDay(c.day, release, c.picked, counts));
 }
 
-const NAMES_SHOWN = 6;
+/** The names players see at the end. The rest of the list only judges what is typed, and the judge should not doubt a pair for it. */
+const shownNames = (x: { accepted: string[]; examples: number }) => x.accepted.slice(0, x.examples);
 async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<JudgedItem[][]> {
   const packs = rows.map((r) => sharedPlayerPackSchema.parse(r.content));
   const names = new Map((await tx<Array<{ pid: string; name: string }>>`
-    SELECT DISTINCT ON (pid) pid, name FROM wordgame_players WHERE pid = ANY(${tx.array([...new Set(packs.flatMap((p) => p.pairs.flatMap((x) => x.accepted.slice(0, NAMES_SHOWN))))])}::text[]) ORDER BY pid, release_id DESC`).map((r) => [r.pid, r.name]));
+    SELECT DISTINCT ON (pid) pid, name FROM wordgame_players WHERE pid = ANY(${tx.array([...new Set(packs.flatMap((p) => p.pairs.flatMap((x) => shownNames(x))))])}::text[]) ORDER BY pid, release_id DESC`).map((r) => [r.pid, r.name]));
   return packs.map((p) => p.pairs.map((x) => ({
     key: clubPairKey(x.a.key, x.b.key),
-    text: `${x.a.label.en} + ${x.b.label.en} | ${x.accepted.length} count; best known: ${x.accepted.slice(0, NAMES_SHOWN).flatMap((id) => names.get(id) ?? []).join(', ')}`,
+    text: `${x.a.label.en} + ${x.b.label.en} | ${x.accepted.length} count; best known: ${shownNames(x).flatMap((id) => names.get(id) ?? []).join(', ')}`,
   })));
 }
 

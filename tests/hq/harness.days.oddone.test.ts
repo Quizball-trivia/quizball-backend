@@ -32,6 +32,12 @@ const star = u.players[0]!;
 const card = (career: Career, kind: 'clubs' | 'trophies' = 'clubs', day = DAY, avoid = new Set<string>()) => cardAbout(people[0]!, career, kind, 'easy', day, day, world, avoid, seeded(5));
 
 describe('Odd One Out days', () => {
+  it('says nothing false of somebody whose page could not be read in full', () => {
+    const career = all.get(star.id)!;
+    expect(card(career)).not.toBeNull();
+    expect(card({ ...career, whole: false })).toBeNull();
+  });
+
   it('asks four clubs he played for and one his career rules out', () => {
     for (let i = 0; i < 40; i += 1) {
       const p = people[i]!;

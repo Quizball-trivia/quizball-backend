@@ -12,7 +12,9 @@ import type { DayMaker, JudgedItem, KeptDay, MadeDay } from './harness.days.fact
 type Db = typeof sql;
 
 /** `said`: the judge's word on a puzzle that stayed from an earlier reading. */
-type ReadItem = JudgedItem & { said?: Verdict };
+type ReadItem = JudgedItem & { said?: Said };
+/** `at`: when it was said, so a word carried from day to day ages. */
+export type Said = Verdict & { at?: string };
 export interface Reading { id: string; number: number; made: Array<{ day: string; row: MadeDay; items: ReadItem[] }>; answer: Verdict[] | null; seen: string; old: boolean }
 /** `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue, or empty. */
 export interface Verdict { id: string; verdict: 'good' | 'ok' | 'weak'; reasons: string[]; right: number | null; doubt: string; why: string }
@@ -29,6 +31,8 @@ const SWITCHED_OFF = 'HQ stopped storing this game';
 const PATIENCE = 4;
 /** What was found weak does not come back for this long. */
 const REMEMBER_DAYS = 180;
+/** What looked untrue rests only this long: the judge can be wrong, and the facts are read anew every night. */
+const DOUBT_DAYS = 14;
 /** The good puzzles of a day that was sent back stay in it this long; after that the facts they rest on are read anew. */
 const KEEP_DAYS = 3;
 
@@ -56,8 +60,8 @@ export const judgeSays = (v: Pick<Verdict, 'verdict' | 'right' | 'why'>): string
   `Day Judge: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${v.why ? ` ${v.why}` : ''}`;
 
 /** Pure: a reading with the judge's answer written beside each puzzle. */
-export function withAnswer(made: Reading['made'], answer: readonly Verdict[]): Reading['made'] {
-  const by = new Map(answer.map((a) => [a.id, a]));
+export function withAnswer(made: Reading['made'], answer: readonly Verdict[], at: string = new Date().toISOString()): Reading['made'] {
+  const by = new Map(answer.map((a) => [a.id, { ...a, at }]));
   return made.map((m) => ({ ...m, items: m.items.map((item, i) => { const said = item.said ?? by.get(itemId(m.day, i)); return said ? { ...item, said } : item; }) }));
 }
 /** Nothing is wrong with the puzzle, so it stays when its day is made again. */
@@ -84,15 +88,16 @@ async function openReading(tx: Db, game: string): Promise<Reading | null> {
   return row ?? null;
 }
 
-/** What was turned down lately: by the judge, and by the team (Bad on a stored day in HQ). */
-async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise<Set<string>> {
-  const rows = await tx<Array<{ key: string; doubt: string; reasons: string[] }>>`
-    SELECT a->>'key' AS key, a->>'doubt' AS doubt, ARRAY(SELECT jsonb_array_elements_text(a->'reasons')) AS reasons
+/** What was turned down lately: by the judge, and by the team (Bad on a stored day in HQ), which counts for as long as the mark stands. */
+export async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise<Set<string>> {
+  const rows = await tx<Array<{ key: string; doubt: string; reasons: string[]; fresh: boolean }>>`
+    SELECT a->>'key' AS key, a->>'doubt' AS doubt, ARRAY(SELECT jsonb_array_elements_text(a->'reasons')) AS reasons, r.created_at > now() - make_interval(days => ${DOUBT_DAYS}) AS fresh
       FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
      WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - make_interval(days => ${REMEMBER_DAYS})`;
   // A fault of one dealing (its four mines) says nothing against the puzzle itself.
   const onlyDealt = (reasons: string[]) => reasons.length > 0 && reasons.every((x) => maker.dealt?.includes(x));
-  const out = new Set(rows.filter((r) => (r.doubt ? r.doubt !== NOT_READ : !onlyDealt(r.reasons))).map((r) => r.key));
+  const weak = (r: { reasons: string[] }) => r.reasons.length > 0 && !onlyDealt(r.reasons);
+  const out = new Set(rows.filter((r) => (!r.doubt ? !onlyDealt(r.reasons) : r.doubt !== NOT_READ && (r.fresh || weak(r)))).map((r) => r.key));
   const marked = await tx<Array<{ id: string }>>`
     SELECT DISTINCT item_id AS id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND mark = 'bad' AND item_id ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]+$' ORDER BY 1 DESC LIMIT 500`;
   if (marked.length === 0) return out;
@@ -110,7 +115,7 @@ async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise<Set<st
 }
 
 /** The days sent back lately and what stays in each, with the judge's word on it by the puzzle's text: a changed one is read again. */
-export type StayedDay = KeptDay & { said: ReadonlyMap<string, Verdict> };
+export type StayedDay = KeptDay & { said: ReadonlyMap<string, Said> };
 async function stayed(tx: Db, game: string, days: readonly string[], avoid: ReadonlySet<string>): Promise<Map<string, StayedDay>> {
   const rows = await tx<Array<{ day: string; row: MadeDay; items: ReadItem[] }>>`
     SELECT DISTINCT ON (m->>'day') m->>'day' AS day, m->'row' AS row, m->'items' AS items
@@ -118,7 +123,8 @@ async function stayed(tx: Db, game: string, days: readonly string[], avoid: Read
      WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - make_interval(days => ${KEEP_DAYS}) AND m ? 'row' AND m->>'day' = ANY(${[...days]}::text[])
      ORDER BY m->>'day', r.created_at DESC`;
   return new Map(rows.flatMap((r) => {
-    const good = r.items.filter((i) => stays(i.said) && !avoid.has(i.key));
+    const since = new Date(Date.now() - KEEP_DAYS * 86_400_000).toISOString();
+    const good = r.items.filter((i) => stays(i.said) && (i.said!.at ?? '9') > since && !avoid.has(i.key));
     return good.length ? [[r.day, { row: r.row, keys: new Set(good.map((i) => i.key)), said: new Map(good.map((i) => [i.text, i.said!])) }] as const] : [];
   }));
 }

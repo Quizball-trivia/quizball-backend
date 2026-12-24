@@ -170,6 +170,8 @@ describe('versions', () => {
     expect(compareVersions('1.10.0', '1.9.9')).toBe(1);
     expect(compareVersions('1.1', '1.1.0')).toBe(0);
     expect(compareVersions('9', '42')).toBe(-1);
+    const order = ['1.2.2', '1.2.3-beta', '1.2.3-beta.1', '1.2.3-beta.2', '1.2.3-beta.10', '1.2.3-rc.1', '1.2.3', '1.2.4-beta.1'];
+    for (const [i, a] of order.entries()) for (const [j, b] of order.entries()) expect(compareVersions(a, b)).toBe(Math.sign(i - j));
   });
 
   it('knows a newer version, build or update from the ones it was seen in', () => {

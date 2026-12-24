@@ -4,7 +4,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { sql } from '../../db/index.js';
 import { addDays, georgiaToday } from '../analytics-board/analytics-board.days.js';
 import { readOnly, type Tx } from '../analytics-board/analytics-board.db.js';
-import { appHealthRepo, MAX_ALERT_CRASHES, MAX_SESSION_PROBLEMS, type FacetRow, type GroupRow, type SessionDbRow } from './app-health.repo.js';
+import { appHealthRepo, MAX_ALERT_CRASHES, MAX_SESSION_PROBLEMS, MAX_SESSION_STEPS, type FacetRow, type GroupRow, type SessionDbRow } from './app-health.repo.js';
 import type {
   Alerts, Group, GroupDetail, Groups, GroupsQuery, GroupStateBody, Overview, OverviewQuery, Session, SessionDetail, Sessions, SessionsQuery, Versions, VersionsQuery,
 } from './app-health.schemas.js';
@@ -186,10 +186,10 @@ export const appHealthService = {
       if (!row) throw new NotFoundError('No such session');
       const batches = await appHealthRepo.steps(tx, id);
       const problems = await appHealthRepo.sessionProblems(tx, id);
-      const steps = batches.flatMap((b) => b.steps).sort((a, b) => a[0] - b[0]);
+      const steps = batches.flatMap((b) => b.steps).slice(0, MAX_SESSION_STEPS).sort((a, b) => a[0] - b[0]);
       return {
         session: toSession(row), steps: steps as (string | number)[][],
-        stepsExpired: Date.now() - row.started_at.getTime() > STEPS_KEPT_MS, stepsCut: (batches[0]?.batches ?? 0) > batches.length,
+        stepsExpired: Date.now() - row.started_at.getTime() > STEPS_KEPT_MS, stepsCut: batches[0]?.cut ?? false,
         problemsCut: problems.length > MAX_SESSION_PROBLEMS,
         problems: problems.slice(0, MAX_SESSION_PROBLEMS).map((p) => ({
           id: p.id, fingerprint: p.fingerprint, kind: p.kind, fatal: p.fatal, name: p.name, message: p.message, screen: p.screen,

@@ -168,23 +168,30 @@ export async function footballers(tx: Db, version: string, release: string, minF
      WHERE judge_version_id = ${version} AND football_player_id = ANY(${tx.array(rows.map((r) => r.own))}::uuid[])`).map((r) => r.id));
   const folded = new Map((await tx<Array<{ stub: string; id: string }>>`
     SELECT stub_player_id::text AS stub, canonical_player_id::text AS id FROM football_grid_judge_player_identities WHERE judge_version_id = ${version}`).map((r) => [r.stub, r.id]));
-  // A star the release holds under one record and the answer set under another: the same name, held by nobody else.
+  // A star the release holds under one record and the answer set under another: the same name, held by nobody else, and
+  // not born on another day.
   const lost = rows.filter((r) => r.fame >= OTHER_RECORD_FAME && !listed.has(r.own) && !folded.has(r.own));
-  const others = new Map<string, string[]>();
+  const others = new Map<string, Array<{ id: string; born: string | null }>>();
+  const bornOn = new Map<string, string | null>();
   if (lost.length > 0) {
+    for (const r of await tx<Array<{ id: string; born: string | null }>>`
+      SELECT id::text AS id, date_of_birth::text AS born FROM football_players WHERE id = ANY(${tx.array(lost.map((r) => r.own))}::uuid[])`) bornOn.set(r.id, r.born);
     const names = [...new Set(lost.flatMap((r) => [r.name, r.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')]))];
-    for (const r of await tx<Array<{ id: string; name: string }>>`
-      SELECT jp.football_player_id::text AS id, jp.name_en AS name FROM football_grid_judge_players jp
+    for (const r of await tx<Array<{ id: string; name: string; born: string | null }>>`
+      SELECT jp.football_player_id::text AS id, jp.name_en AS name, f.date_of_birth::text AS born
+        FROM football_grid_judge_players jp LEFT JOIN football_players f ON f.id = jp.football_player_id
        WHERE jp.judge_version_id = ${version} AND jp.name_en = ANY(${tx.array(names)}::text[])
          AND NOT EXISTS (SELECT 1 FROM wordgame_players w WHERE w.release_id = ${release} AND w.pid = jp.football_player_id::text)`) {
-      others.set(foldText(r.name), [...(others.get(foldText(r.name)) ?? []), r.id]);
+      others.set(foldText(r.name), [...(others.get(foldText(r.name)) ?? []), r]);
     }
   }
   const taken = new Set<string>();
   const out: Footballer[] = [];
   for (const r of [...rows].sort((a, b) => b.fame - a.fame || (a.pid < b.pid ? -1 : 1))) {
     const same = others.get(foldText(r.name)) ?? [];
-    const id = listed.has(r.own) ? r.own : folded.get(r.own) ?? (r.fame >= OTHER_RECORD_FAME && same.length === 1 ? same[0]! : null);
+    const born = bornOn.get(r.own);
+    const his = same.length === 1 && !(born && same[0]!.born && born !== same[0]!.born);
+    const id = listed.has(r.own) ? r.own : folded.get(r.own) ?? (r.fame >= OTHER_RECORD_FAME && his ? same[0]!.id : null);
     if (id === null || taken.has(id)) continue;
     taken.add(id);
     out.push({ id, pid: r.pid, name: r.name, fame: r.fame });

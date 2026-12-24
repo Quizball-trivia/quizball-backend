@@ -106,7 +106,7 @@ export const settledFor = (kind: Kind, career: Career, made: string, day: string
 
 /** Pure: a card about him, or null when no good one can be made. */
 export function cardAbout(person: Footballer, career: Career, kind: Kind, difficulty: DfDifficulty, made: string, day: string, u: Universe, avoid: ReadonlySet<string>, random: () => number): { card: DfCard; fake: string } | null {
-  if (!career.name || !career.portrait || !settledFor(kind, career, made, day)) return null;
+  if (!career.name || !career.portrait || !career.whole || !settledFor(kind, career, made, day)) return null;
   const his = u.topics[kind].filter((t) => t.players.has(person.id));
   const others = u.topics[kind].filter((t) => !t.players.has(person.id));
   const at = new Set(u.topics.leagues.filter((t) => t.players.has(person.id)).map((t) => t.key));

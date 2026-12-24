@@ -1735,7 +1735,7 @@ export interface ClientToServerEvents {
   'match:question_revealed': (data: { matchId: string; qIndex: number }) => void;
   'connection:ping': (
     data: { sentAt: number },
-    ack?: (result: { sentAt: number; serverNow: string }) => void
+    ack?: (result: { sentAt: number; serverNow: string; zoneLateMs?: number }) => void
   ) => void;
   // Client reports its own measured RTT so the opponent can be shown this
   // player's ping (the server doesn't otherwise know it). Stored per-user with

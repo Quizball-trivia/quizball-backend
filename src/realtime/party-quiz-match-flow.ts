@@ -1,3 +1,4 @@
+import { storeAppRoom } from './client-games.js';
 import { gameplayDbTaskLimiter } from './socket-db-task-limiter.js';
 import type { QuizballServer, QuizballSocket } from './socket-server.js';
 import { logger } from '../core/logger.js';
@@ -56,6 +57,7 @@ import type {
   MatchAnswerAckPayload,
   MatchFinalResultsPayload,
   MatchPartyStatePayload,
+  MatchQuestionPayload,
   MatchRoundResultPayload,
 } from './socket.types.js';
 import type { MatchAnswerRow, MatchPlayerRow, MatchRow } from '../modules/matches/matches.types.js';
@@ -66,6 +68,21 @@ const PARTY_ROUND_READY_ACK_CEILING_MS = 8000;
 const PARTY_FINAL_READY_ACK_CEILING_MS = 4000;
 const PARTY_READY_GATE_TTL_SEC = 60;
 const FORFEIT_TTL_SEC = 600;
+
+/**
+ * A question goes out without its answer: a tap is judged by the ack. Only the store app from before Season 3 still gets
+ * it, because it paints a right tap red until it knows the answer.
+ */
+function emitPartyQuestion(
+  io: QuizballServer,
+  userIds: string[],
+  question: MatchQuestionPayload,
+  correctIndex: number
+): void {
+  const appRooms = userIds.map(storeAppRoom);
+  io.to(`match:${question.matchId}`).except(appRooms).emit('match:question', question);
+  if (appRooms.length > 0) io.to(appRooms).emit('match:question', { ...question, correctIndex });
+}
 
 const pendingReadyGates = createReadyGateRegistry<number>();
 let partyReadyAckCeilingCount = 0;
@@ -299,7 +316,7 @@ export async function emitPartyQuizStateToSocket(
     question: question.question,
     playableAt: timing?.shown_at ?? undefined,
     deadlineAt: timing?.deadline_at ?? new Date().toISOString(),
-    correctIndex: correctIndex ?? undefined,
+    ...(socket.data.legacyClient && correctIndex !== null ? { correctIndex } : {}),
     phaseKind: 'normal',
     phaseRound: qIndex + 1,
     shooterSeat: null,
@@ -1019,19 +1036,18 @@ export async function sendPartyQuizQuestion(
     io.to(`match:${matchId}`).emit('match:party_state', partyStatePayload);
     logger.debug(partyStateLogFields(partyStatePayload), 'Party quiz state emitted');
 
-    io.to(`match:${matchId}`).emit('match:question', {
+    emitPartyQuestion(io, players.map((player) => player.user_id), {
       matchId,
       qIndex,
       total: match.total_questions,
       question: payload.question,
       playableAt: playableAt.toISOString(),
       deadlineAt: deadlineAt.toISOString(),
-      correctIndex,
       phaseKind: 'normal',
       phaseRound: qIndex + 1,
       shooterSeat: null,
       attackerSeat: null,
-    });
+    }, correctIndex);
     logger.debug(
       {
         eventName: 'match:question',
@@ -1112,19 +1128,19 @@ export async function resumePartyQuizQuestion(
   await matchQuestionsRepo.setQuestionTiming(matchId, qIndex, playableAt, deadlineAt);
   await emitPartyQuizState(io, matchId);
 
-  io.to(`match:${matchId}`).emit('match:question', {
+  const players = await matchPlayersRepo.listMatchPlayers(matchId);
+  emitPartyQuestion(io, players.map((player) => player.user_id), {
     matchId,
     qIndex,
     total: match.total_questions,
     question: question.question,
     playableAt: playableAt.toISOString(),
     deadlineAt: deadlineAt.toISOString(),
-    correctIndex,
     phaseKind: 'normal',
     phaseRound: qIndex + 1,
     shooterSeat: null,
     attackerSeat: null,
-  });
+  }, correctIndex);
   await markMatchEnteredForRoom(io, matchId, 'party_quiz_resumed_question');
   logger.info(
     {

@@ -19,7 +19,7 @@ const { contentCare } = await import('../../src/modules/harness/harness.content-
 const { kickOffHq } = await import('../../src/modules/room/games/zone-match/zone-match.hq.js');
 const { contentWriter } = await import('../../src/modules/harness/harness.content-writer.js');
 const { rankedRunway } = await import('../../src/modules/harness/harness.ranked-runway.js');
-const { contentHash, heldElsewhere, inKickOffPool } = await import('../../src/modules/room/content-checks.js');
+const { contentHash, englishHash, heldElsewhere, inKickOffPool } = await import('../../src/modules/room/content-checks.js');
 const { wlSourcesTakenElsewhere, wlInsertTournamentSlots } = await import('../../src/modules/weekend-league/wl-seeder.js');
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -34,7 +34,7 @@ type Say = (checker: string, q: Q) => { verdict?: string; wrong?: boolean; how?:
 describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
   afterAll(async () => { await db.sql?.end(); });
   beforeEach(async () => {
-    await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
+    await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks`; await db.sql`DELETE FROM content_quality`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
     await db.sql`DELETE FROM content_changes`; await db.sql`DELETE FROM content_pending`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid`;
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'content_write'`; await db.sql`DELETE FROM harness.content_write_requests`;
     await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'content_write.zone_match.on'`;
@@ -46,6 +46,11 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await contentCare.switchOn(true, 'a test');
   });
 
+  const poolId = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+  /** What the quality judge said of a bank question worded so. */
+  const judgeIt = (id: string, prompt: string, { verdict = 'good', right = 2 } = {}) => db.sql`
+    INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${poolId(id)}, ${englishHash({ prompt: L(prompt), options: OPTIONS.map(L), correctIndex: right })}, ${verdict}, ARRAY['a', 'b'])
+    ON CONFLICT (game, item_id) DO UPDATE SET text_hash = EXCLUDED.text_hash, verdict = EXCLUDED.verdict`;
   const revOf = async (id: string) => (await db.sql<Array<{ r: string }>>`SELECT (extract(epoch FROM updated_at) * 1000000)::bigint::text AS r FROM room_pool WHERE item_id = ${id}`)[0]!.r;
   let model = (checker: string) => (checker === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-5');
   /** Both agents answer through the function the worker calls. `say` may object; otherwise they know the right answer. */
@@ -149,6 +154,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     const add = async (id: string, prompt: string, over: object = {}) => {
       await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
       await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })), ...over })})`;
+      await judgeIt(id, prompt);
     };
     await add(idWhere(false), 'Who lifted the zephyr trophy after beating Nova Rangers?');
     await add(idWhere(false), 'Which keeper saved three quasar penalties on Titan?');
@@ -164,6 +170,78 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(row.payload.prompt.en).toContain('zephyr');
     const [{ asked }] = await db.sql<Array<{ asked: Array<{ candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
     expect(asked.some((a) => a.candidate)).toBe(false);
+  });
+
+  it('asks only about bank questions the quality judge called good as they read now, or made under the editors\' rules', async () => {
+    await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
+    const add = async (prompt: string) => {
+      let id = randomUUID();
+      while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+      await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+      await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+      return id;
+    };
+    const asked = async () => (await db.sql<Array<{ asked: Array<{ candidate?: { payload: { prompt: { en: string } } } }> }>>`SELECT asked FROM harness.content_rounds ORDER BY number DESC LIMIT 1`)[0]!.asked.flatMap((a) => (a.candidate ? [a.candidate.payload.prompt.en] : []));
+    await add('Which nobody-judged club won the invented Ring Cup?');
+    await judgeIt(await add('Which dull club won the invented Dust Vase?'), 'Which dull club won the invented Dust Vase?', { verdict: 'medium' });
+    await judgeIt(await add('Which reworded keeper saved the invented Halo Final?'), 'Which keeper saved the invented Halo Final before it was reworded?');
+    await judgeIt(await add('Which spoiled winger wore the invented Comet Boots?'), 'Which spoiled winger wore the invented Comet Boots?', { verdict: 'bad' });
+    await contentCare.runDue();
+    expect(await asked()).toEqual([]);
+    const again = async () => { await contentCare.switchOn(false, 'a test'); await contentCare.switchOn(true, 'a test'); await contentCare.runDue(); return asked(); };
+    // Made for HQ under a contract with the editors' rules: its own judge has read it.
+    const id = await add('Which ruled striker scored twice in the invented Corona Final?');
+    await db.sql`INSERT INTO harness.contracts (mode, version, body, active) VALUES ('classic', 9901, '{"bar": 1}'::jsonb, false) ON CONFLICT DO NOTHING`;
+    const [brief] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason) VALUES ('classic', 9901, ${CAT}::uuid, 'easy', 1, 'a test') RETURNING id`;
+    const ruled = 'Which ruled striker scored twice in the invented Corona Final?';
+    const asMade = (prompt: string) => db.sql.json({ prompt: L(prompt), options: OPTIONS.map((en, i) => ({ text: L(en), is_correct: i === 2 })) });
+    await db.sql`INSERT INTO harness.items (mode, contract_version, brief_id, category_id, difficulty, stage, payload, question_id) VALUES ('classic', 9901, ${brief!.id}::uuid, ${CAT}::uuid, 'easy', 'live', ${asMade(ruled)}, ${id}::uuid)`;
+    expect(await again()).toEqual([ruled]);
+    // The judge read it since and did not like it, or somebody reworded it: it is not asked.
+    await judgeIt(id, ruled, { verdict: 'bad' });
+    expect(await again()).toEqual([]);
+    await db.sql`DELETE FROM content_quality`;
+    await db.sql`UPDATE harness.items SET payload = ${asMade('Which ruled striker scored once?')} WHERE contract_version = 9901`;
+    expect(await again()).toEqual([]);
+    await db.sql`DELETE FROM harness.items WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.briefs WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.contracts WHERE version = 9901`;
+  });
+
+  it('lets nothing in that the quality judge turned down while the round was out, from the bank or waiting in the pool', async () => {
+    await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
+    const prompt = 'Which quartz keeper saved the invented Nebula Shield?';
+    let id = randomUUID();
+    while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+    await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+    await judgeIt(id, prompt);
+    const waits = { id: 'waits-1', category, prompt: L('Which marble striker lifted the invented Vapour Plate?'), options: OPTIONS.map(L), correctIndex: 1 };
+    const poor = { id: 'waits-2', category, prompt: L('Which velvet referee stopped the invented Ember Derby?'), options: OPTIONS.map(L), correctIndex: 1 };
+    for (const q of [waits, poor]) {
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${q.id}, 'easy', ${`fp-${q.id}`}, ${db.sql.json(q)}, ARRAY['mcq'], false)`;
+      await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${q.id}, ${contentHash(q)})`;
+    }
+    const say = (q: typeof waits, verdict: string) => db.sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${q.id}, ${englishHash(q)}, ${verdict}, ARRAY['a'])`;
+    // Judged poor before the round: not even asked, and off the waiting list.
+    await say(poor, 'medium');
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(asked.filter((a) => a.candidate).map((a) => a.id).sort()).toEqual(['waits-1', poolId(id)].sort());
+    expect(await db.sql`SELECT 1 FROM content_pending WHERE item_id = 'waits-2'`).toHaveLength(0);
+    // Judged poor while it is out: both checkers agree with the answers, still nothing goes in.
+    await judgeIt(id, prompt, { verdict: 'bad' });
+    await say(waits, 'bad');
+    await answer();
+    await contentCare.runDue();
+    expect(await db.sql`SELECT item_id FROM room_pool WHERE enabled AND (item_id = ${poolId(id)} OR item_id LIKE 'waits-%')`).toHaveLength(0);
+    const [{ result }] = await db.sql<Array<{ result: { added: number; turnedDown: number } }>>`SELECT result FROM harness.content_rounds WHERE status = 'done'`;
+    expect(result).toMatchObject({ added: 0, turnedDown: 2 });
+    // Judged good again later: it was never checked as far as anyone knows, so it gets its turn.
+    await judgeIt(id, prompt);
+    await contentCare.switchOn(false, 'a test');
+    await contentCare.switchOn(true, 'a test');
+    await contentCare.runDue();
+    const [{ asked: next }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(next.filter((a) => a.candidate).map((a) => a.id)).toEqual([poolId(id)]);
   });
 
   it('keeps a bank question in Kick Off (live, waiting, or made into a number question) out of shows and Weekend League draws', async () => {
@@ -276,9 +354,14 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L('Who lifted the nebula plate after beating Lyra Athletic?'))})`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+    await judgeIt(id, 'Who lifted the nebula plate after beating Lyra Athletic?');
+    // One approval from outside lets nothing in by itself, so it is still asked here.
+    const hash = contentHash({ prompt: L('Who lifted the nebula plate after beating Lyra Athletic?'), options: OPTIONS.map(L), correctIndex: 2, category: { id: CAT } });
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${`zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`}, 'gpt-pages', 'gpt-6.3-astra', ${hash}, 'ok', 'web')`;
     await contentCare.runDue();
     const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; hash: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
     const fresh = asked.find((a) => a.candidate)!;
+    expect(fresh.hash).toBe(hash);
     await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${fresh.id}, 'neon', 'gemini', ${fresh.hash}, 'wrong', 'known')`;
     await answer(() => undefined);
     await contentCare.runDue();
@@ -292,6 +375,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L('Who lifted the comet shield after beating Vega Wanderers?'))})`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+    await judgeIt(id, 'Who lifted the comet shield after beating Vega Wanderers?');
     await contentCare.runDue();
     await db.sql`UPDATE questions SET status = 'draft' WHERE id = ${id}::uuid`;
     await answer(() => undefined);
@@ -300,6 +384,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await db.sql`SELECT 1 FROM room_pool WHERE item_id LIKE 'zq-%'`).toHaveLength(0);
     // Corrected and published again: a new version, so it is asked again (the old check is of the old version).
     await db.sql`UPDATE questions SET status = 'published', prompt = ${db.sql.json(L('Who lifted the comet shield after beating the Vega Wanderers?'))}, updated_at = now() WHERE id = ${id}::uuid`;
+    await judgeIt(id, 'Who lifted the comet shield after beating the Vega Wanderers?');
     // The round under way began before the correction; the one after it asks the new version.
     await answer(() => undefined);
     await contentCare.runDue();
@@ -313,11 +398,13 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L('Who lifted the comet shield after beating Vega Wanderers?'))})`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+    await judgeIt(id, 'Who lifted the comet shield after beating Vega Wanderers?');
     await contentCare.runDue();
     // Corrected after the round drew it, before the checkers answered, in an edit whose transaction began before the
     // round (its updated_at is then earlier than the round's draw).
     await db.sql`UPDATE questions SET prompt = ${db.sql.json(L('Who lifted the comet shield after beating the Vega Wanderers?'))},
       updated_at = (SELECT created_at - interval '1 minute' FROM harness.content_rounds ORDER BY created_at DESC LIMIT 1) WHERE id = ${id}::uuid`;
+    await judgeIt(id, 'Who lifted the comet shield after beating the Vega Wanderers?');
     await answer(() => undefined);
     await contentCare.runDue();
     expect(await db.sql`SELECT 1 FROM room_pool WHERE item_id LIKE 'zq-%'`).toHaveLength(0);

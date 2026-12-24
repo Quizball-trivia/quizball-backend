@@ -636,6 +636,85 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(near))(typo)).toBe(true);
     expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
     expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
+    // The real boards settle a doubt. The board put together in memory is the game's own, square by square.
+    const { footballGridBoardReader, footballGridKeptOnBoards, footballGridVersionAnswers } = await import('../../src/modules/football-grid/football-grid-square-judge.js');
+    const [joinedAnswers, nearAnswers] = [await footballGridVersionAnswers(joined), await footballGridVersionAnswers(near)];
+    const gameBoard = await m.judge.getJudgedBoard(BOARD_IDS[0], near);
+    const memoryBoard = footballGridBoardReader(nearAnswers, [...ROW_KEYS], [...COL_KEYS]);
+    for (let cell = 0; cell < 9; cell += 1) {
+      expect([...memoryBoard.cells[cell]].sort(), `cell ${cell}`).toEqual([...gameBoard.validPlayerIdsByCell.get(cell)!].sort());
+      for (const text of ['Fenn Tollo', 'Fenn Toll', 'Fenn Tolla', 'Orrin Vask']) {
+        const { outcome, playerId } = m.judge.resolveTyped(gameBoard, cell, text, []);
+        expect(memoryBoard.read(cell, text), `${text} in ${cell}`).toMatchObject({ outcome, playerId });
+      }
+    }
+    // The typo is refused on a board that holds both; one that was never right there, or a square on no board, is told apart.
+    const nowhere = { ...typed, column: 'judge-it:country:nowhere' };
+    const neverRight = { ...typed, text: 'Nobody Atall' };
+    const settled = await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [typo, typed, neverRight, nowhere]);
+    expect([...settled.kept]).toEqual([typed, neverRight]);
+    expect(settled).toMatchObject({ unread: 0 });
+    expect(settled.boards).toBeGreaterThan(0);
+    // Off the diagonal and turned round, a name is still looked for in its own square.
+    const tollaThere = { ...typed, row: COL_KEYS[1], column: ROW_KEYS[1], text: 'Fenn Tolla' };
+    const tollaElsewhere = { ...typed, row: COL_KEYS[1], column: ROW_KEYS[0], text: 'Fenn Tollo' };
+    expect((await footballGridKeptOnBoards(nearAnswers, nearAnswers, [tollaThere, tollaElsewhere])).kept.size).toBe(2);
+    expect((await footballGridKeptOnBoards(nearAnswers, joinedAnswers, [tollaThere])).kept.size).toBe(0);
+    // A name past the boards a check may read is never waved through.
+    expect(await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [typed], 0)).toMatchObject({ kept: new Set(), unread: 1 });
+    // One who joins the same square under exactly a typo is right for it too, until he has been played: then it is lost.
+    // Named anew each run: the footballers of an earlier run stay in the database, and an exact name wins over a slip.
+    const surnameOnce = `Q${Array.from({ length: 9 }, () => 'aeiourlmn'[Math.floor(Math.random() * 9)]).join('')}`;
+    const inSquare = (name_en: string) => ({ ...tolla, player_id: randomUUID(), name_en });
+    const join0 = async (name: string, player: { player_id: string }, from: string) => {
+      put('facts.jsonl', [{ player_id: player.player_id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: player.player_id, criterion_key: COL_KEYS[0], family: 'country' }]);
+      put('players.jsonl', [player]);
+      const id = (await m.builder.extend(db, { label: `it-join-${name}-${stamp}`, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+      return { id, label: `it-join-${name}-${stamp}`, answers: await footballGridVersionAnswers(id) };
+    };
+    const [first, slipOwner] = [inSquare(`Brisk ${surnameOnce}st`), inSquare(`Brisk ${surnameOnce}s`)];
+    const alone = await join0('alone', first, joinedLabel.label);
+    const taken = await join0('taken', slipOwner, alone.label);
+    const slipText = { ...typed, text: slipOwner.name_en };
+    expect(footballGridBoardReader(alone.answers, [...ROW_KEYS], [...COL_KEYS]).read(0, slipText.text)).toMatchObject({ outcome: 'correct', playerId: first.player_id });
+    const takenBoard = footballGridBoardReader(taken.answers, [...ROW_KEYS], [...COL_KEYS]);
+    expect(takenBoard.read(0, slipText.text)).toMatchObject({ outcome: 'correct', playerId: slipOwner.player_id });
+    expect(takenBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('already_used');
+    expect((await footballGridKeptOnBoards(alone.answers, taken.answers, [slipText])).kept.size).toBe(0);
+    // Two who join under that exact name: with one of them played the player is asked who, with both played it is lost.
+    const twins = await join0('twins', inSquare(slipOwner.name_en), taken.label);
+    const twinsBoard = footballGridBoardReader(twins.answers, [...ROW_KEYS], [...COL_KEYS]);
+    expect(twinsBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('ambiguous');
+    expect((await footballGridKeptOnBoards(alone.answers, twins.answers, [slipText])).kept.size).toBe(0);
+    // One whose name ends in what was a slip for him joins the square and is credited instead: that stops the night.
+    const other = { player_id: randomUUID(), name_en: 'Karl Fenn Tolo', name_ka: 'კარლ ფენ ტოლო', name_ru: 'Карл Фенн Толо', name_el: 'Καρλ Φεν Τόλο', name_ar: 'كارل فين تولو' };
+    const swapped = await join0('swapped', other, joinedLabel.label);
+    const slipped = { ...typed, text: 'Fenn Tolo' };
+    const swappedGame = await m.judge.getJudgedBoard(BOARD_IDS[0], swapped.id);
+    expect(m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], joined), 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: freshId });
+    expect(m.judge.resolveTyped(swappedGame, 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: other.player_id });
+    expect([...(await footballGridKeptOnBoards(joinedAnswers, swapped.answers, [slipped, typed])).kept]).toEqual([typed]);
+    // A surname two of the square share moves to the other one when he comes near the first in fame: no loss, either is meant.
+    const sharer = { ...other, player_id: randomUUID(), name_en: 'Aldo Tollo' };
+    const shared = await join0('shared', sharer, joinedLabel.label);
+    const knownAs = (first: number, second: number) => {
+      const renown = new Map([[firstId, first]]);
+      return { ...shared.answers, data: { ...shared.answers.data, renown: { get: (id: string) => renown.get(id) ?? second } as unknown as typeof shared.answers.data.renown } };
+    };
+    const surname = { ...typed, text: 'Tollo' };
+    const readsAs = (answers: typeof shared.answers) => footballGridBoardReader(answers, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text);
+    const firstRead = readsAs({ ...shared.answers, data: { ...shared.answers.data, renown: new Map() } });
+    expect(firstRead.outcome).toBe('correct');
+    const firstId = firstRead.playerId!;
+    expect([freshId, sharer.player_id]).toContain(firstId);
+    const secondId = firstId === freshId ? sharer.player_id : freshId;
+    expect(readsAs(knownAs(20, 40))).toMatchObject({ outcome: 'correct', playerId: secondId });
+    expect(readsAs(knownAs(21, 40))).toMatchObject({ outcome: 'correct', playerId: firstId });
+    expect([...(await footballGridKeptOnBoards(knownAs(20, 40), knownAs(21, 40), [surname])).kept]).toEqual([surname]);
+    // A name the square check doubts, though no board refuses it, is given back.
+    const doubted = { ...typed, text: 'Фенн Иванович Толло' };
+    expect((await footballGridSquareJudge(near, guard))(doubted)).toBe(false);
+    expect([...(await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [doubted])).kept]).toEqual([doubted]);
     // A namesake who joins another square cannot take a name read without typos: it still credits the same footballer.
     const twin = { player_id: randomUUID(), name_en: 'Fenn Tollo', name_ka: 'ფენ ტოლო', name_ru: 'Фенн Толло', name_el: 'Φεν Τόλο', name_ar: 'فين تولو' };
     put('facts.jsonl', [{ player_id: twin.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: twin.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);

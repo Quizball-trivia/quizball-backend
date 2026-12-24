@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
-import { decide, fromBank, judge, judgeWithEvidence, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
-import { contentHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
+import { decide, fromBank, judge, judgeWithEvidence, letsIn, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const SAMPLE: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
@@ -156,6 +156,23 @@ describe('the daily check of questions', () => {
     expect(contentHash(p)).not.toBe(contentHash({ ...p, correctIndex: 1 }));
     expect(contentHash(p)).not.toBe(contentHash({ ...p, category: { id: 'd' } }));
   });
+  it('judges the English wording: another wording is another question, a corrected translation is not', () => {
+    const p = { prompt: { en: 'Which moon?', ka: 'ა' }, options: [{ en: 'Io', ka: 'ა' }, { en: 'Rhea', ka: 'ბ' }], correctIndex: 0, category: { id: 'c' } };
+    expect(englishHash(p)).toBe(englishHash({ ...p, id: 'x', prompt: { en: ' Which moon? ', ka: 'სხვა' }, category: { id: 'd' } }));
+    for (const other of [{ prompt: { en: 'Which star?' } }, { options: [{ en: 'Io' }, { en: 'Titan' }] }, { correctIndex: 1 }]) expect(englishHash({ ...p, ...other })).not.toBe(englishHash(p));
+    expect(englishHash({ prompt: { en: 'How many?' }, value: 3 })).not.toBe(englishHash({ prompt: { en: 'How many?' }, value: 4 }));
+  });
+
+  it('asks a bank question only when judged good as it reads now, or made under the rules and never judged otherwise', () => {
+    const [now, before] = ['a'.repeat(32), 'b'.repeat(32)];
+    expect(letsIn(now, undefined, [])).toBe(false);
+    expect(letsIn(now, { text_hash: now, verdict: 'good' }, [])).toBe(true);
+    expect(letsIn(now, { text_hash: before, verdict: 'good' }, [])).toBe(false);
+    expect(letsIn(now, undefined, [now])).toBe(true);
+    expect(letsIn(now, undefined, [before])).toBe(false);
+    for (const verdict of ['medium', 'bad']) expect(letsIn(now, { text_hash: now, verdict }, [now])).toBe(false);
+    expect(letsIn(now, { text_hash: before, verdict: 'bad' }, [now])).toBe(true);
+  });
   it('takes a bank question only when it is whole, lasting and in every language', () => {
     const bank = (over: object = {}, prompt = 'Which club did Zorb captain in the Lunar Final?') => ({
       id: '22222222-2222-4222-8222-222222222222', category_id: category.id, difficulty: 'easy', prompt: text(prompt),
@@ -164,6 +181,9 @@ describe('the daily check of questions', () => {
     expect(fromBank(bank(), category)?.payload).toMatchObject({ correctIndex: 1, category });
     expect(fromBank(bank({}, 'Who is the current captain of Crater City?'), category)).toBeNull();
     expect(fromBank(bank({}, 'Which club is pictured?'), category)).toBeNull();
+    expect(fromBank(bank({}, 'Which club is shown here?'), category)).toBeNull();
+    // A card is shown to a player, not a picture to us.
+    expect(fromBank(bank({}, 'Which striker was shown a red card in the invented Ring Final?'), category)).not.toBeNull();
     expect(fromBank(bank({ image: { url: 'x' } }), category)).toBeNull();
     // A row of another shape is passed over, not thrown on: one bad bank row must not lose the round.
     expect(fromBank(bank({ options: { a: 1 } } as never), category)).toBeNull();

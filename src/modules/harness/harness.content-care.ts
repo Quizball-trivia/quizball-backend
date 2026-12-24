@@ -4,7 +4,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, contentHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { rankedBankSql } from '../room/room.repo.js';
 import { zoneCategoryCatalog, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '../room/games/zone-match/zone-match.categories.js';
@@ -24,9 +24,11 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 //   a new question, both agree  → added; anything else → never tried again
 // Both read every language as well: a translation that asks something else is an objection like any other.
 // New questions come first from the writer (harness.content_write_items, what HQ's
-// "Write more" asked for), then from the published question bank for the categories that
-// have the fewest. Checkers fail too, so a round whose answers look like a broken
-// checker changes nothing (see `trouble`), and no day switches off more than a few.
+// "Write more" asked for), then from the published question bank, the emptiest categories
+// first: only those the quality judge called good (content_quality), or that were made
+// under the editors' rules (a contract with `bar`), see `letsIn`. Checkers fail too, so a round
+// whose answers look like a broken checker changes nothing (see `trouble`), and no day
+// switches off more than a few.
 
 type Db = typeof sql;
 type Text = Record<string, string>;
@@ -35,8 +37,11 @@ const PER_ROUND = 20;
 const NEW_PER_ROUND = 5;
 /** Written questions one round asks about at most: they wait for nothing else. */
 const WRITTEN_PER_ROUND = 10;
-/** A category with this many questions gets no new ones. */
-const ENOUGH = 80;
+/** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
+const ENOUGH = 300;
+/** Categories a round looks into for new bank questions, and bank questions it reads of each: the slow part of its transaction. */
+const CATEGORIES_LOOKED_AT = 8;
+const BANK_ROWS_READ = 60;
 const CHECKERS = [{ slug: 'answer-checker-codex', checker: 'codex' }, { slug: 'answer-checker-claude', checker: 'claude' }] as const;
 
 type Reader = <T extends readonly unknown[]>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T>;
@@ -83,6 +88,8 @@ export interface Answer { id: string; answer: string | null; value?: number | nu
 export interface Judged { verdict: CheckVerdict; how: 'known' | 'web' | 'unsure'; note: string | null; url: string | null }
 
 const hex = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+/** The pool id of a bank question, as kickOffPoolId in content-checks makes it in SQL. */
+const poolIdOf = (bankId: string) => `zq-${hex(bankId)}`;
 
 /** Pure: the order the options are shown in, its own for every question and round, so an agent learns nothing from a position. */
 export function optionOrder(id: string, salt: string): number[] {
@@ -191,17 +198,18 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 
 // ── new questions from the bank ────────────────────────────────────────────
 
-const PICTURE = /\b(pictured?|image|photo(graph)?|shown|look at|logo above|seen here)\b/i;
+const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
 /** Wording that stops being true by itself. */
 const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa'.split(' '));
 const words = (s: string) => new Set(s.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter((w) => w && !STOP.has(w)));
-/** Pure: the same question in other words. */
-export function sameQuestion(a: string, b: string): boolean {
-  const x = words(a); const y = words(b);
-  const both = [...x].filter((w) => y.has(w)).length;
+const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
+  let both = 0;
+  for (const w of x) if (y.has(w)) both += 1;
   return both / Math.max(1, x.size + y.size - both) >= 0.6;
-}
+};
+/** Pure: the same question in other words. */
+export const sameQuestion = (a: string, b: string): boolean => sameWords(words(a), words(b));
 
 export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[] }
 /** Pure: a bank question as Kick Off stores it, or null when it cannot be one. */
@@ -221,7 +229,7 @@ export function fromBank(row: BankRow, category: Record<string, unknown>): NonNu
   if (new Set(texts.map((t) => (t.en ?? '').trim().toLowerCase())).size < 4) return null;
   if (PICTURE.test(row.prompt.en ?? '') || LIVE.test(row.prompt.en ?? '')) return null;
   if (languageGaps({ sentences: [row.prompt], options: texts }).length > 0) return null;
-  const id = `zq-${hex(row.id)}`;
+  const id = poolIdOf(row.id);
   const payload = { id, category, prompt: row.prompt, options: texts, correctIndex: right[0] };
   return zoneMcqPoolItemSchema.safeParse(payload).success ? { difficulty: row.difficulty, fingerprint: hex(`mcq:${row.id}`), payload, bankId: row.id } : null;
 }
@@ -240,6 +248,33 @@ export function writtenFault(tag: 'mcq' | 'stat', payload: Record<string, unknow
   if (!zoneStatPoolItemSchema.safeParse(payload).success) return 'Not a valid number question';
   const gaps = languageGaps({ sentences: [prompt], options: [], optional: [(payload.unit ?? {}) as Text] });
   return gaps.length ? gaps.join('. ') : null;
+}
+
+interface Quality { text_hash: string; verdict: string }
+/**
+ * Pure: whether a bank question may be asked, `now` being the englishHash of what it says now. The quality judge's word on
+ * this very wording decides; without one, only a question made under the editors' rules that still reads as it was made.
+ */
+export const letsIn = (now: string, judged: Quality | undefined, made: readonly string[]): boolean =>
+  (judged?.text_hash === now ? judged.verdict === 'good' : made.includes(now));
+
+const judgements = async (db: Db, itemIds: readonly string[]): Promise<Map<string, Quality>> => new Map((itemIds.length ? await db<Array<Quality & { item_id: string }>>`
+  SELECT item_id, text_hash, verdict FROM content_quality WHERE game = ${GAME} AND item_id = ANY(${itemIds as string[]}::text[])` : []).map((r) => [r.item_id, r]));
+
+/** The wordings of these bank questions as they were made under a contract with the editors' rules (`bar`). */
+async function madeByTheRules(db: Db, bankIds: readonly string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!bankIds.length) return out;
+  const rows = await db<Array<{ id: string; prompt: Text | null; options: Array<{ text?: Text; is_correct?: boolean }> | null }>>`
+    SELECT i.question_id::text AS id, i.payload->'prompt' AS prompt, i.payload->'options' AS options FROM harness.items i
+      JOIN harness.contracts k ON k.mode = i.mode AND k.version = i.contract_version AND k.body @> '{"bar": 1}'::jsonb
+     WHERE i.stage = 'live' AND i.question_id = ANY(${bankIds as string[]}::uuid[])`;
+  for (const r of rows) {
+    if (!Array.isArray(r.options)) continue;
+    const wording = englishHash({ prompt: r.prompt, options: r.options.map((o) => o?.text), correctIndex: r.options.findIndex((o) => o?.is_correct) });
+    out.set(r.id, [...(out.get(r.id) ?? []), wording]);
+  }
+  return out;
 }
 
 interface WrittenRow { item_id: string; tag: 'mcq' | 'stat'; difficulty: string; fingerprint: string; payload: Record<string, unknown> }
@@ -288,9 +323,13 @@ async function pendingQuestions(db: Db, wanted: number): Promise<Asked[]> {
       LEFT JOIN tried t ON t.id = w.item_id
      -- Taking turns: never asked first, then the one asked longest ago (a checker that skips some cannot keep them in front).
      WHERE w.game = ${GAME} ORDER BY t.at NULLS FIRST, w.since, w.item_id LIMIT ${wanted * 2}`;
+  const judged = await judgements(db, rows.map((r) => r.item_id));
   const out: Asked[] = [];
   for (const row of rows) {
-    if (contentHash(row.payload) !== row.content_hash) {
+    // Changed since it was put on the list, or judged not good enough as it reads now: off the list, until a pool load
+    // puts it on again.
+    const j = judged.get(row.item_id);
+    if (contentHash(row.payload) !== row.content_hash || (j && j.verdict !== 'good' && j.text_hash === englishHash(row.payload))) {
       await db`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${row.item_id}`;
       continue;
     }
@@ -326,34 +365,61 @@ async function settleRequests(db: Db): Promise<void> {
 }
 
 async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[] = []): Promise<Asked[]> {
-  // The emptiest categories first, the rest by chance: one whose unused questions are no good must not block the others.
+  if (wanted <= 0) return [];
+  // The emptiest categories first, the rest by chance, so they grow side by side.
   const thin = await db<Array<{ id: string; category: Record<string, unknown>; prompts: string[] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts
       FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$'
-     GROUP BY 1 HAVING count(*) < ${ENOUGH} ORDER BY count(*) < ${ZONE_PICKABLE_MIN + 10} DESC, random() LIMIT 8`;
+     GROUP BY 1 HAVING count(*) < ${ENOUGH} ORDER BY count(*) < ${ZONE_PICKABLE_MIN + 10} DESC, random()`;
+  // Which of their bank questions may be asked at all, told by ids alone: reading what the shows hold (rankedBankSql)
+  // is the slow part, so it is done only for a few that passed, a category at a time.
+  const ids = await db<Array<{ id: string; category_id: string }>>`
+    SELECT id::text AS id, category_id::text AS category_id FROM questions
+     WHERE category_id = ANY(${thin.map((c) => c.id)}::uuid[]) AND type = 'mcq_single' AND status = 'published' ORDER BY random()`;
+  const judged = await judgements(db, ids.map((q) => poolIdOf(q.id)));
+  const made = await madeByTheRules(db, ids.map((q) => q.id));
+  const hopeful = ids.filter((q) => judged.get(poolIdOf(q.id))?.verdict === 'good' || made.has(q.id));
+  const pooled = new Set((await db<Array<{ item_id: string }>>`
+    SELECT item_id FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`).map((r) => r.item_id));
+  const checked = new Map<string, Set<string>>();
+  for (const k of await db<Array<{ item_id: string; content_hash: string }>>`
+    SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`) {
+    checked.set(k.item_id, (checked.get(k.item_id) ?? new Set()).add(k.content_hash));
+  }
+  const byCategory = new Map<string, string[]>();
+  for (const q of hopeful) if (!pooled.has(poolIdOf(q.id))) byCategory.set(q.category_id, [...(byCategory.get(q.category_id) ?? []), q.id]);
+
   const bank = rankedBankSql(await hasShowDrafts());
   const out: Asked[] = [];
+  let looked = 0;
   for (const c of thin) {
-    if (out.length >= wanted) break;
+    const waiting = byCategory.get(c.id);
+    if (!waiting) continue;
+    if (out.length >= wanted || looked >= CATEGORIES_LOOKED_AT) break;
+    looked += 1;
     const rows = await db<BankRow[]>`
       WITH ${bank.held}
-      SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload,
-             ARRAY(SELECT k.content_hash FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16)) AS checked
-        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE q.category_id = ${c.id}::uuid AND ${bank.allowed}
-         AND NOT EXISTS (SELECT 1 FROM room_pool r WHERE r.game = ${GAME} AND r.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16))
-       ORDER BY random() LIMIT 120`;
+      SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE q.id = ANY(${waiting.slice(0, BANK_ROWS_READ)}::uuid[]) AND q.category_id = ${c.id}::uuid AND ${bank.allowed}`;
+    const asked = [...c.prompts, ...alsoAsked].map(words);
+    let taken = 0;
     for (const row of rows) {
       const candidate = fromBank(row, c.category);
+      if (!candidate) continue;
+      const id = String(candidate.payload.id);
+      const hash = contentHash(candidate.payload);
       // This very version was checked before: not again. Told by what it says, not by when it was edited (an edit's
       // time is when its transaction began, which can be before a round that still saw the old version).
-      if (candidate && row.checked?.includes(contentHash(candidate.payload))) continue;
+      if (checked.get(id)?.has(hash)) continue;
+      if (!letsIn(englishHash(candidate.payload), judged.get(id), made.get(row.id) ?? [])) continue;
       // Not one the pool asks already, nor one a writer handed in for this same round.
-      if (!candidate || [...c.prompts, ...alsoAsked].some((p) => sameQuestion(p, row.prompt.en ?? ''))) continue;
-      c.prompts.push(row.prompt.en ?? '');
-      out.push({ id: String(candidate.payload.id), hash: contentHash(candidate.payload), order: null, correctIndex: candidate.payload.correctIndex as number, candidate });
+      const its = words(row.prompt.en ?? '');
+      if (asked.some((p) => sameWords(p, its))) continue;
+      asked.push(its);
+      out.push({ id, hash, order: null, correctIndex: candidate.payload.correctIndex as number, candidate });
+      taken += 1;
       // At most two of one category a round: the others wait for the next.
-      if (out.length >= wanted || out.filter((a) => (a.candidate!.payload.category as { id: string }).id === c.id).length >= 2) break;
+      if (out.length >= wanted || taken >= 2) break;
     }
   }
   return out;
@@ -611,9 +677,20 @@ async function settle(round: Round): Promise<void> {
     // A show or a weekend may have taken one meanwhile (their locks are held): it stays out.
     const held = await heldElsewhere(tx as never, results.filter((r) => r.outcome === 'added' && r.asked.candidate).map((r) => ({ item_id: r.asked.id, prompt: r.asked.candidate!.payload.prompt })));
     const HELD = 'A show or a Weekend League holds it now';
+    // The quality judge may have read it, or read it again, while the round was out.
+    const adding = results.filter((r) => r.outcome === 'added').map((r) => r.asked);
+    const judgedNow = await judgements(tx, adding.map((a) => a.id));
+    const made = await madeByTheRules(tx, adding.flatMap((a) => a.candidate?.bankId ?? []));
+    const goodEnough = ({ id, candidate }: Asked) => {
+      const now = englishHash(candidate!.payload); const j = judgedNow.get(id);
+      return candidate!.bankId ? letsIn(now, j, made.get(candidate!.bankId) ?? []) : j?.text_hash !== now || j.verdict === 'good';
+    };
+    const POOR = 'The quality judge does not call it good as it reads now';
     let writerLeft: boolean | undefined;
     for (const r of results) {
-      for (const j of r.judged) {
+      // Turned down for its quality alone: no check is kept, so a better judgement later brings it back.
+      const poor = r.outcome === 'added' && !goodEnough(r.asked);
+      for (const j of poor ? [] : r.judged) {
         // Dated when the round drew the question: a version edited while it was out (after the draw) is newer than its
         // check, so it comes back as a new version.
         // "Could not confirm it" does not take back what the same checker found last time.
@@ -642,6 +719,7 @@ async function settle(round: Round): Promise<void> {
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';
         else if (twin) r.turnedDownWhy = 'A live question already asks the same';
+        else if (poor) r.turnedDownWhy = POOR;
         else if (!(await lets(r.asked))) r.turnedDownWhy = LET_DOWN;
         else await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = ${GAME} AND item_id = ${r.asked.id} AND NOT enabled`;
       } else if (r.outcome === 'added') {
@@ -651,8 +729,8 @@ async function settle(round: Round): Promise<void> {
         // From the bank: only if the bank still has it, still allowed in ranked play, and word for word as checked.
         const gone = !twin && (held.has(r.asked.id) || (c.bankId ? !(await stillInBank(tx, c.bankId, c.payload.category as Record<string, unknown>, r.asked.hash)) : false));
         if (gone) r.turnedDownWhy = held.has(r.asked.id) ? HELD : 'The bank question changed or was withdrawn while it was checked';
-        const refused = !twin && !gone && !(await lets(r.asked));
-        if (refused) r.turnedDownWhy = LET_DOWN;
+        const refused = !twin && !gone && (poor || !(await lets(r.asked)));
+        if (refused) r.turnedDownWhy = poor ? POOR : LET_DOWN;
         const put = twin || gone || refused ? [] : await tx`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags)
           VALUES (${GAME}, ${r.asked.id}, ${c.difficulty}, ${c.fingerprint}, ${sql.json(c.payload as never)}, true, ARRAY[${c.tag ?? 'mcq'}]::text[]) ON CONFLICT DO NOTHING RETURNING item_id`;
         if (twin) r.turnedDownWhy = 'A live question already asks the same';

@@ -636,11 +636,11 @@ const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND doubt <> ''` 
 const judged: ShelfDef = {
   title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
   groups: async (game) => {
-    const rows = await sql<Array<{ key: string; n: number; fresh: number; last: Date }>>`
-      SELECT k.key, count(*)::int AS n, count(*) FILTER (WHERE read_at > now() - interval '14 days')::int AS fresh, max(read_at) AS last
+    const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
+      SELECT k.key, count(*)::int AS n, max(read_at) AS last
         FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} GROUP BY 1`;
     const by = new Map(rows.map((r) => [r.key, r]));
-    return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: r.fresh, lastAt: iso(r.last), split: [], note }] : []; });
+    return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
   },
   items: async (game, { group, q, page }) => {
     const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`

@@ -25,6 +25,15 @@ describe('client games', () => {
     expect(declares({ games: ['tenable'] }, 'tenable')).toBe(true);
   });
 
+  it('only the store app joins the store app room of its player', () => {
+    const app = { data: { games: [], legacyClient: true, user: { id: 'u1' } }, join: vi.fn() };
+    const web = { data: { games: [], legacyClient: false, user: { id: 'u1' } }, join: vi.fn() };
+    joinLegacyRooms(app);
+    joinLegacyRooms(web);
+    expect(app.join).toHaveBeenCalledWith('store-app:u1');
+    expect(web.join).not.toHaveBeenCalledWith('store-app:u1');
+  });
+
   it('an old tab joins the legacy room of every gated game it did not declare', () => {
     const old = { data: {}, join: vi.fn() };
     const fresh = { data: { games: ['tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'codenames@2', 'codenames@3', 'zone_match', 'zone_match@2', 'zone_match@4', 'zone_match@5', 'zone_match@6', 'zone_match@7', 'draft', 'minuto', 'buscaminas', 'pistas', 'ultimo', 'countdown', 'career_path', 'football_treble'] }, join: vi.fn() };

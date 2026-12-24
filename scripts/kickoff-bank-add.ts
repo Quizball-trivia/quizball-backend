@@ -15,12 +15,16 @@
  */
 import 'dotenv/config';
 import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import postgres from 'postgres';
 import { z } from 'zod';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
-const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
-const write = process.argv.includes('--write');
+// Strict: a mistyped or unfinished option must not become another load than the one meant.
+const { values } = parseArgs({ options: { target: { type: 'string' }, run: { type: 'string' }, max: { type: 'string' }, numbers: { type: 'string' }, undo: { type: 'boolean' }, write: { type: 'boolean' } } });
+const arg = (name: 'target' | 'run' | 'max' | 'numbers') => values[name];
+const write = values.write === true;
+if (values.undo && (values.numbers !== undefined || values.max !== undefined)) throw new Error('--undo takes only --run');
 const wanted = arg('target') as PistasSeedTarget;
 if (!SEED_TARGETS.includes(wanted)) throw new Error('--target must be local, staging or production');
 const target = resolvePistasSeedTarget(process.env.DATABASE_URL, wanted);
@@ -36,7 +40,7 @@ const file = arg('numbers');
 const numbers = file === undefined ? null : z.object({
   game: z.literal('zone_match'),
   items: z.array(z.object({ item_id: z.string().regex(/^zs-[0-9a-f]{16}$/), difficulty: z.enum(['easy', 'medium', 'hard']), fingerprint: z.string().min(8).max(64), payload: z.record(z.unknown()) }).strict()).min(1),
-}).strict().refine((f) => new Set(f.items.map((i) => i.item_id)).size === f.items.length, 'a question is in the file twice').parse(JSON.parse(readFileSync(file, 'utf8'))).items;
+}).strict().refine((f) => new Set(f.items.map((i) => i.item_id)).size === f.items.length && new Set(f.items.map((i) => i.fingerprint)).size === f.items.length, 'a question is in the file twice').parse(JSON.parse(readFileSync(file, 'utf8'))).items;
 
 class DryRun extends Error {}
 /** The work in a transaction; a dry run rolls it back and still returns what it did. */
@@ -54,7 +58,7 @@ async function inTx<T>(work: (tx: typeof sql) => Promise<T>): Promise<T> {
 }
 
 try {
-  if (process.argv.includes('--undo')) console.log({ target: target.kind, run, switchedOff: await inTx((tx) => takeBack(tx, run)) });
+  if (values.undo) console.log({ target: target.kind, run, switchedOff: await inTx((tx) => takeBack(tx, run)) });
   else {
     const started = Date.now();
     const { categories, notThere, ...had } = await inTx(async (tx) => (numbers ? addNumbers(tx, { run, items: numbers, max }) : addFromBank(tx, { run, max })));

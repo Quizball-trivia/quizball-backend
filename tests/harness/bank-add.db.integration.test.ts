@@ -122,9 +122,16 @@ describe.skipIf(!url)('bank questions put into Kick Off in bulk', () => {
       await make(4, 'How many moons did Orbo Tarn score on?', 9, { checkers: ['claude-number'] }),
       await make(5, 'How many craters did Orbo Tarn fall in?', 4, { checkers: ['claude-number', 'fable'] }),
       await make(6, 'How many rings did Saturn Rovers win?', 3, { cat: OTHER }),
+      // Neither names nor years tell it from number 1, so another number does not make it another question.
+      await make(7, 'How many times did Orbo Tarn play for the whole Moon?', 87),
+      await make(8, 'How many trophies has Orbo Tarn currently won?', 5),
+      await make(9, 'How many comets did Orbo Tarn catch?', 12),
     ];
+    // Somebody switched the same question off before, under another id.
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', 'zs-old', 'easy', 'fp-old-number', ${db.sql.json({ ...items[8]!.payload, id: 'zs-old' })}, ARRAY['stat'], false)`;
+    await db.sql`UPDATE content_quality SET verdict = 'bad' WHERE item_id = ${items[3]!.item_id}`;
     const put = () => db.sql.begin((tx) => addNumbers(tx as never, { run: RUN, items }));
-    expect(await put()).toEqual({ categories: [{ category: 'Moon League', before: 0, added: 2, left: { asksTheSame: 1, notChecked: 2 } }], notThere: 1, hadAlready: 0 });
+    expect(await put()).toEqual({ categories: [{ category: 'Moon League', before: 0, added: 2, left: { asksTheSame: 3, notChecked: 1, notJudgedGood: 1, cannotBeAsked: 1 } }], notThere: 1, hadAlready: 0 });
     expect(await live()).toEqual([items[0]!.item_id, items[1]!.item_id]);
     expect((await db.sql`SELECT tags, difficulty FROM room_pool WHERE item_id = ${items[0]!.item_id}`)[0]).toEqual({ tags: ['stat'], difficulty: 'medium' });
     expect(await put()).toMatchObject({ categories: [{ before: 2, added: 0 }], hadAlready: 2 });

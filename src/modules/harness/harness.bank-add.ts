@@ -1,7 +1,7 @@
 import { sql } from '../../db/index.js';
 import { contentHash, englishHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { rankedBankSql } from '../room/room.repo.js';
-import { type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameQuestion, writtenFault } from './harness.content-care.js';
+import { type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameNumberQuestion, sameQuestion, writtenFault } from './harness.content-care.js';
 
 // Questions that are already judged good and already checked, put into Kick Off in bulk (scripts/kickoff-bank-add.ts):
 // four-option ones the bank has, and number questions written outside. The daily check takes a few a day; this is for a
@@ -17,7 +17,7 @@ export const BANK_ADD_RUN = /^[0-9]{8}-[a-z0-9-]{1,40}$/;
 const reasonOfRun = (run: string, from: 'the bank' | 'a file' = 'the bank') => `Judged good and checked before, loaded from ${from} in run ${run}`;
 
 /** Why a question judged good stays out, counted. */
-export type LeftOut = 'notAllowed' | 'cannotBeAsked' | 'rewordedSince' | 'notChecked' | 'heldElsewhere' | 'asksTheSame' | 'categoryFull';
+export type LeftOut = 'notAllowed' | 'notJudgedGood' | 'cannotBeAsked' | 'rewordedSince' | 'notChecked' | 'heldElsewhere' | 'asksTheSame' | 'categoryFull';
 export interface CategoryAdd { category: string; before: number; added: number; left: Partial<Record<LeftOut, number>> }
 
 const words = (v: unknown) => String((v as { en?: unknown } | null | undefined)?.en ?? '');
@@ -47,17 +47,17 @@ async function checksOf(tx: Db, itemIds: readonly string[]): Promise<Map<string,
 async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, Tally>, { tag, max, reason }: { tag: 'mcq' | 'stat'; max: number; reason: string }): Promise<void> {
   const taken = await heldElsewhere(tx as never, ready.map((c) => ({ item_id: c.itemId, prompt: c.payload.prompt })));
   // The same words anywhere in Kick Off, whatever the category: the database would store the second copy switched off.
+  // A number question somebody switched off does not come back under another id either.
   const keyed = ready.length ? await tx<Array<{ item_id: string; key: string; live: boolean }>>`
-    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM room_pool o WHERE o.game = ${GAME} AND o.enabled AND zone_prompt_key(o.payload->'prompt'->>'en') = zone_prompt_key(f.en)) AS live
-      FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[]) AS f(item_id, en)` : [];
+    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM room_pool o WHERE o.game = ${GAME} AND (o.enabled OR o.payload->>'value' = f.value) AND zone_prompt_key(o.payload->'prompt'->>'en') = zone_prompt_key(f.en)) AS live
+      FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[], ${ready.map((c) => (tag === 'stat' ? String(c.payload.value) : null))}::text[]) AS f(item_id, en, value)` : [];
   const keyOf = new Map(keyed.map((k) => [k.item_id, k.key]));
   const said = new Set(keyed.filter((k) => k.live).map((k) => k.key));
   const put: Ready[] = [];
   for (const c of ready) {
     const at = done.get(c.categoryId)!;
     const en = words(c.payload.prompt);
-    // Number questions of one kind share most of their words: the same is asked only when the number is the same too.
-    const asks = (p: Tally['asked'][number]) => sameQuestion(p.en, en) && (tag === 'mcq' || Number(p.value) === Number(c.payload.value));
+    const asks = (p: Tally['asked'][number]) => (tag === 'mcq' ? sameQuestion(p.en, en) : sameNumberQuestion(p, { en, value: c.payload.value }));
     if (taken.has(c.itemId)) leave(at, 'heldElsewhere');
     else if (said.has(keyOf.get(c.itemId)!) || at.asked.some(asks)) leave(at, 'asksTheSame');
     else if (at.before + at.added >= ENOUGH || at.added >= max) leave(at, 'categoryFull');
@@ -141,9 +141,11 @@ export interface WrittenNumber { item_id: string; difficulty: 'easy' | 'medium' 
 export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: string; items: readonly WrittenNumber[]; max?: number }): Promise<{ categories: CategoryAdd[]; notThere: number; hadAlready: number }> {
   if (!BANK_ADD_RUN.test(run)) throw new Error('A run is named like 20261224-first');
   await takeLocks(tx);
-  const pool = new Map((await tx<Array<{ id: string; name: { en?: string }; numbers: Tally['asked'] | null }>>`
+  // Its four-option questions are read too: one that asks the same shows the number among its options.
+  const pool = new Map((await tx<Array<{ id: string; name: { en?: string }; numbers: number; asked: Tally['asked'] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'->'name') FILTER (WHERE tags @> ARRAY['mcq']::text[]))[1] AS name,
-           jsonb_agg(jsonb_build_object('en', payload->'prompt'->>'en', 'value', payload->'value')) FILTER (WHERE tags @> ARRAY['stat']::text[]) AS numbers
+           count(*) FILTER (WHERE tags @> ARRAY['stat']::text[])::int AS numbers,
+           jsonb_agg(jsonb_build_object('en', payload->'prompt'->>'en', 'value', payload->'value')) AS asked
       FROM room_pool WHERE game = ${GAME} AND enabled GROUP BY 1 HAVING bool_or(tags @> ARRAY['mcq']::text[])`).map((c) => [c.id, c]));
   const ids = items.map((i) => i.item_id);
   const had = new Set((await tx<Array<{ item_id: string; fingerprint: string }>>`
@@ -158,10 +160,10 @@ export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: st
     const categoryId = String((item.payload.category as { id?: unknown } | undefined)?.id ?? '');
     const category = pool.get(categoryId);
     if (!category) { notThere += 1; continue; }
-    const numbers = category.numbers ?? [];
-    if (!done.has(categoryId)) done.set(categoryId, { category: words(category.name) || categoryId, before: numbers.length, added: 0, left: {}, asked: [...numbers] });
+    if (!done.has(categoryId)) done.set(categoryId, { category: words(category.name) || categoryId, before: category.numbers, added: 0, left: {}, asked: [...category.asked] });
     const at = done.get(categoryId)!;
     if (item.payload.id !== item.item_id || writtenFault('stat', item.payload)) leave(at, 'cannotBeAsked');
+    else if (judged.get(item.item_id)?.verdict !== 'good') leave(at, 'notJudgedGood');
     else if (!letsIn(englishHash(item.payload), judged.get(item.item_id), [])) leave(at, 'rewordedSince');
     else if (!loadable(checks.get(item.item_id) ?? [], contentHash(item.payload), 'stat')) leave(at, 'notChecked');
     else ready.push({ itemId: item.item_id, categoryId, difficulty: item.difficulty, fingerprint: item.fingerprint, payload: item.payload });

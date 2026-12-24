@@ -511,7 +511,7 @@ function slipDistance(text: string, name: string): number {
 }
 
 /** First letters people write for one another when they only heard the name. */
-const SOUND_ALIKE = ['ckq', 'ijy', 'gj', 'vw', 'szx', 'ქკყ', 'თტ', 'ფპ', 'ცძწ', 'ჩჭ', 'еэ', 'ий'];
+const SOUND_ALIKE = ['ckq', 'ijy', 'gj', 'vw', 'szx', 'ქკყ', 'თტ', 'ფპ', 'ცძწ', 'ჩჭ', 'ჟჯ', 'ვუ', 'ხჰ', 'еэ', 'ий', 'ву', 'гх'];
 const startsAlike = (text: string, name: string): boolean =>
   text[0] === name[0] || SOUND_ALIKE.some((letters) => letters.includes(text[0]) && letters.includes(name[0]));
 

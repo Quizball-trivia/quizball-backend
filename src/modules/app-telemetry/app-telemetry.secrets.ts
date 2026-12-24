@@ -25,7 +25,7 @@ const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 /** Up to the last "@": a password may hold one. */
 const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]+@/gi;
 /** A login whose "@" was cut off; a port has digits only. */
-const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]+$/i;
+const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:"]{1,100}:(?!\d{0,5}(?:$|[\\"',;)}\]]))[^\s/@]+$/i;
 /** The query of a URL or path, if it has one (asked for only after the match: a long list of URLs takes forever otherwise); the ":line:column" a stack frame ends with stays. */
 const QUERY = /((?:https?:\/|(?<![\w/]))\/[^\s?#'"`()]*)([?#][^\s'"`)]*)?/gi;
 /** What is left of a query: links without a slash before it. */
@@ -246,7 +246,7 @@ function cleanAndCut(value: string, max: number, scrub: (value: string) => strin
 
 const MAX_LINE = 300;
 /** The frames of a stack one by one; what stands between them is one text, for a secret may run over lines. */
-function cleanLines(lines: string[], maxLine: number): string {
+function cleanLines(lines: string[], maxLine: number, maxLines = Infinity): string {
   const out: string[] = [];
   let message: string[] = [];
   const flush = () => {
@@ -255,6 +255,8 @@ function cleanLines(lines: string[], maxLine: number): string {
   };
   let quoted = -1;
   for (const [index, line] of lines.entries()) {
+    // The lines past the last one kept only tell where a quote closes.
+    if (index >= maxLines) break;
     const isFrame = index > quoted && FRAME.test(line.slice(0, MAX_LINE));
     if (isFrame && message.length) {
       const quote = openQuote(message.join('\n'));
@@ -276,7 +278,6 @@ function cleanLines(lines: string[], maxLine: number): string {
 }
 
 export const cleanMessage = (value: string, max: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n'), Infinity));
-/** The lines are counted last: the quote around a secret may close past the last one kept. */
-export const cleanStack = (value: string, max: number, maxLines: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n'), MAX_LINE).split('\n', maxLines).join('\n'));
+export const cleanStack = (value: string, max: number, maxLines: number): string => cleanAndCut(value, max, (text) => cleanLines(text.split('\n'), MAX_LINE, maxLines));
 /** Versions, builds and models: a build number is not a phone number, nor 1.2.3.4 an address. */
 export const cleanField = (value: string, max: number): string => cleanAndCut(value, max, (text) => hideSecrets(scrubForms(text)));

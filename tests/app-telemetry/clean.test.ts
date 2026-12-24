@@ -199,7 +199,7 @@ describe('safeStack', () => {
   it('knows a quote that closes past the last line kept', () => {
     for (let lines = 114; lines <= 124; lines += 1) {
       const clean = safeStack(`Error: password="a\n${'    at zorb (zorb.ts:1:2)\n'.repeat(lines)}zorb"\n    at x (moon.ts:1:2)`, 12_000);
-      expect(clean).toBe('Error: password=<token>\n    at x (moon.ts:1:2)');
+      expect(clean).toBe(`Error: password=<token>${lines < 118 ? '\n    at x (moon.ts:1:2)' : ''}`);
     }
   });
 
@@ -229,6 +229,18 @@ describe('safeStack', () => {
       safeText(evil, 1000);
     }
     expect(performance.now() - started).toBeLessThan(300);
+    const growing = `x ${'token'.repeat(1000)}\npin="\n${'"pin="@:1\n'.repeat(730)}`;
+    const before = performance.now();
+    safeStack(growing, 12_000);
+    expect(performance.now() - before).toBeLessThan(100);
+  });
+
+  it('leaves what stands after an address with a port, and the lines past the last one kept', () => {
+    const json = `Request failed {"baseURL":"https://moon.test:8081","method":"GET","reason":"${'star'.repeat(80)}"}`;
+    expect(safeText(json, 1000)).toBe(json);
+    expect(safeText(json.replace(':8081', ''), 1000)).toBe(json.replace(':8081', ''));
+    const components = Array.from({ length: 129 }, (_, i) => `    in Moon${i} (created by App)`);
+    expect(safeStack([...components, '    in PasswordInput (created by App)'].join('\n'), 12_000)).toBe(components.slice(0, 120).join('\n'));
   });
 });
 

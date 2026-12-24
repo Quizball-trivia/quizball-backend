@@ -653,6 +653,10 @@ describe('auction 2.0 realtime', () => {
     await service.handleAuction2Sync(io, other.socket, started.matchId);
     expect(other.sent).toEqual([{ event: 'auction2:error', payload: expect.objectContaining({ code: 'auction2_match_not_found', meta: { matchId: started.matchId, reason: 'left' } }) }]);
     expect(other.raw.data.matchId).toBeUndefined();
+    // Asked only for its result (from a page that may be showing another match): still on, so not a word.
+    const asking = makeSocket('u1');
+    await service.handleAuction2Sync(io, asking.socket, started.matchId, true);
+    expect(asking.sent).toEqual([]);
 
     // The league ends for those who stayed: his place and pay reach him exactly as theirs do, and he can open the podium.
     const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
@@ -662,6 +666,13 @@ describe('auction 2.0 realtime', () => {
     await service.handleAuction2Sync(io, late.socket, started.matchId);
     expect(late.sent.map((entry) => entry.event)).toEqual(['auction2:state', 'auction2:finished']);
     expect(late.sent[0].payload.state.phase).toBe('finished');
+    // The result alone, never the match's state: that would take over whatever auction screen he has open by now.
+    await service.handleAuction2Sync(io, asking.socket, started.matchId, true);
+    expect(asking.sent).toEqual([{ event: 'auction2:finished', payload: expect.objectContaining({ matchId: started.matchId, rank: expect.any(Number) }) }]);
+    // Not for a stranger.
+    const stranger = makeSocket('intruder');
+    await service.handleAuction2Sync(io, stranger.socket, started.matchId, true);
+    expect(stranger.sent).toEqual([]);
   });
 
   it('the last person watching leaves the league: it is settled at once, and his result reaches him', async () => {

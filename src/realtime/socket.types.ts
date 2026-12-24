@@ -1685,7 +1685,7 @@ export interface ClientToServerEvents {
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;
   'auction2:lineup': (data: Auction2LineupPayload) => void;
-  'auction2:sync': (data?: { matchId?: string }) => void;
+  'auction2:sync': (data?: { matchId?: string; resultOnly?: boolean }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction2:guess': (data: Auction2GuessPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;

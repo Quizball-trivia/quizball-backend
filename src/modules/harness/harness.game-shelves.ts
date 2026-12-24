@@ -325,7 +325,7 @@ export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string
   const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : 'Switched off' };
   if (r.game === 'aproximado') return { ...base, title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
-  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => str(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
+  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };
   const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
   const [first, ...rest] = sections;

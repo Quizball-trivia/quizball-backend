@@ -4,7 +4,7 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, poolItem, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -25,6 +25,11 @@ describe('each game', () => {
   it('has a list to open for every game that is drawn', () => {
     expect(Object.keys(ROUTES).filter((g) => !GAME_SHELVES[g]?.length)).toEqual([]);
     for (const keys of Object.values(GAME_SHELVES)) for (const k of keys) expect(SHELVES[k]).toBeDefined();
+  });
+
+  it('shows the answers of a round whose names are written per language', () => {
+    const row = { game: 'ultimo', item_id: 'u-1', difficulty: 'easy', enabled: true, created_at: now, payload: { title: { en: 'Moons of Vexor' }, hint: { en: 'Any size' }, answers: [{ id: 'a', display: { en: 'Pell' } }, { id: 'b', display: { en: 'Dru' } }] } };
+    expect(poolItem(row as never, null).lines).toEqual([{ text: 'Any size', mark: null }, { text: 'Pell, Dru', mark: 'right' }]);
   });
 
   it('says why work waits, and nothing when it only waits its turn', () => {

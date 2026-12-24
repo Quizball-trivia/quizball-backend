@@ -13,8 +13,8 @@ export const waitingAnswers = {
   add(matchId: string, commandId: string): void {
     here.set(matchId, (here.get(matchId) ?? new Set()).add(commandId));
     const redis = getRedisClient();
-    // (A server that dies with answers waiting leaves the key behind: it expires.)
-    if (redis?.isOpen) void redis.multi().sAdd(keyOf(matchId), commandId).pExpire(keyOf(matchId), KEPT_MS).exec().catch(() => {});
+    // (A server that dies with answers waiting leaves them behind: each counts only until its own time.)
+    if (redis?.isOpen) void redis.multi().zAdd(keyOf(matchId), { score: Date.now() + KEPT_MS, value: commandId }).pExpire(keyOf(matchId), KEPT_MS).exec().catch(() => {});
   },
 
   done(matchId: string, commandId: string): void {
@@ -22,7 +22,7 @@ export const waitingAnswers = {
     waiting?.delete(commandId);
     if (waiting?.size === 0) here.delete(matchId);
     const redis = getRedisClient();
-    if (redis?.isOpen) void redis.sRem(keyOf(matchId), commandId).catch(() => {});
+    if (redis?.isOpen) void redis.zRem(keyOf(matchId), commandId).catch(() => {});
   },
 
   /** Any but `except`. Never holds the caller up: when Redis doesn't say in time, only this server's own count. */
@@ -32,7 +32,7 @@ export const waitingAnswers = {
     if (!redis?.isOpen) return false;
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([
-      redis.sMembers(keyOf(matchId)).then((ids) => ids.some((id) => id !== except), () => false),
+      redis.zRangeByScore(keyOf(matchId), Date.now(), '+inf').then((ids) => ids.some((id) => id !== except), () => false),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ASK_TIMEOUT_MS); }),
     ]).finally(() => clearTimeout(timer));
   },

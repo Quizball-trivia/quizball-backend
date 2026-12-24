@@ -88,6 +88,21 @@ describe('room connect pointer', () => {
 });
 
 describe('room phase timer (review 2026-10-06 B2)', () => {
+  it('a hold only sets the timer again: it never takes the place of a state still on its way to the players', async () => {
+    vi.clearAllMocks();
+    const { scheduleRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
+    const change = (matchId: string, userIds = ['u1', 'u2']) => ({ matchId, lobbyId: null, userIds, status: 'active' as const, timer: { token: 1, dueAt: new Date() }, finished: false });
+    let free!: () => void;
+    const busy = new Promise<void>((resolve) => { free = resolve; });
+    roomService.snapshots.mockImplementation(async () => { await busy; return new Map(); });
+    const all = [change('busy-1'), change('busy-2'), change('H'), change('H', [])].map((c) => roomRealtimeService.deliver(io as never, c));
+    await vi.waitFor(() => expect(scheduleRealtimeTimer).toHaveBeenCalledTimes(4));
+    free();
+    await Promise.all(all);
+    expect(roomService.snapshots).toHaveBeenCalledWith('H', ['u1', 'u2']);
+    roomService.snapshots.mockResolvedValue(new Map());
+  });
+
   it('finishes once the deadline is written and the next timer armed, without waiting for the state broadcast', async () => {
     const { scheduleRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
     roomService.expire.mockResolvedValue({ matchId: 'M', lobbyId: 'L', userIds: ['u1', 'u2'], status: 'active', timer: { token: 3, dueAt: new Date() }, finished: false });

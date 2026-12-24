@@ -186,6 +186,8 @@ async function deliver(io: QuizballServer, effects: RoomEffects | null, { detach
       kind: 'room_phase', matchId: effects.matchId, phaseToken: effects.timer.token,
     }), TIMER_ARM_TIMEOUT_MS).catch((error) => logger.warn({ error, matchId: effects.matchId }, 'Room timer arm failed; the recovery poll covers it'));
   }
+  // Nobody to tell: a delivery to no one would take the place of this match's one still waiting its turn.
+  if (effects.userIds.length === 0) return;
   const broadcast = broadcastState(io, effects);
   // A rated table that just ended is settled now (nothing to do for any other match; the reconciler is the safety net).
   if (effects.finished) void rankSettleService.settle('room', effects.matchId);

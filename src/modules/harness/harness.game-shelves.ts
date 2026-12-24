@@ -59,8 +59,9 @@ export interface ShelfItem {
   shelf?: string;
 }
 export interface ShelfPage { total: number; items: ShelfItem[] }
-export interface ShelfQuery { group?: string; q?: string; page: number }
+export interface ShelfQuery { group?: string; q?: string; page: number; /** These alone, a page of them at most: how something that was read reads now. Lists kept in a table know them; days do not. */ ids?: readonly string[] }
 export const SHELF_PAGE = 30;
+const only = (column: ReturnType<typeof sql>, ids: readonly string[] | undefined) => (ids ? sql`AND ${column} = ANY(${[...ids]}::text[])` : sql``);
 
 const right = (text: string) => ({ text, mark: 'right' as const });
 const wrong = (text: string) => ({ text, mark: 'wrong' as const });
@@ -187,7 +188,7 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
     })),
   };
 }
-const words = (q: string | undefined) => (q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``);
+const words = (q: string | undefined, ids?: readonly string[]) => sql`${q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``} ${ids ? sql`AND q.id = ANY(${[...ids]}::uuid[])` : sql``}`;
 
 const bank: ShelfDef = {
   title: 'Questions', group: ['category', 'categories'], item: ['question', 'questions'], search: true, groupIs: ID,
@@ -200,7 +201,7 @@ const bank: ShelfDef = {
        WHERE q.status = 'published' AND q.type = 'mcq_single' GROUP BY 1, 2, 3, 4`;
     return groupsOf(rows.map((r) => ({ ...r, note: r.active ? '' : 'Players cannot choose it' }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.type = 'mcq_single' ${group ? sql`AND q.category_id = ${group}::uuid` : sql``} ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.type = 'mcq_single' ${group ? sql`AND q.category_id = ${group}::uuid` : sql``} ${words(q, ids)}`, page),
 };
 
 const DAILY_TYPES = Object.keys(TYPE_NAMES).filter((t) => t !== 'mcq_single');
@@ -213,7 +214,7 @@ const types: ShelfDef = {
         FROM questions q WHERE q.status = 'published' AND q.type = ANY(${DAILY_TYPES}) GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: TYPE_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.type = ANY(${group ? [group] : DAILY_TYPES}) ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.type = ANY(${group ? [group] : DAILY_TYPES}) ${words(q, ids)}`, page),
 };
 
 const partner: ShelfDef = {
@@ -225,7 +226,7 @@ const partner: ShelfDef = {
         FROM partner_content_pool p JOIN questions q ON q.id = p.question_id GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: FREECROCO_GAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.id IN (SELECT question_id FROM partner_content_pool WHERE active ${group ? sql`AND game_id = ${group}` : sql``}) ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.id IN (SELECT question_id FROM partner_content_pool WHERE active ${group ? sql`AND game_id = ${group}` : sql``}) ${words(q, ids)}`, page),
 };
 
 const refused: ShelfDef = {
@@ -269,10 +270,10 @@ const kickoff: ShelfDef = {
         FROM room_pool WHERE game = 'zone_match' GROUP BY 1, 3`;
     return groupsOf(rows).map((g) => (g.key ? g : { ...g, key: 'none', name: 'No category', note: 'Left from before they had one, never asked' })).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
-       WHERE game = 'zone_match' ${group === 'none' ? sql`AND payload -> 'category' ->> 'id' IS NULL` : group ? sql`AND payload -> 'category' ->> 'id' = ${group}` : sql``}
+       WHERE game = 'zone_match' ${only(sql`item_id`, ids)} ${group === 'none' ? sql`AND payload -> 'category' ->> 'id' IS NULL` : group ? sql`AND payload -> 'category' ->> 'id' = ${group}` : sql``}
          ${q ? sql`AND payload -> 'prompt' ->> 'en' ILIKE ${like(q)}` : sql``}
        ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: rows.map(kickoffItem) };
@@ -359,13 +360,13 @@ const room: ShelfDef = {
     const name = (k: string) => (game === 'aproximado' ? (ROOM_KINDS[k] ?? k) : game === 'codenames' ? languageName(k) : k);
     return groupsOf(rows.map((r) => ({ ...r, name: name(r.key ?? '') }))).sort(byStock);
   },
-  items: async (game, { group, page }) => {
+  items: async (game, { group, page, ids }) => {
     // Codenames had picture cards before its words: those have no language and are not words.
     const all = game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``;
     const where = !group ? all : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
-       WHERE game = ${roomGame(game)} ${where} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+       WHERE game = ${roomGame(game)} ${where} ${only(sql`game || ':' || item_id`, ids)} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },
 };
@@ -381,11 +382,11 @@ const duel: ShelfDef = {
         FROM duel_pool WHERE ${own ? sql`game = ${game}` : sql`true`} GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: DUEL_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: async (game, { group, page }) => {
+  items: async (game, { group, page, ids }) => {
     const own = game !== 'duels';
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, count(*) OVER ()::int AS total FROM duel_pool
-       WHERE ${own ? sql`game = ${game}` : sql`true`} ${group ? (own ? sql`AND difficulty = ${group}` : sql`AND game = ${group}`) : sql``}
+       WHERE ${own ? sql`game = ${game}` : sql`true`} ${group ? (own ? sql`AND difficulty = ${group}` : sql`AND game = ${group}`) : sql``} ${only(sql`game || ':' || item_id`, ids)}
        ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },
@@ -480,10 +481,10 @@ const sky: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM sky_shot_questions GROUP BY 1`;
     return groupsOf(rows.map((r) => ({ ...r, name: SKY_KINDS[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<Array<{ id: string; status: string; source: string; content: unknown; note: string | null; created_at: Date; total: number }>>`
       SELECT id, status, source, content, note, created_at, count(*) OVER ()::int AS total FROM sky_shot_questions
-       WHERE true ${group ? sql`AND coalesce(content ->> 'kind', 'other') = ${group}` : sql``} ${q ? sql`AND content -> 'question' ->> 'en' ILIKE ${like(q)}` : sql``}
+       WHERE true ${only(sql`id::text`, ids)} ${group ? sql`AND coalesce(content ->> 'kind', 'other') = ${group}` : sql``} ${q ? sql`AND content -> 'question' ->> 'en' ILIKE ${like(q)}` : sql``}
        ORDER BY created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
@@ -507,11 +508,11 @@ const cards: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM player_clue_cards WHERE locale = 'en' GROUP BY 1`;
     return groupsOf(rows).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<Array<{ id: string; name: string | null; clue_1: string; clue_2: string; clue_3: string; difficulty: string; status: string; source: string; model: string | null; urls: unknown; note: string | null; created_at: Date; total: number }>>`
       SELECT c.id, f.name, c.clue_1, c.clue_2, c.clue_3, c.difficulty, c.status, c.source, c.generation_model AS model, c.evidence #> '{verification,source_urls}' AS urls, c.rejection_reason AS note, c.created_at, count(*) OVER ()::int AS total
         FROM player_clue_cards c LEFT JOIN football_players f ON f.id = c.football_player_id
-       WHERE c.locale = 'en' ${group ? sql`AND c.difficulty = ${group}` : sql``} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
+       WHERE c.locale = 'en' ${only(sql`c.id::text`, ids)} ${group ? sql`AND c.difficulty = ${group}` : sql``} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
        ORDER BY (c.status = 'published') DESC, c.created_at DESC, c.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
@@ -533,9 +534,9 @@ const spins: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM squad_spin_combos GROUP BY 1`;
     return groupsOf(rows.map((r) => ({ ...r, name: TIERS[r.key ?? ''] ?? r.key }))).sort((a, b) => Object.keys(TIERS).indexOf(a.key) - Object.keys(TIERS).indexOf(b.key));
   },
-  items: async (_game, { group, page }) => {
+  items: async (_game, { group, page, ids }) => {
     const rows = await sql<Array<{ id: string; tier: string; active: boolean; position: string; criteria: string[]; answers: string[]; n: number; created_at: Date; total: number }>>`
-      WITH l AS (SELECT c.*, count(*) OVER ()::int AS total FROM squad_spin_combos c WHERE ${group ? sql`tier = ${group}` : sql`true`} ORDER BY id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE})
+      WITH l AS (SELECT c.*, count(*) OVER ()::int AS total FROM squad_spin_combos c WHERE ${group ? sql`tier = ${group}` : sql`true`} ${only(sql`c.id::text`, ids)} ORDER BY id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE})
       SELECT l.id, l.tier, l.active, l.position_group AS position, l.n_answers AS n, l.created_at, l.total,
              ARRAY(SELECT k.label_en FROM unnest(ARRAY[l.club_id, l.nation_id] || l.extra_ids) WITH ORDINALITY u(id, o) JOIN squad_spin_criteria k ON k.id = u.id ORDER BY u.o) AS criteria,
              ARRAY(SELECT p.name_en FROM squad_spin_players p WHERE p.id = ANY(l.answer_ids) ORDER BY p.peak_value_eur DESC NULLS LAST) AS answers
@@ -558,10 +559,10 @@ const goals: ShelfDef = {
              count(*) FILTER (WHERE status <> 'published')::int AS off, count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM goal_choreographies GROUP BY 1, 2, 3`;
     return groupsOf(rows).sort(byStock);
   },
-  items: async (_game, { group, page }) => {
+  items: async (_game, { group, page, ids }) => {
     const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; total: number }>>`
       SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, count(*) OVER ()::int AS total FROM goal_choreographies
-       WHERE ${group ? sql`status = ${group}` : sql`true`} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+       WHERE ${group ? sql`status = ${group}` : sql`true`} ${only(sql`id::text`, ids)} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({

@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
-import { kickoffItem, SHELVES, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, SHELF_PAGE, SHELVES, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -34,6 +34,20 @@ const homeOf = (game: string) => SAME_AS[game] ?? game;
 const titleOf = (s: string) => s.trim().slice(0, TITLE);
 /** Pure: all that was read of an item. With other clues, options or another right answer it is a new thing to read. */
 export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, 40).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
+/** What is asked now: fixed pieces of SQL, one per list that is kept in a table. */
+const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
+  kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
+  room: `SELECT game || ':' || item_id FROM room_pool WHERE game <> 'zone_match' AND enabled`,
+  duel: `SELECT game || ':' || item_id FROM duel_pool WHERE enabled`,
+  bank: `SELECT id::text FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+  types: `SELECT id::text FROM questions WHERE type <> 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+  partner: `SELECT p.question_id::text FROM partner_content_pool p JOIN questions q ON q.id = p.question_id AND q.status = 'published' WHERE p.active`,
+  sky: `SELECT id::text FROM sky_shot_questions WHERE status = 'ready'`,
+  cards: `SELECT id::text FROM player_clue_cards WHERE status = 'published'`,
+  spins: `SELECT id::text FROM squad_spin_combos WHERE active`,
+  goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
+};
+const KEPT_IN_TABLES = Object.keys(IN_GAME);
 const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
@@ -129,19 +143,6 @@ export const qualityReader = {
 
   /** What left a game is not counted there any more, and is again if it comes back. Days are left alone: a played day was asked. */
   async markGone(): Promise<number> {
-    // Fixed pieces of SQL, one per list that is kept in a table.
-    const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
-      kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
-      room: `SELECT game || ':' || item_id FROM room_pool WHERE game <> 'zone_match' AND enabled`,
-      duel: `SELECT game || ':' || item_id FROM duel_pool WHERE enabled`,
-      bank: `SELECT id::text FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
-      types: `SELECT id::text FROM questions WHERE type <> 'mcq_single' AND status = 'published' AND visibility = 'public'`,
-      partner: `SELECT question_id::text FROM partner_content_pool WHERE active`,
-      sky: `SELECT id::text FROM sky_shot_questions WHERE status = 'ready'`,
-      cards: `SELECT id::text FROM player_clue_cards WHERE status = 'published'`,
-      spins: `SELECT id::text FROM squad_spin_combos WHERE active`,
-      goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
-    };
     let changed = 0;
     for (const [shelf, live] of Object.entries(IN_GAME)) {
       changed += (await sql.unsafe(`
@@ -149,6 +150,26 @@ export const qualityReader = {
         UPDATE harness.quality_readings q SET gone = n.gone FROM now n WHERE q.shelf = $1 AND q.game = n.game AND q.item_id = n.item_id AND q.gone <> n.gone`, [shelf])).count;
     }
     return changed;
+  },
+
+  /**
+   * What was called weak or untrue and has been corrected since: that word was about words nobody is asked any more, so
+   * it goes, and the question is new to the reader. (A good one that changed is found when its page is read.)
+   */
+  async dropOld(): Promise<number> {
+    let dropped = 0;
+    const rows = await sql<Array<{ game: string; shelf: ShelfKey; item_id: string; title: string; lines: ShelfItem['lines'] }>>`
+      SELECT game, shelf, item_id, title, lines FROM harness.quality_readings WHERE NOT gone AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
+    for (let i = 0; i < rows.length;) {
+      const { game, shelf } = rows[i]!;
+      const part = rows.slice(i, i + SHELF_PAGE).filter((r) => r.game === game && r.shelf === shelf);
+      i += part.length;
+      const def: ShelfDef = SHELVES[shelf];
+      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, readWords(x)]));
+      const old = part.filter((r) => now.has(r.item_id) && now.get(r.item_id) !== readWords(r)).map((r) => r.item_id);
+      if (old.length) dropped += (await sql`DELETE FROM harness.quality_readings WHERE game = ${game} AND shelf = ${shelf} AND item_id = ANY(${old}::text[])`).count;
+    }
+    return dropped;
   },
 
   /** The page with the reader's word at each item it has read as it is now. Without it the page still opens. */
@@ -178,6 +199,7 @@ export const qualityReader = {
     if (Date.now() - lookedForGone > REST_HOURS * 3_600_000) {
       lookedForGone = Date.now();
       await qualityReader.markGone().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what left the games'));
+      await qualityReader.dropOld().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what was corrected'));
     }
     const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
       SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;

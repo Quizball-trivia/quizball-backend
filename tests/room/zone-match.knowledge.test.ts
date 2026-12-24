@@ -83,6 +83,12 @@ describe('what a computer player knows', () => {
       expect(Math.max(...old)).toBeLessThan(1995);
     });
 
+    it('a year still to come is a year too', () => {
+      const typed = guesses(2030, 'In which year will the Moon Cup be on the far side?');
+      expect(Math.min(...typed)).toBeGreaterThan(2020);
+      expect(Math.max(...typed)).toBeLessThan(2040);
+    });
+
     it('a World Cup year is a year with a World Cup', () => {
       const typed = new Set(guesses(2006, 'In which year did an invented country win the World Cup?'));
       expect([...typed].every((year) => (year - 1930) % 4 === 0 && year <= 2026)).toBe(true);

@@ -175,6 +175,24 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     vi.useRealTimers();
   });
 
+  it('forgets what was said of a question that was corrected, and only that', async () => {
+    await card('vexor');
+    await card('pell');
+    const said = (id: string, metres: string, verdict = 'good', doubt = '') => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('aproximado', 'room', ${`aproximado:${id}`}, ${`How tall is ${id}?`}, ${db.sql.json([{ mark: 'right', text: metres }])}, ${verdict}, ${doubt}, 'm')`;
+    await said('vexor', '11 m', 'good', 'He is 12 m');
+    await said('pell', '12 m', 'bad');
+    await said('gone', '9 m', 'bad');
+    expect(await qualityReader.dropOld()).toBe(1);
+    expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['aproximado:gone', 'aproximado:pell']);
+  });
+
+  it('asks every list kept in a table for some of its questions by name', async () => {
+    const id = '00000000-0000-4000-8000-00000000000f';
+    for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {
+      expect(await SHELVES[shelf].items(game, { page: 0, ids: [id] }), shelf).toEqual({ total: 0, items: [] });
+    }
+  });
+
   it('lists what was said, the untrue first, and a mark made there counts at the question itself', async () => {
     await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, reasons, doubt, model) VALUES ('ranked', 'bank', 'q1', 'Which moon is green?', 'good', '{}', 'It is blue', 'm'), ('ranked', 'bank', 'q2', 'Which moon is old?', 'bad', '{too obvious}', '', 'm')`;
     expect((await SHELVES.judged.groups('friendly')).map((g) => [g.key, g.live])).toEqual([['doubt', 1], ['bad', 1], ['good', 1]]);

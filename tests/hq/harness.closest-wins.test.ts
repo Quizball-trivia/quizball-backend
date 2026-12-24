@@ -8,7 +8,7 @@ vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<objec
 const url = process.env.CLOSEST_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { asksTheSame, closestKind, closestRow, closestWins, MOST_LEAVING } = await import('../../src/modules/harness/harness.closest-wins.js');
+const { asksTheSame, closestKind, closestRow, closestWins } = await import('../../src/modules/harness/harness.closest-wins.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 
 // Invented moons and players only: the repository is public.
@@ -35,6 +35,12 @@ describe('which number questions suit the game', () => {
     expect(kind('What did Vexor Dru wear?', '', 39, 'shirt_number')).toBeNull();
     expect(kind('In which minute did Vexor Dru score?', 'min', 88)).toBeNull();
     expect(kind('How far is it to the Moon Stadium?', 'km', 88)).toBeNull();
+    // Neither a transfer fee nor a market value, a free transfer, a year of birth, and a crowd that looks like a year.
+    expect(kind('How much did the Moon Stadium cost?', '€M', 340)).toBeNull();
+    expect(kind('For how much did Vexor Dru join Moon Rovers?', '€M', 0, 'transfer_fee')).toBeNull();
+    expect(kind('In which year was Vexor Dru born?', '', 1987)).toBeNull();
+    expect(kind('What was the attendance at the first Moon World Cup final?', '', 1950)).toBe('count');
+    expect(kind('Which Moon World Cup did Vexor Dru win?', '', 2014)).toBe('year');
   });
 
   it('makes a round the game accepts, a year without a unit too; a question too long for the card stays out', () => {
@@ -55,20 +61,28 @@ describe('which number questions suit the game', () => {
 
 describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
   const rule = (on: boolean) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('closest_wins.kick_off', ${db.sql.json(on)}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
-  const kickOff = async (q: ReturnType<typeof number>, read: { verdict?: string; doubt?: string; title?: string } | null = {}) => {
-    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${q.item_id}, ${q.difficulty}, ${`fp-${q.item_id}`}, ${db.sql.json(q.payload as never)}, ARRAY['stat'])`;
-    if (read) await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, doubt, model) VALUES ('zone-match', 'kickoff', ${q.item_id}, ${read.title ?? q.payload.prompt.en!}, ${read.verdict ?? 'good'}, ${read.doubt ?? ''}, 'm')`;
+  const MOON = '00000000-0000-4000-8000-0000000000aa';
+  const linesOf = (q: { payload: ReturnType<typeof payload> }) => [{ text: `${q.payload.value} ${q.payload.unit.en}`.trim(), mark: 'right' }];
+  const read = (q: ReturnType<typeof number>, r: { verdict?: string; doubt?: string; title?: string } = {}) => db.sql`
+    INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('zone-match', 'kickoff', ${q.item_id}, ${r.title ?? q.payload.prompt.en!}, ${db.sql.json(linesOf(q))}, ${r.verdict ?? 'good'}, ${r.doubt ?? ''}, 'm')
+    ON CONFLICT (game, shelf, item_id) DO UPDATE SET title = excluded.title, lines = excluded.lines, verdict = excluded.verdict, doubt = excluded.doubt`;
+  const kickOff = async (q: ReturnType<typeof number>, r: Parameters<typeof read>[1] | null = {}) => {
+    const p = { category: { id: MOON }, ...q.payload };
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${q.item_id}, ${q.difficulty}, ${`fp-${q.item_id}`}, ${db.sql.json(p as never)}, ARRAY['stat'])`;
+    if (r) await read(q, r);
   };
+  const setValue = (item: string, value: number) => db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{value}', ${db.sql.json(value)}) WHERE item_id = ${item}`;
   const here = async () => new Map((await db.sql<Array<{ item_id: string; enabled: boolean; value: number }>>`SELECT item_id, enabled, (payload ->> 'value')::float AS value FROM room_pool WHERE game = 'aproximado'`).map((r) => [r.item_id, r]));
   const live = async () => [...(await here()).values()].filter((r) => r.enabled).map((r) => r.item_id).sort();
-  const markBad = (game: string, item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES (${game}, 'x', ${item}, 'bad', 't', 'Tess', ${'00000000-0000-4000-8000-000000000001'})`;
+  const markBad = (game: string, item: string, q: ReturnType<typeof number>) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, lines, member, member_id) VALUES (${game}, 'x', ${item}, 'bad', ${q.payload.prompt.en!}, ${db.sql.json(linesOf(q))}, 'Tess', ${'00000000-0000-4000-8000-000000000001'})`;
 
   beforeAll(() => { db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never }); });
   const clean = async () => {
     await db.sql`DELETE FROM room_pool WHERE game IN ('aproximado', 'zone_match')`;
     await db.sql`DELETE FROM harness.quality_readings`;
     await db.sql`DELETE FROM harness.content_marks`;
-    await db.sql`DELETE FROM categories WHERE slug = 'moon-only'`;
+    await db.sql`DELETE FROM categories WHERE slug IN ('moon-only', 'moon')`;
+    await db.sql`INSERT INTO categories (id, slug, name) VALUES (${MOON}, 'moon', ${db.sql.json({ en: 'Moon' })})`;
   };
   afterAll(async () => { if (!db.sql) return; await rule(false); await clean(); await db.sql.end(); });
   beforeEach(clean);
@@ -81,10 +95,15 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await kickOff(number('04', 'How tall is Kir Pell?', 'cm', 182), { doubt: 'He is taller' });
     await kickOff(number('05', 'How tall is Dro Pell?', 'cm', 183), { title: 'How big is Dro Pell?' });
     await kickOff(number('06', 'How tall is Ner Pell?', 'cm', 185), null);
-    await kickOff(number('07', 'How tall is Tal Pell?', 'cm', 186)); await markBad('zone-match', 'zs-07');
-    await kickOff(number('08', 'How tall is Sul Pell?', 'cm', 187)); await markBad('aproximado', 'aproximado:cw-08');
+    const [a, b] = [number('07', 'How tall is Tal Pell?', 'cm', 186), number('08', 'How tall is Sul Pell?', 'cm', 187)];
+    await kickOff(a); await markBad('zone-match', 'zs-07', a);
+    await kickOff(b); await markBad('aproximado', 'aproximado:cw-08', b);
     await kickOff(number('09', 'How tall is Mor Pell?', 'cm', 188, { category: { id: only!.id } }));
     await kickOff(number('10', 'How tall is Bex Korr?', 'cm', 189));
+    await kickOff(number('11', 'How tall is Oth Pell?', 'cm', 190, { category: null }));
+    // A loaded one a person switched off must not come back in Kick Off's words.
+    await kickOff(number('12', 'How tall is Zed Korr?', 'cm', 191));
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('aproximado', 'ap-2', 'easy', 'f2', ${db.sql.json({ ...payload('Height: Zed Korr?', 'cm', 191), kind: 'height' } as never)}, false)`;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('aproximado', 'ap-1', 'easy', 'f1', ${db.sql.json({ ...payload('Height: Bex Korr?', 'cm', 189), kind: 'height' } as never)})`;
 
     expect(await closestWins.sync()).toEqual({ added: 2, changed: 0, back: 0, left: 0, kept: 0 });
@@ -105,7 +124,8 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await kickOff(number('03', 'How tall is Kir Pell?', 'cm', 182));
     await closestWins.sync();
     await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = 'cw-03'`;
-    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{value}', '185') WHERE item_id = 'zs-01'`;
+    await setValue('zs-01', 185);
+    await read(number('01', 'How tall is Vexor Dru?', 'cm', 185));
     await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = 'zs-02'`;
     expect(await closestWins.sync()).toEqual({ added: 0, changed: 1, back: 0, left: 1, kept: 1 });
     expect(await live()).toEqual(['cw-01']);
@@ -115,16 +135,40 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await live()).toEqual(['cw-01', 'cw-02']);
   });
 
-  it('lets nothing go when nearly everything is gone at once', async () => {
-    const many = MOST_LEAVING.few + 5;
-    for (let i = 0; i < many; i += 1) await kickOff(number(String(100 + i), `How tall is Vexor${'abcdefghijklmnopqrstuvwxyz'[i]} Dru?`, 'cm', 170 + i));
-    expect(await closestWins.sync()).toMatchObject({ added: many });
-    await db.sql`UPDATE harness.quality_readings SET verdict = 'bad' WHERE shelf = 'kickoff'`;
-    expect(await closestWins.sync()).toMatchObject({ left: 0 });
-    expect(await live()).toHaveLength(many);
-    // A few less is ordinary.
-    await db.sql`UPDATE harness.quality_readings SET verdict = 'good' WHERE shelf = 'kickoff' AND item_id > 'zs-104'`;
-    expect(await closestWins.sync()).toMatchObject({ left: 5, kept: many - 5 });
+  it('lets a corrected number go until somebody read it, and does not call it good', async () => {
+    await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
+    await closestWins.sync();
+    await setValue('zs-01', 148);
+    expect(await closestWins.sync()).toMatchObject({ left: 1, kept: 0 });
+    expect(await live()).toEqual([]);
+    await read(number('01', 'How tall is Vexor Dru?', 'cm', 148));
+    expect(await closestWins.sync()).toMatchObject({ back: 1 });
+    expect((await here()).get('cw-01')!.value).toBe(148);
+    expect(await db.sql`SELECT lines FROM harness.quality_readings WHERE game = 'aproximado'`).toEqual([{ lines: [{ text: '148 cm', mark: 'right' }] }]);
+  });
+
+  it('keeps out what a person called bad, also when the mark is settled, until it reads otherwise', async () => {
+    const q = number('01', 'How tall is Vexor Dru?', 'cm', 184);
+    await kickOff(q);
+    await closestWins.sync();
+    await markBad('aproximado', 'aproximado:cw-01', q);
+    expect(await closestWins.sync()).toMatchObject({ left: 1 });
+    await db.sql`UPDATE harness.content_marks SET settled_at = now(), settled_by = 'Tess'`;
+    expect(await closestWins.sync()).toMatchObject({ back: 0, added: 0 });
+    expect(await live()).toEqual([]);
+    await setValue('zs-01', 185);
+    await read(number('01', 'How tall is Vexor Dru?', 'cm', 185));
+    expect(await closestWins.sync()).toMatchObject({ back: 1 });
+  });
+
+  it('loses nothing when the words of the judge are gone, and lets go however many are wrong', async () => {
+    const all = Array.from({ length: 30 }, (_, i) => number(String(100 + i), `How tall is Vexor${'abcdefghijklmnopqrstuvwxyzABCD'[i]} Dru?`, 'cm', 170 + i));
+    for (const q of all) await kickOff(q);
+    expect(await closestWins.sync()).toMatchObject({ added: 30 });
+    await db.sql`DELETE FROM harness.quality_readings`;
+    expect(await closestWins.sync()).toMatchObject({ left: 0, kept: 30 });
+    await db.sql`UPDATE room_pool SET enabled = false WHERE game = 'zone_match' AND item_id < 'zs-125'`;
+    expect(await closestWins.sync()).toMatchObject({ left: 25, kept: 5 });
   });
 
   it('works only with its switch on, and rests between rounds', async () => {
@@ -137,5 +181,12 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await closestWins.runDue(now)).toMatchObject({ added: 1 });
     expect(await closestWins.runDue(now + 3_600_000)).toBeNull();
     expect(await closestWins.runDue(now + 7 * 3_600_000)).toMatchObject({ added: 0, kept: 1 });
+    // Off: they leave the game at once, what a person loaded stays, and on again they are back.
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('aproximado', 'ap-1', 'easy', 'f1', ${db.sql.json({ ...payload('Height: Bex Korr?', 'cm', 189), kind: 'height' } as never)})`;
+    await rule(false);
+    expect(await closestWins.runDue(now + 8 * 3_600_000)).toBeNull();
+    expect(await live()).toEqual(['ap-1']);
+    await rule(true);
+    expect(await closestWins.runDue(now + 8 * 3_600_000)).toMatchObject({ back: 1 });
   });
 });

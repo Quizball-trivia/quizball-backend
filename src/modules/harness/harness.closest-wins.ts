@@ -1,20 +1,19 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { aproximadoItemSchema, type AproximadoItem } from '../room/room.types.js';
-import { poolItem } from './harness.game-shelves.js';
+import { kickoffItem, poolItem, type ShelfItem } from './harness.game-shelves.js';
+import { readWords } from './harness.quality.js';
 
 // Closest Wins takes the number questions of Kick Off that also suit it. They were answered blind by two checkers and
 // read by the judge of quality before, so nothing is written or checked again here: this only decides which of them
-// make a good round of "the closest wins", and keeps the copies the same as their originals. One that leaves Kick Off
-// leaves here too. Off until its switch is on; questions a person loaded are never touched.
+// make a good round of "the closest wins", and keeps the copies the same as their originals. One that is no longer
+// right in Kick Off leaves here too, and with the switch off all of them leave. Questions a person loaded are never touched.
 
 const TAG = 'kick-off';
 /** Switched off by this code, so it may come back by it. One a person switched off stays off. */
 const LEFT = 'left';
 /** Below this most people type the exact number, and the closest wins nothing. */
 const LEAST = 8;
-/** Copies leave when their originals do. Many at once is a fault somewhere, not a decision: then nothing leaves. */
-export const MOST_LEAVING = { share: 0.2, few: 20 } as const;
 /** Kick Off's numbers change slowly, and every round reads all of them. */
 const REST_MS = 6 * 3_600_000;
 
@@ -28,8 +27,10 @@ export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['p
   const asked = prompt.en ?? '';
   const measure = unit.en ?? '';
   // Numbers nobody can come close to by thinking: there is no "nearly" in a shirt number or a minute.
-  if (kind === 'shirt_number' || kind === 'goal_minute' || /\b(shirt|squad|jersey) number\b|\b(which|what) minute\b|\bhow old\b/i.test(asked)) return null;
-  if (measure === '€M') return kind === 'peak_value' || /\bvalue\b/i.test(asked) ? 'value' : 'fee';
+  if (kind === 'shirt_number' || kind === 'goal_minute' || /\b(shirt|squad|jersey) number\b|\b(which|what) minute\b|\bhow old\b|\b(born|birth)\b/i.test(asked)) return null;
+  if (value <= 0) return null;
+  // The game says "Transfer fee" or "Market value" over it: what a stadium cost is neither.
+  if (measure === '€M') return kind === 'peak_value' || /\bmarket value\b/i.test(asked) ? 'value' : kind === 'transfer_fee' || /\b(transfer|join|sign|move)(s|ed|ing)?\b/i.test(asked) ? 'fee' : null;
   if (measure === 'cm') return 'height';
   if (value < LEAST) return null;
   if (measure === 'goals') return 'goals';
@@ -37,7 +38,8 @@ export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['p
   if (measure === 'matches') return kind.startsWith('stadium_') ? 'count' : 'apps';
   if (measure === 'points') return 'points';
   if (measure !== '') return null;
-  return Number.isInteger(value) && value >= 1850 && value <= 2100 && !/\bhow (many|much)\b/i.test(asked) ? 'year' : 'count';
+  const asksYear = /\b(year|when|world cup|tournament|season|edition)\b/i.test(asked) && !/\bhow (many|much)\b|\b(attendance|crowd|capacity|spectators|people|fans)\b/i.test(asked);
+  return asksYear && Number.isInteger(value) && value >= 1850 && value <= 2100 ? 'year' : 'count';
 }
 
 /** Pure: Kick Off's question as a round of Closest Wins. */
@@ -64,34 +66,54 @@ export function asksTheSame(loaded: Pick<AproximadoItem, 'kind' | 'value' | 'pro
   return about.length > 0 && about.every((w) => here.has(w));
 }
 
+interface Original extends KickOffNumber { enabled: boolean; created_at: Date; title: string | null; lines: ShelfItem['lines'] | null; verdict: string | null; doubt: string | null }
+interface Marked { game: string; item_id: string; title: string; lines: ShelfItem['lines'] }
+const asItem = (r: ClosestRow): ShelfItem => poolItem({ game: 'aproximado', item_id: r.item_id, difficulty: r.difficulty, enabled: true, payload: r.payload, tags: [TAG], created_at: new Date(), total: 1 }, null);
+
+/**
+ * Pure: what the judge and the team say of a question as it reads now. `good`: it may be asked here. `no`: it may not.
+ * `unsaid`: nobody read these words and this number yet: it does not come in, and one that is in and has not changed stays.
+ */
+export function wordOn(q: Original, copy: ClosestRow, bad: readonly Marked[]): 'good' | 'no' | 'unsaid' {
+  const [here, there] = [readWords(asItem(copy)), readWords(kickoffItem(q))];
+  // Settling a mark says somebody dealt with it, not that these words are good: only other words or another number are.
+  if (bad.some((m) => (m.game === 'aproximado' ? m.item_id === `aproximado:${copy.item_id}` && readWords(m) === here : m.item_id === q.item_id && readWords(m) === there))) return 'no';
+  if (q.verdict === null || readWords({ title: q.title ?? '', lines: q.lines ?? [] }) !== there) return 'unsaid';
+  return q.verdict === 'good' && q.doubt === '' ? 'good' : 'no';
+}
+
 let last = 0;
 export interface Taken { added: number; changed: number; back: number; left: number; kept: number }
 
 export const closestWins = {
-  /** One round: what is new comes in, what changed is changed, what left Kick Off leaves. */
+  /** One round: what is new comes in, what changed is changed, what is no longer good in Kick Off leaves. */
   async sync(): Promise<Taken | null> {
     return sql.begin(async (t) => {
       const tx = t as unknown as typeof sql;
-      const [lock] = await tx<Array<{ mine: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness_closest_wins')) AS mine`;
-      if (!lock!.mine) return null;
-      // Good as it stands now, nothing doubted, no "bad" of a person on it in either game, and not kept for one country.
-      const source = await tx<KickOffNumber[]>`
-        SELECT p.item_id, p.difficulty, p.payload FROM room_pool p
-          JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = p.item_id
-           AND r.verdict = 'good' AND r.doubt = '' AND r.title = left(btrim(p.payload -> 'prompt' ->> 'en'), 600)
-         WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat']
-           AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.settled_at IS NULL
-             AND ((m.game = 'zone-match' AND m.item_id = p.item_id) OR (m.game = 'aproximado' AND m.item_id = 'aproximado:cw-' || substr(p.item_id, 4))))
-           AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id::text = p.payload -> 'category' ->> 'id' AND c.market_only)
-         ORDER BY p.item_id`;
-      const loaded = await tx<Array<{ payload: AproximadoItem }>>`SELECT payload FROM room_pool WHERE game = 'aproximado' AND enabled AND NOT tags @> ARRAY[${TAG}]`;
-      const rows = source.flatMap((q) => closestRow(q) ?? []).filter((r) => !loaded.some((l) => asksTheSame(l.payload, r.payload)));
-      const wanted = rows.map((r) => r.item_id);
-      const [live] = await tx<Array<{ n: number; leaving: number }>>`
-        SELECT count(*)::int AS n, count(*) FILTER (WHERE item_id <> ALL(${wanted}::text[]))::int AS leaving FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`;
-      const tooMany = live!.leaving > Math.max(MOST_LEAVING.few, live!.n * MOST_LEAVING.share);
-      if (tooMany) logger.error({ live: live!.n, leaving: live!.leaving }, 'Closest Wins: too many of Kick Off’s questions gone at once, none taken out');
-      const out: Taken = { added: 0, changed: 0, back: 0, left: 0, kept: live!.n - live!.leaving };
+      if (!(await alone(tx))) return null;
+      // In a category players of every country can get, and in the game.
+      const source = await tx<Original[]>`
+        SELECT p.item_id, p.difficulty, p.payload, p.enabled, p.created_at, r.title, r.lines, r.verdict, r.doubt FROM room_pool p
+          JOIN categories c ON c.id::text = p.payload -> 'category' ->> 'id' AND NOT c.market_only
+          LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = p.item_id
+         WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] ORDER BY p.item_id`;
+      const bad = await tx<Marked[]>`SELECT game, item_id, title, lines FROM harness.content_marks WHERE mark = 'bad' AND (game = 'zone-match' OR (game = 'aproximado' AND item_id LIKE 'aproximado:cw-%'))`;
+      // One a person switched off counts too: it must not come back in Kick Off's words.
+      const loaded = await tx<Array<{ payload: AproximadoItem }>>`SELECT payload FROM room_pool WHERE game = 'aproximado' AND NOT tags @> ARRAY[${TAG}]`;
+      const live = new Map((await tx<Array<{ item_id: string; difficulty: string; payload: AproximadoItem }>>`
+        SELECT item_id, difficulty, payload FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`).map((r) => [r.item_id, r]));
+      const rows: ClosestRow[] = [];
+      const stays = new Set<string>();
+      for (const q of source) {
+        const row = closestRow(q);
+        if (!row || loaded.some((l) => asksTheSame(l.payload, row.payload))) continue;
+        const word = wordOn(q, row, bad);
+        const now = live.get(row.item_id);
+        if (word === 'good') rows.push(row);
+        if (word === 'good' || (word === 'unsaid' && now && readWords(asItem({ ...row, ...now })) === readWords(asItem(row)))) stays.add(row.item_id);
+      }
+      const leaving = [...live.keys()].filter((id) => !stays.has(id));
+      const out: Taken = { added: 0, changed: 0, back: 0, left: 0, kept: live.size - leaving.length };
       for (let i = 0; i < rows.length; i += 200) {
         const part = rows.slice(i, i + 200);
         const done = await tx<Array<{ item_id: string; was: string }>>`
@@ -106,17 +128,30 @@ export const closestWins = {
         for (const d of done) out[d.was === 'new' ? 'added' : d.was === 'on' ? 'changed' : 'back'] += 1;
         await keepWord(tx, part.filter((r) => done.some((d) => d.item_id === r.item_id)));
       }
-      if (live!.leaving && !tooMany) {
-        out.left = (await tx`UPDATE room_pool SET enabled = false, tags = ARRAY[${TAG}, ${LEFT}], updated_at = now() WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}] AND item_id <> ALL(${wanted}::text[])`).count;
-      }
+      out.left = await takeOut(tx, leaving);
       return out;
     }) as Promise<Taken | null>;
+  },
+
+  /** With the switch off none of them is asked. They wait, and come back with the switch. */
+  async allOut(): Promise<number> {
+    return sql.begin(async (t) => {
+      const tx = t as unknown as typeof sql;
+      if (!(await alone(tx))) return 0;
+      const live = await tx<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`;
+      return takeOut(tx, live.map((r) => r.item_id));
+    }) as Promise<number>;
   },
 
   /** The loop's round. */
   async runDue(now = Date.now()): Promise<Taken | null> {
     const [rules] = await sql<Array<{ on: boolean }>>`SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'closest_wins.kick_off'), false) AS on`;
-    if (!rules?.on) { last = 0; return null; }
+    if (!rules?.on) {
+      last = 0;
+      const left = await closestWins.allOut();
+      if (left > 0) logger.info({ left }, 'Closest Wins gave Kick Off’s number questions back');
+      return null;
+    }
     if (now - last < REST_MS) return null;
     const taken = await closestWins.sync();
     if (taken) last = now;
@@ -125,18 +160,30 @@ export const closestWins = {
   },
 };
 
+async function alone(tx: typeof sql): Promise<boolean> {
+  const [lock] = await tx<Array<{ mine: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness_closest_wins')) AS mine`;
+  return lock!.mine;
+}
+
+async function takeOut(tx: typeof sql, ids: readonly string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  return (await tx`UPDATE room_pool SET enabled = false, tags = ARRAY[${TAG}, ${LEFT}], updated_at = now() WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}] AND item_id = ANY(${[...ids]}::text[])`).count;
+}
+
 /** What the judge said of the original stands at the copy too, so HQ shows it and nobody pays to read it twice. */
 async function keepWord(tx: typeof sql, rows: readonly ClosestRow[]): Promise<void> {
   if (rows.length === 0) return;
   const said = rows.map((r) => {
-    const item = poolItem({ game: 'aproximado', item_id: r.item_id, difficulty: r.difficulty, enabled: true, payload: r.payload, tags: [TAG], created_at: new Date(), total: 1 }, null);
+    const item = asItem(r);
     return { from: `zs-${r.item_id.slice(3)}`, item_id: item.id, item_group: r.difficulty, title: item.title.trim().slice(0, 600), lines: item.lines, tags: item.tags, made_by: item.madeBy };
   });
+  // A later word on the same question, read here, stands.
   await tx`
-    INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, model, read_at)
+    INSERT INTO harness.quality_readings AS q (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, model, read_at)
     SELECT 'aproximado', 'room', s.item_id, s.item_group, s.title, s.lines, s.tags, s.made_by, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.model, r.read_at
       FROM jsonb_to_recordset(${tx.json(said as never)}::jsonb) AS s("from" text, item_id text, item_group text, title text, lines jsonb, tags text[], made_by text)
       JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = s."from"
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
-      verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = excluded.read_at, gone = false`;
+      verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = excluded.read_at, gone = false
+     WHERE (q.title, q.lines) IS DISTINCT FROM (excluded.title, excluded.lines) OR q.read_at <= excluded.read_at`;
 }

@@ -374,7 +374,8 @@ function withoutBorrowedSpellings(
 
 /**
  * Several footballers right for the cell answer to the typed name (a surname two qualifying players share): every one of
- * them is right, so the best known (the cell's answer order) is credited, as Squad Spin does. Only while none of them
+ * them is right, so the best known is credited, as Squad Spin does: a well-known one whose whole name it is, then by
+ * `renown`, then in the cell's answer order (alone, that order says little: most footballers rank the same). Only while none of them
  * is used yet: once one is, the name may well mean that one again, and the player is asked for more (free) instead
  * of being handed the other.
  */
@@ -385,6 +386,7 @@ function classifyCandidates(input: {
   normalizedInput: string;
   method: Method;
   players: readonly FootballGridPlayerNameRecord[];
+  renown?: ReadonlyMap<string, number>;
 }): FootballGridResolvedAnswer {
   // One record per player, a published alias (it has an id) over a name form or a universe name.
   const byPlayer = new Map<string, FootballGridAliasRecord>();
@@ -393,7 +395,20 @@ function classifyCandidates(input: {
     const kept = byPlayer.get(alias.playerId);
     if (!kept || (!kept.id && alias.id)) byPlayer.set(alias.playerId, alias);
   }
-  const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
+  const { renown } = input;
+  const inCellOrder = (a: string, b: string): number => input.validRank.get(a)! - input.validRank.get(b)!;
+  const standing = new Map<string, number>();
+  if (renown && byPlayer.size > 1) {
+    const typed = footballGridMatchKey(input.normalizedInput);
+    for (const player of input.players) {
+      if (!byPlayer.has(player.playerId)) continue;
+      const known = renown.get(player.playerId) ?? 0;
+      standing.set(player.playerId, known > LITTLE_KNOWN && ownNames(player).includes(typed) ? Infinity : known);
+    }
+  }
+  const standingOf = (id: string): number => standing.get(id) ?? 0;
+  const cellCandidates = [...byPlayer.values()].sort((a, b) => (standingOf(a.playerId) === standingOf(b.playerId)
+    ? inCellOrder(a.playerId, b.playerId) : standingOf(b.playerId) - standingOf(a.playerId)));
 
   if (cellCandidates.length === 0) {
     const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
@@ -473,7 +488,7 @@ export function resolveFootballGridAnswer(input: {
   ];
   const players = input.boardPlayerNames ?? input.validPlayerNames;
   const classify = (candidates: FootballGridAliasRecord[], method: Method) =>
-    classifyCandidates({ candidates, validRank, usedPlayerIds, normalizedInput, method, players });
+    classifyCandidates({ candidates, validRank, usedPlayerIds, normalizedInput, method, players, renown: input.renown });
 
   // Exact identity first, then keyboard-folded variants (Turkish ı, ß, ø, æ, ł…): a weaker fidelity never reinterprets
   // a stronger one. At each fidelity the board's aliases, the board players' name forms and the universe's footballers
@@ -558,7 +573,7 @@ export function resolveFootballGridAnswer(input: {
       .map((shortened) => resolveFootballGridAnswer({ ...input, submittedText: shortened, exactOnly: true }))
       .filter((reread) => reread.diagnostics.reason !== 'no_matching_alias');
     // The readings are read together, as one: a used and an unused right answer between them is ambiguous, as for a
-    // shared name; otherwise the best-known right answer (validPlayerIds order) wins, as everywhere.
+    // shared name; otherwise the best-known right answer wins, as everywhere.
     const mixed = rereads.find((candidate) => candidate.outcome === 'ambiguous')
       ?? (rereads.some((candidate) => candidate.outcome === 'already_used') && rereads.some((candidate) => candidate.outcome === 'correct')
         ? { outcome: 'ambiguous' as const, playerId: null, aliasId: null, normalizedInput,
@@ -566,7 +581,8 @@ export function resolveFootballGridAnswer(input: {
         : undefined);
     if (mixed) return { ...mixed, normalizedInput };
     const correct = rereads.filter((candidate) => candidate.outcome === 'correct')
-      .sort((a, b) => (validRank.get(a.playerId!) ?? Infinity) - (validRank.get(b.playerId!) ?? Infinity));
+      .sort((a, b) => (input.renown?.get(b.playerId!) ?? 0) - (input.renown?.get(a.playerId!) ?? 0)
+        || (validRank.get(a.playerId!) ?? Infinity) - (validRank.get(b.playerId!) ?? Infinity));
     // Failing that, a right answer already played names the cell's player better than a reading outside the cell.
     const reread = correct[0] ?? rereads.find((candidate) => candidate.outcome === 'already_used') ?? rereads[0];
     if (reread) return { ...reread, normalizedInput };

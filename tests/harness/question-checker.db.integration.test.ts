@@ -507,7 +507,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await correct(2, T('Who won moon final 2?'));
       expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/another live question has the same words/);
       expect((await questionChecker.putBack(ids[1]!, 'Ada')).left).toMatch(/another category/);
-      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/number question/);
+      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/^it stays off in Kick Off: the number question/);
       expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ANY(${[...pool, zs]}::text[])`).map((r) => r.enabled)).toEqual([false, false, false]);
       // Only the first can still come back: the others wait for nobody.
       expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[0], partly: true }]);
@@ -518,6 +518,24 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await correct(0, T('Who lost moon final 0?'));
       expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
       expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' } } });
+      await repairer('active');
+    });
+
+    it('promises nothing about a number question, and gives a copy the whole text where a mixed one would leave a language out', async () => {
+      const [{ zs }] = await db.sql<Array<{ zs: string }>>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${ids[0]!}::text, 'UTF8')), 'hex'), 16) AS zs`;
+      await whole(0, { id: zs });
+      const pool = await whole(1);
+      // Its club names are in Latin letters in Georgian, all four: a name may be.
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o) => ({ ...T(o), ka: o })))}) WHERE item_id = ${pool}`;
+      await repairer('paused');
+      await off(ids.slice(0, 2));
+      await correct(0, { en: 'Who won moon final 0?' });
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/The checkers read it again; it stays off in Kick Off: the number question was made from the old text$/);
+      expect((await questionChecker.status()).doubts).toEqual([]);
+      const options = OPTIONS.map((o, n) => (n === 2 ? { ...T('Rocket Rovers'), ka: 'რაკეტა როვერსი' } : T(o)));
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(options.map((text, n) => ({ id: String(n), text, is_correct: n === 1 })))}) WHERE question_id = ${ids[1]!}::uuid`;
+      expect(await questionChecker.putBack(ids[1]!, 'Ada')).toEqual({ id: ids[1], left: null });
+      expect(await copyOf(pool)).toMatchObject({ enabled: true, payload: { options } });
       await repairer('active');
     });
 

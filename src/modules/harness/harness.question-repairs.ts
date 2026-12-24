@@ -216,9 +216,12 @@ export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wordin
   const back: string[] = [];
   const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${itemIds}::text[]) FOR UPDATE`;
   for (const c of copies) {
-    const text = onCopy(c.payload, before, now);
+    const gaps = (t: { prompt: Text; options: Text[] }) => languageGaps({ sentences: [t.prompt], options: t.options }).length > 0;
+    const own = onCopy(c.payload, before, now);
+    // (Its own names beside corrected ones can read as a language left out: then it takes the question's whole text.)
+    const text = gaps(own) ? { prompt: now.prompt, options: now.options } : own;
     const payload = { ...c.payload, ...text, correctIndex: now.correctIndex };
-    if (languageGaps({ sentences: [text.prompt], options: text.options }).length > 0 || !zoneMcqPoolItemSchema.safeParse(payload).success) continue;
+    if (gaps(text) || !zoneMcqPoolItemSchema.safeParse(payload).success) continue;
     const hash = contentHash(payload);
     const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
     if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)} WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }

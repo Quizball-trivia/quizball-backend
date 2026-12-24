@@ -233,8 +233,10 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   // Taken off before and republished by hand in between: what went off with it then still belongs to it.
   const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
-  const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()], category: before?.off_with?.category ?? off.category_id,
-    text: before?.off_with?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
+  // (With no copy still off from then, the copies read as the question does now.)
+  const first = before?.off_with?.pool.length ? before.off_with : null;
+  const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()], category: first?.category ?? off.category_id,
+    text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
   await closeRepair(tx, id, 'The question was published by hand meanwhile, and both checkers turned it down again');
   await tx`UPDATE harness.question_watch SET off_at = now(), off_reason = ${reason.slice(0, 500)}, off_with = ${sql.json(offWith as never)} WHERE question_id = ${id}::uuid`;
@@ -454,10 +456,11 @@ export const questionChecker = {
       }
       const off = pool.filter((item) => copies.some((c) => c.item_id === item && !c.enabled));
       const languages = behind.map((l) => new Intl.DisplayNames(['en'], { type: 'language' }).of(l) ?? l).join(', ');
-      const why = behind.length > 0 ? `the old text is still there in ${languages}. The checkers read it again${off.length > 0 ? '; put it back once more after that and Kick Off plays it too' : ''}`
-        : off.length > 0 ? `it stays off in Kick Off: ${whyOff(off, moved, changed)}` : null;
+      const again = canFollow(off, moved, changed);
+      const stays = off.length > 0 ? `it stays off in Kick Off: ${whyOff(off, moved, changed)}` : null;
+      const why = behind.length === 0 ? stays : `the old text is still there in ${languages}. The checkers read it again${again ? '; put it back once more after that and Kick Off plays it too' : stays ? `; ${stays}` : ''}`;
       if (why) await say(tx, 'warn', `${by} put question ${id} back, but ${why}${off.length > 0 ? ` (${off.join(', ')})` : ''}`);
-      await noteLeft(tx, id, w.off_with, behind.length > 0 || canFollow(off, moved, changed) ? off : []);
+      await noteLeft(tx, id, w.off_with, again ? off : []);
       return why;
     });
     zoneCategoryCatalog.forget();

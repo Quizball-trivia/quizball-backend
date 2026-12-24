@@ -1,10 +1,11 @@
 import { sql } from '../../db/index.js';
+import type { KnownPlatform } from '../../core/client-platform.js';
 import { ConflictError } from '../../core/errors.js';
 import type { Season3Response } from './season3.schemas.js';
 
 type Kind = 'vote' | 'idea';
 export const season3Repo = {
-  async act(userId: string, matchId: string, action: 'claim' | 'dismiss' | 'submit', input?: Season3Response, payload?: object, production=false) {
+  async act(userId: string, matchId: string, action: 'claim' | 'dismiss' | 'submit', input?: Season3Response, payload?: object, production=false, platform: KnownPlatform | null = null) {
     return sql.begin(async transaction => {
       const tx=transaction as unknown as typeof sql;
       await tx`INSERT INTO season3_survey_state(user_id) VALUES(${userId}) ON CONFLICT DO NOTHING`;
@@ -32,9 +33,9 @@ export const season3Repo = {
       if(responses.some(r=>r.kind===kind)) return {kind:null,saved:false};
       if(action==='submit') {
         if(!input || input.kind!==kind) throw new ConflictError('Survey is not assigned for this match');
-        await tx`INSERT INTO season3_survey_responses(user_id,match_id,kind,locale,remove_order,remove_who,idea,email_payload,email_status)
+        await tx`INSERT INTO season3_survey_responses(user_id,match_id,kind,locale,remove_order,remove_who,idea,platform,email_payload,email_status)
           VALUES(${userId},${matchId},${input.kind},${input.locale},${input.kind==='vote'?input.removeOrder:null},
-          ${input.kind==='vote'?input.removeWho:null},${input.kind==='idea'?input.idea:null},${payload?tx.json(payload as never):null},
+          ${input.kind==='vote'?input.removeWho:null},${input.kind==='idea'?input.idea:null},${platform},${payload?tx.json(payload as never):null},
           ${input.kind==='vote'?'not_required':production?'pending':'suppressed'})`;
         return {kind:null,saved:true};
       }

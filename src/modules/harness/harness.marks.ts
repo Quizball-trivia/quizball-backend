@@ -19,7 +19,9 @@ export const MARK_REASONS = {
 } as const;
 type Mark = keyof typeof MARK_REASONS;
 
-const text = (max: number) => z.string().trim().max(max);
+/** Longer text is cut, never refused: some answers are sixty names in one line. */
+const text = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
+const TITLE = 600;
 export const setMarkBodySchema = z.object({
   itemId: z.string().min(1).max(200),
   /** Null takes the person's own mark back. */
@@ -27,7 +29,7 @@ export const setMarkBodySchema = z.object({
   reasons: z.array(z.string().max(20)).max(8).default([]),
   note: text(500).default(''),
   // The item as the person saw it.
-  title: text(600).default(''),
+  title: text(TITLE).default(''),
   lines: z.array(z.object({ text: text(600), mark: z.enum(['right', 'wrong']).nullable() })).max(60).default([]),
   tags: z.array(text(120)).max(20).default([]),
   madeBy: text(160).default(''),
@@ -59,11 +61,11 @@ export interface MarksView {
   open: Record<string, number>;
 }
 
-/** Games that play the same questions share their marks. */
-const homeOf = (game: string): string => SAME_AS[game] ?? game;
+/** Games that play the same questions share their marks; a round friends duel on belongs to its own game (`pistas:<id>`). */
+const homeOf = (game: string, shelf?: string, itemId = ''): string => (shelf === 'duel' && itemId.includes(':') ? itemId.slice(0, itemId.indexOf(':')) : SAME_AS[game] ?? game);
 
-interface Stored { id: string; game: string; shelf: string; item_id: string; mark: Mark; reasons: string[]; note: string; title: string; lines: ShelfItem['lines']; made_by: string; member: string; marked_at: Date; settled_by: string | null }
-const markOf = (r: Pick<Stored, 'mark' | 'reasons' | 'note' | 'member' | 'marked_at'>, me?: string): ItemMark => ({ mark: r.mark, reasons: r.reasons, note: r.note, by: r.member, at: r.marked_at.toISOString(), mine: r.member === me });
+interface Stored { id: string; game: string; shelf: string; item_id: string; mark: Mark; reasons: string[]; note: string; title: string; lines: ShelfItem['lines']; made_by: string; member: string; member_id: string; marked_at: Date; settled_by: string | null }
+const markOf = (r: Pick<Stored, 'mark' | 'reasons' | 'note' | 'member' | 'member_id' | 'marked_at'>, me?: string): ItemMark => ({ mark: r.mark, reasons: r.reasons, note: r.note, by: r.member, at: r.marked_at.toISOString(), mine: r.member_id === me });
 
 /** Pure: how each maker's work was marked. */
 export function makersOf(rows: ReadonlyArray<{ game: string; made_by: string; mark: Mark; reasons: string[]; n: number }>): MarkedMaker[] {
@@ -84,13 +86,12 @@ export const contentMarks = {
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P, userId?: string | null): Promise<P> {
     if (page.items.length === 0) return page;
     try {
-      const me = userId ? (await hqService.actingMember(userId)).name : undefined;
+      const me = userId ? (await hqService.actingMember(userId)).id : undefined;
       const rows = await sql<Array<Stored>>`
-        SELECT item_id, mark, reasons, note, member, marked_at FROM harness.content_marks
-         WHERE game = ${homeOf(game)} AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[]) ORDER BY marked_at`;
-      const by = new Map<string, ItemMark[]>();
-      for (const r of rows) by.set(r.item_id, [...(by.get(r.item_id) ?? []), markOf(r, me)]);
-      return { ...page, items: page.items.map((i) => ({ ...i, marks: by.get(i.id) ?? [] })) };
+        SELECT item_id, mark, reasons, note, title, member, member_id, marked_at FROM harness.content_marks
+         WHERE game = ANY(${[...new Set(page.items.map((i) => homeOf(game, shelf, i.id)))]}::text[]) AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[]) ORDER BY marked_at`;
+      // A mark is about what the person read: a day stored again, or a reworded question, starts without one.
+      return { ...page, items: page.items.map((i) => ({ ...i, marks: rows.filter((r) => r.item_id === i.id && r.title === i.title.trim().slice(0, TITLE)).map((r) => markOf(r, me)) })) };
     } catch (error) {
       logger.warn({ err: error, game, shelf }, 'Content marks unavailable');
       return page;
@@ -100,7 +101,7 @@ export const contentMarks = {
   async view({ game, open }: MarksQuery): Promise<MarksView> {
     const only = game ? sql`AND game = ${homeOf(game)}` : sql``;
     const rows = await sql<Stored[]>`
-      SELECT id, game, shelf, item_id, mark, reasons, note, title, lines, made_by, member, marked_at, settled_by FROM harness.content_marks
+      SELECT id, game, shelf, item_id, mark, reasons, note, title, lines, made_by, member, member_id, marked_at, settled_by FROM harness.content_marks
        WHERE ${open ? sql`mark = 'bad' AND settled_at IS NULL` : sql`true`} ${only} ORDER BY marked_at DESC LIMIT 100`;
     const makers = await sql<Array<{ game: string; made_by: string; mark: Mark; reasons: string[]; n: number }>>`
       SELECT game, made_by, mark, reasons, count(*)::int AS n FROM harness.content_marks WHERE marked_at > now() - interval '90 days' ${only} GROUP BY 1, 2, 3, 4`;
@@ -115,22 +116,22 @@ export const contentMarks = {
 
   async set(game: string, shelf: string, body: SetMarkBody, userId: string | null | undefined): Promise<{ itemId: string; marks: ItemMark[] }> {
     const me = await member(userId, 'mark content');
-    const home = homeOf(game);
+    const home = homeOf(game, shelf, body.itemId);
     if (body.mark === null) {
-      await sql`DELETE FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} AND member = ${me.name}`;
+      await sql`DELETE FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} AND member_id = ${me.id}`;
     } else {
       await sql`
-        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member)
-        VALUES (${home}, ${shelf}, ${body.itemId}, ${body.mark}, ${[...new Set(body.reasons)]}::text[], ${body.note}, ${body.title}, ${sql.json(body.lines)}, ${body.tags}::text[], ${body.madeBy}, ${me.name})
-        ON CONFLICT (game, shelf, item_id, member) DO UPDATE SET mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title, lines = excluded.lines,
+        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
+        VALUES (${home}, ${shelf}, ${body.itemId}, ${body.mark}, ${[...new Set(body.reasons)]}::text[], ${body.note}, ${body.title}, ${sql.json(body.lines)}, ${body.tags}::text[], ${body.madeBy}, ${me.name}, ${me.id})
+        ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE SET member = excluded.member, mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title, lines = excluded.lines,
           tags = excluded.tags, made_by = excluded.made_by, marked_at = now(), settled_by = NULL, settled_at = NULL`;
     }
     const rows = await sql<Stored[]>`
-      SELECT mark, reasons, note, member, marked_at FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} ORDER BY marked_at`;
-    return { itemId: body.itemId, marks: rows.map((r) => markOf(r, me.name)) };
+      SELECT mark, reasons, note, member, member_id, marked_at FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} ORDER BY marked_at`;
+    return { itemId: body.itemId, marks: rows.map((r) => markOf(r, me.id)) };
   },
 
-  /** Somebody dealt with a bad one (corrected it, took it out, or decided it may stay). */
+  /** Somebody dealt with a bad one: it is corrected or out of the game. The agents still learn from it. */
   async settle(id: string, settled: boolean, userId: string | null | undefined): Promise<{ id: string; settledBy: string | null }> {
     const me = await member(userId, 'settle a mark');
     const [row] = await sql<Array<{ settled_by: string | null }>>`

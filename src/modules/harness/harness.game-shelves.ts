@@ -329,13 +329,12 @@ export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string
   const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
   const [first, ...rest] = sections;
   if (r.game === 'conexiones') return { ...base, title: `Board ${r.item_id}`, lines: sections.map((s) => right(`${s.title}: ${s.lines.join(', ')}`)), missing: [] };
-  if (r.game === 'minuto') return { ...base, title: first?.lines[0]?.split('. Minute ')[0] ?? r.item_id, lines: [right(`Minute ${first?.lines[0]?.split('. Minute ')[1] ?? ''}`)], missing: [] };
   return { ...base, title: first?.title ?? r.item_id, lines: [...(first?.lines ?? []), ...rest.flatMap((s) => [s.title, ...s.lines])].map(markSection).slice(0, 40), missing: [] };
 }
 
 /** Pure: a line of a day's section with its mark, where the reader says which one is right or false. */
 export function markSection(line: string): { text: string; mark: LineMark } {
-  if (line.startsWith('Fit: ')) return right(line);
+  if (line.startsWith('Fit: ') || /^Minute \d/.test(line)) return right(line);
   if (line.startsWith('Mines: ') || line.endsWith(' (the false one)')) return wrong(line);
   return plain(line);
 }

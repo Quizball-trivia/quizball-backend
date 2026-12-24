@@ -14,12 +14,14 @@ CREATE TABLE harness.content_marks (
   lines      jsonb NOT NULL DEFAULT '[]'::jsonb,
   tags       text[] NOT NULL DEFAULT '{}',
   made_by    text NOT NULL DEFAULT '',
+  -- Who said it: the name as it was, and the HQ member it belongs to.
   member     text NOT NULL,
+  member_id  text NOT NULL,
   marked_at  timestamptz NOT NULL DEFAULT now(),
   -- A bad one somebody dealt with.
   settled_by text,
   settled_at timestamptz,
-  UNIQUE (game, shelf, item_id, member)
+  UNIQUE (game, shelf, item_id, member_id)
 );
 CREATE INDEX content_marks_latest ON harness.content_marks (game, marked_at DESC);
 ALTER TABLE harness.content_marks ENABLE ROW LEVEL SECURITY;
@@ -29,3 +31,4 @@ BEGIN
     EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON harness.content_marks TO service_role';
   END IF;
 END $$;
+NOTIFY pgrst, 'reload schema';

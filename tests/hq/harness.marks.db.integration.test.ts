@@ -14,7 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 const { contentMarks, makersOf, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
 
 const body = (over: object = {}) => setMarkBodySchema.parse({ itemId: 'q1', mark: 'bad', reasons: ['easy'], title: 'Which moon is the green one?', lines: [{ text: 'The green one', mark: 'right' }], madeBy: 'A script', ...over });
-const page = (...ids: string[]) => ({ total: ids.length, items: ids.map((id) => ({ id, title: id, lines: [], tags: [], missing: [], madeBy: '', madeAt: null, live: true, sources: [], note: '' })) });
+const page = (...ids: string[]) => ({ total: ids.length, items: ids.map((id) => ({ id, title: 'Which moon is the green one?', lines: [], tags: [], missing: [], madeBy: '', madeAt: null, live: true, sources: [], note: '' })) });
 
 describe('what may be said', () => {
   it('takes the reasons of that mark only', () => {
@@ -40,14 +40,14 @@ describe.skipIf(!url)('marks, stored', () => {
   beforeEach(async () => {
     db.down = false;
     await db.sql`DELETE FROM harness.content_marks`;
-    member.mockReset().mockResolvedValue({ kind: 'human', status: 'active', name: 'Tester' });
+    member.mockReset().mockResolvedValue({ kind: 'human', status: 'active', id: 'm1', name: 'Tester' });
   });
 
   it('keeps one mark per person, shows it on the item, and takes it back', async () => {
     await contentMarks.set('ranked', 'bank', body(), 'u');
     const changed = await contentMarks.set('ranked', 'bank', body({ mark: 'good', reasons: ['fresh'], note: 'Nice' }), 'u');
     expect(changed.marks).toMatchObject([{ mark: 'good', reasons: ['fresh'], note: 'Nice', by: 'Tester' }]);
-    member.mockResolvedValue({ kind: 'human', status: 'active', name: 'Second' });
+    member.mockResolvedValue({ kind: 'human', status: 'active', id: 'm2', name: 'Second' });
     await contentMarks.set('ranked', 'bank', body(), 'u');
     const shown = await contentMarks.onPage('ranked', 'bank', page('q1', 'q2'), 'u');
     expect(shown.items.map((i) => i.marks?.map((m) => `${m.by} ${m.mark} ${m.mine}`))).toEqual([['Tester good false', 'Second bad true'], []]);
@@ -71,6 +71,26 @@ describe.skipIf(!url)('marks, stored', () => {
     expect((await contentMarks.view({ open: false })).marks).toHaveLength(2);
     await contentMarks.set('ranked', 'bank', body(), 'u');
     expect((await contentMarks.view({ open: true })).marks).toHaveLength(1);
+  });
+
+  it('cuts long answers instead of refusing the mark', async () => {
+    await contentMarks.set('sky-shot', 'sky', body({ lines: [{ text: 'Name, '.repeat(200), mark: 'right' }] }), 'u');
+    expect((await contentMarks.view({ open: true })).marks[0]!.lines[0]!.text).toHaveLength(600);
+  });
+
+  it('is about what was read: another puzzle in the same place starts without a mark', async () => {
+    await contentMarks.set('orshabatoba', 'show', body({ itemId: 'day:1:0' }), 'u');
+    const again = page('day:1:0');
+    again.items[0]!.title = 'Another question';
+    expect((await contentMarks.onPage('orshabatoba', 'show', again)).items[0]!.marks).toEqual([]);
+    expect((await contentMarks.onPage('orshabatoba', 'show', page('day:1:0'))).items[0]!.marks).toHaveLength(1);
+  });
+
+  it('keeps a mark on a duel round with the game it belongs to, and with the person after a new name', async () => {
+    await contentMarks.set('duels', 'duel', body({ itemId: 'pistas:7' }), 'u');
+    member.mockResolvedValue({ kind: 'human', status: 'active', id: 'm1', name: 'New name' });
+    expect((await contentMarks.onPage('pistas', 'duel', page('pistas:7'), 'u')).items[0]!.marks).toMatchObject([{ by: 'Tester', mine: true }]);
+    expect((await contentMarks.set('pistas', 'duel', body({ itemId: 'pistas:7', mark: null }), 'u')).marks).toEqual([]);
   });
 
   it('is for the people of the team', async () => {

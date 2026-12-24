@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
+import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
@@ -69,6 +70,19 @@ const wrong = (text: string) => ({ text, mark: 'wrong' as const });
 const plain = (text: string) => ({ text, mark: null });
 const many = (names: string[], shown = 60) => names.slice(0, shown).join(', ') + (names.length > shown ? ` and ${names.length - shown} more` : '');
 
+/** What is shown and read of one thing at most: the longest lists of answers have about sixty. */
+export const LINES = 60;
+/** Pure: the first lines. When there are more, the last one says how many, so nobody takes a list for complete that is not. */
+export const upTo = (lines: ShelfItem['lines'], most: number): ShelfItem['lines'] =>
+  (lines.length > most ? [...lines.slice(0, most - 1), { text: `and ${lines.length - most + 1} more`, mark: lines[most - 1]!.mark }] : lines);
+
+/** The positions as the player sees them: older line-ups are stored mirrored and turned round when they are served. */
+function lineUp(p: J): J[] {
+  const slots = arr(p.slots).map(obj);
+  if (!slots.every((s) => typeof s.x === 'number' && typeof s.y === 'number' && typeof s.position === 'string')) return slots;
+  return missingXiServedSlots({ slots: slots as Array<J & MissingXiLayoutSlot>, verified: { source: str(obj(p.verified).source) }, layout_version: Number(p.layout_version) || null });
+}
+
 /** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. */
 export function questionLines(type: string, payload: unknown): ShelfItem['lines'] {
   const p = obj(payload);
@@ -92,13 +106,13 @@ export function questionLines(type: string, payload: unknown): ShelfItem['lines'
       case 'countdown_list':
         return arr(p.answer_groups).map(obj).map((g) => right(en(g.display)));
       case 'missing_xi':
-        return arr(p.slots).map(obj).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
+        return lineUp(p).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
       case 'pass_chain':
         return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).map((s) => en(s.via)).join(' → '))];
       default: return [];
     }
   })();
-  return lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text).slice(0, 40);
+  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text), LINES);
 }
 
 /** Pure: the question itself. Some kinds keep it in the payload, and a few have none of their own. */

@@ -12,7 +12,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 const { asOne, nextPlaces, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
 const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
-const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, LINES, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { englishHash } = await import('../../src/modules/room/content-checks.js');
 const { SAME_AS } = await import('../../src/modules/harness/harness.games.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
@@ -41,6 +41,27 @@ describe('what is read', () => {
     expect(asOne([])).toEqual([]);
     expect(readText(item('a'))).toBe('Moon a\n   *Vexor\n   Pell');
     expect(readText(item('a', { lines: [{ text: 'Vexor', mark: 'right' }] }))).toBe('Moon a\n   Vexor');
+  });
+
+  it('never lets a list look complete that is not', () => {
+    const answers = (n: number) => questionLines('countdown_list', { answer_groups: Array.from({ length: n }, (_, i) => ({ display: { en: `Vexor ${i + 1}` } })) });
+    expect(answers(LINES)).toHaveLength(LINES);
+    expect(answers(LINES).at(-1)).toEqual({ text: `Vexor ${LINES}`, mark: 'right' });
+    expect(answers(LINES + 5)).toHaveLength(LINES);
+    expect(answers(LINES + 5).at(-1)).toEqual({ text: 'and 6 more', mark: 'right' });
+    expect(readText(item('a', { lines: answers(LINES + 5) }))).toMatch(/Vexor 59\n {3}and 6 more$/);
+    const names = Array.from({ length: 60 }, (_, i) => `Pell Vexor ${i}`).join(', ');
+    expect(readText(item('a', { lines: [{ text: names, mark: 'right' }] }))).toBe(`Moon a\n   ${names}`);
+    expect(readText(item('a', { lines: [{ text: 'x'.repeat(2000), mark: 'right' }] }))).toMatch(/x… \(cut here, it goes on\)$/);
+  });
+
+  it('shows a line-up as the player sees it: the older ones are stored mirrored', () => {
+    const slot = (number: number, name: string, position: string, x: number, y: number) => ({ number, name: { en: name }, position, x, y });
+    const slots = [slot(1, 'Vexor', 'GK', 50, 90), slot(2, 'Pell', 'LB', 10, 70), slot(5, 'Dru', 'CB', 35, 70), slot(6, 'Ool', 'CB', 65, 70), slot(3, 'Zib', 'RB', 90, 70), slot(9, 'Quo', 'CF', 50, 20)];
+    const seen = (p: object) => questionLines('missing_xi', { slots, ...p }).map((l) => l.text);
+    expect(seen({ verified: { source: 'uefa' } })).toEqual(['1 Vexor GK', '2 Pell RB', '5 Dru CB', '6 Ool CB', '3 Zib LB', '9 Quo CF']);
+    for (const right of [{ verified: { source: 'uefa' }, layout_version: 2 }, { verified: { source: 'other' } }, {}]) expect(seen(right)[1]).toBe('2 Pell LB');
+    expect(questionLines('missing_xi', { verified: { source: 'uefa' }, slots: [{ number: 4, name: { en: 'Moss' }, position: 'CB' }] })).toEqual([{ text: '4 Moss CB', mark: 'right' }]);
   });
 
   it('is a new thing to read with other words, another right answer or another option, not with other spaces', () => {

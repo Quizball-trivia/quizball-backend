@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
-import { kickoffItem, SHELF_PAGE, SHELVES, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, LINES, SHELF_PAGE, SHELVES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -30,10 +30,12 @@ const AGAIN_DAYS = 180;
 /** A part of a game that had nothing new to read, or could not be read, is left alone this long. */
 const REST_HOURS = 20;
 const TITLE = 600;
+/** One line can hold sixty names. */
+const LINE_TEXT = 1500;
 const homeOf = (game: string) => SAME_AS[game] ?? game;
 const titleOf = (s: string) => s.trim().slice(0, TITLE);
 /** Pure: all that was read of an item. With other clues, options or another right answer it is a new thing to read. */
-export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, 40).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
+export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, LINES).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
 /** What is asked now: fixed pieces of SQL, one per list that is kept in a table. */
 const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
   kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
@@ -84,7 +86,7 @@ const dayOf = (id: string) => id.slice(0, id.lastIndexOf(':'));
 /** Pure: an item as the reader gets it. Without marks where only one answer is listed anyway. */
 export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, level = ''): string {
   const marked = new Set(item.lines.map((l) => l.mark)).size > 1;
-  return [`${level ? `[${level}] ` : ''}${item.title.trim().slice(0, 400)}`, ...item.lines.slice(0, 30).map((l) => `${marked && l.mark === 'right' ? '*' : ''}${l.text.slice(0, 420)}`)].join('\n   ');
+  return [`${level ? `[${level}] ` : ''}${item.title.trim().slice(0, 400)}`, ...upTo(item.lines, LINES).map((l) => `${marked && l.mark === 'right' ? '*' : ''}${l.text.length > LINE_TEXT ? `${l.text.slice(0, LINE_TEXT)}… (cut here, it goes on)` : l.text}`)].join('\n   ');
 }
 
 /** What is new comes first, then pages at random: every page has the same chance, and a big bank is never read to the end. */
@@ -231,7 +233,7 @@ export const qualityReader = {
         if (open!.yes) return null;
         await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('quality_read', ${AGENT}, 6, 1, ${tx.json({
           place: placeKey(place), game: homeOf(place.game), shelf: place.shelf, name: place.name, about: place.about,
-          items: items.map((i) => ({ id: i.id, group: i.tags[i.tags.length - 1] ?? '', title: titleOf(i.title), lines: i.lines.slice(0, 40), tags: i.tags.slice(0, 20), madeBy: i.madeBy.slice(0, 160), text: readText(i) })),
+          items: items.map((i) => ({ id: i.id, group: i.tags[i.tags.length - 1] ?? '', title: titleOf(i.title), lines: i.lines.slice(0, LINES), tags: i.tags.slice(0, 20), madeBy: i.madeBy.slice(0, 160), text: readText(i) })),
         } as never)})`;
         return `${place.name}: ${items.length} given to the Quality Reader`;
       });

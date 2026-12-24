@@ -30,6 +30,9 @@ describe('usefulFrame', () => {
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 __pthread_kill + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 libsystem_kernel.dylib + 8\n1   Moon  0x0000000104a2 Moon + 4128')).toBe('Moon(+4128)');
     expect(usefulFrame('/lib/libmoon.so\nmoon::zorb::Spinner::spin(int)')).toBe('moon::zorb::Spinner::spin');
+    expect(usefulFrame('0   libswiftCore.dylib  0x01 libswiftCore.dylib + 300\n1   Moon  0x0104a2 Moon + 4128')).toBe('Moon(+4128)');
+    expect(usefulFrame('#00 pc 000000000001a2b4  libmoon.so')).toBe('libmoon.so(+1a2b4)');
+    expect(usefulFrame('Error: view 1234 in moon::Zorb::spin(int)')).toBe('');
     expect(usefulFrame('0   libsystem_malloc.dylib  0x00000001 nano_free + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
     expect(usefulFrame('#00 pc 000abc  /data/app/x/lib/arm64/libmoon.so (spinZorb+12)')).toBe('spinZorb libmoon.so');
   });

@@ -24,7 +24,7 @@ export function maskMessage(message: string): string {
 
 /** Code every error passes through: it says nothing about whose error it is. */
 const PLUMBING = /node_modules|react-native\/|\[native code\]|\(native\)|regenerator|^(?:anonymous|<anonymous>|\?anon_\d*_?|global code|eval|value|next|_next|step|_step|asyncGeneratorStep|tryCatch|invoke|apply|call|Promise|new Promise|construct|_construct|_callSuper|emit|callFunctionReturnFlushedQueue|__callFunction|__guard|__invokeCallbacks|flushedQueue|runApplication)$/i;
-const NATIVE_PLUMBING = /^(?:libsystem_|(?:java|javax|kotlin|kotlinx|android|androidx|dalvik|com\.android|com\.facebook\.(?:react|jni|yoga)|libdispatch|libobjc|CoreFoundation|UIKitCore|abort|raise|__pthread_kill|pthread_kill|objc_exception_throw|__exceptionPreprocess)\b)/;
+const NATIVE_PLUMBING = /^(?:libsystem_|abort_message|libswift|libc\+\+|lib(?:c|m|art|base|log)\.so|art::|(?:java|javax|kotlin|kotlinx|android|androidx|dalvik|com\.android|com\.facebook\.(?:react|jni|yoga)|libdispatch|libobjc|CoreFoundation|UIKitCore|abort|raise|__pthread_kill|pthread_kill|objc_exception_throw|__exceptionPreprocess)\b)/;
 const BUNDLE = /(?:\.bundle|\.jsbundle|\.hbc|address at|index\.(?:android|ios))/i;
 
 function readFrame(line: string): { name: string; file: string } | null {
@@ -45,7 +45,8 @@ function readFrame(line: string): { name: string; file: string } | null {
   // Without symbols only the place in the library tells two crashes apart, if just within one build.
   if (apple) return apple[1] === apple[2] ? { name: '', file: `${apple[1]}(+${/\+\s(\d+)$/.exec(raw)?.[1] ?? ''})` } : { name: apple[2] ?? '', file: apple[1] ?? '' };
   const linux = /^#\d+\s+pc\s+[0-9a-f]+\s+(\S+)(?:\s+\((.+?)(?:\+\d+)?\))?/i.exec(raw);
-  if (linux) return { name: linux[2] ?? '', file: linux[1] ?? '' };
+  if (linux) return linux[2] ? { name: linux[2], file: linux[1] ?? '' } : { name: '', file: `${linux[1]}(+${/pc\s+0*([0-9a-f]+)/i.exec(raw)?.[1] ?? ''})` };
+  if (raw.includes(': ')) return null;
   const symbol = /^(_Z\w+|[\w~<>:*&, ]+::[\w~<>:*& ]+(?=\())/.exec(raw);
   return symbol ? { name: symbol[1] ?? '', file: '' } : null;
 }

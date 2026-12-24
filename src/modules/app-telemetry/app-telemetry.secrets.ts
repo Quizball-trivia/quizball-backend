@@ -12,7 +12,7 @@ const KNOWN_KEY = /\b(?:A[KS]IA[A-Z0-9]{16}|[srp]k_(?:live|test)_\w+|gh[oprsu]_\
 const CODE_WORD = '(?:t?otp|pin|passcode|(?:verification|confirmation|sms|login|one[ -]?time|security|auth\\w{0,10}|access|reset)[ _-]?code)';
 const ONE_TIME_CODE = new RegExp(`\\b(${CODE_WORD}(?![a-z])[^\\d\\n]{0,30})\\d{4,8}(?!\\d)`, 'gi');
 /** Any other "code" is an error's, unless it has the six digits of a login code. */
-const SIX_DIGITS = /(?<!(?:error|status|exit|result|signal)[ _-]?)((?:\b(?!(?:error|status|exit|result|signal))\w{0,20}code|\bc[oó]digo|\bcodice|\bkod[ue]?)\b|код|კოდი?|رمز|κωδικός)([^\d\n]{1,30})\d{6}(?!\d)/gi;
+const SIX_DIGITS = /((?:\b\w{0,20}(?<!error[ _-]?|status[ _-]?|exit[ _-]?|result[ _-]?|signal[ _-]?|response[ _-]?|request[ _-]?|version[ _-]?|native[ _-]?|\b(?:de|en|uni|byte|bar|geo))code|\bc[oó]digo|\bcodice|\bkod[ue]?)\b|код|კოდი?|رمز|κωδικός)([^\d\n]{1,30})\d{6}(?!\d)/gi;
 const CODE_BEFORE = new RegExp(`(?<!\\d)\\d{4,8}(?=\\W{1,3}(?:is|was)\\s(?:not\\s)?(?:your|the|my|an?)\\s(?:[\\w-]+\\s){0,3}(?:code|${CODE_WORD})\\b|\\sto\\s(?:sign|log)\\s?in\\b)`, 'gi');
 /** Next to a phone number shorter ones as well. */
 const CODE_FIELD = /("code\\*"\s?:\s?\\*")\d{4,8}(?=\\*")/gi;
@@ -57,13 +57,14 @@ function looksRandom(word: string, before: string): boolean {
   return /[a-z]/.test(word) && /[A-Z]/.test(word) && (word.match(/\d/g)?.length ?? 0) >= 3;
 }
 
+const place = (link: string): string => /(?::\d+){1,2}$/.exec(link)?.[0] ?? '';
 /** Whatever tells by its own form what it is. Safe for a line of a stack: names, files and positions stay. */
 function scrubForms(line: string): string {
   return line
     .replace(URL_LOGIN, '$1')
     .replace(HALF_URL_LOGIN, '$1')
-    .replace(QUERY, (match, path: string) => path + (/(?::\d+){1,2}$/.exec(match)?.[0] ?? ''))
-    .replace(BARE_QUERY, '')
+    .replace(QUERY, (match, path: string) => path + place(match))
+    .replace(BARE_QUERY, place)
     .replace(JWT, '<token>')
     .replace(KNOWN_KEY, '<token>')
     .replace(BEARER, '$1 <token>')
@@ -113,8 +114,8 @@ const HARMLESS = new RegExp(
   + '|refresh|rejected|required|revoked|session|short|signature|string|the|this|to|token|too|undefined|unexpected|unsupported|used|user|valid|verification|was|were|with|wrong|your)(?![\\w\\u0080-\\uffff\'-]))+',
   'iy',
 );
-/** What systems call their errors: SERVICE_NOT_AVAILABLE, errSecItemNotFound. */
-const ERROR_NAME = /(?:errSec[A-Z][A-Za-z]{3,40}|[A-Z]{2,}(?:_[A-Z]{2,}){1,6})(?![\w-])/y;
+/** What systems call their errors: SERVICE_NOT_AVAILABLE, errSecItemNotFound, java.io.IOException. */
+const ERROR_NAME = /(?:(?:[a-z]\w{0,30}\.){1,8}[A-Z][A-Za-z]{0,60}(?:Error|Exception)|errSec[A-Z][A-Za-z]{3,40}|[A-Z]{2,}(?:_[A-Z]{2,}){1,6})(?![\w-])/y;
 const SEPARATOR = /[=:]\s*/y;
 /** The only values a password or a key is shown with; and its type, in a function's signature. */
 const NOTHING = /(?:null|undefined|true|false|""|'')(?=\s*(?:[,;&)}\]\n]|$))|(?:Swift\.)?(?:String|Data|Int|Bool)\??(?=[,)])|(?=[,;&)}\]]\s|$)/iy;

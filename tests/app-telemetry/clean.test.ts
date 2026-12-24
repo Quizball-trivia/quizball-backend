@@ -32,6 +32,7 @@ describe('safeText', () => {
     ['Code de vérification : 482913', 'Code de vérification : <token>'],
     ['{"phone":"+995599123456","code":"4829"}', '{"phone":"<phone>","code":"<token>"}'],
     ['call 0599 123456', 'call <phone>'],
+    ['at foo (index.bundle?platform=ios&dev=true:12:34)', 'at foo (index.bundle:12:34)'],
     ['код: 482913', 'код: <token>'],
     ['postgres://zed:zorb@moon.test:5432/db', 'postgres://moon.test:5432/db'],
     ['key AKIAIOSFODNN7ZORBLAX rest', 'key <token> rest'],
@@ -82,7 +83,7 @@ describe('safeText', () => {
     'JSON Parse error: Unexpected token: }', "Property 'token' doesn't exist", "Cannot read property 'token' of undefined", "undefined is not an object (evaluating 'session.access_token')", 'Forgot password?', 'POST /auth/social-login-token 500',
     '{"token":null}', 'Wrong password or name', 'secretary: Zorb', 'Pass the ball', 'Failed to allocate 123456789 bytes', 'react@19.1.0', 'TokenExpiredError: jwt expired', 'https://moon.test:8081',
     'io.moon.credentials.exceptions.NoCredentialException: No credentials available', '{"side":"home","room":4,"reason":"goal"}', 'ping: timeout after 30', 'passes: 12, shots: 4', 'pinned: true', 'status code 4001',
-    'Error Domain=NSCocoaErrorDomain Code=3840', 'target footprint 536870912', 'Could not get token: errSecItemNotFound', 'Fetching the token failed: SERVICE_NOT_AVAILABLE', 'AuthorizationError Code=1001', 'OSStatus error 560557684', 'Error code: 104857', '{"code":"23505"}', 'BuildId: 0a1b2c3d4e5f0a1b2c3d4e5f0a1b2c3d', 'Token for <email> expired', '<token> is your code',
+    'Error Domain=NSCocoaErrorDomain Code=3840', 'target footprint 536870912', 'Could not get token: errSecItemNotFound', 'Fetching the token failed: SERVICE_NOT_AVAILABLE', 'AuthorizationError Code=1001', 'OSStatus error 560557684', 'Error code: 104857', 'Failed to decode frame at 123456', 'requestCode 655360', 'versionCode 100200', 'BillingResponseCode 100500', 'Fetching the token failed: java.io.IOException: SERVICE_NOT_AVAILABLE', '{"code":"23505"}', 'BuildId: 0a1b2c3d4e5f0a1b2c3d4e5f0a1b2c3d', 'Token for <email> expired', '<token> is your code',
   ])('leaves %j', (value) => {
     expect(safeText(value, 200)).toBe(value);
   });
@@ -124,7 +125,7 @@ describe('safeStack', () => {
 
   it('hides a secret that runs over lines, and leaves the frames', () => {
     const frames = '\n    at getAccessToken (index.bundle:1:2)\n#00 pc 0000  /lib/libmoon.so (Token::parse(int)+1)\n3   Moon  0x0000000104a2 -[Cookie setCookie:forURL:] + 128\nrefreshToken@main.jsbundle:1:2';
-    for (const frame of ['native: #00 pc 0000000000123456  /lib/libmoon.so (spin+12)', 'in TokenView (at App.tsx:12)', '_ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv', 'at io.moon.push.Registrar.start(Unknown Source:12)', 'at android.webkit.CookieManager.nativeFlush(Native Method)', 'at get current (address at index.android.bundle:1:2)', 'at [object Object].foo (native)',
+    for (const frame of ['at foo (index.bundle:12:34)', 'native: #00 pc 0000000000123456  /lib/libmoon.so (spin+12)', 'in TokenView (at App.tsx:12)', '_ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv', 'at io.moon.push.Registrar.start(Unknown Source:12)', 'at android.webkit.CookieManager.nativeFlush(Native Method)', 'at get current (address at index.android.bundle:1:2)', 'at [object Object].foo (native)',
       '3   Moon  0x0000000104a2b3c4 $s15ZorbModulesCore9AppContextC6createyyF + 128', '3   Moon  0x0000000104a2b3c4 _ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv + 128', '#01 pc 0000000000123456  /lib/libmoon.so (_ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv+12)',
       '3   Moon  0x0000000104a2b3c4 AuthService.login(email: String, password: String) -> () + 128', '    at async Promise.all (index 0)']) {
       expect(safeStack(`Error: Invalid token\n${frame}\n${frame}`, 12_000)).toBe(`Error: Invalid token\n${frame}\n${frame}`);

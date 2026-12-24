@@ -8,6 +8,7 @@ vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) =
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { judgedByArrival, startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
+const { waitingAnswers } = await import('../../src/modules/room/room.waiting-answers.js');
 const { roomEngineFor } = await import('../../src/modules/room/room.registry.js');
 const { LATE_ANSWER_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
 type ZoneMatchState = import('../../src/modules/room/games/zone-match/zone-match.engine.js').ZoneMatchState;
@@ -76,7 +77,7 @@ function room(matchId: string, open: 'mcq' | 'numeric' = 'mcq') {
     pass, send,
     received: () => clock.process,
     /** The scheduler, `lateMs` after it was due. */
-    async wake(lateMs: number) { pass((row.phase_deadline_at as Date).getTime() + lateMs - clock.db); await roomService.expire(matchId, row.phase_token as number); },
+    async wake(lateMs: number) { pass((row.phase_deadline_at as Date).getTime() + lateMs - clock.db); return roomService.expire(matchId, row.phase_token as number); },
     state: () => row.state as ZoneMatchState,
     /** `at` (after START) the command reaches the server, which then takes `slowMs` to get the match. */
     async sendAt(user: 'a' | 'b', at: number, slowMs: number, command: object = ANSWER) {
@@ -200,6 +201,44 @@ describe('an answer that reached the server in time while the server was slow', 
     for (const command of [{ type: 'ban', categoryId: 'cat1' }, { type: 'category', round: 0, categoryId: 'cat1' }, { type: 'card', duel: 1, card: null }, { type: 'home', duel: 1, categoryId: 'cat1' }] as const) {
       expect(judgedByArrival(mcq, command, START + 5_000), command.type).toBe(false);
     }
+  });
+});
+
+describe('the timer gets to the match before an answer that is already here', () => {
+  beforeEach(() => vi.restoreAllMocks());
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['mcq', 'numeric'] as const)('lets it in first, then closes (%s)', async (open) => {
+    const matchId = nextId();
+    const r = room(matchId, open);
+    r.pass(CLOSES - 50);
+    const received = r.received();
+    waitingAnswers.add(matchId, 'c1');
+    const effects = await r.wake(20);
+    expect(r.state().match.battleStep).toBe(open);
+    expect(effects!.timer!.dueAt.getTime() - (START + r.now())).toBe(150);
+    expect(await r.send('a', received, open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 })).toEqual({ ok: true });
+    waitingAnswers.done(matchId, 'c1');
+    await r.wake(0);
+    expect(r.state().match.battleStep).toBe(open === 'mcq' ? 'mcqReveal' : 'numericReveal');
+  });
+
+  it('waits two seconds at most', async () => {
+    const matchId = nextId();
+    const r = room(matchId);
+    waitingAnswers.add(matchId, 'c1');
+    await r.wake(1_900);
+    expect(r.state().match.battleStep).toBe('mcq');
+    await r.wake(2_100);
+    expect(r.state().match.battleStep).toBe('mcqReveal');
+    waitingAnswers.done(matchId, 'c1');
+  });
+
+  it('closes on time when nothing is waiting, or only in another match', async () => {
+    const r = room(nextId());
+    waitingAnswers.add(nextId(), 'c1');
+    await r.wake(0);
+    expect(r.state().match.battleStep).toBe('mcqReveal');
   });
 });
 

@@ -12,6 +12,7 @@ import { roomRepo, type PresenceFence, type RoomMatchRow, type RoomSeatRow } fro
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
 import { recordItemAnswers } from './room.item-crowd.js';
+import { waitingAnswers } from './room.waiting-answers.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { profileCards } from './room.profile-cards.js';
@@ -35,6 +36,10 @@ export const ROOM_RETENTION_DAYS = 30;
 export const ROOM_MAX_SEATS = 8;
 /** A scheduler deadline missed by more than this is an outage (server or database stalled), not a slow timer. */
 const ROOM_OUTAGE_MS = 5_000;
+/** The timer lets an answer that is already here go first: it looks again after this... */
+const ANSWER_FIRST_MS = 150;
+/** ...until the deadline is this long past. */
+const ANSWER_FIRST_MAX_MS = 2_000;
 
 export interface RoomEffects {
   matchId: string;
@@ -761,6 +766,10 @@ export const roomService = {
         return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at });
       }
       if (l.row.status === 'ready') return closeGate(tx, l, true);
+      const nowMs = l.row.now.getTime();
+      if (l.engine.judgedByArrival && nowMs - l.row.phase_deadline_at.getTime() < ANSWER_FIRST_MAX_MS && await waitingAnswers.any(l.row.id)) {
+        return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(nowMs + ANSWER_FIRST_MS) });
+      }
       const advanced = await advance(tx, l);
       return persist(tx, l, advanced.state);
     }));

@@ -70,9 +70,13 @@ export const karmaService = {
   async settleTx(tx: TransactionSql, input: { source: RatedSource; matchId: string; gameKey: string; endedAt: Date | string; people: ReadonlyArray<{ seatUserId: string; userId: string; forfeit: boolean }> }, now = new Date()): Promise<void> {
     if (!karmaOn() || !KARMA_GAMES.has(input.gameKey) || input.people.length === 0) return;
     // As the vote stood when the match ended: leaving does not wait for the last answers.
-    if (passed(await votesOf(input.source, input.matchId, tx), new Date(input.endedAt))) return;
-    const quits = new Set((await db(tx)<Array<{ user_id: string }>>`SELECT user_id FROM karma_quits WHERE source = ${input.source} AND match_id = ${input.matchId}`).map((r) => r.user_id));
+    const votes = await votesOf(input.source, input.matchId, tx);
+    const off = passed(votes, new Date(input.endedAt));
+    const quits = new Map((await db(tx)<Array<{ user_id: string; created_at: Date }>>`SELECT user_id, created_at FROM karma_quits WHERE source = ${input.source} AND match_id = ${input.matchId}`).map((r) => [r.user_id, r.created_at]));
     for (const person of [...input.people].sort((a, b) => (a.userId < b.userId ? -1 : 1))) {
+      const leftAt = person.forfeit ? quits.get(person.seatUserId) : undefined;
+      // A vote that passed only after this player had left does not cover them (an Auction plays on without them).
+      if (off && (!leftAt || passed(votes, new Date(leftAt)))) continue;
       const reason: KarmaReason = !person.forfeit ? 'finished' : quits.has(person.seatUserId) ? 'quit' : 'away';
       await moveTx(tx, { source: input.source, matchId: input.matchId, seatUserId: person.seatUserId, userId: person.userId, reason }, now);
     }

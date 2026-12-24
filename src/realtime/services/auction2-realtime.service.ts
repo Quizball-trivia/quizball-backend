@@ -1027,8 +1027,6 @@ function tellSeatGone(io: QuizballServer, matchId: string, userId: string, reaso
   io.to(`user:${userId}`).emit('auction2:error', { code: 'auction2_match_not_found', message: 'You have left this auction', meta: { matchId, reason } });
 }
 
-const KARMA_WAIT_FOR_WRITE_MS = 1_500;
-
 export async function forfeitAuction2Seat(
   io: QuizballServer,
   matchId: string,
@@ -1079,15 +1077,9 @@ export async function forfeitAuction2Seat(
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');
-  // Before the leaver is let go, so the wait is known when they search again; a slow database never holds up the table.
-  if (result.saved.rated) {
-    let giveUp: NodeJS.Timeout | undefined;
-    await Promise.race([
-      karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away'),
-      new Promise<void>((resolve) => { giveUp = setTimeout(resolve, KARMA_WAIT_FOR_WRITE_MS); }),
-    ]);
-    clearTimeout(giveUp);
-  }
+  // Started first, so the wait is known when the leaver searches again. The table never waits for it: the timers below
+  // belong to this save, and a bid made meanwhile would lose its computer replies to them.
+  const karma = result.saved.rated ? karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away') : null;
 
   await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);
   try {
@@ -1102,7 +1094,10 @@ export async function forfeitAuction2Seat(
   tellSeatGone(io, matchId, userId, reason === 'quit' ? 'quit' : 'forfeited');
 
   const humansLeft = result.saved.seats.some((seat) => !seat.isBot && !seat.forfeited);
-  if (!humansLeft && !auctionPlaysOn(result.saved)) {
+  const abandoned = !humansLeft && !auctionPlaysOn(result.saved);
+  // Settling now: whether it was a quit has to be noted before.
+  if (abandoned || result.saved.phase === 'finished') await karma;
+  if (abandoned) {
     // Nobody is watching: there is no one to play the league for. The rank still counts who left (before the state goes).
     // Not written: the state stays, the rank layer's reconciler writes it from there.
     if (await finishAuctionRank(result.saved)) await auction2StateStore.delete(matchId).catch((error) => {
@@ -1122,6 +1117,7 @@ export async function forfeitAuction2Seat(
     return;
   }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'forfeit', seatId: result.seatId }));
+  await karma;
 }
 
 export async function handleAuction2Forfeit(io: QuizballServer, socket: QuizballSocket, matchId: string): Promise<void> {

@@ -1,6 +1,7 @@
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { logger } from '../../core/logger.js';
 import type { RatedSource } from '../../modules/rank/rank.types.js';
+import type { KarmaBand } from '../../modules/karma/karma.rules.js';
 import { karmaService, KarmaVoteError } from '../../modules/karma/karma.service.js';
 
 type Asked = { source: RatedSource; matchId: string };
@@ -32,12 +33,18 @@ export const karmaRealtimeService = {
     }
   },
 
-  /** True: the player still has to wait after a leave, and was told so. */
-  async refuseSearch(socket: QuizballSocket): Promise<boolean> {
+  /** The wait the player still has after a leave. */
+  async waitOf(socket: QuizballSocket): Promise<{ score: number; band: KarmaBand; waitMs: number } | null> {
     const userId = socket.data.user?.id;
     const waiting = userId ? await karmaService.blockedUntil(userId) : null;
-    if (!waiting?.blockedUntil) return false;
-    socket.emit('karma:blocked', { score: waiting.score, band: waiting.band, waitMs: Math.max(0, Date.parse(waiting.blockedUntil) - Date.now()) });
-    return true;
+    if (!waiting?.blockedUntil) return null;
+    return { score: waiting.score, band: waiting.band, waitMs: Math.max(0, Date.parse(waiting.blockedUntil) - Date.now()) };
+  },
+
+  /** True: the player still has to wait after a leave, and was told so. */
+  async refuseSearch(socket: QuizballSocket): Promise<boolean> {
+    const wait = await this.waitOf(socket);
+    if (wait) socket.emit('karma:blocked', wait);
+    return wait !== null;
   },
 };

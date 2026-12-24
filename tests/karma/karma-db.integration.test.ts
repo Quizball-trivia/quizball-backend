@@ -158,4 +158,15 @@ describe.skipIf(!url)('Karma on real Postgres', { timeout: 30_000 }, () => {
     await db.sql.begin((tx) => karmaService.claimTx(tx as never, guest, member));
     expect(await karmaService.blockedUntil(member)).toMatchObject({ score: 55, blockedUntil: until.toISOString() });
   });
+
+  it('Auction: a vote that passes after a quit does not cover the one who left, even when the quit is counted late', async () => {
+    const [a, b] = [await user(), await user()];
+    const m = await seat('auction', 'auction', [a, b]);
+    await karmaService.answer(a, 'auction', m, { start: true });
+    await karmaService.markQuit('auction', m, b);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await karmaService.answer(b, 'auction', m, { yes: true });
+    await end('auction', 'auction', m, [a, b], [b]);
+    expect([await score(a), await score(b)]).toEqual([100, 90]);
+  });
 });

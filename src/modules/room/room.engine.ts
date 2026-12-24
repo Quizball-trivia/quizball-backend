@@ -107,9 +107,9 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   seatsChanged(state: State, changes: readonly RoomSeatChange[], nowMs: number): State;
   apply(state: State, content: Content, seat: number, command: Command, nowMs: number, arrivedMs?: number): { state: State; error?: string };
   /**
-   * Whether a command is judged by when it reached the server, not by when it got to it: a wait for the match or the
-   * database is never the player's. The clock is then settled only up to `arrivedMs` before `apply` (which gets it too),
-   * and to the present after it. `state`: as stored. Absent: never.
+   * Whether a command is judged by when it reached the server, not by when it got to it, so a wait for the match or the
+   * database is not the player's (unless the timer got the match first and closed the phase). The clock is then settled
+   * only up to `arrivedMs` before `apply` (which gets it too), and to the present after it. `state`: as stored. Absent: never.
    */
   judgedByArrival?(state: State, command: Command, arrivedMs: number): boolean;
   terminal(state: State): 'completed' | 'cancelled' | null;

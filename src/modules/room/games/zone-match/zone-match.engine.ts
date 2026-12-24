@@ -4,7 +4,7 @@ import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
-  CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
+  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
@@ -540,6 +540,15 @@ export function judgedByArrival(s: ZoneMatchState, cmd: ZoneMatchCommand, arrive
   return !!question && arrivedMs >= question.startedAt;
 }
 
+/**
+ * An answer handled late is in, and its question is overdue: the rival's may be waiting behind it, so the question stays
+ * open a moment longer (what arrived too late is still refused).
+ */
+function heldForRival(s: ZoneMatchState, nowMs: number): ZoneMatchState {
+  const { advanceAt } = s.match;
+  return advanceAt !== null && advanceAt <= nowMs ? { ...s, match: { ...s.match, advanceAt: nowMs + BOTH_IN_HOLD_MS } } : s;
+}
+
 export type ZoneMatchCommandError = 'not_open' | 'withdrawn' | 'stale' | 'rejected';
 
 export function applyCommand(
@@ -594,14 +603,17 @@ export function applyCommand(
       break;
     case 'guess':
       if (!m.numeric || cmd.key !== m.numeric.key) return { state: s, error: 'stale' };
+      // Open past its deadline: only for a guess that was in time (see heldForRival).
+      if (arrivedMs > m.numeric.deadline) return { state: s, error: 'rejected' };
       action = { type: 'GUESS', side, value: cmd.value, now: nowMs, at: arrivedMs };
       break;
   }
   // Stored matches can still carry old hands. Only the original loadout mode plays cards.
   if (rules !== 'loadout' && (cmd.type === 'live' || cmd.type === 'reaction' || (cmd.type === 'card' && cmd.card !== null))) return { state: s, error: 'rejected' };
-  const next = step(s, content, action);
+  const stepped = step(s, content, action);
   // The engine leaves a move it doesn't accept untouched.
-  if (next.match === m) return { state: s, error: 'rejected' };
+  if (stepped.match === m) return { state: s, error: 'rejected' };
+  const next = arrivedMs < nowMs ? heldForRival(stepped, nowMs) : stepped;
   return { state: finishIfOver(moved({ ...next, deadline: deadlineOf(next, nowMs) })) };
 }
 

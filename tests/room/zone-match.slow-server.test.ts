@@ -101,9 +101,40 @@ describe('an answer that reached the server in time while the server was slow', 
     expect(await r.sendAt('a', CLOSES + 200, slowMs)).toEqual({ ok: true });
   });
 
-  it('the question still closes at once when its time has passed meanwhile', async () => {
+  it.each(['mcq', 'numeric'] as const)('both players in time: the first one handled does not shut the other out (%s)', async (open) => {
+    const r = room(nextId(), open);
+    const command = open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 };
+    r.pass(CLOSES - 100);
+    const received = r.received();
+    r.pass(1_500);
+    expect(await r.send('a', received, command)).toEqual({ ok: true });
+    r.pass(200);
+    expect(await r.send('b', received, command)).toEqual({ ok: true });
+    const { match } = r.state();
+    const at = START + CLOSES - 100;
+    if (open === 'mcq') expect(match.mcq!.answeredAt).toEqual({ player: at, opponent: at });
+    else expect(match.numeric!.guesses).toEqual({ player: { value: 12, lockedAtMs: at }, opponent: { value: 12, lockedAtMs: at } });
+  });
+
+  it.each([['mcq', LATE_ANSWER_MS + 50], ['numeric', 50]] as const)('that moment is no extra time for a late one (%s)', async (open, lateMs) => {
+    const r = room(nextId(), open);
+    const command = open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 };
+    r.pass(CLOSES - 100);
+    const inTime = r.received();
+    r.pass(100 + lateMs);
+    const late = r.received();
+    r.pass(500);
+    expect(await r.send('a', inTime, command)).toEqual({ ok: true });
+    expect(await r.send('b', late, command)).toEqual({ ok: false, code: 'rejected' });
+    expect(await r.send('b', r.received(), command)).toEqual({ ok: false, code: 'rejected' });
+  });
+
+  it('with nobody else to wait for, the question closes a moment later', async () => {
     const r = room(nextId());
     await r.sendAt('a', CLOSES + 200, 1_500);
+    expect(r.state().match.battleStep).toBe('mcq');
+    expect(r.untilNext()).toBe(600);
+    await r.wake(0);
     expect(r.state().match.battleStep).toBe('mcqReveal');
     expect(r.state().match.mcq!.answers).toEqual({ player: mcqs[0]!.correctIndex, opponent: null });
   });
@@ -123,6 +154,7 @@ describe('an answer that reached the server in time while the server was slow', 
     const r = room(nextId(), 'numeric');
     expect(await r.sendAt('a', CLOSES - 100, 600, { type: 'guess', key: 1, value: 12 })).toEqual({ ok: true });
     expect(r.state().match.numeric!.guesses.player).toEqual({ value: 12, lockedAtMs: START + CLOSES - 100 });
+    await r.wake(0);
     expect(r.state().match.battleStep).toBe('numericReveal');
   });
 

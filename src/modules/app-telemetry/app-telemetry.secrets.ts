@@ -47,7 +47,7 @@ const PHONES = [
   `${NOT_INSIDE_A_NUMBER}\\(?\\d{3}\\)?[\\s-]\\d{2,3}[\\s-]?\\d{2,3}(?:[\\s-]?\\d{2,4})?(?![\\w.,:-]*\\d)`,
 ].map((source) => new RegExp(source, 'g'));
 /** Sizes and times are written with their unit, or with what they measure. */
-const LONG_NUMBER = /(?<![\w.,:#-]|(?:footprint|limit|size|used|free|total|allocate|allocation|error|code|status)[ =])\d{9,15}(?![\w.,-]*\d|\w|\s?(?:bytes?|[kmg]b|[mn]s)\b)/gi;
+const LONG_NUMBER = /(?<![\w.,#-]|(?:footprint|limit|size|used|free|total|allocate|allocation|error|code|status)[ =:]|\d:)\d{9,15}(?![\w.,-]*\d|\w|\s?(?:bytes?|[kmg]b|[mn]s)\b)/gi;
 
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
 const IPV4 = new RegExp(`(?<![\\w.])(?:${OCTET}\\.){3}${OCTET}(?!\\w|\\.\\d)`, 'g');

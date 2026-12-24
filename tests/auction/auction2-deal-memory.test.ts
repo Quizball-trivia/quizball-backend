@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const lists = new Map<string, string[]>();
 const expiries = new Map<string, number>();
-const redis = vi.hoisted(() => ({ isOpen: true, lRange: vi.fn(), multi: vi.fn(), exec: vi.fn() }));
+const redis = vi.hoisted(() => ({ isOpen: true, isReady: true, lRange: vi.fn(), multi: vi.fn(), exec: vi.fn() }));
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 
-import { AUCTION2_DEAL_MEMORY_MATCHES, AUCTION2_DEAL_MEMORY_MAX_KEYS, recentAuction2Deals, rememberAuction2Deal } from '../../src/realtime/services/auction2-deal-memory.js';
+import { AUCTION2_DEAL_MEMORY_MATCHES, AUCTION2_DEAL_MEMORY_MAX_KEYS, AUCTION2_DEAL_MEMORY_READ_MS, recentAuction2Deals, rememberAuction2Deal } from '../../src/realtime/services/auction2-deal-memory.js';
 import { dealKeyOf } from '../../src/modules/auction/v2/auction2.packs.js';
 import type { Auction2CardPool } from '../../src/modules/auction/v2/auction2.types.js';
 
@@ -16,6 +16,7 @@ describe('auction 2.0: what a player was dealt lately', () => {
   beforeEach(() => {
     lists.clear();
     redis.isOpen = true;
+    redis.isReady = true;
     redis.lRange.mockReset().mockImplementation(async (key: string, from: number, to: number) => (lists.get(key) ?? []).slice(from, to + 1));
     expiries.clear();
     redis.exec.mockReset().mockResolvedValue([]);
@@ -57,6 +58,34 @@ describe('auction 2.0: what a player was dealt lately', () => {
     const table = await recentAuction2Deals(['u1']);
     expect(table.avoidCardKeys).toHaveLength(AUCTION2_DEAL_MEMORY_MAX_KEYS);
     expect(table.avoidCardKeys.every((key) => key.startsWith('b'))).toBe(true);
+  });
+
+  it('never holds a table up: a client that is reconnecting is not asked, and a read that hangs is given up on', async () => {
+    await rememberAuction2Deal(['u1'], 'pack-a', poolOf('aaaaaaaa-1'));
+    // Reconnecting: node-redis keeps isOpen true and would queue the read.
+    redis.isReady = false;
+    redis.lRange.mockClear();
+    expect(await recentAuction2Deals(['u1'])).toEqual({ avoidCardKeys: [], lastPackIds: [] });
+    expect(redis.lRange).not.toHaveBeenCalled();
+    redis.multi.mockClear();
+    await rememberAuction2Deal(['u1'], 'pack-b', poolOf('bbbbbbbb-1'));
+    expect(redis.multi).not.toHaveBeenCalled();
+    // A silently dead socket: ready by its own account, and no answer.
+    redis.isReady = true;
+    vi.useFakeTimers();
+    try {
+      let fail: (error: Error) => void = () => undefined;
+      redis.lRange.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+      const asked = recentAuction2Deals(['u1']);
+      await vi.advanceTimersByTimeAsync(AUCTION2_DEAL_MEMORY_READ_MS + 1);
+      expect(await asked).toEqual({ avoidCardKeys: [], lastPackIds: [] });
+      // The watchdog recycles the client later and the abandoned read fails: nothing is left unhandled.
+      fail(new Error('socket closed'));
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await recentAuction2Deals(['u1'])).lastPackIds).toEqual(['pack-a']);
   });
 
   it('is only a preference: with Redis away or broken, a table has no past and nothing throws', async () => {

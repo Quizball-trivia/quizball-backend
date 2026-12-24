@@ -681,6 +681,11 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect(takenBoard.read(0, slipText.text)).toMatchObject({ outcome: 'correct', playerId: slipOwner.player_id });
     expect(takenBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('already_used');
     expect((await footballGridKeptOnBoards(alone.answers, taken.answers, [slipText])).kept.size).toBe(0);
+    // Two who join under that exact name: with one of them played the player is asked who, with both played it is lost.
+    const twins = await join0('twins', inSquare(slipOwner.name_en), taken.label);
+    const twinsBoard = footballGridBoardReader(twins.answers, [...ROW_KEYS], [...COL_KEYS]);
+    expect(twinsBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('ambiguous');
+    expect((await footballGridKeptOnBoards(alone.answers, twins.answers, [slipText])).kept.size).toBe(0);
     // A namesake no better known who joins the square and would be credited instead stops the night; his own whole name does not.
     const other = { player_id: '00000000-0000-4000-8000-000000000777', name_en: 'Aldo Tollo', name_ka: 'ალდო ტოლო', name_ru: 'Альдо Толло', name_el: 'Άλντο Τόλο', name_ar: 'ألدو تولو' };
     const swapped = await join0('swapped', other, joinedLabel.label);

@@ -248,10 +248,10 @@ function lostInCell(answers: VersionAnswers, base: () => BoardReader, next: Boar
     const right = count === 1 ? [now.playerId!] : now.diagnostics.candidatePlayerIds.filter((id) => next.cells[cell].includes(id));
     // The list of readings was cut short: which of them may be played already is not known.
     if (right.length !== count) return true;
-    for (const id of right) {
-      const { outcome } = next.read(cell, text, { squareDecidesSlips, used: [id] });
+    for (const used of right.length > 1 ? [...right.map((id) => [id]), right] : [right]) {
+      const { outcome } = next.read(cell, text, { squareDecidesSlips, used });
       // Ambiguous costs nothing: the player is asked for the full name.
-      if (outcome !== 'correct' && outcome !== 'ambiguous' && base().read(cell, text, { squareDecidesSlips, used: [id] }).outcome === 'correct') return true;
+      if (outcome !== 'correct' && outcome !== 'ambiguous' && base().read(cell, text, { squareDecidesSlips, used }).outcome === 'correct') return true;
     }
   }
   return false;

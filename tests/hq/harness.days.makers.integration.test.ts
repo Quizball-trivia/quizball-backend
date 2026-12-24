@@ -1,0 +1,98 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+import { RELEASE, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+
+/**
+ * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
+ *   DAILY_MAKERS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_<name>
+ */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; } }));
+const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+
+const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
+
+const NOW = new Date('2027-03-01T15:00:00Z');
+const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+
+describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () => {
+  const u = universe(40, 900);
+  beforeAll(async () => {
+    db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+    await storeUniverse(db.sql, u);
+  });
+  afterAll(async () => { if (db.sql) await db.sql.end(); });
+
+  describe('Played for Both', () => {
+    // Every club has been shown once, in one stored day and the rooms; a reviewed list knows one footballer the answer set does not.
+    const pair = (i: number, extra: string[] = []) => {
+      const side = (c: (typeof u.clubs)[number]) => ({ key: c.key, label: text(c.name), crest: `club:${c.name}` });
+      const [a, b] = [u.clubs[i * 2]!, u.clubs[i * 2 + 1]!];
+      return { id: `invented-${i}`, release: RELEASE, a: side(a), b: side(b), accepted: [...u.players.slice(0, 3).map((p) => p.id), ...extra], examples: 3 };
+    };
+    beforeEach(async () => {
+      await db.sql`DELETE FROM shared_player_days`;
+      await db.sql`DELETE FROM room_pool WHERE game = 'shared_player'`;
+      await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES ('2027-03-02', 148, 1, ${db.sql.json({ release: RELEASE, pairs: Array.from({ length: 10 }, (_, i) => pair(i)) } as never)})`;
+      for (let i = 10; i < 20; i += 1) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', ${`r${i}`}, 'easy', ${`fp-${i}`}, ${db.sql.json(pair(i) as never)})`;
+      await switchTo('days.shared-player.ahead', 12);
+      await switchTo('days.shared-player.store', true);
+    });
+
+    it('stores nothing while its switch is off', async () => {
+      await switchTo('days.shared-player.store', false);
+      expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual([]);
+      expect(await db.sql`SELECT count(*)::int AS n FROM shared_player_days`).toMatchObject([{ n: 1 }]);
+    });
+
+    it('fills the missing days, ten a round, and leaves the stored one alone', async () => {
+      const first = await drawnDays.build('shared-player', 'test', NOW);
+      expect(first).toHaveLength(10);
+      expect(first).not.toContain('2027-03-02');
+      expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-12', '2027-03-13']);
+      expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual([]);
+      const rows = await db.sql<Array<{ day: string; number: number; pairs: unknown; v: string }>>`SELECT day::text AS day, number, pairs, content_version::text AS v FROM shared_player_days ORDER BY day`;
+      expect(rows).toHaveLength(13);
+      expect(rows[1]).toMatchObject({ day: '2027-03-02', v: '1' });
+      expect(rows[2]!.number).toBe(rows[0]!.number + 2);
+      const keys = rows.flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs.map((p) => [p.a.key, p.b.key].sort().join('|')));
+      expect(new Set(keys).size).toBe(130);
+    });
+
+    it('accepts whom the reviewed lists of both clubs hold, but not whom his career rules out at one of them', async () => {
+      // Two footballers nobody lists in the answer set, in the reviewed list of every club.
+      const both = ['00000000-0000-4000-8000-000000990001', '00000000-0000-4000-8000-000000990002'];
+      await db.sql`DELETE FROM wordgame_players WHERE pid = ANY(${both})`;
+      for (const [i, pid] of both.entries()) await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) VALUES (${RELEASE}, ${pid}, ${`Extra ${i}`}, ${`extra ${i}`}, 5, '{}')`;
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{accepted}', (payload->'accepted') || ${db.sql.json(both)}) WHERE game = 'shared_player'`;
+      await db.sql`UPDATE shared_player_days SET pairs = jsonb_set(pairs, '{pairs}', (SELECT jsonb_agg(jsonb_set(p, '{accepted}', (p->'accepted') || ${db.sql.json(both)})) FROM jsonb_array_elements(pairs->'pairs') p))`;
+      await db.sql`DELETE FROM football_grid_ruled_out_clues`;
+      await db.sql`DELETE FROM football_grid_ruled_out`;
+      for (const [bit, c] of u.clubs.entries()) await db.sql`INSERT INTO football_grid_ruled_out_clues (clue_key, bit) VALUES (${c.ref}, ${bit})`;
+      await db.sql`INSERT INTO football_grid_ruled_out (player_id, source_id, dob, release, clues, expires_at) VALUES (${both[1]!}, '1', '1990-01-01', 'invented', ${'1'.repeat(40)}::text::varbit, now() + interval '1 day')`;
+      await drawnDays.build('shared-player', 'test', NOW);
+      const rows = await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day <> '2027-03-02'`;
+      const accepted = rows.flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs.map((p) => p.accepted));
+      expect(accepted).toHaveLength(100);
+      expect(accepted.every((ids) => ids.includes(both[0]!))).toBe(true);
+      expect(accepted.some((ids) => ids.includes(both[1]!))).toBe(false);
+    });
+
+    it('stops at the last good day, and the schedule does not try again the same day', async () => {
+      // With every pair of all but eleven clubs in the rooms there is not one day left.
+      const [before] = await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM shared_player_days`;
+      for (let i = 0; i < u.clubs.length; i += 1) for (let j = i + 1; j < u.clubs.length; j += 1) {
+        if (j >= 11) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', ${`x${i}-${j}`}, 'easy', ${`fpx-${i}-${j}`}, ${db.sql.json({ a: { key: u.clubs[i]!.key }, b: { key: u.clubs[j]!.key } })})`;
+      }
+      expect(await drawnDays.build('shared-player', 'schedule', NOW)).toEqual([]);
+      await db.sql`DELETE FROM room_pool WHERE item_id LIKE 'x%'`;
+      expect(await drawnDays.build('shared-player', 'schedule', NOW)).toEqual([]);
+      expect(await drawnDays.build('shared-player', 'schedule', new Date('2027-03-02T15:00:00Z'))).toHaveLength(10);
+      expect(before!.n).toBe(1);
+    });
+  });
+
+});

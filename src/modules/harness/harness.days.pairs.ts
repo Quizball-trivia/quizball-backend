@@ -1,0 +1,258 @@
+import { createHash, randomInt } from 'node:crypto';
+import type { sql } from '../../db/index.js';
+import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
+import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
+import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
+import { answerSet, breathe, clues, daysApart, foldText, footballers, ruledOutLinks, seeded, text12, type Clue, type DayMaker, type Text12 } from './harness.days.facts.js';
+
+// Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
+// for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
+// how famous the shared footballers are decides which pairs are good and how hard they are.
+//
+//   - only clubs the game already has a reviewed list for: at a club new to the game the answer set misses many
+//     footballers, and a right answer would be refused;
+//   - a pair needs four footballers people know, the best known of them well known. Only the answer set counts here:
+//     a reviewed list may hold someone who was at a club without playing for it;
+//   - a pair that is (or ever was) a room pair is never a daily: a room reveal would hand out its answers;
+//   - a daily pair rests PAIR_REST_DAYS before it may come back, and new pairs go first;
+//   - in one day no club and none of the best answers comes twice; a club rests a day, a best answer a few.
+
+type Db = typeof sql;
+
+export const PAIR_REST_DAYS = 60;
+
+/** Footballers below this fame are accepted when typed but never make a pair good. */
+const KNOWN_FAME = 12;
+/** The fame the best known, the second and the third footballer of a pair need, all three together, and how many known ones. */
+const NEEDS = { first: 25, second: 18, third: 12, together: 65, known: 4 } as const;
+/** Two lists this alike are one club under two names. */
+const SAME_CLUB = 0.85;
+/** Too few known footballers to tell whether two lists are the same club. */
+const MIN_CLUB_PLAYERS = 12;
+const CLUB_REST_DAYS = 2;
+const STAR_REST_DAYS = 5;
+const EXAMPLES = 6;
+
+/** `players`: the well-known footballers of the club, by their id in the footballer release. */
+export interface PairClub { key: string; label: Text12; crest: string; refs: string[]; players: Set<string> }
+export interface StoredClub { key: string; label: unknown; crest: string }
+export interface PairOption { a: PairClub; b: PairClub; key: string; best: string[]; ease: number }
+export interface ShownPair { day: string; a: string; b: string; stars: string[] }
+
+const refName = (ref: string): string => ref.replace(/^club[:-](wl-)?/, '');
+/** Clubs the days already name differently from the answer set. */
+const OTHER_NAMES: Record<string, string> = { hoffenheim: '1899-hoffenheim', augsburg: 'fc-augsburg', bochum: 'vfl-bochum', reims: 'stade-de-reims', heidenheim: '1-fc-heidenheim' };
+
+/**
+ * Pure: the clubs of the game, each with its clues in the answer set and its known footballers there. The answer set
+ * can hold a club twice under two names; those are one club here.
+ */
+export function pairClubs(lists: readonly Clue[], stored: readonly StoredClub[]): PairClub[] {
+  const usable = lists.filter((c) => c.players.size >= MIN_CLUB_PLAYERS);
+  const group = usable.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i]!)));
+  for (const [key, both] of together(usable.map((c) => c.players))) {
+    const [i, j] = key.split('|').map(Number) as [number, number];
+    if (both / Math.min(usable[i]!.players.size, usable[j]!.players.size) >= SAME_CLUB) group[root(i)] = root(j);
+  }
+  const known = new Map<string, StoredClub>();
+  for (const club of stored) {
+    const label = text12(club.label);
+    if (!label) continue;
+    for (const name of [club.key, label.en, club.crest.replace(/^club:/, ''), OTHER_NAMES[club.key] ?? '']) if (foldText(name)) known.set(foldText(name), club);
+  }
+  const clubOf = new Map<number, StoredClub>();
+  usable.forEach((c, i) => {
+    const club = known.get(foldText(refName(c.ref))) ?? known.get(foldText(c.label?.en ?? '-'));
+    if (club) clubOf.set(root(i), club);
+  });
+  const out = new Map<string, PairClub>();
+  usable.forEach((c, i) => {
+    const club = clubOf.get(root(i));
+    if (!club) return;
+    const same = out.get(club.key) ?? { key: club.key, label: text12(club.label)!, crest: club.crest, refs: [], players: new Set<string>() };
+    same.refs.push(c.ref);
+    for (const p of c.players) same.players.add(p);
+    out.set(club.key, same);
+  });
+  return [...out.values()].sort((x, y) => (x.key < y.key ? -1 : 1));
+}
+
+/** How many footballers every two lists share (`i|j`, i before j), counted footballer by footballer. */
+function together(lists: ReadonlyArray<ReadonlySet<string>>): Map<string, number> {
+  const inLists = new Map<string, number[]>();
+  lists.forEach((players, i) => { for (const p of players) (inLists.get(p) ?? inLists.set(p, []).get(p)!).push(i); });
+  const both = new Map<string, number>();
+  for (const at of inLists.values()) for (let x = 0; x < at.length; x += 1) for (let y = x + 1; y < at.length; y += 1) both.set(`${at[x]}|${at[y]}`, (both.get(`${at[x]}|${at[y]}`) ?? 0) + 1);
+  return both;
+}
+
+/** Pure: every pair good enough for a day, easiest first. `fame`: of the footballers in the clubs' lists. */
+export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string, number>): PairOption[] {
+  // How well known a club is: the fame of its fifteen best known footballers.
+  const standing = clubs.map((c) => [...c.players].map((p) => fame.get(p) ?? 0).sort((x, y) => y - x).slice(0, 15).reduce((s, f) => s + f, 0) / 15);
+  const out: PairOption[] = [];
+  for (const [at, both] of together(clubs.map((c) => c.players))) {
+    if (both < NEEDS.known) continue;
+    const [i, j] = at.split('|').map(Number) as [number, number];
+    const [a, b] = [clubs[i]!, clubs[j]!];
+    const best = [...a.players].filter((p) => b.players.has(p)).sort((x, y) => (fame.get(y) ?? 0) - (fame.get(x) ?? 0) || (x < y ? -1 : 1));
+    const [f1, f2, f3] = best.slice(0, 3).map((p) => fame.get(p) ?? 0) as [number, number, number];
+    if (f1 < NEEDS.first || f2 < NEEDS.second || f3 < NEEDS.third || f1 + f2 + f3 < NEEDS.together) continue;
+    const ease = f1 + 0.8 * f2 + 0.6 * f3 + 15 * Math.log(both) + 0.8 * Math.min(standing[i]!, standing[j]!);
+    out.push({ a, b, key: clubPairKey(a.key, b.key), best, ease });
+  }
+  return out.sort((x, y) => y.ease - x.ease || (x.key < y.key ? -1 : 1));
+}
+
+/**
+ * Pure: the ten pairs of one day, easiest first, or null when the pairs left do not make a day. `shown`: the pairs of
+ * the stored days (and of the days made in this round); `rooms`: the pairs friend and online rooms use.
+ */
+export function pickPairs(day: string, options: readonly PairOption[], shown: readonly ShownPair[], rooms: ReadonlySet<string>, seed: number): PairOption[] | null {
+  const random = seeded(seed);
+  const lastShown = new Map<string, number>();
+  const clubSeen = new Map<string, number>();
+  const clubUses = new Map<string, number>();
+  const starSeen = new Map<string, number>();
+  const nearest = (seen: Map<string, number>, key: string, gap: number) => seen.set(key, Math.min(seen.get(key) ?? Infinity, gap));
+  for (const s of shown) {
+    // Days on both sides count: a day added into a gap keeps its distance from the day after it too.
+    const gap = Math.abs(daysApart(s.day, day));
+    nearest(lastShown, clubPairKey(s.a, s.b), gap);
+    for (const club of [s.a, s.b]) {
+      nearest(clubSeen, club, gap);
+      if (gap <= 30) clubUses.set(club, (clubUses.get(club) ?? 0) + 1);
+    }
+    for (const star of s.stars.slice(0, 2)) nearest(starSeen, star, gap);
+  }
+  const free = options.filter((o) => !rooms.has(o.key) && (lastShown.get(o.key) ?? Infinity) >= PAIR_REST_DAYS);
+  if (free.length < PACK_PAIRS) return null;
+  const band = new Map(free.map((o, i) => [o.key, (i * PACK_PAIRS) / free.length - 0.5]));
+  const picked: PairOption[] = [];
+  const clubs = new Set<string>();
+  const stars = new Set<string>();
+  for (let slot = 0; slot < PACK_PAIRS; slot += 1) {
+    let best: PairOption | null = null;
+    let bestScore = -Infinity;
+    for (const o of free) {
+      if (clubs.has(o.a.key) || clubs.has(o.b.key) || o.best.slice(0, 3).some((p) => stars.has(p))) continue;
+      let score = -25 * Math.abs(band.get(o.key)! - slot) + 24 * random();
+      // A pair seen before waits for the new ones, unless they are far from the difficulty wanted.
+      if (lastShown.has(o.key)) score -= 30;
+      for (const c of [o.a.key, o.b.key]) score -= 4 * (clubUses.get(c) ?? 0) + ((clubSeen.get(c) ?? Infinity) < CLUB_REST_DAYS ? 30 : 0);
+      for (const p of o.best.slice(0, 2)) if ((starSeen.get(p) ?? Infinity) < STAR_REST_DAYS) score -= 25;
+      if (score > bestScore) { bestScore = score; best = o; }
+    }
+    if (!best) return null;
+    picked.push(best);
+    clubs.add(best.a.key).add(best.b.key);
+    for (const p of best.best.slice(0, 3)) stars.add(p);
+  }
+  return picked.sort((x, y) => y.ease - x.ease);
+}
+
+/**
+ * Pure: a picked day as the game stores it. `counts`: per pair, every footballer who counts for it, by his id in the
+ * release, with his fame. The well-known ones come first: they are the examples shown once the day is over.
+ */
+export function pairsDay(day: string, release: string, picked: readonly PairOption[], counts: ReadonlyMap<string, ReadonlyMap<string, number>>, seed: number): { day: string; number: number; contentVersion: number; content: SharedPlayerPack } {
+  const random = seeded(seed ^ 0x5bd1e995);
+  const content = sharedPlayerPackSchema.parse({
+    release,
+    pairs: picked.map((o) => {
+      const all = counts.get(o.key) ?? new Map<string, number>();
+      const rest = [...all.keys()].filter((p) => !o.best.includes(p)).sort((x, y) => all.get(y)! - all.get(x)! || (x < y ? -1 : 1));
+      const side = (c: PairClub) => ({ key: c.key, label: c.label, crest: c.crest });
+      const [a, b] = random() < 0.5 ? [o.a, o.b] : [o.b, o.a];
+      return {
+        id: `sp-${createHash('sha256').update(`${day}|${o.key}`).digest('hex').slice(0, 22)}`,
+        release, a: side(a), b: side(b), accepted: [...o.best, ...rest].slice(0, 2_000), examples: Math.min(EXAMPLES, o.best.length),
+      };
+    }),
+  });
+  return { day, number: sharedPlayerCalendar.dayNumber(day), contentVersion: contentHash(content), content };
+}
+
+/** Every pair the rooms and the stored days use, without their long answer lists. */
+async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; clubs: StoredClub[]; release: string | null }> {
+  const shown = await tx<ShownPair[]>`
+    SELECT d.day::text AS day, p->'a'->>'key' AS a, p->'b'->>'key' AS b, ARRAY[p->'accepted'->>0, p->'accepted'->>1] AS stars
+      FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p`;
+  const rooms = await tx<Array<{ a: string; b: string }>>`SELECT payload->'a'->>'key' AS a, payload->'b'->>'key' AS b FROM room_pool WHERE game = 'shared_player'`;
+  const clubs = await tx<StoredClub[]>`
+    SELECT DISTINCT ON (key) key, label, crest FROM (
+      SELECT c->>'key' AS key, c->'label' AS label, c->>'crest' AS crest FROM (
+        SELECT unnest(ARRAY[p->'a', p->'b']) AS c FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p
+        UNION ALL SELECT unnest(ARRAY[payload->'a', payload->'b']) FROM room_pool WHERE game = 'shared_player') pairs
+    ) all_clubs ORDER BY key, (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
+  const [last] = await tx<Array<{ release: string | null }>>`SELECT pairs->>'release' AS release FROM shared_player_days ORDER BY day DESC LIMIT 1`;
+  return { shown, rooms: new Set(rooms.map((r) => clubPairKey(r.a, r.b))), clubs, release: last?.release ?? null };
+}
+
+/** The footballers the reviewed lists of the stored pairs accept, club by club. */
+async function reviewed(tx: Db, release: string, clubs: readonly string[]): Promise<Map<string, string[]>> {
+  const rows = await tx<Array<{ key: string; players: string[] }>>`
+    WITH pairs AS (
+      SELECT p FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p WHERE d.pairs->>'release' = ${release}
+      UNION ALL SELECT payload FROM room_pool WHERE game = 'shared_player' AND payload->>'release' = ${release}
+    ), sides AS (
+      SELECT p->'a'->>'key' AS key, p->'accepted' AS accepted FROM pairs UNION ALL SELECT p->'b'->>'key', p->'accepted' FROM pairs
+    )
+    SELECT s.key, array_agg(DISTINCT x) AS players FROM sides s CROSS JOIN LATERAL jsonb_array_elements_text(s.accepted) AS x
+     WHERE s.key = ANY(${tx.array([...clubs])}::text[]) GROUP BY s.key`;
+  return new Map(rows.map((r) => [r.key, r.players]));
+}
+
+export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
+
+/** The rows for the missing days, nearest first; fewer when the good pairs run out. */
+export async function sharedPlayerRows(tx: Db, days: readonly string[], seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<PairsRow[]> {
+  const { shown, rooms, clubs: stored, release } = await used(tx);
+  // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
+  const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;
+  if (!release || !known) throw new Error('The footballer release Played for Both plays on is not here');
+  const version = await answerSet(tx);
+  const people = await footballers(tx, version, release, KNOWN_FAME);
+  const pidOf = new Map(people.map((p) => [p.id, p.pid]));
+  const idOf = new Map(people.map((p) => [p.pid, p.id]));
+  const fame = new Map(people.map((p) => [p.pid, p.fame]));
+  const clubs = pairClubs((await clues(tx, version, ['club'], people)).map((c) => ({ ...c, players: new Set([...c.players].map((id) => pidOf.get(id)!)) })), stored);
+  const options = pairOptions(clubs, fame);
+  const chosen: Array<{ day: string; picked: PairOption[]; seed: number }> = [];
+  for (const day of days) {
+    const seed = seedOf();
+    const picked = pickPairs(day, options, shown, rooms, seed);
+    if (!picked) break;
+    chosen.push({ day, picked, seed });
+    for (const o of picked) shown.push({ day, a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2) });
+    await breathe();
+  }
+  if (chosen.length === 0) return [];
+
+  // Everyone who counts at each club: whom the answer set lists there, and whom the reviewed lists accept there unless
+  // his career rules the club out.
+  const inPlay = [...new Map(chosen.flatMap((c) => c.picked).flatMap((o) => [o.a, o.b]).map((c) => [c.key, c])).values()];
+  const keyOf = new Map(inPlay.flatMap((c) => c.refs.map((ref) => [ref, c.key] as const)));
+  const at = new Map(inPlay.map((c) => [c.key, new Set(c.players)]));
+  for (const r of await tx<Array<{ ref: string; players: string[] }>>`
+    SELECT d.entity_ref AS ref, array_agg(cp.football_player_id::text) AS players
+      FROM football_grid_criterion_definitions d JOIN football_grid_criterion_players cp ON cp.definition_id = d.id AND cp.judge_version_id = ${version}
+     WHERE d.family = 'club' AND d.entity_ref = ANY(${tx.array([...keyOf.keys()])}::text[]) GROUP BY 1`) {
+    for (const id of r.players) at.get(keyOf.get(r.ref)!)!.add(pidOf.get(id) ?? id);
+  }
+  const lists = await reviewed(tx, release, [...at.keys()]);
+  const also = inPlay.flatMap((club) => (lists.get(club.key) ?? []).filter((pid) => !at.get(club.key)!.has(pid)).map((pid) => ({ club, pid, id: idOf.get(pid) ?? pid })));
+  const never = await ruledOutLinks(tx, also.flatMap(({ club, id }) => club.refs.map((ref) => ({ id, ref }))));
+  for (const { club, pid, id } of also) if (!club.refs.some((ref) => never.has(`${id}|${ref}`))) at.get(club.key)!.add(pid);
+
+  const both = new Map(chosen.flatMap((c) => c.picked).map((o) => [o.key, [...at.get(o.a.key)!].filter((p) => at.get(o.b.key)!.has(p))]));
+  const typed = new Map((await tx<Array<{ pid: string; fame: number }>>`
+    SELECT pid, fame FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${tx.array([...new Set([...both.values()].flat())])}::text[])`).map((r) => [r.pid, r.fame]));
+  const counts = new Map([...both].map(([key, pids]) => [key, new Map(pids.filter((p) => typed.has(p)).map((p) => [p, typed.get(p)!]))]));
+  return chosen.map((c) => pairsDay(c.day, release, c.picked, counts, c.seed));
+}
+
+export const SHARED_PLAYER: DayMaker = {
+  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rows: sharedPlayerRows,
+};

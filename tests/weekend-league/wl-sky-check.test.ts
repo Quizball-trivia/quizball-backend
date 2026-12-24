@@ -19,6 +19,7 @@ const redis = {
   del: async (key: string) => { strings.delete(key); },
   expire: async () => true,
   hSetNX: async (key: string, field: string, value: string) => { if (!hash(key).has(field)) hash(key).set(field, value); },
+  hSet: async (key: string, field: string, value: string) => { hash(key).set(field, value); },
   hGet: async (key: string, field: string) => hash(key).get(field) ?? null,
   zAdd: async (key: string, member: { score: number; value: string }) => { zset(key).set(member.value, member.score); },
   zRem: async (key: string, value: string) => { zset(key).delete(value); },
@@ -27,6 +28,7 @@ const redis = {
     const out: unknown[] = [];
     const chain = {
       incr: (key: string) => { strings.set(key, String(Number(strings.get(key) ?? 0) + 1)); out.push(Number(strings.get(key))); return chain; },
+      hSet: (key: string, field: string, value: string) => { hash(key).set(field, value); out.push(1); return chain; },
       expire: () => { out.push(true); return chain; },
       exec: async () => out,
     };
@@ -57,7 +59,7 @@ const redis = {
 const scripts = { verdict: '', begin: '' };
 vi.mock('../../src/modules/weekend-league/wl-redis.js', () => ({ wlRedis: () => redis }));
 
-const { showJudgements, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyCheckRunning, wlSkyChecksPending, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
+const { showJudgements, showLogKey, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyCheckRunning, wlSkyChecksPending, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
 Object.assign(scripts, { verdict: SKY_VERDICT_SCRIPT, begin: SKY_BEGIN_SCRIPT });
 
 // Invented universe: none of these players exist.
@@ -106,6 +108,16 @@ describe('the live check of a show answer', () => {
     expect(first).toEqual({ fits: true, answer: null, name: 'Naro Fintz', tier: 3 });
     const second = await wlSkyCheck(at('N. Fintz', 'u2'), question, async (c) => c, deps({ recall: async () => said({ name: 'Naro Fintz', rarity: 1 }) }));
     expect(second).toMatchObject({ fits: true, tier: 3 });
+  });
+
+  it('a no from memory alone does not refuse the same man under another spelling', async () => {
+    expect(await wlSkyCheck(at('N. Fintz'), question, async (c) => c, deps({ recall: async () => said({ verdict: 'no', name: 'Naro Fintz' }) }))).toEqual({ fits: false });
+    expect(await wlSkyCheck(at('Naro Fintz', 'u2'), question, async (c) => c, deps({ recall: async () => said({ name: 'Naro Fintz', rarity: 3 }) }))).toMatchObject({ fits: true, tier: 3 });
+  });
+
+  it('keeps what it judged readable for the next day', async () => {
+    await wlSkyCheck(at('Naro Fintz'), question, async (c) => c, deps({ recall: async () => said({ name: 'Naro Fintz', rarity: 3 }) }));
+    expect([...hash(showLogKey('q-1')).values()].map((row) => JSON.parse(row))).toEqual([expect.objectContaining({ fits: true, name: 'Naro Fintz' })]);
   });
 
   it('asks once for everybody: the stored verdict answers the next player', async () => {

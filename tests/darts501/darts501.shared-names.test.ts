@@ -278,10 +278,53 @@ describe('Darts 501: a short Latin typo with one dominant near spelling reads as
     expect(read(at([['hz', 27]]), 'Havren', ['hz'])).toEqual({ free: true, verdict: 'repeat', eid: 'hz' });
   });
 
-  it('never in another script: a transliteration sits a letter from other people\'s names', () => {
+  it('a Georgian text is read by its sound, not by letters it is near to', () => {
+    // Nobody is written "ჰავრენც"; it sounds just like Havrenz, and not like Havrena.
     expect(d.nearby('ჰავრენც')).toEqual([]);
-    for (const entries of [[['hz', 27]], [['ha', 12]], []] as Array<Array<[string, number]>>) {
-      expect(read(at(entries), 'ჰავრენც')).toEqual(ambiguous);
+    expect(read(at([['hz', 27]]), 'ჰავრენც')).toMatchObject({ free: false, verdict: 'score', eid: 'hz', value: 27 });
+    for (const entries of [[['ha', 12]], []] as Array<Array<[string, number]>>) {
+      expect(read(at(entries), 'ჰავრენც')).toMatchObject({ free: false, verdict: 'miss', eid: 'hz' });
+    }
+  });
+
+  it('a Georgian surname by sound is a listed namesake\'s too, as in Latin', () => {
+    for (const fame of [25, 15]) {
+      const family = buildDirectory('player', 'rel', [N('uri', 'Uri Tellok', 60), N('ben', 'Ben Tellok', fame)]);
+      const board = (entries: Array<[string, number]>): Board => ({ directory: family, coverage: new Set(['uri', 'ben']), entries: new Map(entries) });
+      for (const text of ['Tellok', 'ტელოკი', 'ტელოყი']) expect(read(board([['ben', 14]]), text), text).toMatchObject({ free: false, verdict: 'score', eid: 'ben' });
+    }
+  });
+
+  it('a short Georgian name is read by its sound, and a listed one of several men with that very name', () => {
+    const short = buildDirectory('player', 'rel', [N('bako', 'Uri Bako', 60), N('t1', 'Ola Tellok', 50), N('t2', 'Ben Tellok', 45)]);
+    const board = (eid: string): Board => ({ directory: short, coverage: new Set(['bako', 't1', 't2']), entries: new Map([[eid, 14]]) });
+    expect(read(board('bako'), 'ბაკო')).toMatchObject({ verdict: 'score', eid: 'bako' });
+    for (const text of ['Tellok', 'ტელოკი']) expect(read(board('t2'), text), text).toMatchObject({ verdict: 'score', eid: 't2' });
+  });
+
+  it('a short Georgian first name is not the sound of somebody\'s surname', () => {
+    const named = buildDirectory('player', 'rel', [N('ben', 'Uri Bentt', 60), N('first', 'Ben Tellok', 50, ['ბენ ტელოკი'])]);
+    for (const text of ['ბენ', 'ბენი']) {
+      expect(read({ directory: named, coverage: new Set(['ben', 'first']), entries: new Map([['ben', 9]]) }, text), text).toMatchObject({ free: true });
+    }
+  });
+
+  it('a slip in a famous man\'s name is not a little-known one typed surname first', () => {
+    const swap = buildDirectory('player', 'rel', [N('davis', 'Simon Davis', 30), N('simon', 'Davi Simon', 2)]);
+    expect(read({ directory: swap, coverage: new Set(['davis', 'simon']), entries: new Map([['davis', 9]]) }, 'Simon Davi')).toMatchObject({ verdict: 'score', eid: 'davis' });
+  });
+
+  it('never the sound of one man when it is another man\'s surname on file', () => {
+    const rivals = buildDirectory('player', 'rel', [N('ver', 'Olo Verreta', 50), N('fer', 'Ugo Ferreta', 15, ['უგო ფერეტა'])]);
+    for (const entries of [[['fer', 9]], [['ver', 9]]] as Array<Array<[string, number]>>) {
+      expect(read({ directory: rivals, coverage: new Set(['ver', 'fer']), entries: new Map(entries) }, 'ფერეტა')).not.toMatchObject({ eid: 'ver' });
+    }
+  });
+
+  it('a Georgian text that sounds like two people alike costs no dart', () => {
+    const twins = buildDirectory('player', 'rel', [N('a', 'Uri Tellok', 60), N('b', 'Ola Telok', 55)]);
+    for (const entries of [[['kai', 9]], []] as Array<Array<[string, number]>>) {
+      expect(read({ directory: twins, coverage: new Set(['a', 'b']), entries: new Map(entries) }, 'ტელოკი')).toEqual(ambiguous);
     }
   });
 

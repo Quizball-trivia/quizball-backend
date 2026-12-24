@@ -116,12 +116,12 @@ export const sharedPlayerRoomEngine: RoomEngine<SharedPlayerContent, SharedPlaye
   unitsPlayed: (state) => matchUnits(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
 
-  /** A refused answer `seat` just gave, as a content gap on the round's pair. */
+  /** The answer `seat` just gave, as a content gap on the round's pair. */
   gaps(before, after, content, seat, command) {
     const last = after.last[seat];
-    if (!last || last === before.last[seat] || last.kind !== 'wrong') return [];
+    if (!last || last === before.last[seat]) return [];
     const alphabet = isCyrillicText(command.text) ? 'cyrillic' : isGreekText(command.text) ? 'greek' : 'latin';
-    const gap = sharedPlayerGap(judgingOf(before, content, alphabet), content.pack.pairs[before.round], command.text.trim(), before.ov, before.oe, before.oa);
+    const gap = sharedPlayerGap(judgingOf(before, content, alphabet), content.pack.pairs[before.round], command.text.trim(), before.ov, before.oe, before.oa, last.kind === 'ok');
     return gap ? [gap] : [];
   },
 

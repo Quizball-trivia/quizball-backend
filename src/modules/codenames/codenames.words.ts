@@ -91,24 +91,64 @@ export function practiceClues(cards: ReadonlyArray<PreparedWord & { key: CardKey
 export function dealPractice(deck: readonly CodenamesWordItem[], lang: RoomLocale, random: () => number): PracticeBoard | null {
   const { words, groups } = groupsOf(deck);
   if (words.length < WORDS_BOARD.size) return null;
-  let best: { cards: Array<PreparedWord & { key: CardKey }>; clues: PracticeBoard['clues']; covered: number } | null = null;
+  let best: Deal | null = null;
   for (let deal = 0; deal < MAX_DEALS && (!best || best.covered < WORDS_BOARD.starting); deal += 1) {
-    const mine = pickGroups(groups, random) ?? pickWords(words, WORDS_BOARD.starting, random);
-    const taken = new Set(mine);
-    const rest = pickWords(words.filter((w) => !taken.has(w)), WORDS_BOARD.size - WORDS_BOARD.starting, random);
-    const restKeys = shuffled<CardKey>([
-      ...Array<CardKey>(WORDS_BOARD.other).fill('t1'), ...Array<CardKey>(WORDS_BOARD.neutral).fill('neutral'), 'owngoal',
-    ], random);
-    const cards = shuffled([...mine.map((w) => ({ ...w, key: 't0' as CardKey })), ...rest.map((w, i) => ({ ...w, key: restKeys[i] }))], random);
-    const clues = practiceClues(cards);
-    const covered = clues.reduce((n, c) => n + c.count, 0);
-    if (!best || covered > best.covered) best = { cards, clues, covered };
+    const next = dealOnce(words, groups, random);
+    if (!best || next.covered > best.covered) best = next;
   }
   // Every board must be winnable: a deck that cannot cover all 9 words in the clues (a broken or thin deck) deals no
   // board rather than one whose best run falls short.
-  if (!best || best.covered < WORDS_BOARD.starting) return null;
-  const { cards, clues } = best;
-  return { lang, cards: cards.map((c) => ({ id: c.id, word: c.word, kind: KIND[c.key], football: c.football, other: c.other })), clues };
+  return best && best.covered >= WORDS_BOARD.starting ? { lang, ...boardOf(best) } : null;
+}
+
+interface Deal { cards: Array<PreparedWord & { key: CardKey }>; clues: PracticeBoard['clues']; covered: number }
+
+function dealOnce(words: PreparedWord[], groups: PreparedWord[][], random: () => number): Deal {
+  const mine = pickGroups(groups, random) ?? pickWords(words, WORDS_BOARD.starting, random);
+  const taken = new Set(mine);
+  const rest = pickWords(words.filter((w) => !taken.has(w)), WORDS_BOARD.size - WORDS_BOARD.starting, random);
+  const restKeys = shuffled<CardKey>([
+    ...Array<CardKey>(WORDS_BOARD.other).fill('t1'), ...Array<CardKey>(WORDS_BOARD.neutral).fill('neutral'), 'owngoal',
+  ], random);
+  const cards = shuffled([...mine.map((w) => ({ ...w, key: 't0' as CardKey })), ...rest.map((w, i) => ({ ...w, key: restKeys[i] }))], random);
+  const clues = practiceClues(cards);
+  return { cards, clues, covered: clues.reduce((n, c) => n + c.count, 0) };
+}
+
+const boardOf = ({ cards, clues }: Deal): Pick<PracticeBoard, 'cards' | 'clues'> => (
+  { cards: cards.map((c) => ({ id: c.id, word: c.word, kind: KIND[c.key], football: c.football, other: c.other })), clues }
+);
+
+/** Deals tried per level before a daily board settles for less freshness. */
+const DAILY_DEALS = 150;
+
+/**
+ * A daily board: everyone is ranked on it, so it asks more of a deal than practice does. Always four clues for the 9
+ * words, two or three each, and no clue that also fits a card that is not the player's. `recent`: the language's last boards, newest first; their words
+ * and clues are kept off as far as the deck allows (a small deck repeats sooner). Null: the deck deals no fair board.
+ */
+export function dealDaily(deck: readonly CodenamesWordItem[], random: () => number, recent: ReadonlyArray<Pick<PracticeBoard, 'cards' | 'clues'>> = []): Pick<PracticeBoard, 'cards' | 'clues'> | null {
+  const { words, groups } = groupsOf(deck);
+  if (words.length < WORDS_BOARD.size) return null;
+  // Half the deck at most is resting: the other half still has to make a good board.
+  const rest = Math.min(10, Math.floor(words.length / WORDS_BOARD.size / 2));
+  const wordsOf = (days: number) => new Set(recent.slice(0, days).flatMap((b) => b.cards.map((c) => c.id)));
+  const said = new Set(recent.slice(0, 10).flatMap((b) => b.clues.map((c) => fold(c.word))));
+  for (const level of [{ days: rest, clues: true }, { days: rest, clues: false }, { days: 1, clues: false }, { days: 0, clues: false }]) {
+    const resting = wordsOf(level.days);
+    const freeWords = words.filter((w) => !resting.has(w.id));
+    const freeGroups = groups.map((g) => g.filter((w) => !resting.has(w.id))).filter((g) => g.length >= 2);
+    if (freeWords.length < WORDS_BOARD.size) continue;
+    for (let deal = 0; deal < DAILY_DEALS; deal += 1) {
+      const next = dealOnce(freeWords, freeGroups, random);
+      if (next.covered < WORDS_BOARD.starting || next.clues.length !== PRACTICE_CLUES || next.clues.some((c) => c.count < 2 || c.count > 3)) continue;
+      const given = new Set(next.clues.map((c) => fold(c.word)));
+      if (next.cards.some((c) => c.key !== 't0' && c.clueIds.some((t) => given.has(fold(t.clue))))) continue;
+      if (level.clues && next.clues.some((c) => said.has(fold(c.word)))) continue;
+      return boardOf(next);
+    }
+  }
+  return null;
 }
 
 const grouped = new WeakMap<readonly CodenamesWordItem[], { words: PreparedWord[]; groups: PreparedWord[][] }>();

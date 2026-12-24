@@ -7,7 +7,7 @@ import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.j
 import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
-import { answerKey, misspells, type Matcher } from './sky-shot.match.js';
+import { answerKey, looksLike, misspells, type Matcher } from './sky-shot.match.js';
 import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
@@ -32,15 +32,35 @@ export interface JudgementStore {
   /**
    * Stores a first verdict; an earlier one for the same text stays and is what comes back, except the model's doubt
    * (unsure, no search, nobody in HQ decided it), which a searched verdict replaces. An accepted answer the list does not
-   * hold keeps the rarity it was first given, however it is spelled.
+   * hold is judged once, however it is spelled: a new spelling takes the verdict that stands on its name (`standing`), or
+   * a search's brings the earlier ones to its own (`outranks`).
    */
   put(questionId: string, key: string, row: NewJudgement): Promise<StoredJudgement>;
+  /** The verdict that stands on the answer of this name (`standing`), whatever spelling brought it up; null when there is none. */
+  named(questionId: string, name: string): Promise<StoredJudgement | null>;
   /** One more player typed it (one who waited for another player's check). */
   touch(questionId: string, key: string): Promise<void>;
 }
 
 type Row = { fits: boolean; name: string | null; tier: number | null; answer_id: string | null; unsure: boolean; searched: boolean; review: string };
 const stored = (row: Row): StoredJudgement => ({ fits: row.fits, name: row.name, tier: row.tier, answerId: row.answer_id, unsure: row.unsure, searched: row.searched, pending: row.review === 'pending' });
+
+type NamedRow = Row & { key: string; name: string };
+const namedRows = (db: Sql, questionId: string) => db`
+  SELECT key, fits, name, tier, answer_id, unsure, searched, review FROM sky_shot_judgements
+  WHERE question_id = ${questionId} AND name IS NOT NULL AND answer_id IS NULL ORDER BY created_at`;
+
+const rank = (row: StoredJudgement): number => (row.pending === false ? 2 : row.searched ? 1 : 0);
+/** A verdict that settles the answer over the one that stood: only a search does, over what a model said from memory. */
+export const outranks = (row: Pick<StoredJudgement, 'unsure' | 'searched'>, stands: StoredJudgement): boolean => !row.unsure && row.searched === true && rank(stands) === 0;
+/**
+ * Whether a verdict holds for every spelling of its answer. A "no" from the model's memory does not: it covers only the
+ * text it was given for, and another spelling is judged on its own (once, like any new text).
+ */
+export const coversAll = (row: StoredJudgement): boolean => !row.unsure && (row.fits || rank(row) > 0);
+/** The verdict that stands among those on one answer: HQ's, else a search's, else the first "yes". */
+export const standing = (rows: readonly StoredJudgement[]): StoredJudgement | null =>
+  rows.filter(coversAll).reduce<StoredJudgement | null>((best, row) => (best && rank(best) >= rank(row) ? best : row), null);
 
 export const judgementStore: JudgementStore = {
   async get(questionId, key) {
@@ -50,18 +70,31 @@ export const judgementStore: JudgementStore = {
     return row ? stored(row) : null;
   },
   async put(questionId, key, row) {
-    if (!row.fits || !row.name || row.answerId) return insert(sql as unknown as Sql, questionId, key, row);
+    if (!row.name || row.answerId) return insert(sql as unknown as Sql, questionId, key, row);
     const name = answerKey(row.name);
     return sql.begin(async (transaction) => {
       const tx = transaction as unknown as Sql;
-      // Two spellings of one new answer, stored at the same moment, must get one rarity.
+      // Two spellings of one new answer, stored at the same moment, must get one verdict and one rarity.
       await tx`SELECT pg_advisory_xact_lock(hashtext(${`sky-shot-accepted|${questionId}`}))`;
-      const before = await tx<Array<{ name: string; tier: number }>>`
-        SELECT name, tier FROM sky_shot_judgements
-        WHERE question_id = ${questionId} AND fits AND name IS NOT NULL AND tier IS NOT NULL AND answer_id IS NULL ORDER BY created_at`;
-      const same = before.find((a) => answerKey(a.name) === name);
-      return insert(tx, questionId, key, same ? { ...row, tier: same.tier } : row);
+      const same = (await tx<NamedRow[]>`${namedRows(tx, questionId)}`).filter((a) => a.key !== key && answerKey(a.name) === name);
+      const stands = standing(same.map(stored));
+      if (stands && !outranks(row, stands)) {
+        return insert(tx, questionId, key, { ...row, fits: stands.fits, tier: stands.tier, unsure: false, searched: row.searched || stands.searched === true, refused: row.refused && stands.fits });
+      }
+      const tier = stands?.fits ? stands.tier : row.tier;
+      const saved = await insert(tx, questionId, key, { ...row, tier: row.fits ? tier : null });
+      const older = coversAll(saved) ? same.filter((a) => a.review === 'pending' && (a.unsure || (rank(saved) > 0 && a.fits !== saved.fits))).map((a) => a.key) : [];
+      if (older.length > 0) {
+        await tx`
+          UPDATE sky_shot_judgements SET fits = ${saved.fits}, tier = ${saved.tier}, unsure = false, searched = searched OR ${row.searched}, refused = ${row.refused}
+          WHERE question_id = ${questionId} AND key = ANY(${older}) AND review = 'pending'`;
+      }
+      return saved;
     }) as Promise<StoredJudgement>;
+  },
+  async named(questionId, name) {
+    const rows = await sql<NamedRow[]>`${namedRows(sql as unknown as Sql, questionId)}`;
+    return standing(rows.filter((a) => answerKey(a.name) === answerKey(name)).map(stored));
   },
   async touch(questionId, key) {
     await sql`UPDATE sky_shot_judgements SET asked = asked + 1 WHERE question_id = ${questionId} AND key = ${key}`;
@@ -210,14 +243,18 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
 
   const question = questionOf(prompt);
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, false, deps);
-  const said = await deps.recall(question, typed, Math.max(1_000, left()));
-  if (!said) return null;
+  const recalled = await deps.recall(question, typed, Math.max(1_000, left()));
+  if (!recalled) return null;
+  const said = plausible(prompt, matcher, typed, recalled);
   const near = said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) ? null : listedTypo(prompt, matcher, typed);
   // Refused for now and not stored: once the names are loaded the same text is read again.
   if (near === 'names loading') return { fits: false };
   if (near !== null) return saveReading(prompt, matcher, typed, key, { ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, false, deps, near);
-  // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it.
-  if (said.name && matcher.identify(said.name) !== null) return save({ ...said, verdict: 'yes' }, false);
+  // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it, when
+  // the text can be that answer at all.
+  if (said.name && matcher.identify(said.name) !== null && resembles(prompt, matcher, typed, said.name)) return save({ ...said, verdict: 'yes' }, false);
+  const stands = said.name ? await deps.store.named(prompt.id, said.name) : null;
+  if (stands) return save({ ...said, verdict: stands.fits ? 'yes' : 'no', rarity: stands.tier ?? said.rarity }, stands.searched === true);
   if (said.verdict !== 'unsure' || !prompt.open) return save(said, false);
   // One search for this answer at a time (another player's, if one runs). None admitted in time: the model's doubt is
   // stored, so the learner looks it up later. A search that outlasts the wait stores what it finds.
@@ -282,6 +319,18 @@ async function shareSearch(flight: string, admit: (() => Promise<boolean>) | nul
   return work;
 }
 
+/** Kinds whose answers are names, written much the same in every language; a term or a country is translated. */
+const NAMES = new Set(['footballer', 'person', 'club', 'brand']);
+/** The name a model read into a text could be what was typed: it looks like one of the answer's known spellings. */
+function resembles(prompt: SkyShotPrompt, matcher: Matcher, typed: string, name: string): boolean {
+  const index = matcher.identify(name);
+  const answer = index === null ? null : prompt.answers[index];
+  return looksLike(typed, [name, ...(answer ? [...Object.values(answer.name).filter((text): text is string => !!text), ...(answer.alt ?? [])] : [])]);
+}
+/** A man, a club or a brand that nothing in the text looks like is the model's guess, not what the player meant. */
+const plausible = (prompt: SkyShotPrompt, matcher: Matcher, typed: string, said: Reading): Reading =>
+  (!said.name || !NAMES.has(prompt.kind) || resembles(prompt, matcher, typed, said.name) ? said : { ...said, name: '', verdict: said.verdict === 'yes' ? 'unsure' : said.verdict });
+
 const questionOf = (prompt: SkyShotPrompt): OpenQuestion => ({ question: prompt.question.en, rule: prompt.rule, kind: prompt.kind });
 
 async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps, listed: number | null = null): Promise<Verdict | null> {
@@ -301,7 +350,7 @@ async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: strin
 function searchAndSave(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, doubt: Reading, deps: JudgeDeps, last: boolean, counted: boolean): Promise<Verdict | null> {
   return deps.search(questionOf(prompt), typed, SEARCH_MS)
     .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search failed'); return null; })
-    .then((found) => saveReading(prompt, matcher, typed, key, found ?? doubt, found !== null || last, counted, deps))
+    .then((found) => saveReading(prompt, matcher, typed, key, found ? plausible(prompt, matcher, typed, found) : doubt, found !== null || last, counted, deps))
     .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search verdict was not stored'); return null; });
 }
 

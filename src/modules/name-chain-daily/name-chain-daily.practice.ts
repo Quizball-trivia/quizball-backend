@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { rejected } from '../daily/daily.errors.js';
 import type { ChainAlphabet } from '../footballers/footballers.overlay.js';
 import type { Universe } from '../footballers/footballers.universe.js';
-import { examplesOn, judge, letterExhausted, pickStart, type Verdict } from '../room/games/name-chain/name-chain.core.js';
+import { examplesOn, judge, letterExhausted, pickStart, surnameNeeded, type Verdict } from '../room/games/name-chain/name-chain.core.js';
 import { ANSWER_MAX_LENGTH } from '../wordgame-daily/wordgame-daily.shared.js';
 
 /**
@@ -52,7 +52,7 @@ export interface PracticeResponse {
   links: PracticeLink[];
   /** The letter the next answer must start with ('' once the chain is over). */
   letter: string;
-  last: { kind: Verdict; text: string; name: string | null; starts: string[] } | null;
+  last: { kind: Verdict; text: string; name: string | null; starts: string[]; surnameNeeded?: true } | null;
   /** On a pass: well-known unused footballers who would have answered the letter. */
   could: string[];
   /** The release has nobody left to start a chain from. */
@@ -90,6 +90,7 @@ export function practiceStep(universe: Universe, alphabet: PracticeResponse['alp
   const last = {
     kind: judged.verdict, text, name,
     starts: judged.pid && judged.verdict === 'letter' ? [...universe.starts(judged.pid)] : [],
+    ...(surnameNeeded(universe, judged.verdict, text) ? { surnameNeeded: true as const } : {}),
   };
   if (judged.verdict !== 'ok' || judged.pid === null) return { ...base, result: judged.verdict, letter, last };
 

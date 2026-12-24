@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { badTeammates, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -19,6 +19,14 @@ describe('the nightly update of the answers', () => {
   it('counts a name the new answers would start refusing, even when they accept more in all', () => {
     const names = [typed('Quill', 'accepted'), typed('Novo', 'refused', 5)];
     expect(measureNight(names, accepts('Quill'), accepts('Novo'))).toMatchObject({ before: 1, after: 5, lost: 1 });
+  });
+
+  it('does not count a doubted name as lost once the real boards still accept it', () => {
+    const [quill, novo] = [typed('Quill', 'accepted', 3), typed('Novo', 'accepted', 2)];
+    const numbers = measureNight([quill, novo], accepts('Quill', 'Novo'), accepts());
+    expect(keepNames(numbers, [quill])).toMatchObject({ before: 5, after: 3, lost: 2 });
+    expect(stopReason({ facts: 1, players: 0 }, keepNames(numbers, [quill]), [])).toMatch(/accepted: 2/);
+    expect(stopReason({ facts: 1, players: 0 }, keepNames(numbers, [quill, novo]), [])).toBeNull();
   });
 
   it('leaves out a square one of the versions does not know', () => {

@@ -45,6 +45,13 @@ describe('name chain, relaxed practice', () => {
     expect(ok).not.toHaveProperty('score');
   });
 
+  it('asks for the surname when only a first name was typed', () => {
+    expect(step({ op: 'answer', used: ['p-bako'], tail: 'p-bako', answer: 'Tarin' }).last).toMatchObject({ kind: 'unknown', surnameNeeded: true });
+    expect(step({ op: 'answer', used: ['p-bako'], tail: 'p-bako', answer: 'Zzzzq' }).last).not.toHaveProperty('surnameNeeded');
+    // One slip in five letters, for somebody everybody knows.
+    expect(step({ op: 'answer', used: ['p-bako'], tail: 'p-bako', answer: 'Orlem' }).result).toBe('ok');
+  });
+
   it('ignores ids the release does not know and refuses an unknown tail', () => {
     expect(step({ op: 'answer', used: ['ghost', 'p-bako'], tail: 'p-bako', answer: 'Olbin' }).result).toBe('ok');
     expect(() => step({ op: 'pass', used: [], tail: 'ghost' })).toThrow(/practice_unknown_tail/);

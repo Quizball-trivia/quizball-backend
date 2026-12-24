@@ -210,16 +210,16 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
   });
 
   it('shows the footballers of the Auction packs with their figures', async () => {
-    const [pack] = await db.sql<Array<{ id: string }>>`INSERT INTO auction_packs (slug, title, status, audience_countries) VALUES ('moon-men', ${db.sql.json({ en: 'Moon men' })}, 'active', ARRAY['GE']) RETURNING id`;
-    const [man] = await db.sql<Array<{ id: string }>>`INSERT INTO football_players (transfermarkt_id, name, position_group, current_club, nationality, current_value_eur, peak_value_eur, auction_rating) VALUES (990000001, 'Vexor Dru', 'FWD', 'Moon Rovers', 'Moon', 12500000, 80000000, 91) RETURNING id`;
+    const [pack] = await db.sql<Array<{ id: string }>>`INSERT INTO auction_packs (slug, title, status, audience_countries, audience_languages) VALUES ('moon-men', ${db.sql.json({ en: 'Moon men' })}, 'active', ARRAY['GE'], ARRAY['ka']) RETURNING id`;
+    const [man] = await db.sql<Array<{ id: string }>>`INSERT INTO football_players (transfermarkt_id, name, position_group, current_club, nationality, current_value_eur, peak_value_eur, auction_rating, auction_prime_rating) VALUES (990000001, 'Vexor Dru', 'FWD', 'Moon Rovers', 'Moon', 25000, 80000000, 71, 91) RETURNING id`;
     await db.sql`INSERT INTO auction_pack_cards (pack_id, football_player_id) VALUES (${pack!.id}, ${man!.id})`;
     const groups = await SHELVES.packs.groups('auction');
     const { items } = await SHELVES.packs.items('auction', { group: 'moon-men', q: 'vexor', page: 0 });
     const [same] = (await SHELVES.packs.items('auction', { page: 0, ids: [items[0]!.id] })).items;
     await db.sql`DELETE FROM auction_packs WHERE id = ${pack!.id}`;
     await db.sql`DELETE FROM football_players WHERE id = ${man!.id}`;
-    expect(groups.find((g) => g.key === 'moon-men')).toMatchObject({ name: 'Moon men', live: 1, note: 'For players in GE' });
-    expect(items).toMatchObject([{ title: 'Vexor Dru', tags: ['Moon men'], live: true, lines: [{ text: 'forward, Moon Rovers, Moon' }, { text: 'Worth €12.5 million now, €80 million at his best, rating 91' }] }]);
+    expect(groups.find((g) => g.key === 'moon-men')).toMatchObject({ name: 'Moon men', live: 1, note: 'For players in GE or who read ka' });
+    expect(items).toMatchObject([{ title: 'Vexor Dru', tags: ['Moon men'], live: true, lines: [{ text: 'forward, Moon Rovers, Moon' }, { text: 'Worth €25,000 now, €80 million at his best, rating 71, rating at his best 91' }] }]);
     expect(same).toEqual(items[0]);
   });
 

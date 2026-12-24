@@ -121,7 +121,7 @@ export const OUTSIDE_MAKERS: readonly MakerInfo[] = [
   hand({ id: 'hand-pools', name: 'Room and duel pools', games: 'Online and friend rooms, Closest Wins, Kick Off, partner games', what: 'Load the pools that rooms draw from.', writes: 'Pools, staging or live.' }),
   hand({ id: 'hand-goals', name: 'Guess the Goal makers', games: 'Guess the Goal', what: 'Load goals, translate them and copy the clips.', writes: 'Goals and clips.' }),
   hand({ id: 'hand-ttt', name: 'Tic Tac Toe list builders', games: 'Tic Tac Toe', on: 'answerer', what: 'Build, correct and switch on answer lists and boards.', writes: 'Answer lists and boards.' }),
-  hand({ id: 'hand-auction', name: 'Auction card tools', games: 'Auction', what: 'Write, translate and rate clue cards.', writes: 'Clue cards.' }),
+  hand({ id: 'hand-auction', name: 'Auction pack tools', games: 'Auction', what: 'Put packs of footballers together, rate them and find their pictures.', writes: 'Packs and ratings.' }),
   hand({ id: 'hand-show', name: 'Monday show loaders', games: 'Monday show', on: 'show', what: "Load or build a show's question pack.", writes: 'Show packs.' }),
   hand({ id: 'hand-translate', name: 'Translators', games: 'All games', what: 'Fill one language, then copy it from staging to the live game.', writes: 'Every content table.', offFor: 'New content would miss languages.' }),
   hand({ id: 'hand-old-facts', name: 'Old question fact check', games: 'Question bank and list games', on: 'oldline', what: 'Two AI models read all old questions again; wrong ones are fixed or taken out.', writes: 'The question bank.', offFor: 'Old questions go out of date.' }),

@@ -1,7 +1,7 @@
 import { sql } from '../../db/index.js';
 import { contentHash, englishHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { rankedBankSql } from '../room/room.repo.js';
-import { askedBefore, type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameNumberQuestion, writtenFault } from './harness.content-care.js';
+import { askedBefore, type BankRow, ENOUGH, fromBank, judgements, letsIn, numbersBefore, poolIdOf, writtenFault } from './harness.content-care.js';
 
 // Questions that are already judged good and already checked, put into Kick Off in bulk (scripts/kickoff-bank-add.ts):
 // four-option ones the bank has, and number questions written outside. The daily check takes a few a day; this is for a
@@ -49,23 +49,22 @@ async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, 
   // The same words anywhere in Kick Off, whatever the category: the database would store the second copy switched off.
   // A number question somebody switched off does not come back under another id either.
   const keyed = ready.length ? await tx<Array<{ item_id: string; key: string; live: boolean }>>`
-    -- The key of every stored wording is worked out once: once for each new question took minutes for a load of hundreds.
-    WITH pool AS MATERIALIZED (SELECT zone_prompt_key(payload->'prompt'->>'en') AS key, enabled, payload->>'value' AS value FROM room_pool WHERE game = ${GAME})
-    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM pool o WHERE o.key = zone_prompt_key(f.en) AND (o.enabled OR o.value = f.value)) AS live
-      FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[], ${ready.map((c) => (tag === 'stat' ? String(c.payload.value) : null))}::text[]) AS f(item_id, en, value)` : [];
+    -- Every key is worked out once: once for each pair took minutes for a load of hundreds, with the locks held.
+    WITH pool AS MATERIALIZED (SELECT zone_prompt_key(payload->'prompt'->>'en') AS key, enabled, payload->>'value' AS value FROM room_pool WHERE game = ${GAME}),
+    fresh AS MATERIALIZED (SELECT f.item_id, zone_prompt_key(f.en) AS key, f.value FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[], ${ready.map((c) => (tag === 'stat' ? String(c.payload.value) : null))}::text[]) AS f(item_id, en, value))
+    SELECT n.item_id, n.key, EXISTS (SELECT 1 FROM pool o WHERE o.key = n.key AND (o.enabled OR o.value = n.value)) AS live FROM fresh n` : [];
   const keyOf = new Map(keyed.map((k) => [k.item_id, k.key]));
   const said = new Set(keyed.filter((k) => k.live).map((k) => k.key));
   // Asked anywhere in Kick Off, whatever the category: a match mixes several, so a player would meet it twice.
-  const asked = [...live];
-  const four = askedBefore(tag === 'mcq' ? live.map((a) => a.en) : []);
+  const asked = tag === 'mcq' ? askedBefore(live) : numbersBefore(live);
   const put: Ready[] = [];
   for (const c of ready) {
     const at = done.get(c.categoryId)!;
     const en = words(c.payload.prompt);
     if (taken.has(c.itemId)) leave(at, 'heldElsewhere');
-    else if (said.has(keyOf.get(c.itemId)!) || (tag === 'mcq' ? four.has(en) : asked.some((p) => sameNumberQuestion(p, { en, value: c.payload.value })))) leave(at, 'asksTheSame');
+    else if (said.has(keyOf.get(c.itemId)!) || asked.has({ en, value: c.payload.value })) leave(at, 'asksTheSame');
     else if (at.before + at.added >= ENOUGH || at.added >= max) leave(at, 'categoryFull');
-    else { put.push(c); at.added += 1; four.add(en); asked.push({ en, value: c.payload.value }); said.add(keyOf.get(c.itemId)!); }
+    else { put.push(c); at.added += 1; asked.add({ en, value: c.payload.value }); said.add(keyOf.get(c.itemId)!); }
   }
 
   await tx`SELECT set_config('quizball.content_actor', ${BANK_ADD_ACTOR}, true), set_config('quizball.content_reason', ${reason}, true)`;

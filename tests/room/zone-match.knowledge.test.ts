@@ -49,10 +49,10 @@ describe('what a computer player knows', () => {
     const median = (right: number, knows: boolean) => Array.from({ length: 1001 }, () => K.answerTimeMs(right, knows, 1)).sort((a, b) => a - b)[500];
     expect(median(0.95, true)).toBeLessThan(median(0.35, true));
     expect(median(0.35, true)).toBeLessThan(median(0.35, false));
-    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(1_300);
-    // Like a quick player on the seven-second clock (the faster right answer wins a penalty).
-    expect(median(0.6, true)).toBeGreaterThan(2_900);
-    expect(median(0.6, true)).toBeLessThan(4_000);
+    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(550);
+    // From when the answers show, as people did in the old ranked quiz: 2.2 s when right (the faster right answer wins a penalty).
+    expect(median(0.6, true)).toBeGreaterThan(2_000);
+    expect(median(0.6, true)).toBeLessThan(2_800);
   });
 
   it('guesses a height within a few centimetres and an obscure fee far off, in numbers people type', () => {
@@ -166,9 +166,9 @@ describe('a bot answers in good time', () => {
       phase: 'match', question: { prompt: prompt.en },
       match: { stage: 'play', battleStep: 'mcq', duelNo: 1, mcq: { key: 'k', startedAt: 0, deadline: MCQ_MS, answers: { player: null, opponent: null }, firstMiss: { player: null, opponent: null } } },
     }, { mcqs: [{ id: 'q', categoryId: 'c', prompt, correctIndex: 0, options: [] }], numerics: [], categories: [] }, MCQ_MS);
-    expect(times[2000]).toBeGreaterThan(3_300);
-    expect(times[2000]).toBeLessThan(4_500);
-    expect(share(times, (t) => t < 1_500)).toBeLessThan(0.01);
+    expect(times[2000]).toBeGreaterThan(2_300);
+    expect(times[2000]).toBeLessThan(3_500);
+    expect(share(times, (t) => t < 1_000)).toBeLessThan(0.08);
     const last = share(times, (t) => t > MCQ_MS - 1000 && t <= MCQ_MS);
     expect(last).toBeGreaterThan(0.02);
     expect(last).toBeLessThan(0.13);

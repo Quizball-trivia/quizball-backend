@@ -2,11 +2,11 @@
  * Dry run of the localized roster: no database. Writes REPORT.md (counts, sample names per country, name shapes vs
  * real players, cities, clubs, languages, local hours), roster.csv and a manifest binding seed + inputs + roster digest.
  *
- *   npx tsx scripts/persistent-bot-roster/generate-locales.ts --seed 20261206 --out-dir scripts/persistent-bot-roster/out-locales
+ *   npx tsx scripts/persistent-bot-roster/generate-locales.ts --seed <seed> --out-dir scripts/persistent-bot-roster/out-locales
  *
  * With the full measured exclusion set present (out-locales/exclusion.json, written by measure-locales.ts and never
  * committed), names are checked against it and locale-patterns.json's exclusion is narrowed to the names this roster
- * actually ran into. Without it, the committed hits reproduce the same roster.
+ * actually ran into. Without it, the recorded hits reproduce the same roster.
  */
 
 import { createHash } from 'node:crypto';
@@ -156,7 +156,8 @@ function csv(bots: LocaleBot[]): string {
 
 function main() {
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  const seed = Number(argVal('--seed', '20261206'));
+  const seed = Number(argVal('--seed', ''));
+  if (!Number.isSafeInteger(seed) || seed <= 0) throw new Error('--seed <positive integer> is required');
   const outDir = path.resolve(process.cwd(), argVal('--out-dir', path.join(dir, 'out-locales')));
   const baseRaw = readFileSync(argVal('--patterns', path.join(dir, 'patterns.json')));
   const localePath = argVal('--locale-patterns', path.join(dir, 'locale-patterns.json'));
@@ -193,7 +194,7 @@ function main() {
 
   const bots = generateLocaleRoster({ seed, base, locale });
   const digest = localeRosterDigest(bots);
-  if (recorded && recorded !== digest) throw new Error('The committed exclusion hits do not reproduce the roster. Refusing.');
+  if (recorded && recorded !== digest) throw new Error('The recorded exclusion hits do not reproduce the roster. Refusing.');
   const reportText = report(bots, locale, seed, digest, recorded !== null);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, 'REPORT.md'), reportText);

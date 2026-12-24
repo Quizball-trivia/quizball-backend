@@ -7,7 +7,7 @@
  * selection can race it; activation (persistent-bot-roster/locale-batch.ts activate) refuses until this batch's
  * marker says complete. Same writer, chunking, resume and claim protocol as the global engine, with a per-batch marker.
  *
- *   DATABASE_URL=<target> npx tsx scripts/bot-burnin/batch.ts --batch loc-20261206 --season-end 2026-12-06T00:00:00Z
+ *   DATABASE_URL=<target> npx tsx scripts/bot-burnin/batch.ts --batch <id> --seed <seed> --season-end <ISO>
  *   ... --execute [--allow-remote]   (remote also needs BURNIN_CONFIRM_ENV=<project ref>)
  */
 import { createHash } from 'node:crypto';
@@ -78,7 +78,7 @@ export function parseBatchArgs(argv: string[]): { values: Partial<Record<ValueFl
       throw new Error(`--${f} must be an integer >= ${min}`);
     }
   };
-  integer('seed', 0);
+  integer('seed', 1);
   integer('margin-rp', 0);
   integer('human-top10-rp', 1);
   return { values: picked, execute: values.execute === true, allowRemote: values['allow-remote'] === true };
@@ -186,7 +186,8 @@ async function main(): Promise<void> {
   if (seasonEnd.getTime() - seasonStart.getTime() < MIN_HISTORY_DAYS * DAY_MS) {
     throw new Error(`--season-start .. --season-end spans under ${MIN_HISTORY_DAYS} days.`);
   }
-  const seed = Number(argVal('--seed') ?? 20261206);
+  const seed = Number(argVal('--seed'));
+  if (!Number.isSafeInteger(seed) || seed <= 0) throw new Error('--seed <positive integer> is required');
   const marginRp = Number(argVal('--margin-rp') ?? DEFAULT_MARGIN);
   assertDbTarget(poolDsn(), { allowRemote: args.allowRemote });
 

@@ -1,6 +1,6 @@
 /**
  * Shape of patterns.json — the measured real-user distribution the generator
- * consumes. Produced by measure.ts (read-only against staging/prod), checked in
+ * consumes. Produced by measure.ts (read-only against staging/prod), kept
  * for reproducibility, and regeneratable.
  *
  * Fields carry a `source` discriminator so the dry-run report can visibly label
@@ -151,9 +151,9 @@ export interface RosterPatterns {
    * check as a separate post-pass.
    *
    * PRIVACY: the set holds ~23.5k real user nicknames (often full personal
-   * names). We only need MEMBERSHIP testing, so the committed artifact stores
+   * names). We only need MEMBERSHIP testing, so the artifact stores
    * salted HASHES, never plaintext. Each entry is
-   * sha256(salt + nfcNormalizedLower(name)); the random salt is committed
+   * sha256(salt + nfcNormalizedLower(name)); the random salt is stored
    * alongside (it only prevents casual bulk reading — targeted membership
    * testing IS the intended feature). Plaintext is never written to any file.
    */
@@ -161,7 +161,7 @@ export interface RosterPatterns {
     count: number;
     /** Hash algorithm + construction, for forward-compat. */
     algorithm: 'sha256(salt+nfcLower)' | `sha256(salt+nfcLower)[0:${number}]`;
-    /** Random hex salt generated at measure time and committed. */
+    /** Random hex salt generated at measure time. */
     salt: string;
     /** sha256 digest of the sorted hash list (stable content id). */
     sha256: string;

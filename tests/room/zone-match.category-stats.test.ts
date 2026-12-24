@@ -40,7 +40,7 @@ function play(answers: (seat: number) => boolean | null, limit = 4000): ZoneMatc
       } else if ((m.stage === 'play' || m.stage === 'shootout') && m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player === null && answers(seat) !== null) {
         const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
         const index = answers(seat) ? q.correctIndex : (q.correctIndex + 1) % 4;
-        r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index }, now + 200 + seat * 100);
+        r = applyCommand(s, content, seat, { type: 'answer', key: m.mcq.key, index }, m.mcq.startedAt + 200 + seat * 100);
       } else if (m.numeric && !m.numeric.result && m.numeric.guesses.player.value === null) {
         r = applyCommand(s, content, seat, { type: 'guess', key: m.numeric.key, value: 20 + seat }, now);
       }
@@ -116,13 +116,15 @@ describe('zone match category tally', () => {
     for (const seat of [0, 1]) {
       const view = viewOf(s, content, seat, 'en');
       expect(view.match.mcq!.question.correctIndex).toBe(-1);
-      expect(view.answerCheck!.key).toBe(s.match.mcq!.key);
-      expect([0, 1, 2, 3].filter((o) => answerTag(view.answerCheck!.salt, o) === view.answerCheck!.tag)).toEqual([right]);
+      expect(view.tapCheck!.key).toBe(s.match.mcq!.key);
+      expect([0, 1, 2, 3].filter((o) => answerTag(view.tapCheck!.salt, o) === view.tapCheck!.tag)).toEqual([right]);
+      // A page from before the reading time must find nothing to judge a tap with: it could try options that don't count.
+      expect(view).not.toHaveProperty('answerCheck');
     }
-    const locked = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: right }, now).state;
-    expect(viewOf(locked, content, 0, 'en').answerCheck).toBeUndefined();
+    const locked = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: right }, s.match.mcq!.startedAt).state;
+    expect(viewOf(locked, content, 0, 'en').tapCheck).toBeUndefined();
     const q = content.mcqs.find((x) => x.id === s.match.mcq!.question.id)!;
-    s = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: q.correctIndex }, now + 300).state;
+    s = applyCommand(s, content, 0, { type: 'answer', key: s.match.mcq!.key, index: q.correctIndex }, s.match.mcq!.startedAt + 300).state;
     const left = seatsChanged(s, [{ seat: 1, change: 'leave' }]);
     expect(left.phase).toBe('over');
     expect(categoryTally(left)).toEqual([{ seat: 0, categoryId: q.categoryId, answered: 1, correct: 1 }]);

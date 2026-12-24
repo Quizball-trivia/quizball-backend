@@ -6,7 +6,6 @@ import { contentFlow } from './harness.flow.js';
 import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
-import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
@@ -136,11 +135,6 @@ export const harnessController = {
   /** How each game judges answers, and what the last check of real answers found. */
   async answerChecks(_req: Request, res: Response): Promise<void> {
     res.json(await answerChecks());
-  },
-
-  /** A text read as the games would read it. */
-  async tryAnswer(req: Request, res: Response): Promise<void> {
-    res.json(tryAnswer(req.validated.body as TryAnswer));
   },
   /** What our football database holds: every club with its counts, and the faults found in it. */
   async football(_req: Request, res: Response): Promise<void> {

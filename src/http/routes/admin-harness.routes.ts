@@ -12,7 +12,6 @@ import {
   decideRefusedBodySchema,
   refusedParamSchema,
   refusedQuerySchema,
-  tryAnswerBodySchema,
   applyAskBodySchema,
   createGameChangeBodySchema,
   acceptIdeaBodySchema,
@@ -76,7 +75,6 @@ router.get('/content/games', harnessController.gameLines);
 router.get('/content/games/:game', validate({ params: dayGameParamSchema }), harnessController.gameLine);
 router.get('/content/games/:game/:shelf', validate({ params: gameItemsParamSchema, query: gameItemsQuerySchema }), harnessController.gameItems);
 router.get('/answer-checks', harnessController.answerChecks);
-router.post('/answer-checks/try', validate({ body: tryAnswerBodySchema }), harnessController.tryAnswer);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);

@@ -152,7 +152,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   conexiones: day('hand', 'answers', 'matchdata'),
   'dato-falso': day('hand', 'answers', 'records'),
   'shared-player': day('hand', 'answers', 'matchdata'),
-  codenames: day('draw', 'memory'),
+  codenames: day('hand', 'pictures'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'hand', reads: ['matchdata'] }),

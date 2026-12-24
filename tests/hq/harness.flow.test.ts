@@ -87,7 +87,7 @@ describe('live map', () => {
   it('goes by the last stored day for a maker that leaves no jobs in HQ', () => {
     const hand = MAKERS.find((m) => m.key === 'hand')!;
     const at = (stored: string | null) => makerView(hand, [], agents, () => false, stored, now);
-    expect(at('2026-12-23T08:00:00.000Z')).toMatchObject({ state: 'today', lastAt: '2026-12-23T08:00:00.000Z', stores: ['calendar', 'pools'] });
+    expect(at('2026-12-23T08:00:00.000Z')).toMatchObject({ state: 'today', lastAt: '2026-12-23T08:00:00.000Z', stores: ['calendar', 'bank', 'pools'] });
     expect(at('2026-12-01T08:00:00.000Z').state).toBe('quiet');
     expect(at(null).state).toBe('quiet');
   });

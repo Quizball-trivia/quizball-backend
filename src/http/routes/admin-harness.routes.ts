@@ -38,6 +38,8 @@ import {
   createRequestBodySchema,
   contentDayParamSchema,
   contentMapQuerySchema,
+  gameItemsParamSchema,
+  gameItemsQuerySchema,
   harnessController,
   itemActionBodySchema,
   itemParamSchema,
@@ -66,6 +68,9 @@ router.post('/games/changes/:id/replan', validate({ params: idParamSchema, body:
 router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelGameChange);
 router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessController.contentMap);
 router.get('/content/flow', harnessController.contentFlow);
+router.get('/content/games', harnessController.gameLines);
+router.get('/content/games/:game', validate({ params: dayGameParamSchema }), harnessController.gameLine);
+router.get('/content/games/:game/:shelf', validate({ params: gameItemsParamSchema, query: gameItemsQuerySchema }), harnessController.gameItems);
 router.get('/answer-checks', harnessController.answerChecks);
 router.post('/answer-checks/try', validate({ body: tryAnswerBodySchema }), harnessController.tryAnswer);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);

@@ -3,6 +3,7 @@ import { gamesHub } from './harness.games.js';
 import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
+import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
@@ -31,6 +32,7 @@ import type {
   IdParam,
   CategoryParam,
   CreateRequestBody,
+  GameItemsQuery,
   ItemActionBody,
   ItemParam,
   PolicyKeyParam,
@@ -91,6 +93,18 @@ export const harnessController = {
   /** The live map: who makes each game's content, from what, and what is running now. */
   async contentFlow(_req: Request, res: Response): Promise<void> {
     res.json(await contentFlow.view());
+  },
+  /** Every game: who makes what it asks, whether that works, and how much was made lately. */
+  async gameLines(_req: Request, res: Response): Promise<void> {
+    res.json(await gameLines.list());
+  },
+  async gameLine(req: Request, res: Response): Promise<void> {
+    res.json(await gameLines.one((req.validated.params as { game: string }).game));
+  },
+  /** The questions themselves, by category, kind or day. */
+  async gameItems(req: Request, res: Response): Promise<void> {
+    const { game, shelf } = req.validated.params as { game: string; shelf: string };
+    res.json(await gameLines.items(game, shelf, req.validated.query as GameItemsQuery));
   },
   /** How each game judges answers, and what the last check of real answers found. */
   async answerChecks(_req: Request, res: Response): Promise<void> {

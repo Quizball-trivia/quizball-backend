@@ -132,7 +132,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'party-quiz': BANK,
   'free-kicks': BANK,
   'weekend-league': BANK,
-  'partner-games': BANK,
+  'partner-games': { store: 'bank', routes: [{ maker: 'hand', reads: ['own'] }] },
   'daily-challenges': { store: 'bank', routes: [{ maker: 'oldline', reads: ['memory'] }] },
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
   'sky-shot': day('longshot', 'pages', 'memory'),
@@ -165,9 +165,9 @@ export interface FlowStep {
   name: string;
   agent: string;
   agentName: string;
-  /** The model that did its latest run in the last 24 hours, else the one it is set to. */
+  /** The model it is set to, or the other AI that did its latest run in the last 24 hours. */
   model: string;
-  /** Its latest run was on another model than the one it is set to. */
+  /** Its latest run was on another AI than the one it is set to (a newer version of the same one is not another). */
   standIn: boolean;
   /** An agent it needs is switched off, so this step takes no new work. */
   off: boolean;
@@ -233,6 +233,8 @@ const KINDS = [...STEP_OF.keys()];
 
 export interface KindCount {
   kind: string;
+  /** The game a day's round is for; null for work that goes into the shared question bank. */
+  game?: string | null;
   status: string;
   n: number;
   last: Date | null;
@@ -253,6 +255,9 @@ export interface Report { running: boolean; doing: string }
 /** Pure: heard from lately, and with something in hand: "Idle", "Started", "Stopped" and a finished day are not work. */
 const atWork = (r: Report | null): boolean => Boolean(r?.running) && !/^(idle|started|stopped|day built)\b/i.test(r!.doing);
 
+/** Pure: an AI without its version: claude-opus-5-5 and claude-opus-5-6 are both claude-opus. */
+const modelLine = (model: string): string => model.replace(/-\d[\d.-]*$/, '');
+
 /** Pure: a maker as the map shows it. `stored`: the last time a day of one of its games was first stored, for makers with no jobs. */
 export function makerView(def: MakerDef, counts: readonly KindCount[], agents: ReadonlyMap<string, AgentNow>, on: (key: string) => boolean, stored: string | null, now: Date, report: Report | null = null, makerOn: (id: string) => boolean = () => true): FlowMakerView {
   const { steps: defs, switches, outside, store, ...named } = def;
@@ -260,9 +265,10 @@ export function makerView(def: MakerDef, counts: readonly KindCount[], agents: R
     const mine = counts.filter((c) => s.kinds.includes(c.kind));
     const n = (status: string) => mine.filter((c) => c.status === status).reduce((t, c) => t + c.n, 0);
     const a = agents.get(s.agent);
+    const standIn = Boolean(a?.used && modelLine(a.used) !== modelLine(a.model));
     return {
       name: s.name, agent: s.agent, agentName: [a?.name ?? s.agent, ...(s.with ?? []).map((w) => agents.get(w)?.name ?? w)].join(', '),
-      model: a?.used ?? a?.model ?? '', standIn: Boolean(a?.used && a.used !== a.model), off: [s.agent, ...(s.with ?? [])].some((w) => (agents.get(w)?.status ?? 'active') !== 'active'),
+      model: standIn ? a!.used! : a?.model ?? '', standIn, off: [s.agent, ...(s.with ?? [])].some((w) => (agents.get(w)?.status ?? 'active') !== 'active'),
       running: n('running'), queued: n('queued'), done24h: n('done'), failed24h: n('failed'),
       lastAt: latest(...mine.map((c) => c.last?.toISOString() ?? null)),
     };
@@ -282,7 +288,7 @@ const jobView = (agents: ReadonlyMap<string, AgentNow>) => (r: JobRow): FlowJob 
   status: r.status as FlowJob['status'], at: r.at.toISOString(),
 });
 
-const liveCache = ttlCache<'flow', ContentFlow>(4_000);
+const liveCache = ttlCache<'flow', FlowParts>(4_000);
 const dayCache = ttlCache<'day', { counts: KindCount[]; recent: JobRow[] }>(30_000);
 const storedCache = ttlCache<'stored', { added: Map<string, string>; changed: Map<string, string> }>(60_000);
 
@@ -291,9 +297,10 @@ async function lastDay(): Promise<{ counts: KindCount[]; recent: JobRow[] }> {
   const [counts, recent] = await Promise.all([
     // A cancelled job did no work: its line must not look as if it ran.
     sql<KindCount[]>`
-      SELECT kind, status, count(*)::int AS n, max(finished_at) AS last FROM harness.jobs
-       WHERE kind = ANY(${KINDS}) AND status IN ('done', 'failed') AND finished_at > now() - interval '24 hours'
-       GROUP BY 1, 2`,
+      SELECT j.kind, j.status, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.finished_at) AS last
+        FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
+       WHERE j.kind = ANY(${KINDS}) AND j.status IN ('done', 'failed') AND j.finished_at > now() - interval '24 hours'
+       GROUP BY 1, 2, 3`,
     sql<JobRow[]>`
       SELECT j.id, j.kind, j.status, j.agent_slug, coalesce(d.game, j.input ->> 'game') AS game, j.finished_at AS at, NULL::text AS model
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
@@ -318,16 +325,26 @@ async function lastStored(): Promise<{ added: Map<string, string>; changed: Map<
   return { added: by('added'), changed: by('changed') };
 }
 
-async function build(now: Date): Promise<ContentFlow> {
+/** What the map and the pages of single games are drawn from. */
+export interface FlowParts {
+  flow: ContentFlow;
+  counts: KindCount[];
+  agents: ReadonlyMap<string, AgentNow>;
+  on: (key: string) => boolean;
+  builder: Report | null;
+}
+
+async function build(now: Date): Promise<FlowParts> {
   const [map, stored, ended, open, agentRows, running, builder, switches, settings] = await Promise.all([
     contentMap.overview(7, now),
     storedCache.get('stored', lastStored),
     dayCache.get('day', lastDay),
     // A job whose lease ran out has no worker any more, whatever its row says.
     sql<KindCount[]>`
-      SELECT kind, status, count(*)::int AS n, max(started_at) AS last FROM harness.jobs
-       WHERE kind = ANY(${KINDS}) AND (status = 'queued' OR (status = 'running' AND lease_until > now()))
-       GROUP BY 1, 2`,
+      SELECT j.kind, j.status, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.started_at) AS last
+        FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
+       WHERE j.kind = ANY(${KINDS}) AND (j.status = 'queued' OR (j.status = 'running' AND j.lease_until > now()))
+       GROUP BY 1, 2, 3`,
     sql<AgentNow[]>`
       SELECT a.slug, a.name, a.model, a.status,
              (SELECT r.model FROM harness.runs r WHERE r.agent_slug = a.slug AND r.status IN ('running', 'succeeded') AND r.started_at > now() - interval '24 hours' ORDER BY r.started_at DESC LIMIT 1) AS used
@@ -358,12 +375,14 @@ async function build(now: Date): Promise<ContentFlow> {
       lastStoredAt: stored.added.get(g.key) ?? null, lastChangedAt: stored.changed.get(g.key) ?? null, working: g.state !== 'paused' && busy.has(g.key),
     }];
   });
-  return { at: now.toISOString(), paused: settings[0]?.paused ?? false, sources: SOURCES, inputs: INPUTS, makers, stores: STORES, games, now: nowJobs, recent: ended.recent.map(jobView(agents)) };
+  const flow: ContentFlow = { at: now.toISOString(), paused: settings[0]?.paused ?? false, sources: SOURCES, inputs: INPUTS, makers, stores: STORES, games, now: nowJobs, recent: ended.recent.map(jobView(agents)) };
+  return { flow, counts, agents, on: (k) => on.has(k), builder };
 }
 
 export const contentFlow = {
   /** The map with what is running now. Several open tabs share one read every few seconds. */
-  view: (now: Date = new Date()): Promise<ContentFlow> => liveCache.get('flow', () => build(now)),
+  view: async (now: Date = new Date()): Promise<ContentFlow> => (await contentFlow.parts(now)).flow,
+  parts: (now: Date = new Date()): Promise<FlowParts> => liveCache.get('flow', () => build(now)),
   clearCache(): void {
     liveCache.clear();
     dayCache.clear();

@@ -110,6 +110,9 @@ describe('Money Drop', () => {
     const split = Array(4).fill(0); split[right] = 600; split[(right + 1) % 4] = 400;
     const out = r.act(items[0], s0, { type: 'bet', allocations: split, auto: false }, ctx({ run, itemCount: 2 })) as any;
     expect(out.run.bank).toBe(600);
+    // A reloaded screen learns from this that the player has bet: only then does a timeout keep the bank.
+    expect(r.publicRun!(run)).toMatchObject({ manual: false });
+    expect(r.publicRun!(out.run)).toMatchObject({ bank: 600, manual: true });
     expect(out.runEnds).toBe(false);
     const bust = Array(4).fill(0); bust[(right + 1) % 4] = 1000;
     const busted = r.act(items[0], s0, { type: 'bet', allocations: bust, auto: false }, ctx({ run, itemCount: 2 })) as any;

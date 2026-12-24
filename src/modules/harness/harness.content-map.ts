@@ -278,12 +278,12 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
     column: 'goals',
     read: (p) => {
       const goals = arr(p.value).map(obj);
-      const line = (g: J) => {
+      const goal = (g: J): DaySection => {
         const minute = obj(g.minute);
         const added = Number(minute.added) > 0 ? `+${str(minute.added)}` : '';
-        return `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}. Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`;
+        return { title: `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}`, lines: [`Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`] };
       };
-      return { languages: langs(obj(goals[0]?.scorer).name), sections: [{ title: 'Goals', lines: clean(goals.map(line)) }] };
+      return { languages: langs(obj(goals[0]?.scorer).name), sections: goals.map(goal) };
     },
   },
   tenable: {

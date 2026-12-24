@@ -10,7 +10,11 @@ import type { sql } from '../../db/index.js';
 
 type Db = typeof sql;
 
-export interface MadeDay { day: string; number: number; contentVersion: number; content: object }
+export interface MadeDay {
+  day: string; number: number; contentVersion: number; content: object;
+  /** Other columns of the row, by name (answers kept apart from the public board). */
+  apart?: Record<string, object>;
+}
 
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {

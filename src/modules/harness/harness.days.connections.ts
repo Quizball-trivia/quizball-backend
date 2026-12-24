@@ -296,6 +296,13 @@ export function linksOf(texts: ReadonlyArray<{ key: string; text: unknown }>, li
   return out.filter((l) => LANGS.every((lang) => l.text[lang].length <= CX_LIMITS.link)).sort((a, b) => (a.key < b.key ? -1 : 1));
 }
 
+/** Every link the boards have a text for, its most used wording first. */
+export const storedTexts = (tx: Db): Promise<Array<{ key: string; text: unknown }>> => tx<Array<{ key: string; text: unknown }>>`
+    SELECT g->>'key' AS key, g->'link' AS text FROM (
+      SELECT jsonb_array_elements(board->'board'->'groups') AS g FROM conexiones_days
+      UNION ALL SELECT jsonb_array_elements(payload->'groups') FROM room_pool WHERE game = 'conexiones') AS stored
+     GROUP BY 1, 2 ORDER BY 1, count(*) DESC, g->'link'->>'en', (g->'link')::text`;
+
 /** Footballers read for one day, and for each further one: enough to choose from, never everyone. */
 const READ_FIRST = 900;
 const READ_MORE = 60;
@@ -305,11 +312,7 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
     SELECT side, day::text AS day, board_id AS board, group_id AS group, link_key AS link, player_id AS pid, player_name AS name FROM conexiones_ledger`;
   const shown: Shown[] = ledger.filter((r) => r.side === 'daily');
   const rooms: Shown[] = ledger.filter((r) => r.side === 'room');
-  const texts = await tx<Array<{ key: string; text: unknown }>>`
-    SELECT g->>'key' AS key, g->'link' AS text FROM (
-      SELECT jsonb_array_elements(board->'board'->'groups') AS g FROM conexiones_days
-      UNION ALL SELECT jsonb_array_elements(payload->'groups') FROM room_pool WHERE game = 'conexiones') AS stored
-     GROUP BY 1, 2 ORDER BY 1, count(*) DESC, g->'link'->>'en', (g->'link')::text`;
+  const texts = await storedTexts(tx);
   const version = await answerSet(tx);
   const everyone = await footballers(tx, version, await newestRelease(tx), MIN_FAME);
   const lists = await clues(tx, version, ['club', 'country', 'trophy_award', 'manager'], everyone);

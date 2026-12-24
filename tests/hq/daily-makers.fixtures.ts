@@ -129,3 +129,27 @@ export async function storeCareers(sql: postgres.Sql, u: { clubs: Club[]; player
   await sql`INSERT INTO football_grid_ar_names ${sql(u.players.map((p) => ({ football_player_id: p.id, name_ar: `${p.name} ar` })))}`;
   await sql`INSERT INTO storage.objects ${sql(u.players.map((p) => ({ bucket_id: 'imgs', name: `football-grid/v1/players/${p.id}.webp` })))}`;
 }
+
+/** What the invented loaded Minesweeper days asked: a claim, everyone it is true of and a few it is not. */
+export interface AskedClaim { text: Text12; fits: (p: Player) => boolean }
+const clubIn = (p: Player, year: number): string | undefined => p.clubs[Math.floor((year - 2004) / 2)];
+export const metAtClub = (a: Player, b: Player): boolean => a.id !== b.id && a.clubs.some((c, i) => b.clubs[i] === c);
+export const mateListOf = (star: Player, players: Player[]): Clue =>
+  ({ ref: `teammate:${star.id}`, family: 'teammate', how: 'same-club-season', label: text(star.name), players: new Set(players.filter((p) => metAtClub(star, p)).map((p) => p.id)) });
+export function askedClaims(u: { clubs: Club[]; players: Player[] }): AskedClaim[] {
+  const n = (p: Player) => Number(p.id.slice(-3));
+  const born = (p: Player) => Number(bornOf(p).slice(0, 4));
+  return [
+    ...u.clubs.map((c) => ({ text: text(`Played for ${c.name}`), fits: (p: Player) => p.clubs.includes(c.ref) })),
+    ...u.clubs.flatMap((c) => [2004, 2006, 2008, 2010].map((y) => ({ text: text(`Played for ${c.name} in ${y}/${String(y + 1).slice(2)}`), fits: (p: Player) => clubIn(p, y) === c.ref }))),
+    ...u.clubs.slice(0, 5).map((c, i) => ({ text: text(`Were in ${c.name}'s matchday squad for the ${2007 + (i % 2) * 2} Invented Cup final`), fits: (p: Player) => clubIn(p, 2006 + (i % 2) * 2) === c.ref })),
+    ...[0, 1, 2, 3].map((i) => ({ text: text(`Played in the ${2004 + i}/0${5 + i} Invented League ${'ABCD'[i]}`), fits: (p: Player) => n(p) % 4 !== i })),
+    ...LANDS.flatMap((l, i) => [2010, 2014].map((y) => ({ text: text(`Played for ${l} at the ${y} World Cup`), fits: (p: Player) => n(p) % 3 === i }))),
+    ...LANDS.map((l, i) => ({ text: text(`Born in ${l}`), fits: (p: Player) => n(p) % 3 === i })),
+    ...u.players.slice(0, 6).map((star) => ({ text: text(`Were ${star.name}'s teammates at a club`), fits: (p: Player) => metAtClub(star, p) })),
+    { text: text('Born before 1986'), fits: (p) => born(p) < 1986 },
+    { text: text('Born in 1986 or later'), fits: (p) => born(p) >= 1986 },
+    { text: text('Are goalkeepers'), fits: (p) => n(p) % 5 === 0 },
+    { text: text('Are 1.85 m or taller'), fits: (p) => n(p) % 2 === 0 },
+  ];
+}

@@ -11,6 +11,7 @@ import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
+import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
@@ -33,6 +34,7 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 //   shared-player  ten pairs of clubs and everyone who played for both (harness.days.pairs.ts)
 //   dato-falso     ten footballers, each with four true claims and one his career rules out (harness.days.oddone.ts)
 //   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
+//   buscaminas     twenty claims, each with twelve footballers it is true of and four mines (harness.days.mines.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -42,6 +44,7 @@ const MAKERS = {
   'shared-player': SHARED_PLAYER,
   'dato-falso': DATO_FALSO,
   conexiones: CONEXIONES,
+  buscaminas: BUSCAMINAS,
 } satisfies Record<string, DayMaker>;
 const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
@@ -91,9 +94,10 @@ export function draftDay(day: string, release: string, leagueIds: readonly strin
  * parameter as JSON, so a string here would be stored as a JSON string, which the day tables refuse.
  */
 export function insertOf(table: string, column: string, r: MadeDay): { text: string; params: unknown[] } {
+  const columns = [[column, r.content] as const, ...Object.entries(r.apart ?? {})];
   return {
-    text: `INSERT INTO public.${table} (day, number, content_version, ${column}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
-    params: [r.day, r.number, r.contentVersion, r.content],
+    text: `INSERT INTO public.${table} (day, number, content_version, ${columns.map(([c]) => c).join(', ')}) VALUES ($1::date, $2, $3, ${columns.map((_, i) => `$${i + 4}::jsonb`).join(', ')}) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
+    params: [r.day, r.number, r.contentVersion, ...columns.map(([, value]) => value)],
   };
 }
 

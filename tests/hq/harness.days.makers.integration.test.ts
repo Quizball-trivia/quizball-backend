@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { COUNTRIES, honoursOf, landsOf, linkTexts, managersOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { askedClaims, COUNTRIES, honoursOf, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /**
  * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
@@ -176,6 +176,72 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(new Set(people).size).toBe(48);
       const ledger = await db.sql<Array<{ id: string }>>`SELECT board_id || group_id || player_id AS id FROM conexiones_ledger WHERE side = 'daily'`;
       expect(ledger.map((r) => r.id).sort()).toEqual(boards.flatMap(ledgerRows).map((r) => `${r.board_id}${r.group_id}${r.player_id}`).sort());
+    });
+  });
+
+  describe('Minesweeper', () => {
+    const w = universe(12, 400, 7, 4);
+    const more = [...honoursOf(w), ...landsOf(w), ...managersOf(w), ...w.players.slice(0, 6).map((p) => mateListOf(p, w.players))];
+    const people = w.players.slice(0, 260);
+    const card = (i: number) => ({ id: String(5_000_000 + i), name: people[i]!.name, img: `/buscaminas/v1/p/${5_000_000 + i}.webp` });
+    // One day a person loaded long ago, with more cards a round than a real one has.
+    const rounds = askedClaims(w).map((c, r) => {
+      const fit = people.flatMap((p, i) => (c.fits(p) ? [i] : [])).slice(0, 40);
+      const not = people.flatMap((p, i) => (!c.fits(p) && i % 9 === r % 9 ? [i] : []));
+      return { id: `r${r}`, difficulty: 'easy', prompt: c.text, cards: [...fit, ...not].map(card), fit: fit.map((i) => card(i).id) };
+    });
+    beforeAll(async () => {
+      await storeUniverse(db.sql, w, more);
+      await storeCareers(db.sql, w, more);
+      await db.sql`DELETE FROM conexiones_days`;
+      await db.sql`DELETE FROM room_pool WHERE game = 'conexiones'`;
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('conexiones', 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups: linkTexts(w).map((l) => ({ key: l.key, link: l.text })) } as never)})`;
+    });
+    beforeEach(async () => {
+      await db.sql`DELETE FROM buscaminas_days`;
+      await db.sql`DELETE FROM duel_pool WHERE game = 'buscaminas'`;
+      const board = { rounds: rounds.map(({ fit: _, ...r }) => r) };
+      await db.sql`INSERT INTO buscaminas_days (day, number, content_version, board, answers) VALUES ('2026-10-05', 1, 1, ${db.sql.json(board as never)}, ${db.sql.json(Object.fromEntries(rounds.map((r) => [r.id, r.fit])) as never)})`;
+      await switchTo('days.buscaminas.ahead', 1);
+      await switchTo('days.buscaminas.store', true);
+    });
+
+    it('stores nothing while its switch is off', async () => {
+      await switchTo('days.buscaminas.store', false);
+      expect(await drawnDays.build('buscaminas', 'test', NOW)).toEqual([]);
+    });
+
+    it('stores a board without the answers, the answers beside it, and nothing the duels ask', async () => {
+      const duel = rounds.slice(0, 8);
+      for (const [i, r] of duel.entries()) await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('buscaminas', ${`d${i}`}, 'easy', ${`d-${i}`}, ${db.sql.json({ prompt: r.prompt } as never)})`;
+      expect(await drawnDays.build('buscaminas', 'test', NOW)).toEqual(['2027-03-01', '2027-03-02']);
+      expect(await drawnDays.build('buscaminas', 'test', NOW)).toEqual([]);
+      const stored = await db.sql<Array<{ day: string; board: Record<string, never[]>; answers: Record<string, string[]> }>>`SELECT day::text AS day, board, answers FROM buscaminas_days WHERE day > '2027-01-01' ORDER BY day`;
+      const asks = new Set<string>();
+      for (const row of stored) {
+        expect(JSON.stringify(row.board)).not.toContain('"ok"');
+        const made = (row.board as unknown as { rounds: Array<{ id: string; prompt: { en: string }; cards: Array<{ id: string }> }> }).rounds;
+        expect(made).toHaveLength(20);
+        expect(Object.keys(row.answers).sort()).toEqual(made.map((r) => r.id).sort());
+        for (const r of made) {
+          expect(r.cards).toHaveLength(16);
+          expect(row.answers[r.id]!.filter((id) => r.cards.some((c) => c.id === id))).toHaveLength(12);
+          asks.add(r.prompt.en);
+        }
+      }
+      // No claim on both days, and none from the duels.
+      expect(asks.size).toBe(40);
+      expect(duel.filter((r) => asks.has(r.prompt.en))).toEqual([]);
+    });
+
+    it('never deals a claim that lacks a language', async () => {
+      const board = { rounds: rounds.map(({ fit: _, ...r }, i) => (i < 8 ? { ...r, prompt: { ...r.prompt, ar: undefined } } : r)) };
+      await db.sql`UPDATE buscaminas_days SET board = ${db.sql.json(board as never)}`;
+      expect(await drawnDays.build('buscaminas', 'test', NOW)).toHaveLength(2);
+      const [out] = await db.sql<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM buscaminas_days, jsonb_array_elements(board->'rounds') r
+         WHERE day > '2027-01-01' AND (SELECT count(*) FROM jsonb_object_keys(r->'prompt')) < 12`;
+      expect(out!.n).toBe(0);
     });
   });
 });

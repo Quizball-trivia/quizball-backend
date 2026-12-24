@@ -44,11 +44,11 @@ describe('a square of a list that holds everybody', () => {
     expect(read('Leon van Dorck', ['tall']).outcome).toBe('wrong');
   });
 
-  it('a text as near to his whole name as to the right answer is the right answer', () => {
+  it('a misspelt name is the well-known right answer, however near an unknown one is', () => {
     expect(read('Jirvo Strelnik', ['whole'])).toMatchObject({ outcome: 'correct', playerId: 'whole' });
     expect(read('Jirvo Strelnik', ['whole'], { renown: { twin: 11 } }).outcome).toBe('ambiguous');
-    // Nearer to him than to the right answer: his.
-    expect(read('Jorvo Strelnek', ['whole']).outcome).toBe('wrong');
+    expect(read('Jorvo Strelnek', ['whole'])).toMatchObject({ outcome: 'correct', playerId: 'whole' });
+    expect(read('Jorvo Strelnik', ['whole'], { renown: { whole: 5 } }).outcome).toBe('wrong');
   });
 
   it('his surname as he spells it is a slip of one letter at most, the first one only where it sounds the same', () => {

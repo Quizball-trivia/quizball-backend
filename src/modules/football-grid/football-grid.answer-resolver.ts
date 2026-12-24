@@ -565,9 +565,9 @@ interface Found {
 
 /**
  * The text read as it stands, and when that gives no right answer read once more past the little-known footballers who
- * only share a surname or nickname with it: a list holds tens of thousands of them, and nobody who types a famous
- * surname means one of them. The credit then goes to a well-known right answer only, and a little-known footballer's
- * whole name still stands as typed.
+ * only share a surname or nickname with it, or are merely spelt like it: a list holds tens of thousands of them, and
+ * nobody who types a famous surname means one of them. The credit then goes to a well-known right answer only, and a
+ * little-known footballer's whole name still stands as typed.
  */
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const found: Found = {};
@@ -720,7 +720,7 @@ function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnow
   // Every other board player's names, short ones included, compete for the nearest spot, so a slip on one of THEIR
   // names is never read as a right answer that happens to be as near or a letter further away.
   const longEnough = normalizedInput.length >= NAME_FORM_TYPO_MIN_LENGTH;
-  const receives = (entry: Entry) => validRank.has(entry.alias.playerId) && !(pastLittleKnown && isLittleKnown(entry.alias))
+  const receives = (entry: Entry) => validRank.has(entry.alias.playerId)
     && (entry.alias.acceptancePolicy === 'safe_typo' || (longEnough && entry.key.length >= NAME_FORM_TYPO_MIN_LENGTH));
   // Nearest over every board name first (one distance per distinct key); who may be credited is decided after.
   if (!found.near) {
@@ -734,7 +734,8 @@ function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnow
   for (const [key, all] of [...found.near].sort(([a], [b]) => a.length - b.length)) {
     const distance = boundedTypoDistance(matchKey, key, limit);
     if (isSurname && (distance > 1 || !startsAlike(matchKey, key))) continue;
-    const entries = pastLittleKnown ? all.filter((entry) => counts(entry.alias)) : all;
+    // A misspelt name is nobody's as typed: here a little-known footballer does not count at all.
+    const entries = pastLittleKnown ? all.filter((entry) => !isLittleKnown(entry.alias)) : all;
     if (entries.length === 0) continue;
     if (distance < minimumDistance) {
       minimumDistance = distance;
@@ -743,8 +744,6 @@ function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnow
       nearest.push(...entries);
     }
   }
-  // As near to a little-known footballer's whole name as to a well-known right answer: the right answer.
-  if (pastLittleKnown && nearest.some(receives)) nearest = nearest.filter((entry) => !isLittleKnown(entry.alias));
   const owners = new Set(withoutBorrowedSpellings(nearest.map((entry) => entry.alias), players, validRank));
   const own = nearest.filter((entry) => owners.has(entry.alias));
   // Only while it leaves somebody to credit: a name too short to take a slip must not turn a free answer into a wrong one.

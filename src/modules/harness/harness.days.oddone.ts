@@ -6,7 +6,7 @@ import {
   DATO_FALSO_CONTENT_LOCK, DF_ORDER, dfCardSchema, dfPlayerKeys, type DfArt, type DfCard, type DfCategory, type DfDifficulty,
 } from '../room/games/dato-falso/dato-falso.rules.js';
 import {
-  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mentions, portraitUrl, rulesOut, TRANSFERS, type Career,
+  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mentions, portraitUrl, rulesOut, TRANSFERS, type Career, withoutNamesakes,
 } from './harness.days.careers.js';
 import {
   answerSet, breathe, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type Lang, type MadeDay, type Text12,
@@ -43,7 +43,7 @@ const sameClaimDays = (kind: string): number => (kind === 'leagues' ? 180 : 365)
 const FAKE_PEERS = 4;
 const FAKE_STANDING = 24;
 
-const TROPHIES: Record<string, { name: string; page: RegExp; country: string | null }> = {
+export const TROPHIES: Record<string, { name: string; page: RegExp; country: string | null }> = {
   'trophy:uefa-champions-league': { name: 'Champions League', page: /champions league|european cup\b(?! winners)/i, country: null },
   'trophy:uefa-europa-league': { name: 'Europa League', page: /europa league|uefa cup/i, country: null },
   'trophy:premier-league-title': { name: 'Premier League', page: /premier league/i, country: 'gb-eng' },
@@ -297,7 +297,7 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
   };
   const random = seeded(seedOf());
   const some = free.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1)).map((x) => x.p.id);
-  const careerOf = await careers(tx, version, some);
+  const careerOf = withoutNamesakes(await careers(tx, version, some), people, lists);
   const out: MadeDay[] = [];
   for (const day of days) {
     const made = pickCards(today, day, u, careerOf, shown, seedOf());

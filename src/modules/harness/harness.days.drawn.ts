@@ -9,6 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
+import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
@@ -31,6 +32,7 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 // Days made from the checked football facts (harness.days.facts.ts), each game with its own rules for a good day:
 //   shared-player  ten pairs of clubs and everyone who played for both (harness.days.pairs.ts)
 //   dato-falso     ten footballers, each with four true claims and one his career rules out (harness.days.oddone.ts)
+//   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -39,6 +41,7 @@ type Db = typeof sql;
 const MAKERS = {
   'shared-player': SHARED_PLAYER,
   'dato-falso': DATO_FALSO,
+  conexiones: CONEXIONES,
 } satisfies Record<string, DayMaker>;
 const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 

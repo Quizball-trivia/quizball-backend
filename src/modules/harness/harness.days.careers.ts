@@ -1,6 +1,6 @@
 import { sheetIsHis } from '../football-grid/football-grid-sheets.js';
 import type { sql } from '../../db/index.js';
-import { foldText, type Text12 } from './harness.days.facts.js';
+import { foldText, standing, type Clue, type Footballer, type Text12 } from './harness.days.facts.js';
 
 // A footballer's career page (football_grid_sheets) read for the daily makers. A claim that is false on purpose
 // ("never played for ...") needs two separate proofs: a career that rules the clue out (football_grid_ruled_out), and
@@ -11,6 +11,10 @@ type Db = typeof sql;
 export interface Spell { name: string; games: number; now: boolean; from: number; to: number }
 export interface Career {
   spells: Spell[];
+  /** His date of birth, the same on his page and in his record. */
+  born: string | null;
+  /** The national teams on his page, with his caps. */
+  nations: Array<{ name: string; caps: number }>;
   honours: string[];
   /** The clues his career rules out, and every clue that was asked: one asked and not ruled out is not a "no". */
   never: ReadonlySet<string>;
@@ -41,6 +45,15 @@ export function spellsOf(sheet: Record<string, unknown>): Spell[] {
   });
 }
 
+/** Pure: the national teams of a sheet: "2006-2018 Japan [114 caps]". */
+export function nationsOf(sheet: Record<string, unknown>): Career['nations'] {
+  const lines = Array.isArray(sheet['national teams']) ? sheet['national teams'].filter((c): c is string => typeof c === 'string') : [];
+  return lines.flatMap((line) => {
+    const found = /^\d{4}(?:-(?:\d{4}|now))? (.+?) \[(\d+)? ?/.exec(line);
+    return found ? [{ name: found[1]!, caps: Number(found[2] ?? 0) }] : [];
+  });
+}
+
 /** Names the pages use for clubs the answer set names otherwise. */
 const ALSO: Record<string, string[]> = {
   'psv eindhoven': ['psv'], 'real betis': ['betis'], 'real zaragoza': ['zaragoza'], 'olympique lyon': ['lyon'], 'olympique lyonnais': ['lyon'], 'rapid vienna': ['rapid wien'],
@@ -58,6 +71,17 @@ export const rulesOut = (career: Pick<Career, 'never' | 'asked'>, refs: readonly
 /** Pure: whether a career is over: no club now, and the last one left before last year. Nothing about it changes any more. */
 export const careerOver = (career: Pick<Career, 'spells'>, day: string): boolean =>
   career.spells.length > 0 && career.spells.every((s) => !s.now && s.to < Number(day.slice(0, 4)) - 1);
+
+/** Pure: a star's fame on a career that cannot have earned it (no club of note, next to no caps) belongs to a namesake: these leave. */
+export function withoutNamesakes(careerOf: Map<string, Career>, people: readonly Footballer[], clubs: readonly Clue[]): Map<string, Career> {
+  const fame = new Map(people.map((p) => [p.id, p.fame]));
+  for (const p of people) {
+    const career = careerOf.get(p.id);
+    if (!career || p.fame < 60 || career.nations.reduce((sum, n) => sum + n.caps, 0) >= 10) continue;
+    if (!clubs.some((c) => c.family === 'club' && c.players.has(p.id) && standing(c.players, fame) >= 45)) careerOf.delete(p.id);
+  }
+  return careerOf;
+}
 
 /** Months and days when footballers change clubs, with room for a page that is a few days old. */
 export const TRANSFERS = [['01-01', '02-10'], ['06-10', '09-15']] as const;
@@ -103,7 +127,7 @@ const LEAGUE_OF: Record<string, string> = {
   'league:super-lig': 'tr', 'league:belgian-pro-league': 'be', 'league:eredivisie': 'nl', 'league:scottish-premiership': 'gb-sct',
 };
 export const LEAGUES: ReadonlyMap<string, string> = new Map(Object.entries(LEAGUE_OF));
-const refName = (ref: string): string => ref.replace(/^club[:-](wl-)?/, '');
+export const refName = (ref: string): string => ref.replace(/^club[:-](wl-)?/, '');
 const COUNTRY_OF_CLUB = new Map(Object.entries(CLUBS_OF).flatMap(([code, clubs]) => clubs.split(' ').map((c) => [c, code] as const)));
 /** The country a club or league clue stands for, or null when we cannot say. */
 export const countryOf = (ref: string): string | null => LEAGUE_OF[ref] ?? COUNTRY_OF_CLUB.get(refName(ref)) ?? null;
@@ -161,7 +185,7 @@ export async function careers(tx: Db, version: string, ids: readonly string[]): 
   // Tied to the man by his record and birth date, as Tic Tac Toe reads it; a clue a match sheet proves is not ruled out.
   const rows = await tx<Array<{ id: string; name: string | null; dob: string | null; clues: string; proven: string[] | null; sheet: Record<string, unknown>; portrait: boolean;
     en: string; ka: string | null; ru: string | null; el: string | null; ar: string | null }>>`
-    SELECT r.player_id::text AS id, p.name, p.date_of_birth::text AS dob, r.clues::text AS clues, s.sheet - 'national teams' AS sheet,
+    SELECT r.player_id::text AS id, p.name, p.date_of_birth::text AS dob, r.clues::text AS clues, s.sheet,
            (SELECT array_agg(regexp_replace(k, '^staging:', '')) FROM football_career_snapshot c, jsonb_object_keys(c.proof) k
              WHERE c.judge_version_id = ${version} AND c.player_id = r.player_id AND c.source_id = r.source_id AND c.dob = r.dob AND c.expires_at > now()) AS proven,
            EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'imgs' AND o.name = ${PORTRAIT_FOLDER} || r.player_id::text || '.webp') AS portrait,
@@ -181,6 +205,8 @@ export async function careers(tx: Db, version: string, ids: readonly string[]): 
     const { en, ka, ru, el, ar } = r;
     out.set(r.id, {
       spells: spellsOf(r.sheet),
+      born: r.sheet.born === r.dob ? r.dob : null,
+      nations: nationsOf(r.sheet),
       honours: Array.isArray(r.sheet.honours) ? r.sheet.honours.filter((h): h is string => typeof h === 'string') : [],
       never: new Set(bits.filter((b) => r.clues[b.bit] === '1' && !proven.has(b.key)).map((b) => b.key)),
       asked,
@@ -189,4 +215,21 @@ export async function careers(tx: Db, version: string, ids: readonly string[]): 
     });
   }
   return out;
+}
+
+/** The teams on these managers' own pages (`manager:<name>`), in the shape of a footballer's spells. */
+export async function managerSpells(tx: Db, refs: readonly string[]): Promise<Map<string, Spell[]>> {
+  const rows = await tx<Array<{ key: string; managed: unknown }>>`SELECT key, sheet->'managed' AS managed FROM football_grid_sheets WHERE key = ANY(${tx.array([...refs])}::text[])`;
+  return new Map(rows.map((r) => [r.key, managedOf(r.managed)]));
+}
+
+/** Pure: the teams of a manager's sheet: "2016-2018 Chelsea", "2009 Chelsea (caretaker)". Youth and assistant jobs are left out. */
+export function managedOf(managed: unknown): Spell[] {
+  const lines = Array.isArray(managed) ? managed.filter((m): m is string => typeof m === 'string') : [];
+  return lines.flatMap((line) => {
+    const found = /^(\d{4})(?:-(\d{4}|now))? (.+?)(?: \((.+)\))?$/.exec(line);
+    if (!found || /assistant|youth/i.test(found[4] ?? '')) return [];
+    const [, from, to, name] = found;
+    return [{ name: clubCore(name!), games: 1, now: to === 'now', from: Number(from), to: Number(to === 'now' ? 9999 : to ?? from) }];
+  });
 }

@@ -3,7 +3,7 @@ import '../setup.js';
 import { COUNTRIES, honoursOf, listsOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 
-const { careerOver, countriesOf, mayChange, mentions, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
+const { careerOver, countriesOf, mayChange, mentions, nationsOf, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
 const { cardAbout, LOOSER, pickCards, revealLine, topicsOf } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { LANGS, seeded } = await import('../../src/modules/harness/harness.days.facts.js');
 const { DF_LIMITS, DF_ORDER } = await import('../../src/modules/room/games/dato-falso/dato-falso.rules.js');
@@ -23,7 +23,7 @@ const world = { people, topics, squads: new Map(), decades: [new Set(u.players.m
 const refs = lists.map((c) => c.ref);
 const careerOf = (p: Player): Career => {
   const page = pageOf(p, u, honours);
-  return { spells: spellsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
+  return { spells: spellsOf(page), born: page.born as string, nations: nationsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
 };
 const all = new Map(u.players.map((p) => [p.id, careerOf(p)]));
 const DAY = '2027-03-01';

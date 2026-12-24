@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { COUNTRIES, honoursOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { COUNTRIES, honoursOf, landsOf, linkTexts, managersOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /**
  * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
@@ -13,6 +13,8 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
+const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
 const { dayCardsSchema } = await import('../../src/modules/dato-falso/dato-falso.rules.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
 
@@ -136,6 +138,44 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(cards.some((c) => rooms.has(c.card.player.id))).toBe(false);
       const ledger = await db.sql<Array<{ day: string; id: string }>>`SELECT day::text AS day, player_id AS id FROM dato_falso_ledger WHERE side = 'daily'`;
       expect(ledger.map((r) => `${r.day}|${r.id}`).sort()).toEqual(cards.map((c) => `${c.day}|${c.card.player.id}`).sort());
+    });
+  });
+
+  describe('Connections', () => {
+    const w = universe(20, 400, 7, 4);
+    const more = [...honoursOf(w), ...landsOf(w), ...managersOf(w)];
+    beforeAll(async () => {
+      await storeUniverse(db.sql, w, more);
+      await storeCareers(db.sql, w, more);
+      await db.sql`DELETE FROM room_pool WHERE game = 'conexiones'`;
+      const groups = linkTexts(w).map((l) => ({ key: l.key, link: l.text }));
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('conexiones', 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups } as never)})`;
+    });
+    beforeEach(async () => {
+      await db.sql`DELETE FROM conexiones_days`;
+      await db.sql`DELETE FROM conexiones_ledger`;
+      await switchTo('days.conexiones.ahead', 2);
+      await switchTo('days.conexiones.store', true);
+    });
+
+    it('stores nothing while its switch is off', async () => {
+      await switchTo('days.conexiones.store', false);
+      expect(await drawnDays.build('conexiones', 'test', NOW)).toEqual([]);
+    });
+
+    it('stores whole boards that the hand loader would accept next to the rooms, and enters them in the ledger', async () => {
+      for (const c of w.clubs) for (const p of w.players.filter((x) => x.clubs.includes(c.ref)).slice(0, 4)) {
+        await db.sql`INSERT INTO conexiones_ledger (side, board_id, group_id, link_key, player_id, player_name) VALUES ('room', ${`r-${c.key}`}, ${`r-${c.key}-g`}, ${c.ref}, ${p.id}, ${p.name.toLowerCase()}) ON CONFLICT DO NOTHING`;
+      }
+      expect(await drawnDays.build('conexiones', 'test', NOW)).toEqual(['2027-03-01', '2027-03-02', '2027-03-03']);
+      expect(await drawnDays.build('conexiones', 'test', NOW)).toEqual([]);
+      const rows = await db.sql<Array<{ day: string; board: unknown }>>`SELECT day::text AS day, board FROM conexiones_days ORDER BY day`;
+      const boards = rows.map((r) => dayBoardSchema.parse(r.board).board);
+      await refuseOverlap(db.sql, 'daily', boards);
+      const people = boards.flatMap((b) => b.tiles.map((t) => t.player));
+      expect(new Set(people).size).toBe(48);
+      const ledger = await db.sql<Array<{ id: string }>>`SELECT board_id || group_id || player_id AS id FROM conexiones_ledger WHERE side = 'daily'`;
+      expect(ledger.map((r) => r.id).sort()).toEqual(boards.flatMap(ledgerRows).map((r) => `${r.board_id}${r.group_id}${r.player_id}`).sort());
     });
   });
 });

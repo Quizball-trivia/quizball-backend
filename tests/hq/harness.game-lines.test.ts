@@ -96,6 +96,17 @@ describe('each game', () => {
     expect(gameMakers('ranked', parts(false), read, now).find((m) => m.key === 'questions')).toMatchObject({ state: 'working' });
   });
 
+  it('says who makes a day: a person until the switch of the game is on, then HQ and its reader', () => {
+    const at = (game: string, on: boolean) => gameMakers(game, { flow: { games: [] }, counts: [], agents: new Map(), on: (key: string) => on && key === 'days.conexiones.store', builder: null } as never, { waiting: [], seats: new Map(), notStored: new Set() } as never, now);
+    expect(at('conexiones', false).map((m) => [m.key, m.state])).toEqual([['draw', 'off'], ['hand', 'quiet']]);
+    expect(at('conexiones', true).map((m) => [m.key, m.steps.map((s) => s.name)])).toEqual([['draw', ['Read each day']]]);
+    expect(at('conexiones', true)[0]!.steps[0]!.does).not.toBe('');
+    // A game drawn from loaded data has no reader.
+    expect(at('name-chain', true).map((m) => [m.key, m.steps])).toEqual([['draw', []]]);
+    expect(routesNow('conexiones', () => false).map((r) => r.maker)).toEqual(['hand']);
+    expect(routesNow('conexiones', () => true).map((r) => r.maker)).toEqual(['draw']);
+  });
+
   it('calls another AI a stand-in, not a newer version of the same one', () => {
     const line = MAKERS.find((m) => m.key === 'questions')!;
     const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', model, used, status: 'active' }]]), () => false, null, now).steps[0]!;

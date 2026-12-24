@@ -52,6 +52,8 @@ interface Step {
   agent: string;
   /** Other agents that do the same step beside it. */
   with?: string[];
+  /** The only games this step works for; left out: all of the maker's games. */
+  games?: string[];
 }
 /** agents: in HQ, with jobs. code: HQ itself, no AI. outside: its own server. person: a script someone starts. */
 export type MakerRun = 'agents' | 'code' | 'outside' | 'person';
@@ -101,7 +103,10 @@ export const MAKERS: readonly MakerDef[] = [
       { kinds: ['round_locale_check'], name: 'Check languages', agent: 'locale-checker' },
     ],
   },
-  { key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code only, no AI. Picks each next day from data that is already loaded and keeps about a month ready.', steps: [] },
+  {
+    key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. For the games made from football facts an AI editor reads every day first, and weak ones are made again.',
+    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas'] }],
+  },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
   { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe and Squad Spin, once our records prove them.', steps: [] },
 ];
@@ -118,6 +123,8 @@ export interface FlowRoute {
   reads: FlowInput[];
   /** The switch that makes it work for this game. Off, this game gets nothing from it and the map leaves it out. */
   when?: string;
+  /** The switch that takes its place: this route is there only while that one is off. */
+  unless?: string;
 }
 interface GameRoutes {
   store: FlowStore;
@@ -125,6 +132,11 @@ interface GameRoutes {
 }
 const BANK: GameRoutes = { store: 'bank', routes: [{ maker: 'questions', reads: ['pages'] }, { maker: 'oldline', reads: ['memory'] }] };
 const day = (maker: FlowMaker, ...reads: FlowInput[]): GameRoutes => ({ store: 'calendar', routes: [{ maker, reads }] });
+/** A game HQ makes days for once its switch is on; until then a person does. */
+const madeDay = (game: string, ...before: FlowInput[]): GameRoutes => {
+  const store = `days.${game}.store`;
+  return { store: 'calendar', routes: [{ maker: 'draw', reads: ['answers'], when: store }, { maker: 'hand', reads: before, unless: store }] };
+};
 const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes });
 
 /** Who makes each game's content, and from what. A test holds this list to the games HQ lists. */
@@ -147,11 +159,11 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'football-race': day('draw', 'records'),
   minuto: day('days', 'records'),
   tenable: day('hand', 'pages'),
-  buscaminas: day('hand', 'matchdata'),
+  buscaminas: madeDay('buscaminas', 'matchdata'),
   darts501: day('hand', 'matchdata'),
-  conexiones: day('hand', 'answers', 'matchdata'),
-  'dato-falso': day('hand', 'answers', 'records'),
-  'shared-player': day('hand', 'answers', 'matchdata'),
+  conexiones: madeDay('conexiones', 'answers', 'matchdata'),
+  'dato-falso': madeDay('dato-falso', 'answers', 'records'),
+  'shared-player': madeDay('shared-player', 'answers', 'matchdata'),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
@@ -162,7 +174,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
 };
 
 /** Pure: the routes that reach a game now: one whose switch is off brings it nothing. */
-export const routesNow = (game: string, on: (key: string) => boolean): FlowRoute[] => (ROUTES[game]?.routes ?? []).filter((r) => !r.when || on(r.when));
+export const routesNow = (game: string, on: (key: string) => boolean): FlowRoute[] => (ROUTES[game]?.routes ?? []).filter((r) => (!r.when || on(r.when)) && !(r.unless && on(r.unless)));
 const SWITCHES = [...MAKERS.flatMap((m) => m.switches ?? []), ...Object.values(ROUTES).flatMap((g) => g.routes.flatMap((r) => r.when ?? []))];
 
 /** working: a run is going now. waiting: work is queued. today: did something in the last 24 hours. quiet: nothing in that time. off: switched off. */
@@ -281,8 +293,10 @@ export function makerView(def: MakerDef, counts: readonly KindCount[], agents: R
     };
   });
   const sum = (k: 'running' | 'queued' | 'done24h' | 'failed24h') => steps.reduce((t, s) => t + s[k], 0);
-  const lastAt = steps.length ? latest(...steps.map((s) => s.lastAt)) : stored;
-  const off = (switches && !switches.some(on)) || (steps.length > 0 && steps.every((s) => s.off)) || (outside && !makerOn(outside));
+  // Code works without its reader too, for the games that have none.
+  const code = def.run === 'code';
+  const lastAt = steps.length && !code ? latest(...steps.map((s) => s.lastAt)) : latest(stored, ...steps.map((s) => s.lastAt));
+  const off = (switches && !switches.some(on)) || (steps.length > 0 && !code && steps.every((s) => s.off)) || (outside && !makerOn(outside));
   const state: FlowState = sum('running') > 0 || atWork(report) ? 'working'
     : off ? 'off'
     : sum('queued') > 0 ? 'waiting'

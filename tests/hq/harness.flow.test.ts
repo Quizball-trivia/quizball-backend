@@ -91,4 +91,14 @@ describe('live map', () => {
     expect(at('2026-12-01T08:00:00.000Z').state).toBe('quiet');
     expect(at(null).state).toBe('quiet');
   });
+
+  it('takes the daily draw at its last stored day too, with its reader at work, idle or switched off', () => {
+    const draw = MAKERS.find((m) => m.key === 'draw')!;
+    const at = (counts: ReturnType<typeof count>[], stored: string | null, status = 'active') =>
+      makerView(draw, counts, new Map([['day-judge', { slug: 'day-judge', name: 'Day Judge', model: 'm', used: null, status }]]), () => false, stored, now);
+    expect(at([], '2026-12-23T08:00:00.000Z')).toMatchObject({ state: 'today', lastAt: '2026-12-23T08:00:00.000Z' });
+    expect(at([count('day_judge', 'running', 1, '2026-12-23T11:59:00Z')], null)).toMatchObject({ state: 'working', lastAt: '2026-12-23T11:59:00.000Z' });
+    // Most of its games need no reader.
+    expect(at([], '2026-12-23T08:00:00.000Z', 'paused')).toMatchObject({ state: 'today', steps: [{ off: true }] });
+  });
 });

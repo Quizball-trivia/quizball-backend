@@ -12,6 +12,7 @@ import { roomRepo, type PresenceFence, type RoomMatchRow, type RoomSeatRow } fro
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { categoryStatsRepo, recordCategoryStats } from './room.category-stats.js';
 import { recordItemAnswers } from './room.item-crowd.js';
+import { waitingAnswers } from './room.waiting-answers.js';
 import { flairForMatch, stageItemsForMatch, type Flair, type StageItems } from '../badges/badges.flair.js';
 import { ZONE_MATCH_GAME } from '../store/store.types.js';
 import { profileCards } from './room.profile-cards.js';
@@ -35,6 +36,10 @@ export const ROOM_RETENTION_DAYS = 30;
 export const ROOM_MAX_SEATS = 8;
 /** A scheduler deadline missed by more than this is an outage (server or database stalled), not a slow timer. */
 const ROOM_OUTAGE_MS = 5_000;
+/** The timer lets an answer that is already here go first: it looks again after this... */
+const ANSWER_FIRST_MS = 150;
+/** ...until the deadline is this long past. */
+const ANSWER_FIRST_MAX_MS = 2_000;
 
 export interface RoomEffects {
   matchId: string;
@@ -332,6 +337,13 @@ async function settleTo(tx: TransactionSql, l: Loaded, state: EngineState, nowMs
 }
 
 const wasDown = ({ row }: Loaded): boolean => !!row.phase_deadline_at && row.now.getTime() - row.phase_deadline_at.getTime() > ROOM_OUTAGE_MS;
+
+/** The open question is due, but an answer to it (not `except`) has reached a server and is still waiting to be handled. */
+async function answerGoesFirst(l: Loaded, except?: string): Promise<boolean> {
+  const overdueMs = l.row.phase_deadline_at ? l.row.now.getTime() - l.row.phase_deadline_at.getTime() : -1;
+  if (overdueMs < 0 || overdueMs >= ANSWER_FIRST_MAX_MS || !l.engine.openToAnswers?.(l.row.state as EngineState)) return false;
+  return waitingAnswers.any(l.row.id, except);
+}
 
 /** The database clock when a command reached this process (`receivedAt`, its `performance.now()`), never over ROOM_OUTAGE_MS ago. */
 function arrivalMs({ row }: Loaded, receivedAt: number | undefined): number {
@@ -631,6 +643,10 @@ export const roomService = {
       // Not once the clocks have moved for a server that was down or a player who was away: that time is past.
       const byArrival = parsed.success && !carried && !wasDown(l) && l.engine.judgedByArrival?.(l.row.state as EngineState, parsed.data, arrivedMs);
       const atMs = byArrival ? arrivedMs : nowMs;
+      // Too late itself, it would only close the question on the one that waits.
+      if (!carried && atMs >= (l.row.phase_deadline_at?.getTime() ?? Infinity) && await answerGoesFirst(l, commandId)) {
+        return { result: await record({ ok: false, code: 'rejected' }), effects: null };
+      }
       const advanced = await advance(tx, l, atMs);
       let state = advanced.state;
       let result: RoomCommandResult = { ok: true };
@@ -761,6 +777,8 @@ export const roomService = {
         return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at });
       }
       if (l.row.status === 'ready') return closeGate(tx, l, true);
+      // Nothing changed, so nobody is told: only the timer is set again.
+      if (await answerGoesFirst(l)) return { ...effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(l.row.now.getTime() + ANSWER_FIRST_MS) }), userIds: [] };
       const advanced = await advance(tx, l);
       return persist(tx, l, advanced.state);
     }));

@@ -208,7 +208,7 @@ async function runFlush(): Promise<void> {
         release(given);
         stay = stay.filter((q) => !given.includes(q));
       }
-      queue = stay.length === 1 && goesAlone(stay[0]!) ? [...queue, ...stay] : [...stay, ...queue];
+      queue = [...stay.filter((q) => !goesAlone(q)), ...queue, ...stay.filter(goesAlone)];
     }
   }
 }

@@ -4,7 +4,7 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, SHELVES, questionLines } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -25,6 +25,11 @@ describe('each game', () => {
   it('has a list to open for every game that is drawn', () => {
     expect(Object.keys(ROUTES).filter((g) => !GAME_SHELVES[g]?.length)).toEqual([]);
     for (const keys of Object.values(GAME_SHELVES)) for (const k of keys) expect(SHELVES[k]).toBeDefined();
+  });
+
+  it('lists an ordering question from its first place, whichever way the values run', () => {
+    const items = [['Dust United', 2], ['Crater City', 1], ['Orbit Town', 3]].map(([en, sort_value]) => ({ label: { en }, sort_value }));
+    for (const direction of ['asc', 'desc']) expect(questionLines('put_in_order', { direction, items }).map((l) => l.text)).toEqual(['1. Crater City', '2. Dust United', '3. Orbit Town']);
   });
 
   it('says why work waits, and nothing when it only waits its turn', () => {

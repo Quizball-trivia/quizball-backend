@@ -72,10 +72,9 @@ export function questionLines(type: string, payload: unknown): ShelfItem['lines'
         return [plain(arr(p.clubs).map(en).join(' → ')), right(en(p.display_answer))];
       case 'football_logic':
         return [right(en(p.display_answer))];
-      case 'put_in_order': {
-        const down = p.direction === 'desc' ? -1 : 1;
-        return arr(p.items).map(obj).sort((a, b) => down * (Number(a.sort_value) - Number(b.sort_value))).map((x, i) => right(`${i + 1}. ${en(x.label)}`));
-      }
+      // sort_value is the place in the right order, whichever way the values run (matches.service).
+      case 'put_in_order':
+        return arr(p.items).map(obj).sort((a, b) => Number(a.sort_value) - Number(b.sort_value)).map((x, i) => right(`${i + 1}. ${en(x.label)}`));
       case 'high_low':
         return arr(p.matchups).map(obj).map((m) => plain(`${en(m.left_name)} ${str(m.left_value)}, ${en(m.right_name)} ${str(m.right_value)}`));
       case 'stat_sniper':

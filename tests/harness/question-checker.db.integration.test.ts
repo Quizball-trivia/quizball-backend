@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { questionChecker, nightOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -31,6 +31,32 @@ describe('the night and the shape of a question', () => {
     expect(nightOf(new Date('2026-12-26T19:00:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
     expect(nightOf(new Date('2026-12-27T06:59:00Z'))).toEqual({ night: true, since: new Date('2026-12-26T19:00:00Z') });
     expect(nightOf(new Date('2026-12-27T07:00:00Z')).night).toBe(false);
+  });
+  it('puts the rounds of one night together, across midnight', () => {
+    const tests = { planted: 2, caught: 2, codex: 2, claude: 1 };
+    const round = (at: string, over: object) => ({ status: 'done', asked: 18, result: { tests }, error: null, created_at: new Date(at), ...over });
+    expect(nightsOf([
+      round('2026-12-26T22:00:00Z', { status: 'checking', result: null }),
+      round('2026-12-26T21:00:00Z', { status: 'held', error: 'one is blind' }),
+      round('2026-12-26T20:30:00Z', { result: { switchedOff: 1, repaired: 1, tests } }),
+      round('2026-12-26T19:10:00Z', {}),
+      round('2026-12-26T06:00:00Z', { status: 'failed', result: null, error: 'no account' }),
+    ])).toEqual([
+      { day: '2026-12-26', asked: 36, off: 1, back: 1, planted: 6, codex: 6, claude: 3, stopped: 'one is blind', failed: 0, error: null },
+      { day: '2026-12-25', asked: 0, off: 0, back: 0, planted: 0, codex: 0, claude: 0, stopped: null, failed: 1, error: 'no account' },
+    ]);
+  });
+  it('says whether it really runs', () => {
+    const run = { on: true, paused: false, active: 2, tests: 80, status: 'done', error: null, since: true };
+    expect(stateOf(run, 'prod')).toEqual({ state: 'running', why: null });
+    expect(stateOf(run, 'staging')).toMatchObject({ state: 'waiting', why: expect.stringContaining('production') });
+    expect(stateOf({ ...run, paused: true }, 'prod')).toMatchObject({ state: 'waiting', why: 'all agents are paused' });
+    expect(stateOf({ ...run, active: 1 }, 'prod')).toMatchObject({ state: 'waiting' });
+    expect(stateOf({ ...run, status: 'failed', error: 'no account' }, 'prod')).toEqual({ state: 'failing', why: 'no account' });
+    expect(stateOf({ ...run, status: 'failed', error: 'no account', since: false }, 'prod')).toMatchObject({ state: 'running' });
+    expect(stateOf({ ...run, on: false, status: 'held', error: 'one is blind' }, 'prod')).toEqual({ state: 'stopped', why: 'one is blind' });
+    // Held, looked at, switched on and later off by hand: nothing stopped by itself.
+    expect(stateOf({ ...run, on: false, status: 'held', error: 'one is blind', since: false }, 'prod')).toEqual({ state: 'off', why: null });
   });
   it('takes four options or true and false, with exactly one right', () => {
     const options = (n: number, right: number[]) => Array.from({ length: n }, (_, i) => ({ text: L(`o${i}`), is_correct: right.includes(i) }));
@@ -84,7 +110,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   beforeEach(async () => {
     await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks WHERE game = 'bank'`; await db.sql`DELETE FROM harness.question_check_tests`;
     await db.sql`DELETE FROM campaign_quizzes WHERE slug = 'moon-league'`; await db.sql`DELETE FROM partner_content_pool`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
-    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid`;
+    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
     await db.sql`INSERT INTO categories (id, slug, name) VALUES (${CAT}::uuid, 'moon-league-check', ${db.sql.json(L('Moon League'))}) ON CONFLICT (id) DO NOTHING`;
     ids.length = 0;
     for (let n = 0; n < 12; n += 1) ids.push(await add(n));
@@ -133,7 +159,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
 
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {
     const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[0]!}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
-    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?') })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${ids[0]!}::uuid)`;
     await questionChecker.runDue(MIDNIGHT);
     await answer((checker, q) => (q.id === ids[0] ? { wrong: true } : q.id === ids[1] && checker === 'codex' ? { verdict: 'ambiguous', note: 'two clubs fit' } : undefined));
@@ -164,7 +190,11 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
     }
     const { doubts } = await questionChecker.status();
-    expect(doubts).toMatchObject([{ id: ids[5], reason: 'claude: stale (will change)' }]);
+    expect(doubts).toMatchObject([{ id: ids[5], reason: 'Claude: no longer true, or will not stay true (will change)' }]);
+    // A person says it is right as it reads.
+    await questionChecker.putBack(ids[5]!, 'Ada');
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    expect(await db.sql`SELECT verdict FROM content_checks WHERE game = 'bank' AND checker = 'person' AND item_id = ${ids[5]!}`).toHaveLength(1);
     expect(await statusOf(ids[5]!)).toBe('published');
   });
 
@@ -325,7 +355,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await db.sql`SELECT message FROM harness.events WHERE message LIKE ${`%${ids[0]!}%`}`).map((e) => e.message)).toEqual([expect.stringContaining('zs-made-by-hand')]);
       expect((await db.sql`SELECT active FROM partner_content_pool`)[0]!.active).toBe(true);
       const status = await questionChecker.status();
-      expect(status.repaired).toMatchObject([{ id: ids[0], before: 'Which moon club won invented cup 0?', note: 'The year was missing' }]);
+      expect(status.repaired).toMatchObject([{ id: ids[0], before: { prompt: 'Which moon club won invented cup 0?', options: OPTIONS, right: 1 }, after: { prompt: q!.en, right: 2 }, note: 'The year was missing' }]);
+      expect(status.counts).toEqual({ off: 2, person: 2, doubts: 0, repaired: 1 });
       expect(status.off.map((o) => [o.id, o.repair]).sort()).toEqual([[ids[1], 'failed'], [ids[2], 'failed']].sort());
       // Not repaired a second time while it stays off.
       await questionChecker.runDue(MIDNIGHT);
@@ -383,6 +414,195 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect(new Set([...rounds[0]!, ...rounds[1]!])).toEqual(new Set(ids.slice(0, 4)));
       expect(Object.values(await states()).filter((s) => s === 'failed')).toHaveLength(4);
       expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status IN ('queued', 'running')`).toHaveLength(0);
+    });
+
+    it('gives the Kick Off copy the text a person corrected before they put the question back, and only a whole one', async () => {
+      const pool = [await poolId(ids[0]!), await poolId(ids[1]!)];
+      for (const [i, item] of pool.entries()) await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${item}, 'medium', ${item}, ${db.sql.json({ id: item, category: { id: CAT, name: T('Moon League'), imageUrl: null, icon: null }, prompt: T(`Old ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } as never)}, true)`;
+      await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'question-repairer'`;
+      await off(ids.slice(0, 2));
+      expect((await questionChecker.status()).off.map((o) => o.repair)).toEqual([null, null]);
+      await db.sql`UPDATE questions SET prompt = ${db.sql.json(T('Corrected by hand?'))}, updated_at = clock_timestamp() WHERE id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, i) => ({ id: String(i), text: T(o), is_correct: i === 3 })))}) WHERE question_id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE questions SET prompt = '{"en": "Corrected in English only?"}', updated_at = clock_timestamp() WHERE id = ${ids[1]!}::uuid`;
+      // No repair comes for what a person touched: it is shown as theirs.
+      const status = await questionChecker.status();
+      expect(status.off.map((o) => o.repair)).toEqual(['person', 'person']);
+      expect(status.counts).toMatchObject({ off: 2, person: 2 });
+      for (const id of ids.slice(0, 2)) await questionChecker.putBack(id, 'Ada');
+      const copies = await db.sql<Array<{ item_id: string; enabled: boolean; payload: { prompt: { en: string }; correctIndex: number } }>>`SELECT item_id, enabled, payload FROM room_pool WHERE game = 'zone_match'`;
+      const copy = copies.find((c) => c.item_id === pool[0])!;
+      expect(copy).toMatchObject({ enabled: true, payload: { prompt: { en: 'Corrected by hand?' }, correctIndex: 3 } });
+      expect(copies.find((c) => c.item_id === pool[1])!.enabled).toBe(false);
+      expect(loadable(await db.sql`SELECT checker, content_hash, verdict FROM content_checks WHERE game = 'zone_match' AND item_id = ${pool[0]!}`, contentHash(copy.payload), 'mcq')).toBe(true);
+      expect((await db.sql`SELECT 1 FROM harness.events WHERE message LIKE ${`%${ids[1]!}%stays off%`}`)).toHaveLength(1);
+      await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = 'question-repairer'`;
+    });
+
+    /** A bank question with all twelve languages and its Kick Off copy, whose Spanish was made better than the question's. */
+    async function whole(i: number, copy: { prompt?: object; category?: string; id?: string } = {}) {
+      const id = ids[i]!;
+      const pool = copy.id ?? await poolId(id);
+      await db.sql`UPDATE questions SET prompt = ${db.sql.json(T(`Who lost moon final ${i}?`))} WHERE id = ${id}::uuid`;
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, n) => ({ id: String(n), text: T(o), is_correct: n === 1 })))}) WHERE question_id = ${id}::uuid`;
+      const payload = { id: pool, category: { id: CAT, name: T('Moon League'), imageUrl: null, icon: null }, prompt: { ...T(`Who lost moon final ${i}?`), es: `Mejor ${i}`, ...copy.prompt }, options: OPTIONS.map(T), correctIndex: 1 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${pool}, 'medium', ${pool}, ${db.sql.json(payload as never)}, true)`;
+      return pool;
+    }
+    const copyOf = async (item: string) => (await db.sql<Array<{ enabled: boolean; payload: { prompt: Record<string, string>; correctIndex: number } }>>`SELECT enabled, payload FROM room_pool WHERE item_id = ${item}`)[0]!;
+    const persons = async (...items: string[]) => (await db.sql<Array<{ item_id: string }>>`SELECT item_id FROM content_checks WHERE checker = 'person' AND item_id = ANY(${items}::text[]) ORDER BY 1`).map((r) => r.item_id);
+    const repairer = (status: 'active' | 'paused') => db.sql`UPDATE harness.agents SET status = ${status} WHERE slug = 'question-repairer'`;
+    const correct = (i: number, prompt: object) => db.sql`UPDATE questions SET prompt = prompt || ${db.sql.json(prompt as never)}, updated_at = clock_timestamp() WHERE id = ${ids[i]!}::uuid`;
+
+    it('leaves the Kick Off copy off while other languages still say the old thing, and brings it back once they do not', async () => {
+      const pool = await whole(0);
+      await repairer('paused');
+      // The third has no Kick Off copy: its old languages are told all the same.
+      await whole(2, { id: 'zq-not-its-own' });
+      await db.sql`DELETE FROM room_pool WHERE item_id = 'zq-not-its-own'`;
+      await off([ids[0]!, ids[2]!]);
+      // As the CMS does it: English and Georgian only.
+      const [en, ka] = [{ en: 'Who won moon final 0?' }, { ka: 'ვინ მოიგო ფინალი მთვარეზე?' }];
+      for (const i of [0, 2]) await correct(i, { ...en, ...ka });
+      const first = await questionChecker.putBack(ids[0]!, 'Ada');
+      expect(first.left).toMatch(/^the old text is still there in Spanish, .*Arabic\. The checkers read it again; put it back once more after that and Kick Off plays it too$/);
+      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/The checkers read it again$/);
+      expect([await statusOf(ids[0]!), await statusOf(ids[2]!)]).toEqual(['published', 'published']);
+      expect((await copyOf(pool)).enabled).toBe(false);
+      expect(await persons(ids[0]!, ids[2]!, pool)).toEqual([]);
+      // It stays in the list; with every language corrected the next try brings the copy back.
+      expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[0], partly: true }]);
+      await correct(0, { ...T('Who won moon final 0?'), ...ka });
+      expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
+      expect(await copyOf(pool)).toMatchObject({ enabled: true, payload: { prompt: { ...T('Who won moon final 0?'), ...ka } } });
+      expect(await persons(ids[0]!, pool)).toEqual([ids[0], pool].sort());
+      expect((await questionChecker.status()).doubts).toEqual([]);
+      await repairer('active');
+    });
+
+    it('keeps the copy as it reads when nothing was corrected, and its own translations when only the answer was', async () => {
+      const pool = [await whole(0), await whole(1)];
+      await whole(2, { prompt: { es: `${'es'} Who lost moon final 2?` } });
+      await repairer('paused');
+      await off(ids.slice(0, 3));
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, n) => ({ id: String(n), text: T(o), is_correct: n === 3 })))}) WHERE question_id = ${ids[1]!}::uuid`;
+      for (const id of ids.slice(0, 3)) expect(await questionChecker.putBack(id, 'Ada')).toEqual({ id, left: null });
+      expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' }, correctIndex: 1 } });
+      expect(await copyOf(pool[1]!)).toMatchObject({ enabled: true, payload: { prompt: { es: 'Mejor 1' }, correctIndex: 3 } });
+      // Their word is about the text they read: a copy that says it otherwise only when it got the text from them.
+      expect(await persons(...pool, await poolId(ids[2]!))).toEqual([pool[1], await poolId(ids[2]!)].sort());
+      await repairer('active');
+    });
+
+    it('says why a copy stays off: the same words elsewhere, another category, a number question', async () => {
+      const pool = [await whole(0), await whole(1)];
+      const [{ zs }] = await db.sql<Array<{ zs: string }>>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${ids[2]!}::text, 'UTF8')), 'hex'), 16) AS zs`;
+      await whole(2, { id: zs });
+      await whole(3, { id: 'zs-tmp' }); await db.sql`DELETE FROM room_pool WHERE item_id = 'zs-tmp'`;
+      await repairer('paused');
+      await off(ids.slice(0, 3));
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) SELECT 'zone_match', 'zq-another', 'medium', 'zq-another', jsonb_set(payload, '{id}', '"zq-another"'), true FROM room_pool WHERE item_id = ${pool[0]!}`;
+      const [other] = await db.sql<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES ('mars-league-qc', '{"en":"Mars League"}') ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id`;
+      await db.sql`UPDATE questions SET category_id = ${other!.id}::uuid, updated_at = clock_timestamp() WHERE id = ${ids[1]!}::uuid`;
+      await correct(2, T('Who won moon final 2?'));
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/another live question has the same words/);
+      expect((await questionChecker.putBack(ids[1]!, 'Ada')).left).toMatch(/another category/);
+      expect((await questionChecker.putBack(ids[2]!, 'Ada')).left).toMatch(/^it stays off in Kick Off: the number question/);
+      expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ANY(${[...pool, zs]}::text[])`).map((r) => r.enabled)).toEqual([false, false, false]);
+      // Only the first can still come back: the others wait for nobody.
+      expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[0], partly: true }]);
+      // Its new words were taken as well: it stayed as it was, and with the first words again it comes back with these.
+      await correct(0, T('Who won moon final 0?'));
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt}', ${db.sql.json(T('Who won moon final 0?'))}) WHERE item_id = 'zq-another'`;
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/another live question has the same words/);
+      await correct(0, T('Who lost moon final 0?'));
+      expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
+      expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' } } });
+      await repairer('active');
+    });
+
+    it('promises nothing about a number question, and gives a copy the whole text where a mixed one would leave a language out', async () => {
+      const [{ zs }] = await db.sql<Array<{ zs: string }>>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${ids[0]!}::text, 'UTF8')), 'hex'), 16) AS zs`;
+      await whole(0, { id: zs });
+      const pool = await whole(1);
+      // Its club names are in Latin letters in Georgian, all four: a name may be.
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o) => ({ ...T(o), ka: o })))}) WHERE item_id = ${pool}`;
+      await repairer('paused');
+      await off(ids.slice(0, 2));
+      await correct(0, { en: 'Who won moon final 0?' });
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/The checkers read it again; it stays off in Kick Off: the number question was made from the old text$/);
+      expect((await questionChecker.status()).doubts).toEqual([]);
+      const options = OPTIONS.map((o, n) => (n === 2 ? { ...T('Rocket Rovers'), ka: 'რაკეტა როვერსი' } : T(o)));
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(options.map((text, n) => ({ id: String(n), text, is_correct: n === 1 })))}) WHERE question_id = ${ids[1]!}::uuid`;
+      expect(await questionChecker.putBack(ids[1]!, 'Ada')).toEqual({ id: ids[1], left: null });
+      expect(await copyOf(pool)).toMatchObject({ enabled: true, payload: { options } });
+      await repairer('active');
+    });
+
+    it('takes a corrected slip in the English for what it is once both checkers agree with all languages', async () => {
+      const pool = await whole(0);
+      await repairer('paused');
+      await off([ids[0]!]);
+      await correct(0, { en: 'Who really lost moon final 0?' });
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/^the old text is still there/);
+      const [q] = await db.sql<Array<{ prompt: Record<string, string> }>>`SELECT prompt FROM questions WHERE id = ${ids[0]!}::uuid`;
+      const hash = contentHash({ prompt: q!.prompt, options: OPTIONS.map(T), correctIndex: 1, category: { id: CAT } });
+      for (const checker of ['codex', 'claude']) await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('bank', ${ids[0]!}, ${checker}, ${hash}, 'ok', 'known') ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok'`;
+      expect(await questionChecker.putBack(ids[0]!, 'Ada')).toEqual({ id: ids[0], left: null });
+      expect(await copyOf(pool)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who really lost moon final 0?' } } });
+      await repairer('active');
+    });
+
+    it('repairs a copy from the text it still has, and not one of a question that was moved', async () => {
+      const pool = [await whole(0), await whole(1)];
+      // Both were off before and published by hand since: the first with its Georgian corrected, the second in another category.
+      const [{ other }] = await db.sql<Array<{ other: string }>>`SELECT gen_random_uuid() AS other`;
+      for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
+        ${db.sql.json({ pool: [pool[i]], partner: [], category: i ? other : CAT, text: { prompt: T(`Who lost moon final ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
+      await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ANY(${pool}::text[])`;
+      await correct(0, { ka: 'სწორი' });
+      await repaired(2, (id, i) => fix(id, { question: { ...T(`Who lost moon final ${i}?`), ...(i ? {} : { ka: 'სწორი' }), fr: `Nouveau ${i}` }, answer: 'B' }));
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await last()).toMatchObject({ status: 'done', result: { repaired: 2, stayOff: 0 } });
+      expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', ka: 'სწორი', fr: 'Nouveau 0', es: 'Mejor 0' } } });
+      expect((await copyOf(pool[1]!)).enabled).toBe(false);
+      expect((await db.sql`SELECT message FROM harness.events WHERE message LIKE ${`%${ids[1]!}%another category%`}`)).toHaveLength(1);
+      expect((await questionChecker.status()).doubts).toEqual([]);
+    });
+
+    it('still names the old languages of a question without a copy when it goes off a second time, and not those of a copy that goes off only now', async () => {
+      await whole(0, { id: 'zq-not-its-own' });
+      await db.sql`DELETE FROM room_pool WHERE item_id = 'zq-not-its-own'`;
+      const pool = await whole(1);
+      await repairer('paused');
+      // Both were off before, with no copy to switch off, and were published by hand since.
+      for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
+        ${db.sql.json({ pool: [], partner: [], category: CAT, text: { prompt: i ? { ...T('Who lost moon final 1?'), en: 'Who won old final 1?', ka: 'ძველი' } : T('Who won old final 0?'), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
+      await db.sql`UPDATE questions SET prompt = ${db.sql.json({ ...T('Who won old final 0?'), en: 'Who won moon final 0?', ka: 'სწორი' })} WHERE id = ${ids[0]!}::uuid`;
+      await off(ids.slice(0, 2));
+      expect((await questionChecker.putBack(ids[0]!, 'Ada')).left).toMatch(/^the old text is still there in Spanish, .*Arabic\. The checkers read it again$/);
+      expect(await questionChecker.putBack(ids[1]!, 'Ada')).toEqual({ id: ids[1], left: null });
+      expect((await copyOf(pool)).enabled).toBe(true);
+      await repairer('active');
+    });
+
+    it('shows what was published by hand while something is still off, and leaves out one corrected since it was asked', async () => {
+      const [{ zs }] = await db.sql<Array<{ zs: string }>>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${ids[0]!}::text, 'UTF8')), 'hex'), 16) AS zs`;
+      await whole(0, { id: zs });
+      await repairer('paused');
+      await off(ids.slice(0, 2));
+      await db.sql`UPDATE questions SET status = 'published', updated_at = clock_timestamp() WHERE id = ANY(${ids.slice(0, 2)}::uuid[])`;
+      await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT q.id, now(), greatest(q.updated_at, p.updated_at), 3 FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ANY(${ids.slice(1, 4)}::uuid[]) ON CONFLICT (question_id) DO UPDATE SET doubts = 3, seen_at = EXCLUDED.seen_at`;
+      await db.sql`UPDATE questions SET prompt = prompt || '{"en": "Corrected?"}', updated_at = clock_timestamp() + interval '1 second' WHERE id = ${ids[3]!}::uuid`;
+      const { doubts, counts } = await questionChecker.status();
+      // (The second went off alone, was published by hand and is doubted again: it waits like any other.)
+      expect(doubts.map((d) => [d.id, d.partly]).sort()).toEqual([[ids[0], true], [ids[1], false], [ids[2], false]].sort());
+      expect(counts.doubts).toBe(3);
+      await expect(questionChecker.putBack(ids[3]!, 'Ada')).rejects.toThrow('changed since');
+      for (const id of ids.slice(0, 3)) expect(await questionChecker.putBack(id, 'Ada')).toEqual({ id, left: null });
+      expect((await copyOf(zs)).enabled).toBe(true);
+      expect((await questionChecker.status()).counts.doubts).toBe(0);
+      await repairer('active');
     });
 
     it('orders no repair for a question a person published and took off again', async () => {

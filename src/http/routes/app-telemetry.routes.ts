@@ -46,12 +46,15 @@ const problemsOf = (req: Request): unknown[] => {
   const problems = (req.body as { problems?: unknown } | undefined)?.problems;
   return Array.isArray(problems) ? problems : [];
 };
+const spentAt = new WeakMap<object, number>();
 const costOf = (req: Request) => sizeOf(req) + Math.min(problemsOf(req).length, MAX_PROBLEMS) * PROBLEM_COST;
 
 /** Before the body is read any closer: that is the work an address must not be able to buy without end. */
 function withinBudget(req: Request, _res: Response, next: NextFunction): void {
   const fatal = problemsOf(req).some((p) => (p as { fatal?: unknown } | null)?.fatal === true);
-  next(spendBudget(addressOf(req), costOf(req), fatal) ? undefined : new RateLimitError());
+  const now = Date.now();
+  spentAt.set(req, now);
+  next(spendBudget(addressOf(req), costOf(req), fatal, now) ? undefined : new RateLimitError());
 }
 
 /** The contract promises 400 (drop it), where the shared validator answers 422. */
@@ -82,7 +85,7 @@ router.post('/', whenOn, perIp, express.json({ limit: BODY_LIMIT, verify: measur
   const body = req.validated.body as Telemetry;
   appTelemetryService.receive(body, { token: selectAuthToken(req.headers.authorization, null), ip: addressOf(req), country: edgeCountry(req), bytes: sizeOf(req) })
     .then(() => res.status(204).end(), (error) => {
-      if (error instanceof AppError && error.statusCode === 503) refundBudget(addressOf(req), costOf(req));
+      if (error instanceof AppError && error.statusCode === 503) refundBudget(addressOf(req), costOf(req), spentAt.get(req)!);
       next(error);
     });
 });

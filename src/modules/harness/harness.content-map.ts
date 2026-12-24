@@ -54,7 +54,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
-  aproximado: { content: 'Number questions about footballers', madeIn: 'hand', how: 'Not described yet', shares: [], pool: 'A pool of questions' },
+  aproximado: { content: 'Number questions about football', madeIn: 'hand', how: 'HQ takes the good, checked number questions of Kick Off by itself (off until its switch is turned on), beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   duels: { content: 'The daily games’ rounds, kept apart from the daily calendar', madeIn: 'hand', how: 'A pool per game', shares: ['Minesweeper', 'What Minute?', 'Who Am I?'], pool: 'A pool per game' },
   'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },

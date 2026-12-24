@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'hand' | 'answerer';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -107,6 +107,7 @@ export const MAKERS: readonly MakerDef[] = [
     key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. For the games made from football facts an AI editor reads every day first, and weak ones are made again.',
     steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas'] }],
   },
+  { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
   { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe and Squad Spin, once our records prove them.', steps: [] },
 ];
@@ -167,7 +168,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
-  aproximado: pool({ maker: 'hand', reads: ['matchdata'] }),
+  aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
   duels: pool({ maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   'guess-the-goal': pool({ maker: 'hand', reads: ['pictures'] }),

@@ -289,7 +289,7 @@ export function kickoffItem(r: Pick<PoolRow, 'item_id' | 'difficulty' | 'enabled
   };
 }
 
-const ROOM_KINDS: Readonly<Record<string, string>> = { fee: 'Transfer fees', value: 'Market values', attendance: 'Attendances', goals: 'Goals', height: 'Heights' };
+const ROOM_KINDS: Readonly<Record<string, string>> = { fee: 'Transfer fees', value: 'Market values', attendance: 'Attendances', goals: 'Goals', height: 'Heights', apps: 'Matches played', year: 'Years', points: 'Points', count: 'Other numbers' };
 const languageName = (code: string) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
 
 /** How a set from the friends' pool is wrapped so the reader of the same game's days can read it. */
@@ -330,7 +330,7 @@ async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
 export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string, string> = new Map()): ShelfItem {
   const p = obj(r.payload);
   const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : 'Switched off' };
-  if (r.game === 'aproximado') return { ...base, title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
+  if (r.game === 'aproximado') return { ...base, ...(r.tags?.includes('kick-off') ? { madeBy: 'Taken from Kick Off' } : {}), title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
   if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };

@@ -738,6 +738,8 @@ export interface FootballGridSubmitAnswerPayload extends FootballGridVersionedCo
   text: string;
   locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   optionPlayerId?: string;
+  /** The footballer whose suggestion line was tapped: which of two of one name is meant. */
+  suggestedPlayerId?: string;
 }
 
 export interface FootballGridSearchStatePayload {
@@ -745,6 +747,8 @@ export interface FootballGridSearchStatePayload {
   searchId: string | null;
   queuedAt?: string;
   fallbackAt?: string;
+  /** With 'idle': why the search ended by itself. 'expired' = nobody was found in time. */
+  reason?: 'expired';
 }
 
 /** The ranked 1v1 queue of a room game: where this player's search stands. Never says what kind of player the opponent is. */
@@ -858,6 +862,20 @@ export interface FootballGridCommandResultPayload {
   resolvedPlayerId: string | null;
   attemptId: string | null;
   duplicate: boolean;
+  /**
+   * With 'wrong', for the player who answered only: 'unknown_name' = the game knows no footballer by that name,
+   * 'no_fit' = a footballer it knows who does not match both clues. Absent when it cannot be told (a repeated command).
+   */
+  reason?: 'unknown_name' | 'no_fit';
+}
+
+/** The footballer a refused answer named, as his name is written; shown to the rival over the square it was tried on. */
+export interface FootballGridAttemptedName {
+  name: string;
+  nameKa?: string;
+  nameRu?: string;
+  nameEl?: string;
+  nameAr?: string;
 }
 
 /** Four footballers to pick from for one cell this turn; null when the cell cannot offer four. */
@@ -888,6 +906,11 @@ export interface FootballGridTurnResolvedPayload extends FootballGridStatePayloa
   outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout';
   cellIndex: number | null;
   resolvedPlayerId: string | null;
+  /**
+   * With 'wrong': who the answer named, when the game knows that footballer. Never the typed text itself (it would be
+   * a way to write to the rival), and never with 'already_used' (that would name a right answer of the square).
+   */
+  attempted?: FootballGridAttemptedName;
 }
 
 export interface FootballGridCompletedPayload extends FootballGridStatePayload {
@@ -898,6 +921,10 @@ export interface FootballGridCompletedPayload extends FootballGridStatePayload {
     players: Array<{
       playerId: string;
       name: string;
+      nameKa?: string | null;
+      nameRu?: string | null;
+      nameEl?: string | null;
+      nameAr?: string | null;
       imageUrl: string | null;
       imageAssetKey: string | null;
     }>;

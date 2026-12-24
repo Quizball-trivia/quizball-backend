@@ -1,5 +1,8 @@
 import { cellEase, gridFame, nameFootballer } from './football-grid-bot-fame.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
+import { footballGridBotMiss } from './football-grid-bot-miss.js';
+import { getFootballGridBoardPlayers } from './football-grid-options.js';
+import { footballGridLocalNames, type FootballGridLocalNames } from './football-grid-roster-names.js';
 import { config } from '../../core/config.js';
 import { appMetrics } from '../../core/metrics.js';
 import { applyResolvedAnswer, FOOTBALL_GRID_WIN_LINES, passTurn,
@@ -346,12 +349,16 @@ export const footballGridBotService = {
     cellIndex: number | null;
     outcome: 'correct' | 'wrong' | 'pass' | null;
     resolvedPlayerId: string | null;
+    /** With 'wrong': the footballer the miss names, shown to the rival like a person's. */
+    attempted?: { name: string } & FootballGridLocalNames;
   }> {
     const runtime = await footballGridRepo.getBotRuntime(input.matchId);
     if (!runtime) throw new Error('Football Grid bot runtime is missing');
     // A versioned match's cells are read before the transaction: no second pool connection while it holds the lock.
     const pin = await footballGridRepo.getMatchJudgePin(input.matchId);
     const judged = pin?.judgeVersionId ? await footballGridJudge.getJudgedBoard(pin.boardId, pin.judgeVersionId) : null;
+    // What a miss can name: the version's cells, or the board's own list (kept in memory per board). Never worth a turn.
+    const boardPlayers = judged?.boardPlayers ?? (pin ? await getFootballGridBoardPlayers(pin.boardId).catch(() => null) : null);
     const execution = await footballGridRepo.runInTransaction(async (tx) => {
       const previous = await footballGridRepo.loadStateForUpdate(tx, input.matchId);
       if (!previous) throw new Error('Football Grid match not found');
@@ -469,6 +476,9 @@ export const footballGridBotService = {
         } : {}),
       });
       const outcome: 'correct' | 'wrong' | 'pass' = accurate ? 'correct' : passes ? 'pass' : 'wrong';
+      const missed = outcome === 'wrong' && boardPlayers
+        ? footballGridBotMiss({ cellIndex, boardPlayers, claims: previous.claims, unit: unit(runtime.rngSeed, previous.turnNumber, 0x7f4a7c) })
+        : null;
       if (runtime.modelVersion === 2 && runtime.configVersion === 1) {
         await footballGridBotGovernorService.recordActionInTx(tx, {
           matchId: input.matchId,
@@ -497,6 +507,7 @@ export const footballGridBotService = {
           cellIndex,
           outcome,
           resolvedPlayerId: accurate ? footballPlayerId : null,
+          ...(missed ? { attempted: { name: missed.name, ...footballGridLocalNames(missed.playerId, missed) } } : {}),
         },
         telemetry: {
           tier: runtime.botTier,

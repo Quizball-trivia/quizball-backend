@@ -1,7 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { SAME_AS } from './harness.games.js';
-import { SHELVES, type ShelfDef, type ShelfItem, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
+import { SHELVES, type QualityWord, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -10,8 +10,6 @@ import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 // quality-reader.ts). HQ shows it at the question and counts it per game. It decides nothing: a question leaves a game
 // only by a person or by the checkers of facts.
 
-export type ReadVerdict = 'good' | 'medium' | 'bad';
-export interface QualityWord { verdict: ReadVerdict; reasons: string[]; right: number | null; doubt: string; why: string; at: string }
 export interface GameQuality {
   read: number;
   good: number;
@@ -122,13 +120,43 @@ export const qualityReader = {
 
   /** Gives the reader its next twenty, from the part of a game that has waited longest. */
   async runDue(): Promise<string | null> {
-    const [rules] = await sql<Array<{ on: boolean; per_day: number }>>`
-      SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS per_day`;
+    const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
+      SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;
     if (!rules?.on) return null;
-    const jobs = await sql<Array<{ place: string; open: boolean; today: boolean; rests: boolean }>>`
-      SELECT input ->> 'place' AS place, bool_or(status IN ('queued', 'running')) AS open, bool_or(created_at > now() - interval '24 hours') AS today, count(*)::int AS n,
-             max(created_at) AS last FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '30 days' GROUP BY 1`.then((r) => r as never);
-    void jobs;
+    const asked = await sql<Array<{ place: string; at: Date; open: boolean }>>`
+      SELECT input ->> 'place' AS place, max(created_at) AS at, bool_or(status IN ('queued', 'running')) AS open FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '60 days' GROUP BY 1`;
+    // One at a time: a reader without a free account must not pile up work.
+    if (asked.some((a) => a.open)) return null;
+    const [today] = await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '24 hours'`;
+    if (today!.n >= rules.perDay) return null;
+    for (const place of nextPlaces(asked, new Set(listedGames().map((g) => g.key)), Date.now()).slice(0, TRIES)) {
+      const items = await unread(place).catch((error: unknown) => { logger.warn({ err: error, place: placeKey(place) }, 'Quality Reader: this part of a game could not be read'); return []; });
+      if (items.length === 0) { rested.set(placeKey(place), Date.now()); continue; }
+      const said = await sql.begin(async (t) => {
+        const tx = t as unknown as typeof sql;
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_quality_read'))`;
+        // Another server may have been first.
+        const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.jobs WHERE kind = 'quality_read' AND (status IN ('queued', 'running') OR created_at > now() - interval '5 minutes')) AS yes`;
+        if (open!.yes) return null;
+        await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, input) VALUES ('quality_read', ${AGENT}, 6, ${tx.json({
+          place: placeKey(place), game: homeOf(place.game), shelf: place.shelf, name: place.name, about: place.about,
+          items: items.map((i) => ({ id: i.id, group: i.tags[i.tags.length - 1] ?? '', title: titleOf(i.title), lines: i.lines.slice(0, 40), tags: i.tags.slice(0, 20), madeBy: i.madeBy.slice(0, 160), text: readText(i) })),
+        } as never)})`;
+        return `${place.name}: ${items.length} given to the Quality Reader`;
+      });
+      return said as string | null;
+    }
     return null;
   },
 };
+
+const TRIES = 4;
+/** Parts that had nothing to read, on this server: looked at again after a rest. */
+const rested = new Map<string, number>();
+
+/** Pure: the parts of open games in the order they are read: never read first, then the longest ago. */
+export function nextPlaces(asked: ReadonlyArray<{ place: string; at: Date }>, open: ReadonlySet<string>, now: number, rests: ReadonlyMap<string, number> = rested): ReadPlace[] {
+  const at = new Map(asked.map((a) => [a.place, a.at.getTime()]));
+  return READ_PLACES.filter((p) => open.has(p.game) && now - Math.max(rests.get(placeKey(p)) ?? 0, at.get(placeKey(p)) ?? 0) >= REST_HOURS * 3_600_000)
+    .sort((a, b) => (at.get(placeKey(a)) ?? 0) - (at.get(placeKey(b)) ?? 0));
+}

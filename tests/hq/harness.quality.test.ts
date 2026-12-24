@@ -1,0 +1,144 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+
+/** The second half is opt-in, on real PostgreSQL with every migration: QUALITY_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_quality */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres>, down: false }));
+const member = vi.hoisted(() => vi.fn());
+vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { if (db.down) throw new Error('down'); return db.sql; } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: member } }));
+const url = process.env.QUALITY_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+
+const { asOne, nextPlaces, qualityOf, qualityReader, readText } = await import('../../src/modules/harness/harness.quality.js');
+const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
+const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { SAME_AS } = await import('../../src/modules/harness/harness.games.js');
+const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
+
+const item = (id: string, over: object = {}) => ({ id, title: `Moon ${id}`, lines: [{ text: 'Vexor', mark: 'right' as const }, { text: 'Pell', mark: 'wrong' as const }], tags: ['easy'], missing: [], madeBy: 'A script', madeAt: null, live: true, sources: [], note: '', ...over });
+
+describe('what is read', () => {
+  it('has a word on every list of every game: read, and how it is judged, or not, and why', () => {
+    const said = new Set([...READ_PLACES.map((p) => `${p.game}:${p.shelf}`), ...Object.keys(NOT_READ).map((k) => k.split(':').slice(0, 2).join(':'))]);
+    const lists = Object.entries(GAME_SHELVES).filter(([game]) => !SAME_AS[game] && game !== 'ultimo').flatMap(([game, shelves]) => shelves.map((s) => `${game}:${s}`));
+    expect(lists.filter((l) => !said.has(l))).toEqual([]);
+    expect([...said].filter((s) => !lists.includes(s))).toEqual([]);
+  });
+
+  it('starts with what was never read, then the longest ago, and rests between', () => {
+    const now = Date.parse('2027-01-10T00:00:00Z');
+    const open = new Set(['auction', 'aproximado', 'minuto']);
+    const asked = [{ place: 'auction:cards:', at: new Date(now - 3 * 86_400_000) }, { place: 'minuto:days:', at: new Date(now - 3_600_000) }];
+    expect(nextPlaces(asked, open, now, new Map()).map((p) => p.game)).toEqual(['aproximado', 'auction']);
+    expect(nextPlaces(asked, open, now, new Map([['aproximado:room:', now - 3_600_000]])).map((p) => p.game)).toEqual(['auction']);
+  });
+
+  it('gives a day that is one puzzle as one, and marks the right answer only where there are others', () => {
+    const [whole] = asOne([item('d:0', { title: 'Moons', lines: [{ text: 'Vexor', mark: null }] }), item('d:1', { title: 'Craters', lines: [{ text: 'Dru', mark: null }, { text: 'Ool', mark: null }] })]);
+    expect(whole).toMatchObject({ id: 'd:0', title: 'Moons', lines: [{ text: 'Vexor' }, { text: 'Craters: Dru, Ool' }] });
+    expect(asOne([])).toEqual([]);
+    expect(readText(item('a'))).toBe('Moon a\n   *Vexor\n   Pell');
+    expect(readText(item('a', { lines: [{ text: 'Vexor', mark: 'right' }] }))).toBe('Moon a\n   Vexor');
+  });
+
+  it('adds up a game', () => {
+    const last = new Date('2027-01-01T00:00:00Z');
+    const found = qualityOf([
+      { game: 'moon', verdict: 'good', reasons: [], doubts: 1, n: 7, last }, { game: 'moon', verdict: 'bad', reasons: ['boring fact', 'too obscure'], doubts: 0, n: 2, last: new Date('2027-01-02T00:00:00Z') },
+      { game: 'moon', verdict: 'bad', reasons: ['boring fact'], doubts: 0, n: 1, last },
+    ]).get('moon');
+    expect(found).toEqual({ read: 10, good: 7, medium: 0, bad: 3, doubts: 1, lastAt: '2027-01-02T00:00:00.000Z', why: [{ reason: 'boring fact', n: 3 }, { reason: 'too obscure', n: 2 }] });
+  });
+});
+
+describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
+  const rule = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  const jobs = () => db.sql<Array<{ id: string; agent_slug: string; status: string; input: { place: string; game: string; shelf: string; about: string; items: Array<{ id: string; title: string; text: string }> } }>>`SELECT id, agent_slug, status, input FROM harness.jobs WHERE kind = 'quality_read' ORDER BY created_at`;
+  const card = (id: string, enabled = true) => db.sql`
+    INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('aproximado', ${id}, 'easy', ${`fp-${id}`}, ${db.sql.json({ kind: 'height', prompt: { en: `How tall is ${id}?` }, value: 12, unit: { en: 'm' } })}, ${enabled})`;
+  /** The worker takes the job, asks its model and saves the answer. */
+  const answer = async (id: string, items: object[], over: { token?: string; run?: string; status?: string } = {}) => {
+    const [job] = await db.sql<Array<{ token: string }>>`UPDATE harness.jobs SET status = 'running', started_at = now() - interval '1 minute', lease_owner = 'w', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes' WHERE id = ${id} RETURNING lease_token AS token`;
+    const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, account_id, worker, status, started_at) VALUES (${id}, 'quality-reader', 'claude', 'claude-opus-5-6', 'v1', 'a', 'w', ${over.status ?? 'succeeded'}, now()) RETURNING id`;
+    const [r] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.quality_read_done(${id}, ${over.token ?? job!.token}, ${run!.id}, ${db.sql.json(items as never)}) AS ok`;
+    return r!.ok;
+  };
+  beforeAll(() => { db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never }); });
+  afterAll(async () => { if (!db.sql) return; db.down = false; await rule('quality.on', false); await db.sql`DELETE FROM harness.jobs WHERE kind = 'quality_read'`; await db.sql.end(); });
+  beforeEach(async () => {
+    db.down = false;
+    member.mockReset().mockResolvedValue({ kind: 'human', status: 'active', id: 'm1', name: 'Tester' });
+    await db.sql`DELETE FROM harness.runs WHERE agent_slug = 'quality-reader'`;
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'quality_read'`;
+    await db.sql`DELETE FROM harness.quality_readings`;
+    await db.sql`DELETE FROM harness.content_marks`;
+    await db.sql`DELETE FROM room_pool WHERE game = 'aproximado'`;
+    await rule('quality.on', true);
+    await rule('quality.per_day', 3);
+  });
+
+  const until = async (place: string) => {
+    // Every other part of a game in this database has been read a moment ago.
+    for (const p of READ_PLACES) {
+      const key = [p.game, p.shelf, p.group ?? ''].join(':');
+      if (key !== place) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, priority, status, input, created_at) VALUES ('quality_read', 'quality-reader', 6, 'done', ${db.sql.json({ place: key, items: [] })}, now() - interval '10 hours')`;
+    }
+    await rule('quality.per_day', 40 + READ_PLACES.length);
+  };
+
+  it('does nothing while it is off', async () => {
+    await rule('quality.on', false);
+    expect(await qualityReader.runDue()).toBeNull();
+    expect(await jobs()).toEqual([]);
+  });
+
+  it('gives what is in the game to the reader once, and keeps what it said', async () => {
+    for (const id of ['vexor', 'pell', 'dru']) await card(id);
+    await card('ool', false);
+    await until('aproximado:room:');
+    expect(await qualityReader.runDue()).toBe('Closest Wins: 3 given to the Quality Reader');
+    expect(await qualityReader.runDue()).toBeNull();
+    const job = (await jobs()).find((j) => j.status === 'queued')!;
+    expect(job).toMatchObject({ agent_slug: 'quality-reader', input: { place: 'aproximado:room:', game: 'aproximado', shelf: 'room' } });
+    expect(job.input.items.map((i) => i.text).sort()).toEqual(['How tall is dru?\n   12 m', 'How tall is pell?\n   12 m', 'How tall is vexor?\n   12 m']);
+
+    const said = [{ id: 'aproximado:vexor', verdict: 'bad', reasons: ['boring fact'], right: 20, doubt: '', why: 'Nobody cares' }, { id: 'aproximado:pell', verdict: 'good', reasons: [], right: 60, doubt: 'He is 13 m', why: '' }, { id: 'someone-else', verdict: 'good' }];
+    expect(await answer(job.id, said, { token: '00000000-0000-4000-8000-000000000000' })).toBe(false);
+    expect(await answer(job.id, said, { status: 'failed' })).toBe(false);
+    expect(await answer(job.id, said)).toBe(true);
+    await db.sql`UPDATE harness.jobs SET status = 'done' WHERE id = ${job.id}`;
+
+    const page = await qualityReader.onPage('aproximado', 'room', await SHELVES.room.items('aproximado', { page: 0 }));
+    expect(Object.fromEntries(page.items.map((i) => [i.id, i.quality && [i.quality.verdict, i.quality.right, i.quality.doubt]]))).toEqual({ 'aproximado:vexor': ['bad', 20, ''], 'aproximado:pell': ['good', 60, 'He is 13 m'], 'aproximado:dru': undefined, 'aproximado:ool': undefined });
+    expect((await qualityReader.byGame()).get('aproximado')).toMatchObject({ read: 2, good: 1, bad: 1, doubts: 1, why: [{ reason: 'boring fact', n: 1 }] });
+  });
+
+  it('reads one again when its text changed, and not before', async () => {
+    await card('vexor');
+    const read = (title: string) => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, model) VALUES ('aproximado', 'room', 'aproximado:vexor', ${title}, 'good', 'm')`;
+    await read('How tall is vexor?');
+    await until('aproximado:room:');
+    expect(await qualityReader.runDue()).toBeNull();
+    await db.sql`UPDATE harness.quality_readings SET title = 'How high is vexor?'`;
+    vi.setSystemTime(Date.now() + 21 * 3_600_000);
+    expect(await qualityReader.runDue()).toMatch(/^Closest Wins: 1 /);
+    vi.useRealTimers();
+  });
+
+  it('lists what was said, the untrue first, and a mark made there counts at the question itself', async () => {
+    await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, reasons, doubt, model) VALUES ('ranked', 'bank', 'q1', 'Which moon is green?', 'good', '{}', 'It is blue', 'm'), ('ranked', 'bank', 'q2', 'Which moon is old?', 'bad', '{too obvious}', '', 'm')`;
+    expect((await SHELVES.judged.groups('friendly')).map((g) => [g.key, g.live])).toEqual([['doubt', 1], ['bad', 1], ['good', 1]]);
+    const { items } = await SHELVES.judged.items('friendly', { group: 'doubt', page: 0 });
+    expect(items).toMatchObject([{ id: 'q1', shelf: 'bank', quality: { doubt: 'It is blue' } }]);
+    await contentMarks.set('ranked', 'bank', setMarkBodySchema.parse({ itemId: 'q1', mark: 'bad', reasons: ['wrong'], title: 'Which moon is green?' }), 'u');
+    const page = await contentMarks.onPage('friendly', 'judged', await SHELVES.judged.items('friendly', { page: 0 }), 'u');
+    expect(page.items.map((i) => [i.id, i.marks?.length])).toEqual([['q1', 1], ['q2', 0]]);
+  });
+
+  it('opens a page without it when the table cannot be read', async () => {
+    const page = { total: 1, items: [item('a')] };
+    db.down = true;
+    expect(await qualityReader.onPage('aproximado', 'room', page)).toBe(page);
+  });
+});

@@ -188,6 +188,12 @@ describe('Who Am I', () => {
     const solved = r.act(item, { ...r.initialState(item, 0, header), revealed: 2 }, { type: 'guess', text: 'zelko' }, ctx()) as any;
     expect(solved.state.points).toBe(80);
   });
+
+  it('a nickname answers until a clue that opened says it', () => {
+    const known = { ...item, acceptedAnswers: ['Pavo Zelko', 'The Heron'], clues: [{ type: 'fact', content: 'Invented clue 1' }, { type: 'fact', content: 'Fans call me the Heron.' }] };
+    const guess = (revealed: number, text: string) => (r.act(known, { ...r.initialState(known, 0, header), revealed }, { type: 'guess', text }, ctx()) as any).feedback.correct;
+    expect([guess(1, 'heron'), guess(1, 'The Heron'), guess(2, 'The Heron'), guess(2, 'Zelko')]).toEqual([true, true, false, true]);
+  });
 });
 
 describe('Countdown', () => {

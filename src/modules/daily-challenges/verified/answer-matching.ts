@@ -241,6 +241,33 @@ function normalizeName(value: string): string {
   return normalizeAnswer(out.replace(/ı/g, 'i').replace(/İ/g, 'i'));
 }
 
+/** Small words that open a nickname in one language and not in another ("the", "el"): no reason to read it as unseen. */
+const ARTICLES = new Set(['the', 'el', 'la', 'il', 'lo', 'le', 'los', 'las', 'o', 'a', 'os', 'as', 'der', 'die', 'das', 'den', 'al', 'ο', 'η', 'το', 'ال']);
+const bareName = (value: string): string => {
+  const words = tokens(normalizeName(value));
+  while (words.length > 1 && ARTICLES.has(words[0])) words.shift();
+  return words.join(' ');
+};
+
+/**
+ * Who Am I's check: a nickname answers until an open clue says it. "They call me the Night Heron" gives that name away,
+ * so typing it back names nobody. His own name, whole or in part, always counts.
+ */
+export function matchesUnseenName(input: string, accepted: readonly string[], displayAnswer: string, clues: readonly string[], reading?: AnswerReading): boolean {
+  const own = normalizeName(displayAnswer);
+  const read = clues.map(normalizeName);
+  // Up to three letters only as they are written: the code "AUS" is not the German word "aus".
+  const written = new Set(clues.flatMap((clue) => clue.split(/[^\p{L}\p{N}]+/u)));
+  const inClues = (name: string) => {
+    const bare = bareName(name);
+    if (!bare || containsWholeWord(own, bare)) return false;
+    return bare.length <= 3 ? written.has(name.trim()) : read.some((clue) => containsWholeWord(clue, bare));
+  };
+  if (inClues(input)) return false;
+  const seen = new Set(accepted.filter(inClues).map(bareName));
+  return fuzzyMatchesAnswer(input, accepted.filter((name) => !seen.has(bareName(name))), reading);
+}
+
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
 export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>
   fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, ...(names === undefined ? {} : { names }) });

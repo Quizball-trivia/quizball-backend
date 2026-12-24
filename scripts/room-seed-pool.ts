@@ -257,7 +257,7 @@ async function main(): Promise<void> {
         : [{ retiredBefore: false }];
       // Kick Off: the file is the whole pool. Under the lock every Kick Off publisher takes before reading or writing
       // (the one-live-copy trigger takes it too): which questions may load on, word for word as they are in this file,
-      // and what else is live gives way, unless a person kept it as it reads now or the daily check added it.
+      // and what else is live gives way, unless a person kept it as it reads now or the daily check or the bank add (harness.bank-add.ts) put it in.
       let unchecked: string[] = [];
       // Kick Off: stored off only for want of agreement, nobody objecting: the daily check's to ask about (content_pending).
       let pending: Array<{ item_id: string; hash: string }> = [];
@@ -310,7 +310,7 @@ async function main(): Promise<void> {
           if (!mine.some((c) => c.content_hash === hash && c.verdict !== 'ok' && c.verdict !== 'unsure')) pending.push({ item_id: r.item_id, hash });
         }
         const others = await tx<Array<{ item_id: string; payload: Record<string, unknown>; added_by_check: boolean }>>`
-          SELECT p.item_id, p.payload, EXISTS (SELECT 1 FROM content_changes c WHERE c.game = p.game AND c.item_id = p.item_id AND c.action = 'added' AND c.actor = 'daily check') AS added_by_check
+          SELECT p.item_id, p.payload, EXISTS (SELECT 1 FROM content_changes c WHERE c.game = p.game AND c.item_id = p.item_id AND c.action = 'added' AND c.actor IN ('daily check', 'bank add')) AS added_by_check
             FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND NOT (p.item_id = ANY(${tx.array(rows.map((r) => r.item_id))}::text[]))`;
         const keptByPerson = (o: (typeof others)[number]) => (byItem.get(o.item_id) ?? []).some((c) => c.checker === 'person' && c.verdict === 'ok' && c.content_hash === contentHash(o.payload));
         const retire = others.filter((o) => !o.added_by_check && !keptByPerson(o)).map((o) => o.item_id);

@@ -15,6 +15,11 @@ describe('loadable: may a Kick Off question load switched on', () => {
     expect(loadable([c('claude'), c('opus-blind')], 'now', 'mcq')).toBe(false);
     expect(loadable([c('fable')], 'now', 'mcq')).toBe(false);
   });
+  it('counts the question line\'s proof on pages beside a blind checker of another maker, never for a number', () => {
+    expect(loadable([c('fable'), c('gpt-pages')], 'now', 'mcq')).toBe(true);
+    expect(loadable([c('fable'), c('gpt-pages', 'ok', 'older')], 'now', 'mcq')).toBe(false);
+    expect(loadable([c('fable'), c('gpt-pages')], 'now', 'stat')).toBe(false);
+  });
   it('never counts an unknown or imported "reviewer"', () => {
     expect(loadable([c('fable'), c('someone')], 'now', 'mcq')).toBe(false);
     expect(loadable([c('neon'), c('constructor'), c('toString')], 'now', 'mcq')).toBe(false);

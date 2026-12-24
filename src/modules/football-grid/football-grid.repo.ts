@@ -774,23 +774,29 @@ export const footballGridRepo = {
     userId?: string | null;
     limit?: number;
   } = {}): Promise<FootballGridResultDeliveryRow[]> {
-    const limit = input.limit ?? 100;
-    // statement_timestamp(), not clock_timestamp(): an index cannot be searched by a volatile function, so every poll
-    // read all the results still waiting for a player who is away.
+    const params: Array<string | number> = [input.limit ?? 100];
+    let only = '';
+    if (input.matchId) only += ` AND d.match_id = $${params.push(input.matchId)}::uuid`;
+    if (input.userId) only += ` AND d.user_id = $${params.push(input.userId)}::uuid`;
+    // One index search per status: as one search with OR, or with "$1 IS NULL OR ..." for the match, every poll read all
+    // the results still waiting for a player who is away. statement_timestamp() because an index cannot be searched by
+    // clock_timestamp(). The spare rows stand in for those another server holds.
+    const due = [
+      `d.status = 'pending' AND d.next_attempt_at <= statement_timestamp()`,
+      `d.status = 'awaiting_ack' AND d.next_attempt_at <= statement_timestamp()`,
+      `d.status = 'processing' AND d.processing_lease_until < statement_timestamp()`,
+    ];
     return this.runInTransaction(async (tx) => tx.unsafe<FootballGridResultDeliveryRow[]>(
-      `WITH candidates AS (
+      `WITH due AS MATERIALIZED (
+         ${due.map((where) => `(SELECT d.match_id, d.user_id FROM football_grid_result_deliveries d
+           WHERE ${where}${only} ORDER BY d.next_attempt_at, d.match_id, d.user_id LIMIT $1::int * 4)`).join(' UNION ALL ')}
+       ), candidates AS (
          SELECT d.match_id, d.user_id
-           FROM football_grid_result_deliveries d
-          WHERE ($1::uuid IS NULL OR d.match_id = $1::uuid)
-            AND ($3::uuid IS NULL OR d.user_id = $3::uuid)
-            AND (
-              (d.status = 'pending' AND d.next_attempt_at <= statement_timestamp())
-              OR (d.status = 'awaiting_ack' AND d.next_attempt_at <= statement_timestamp())
-              OR (d.status = 'processing' AND d.processing_lease_until < statement_timestamp())
-            )
+           FROM due JOIN football_grid_result_deliveries d ON d.match_id = due.match_id AND d.user_id = due.user_id
+          WHERE (${due.map((where) => `(${where})`).join(' OR ')})
           ORDER BY d.next_attempt_at, d.match_id, d.user_id
-          FOR UPDATE SKIP LOCKED
-          LIMIT $2
+          FOR UPDATE OF d SKIP LOCKED
+          LIMIT $1::int
        )
        UPDATE football_grid_result_deliveries d
           SET status = 'processing', attempt_count = d.attempt_count + 1,
@@ -800,7 +806,7 @@ export const footballGridRepo = {
          FROM candidates c
         WHERE d.match_id = c.match_id AND d.user_id = c.user_id
        RETURNING d.match_id, d.user_id, d.terminal_state_version, d.attempt_count, d.ack_token`,
-      [input.matchId ?? null, limit, input.userId ?? null],
+      params,
     ));
   },
 

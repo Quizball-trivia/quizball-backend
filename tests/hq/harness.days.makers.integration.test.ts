@@ -14,6 +14,8 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { nextStep } = await import('../../src/modules/harness/harness.days.judge.js');
+const { SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
 const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
 const { dayCardsSchema } = await import('../../src/modules/dato-falso/dato-falso.rules.js');
@@ -113,7 +115,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const [job] = (await jobs()).filter((j) => j.status === 'queued');
       const items = job!.input.items.map((i) => ({ id: i.id, verdict: 'good', reasons: [], right: 60, doubt: '', why: '', ...weak[i.id] }));
       const [token] = await db.sql<Array<{ t: string }>>`UPDATE harness.jobs SET status = 'running', started_at = now() - interval '1 minute', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes' WHERE id = ${job!.id} RETURNING lease_token AS t`;
-      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, model, status, started_at) VALUES (${job!.id}, 'day-judge', 'invented-model', 'succeeded', now()) RETURNING id`;
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status) VALUES (${job!.id}, 'day-judge', 'claude', 'invented-model', '1', 'test', 'succeeded') RETURNING id`;
       const save = async (t: string) => (await db.sql<Array<{ ok: boolean }>>`SELECT harness.day_judge_done(${job!.id}, ${t}, ${run!.id}, ${db.sql.json(items as never)}) AS ok`)[0]!.ok;
       expect(await save('00000000-0000-4000-8000-000000000000')).toBe(false);
       expect(await save(token!.t)).toBe(true);
@@ -169,16 +171,12 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await build()).toEqual(['2027-03-03', '2027-03-04']);
     });
 
-    it('never makes again what the team called bad on a stored day', async () => {
-      const w = await db.sql<Array<{ a: string; b: string }>>`SELECT p->'a'->>'key' AS a, p->'b'->>'key' AS b FROM shared_player_days, jsonb_array_elements(pairs->'pairs') WITH ORDINALITY AS x(p, n) WHERE n = 3`;
-      await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, admin_id, admin_name)
-        VALUES ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', 'x', '[]', '{}', '', gen_random_uuid(), 'Tester')`;
-      await db.sql`DELETE FROM room_pool WHERE game = 'shared_player'`;
-      await switchTo('days.shared-player.ahead', 12);
-      await build();
-      const keys = (await reading()).made.flatMap((m) => m.items.map((i) => i.key));
-      expect(keys).toHaveLength(100);
-      expect(keys).not.toContain([w[0]!.a, w[0]!.b].sort().join('|'));
+    it('knows which puzzle of a stored day the team called bad', async () => {
+      await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES
+        ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1'), ('shared-player', 'days', '2027-03-02:3', 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1')`;
+      const { avoid, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
+      expect([...avoid!]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
+      expect(store).toEqual([]);
     });
 
     it('gives a reading up when the job failed, and makes the days again', async () => {

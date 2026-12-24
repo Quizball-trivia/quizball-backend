@@ -23,6 +23,9 @@ const PATIENCE = 4;
 /** What was found weak does not come back for this long. */
 const REMEMBER_DAYS = 180;
 
+/** Said of a puzzle the judge left out: nothing is wrong with it. */
+const NOT_READ = 'not read';
+
 export const itemId = (day: string, i: number): string => `${day}:${i}`;
 
 /** Pure: which days may be stored, and what was wrong with the others. `tries`: how often each day was turned down before. */
@@ -32,8 +35,7 @@ export function decideDays(made: Reading['made'], answer: readonly Verdict[], tr
   for (const m of made) {
     const faults = m.items.flatMap((item, i): Fault[] => {
       const v = said.get(itemId(m.day, i));
-      // A puzzle the judge left out has not been read.
-      if (!v) return [{ day: m.day, key: item.key, text: item.text, reasons: [], doubt: 'not read', why: '' }];
+      if (!v) return [{ day: m.day, key: item.key, text: item.text, reasons: [], doubt: NOT_READ, why: '' }];
       return v.verdict === 'weak' || v.doubt ? [{ day: m.day, key: item.key, text: item.text, reasons: v.verdict === 'weak' ? v.reasons : [], doubt: v.doubt, why: v.why }] : [];
     });
     const lets = faults.length === 1 && !faults[0]!.doubt && (tries.get(m.day) ?? 0) + 1 >= PATIENCE;
@@ -50,14 +52,15 @@ async function openReading(tx: Db, game: string): Promise<Reading | null> {
 
 /** What was turned down lately: by the judge, and by the team (Bad on a stored day in HQ). */
 async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise<Set<string>> {
-  const rows = await tx<Array<{ key: string; reasons: string[] }>>`
-    SELECT a->>'key' AS key, ARRAY(SELECT jsonb_array_elements_text(a->'reasons')) AS reasons
+  const rows = await tx<Array<{ key: string; doubt: string; reasons: string[] }>>`
+    SELECT a->>'key' AS key, a->>'doubt' AS doubt, ARRAY(SELECT jsonb_array_elements_text(a->'reasons')) AS reasons
       FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
      WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - make_interval(days => ${REMEMBER_DAYS})`;
   // A fault of one dealing (its four mines) says nothing against the puzzle itself.
-  const out = new Set(rows.filter((r) => r.reasons.some((x) => !maker.dealt?.includes(x))).map((r) => r.key));
+  const onlyDealt = (reasons: string[]) => reasons.length > 0 && reasons.every((x) => maker.dealt?.includes(x));
+  const out = new Set(rows.filter((r) => (r.doubt ? r.doubt !== NOT_READ : !onlyDealt(r.reasons))).map((r) => r.key));
   const marked = await tx<Array<{ id: string }>>`
-    SELECT DISTINCT item_id AS id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND mark = 'bad' AND item_id ~ '^\d{4}-\d\d-\d\d:\d+$' LIMIT 500`;
+    SELECT DISTINCT item_id AS id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND mark = 'bad' AND item_id ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]+$' LIMIT 500`;
   if (marked.length === 0) return out;
   const days = [...new Set(marked.map((m) => m.id.slice(0, 10)))];
   const stored = await tx.unsafe<Array<{ day: string; content: object; apart: Record<string, object> | null }>>(

@@ -45,7 +45,7 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     sql = postgres(url.toString(), { max: 4, onnotice: () => {} });
     db.sql = sql;
     await sql.unsafe('CREATE SCHEMA analytics; CREATE TABLE users (id uuid PRIMARY KEY, nickname text, is_deleted boolean NOT NULL DEFAULT false); CREATE TABLE user_identities (provider text, subject text, user_id uuid, UNIQUE (provider, subject))');
-    for (const file of ['20261224130000_app_telemetry', '20261224130020_app_telemetry_account_deleted']) {
+    for (const file of ['20261224200000_app_telemetry', '20261224200020_app_telemetry_account_deleted']) {
       const migration = await readFile(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8');
       await sql.begin((tx) => tx.unsafe(migration));
     }

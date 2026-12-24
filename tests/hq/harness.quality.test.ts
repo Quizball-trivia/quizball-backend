@@ -223,6 +223,22 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
   });
 
+  it('reads again what was called weak or untrue before the rules of its game changed', async () => {
+    const said = (game: string, shelf: string, id: string, at: string, verdict: string, doubt = '', tags: string[] = []) =>
+      db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, doubt, model, read_at) VALUES (${game}, ${shelf}, ${id}, 'Moon', '[]', ${tags}, ${verdict}, ${doubt}, 'm', ${at})`;
+    const [before, after] = ['2026-12-24T10:00:00Z', '2026-12-26T10:00:00Z'];
+    await said('minuto', 'days', 'weak', before, 'bad');
+    await said('minuto', 'days', 'doubted', before, 'good', 'Which goal of his?');
+    await said('minuto', 'days', 'good', before, 'good');
+    await said('minuto', 'days', 'new', after, 'bad');
+    await said('duels', 'duel', 'minuto:1', before, 'bad');
+    await said('duels', 'duel', 'pistas:1', before, 'bad');
+    await said('daily-challenges', 'types', 'list', before, 'bad', '', ['easy', 'Countdown Challenge']);
+    await said('daily-challenges', 'types', 'other', before, 'bad', '', ['easy', 'High Low']);
+    expect(await qualityReader.dropOutdated()).toBe(4);
+    expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['good', 'new', 'other', 'pistas:1']);
+  });
+
   it('asks every list kept in a table for some of its questions by name', async () => {
     const id = '00000000-0000-4000-8000-00000000000f';
     for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['packs', 'auction'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {

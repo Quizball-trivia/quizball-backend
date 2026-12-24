@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
-import { kickoffItem, LINES, SHELF_PAGE, SHELVES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, LINES, SHELF_PAGE, SHELVES, TYPE_NAMES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -30,7 +30,7 @@ const AGAIN_DAYS = 180;
 /** A part of a game that had nothing new to read, or could not be read, is left alone this long. */
 const REST_HOURS = 20;
 const TITLE = 600;
-/** One line can hold sixty names. */
+/** Room for some fifty names in one line. */
 const LINE_TEXT = 1500;
 const homeOf = (game: string) => SAME_AS[game] ?? game;
 const titleOf = (s: string) => s.trim().slice(0, TITLE);
@@ -184,6 +184,15 @@ export const qualityReader = {
     return dropped;
   },
 
+  /** What was called weak or untrue under rules that have changed since goes too, and is read again. */
+  async dropOutdated(places: readonly ReadPlace[] = READ_PLACES): Promise<number> {
+    let dropped = 0;
+    for (const p of places) if (p.since) dropped += (await sql`
+      DELETE FROM harness.quality_readings WHERE game = ${homeOf(p.game)} AND shelf = ${p.shelf} AND read_at < ${p.since}::timestamptz AND (verdict <> 'good' OR doubt <> '')
+        ${p.group ? sql`AND (item_id LIKE ${`${p.group}:%`} OR ${TYPE_NAMES[p.group] ?? ''} = ANY(tags))` : sql``}`).count;
+    return dropped;
+  },
+
   /** The page with the reader's word at each item it has read as it is now. Without it the page still opens. */
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P): Promise<P> {
     if (page.items.length === 0 || shelf === 'judged') return page;
@@ -212,6 +221,7 @@ export const qualityReader = {
       lookedForGone = Date.now();
       await qualityReader.markGone().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what left the games'));
       await qualityReader.dropOld().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what was corrected'));
+      await qualityReader.dropOutdated().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what was read under older rules'));
     }
     const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
       SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;

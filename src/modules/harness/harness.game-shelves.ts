@@ -174,7 +174,7 @@ export interface ShelfDef {
 
 // ── the question bank ──
 
-const TYPE_NAMES: Readonly<Record<string, string>> = {
+export const TYPE_NAMES: Readonly<Record<string, string>> = {
   mcq_single: 'Multiple choice', true_false: DAILY_CHALLENGE_DEFINITIONS.trueFalse.title.en, clue_chain: DAILY_CHALLENGE_DEFINITIONS.clues.title.en,
   countdown_list: DAILY_CHALLENGE_DEFINITIONS.countdown.title.en, put_in_order: DAILY_CHALLENGE_DEFINITIONS.putInOrder.title.en,
   imposter_multi_select: DAILY_CHALLENGE_DEFINITIONS.imposter.title.en, career_path: DAILY_CHALLENGE_DEFINITIONS.careerPath.title.en,

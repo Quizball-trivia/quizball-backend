@@ -8,6 +8,7 @@ import { isPersistentBot } from '../../modules/users/ai-classification.js';
 import { config } from '../../core/config.js';
 import { friendsRepo } from '../../modules/friends/friends.repo.js';
 import { acquireLock, releaseLock } from '../locks.js';
+import { clearKicked } from '../lobby-kicks.js';
 import { logger } from '../../core/logger.js';
 import {
   attachUserSocketsToLobby,
@@ -219,6 +220,8 @@ export async function challengeFriend(
       const invite = await lobbyChallengeInvitationsRepo.create({
         lobbyId: lobby.id, fromUserId: userId, toUserId, expiresAt: new Date(Date.now() + CHALLENGE_INVITE_TTL_MS),
       });
+      // Invited again by the host: an earlier removal from this room no longer counts.
+      await clearKicked(lobby.id, toUserId);
       notify(lobby.id, lobby.invite_code, lobby.game_mode ?? 'friendly_possession', invite);
     } finally {
       await releaseLock(key, lock.token);

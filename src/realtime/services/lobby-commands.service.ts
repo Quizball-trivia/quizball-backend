@@ -22,6 +22,7 @@ import {
   PARTY_QUIZ_TOTAL_QUESTIONS,
 } from '../../modules/matches/matches.service.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
+import { wasKicked } from '../lobby-kicks.js';
 import { logger } from '../../core/logger.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import { beginMatchForLobby } from './match-realtime.service.js';
@@ -375,6 +376,13 @@ export async function joinByCode(
         }
         const members = await lobbiesRepo.listMembersWithUser(lobby.id);
         const alreadyMember = members.some((member) => member.user_id === userId);
+        if (!alreadyMember && await wasKicked(lobby.id, userId)) {
+          const message = 'The host removed you from this room';
+          logger.info({ lobbyId: lobby.id, userId }, 'Lobby join refused: removed by the host');
+          socket.emit('error', { code: 'LOBBY_KICKED', message, meta: { inviteCode: normalizedCode } });
+          result = { ok: false, code: 'LOBBY_KICKED', message, retryable: false, correlationId };
+          return;
+        }
         const capacity = maxMembersForFriendlyGameMode(
           normalizeFriendlyGameMode(lobby.game_mode),
           lobby.room_game,
@@ -933,7 +941,7 @@ export async function updateSettings(
     }
 
     if (payload.isPublic !== undefined) {
-      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic);
+      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, generateInviteCode(6));
     }
 
     logger.debug(

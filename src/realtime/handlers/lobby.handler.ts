@@ -11,10 +11,11 @@ import {
   lobbyLeaveSchema,
   lobbyReadySchema,
   lobbyStartSchema,
-  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema, lobbyTransferHostSchema } from '../schemas/lobby.schemas.js';
+  lobbyUpdateSettingsSchema, lobbyRoomOptionsSchema, lobbyTransferHostSchema, lobbyKickSchema } from '../schemas/lobby.schemas.js';
 import { setRoomOptions } from '../services/lobby-room-options.service.js';
 import { askHostForAuctionPack, auctionPackAskSchema } from '../services/auction-packs-realtime.service.js';
 import { transferLobbyHost } from '../services/lobby-host.service.js';
+import { kickLobbyMember } from '../services/lobby-kick.service.js';
 import { allowDuelOperation } from '../services/duel-rate-limit.service.js';
 import { logger } from '../../core/logger.js';
 import { trackLobbyCreated, trackLobbyJoined, trackLobbyLeft } from '../../core/analytics/game-events.js';
@@ -203,6 +204,8 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     const parsed = lobbyUpdateSettingsSchema.safeParse(payload);
     if (!parsed.success) {
       logger.warn({ errors: parsed.error.flatten() }, 'Invalid lobby:update_settings payload');
+      // Said out loud: a silent drop left the host's screen on "Private" while the room was still public.
+      socket.emit('error', { code: 'INVALID_SETTINGS', message: 'These settings are not valid' });
       return;
     }
 
@@ -245,6 +248,21 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:transfer_host');
       ack?.({ ok: false, code: 'TRANSFER_FAILED', message: 'Could not change the host' });
+    }
+  });
+
+  socket.on('lobby:kick', async (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : undefined;
+    const parsed = lobbyKickSchema.safeParse(payload);
+    if (!parsed.success) {
+      reply?.({ ok: false, code: 'NOT_MEMBER', message: 'Invalid player' });
+      return;
+    }
+    try {
+      reply?.(await kickLobbyMember(io, socket, parsed.data));
+    } catch (error) {
+      logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:kick');
+      reply?.({ ok: false, code: 'KICK_FAILED', message: 'Could not remove the player' });
     }
   });
 

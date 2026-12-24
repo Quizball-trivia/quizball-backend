@@ -12,6 +12,7 @@ import {
   syncFriendlyLobbyModeForMemberCount,
 } from '../lobby-utils.js';
 import { acquireLock, releaseLock } from '../locks.js';
+import { wasKicked } from '../lobby-kicks.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import type { MatchPlayAgainPayload } from '../schemas/match.schemas.js';
 
@@ -183,6 +184,7 @@ async function createOrJoinFriendlyRematchLobby(
   const members = await lobbiesRepo.listMembersWithUser(rematchLobbyId);
   const alreadyMember = members.some((member) => member.user_id === userId);
   if (!alreadyMember) {
+    if (await wasKicked(rematchLobbyId, userId)) return null;
     await lobbiesRepo.addMember(rematchLobbyId, userId, false);
     await syncFriendlyLobbyModeForMemberCount(rematchLobbyId, {
       clearReadyOnPartyTransition: members.length <= 2,

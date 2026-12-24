@@ -6,6 +6,7 @@ import type {
   LobbyLeaveResult,
 } from '../../src/realtime/socket.types.js';
 import { registerLobbyHandlers } from '../../src/realtime/handlers/lobby.handler.js';
+import { clearKicked } from '../../src/realtime/lobby-kicks.js';
 import { removeUserFromLobbySockets } from '../../src/realtime/services/lobby-membership.helpers.js';
 import '../setup.js';
 import { config } from '../../src/core/config.js';
@@ -494,9 +495,21 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return lobby;
     }),
 
-    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean) => {
+    removeMemberAsHost: vi.fn(async (lobbyId: string, hostUserId: string, targetUserId: string) => {
+      const lobby = store.lobbies.get(lobbyId);
+      if (!lobby || lobby.status !== 'waiting') return 'not_waiting';
+      if (lobby.host_user_id !== hostUserId) return 'not_host';
+      const members = listMembers(lobbyId);
+      if (!members.some((member) => member.user_id === targetUserId)) return 'not_member';
+      store.members.set(lobbyId, members.filter((member) => member.user_id !== targetUserId));
+      return 'removed';
+    }),
+
+    // As the real SQL: a room that turns private takes the new code.
+    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean, privateInviteCode: string) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby) return;
+      if (lobby.is_public && !isPublic) lobby.invite_code = privateInviteCode;
       lobby.is_public = isPublic;
       lobby.updated_at = nowIso();
     }),
@@ -1109,6 +1122,78 @@ describe('lobby realtime socket integration', () => {
     const lobby = [...store.lobbies.values()][0];
     expect(store.lobbies.get(lobby.id)?.game_mode).toBe('friendly_party_quiz');
     expect(store.lobbies.get(lobby.id)?.is_public).toBe(false);
+  });
+
+  it('a public room that turns private stops letting in anyone who has its old code; members stay, the new code works', async () => {
+    const [host, friend, stranger, invited] = ['vis-host', 'vis-friend', 'vis-stranger', 'vis-invited'].map((id) => createSocket(id));
+    const created = await host.triggerWithAck<LobbyCreateResult>('lobby:create', { mode: 'friendly', isPublic: true });
+    const listedCode = created?.ok ? created.inviteCode! : '';
+    expect(await friend.triggerWithAck('lobby:join_by_code', { inviteCode: listedCode })).toMatchObject({ ok: true });
+
+    await host.trigger('lobby:update_settings', { gameMode: 'friendly_possession', isPublic: false });
+    const lobby = [...store.lobbies.values()][0];
+    expect(lobby.is_public).toBe(false);
+    expect(lobby.invite_code).toMatch(/^[A-Z2-9]{6}$/);
+    expect(lobby.invite_code).not.toBe(listedCode);
+    expect(lastEmittedPayload(friend, 'lobby:state')).toMatchObject({ inviteCode: lobby.invite_code, isPublic: false });
+
+    expect(await stranger.triggerWithAck('lobby:join_by_code', { inviteCode: listedCode })).toMatchObject({ ok: false, code: 'LOBBY_NOT_FOUND' });
+    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['vis-host', 'vis-friend']);
+    expect(await invited.triggerWithAck('lobby:join_by_code', { inviteCode: lobby.invite_code! })).toMatchObject({ ok: true });
+  });
+
+  it('a settings change that cannot be read is refused out loud', async () => {
+    const host = createSocket('invalid-host');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: true });
+    await host.trigger('lobby:update_settings', { gameMode: 'no_such_game', isPublic: false });
+    expect(lastEmittedPayload(host, 'error')).toMatchObject({ code: 'INVALID_SETTINGS' });
+  });
+
+  describe('removing a player', () => {
+    const HOST = '10000000-0000-4000-8000-000000000001';
+    const GUEST = '10000000-0000-4000-8000-000000000002';
+    const OTHER = '10000000-0000-4000-8000-000000000003';
+    async function roomOfThree() {
+      const [host, guest, other] = [HOST, GUEST, OTHER].map((id) => createSocket(id));
+      const created = await host.triggerWithAck<LobbyCreateResult>('lobby:create', { mode: 'friendly', isPublic: false });
+      const code = created?.ok ? created.inviteCode! : '';
+      await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code });
+      await other.triggerWithAck('lobby:join_by_code', { inviteCode: code });
+      return { host, guest, other, code, lobby: [...store.lobbies.values()][0] };
+    }
+    // Room ids repeat between tests here; without Redis the removals live in this process.
+    afterEach(async () => { for (const id of store.lobbies.keys()) await clearKicked(id, GUEST); });
+    const seated = (lobbyId: string) => listMembers(lobbyId).map((member) => member.user_id);
+
+    it('the host removes a player, who is told, detached and cannot come back with the code', async () => {
+      const { host, guest, other, code, lobby } = await roomOfThree();
+      expect(guest.data.lobbyId).toBe(lobby.id);
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toEqual({ ok: true });
+      expect(seated(lobby.id)).toEqual([HOST, OTHER]);
+      expect(lastEmittedPayload(guest, 'lobby:kicked')).toEqual({ lobbyId: lobby.id });
+      expect(guest.data.lobbyId).toBeUndefined();
+      await vi.waitFor(() => expect(lastEmittedPayload(other, 'lobby:state')).toMatchObject({ members: [{ userId: HOST }, { userId: OTHER }] }));
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: false, code: 'LOBBY_KICKED', retryable: false });
+      expect(seated(lobby.id)).toEqual([HOST, OTHER]);
+      // Only from this room.
+      expect(await guest.triggerWithAck('lobby:create', { mode: 'friendly', isPublic: false })).toMatchObject({ ok: true });
+    });
+
+    it('only the host, only someone else who is in the room, only before the start', async () => {
+      const { host, guest, code, lobby } = await roomOfThree();
+      expect(await guest.triggerWithAck('lobby:kick', { userId: OTHER })).toMatchObject({ ok: false, code: 'NOT_HOST' });
+      expect(await host.triggerWithAck('lobby:kick', { userId: HOST })).toMatchObject({ ok: false, code: 'SAME_USER' });
+      expect(await host.triggerWithAck('lobby:kick', { userId: 'nobody' })).toMatchObject({ ok: false, code: 'NOT_MEMBER' });
+      lobby.status = 'active';
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toMatchObject({ ok: false, code: 'LOBBY_NOT_WAITING' });
+      lobby.status = 'waiting';
+      expect(seated(lobby.id)).toEqual([HOST, GUEST, OTHER]);
+
+      // Left a moment before the host pressed Remove: refused, and free to come back.
+      await guest.triggerWithAck('lobby:leave', {});
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toMatchObject({ ok: false, code: 'NOT_MEMBER' });
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: true });
+    });
   });
 
   it('stores the selected category when random is disabled for friendly settings', async () => {

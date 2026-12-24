@@ -541,8 +541,8 @@ interface FootballGridAnswerInput {
 
 /**
  * The text read as it stands, and when that gives no right answer read once more past the little-known footballers who
- * only share a surname or nickname with it: tens of thousands of them are on the list, and a surname they share with a famous one must not
- * be refused as somebody nobody has heard of. A little-known footballer's whole name still stands as typed.
+ * only share a surname or nickname with it: a list holds tens of thousands of them, and nobody who types a famous
+ * surname means one of them. A little-known footballer's whole name still stands as typed.
  */
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const read = readAnswer(input, false);

@@ -42,7 +42,7 @@ export const ENOUGH = 300;
 /** Categories a round looks into for new bank questions, and bank questions it reads of each: the slow part of its transaction. */
 const CATEGORIES_LOOKED_AT = 8;
 const BANK_ROWS_READ = 60;
-const CHECKERS = [{ slug: 'answer-checker-codex', checker: 'codex' }, { slug: 'answer-checker-claude', checker: 'claude' }] as const;
+export const CHECKERS = [{ slug: 'answer-checker-codex', checker: 'codex' }, { slug: 'answer-checker-claude', checker: 'claude' }] as const;
 
 type Reader = <T extends readonly unknown[]>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T>;
 /**
@@ -184,6 +184,16 @@ export function trouble(live: ReadonlyArray<{ outcome: Outcome; judged: Readonly
     if (unsure / live.length > 0.5) return { hold: false, why: `one checker (${checker}) could not confirm ${unsure} of ${live.length} questions` };
   }
   return null;
+}
+
+/**
+ * Pure: why these answers are not two opinions, or null. Two different model families, as they actually ran (two answers
+ * of one family are one opinion), each also of the family its name stands for: the seed and HQ judge stored checks by that name.
+ */
+export function pairTrouble(answers: ReadonlyArray<{ checker: string; model: string | null }>): string | null {
+  const families = answers.map((a) => modelFamily(a.model));
+  return families.some((f) => f === null) || new Set(families).size < CHECKERS.length || answers.some((a, i) => CHECKER_FAMILY[a.checker] !== families[i])
+    ? `the checkers must be two different model families (they ran on ${answers.map((a) => a.model ?? 'an unknown model').join(' and ')})` : null;
 }
 
 const SAY: Record<CheckVerdict, string> = {
@@ -640,12 +650,8 @@ async function settle(round: Round): Promise<void> {
       if (dead || round.old) await giveUp(tx, round, dead ? dead.error ?? 'a checker gave up' : `no answer after ${GIVE_UP_HOURS} hours`);
       return;
     }
-    // Two different model families, as they actually ran: two answers of one family are one opinion.
-    // Each also of the family its name stands for: the seed and HQ judge stored checks by that name.
-    const families = answers.map((a) => modelFamily(a.model));
-    if (families.some((f) => f === null) || new Set(families).size < CHECKERS.length || answers.some((a, i) => CHECKER_FAMILY[a.checker] !== families[i])) {
-      return giveUp(tx, round, `the checkers must be two different model families (they ran on ${answers.map((a) => a.model ?? 'an unknown model').join(' and ')})`);
-    }
+    const family = pairTrouble(answers);
+    if (family) return giveUp(tx, round, family);
     const ids = round.asked.map((a) => a.id);
     const rows = await tx<Array<{ item_id: string; enabled: boolean; payload: Record<string, unknown> }>>`
       SELECT item_id, enabled, payload FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[]) ORDER BY item_id FOR UPDATE`;

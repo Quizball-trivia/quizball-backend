@@ -7,7 +7,7 @@ import { localCountry } from '../../core/local-country.js';
 import { resolveTrustedClientIp } from '../client-ip.js';
 import { selectAuthToken } from '../middleware/auth.js';
 import { appTelemetryService } from '../../modules/app-telemetry/app-telemetry.service.js';
-import { refundBudget, spendBudget } from '../../modules/app-telemetry/app-telemetry.budget.js';
+import { PROBLEM_COST, refundBudget, spendBudget } from '../../modules/app-telemetry/app-telemetry.budget.js';
 import { fitsLimits, telemetrySchema, type Telemetry } from '../../modules/app-telemetry/app-telemetry.schemas.js';
 
 /**
@@ -22,10 +22,11 @@ export const MAX_PER_INSTALL_PER_MINUTE = 60;
 export const MAX_PER_IP_PER_MINUTE = 1_800;
 const BODY_LIMIT = '96kb';
 
+const addressOf = (req: Request) => bucketIp(resolveTrustedClientIp(req) ?? req.ip);
 const tooMany = (_req: Request, _res: Response, next: NextFunction) => next(new RateLimitError());
 const perIp = rateLimit({
   windowMs: 60_000, max: MAX_PER_IP_PER_MINUTE, standardHeaders: true, legacyHeaders: false,
-  keyGenerator: (req) => bucketIp(req.ip), handler: tooMany,
+  keyGenerator: addressOf, handler: tooMany,
 });
 const perInstall = rateLimit({
   windowMs: 60_000, max: MAX_PER_INSTALL_PER_MINUTE, standardHeaders: true, legacyHeaders: false,
@@ -41,12 +42,16 @@ function whenOn(_req: Request, _res: Response, next: NextFunction): void {
 const sizes = new WeakMap<object, number>();
 const measure = (req: object, _res: unknown, body: Buffer) => { sizes.set(req, body.length); };
 const sizeOf = (req: Request) => sizes.get(req) ?? 0;
+const problemsOf = (req: Request): unknown[] => {
+  const problems = (req.body as { problems?: unknown } | undefined)?.problems;
+  return Array.isArray(problems) ? problems : [];
+};
+const costOf = (req: Request) => sizeOf(req) + problemsOf(req).length * PROBLEM_COST;
 
 /** Before the body is read any closer: that is the work an address must not be able to buy without end. */
 function withinBudget(req: Request, _res: Response, next: NextFunction): void {
-  const problems = (req.body as { problems?: unknown } | undefined)?.problems;
-  const fatal = Array.isArray(problems) && problems.some((p) => (p as { fatal?: unknown } | null)?.fatal === true);
-  next(spendBudget(bucketIp(req.ip), sizeOf(req), fatal) ? undefined : new RateLimitError());
+  const fatal = problemsOf(req).some((p) => (p as { fatal?: unknown } | null)?.fatal === true);
+  next(spendBudget(addressOf(req), costOf(req), fatal) ? undefined : new RateLimitError());
 }
 
 /** The contract promises 400 (drop it), where the shared validator answers 422. */
@@ -75,9 +80,9 @@ const router = Router();
 
 router.post('/', whenOn, perIp, express.json({ limit: BODY_LIMIT, verify: measure }), withinBudget, parse, perInstall, (req, res, next) => {
   const body = req.validated.body as Telemetry;
-  appTelemetryService.receive(body, { token: selectAuthToken(req.headers.authorization, null), country: edgeCountry(req), bytes: sizeOf(req) })
+  appTelemetryService.receive(body, { token: selectAuthToken(req.headers.authorization, null), ip: addressOf(req), country: edgeCountry(req), bytes: sizeOf(req) })
     .then(() => res.status(204).end(), (error) => {
-      if (error instanceof AppError && error.statusCode === 503) refundBudget(bucketIp(req.ip), sizeOf(req));
+      if (error instanceof AppError && error.statusCode === 503) refundBudget(addressOf(req), costOf(req));
       next(error);
     });
 });

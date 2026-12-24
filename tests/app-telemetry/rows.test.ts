@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { fitsLimits, telemetrySchema } from '../../src/modules/app-telemetry/app-telemetry.schemas.js';
-import { buildBatch, clampAppTime, attributeProblem, Counts, DailyNames, georgiaDayOf, isTooOld, MAX_NAMES_PER_BATCH, MAX_NAMES_PER_DAY, mergeSession } from '../../src/modules/app-telemetry/app-telemetry.rows.js';
+import { buildBatch, clampAppTime, attributeProblem, Counts, DailyNames, georgiaDayOf, isTooOld, MAX_COUNT_ROWS_PER_DAY, MAX_NAMES_PER_BATCH, MAX_NAMES_PER_DAY, mergeSession } from '../../src/modules/app-telemetry/app-telemetry.rows.js';
 import { compareVersions, isNewer, newestSeen } from '../../src/modules/app-telemetry/app-telemetry.versions.js';
 import { batch, phone, problem } from './fixtures.js';
 
@@ -57,6 +57,14 @@ describe('telemetrySchema', () => {
 });
 
 describe('buildBatch', () => {
+  it('takes the end of a session from the phone, also when its start is moved', () => {
+    const of = (started: number, ms: number) => buildBatch(telemetrySchema.parse(batch({ session: phone({ started }), steps: [[ms, 't', 'Play']] })), { receivedAt: NOW, login: null, country: null, bytes: 1 }).session;
+    const old = of(NOW - 20 * DAY, 10 * DAY);
+    expect([old.started_at, old.last_at]).toEqual([NOW - 14 * DAY, NOW - 10 * DAY].map((ms) => new Date(ms).toISOString()));
+    const older = of(NOW - 20 * DAY, 1000);
+    expect(older.last_at).toBe(older.started_at);
+  });
+
   it('never dates anything in the future or more than 14 days back', () => {
     expect(clampAppTime(NOW + DAY, NOW)).toBe(NOW);
     expect(clampAppTime(NOW - 30 * DAY, NOW)).toBe(NOW - 14 * DAY);
@@ -121,6 +129,17 @@ describe('Counts', () => {
     expect([all.size, taps]).toEqual([MAX_NAMES_PER_DAY + 1, 4_000]);
     // Known names go on, and the next day everybody starts again.
     expect([names.name('/play', 'Zorb aaa'), names.name('/play', 'New'), names.name('/play', 'New', Date.now() + DAY)]).toEqual([true, false, true]);
+  });
+
+  it('adds a bounded number of rows a day, however names, hours and versions are mixed', () => {
+    const names = new DailyNames();
+    for (let i = 0; i < MAX_COUNT_ROWS_PER_DAY - 1; i += 1) names.row(`${i}`);
+    const counts = new Counts(names);
+    counts.addSteps(build(batch({ steps: [[1, 's', '/play'], [2, 's', '/store'], [3, 't', 'Buy']] })), null);
+    // One more fits; the rest counts as other, and nothing is lost.
+    expect(counts.list().map((r) => [r.bucket, r.kind, r.screen, r.name, r.app_version, r.n]).sort()).toEqual([
+      ['d', 's', '/play', '', '1.1.0', 1], ['d', 's', 'other', '', 'other', 1], ['d', 't', 'other', 'other', 'other', 1], ['h', 's', 'other', '', 'other', 2],
+    ]);
   });
 
   it('starts the day at midnight in Georgia', () => {

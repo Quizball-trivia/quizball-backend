@@ -45,7 +45,7 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     sql = postgres(url.toString(), { max: 4, onnotice: () => {} });
     db.sql = sql;
     await sql.unsafe('CREATE SCHEMA analytics; CREATE TABLE users (id uuid PRIMARY KEY, nickname text, is_deleted boolean NOT NULL DEFAULT false); CREATE TABLE user_identities (provider text, subject text, user_id uuid, UNIQUE (provider, subject))');
-    for (const file of ['20261224200000_app_telemetry', '20261224200020_app_telemetry_account_deleted']) {
+    for (const file of ['20261224200000_app_telemetry', '20261224200020_app_telemetry_account_deleted', '20261224200030_app_telemetry_account_deleted_lock']) {
       const migration = await readFile(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8');
       await sql.begin((tx) => tx.unsafe(migration));
     }
@@ -68,6 +68,18 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     groups: await sql`SELECT * FROM analytics.app_problem_groups ORDER BY fingerprint`,
     counts: await sql`SELECT * FROM analytics.app_counts ORDER BY bucket, kind, at, screen, name`,
   });
+
+  /** Rolled back and given back whatever happens, or every later test would wait for it. */
+  const withOpenTransaction = async (work: (tx: Awaited<ReturnType<typeof sql.reserve>>) => Promise<void>) => {
+    const tx = await sql.reserve();
+    try {
+      await tx`BEGIN`;
+      await work(tx);
+    } finally {
+      await tx`ROLLBACK`.catch(() => {});
+      tx.release();
+    }
+  };
 
   const account = async (nickname: string) => {
     const id = randomUUID();
@@ -255,6 +267,12 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     expect((await appHealthService.group(fingerprint, false)).state).toBe('came_back');
   });
 
+  it('tells the total also on a page past the end', async () => {
+    const session = phone();
+    await send(batch({ session, problems: [problem(session.id)] }));
+    expect(await groups({ offset: 50 })).toEqual({ total: 1, groups: [] });
+  });
+
   it('lists the versions in use for the filter', async () => {
     await send(batch({ session: phone({ appVersion: '1.2.0' }) }), batch(), batch(), batch({ session: phone({ appVersion: '9.9.9', test: true }) }));
     expect(await appHealthService.versions(versionsQuerySchema.parse({}))).toEqual({ versions: ['1.1.0', '1.2.0'] });
@@ -263,14 +281,12 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
   it('gives up a write that takes too long as a whole, and lets go of its connection', async () => {
     const session = phone();
     await send(batch({ session }));
-    const blocker = await sql.reserve();
-    await blocker`BEGIN`;
-    await blocker`UPDATE analytics.app_sessions SET taps = 9 WHERE id = ${session.id}`;
-    const started = Date.now();
-    await expect(send(batch({ session, seq: 1 }))).rejects.toThrow();
-    expect(Date.now() - started).toBeLessThan(5_500);
-    await blocker`ROLLBACK`;
-    blocker.release();
+    await withOpenTransaction(async (blocker) => {
+      await blocker`UPDATE analytics.app_sessions SET taps = 9 WHERE id = ${session.id}`;
+      const started = Date.now();
+      await expect(send(batch({ session, seq: 1 }))).rejects.toThrow();
+      expect(Date.now() - started).toBeLessThan(5_500);
+    });
     expect((await everything()).steps).toHaveLength(1);
   }, 15_000);
 
@@ -416,11 +432,51 @@ describe.skipIf(!ADMIN_URL)('app telemetry (real Postgres)', () => {
     expect(alert!.text).not.toMatch(/\n|https:\/\/|zorb\.example|@zorblax/);
   });
 
+  const owners = async () => (await sql`SELECT user_id FROM analytics.app_sessions UNION ALL SELECT user_id FROM analytics.app_problems`).map((r) => r.user_id);
+
+  it('forgets a player whose account is deleted while a report is written, whoever comes first', async () => {
+    const user = await account('Zorblax');
+    const session = phone();
+    const report = () => storeBatches([rows(batch({ session, problems: [problem(session.id)] }), 'Zorblax')]);
+    const remove = (db: typeof sql) => db`UPDATE users SET is_deleted = true WHERE id = ${user}`;
+
+    await withOpenTransaction(async (deletion) => {
+      await remove(deletion as unknown as typeof sql);
+      await report();
+    });
+    expect(await owners()).toEqual([null, null]);
+
+    await sql.unsafe('TRUNCATE analytics.app_sessions, analytics.app_steps, analytics.app_problems');
+    const waiting = async (what: string) => vi.waitFor(async () => {
+      const [row] = await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND wait_event = ${what}`;
+      expect(row!.n).toBeGreaterThan(0);
+    }, 3_000);
+    let writing: Promise<void>;
+    let deleting: Promise<unknown>;
+    await withOpenTransaction(async (blocker) => {
+      await blocker`INSERT INTO analytics.app_sessions (id, install, platform, app_version, test, started_at, last_at, last_seq) VALUES (${session.id}, ${session.install}, 'ios', '1', false, now(), now(), 0)`;
+      writing = report();
+      await waiting('transactionid');
+      deleting = Promise.resolve(remove(sql));
+      await waiting('advisory');
+    });
+    await Promise.all([writing!, deleting!]);
+    expect(await owners()).toEqual([null, null]);
+    await report();
+    expect(new Set(await owners())).toEqual(new Set([null]));
+  });
+
+  it('knows the screen of a batch from the nearest one before it, stored or not', async () => {
+    const session = phone();
+    await send(batch({ session, seq: 3, steps: [[3000, 's', '/store']] }));
+    await send(batch({ session, seq: 1, steps: [[1000, 's', '/play']] }), batch({ session, seq: 5, steps: [[5000, 't', 'Buy']] }), batch({ session, seq: 6, steps: [[6000, 't', 'Buy']] }));
+    expect((await everything()).counts.filter((c) => c.kind === 't').map((c) => [c.screen, c.name, c.n])).toEqual([['/store', 'Buy', 2]]);
+  });
+
   it('forgets whose phone it was once the account is deleted', async () => {
     const user = await account('Zorblax');
     const session = phone();
     await storeBatches([rows(batch({ session, problems: [problem(session.id)] }), 'Zorblax')]);
-    const owners = async () => (await sql`SELECT user_id FROM analytics.app_sessions UNION ALL SELECT user_id FROM analytics.app_problems`).map((r) => r.user_id);
     expect(await owners()).toEqual([user, user]);
     await sql`UPDATE users SET is_deleted = true WHERE id = ${user}`;
     expect(await owners()).toEqual([null, null]);

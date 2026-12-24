@@ -376,6 +376,7 @@ async function tick(): Promise<void> {
   try {
     // No agent works here, so it runs while HQ is paused too: a question somebody called bad still has to leave the game.
     await (await import('./harness.closest-wins.js')).closestWins.runDue().catch((err: unknown) => logger.warn({ err }, 'Closest Wins did not take Kick Off’s questions'));
+    await (await import('./harness.duel-days.js')).duelDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Friend duels did not take rounds of past days'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;

@@ -55,13 +55,11 @@ export interface SoloBoardContent {
 
 /** The shared judge's board in the shape solo and daily read; nothing is carried, the version is the whole truth. */
 export function soloContentFromJudgedBoard(board: FootballGridJudgedBoard): SoloBoardContent {
-  const images = new Map<string, string | null>();
-  for (const players of board.boardPlayers.values()) for (const player of players) images.set(player.playerId, player.imageUrl);
   return {
     aliases: board.aliases,
     validPlayerIdsByCell: board.validPlayerIdsByCell,
     boardPlayerIds: board.boardPlayerIds,
-    namesById: new Map([...board.playerNamesById].map(([playerId, names]) => [playerId, { ...names, imageUrl: images.get(playerId) ?? null }])),
+    namesById: board.playerNamesById,
     boardPlayerNames: board.boardPlayerNames,
     universe: board.universe,
     boardPlayers: board.boardPlayers,
@@ -219,10 +217,6 @@ export function resolveInCell(
     universe: content.universe,
     renown: content.renown,
     squareDecidesSlips: true,
-    validPlayerNames: cellPlayerIds.flatMap((id) => {
-      const names = content.namesById.get(id);
-      return names ? [{ playerId: id, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];
-    }),
   });
 }
 

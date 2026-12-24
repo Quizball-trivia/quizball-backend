@@ -96,6 +96,7 @@ describe('a nickname the open clues already say', () => {
     expect(right('ჰერონ', 'გულშემატკივრები ჰერონს მეძახდნენ.')).toBe(false);
     expect(right('Heron', 'გულშემატკივრები ჰერონს მეძახდნენ.')).toBe(false);
     expect(right('ჰერონ', 'ჰერონიმუსის ქუჩაზე დავიბადე.')).toBe(true);
+    expect(right('Heron', 'ჰერონიმუსის ქუჩაზე დავიბადე. გულშემატკივრები ჰერონს მეძახდნენ.')).toBe(false);
   });
   it('is no nickname when it is his own name one letter off', () => {
     expect(matchesUnseenName('zelka', ['Pavo Zelko', 'Zelka'], 'Pavo Zelko', ['I am a Zelka fan.'], { names: null })).toBe(true);

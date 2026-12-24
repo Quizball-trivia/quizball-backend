@@ -1254,6 +1254,31 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     }
   });
 
+  it('one the version calls little known stays so, however many facts it holds of him', async (context) => {
+    if (!ready(context)) return;
+    const id = playerOf(0, 0);
+    const [ranked] = await db<Array<{ rank: number }>>`SELECT rank_score AS rank FROM football_grid_judge_players WHERE judge_version_id = ${factVersion} AND football_player_id = ${id}`;
+    // A sealed version takes no writes: its guards are off inside these transactions only.
+    const inPrivate = (work: (tx: postgres.TransactionSql) => Promise<unknown>) => db.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await work(tx);
+    });
+    const setRank = (rank: number) => inPrivate((tx) => tx`UPDATE football_grid_judge_players SET rank_score = ${rank} WHERE judge_version_id = ${factVersion} AND football_player_id = ${id}`);
+    const extra = Array.from({ length: 14 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    try {
+      await inPrivate(async (tx) => {
+        const [one] = await tx`SELECT * FROM football_grid_criterion_players WHERE judge_version_id = ${factVersion} AND football_player_id = ${id} LIMIT 1`;
+        for (const definition_id of extra) await tx`INSERT INTO football_grid_criterion_players ${tx({ ...one, definition_id })}`;
+      });
+      expect((await m.eligibility.getRenown(factVersion)).get(id)).toBeGreaterThan(14);
+      await setRank(-1);
+      expect((await m.eligibility.getRenown(factVersion)).get(id)).toBe(10);
+    } finally {
+      await setRank(ranked.rank);
+      await inPrivate((tx) => tx`DELETE FROM football_grid_criterion_players WHERE judge_version_id = ${factVersion} AND definition_id = ANY(${extra}::uuid[])`);
+    }
+  });
+
   it('reads stub ids sent by a same-phone game as the canonical record', async (context) => {
     if (!ready(context)) return;
     const real = playerOf(0, 0);

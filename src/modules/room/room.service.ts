@@ -291,20 +291,26 @@ function runClock(l: Loaded, state: EngineState, nowMs: number): EngineState {
  * gives its open phase a fresh window, whichever deadline revealed the outage.
  * `changed` also covers rebased absence rows, so the caller persists the new scheduler deadline (never rebasing twice).
  */
-async function advance(tx: TransactionSql, l: Loaded): Promise<{ state: EngineState; changed: boolean }> {
+async function advance(tx: TransactionSql, l: Loaded, atMs = l.row.now.getTime()): Promise<{ state: EngineState; changed: boolean }> {
   const nowMs = l.row.now.getTime();
   const outageStart = l.row.phase_deadline_at;
   let state = l.row.state as EngineState;
   const before = state;
-  if (outageStart && nowMs - outageStart.getTime() > ROOM_OUTAGE_MS) {
+  if (wasDown(l)) {
     const rebased = l.seats.some((s) => s.active && !s.connected && s.absence_deadline_at);
     if (rebased) {
-      await roomRepo.rebaseAbsences(tx, l.row.id, outageStart, l.row.now, ROOM_OUTAGE_GRACE_MS);
+      await roomRepo.rebaseAbsences(tx, l.row.id, outageStart!, l.row.now, ROOM_OUTAGE_GRACE_MS);
       l.seats = await roomRepo.seats(tx, l.row.id);
     }
     state = runClock(l, l.engine.afterOutage(state, l.content, nowMs), nowMs);
     return { state, changed: rebased || state !== before };
   }
+  state = await settleTo(tx, l, state, atMs);
+  return { state, changed: state !== before };
+}
+
+/** Every due boundary up to `nowMs`, in time order (see `advance`), under the caller's lock. */
+async function settleTo(tx: TransactionSql, l: Loaded, state: EngineState, nowMs: number): Promise<EngineState> {
   for (let i = 0; i < 40 && !l.engine.terminal(state); i += 1) {
     const current = state;
     const away = awaySeats(l.seats, current);
@@ -322,8 +328,15 @@ async function advance(tx: TransactionSql, l: Loaded): Promise<{ state: EngineSt
     }
   }
   // Then the present moment: the early close, once everyone eligible is in.
-  state = runClock(l, state, nowMs);
-  return { state, changed: state !== before };
+  return runClock(l, state, nowMs);
+}
+
+const wasDown = ({ row }: Loaded): boolean => !!row.phase_deadline_at && row.now.getTime() - row.phase_deadline_at.getTime() > ROOM_OUTAGE_MS;
+
+/** The database clock when a command reached this process (`receivedAt`, its `performance.now()`), never over ROOM_OUTAGE_MS ago. */
+function arrivalMs({ row }: Loaded, receivedAt: number | undefined): number {
+  const waited = receivedAt === undefined || row.clockAskedAt === undefined ? 0 : row.clockAskedAt - receivedAt;
+  return row.now.getTime() - Math.round(Math.min(ROOM_OUTAGE_MS, Math.max(0, waited)));
 }
 
 /** Closes the ready gate: ready seats are admitted (2+), the rest leave the match; fewer than 2 = cancelled. */
@@ -579,8 +592,9 @@ export const roomService = {
   /**
    * One game command. Order: ownership, idempotency (same id + same payload replays; changed payload is refused),
    * status, the clock catch-up (a command after a deadline meets the state that followed it), then the rules.
+   * `receivedAt`: this process's `performance.now()` when it arrived, for the commands a game judges by that.
    */
-  async command(matchId: string, userId: string, commandId: string, raw: unknown): Promise<{ result: RoomCommandResult; effects: RoomEffects | null }> {
+  async command(matchId: string, userId: string, commandId: string, raw: unknown, receivedAt?: number): Promise<{ result: RoomCommandResult; effects: RoomEffects | null }> {
     await prepare(matchId);
     const hash = stableHash(raw);
     // Content gaps the command revealed, recorded only once it has committed (a retried transaction starts over).
@@ -611,14 +625,18 @@ export const roomService = {
       const record = async (result: RoomCommandResult) => { await roomRepo.insertCommand(tx, l.row.id, userId, commandId, hash, result); return result; };
       if (!gate.l || l.row.status !== 'active') return { result: await record({ ok: false, code: 'not_active' }), effects: carried };
       if (!me.admitted) return { result: await record({ ok: false, code: 'excluded' }), effects: carried };
-      const advanced = await advance(tx, l);
+      const parsed = l.engine.commandSchema.safeParse(raw);
+      const nowMs = l.row.now.getTime();
+      const arrivedMs = arrivalMs(l, receivedAt);
+      // Not once the clocks have moved for a server that was down or a player who was away: that time is past.
+      const byArrival = parsed.success && !carried && !wasDown(l) && l.engine.judgedByArrival?.(l.row.state as EngineState, parsed.data, arrivedMs);
+      const atMs = byArrival ? arrivedMs : nowMs;
+      const advanced = await advance(tx, l, atMs);
       let state = advanced.state;
       let result: RoomCommandResult = { ok: true };
-      const parsed = l.engine.commandSchema.safeParse(raw);
       if (!parsed.success) result = { ok: false, code: 'invalid_command' };
       else {
-        const nowMs = l.row.now.getTime();
-        const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs);
+        const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs, atMs);
         if (applied.error) result = { ok: false, code: applied.error };
         else {
           seen.gaps = gapsOf(l.engine, state, applied.state, l.content, me.seat!, parsed.data);
@@ -627,6 +645,7 @@ export const roomService = {
           state = l.engine.tick(applied.state, l.content, nowMs); // early close when everyone is in
         }
       }
+      if (atMs < nowMs) state = await settleTo(tx, l, state, nowMs);
       await record(result);
       if (state === l.row.state && !advanced.changed) return { result, effects: carried };
       return { result, effects: await persist(tx, l, state) };

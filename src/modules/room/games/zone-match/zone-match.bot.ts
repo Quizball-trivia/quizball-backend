@@ -331,7 +331,7 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
           return stop();
         }
         if (cmd) {
-          const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd);
+          const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd, performance.now());
           // The human's screens hear of the bot's move the way they hear of anyone's: snapshots and timer effects.
           if (effects) await roomRealtimeService.deliver(io, effects);
           if (!result.ok && result.code !== 'stale' && result.code !== 'rejected') {

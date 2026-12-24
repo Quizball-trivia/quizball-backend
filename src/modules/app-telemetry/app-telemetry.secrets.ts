@@ -20,7 +20,8 @@ const CODE_FIELD = /("code\\*"\s?:\s?\\*")\d{4,8}(?=\\*")/gi;
 const EMAIL = /(?<![\w.+%-])[\w.+%\u0080-\uffff-]{1,64}(?:@|%40|\\u0040)(?:[\w\u0080-\uffff-]{1,63}\.){1,4}[a-z\u0080-\uffff-]{2,24}/gi;
 const HALF_EMAIL = /(?<![\w.+%-])[\w.+%-]{1,64}(?:@|%40)(?:[a-z][\w.-]{0,64})?$/i;
 const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
-const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@]{1,200}@/gi;
+/** Up to the last "@": a password may hold one. */
+const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]{1,200}@/gi;
 /** A login whose "@" was cut off; a port has digits only. */
 const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]{1,200}$/i;
 /** The query of a URL or path; the ":line:column" a stack frame ends with stays. */
@@ -59,9 +60,10 @@ function looksRandom(word: string, before: string): boolean {
   return /[a-z]/.test(word) && /[A-Z]/.test(word) && (word.match(/\d/g)?.length ?? 0) >= 3;
 }
 
-const place = (link: string): string => /(?::\d+){1,2}$/.exec(link)?.[0] ?? '';
-/** Whatever tells by its own form what it is. Safe for a line of a stack: names, files and positions stay. */
-function scrubForms(line: string): string {
+const placeInFrame = (link: string): string => /(?::\d{1,8}){1,2}$/.exec(link)?.[0] ?? '';
+const noPlace = (): string => '';
+/** Whatever tells by its own form what it is. Safe for a line of a stack: names, files and positions stay. Only there a query ends with a place. */
+function scrubForms(line: string, place: (link: string) => string = noPlace): string {
   return line
     .replace(URL_LOGIN, '$1')
     .replace(HALF_URL_LOGIN, '$1')
@@ -80,12 +82,11 @@ function scrubForms(line: string): string {
 const scrubAddresses = (line: string) => line.replace(IPV4, '<ip>')
   .replace(IPV6, (match) => (match.includes('::') && !/\d/.test(match) && !LETTERS_ONLY_ADDRESS.test(match) ? match : '<ip>'));
 
-const scrubPlace = (line: string): string => scrubAddresses(scrubForms(line));
-const scrubFrame = (line: string): string => scrubPlace(line.replace(NAMED_PHONE, '$1<phone>').replace(CODE_IN_FRAME, '$1<token>'));
+const scrubFrame = (line: string): string => scrubAddresses(scrubForms(line.replace(NAMED_PHONE, '$1<phone>').replace(CODE_IN_FRAME, '$1<token>'), placeInFrame));
 /** In a message also numbers that look like a phone's or a login code. */
 const scrubMessage = (line: string): string => PHONES.reduce(
   (text, phone) => text.replace(phone, '<phone>'),
-  scrubPlace(line.replace(NAMED_PHONE, '$1<phone>').replace(ONE_TIME_CODE, '$1<token>').replace(SIX_DIGITS, '$1$2<token>').replace(CODE_BEFORE, '<token>')),
+  scrubAddresses(scrubForms(line.replace(NAMED_PHONE, '$1<phone>').replace(ONE_TIME_CODE, '$1<token>').replace(SIX_DIGITS, '$1$2<token>').replace(CODE_BEFORE, '<token>'))),
 ).replace(LONG_NUMBER, '<phone>').replace(CODE_FIELD, (all, field: string) => (/phone|mobile/i.test(line) ? `${field}<token>` : all));
 
 /**
@@ -123,6 +124,9 @@ const SEPARATOR = /[=:]\s*/y;
 /** The only values a password or a key is shown with; and its type, in a function's signature. */
 const NOTHING = /(?:null|undefined|true|false|""|'')(?=\s*(?:[,;&)}\]\n]|$))|(?:Swift\.)?(?:String|Data|Int|Bool)\??(?=[,)])|(?=[,;&)}\]]\s|$)/iy;
 
+/** Another name right before a colon: what follows is its value, not a sentence. */
+const NEXT_NAME = /(?:password|credentials?|jwt|session|signature|access|login)\\*["'`]?\s*$/i;
+
 function matchEnd(pattern: RegExp, text: string, at: number): number {
   pattern.lastIndex = at;
   return pattern.test(text) ? pattern.lastIndex : -1;
@@ -137,7 +141,7 @@ function harmlessEnd(text: string, start: number, freely: boolean): number {
     if (next < 0) {
       next = matchEnd(SEPARATOR, text, at);
       if (next < 0) return at;
-      if (text[at] === '=' || !freely) {
+      if (text[at] === '=' || !freely || (at > start && NEXT_NAME.test(text.slice(Math.max(start, at - 20), at)))) {
         next = matchEnd(NOTHING, text, next);
         if (next < 0) return at + 1;
       }

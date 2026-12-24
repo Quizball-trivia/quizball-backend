@@ -21894,7 +21894,8 @@
                   },
                   "seq": {
                     "type": "integer",
-                    "minimum": 0
+                    "minimum": 0,
+                    "maximum": 1000000
                   },
                   "steps": {
                     "type": "array",

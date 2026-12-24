@@ -155,6 +155,19 @@ describe('safeStack', () => {
     }
   });
 
+  it('hides the whole login of a URL, the whole query of a message, and the value of a second name', () => {
+    for (const clean of [safeText, safeStack]) {
+      for (const [said, kept] of [
+        ['GET https://zed:zo@rb@moon.test/a failed', 'GET https://moon.test/a failed'],
+        ['GET https://moon.test/a@b?x=1 failed', 'GET https://moon.test/a@b failed'],
+        ['GET https://moon.test/a?sig=zorb:5512:771 failed', 'GET https://moon.test/a failed'],
+        ['Invalid token: expired', 'Invalid token: expired'],
+        ['Invalid token: expired, password: expired', 'Invalid token: expired, password: <token>'],
+      ] as const) expect(clean(said, 1000)).toBe(kept);
+    }
+    expect(safeStack('    at x (http://moon.test/index.bundle?platform=ios:12:34)', 1000)).toBe('    at x (http://moon.test/index.bundle:12:34)');
+  });
+
   it('knows a name that stands past the cut of its line', () => {
     for (const length of [250, 700, 2100, 2500, 5000]) {
       expect(safeStack(`${'moon '.repeat(length / 5)}password:\nzorb\n    at x (moon.ts:1:2)`, 12_000)).not.toContain('zorb');
@@ -176,7 +189,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300)]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`, 'token=&a'.repeat(1500), 'cookie: '.repeat(1500), 'invalid token: a '.repeat(700), 'token="\n'.repeat(1300), `password="${'\n'.repeat(11_000)}`, `password='${'\n a@'.repeat(3000)}`, 'token="a\n1 '.repeat(1200), `${'zorb is '.repeat(1400)}password`, `${'is not a '.repeat(1300)}password`, 'code="'.repeat(2000), 'phone: 5 '.repeat(1300), `https://${'a@'.repeat(6000)}`, 'https://a:'.repeat(1200)]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import type { Reading, Verdict } from '../../src/modules/harness/harness.days.judge.js';
 
-const { decideDays: decide, itemId, withAnswer } = await import('../../src/modules/harness/harness.days.judge.js');
+const { decideDays: decide, isAbout, itemId, withAnswer } = await import('../../src/modules/harness/harness.days.judge.js');
 
 const made = (day: string, keys: string[]): Reading['made'][number] =>
   ({ day, row: { day, number: 1, contentVersion: 1, content: {} }, items: keys.map((key) => ({ key, text: `Text of ${key}` })) });
@@ -45,5 +45,13 @@ describe('what the Day Judge said decides which days are stored', () => {
     const [day] = withAnswer([{ ...DAYS[0]!, items: [{ ...DAYS[0]!.items[0]!, said: before }, DAYS[0]!.items[1]!] }], [said('2027-03-01', 0, { verdict: 'weak' }), said('2027-03-01', 1)]);
     expect(day!.items.map((i) => i.said?.why)).toEqual(['Said before', '']);
     expect(decide([day!], new Map()).store).toHaveLength(1);
+  });
+});
+
+describe('a Bad mark on a stored day', () => {
+  it('is about the puzzle the person read, not another one that stands there now', () => {
+    expect(isAbout('Moon Rovers and Crater FC', 'Moon Rovers + Crater FC | 3 count; best known: Vexor Dru')).toBe(true);
+    expect(isAbout('Who played for Crater FC? (medium)', '[medium] Who played for Crater FC? | fit: Vexor | mines: Pell')).toBe(true);
+    expect(isAbout('Moon Rovers and Dust City', 'Moon Rovers + Crater FC | 3 count; best known: Vexor Dru')).toBe(false);
   });
 });

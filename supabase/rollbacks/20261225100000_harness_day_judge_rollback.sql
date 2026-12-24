@@ -22,6 +22,11 @@ BEGIN
 END $$;
 DELETE FROM harness.policies WHERE key IN ('days.shared-player.judge', 'days.dato-falso.judge', 'days.conexiones.judge', 'days.buscaminas.judge');
 UPDATE harness.agents SET status = 'paused' WHERE slug = 'day-judge';   -- its runs keep pointing at it
+DO $$ BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20261225100000', '20261225100100');
+  END IF;
+END $$;
 COMMIT;
 ALTER TABLE harness.jobs VALIDATE CONSTRAINT harness_jobs_kind;
 ALTER TABLE harness.jobs VALIDATE CONSTRAINT harness_jobs_target;

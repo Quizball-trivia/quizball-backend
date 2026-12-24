@@ -60,13 +60,22 @@ export function kindOf(en: string): Kind | null {
   return null;
 }
 
-/** Days before a claim comes back. */
-const REST_DAYS: Record<Kind, number> = { club: 8, season: 30, league: 14, cup: 14, final: 18, mates: 9, year: 8, born: 10, body: 12, nation: 10, trophy: 8, manager: 20 };
+/**
+ * Days before a claim comes back. A day takes about six seasons and there are some 130 of them: with a longer rest they run
+ * out after three weeks, and the days after that are filled with the dull kinds.
+ */
+const REST_DAYS: Record<Kind, number> = { club: 8, season: 20, league: 14, cup: 14, final: 18, mates: 9, year: 8, born: 10, body: 12, nation: 10, trophy: 8, manager: 20 };
+/** Rather than ask something dull, a claim comes back after this part of its rest. */
+const EARLY = 0.6;
+/** Below this mean fame of the twelve best known it is true of, hardly anybody could tell who fits. */
+const MIN_KNOWN = 32;
+/** "Born in" is worth asking where at least this many who play for the country were born elsewhere: else it asks who is from there. */
+const BORN_ELSEWHERE = 2;
 const LONGEST_REST = 60;
 type Slot = readonly Kind[];
 const RANKED: readonly Slot[] = [['club'], ['club'], ['trophy'], ['season'], ['season', 'cup', 'born']];
 const EASY: readonly Slot[] = [['club'], ['club', 'trophy'], ['season'], ['cup', 'season'], ['season', 'league']];
-const MEDIUM: readonly Slot[] = [['season'], ['season'], ['league'], ['league', 'season'], ['final'], ['cup'], ['mates'], ['manager'], ['mates', 'born', 'trophy'], ['club', 'manager']];
+const MEDIUM: readonly Slot[] = [['season'], ['season', 'final'], ['league'], ['league', 'season'], ['final'], ['cup'], ['mates'], ['manager'], ['mates', 'born', 'trophy'], ['club', 'manager']];
 /** Only when nothing else is left: everybody knows who plays for which country, and nobody enjoys birth years and heights. */
 const DULL: ReadonlySet<Kind> = new Set(['nation', 'year', 'body']);
 const SLOTS: ReadonlyArray<{ difficulty: BuscaminasDifficulty; slots: readonly Slot[] }> = [{ difficulty: 'easy', slots: RANKED }, { difficulty: 'easy', slots: EASY }, { difficulty: 'medium', slots: MEDIUM }];
@@ -189,9 +198,18 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const [, club, year] = /^Played for (.+) in (\d{4})/.exec(a.text.en)!;
     seasonal('season', a, club!, Number(year), [foldText(club!)]);
   }
+  /** Footballers of a country whose years with its national team end before that summer or begin after it, `apart` years at least; `near`: by one tournament at most. */
+  const otherYears = (team: string, year: number, apart: number) => {
+    const of = cards.flatMap((c) => { const his = c.career?.whole ? c.career.nations.filter((n) => n.name === team) : []; return his.some((n) => n.caps > 0) && his.every((n) => year - n.to >= apart || n.from - year >= apart) ? [{ id: c.id, his }] : []; });
+    return { all: of.map((c) => c.id), near: of.filter((c) => c.his.some((n) => n.to >= year - 4 && n.from <= year + 4)).map((c) => c.id) };
+  };
   for (const a of of('final')) {
     const [, team, year] = /^Were in (.+?)'s? matchday squad .*?(\d{4})/.exec(a.text.en) ?? [];
-    if (team && year) seasonal('final', a, team, Number(year) - 1, [foldText(team), 'final']);
+    if (!team || !year) continue;
+    // Two national teams: only the opponents were loaded as mines. A year more on each side: a man on the bench may have no cap from that year.
+    const others = otherYears(team, Number(year), 2);
+    if (others.all.length > 0) add('final', a.text, [foldText(team), 'final'], a.yes, [...a.no, ...others.all], others.near);
+    else seasonal('final', a, team, Number(year) - 1, [foldText(team), 'final']);
   }
   for (const a of of('league')) {
     await turn();
@@ -203,12 +221,15 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   }
   for (const a of of('cup')) {
     const [, team, year] = /^Played for (.+?) (?:at|in) the (\d{4})/.exec(a.text.en) ?? [];
-    // Another generation of the same country: his years with its national team do not touch that summer.
-    const before = team && year ? listed(cards, (c) => !!c.career?.whole && c.career.nations.some((n) => n.caps > 0 && n.name === team) && c.career.nations.every((n) => n.name !== team || n.to < Number(year) || n.from > Number(year))) : [];
-    add('cup', a.text, [foldText(team ?? a.text.en)], a.yes, [...a.no, ...before], before);
+    const others = team && year ? otherYears(team, Number(year), 1) : { all: [], near: [] };
+    add('cup', a.text, [foldText(team ?? a.text.en)], a.yes, [...a.no, ...others.all], others.near);
   }
   for (const a of of('body')) add('body', a.text, ['body'], a.yes, a.no);
-  for (const a of of('born')) add('born', a.text, [foldText(a.text.en.replace(/^Born in /, ''))], a.yes, a.no);
+  for (const a of of('born')) {
+    const country = a.text.en.replace(/^Born in /, '');
+    const elsewhere = listed(cards, (c) => a.no.includes(c.id) && !!c.career?.nations.some((n) => n.caps > 0 && n.name === country));
+    if (elsewhere.length >= BORN_ELSEWHERE) add('born', a.text, [foldText(country)], a.yes, a.no, elsewhere);
+  }
   for (const a of of('year')) {
     const [, before, later, decade] = /^Born (?:before (\d{4})|in (\d{4}) or later|in the (\d{4})s)$/.exec(a.text.en)!;
     const [from, to] = before ? [0, Number(before) - 1] : later ? [Number(later), 9999] : [Number(decade), Number(decade) + 9];
@@ -271,7 +292,8 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
   // Whoever was dealt in the days around this one gives way to the others.
   const lately = new Map<string, number>();
   for (const s of shown) if (Math.abs(daysApart(s.day, day)) <= 3) for (const id of s.cards) lately.set(id, (lately.get(id) ?? 0) + 1);
-  const known = new Map(claims.map((c) => [c, [...c.yes].map((id) => card.get(id)!.fame).sort((a, b) => b - a).slice(0, 16).reduce((s, f) => s + f, 0) / 16]));
+  const best = (c: Claim, n: number) => [...c.yes].map((id) => card.get(id)!.fame).sort((a, b) => b - a).slice(0, n).reduce((s, f) => s + f, 0) / n;
+  const known = new Map(claims.filter((c) => best(c, TARGETS_PER_ROUND) >= MIN_KNOWN).map((c) => [c, best(c, 16)]));
   const gapOf = (c: Claim) => last.get(c.key)?.gap ?? LONGEST_REST;
   const about = new Set<string>();
   const dealt = new Map<string, number>();
@@ -329,9 +351,10 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
       if (kept.has(rounds.length)) { rounds.push(kept.get(rounds.length)!); continue; }
       const kind = shuffled(open.shift()!);
       let made: SeedDay['rounds'][number] | null = null;
-      // The kind drawn first, then the slot's others, then any kind at all.
-      for (const among of [kind.slice(0, 1), kind, null, 'dull'] as const) {
-        const free = claims.filter((c) => (among === 'dull' || (among ? among.includes(c.kind) : !DULL.has(c.kind))) && gapOf(c) >= REST_DAYS[c.kind] && !c.about.some((x) => about.has(x)));
+      // The kind drawn first, then the slot's others, then any that is not dull, also a little early, then any at all.
+      for (const among of [kind.slice(0, 1), kind, 'any', 'early', 'dull'] as const) {
+        const wanted = (c: Claim) => (typeof among !== 'string' ? among.includes(c.kind) : among === 'dull' || !DULL.has(c.kind));
+        const free = [...known.keys()].filter((c) => wanted(c) && gapOf(c) >= REST_DAYS[c.kind] * (among === 'early' ? EARLY : 1) && !c.about.some((x) => about.has(x)));
         const order = free.map((c) => ({ c, at: (known.get(c)! / 100) ** (difficulty === 'easy' ? 2 : 0.5) * Math.min(gapOf(c), LONGEST_REST) * random() })).sort((a, b) => b.at - a.at).map((o) => o.c);
         for (const claim of order) {
           await turn();
@@ -395,7 +418,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   const before = [...shown];
   const stay = new Map(days.map((day) => {
     const k = kept.get(day);
-    const near = new Set(before.filter((s) => Math.abs(daysApart(s.day, day)) < REST_DAYS[kindOf(s.key) ?? 'club']).map((s) => s.key));
+    const near = new Set(before.filter((s) => Math.abs(daysApart(s.day, day)) < REST_DAYS[kindOf(s.key) ?? 'club'] * EARLY).map((s) => s.key));
     return [day, new Map(k ? [...roundsOf(k.row).entries()].filter(([, r]) => k.keys.has(r.prompt.en) && !duels.has(roundKey(r.prompt)) && !near.has(r.prompt.en)) : [])] as const;
   }));
   const show = (day: string, r: SeedDay['rounds'][number]) => shown.push({ day, key: r.prompt.en, cards: r.cards.map((c) => c.id) });

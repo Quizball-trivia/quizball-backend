@@ -159,7 +159,8 @@ export function askedClaims(u: { clubs: Club[]; players: Player[] }): AskedClaim
     ...u.clubs.slice(0, 5).map((c, i) => ({ text: text(`Were in ${c.name}'s matchday squad for the ${2007 + (i % 2) * 2} Invented Cup final`), fits: (p: Player) => clubIn(p, 2006 + (i % 2) * 2) === c.ref })),
     ...[0, 1, 2, 3].map((i) => ({ text: text(`Played in the ${2004 + i}/0${5 + i} Invented League ${'ABCD'[i]}`), fits: (p: Player) => n(p) % 4 !== i })),
     ...LANDS.flatMap((l, i) => [2006, 2010].map((y) => ({ text: text(`Played for ${l} at the ${y} World Cup`), fits: (p: Player) => n(p) % 3 === i }))),
-    ...LANDS.map((l, i) => ({ text: text(`Born in ${l}`), fits: (p: Player) => n(p) % 3 === i })),
+    // Every second one who plays for a country was born elsewhere.
+    ...LANDS.map((l, i) => ({ text: text(`Born in ${l}`), fits: (p: Player) => n(p) % 3 === i && n(p) % 2 === 0 })),
     ...u.players.slice(0, 6).map((star) => ({ text: text(`Were ${star.name}'s teammates at a club`), fits: (p: Player) => metAtClub(star, p) })),
     { text: text('Born before 1986'), fits: (p) => born(p) < 1986 },
     { text: text('Born in 1986 or later'), fits: (p) => born(p) >= 1986 },

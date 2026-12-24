@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { inventedPlaces, askedClaims, bornOf, honoursOf, landsOf, linkTexts, listsOf, managersOf, mateListOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
+import { inventedPlaces, askedClaims, bornOf, honoursOf, LANDS, landsOf, linkTexts, listsOf, managersOf, mateListOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 import type { Card, Claim, ShownRound } from '../../src/modules/harness/harness.days.mines.js';
 
@@ -52,7 +52,7 @@ describe('Minesweeper claims', () => {
     const known = new Map(claimed.map((c) => [c.text.en, c.fits]));
     for (const c of claims) {
       expect([...c.no].filter((id) => c.yes.has(id))).toEqual([]);
-      const fits = known.get(c.text.en) ?? (c.kind === 'nation' ? known.get(`Born in ${c.text.en.split(' ')[0]}`) : c.kind === 'manager' ? (p: Player) => managers.some((m) => c.text.en.includes(m.label!.en) && m.players.has(p.id))
+      const fits = known.get(c.text.en) ?? (c.kind === 'nation' ? ((p: Player) => landsOf(u).some((l) => c.text.en.startsWith(l.label!.en) && l.players.has(p.id))) : c.kind === 'manager' ? (p: Player) => managers.some((m) => c.text.en.includes(m.label!.en) && m.players.has(p.id))
         : (p: Player) => honours.some((h) => c.text.en === `Won the ${h.label!.en}` && h.players.has(p.id)));
       expect({ claim: c.text.en, wrong: [...c.yes].filter((id) => !fits!(playerOf(id))) }).toEqual({ claim: c.text.en, wrong: [] });
       expect({ claim: c.text.en, wrong: [...c.no].filter((id) => fits!(playerOf(id))) }).toEqual({ claim: c.text.en, wrong: [] });
@@ -97,6 +97,36 @@ describe('Minesweeper claims', () => {
     const dealt = async (made: string) => (await claimsOf(made, made, cards, [loaded, running], lists, links)).filter((c) => c.kind === 'season').map((c) => c.text.en);
     expect(await dealt(DAY)).toEqual([loaded.text.en]);
     expect(await dealt('2027-07-01')).toEqual([loaded.text.en, running.text.en]);
+  });
+
+  it('asks "Born in" only where some who play for the country were born elsewhere', async () => {
+    const name = `Born in ${LANDS[1]}`;
+    const own = (id: string) => landsOf(u)[1]!.players.has(playerOf(id).id);
+    const born = claim(name);
+    expect(born.near.size).toBeGreaterThan(1);
+    expect([...born.no].filter(own).sort()).toEqual([...born.near].sort());
+    // With foreigners only it asks nothing but who is from there.
+    const loaded = asked.find((a) => a.text.en === name)!;
+    expect(await claimsOf(DAY, DAY, cards, [{ ...loaded, no: loaded.no.filter((id) => !own(id)) }], [], [])).toEqual([]);
+  });
+
+  it('takes the mines of a tournament or a final from the same country in other years', async () => {
+    // Everybody's years with his national team are 2006 to 2012.
+    const mines = async (en: string) => {
+      const loaded = { text: text(en), yes: asked.find((a) => a.text.en === `Played for ${LANDS[0]} at the 2010 World Cup`)!.yes, no: cards.filter((c) => !landsOf(u)[0]!.players.has(c.pid!)).slice(0, 5).map((c) => c.id) };
+      const [made] = await claimsOf(DAY, DAY, cards, [loaded], [], []);
+      const own = (ids: Iterable<string>) => [...ids].filter((id) => landsOf(u)[0]!.players.has(playerOf(id).id)).length;
+      return made ? { own: own(made.no), near: own(made.near) } : { own: 0, near: 0 };
+    };
+    const cup = await mines(`Played for ${LANDS[0]} at the 2014 World Cup`);
+    expect(cup.own).toBeGreaterThan(20);
+    expect(cup.near).toBe(cup.own);
+    // Another generation: true, but no temptation.
+    expect(await mines(`Played for ${LANDS[0]} at the 2018 World Cup`)).toEqual({ own: cup.own, near: 0 });
+    expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2015 Invented Cup final`)).toEqual(cup);
+    // He may have sat on the bench a year after his last cap.
+    expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2013 Invented Cup final`)).toEqual({ own: 0, near: 0 });
+    expect(await mines(`Played for ${LANDS[0]} at the 2010 World Cup`)).toEqual({ own: 0, near: 0 });
   });
 
   it('proves nothing with a page it could not read in full', async () => {
@@ -151,6 +181,30 @@ describe('Minesweeper days', () => {
     for (let seed = 1; seed <= 5; seed += 1) expect((await day(seed, yesterday))!.rounds.filter((r) => asks.has(r.prompt.en))).toEqual([]);
     const all = claims.map((c) => ({ day: '2027-02-28', key: c.key, cards: [] }));
     expect(await day(1, all)).toBeNull();
+  });
+
+  it('asks something a little early rather than something dull', async () => {
+    const kindIn = (made: NonNullable<Awaited<ReturnType<typeof day>>>) => new Set(made.rounds.map((r) => claim(r.prompt.en).kind));
+    // Twelve days ago everything was asked: leagues, tournaments, finals and managers still rest, and the clubs alone make no day.
+    const few = claims.filter((c) => c.kind !== 'mates' && c.kind !== 'trophy');
+    const all = few.map((c) => ({ day: '2027-02-17', key: c.key, cards: [] }));
+    for (let seed = 1; seed <= 10; seed += 1) {
+      expect([...kindIn((await day(seed))!)].filter((k) => ['nation', 'year', 'body'].includes(k))).toEqual([]);
+      const kinds = kindIn((await day(seed, all, cards, few))!);
+      expect([...kinds].filter((k) => ['nation', 'year', 'body'].includes(k))).toEqual([]);
+      expect(['league', 'cup', 'final', 'manager'].some((k) => kinds.has(k as never))).toBe(true);
+    }
+  });
+
+  it('never deals a claim about footballers hardly anybody knows', async () => {
+    const about = (from: number): Claim => ({ ...claims.find((c) => c.kind === 'club')!, key: 'Played for Nobody', text: text('Played for Nobody'), about: ['nobody'], yes: new Set(cards.slice(from, from + 40).map((c) => c.id)), no: new Set(cards.slice(100, 180).map((c) => c.id)) });
+    const dealt = async (from: number) => {
+      let n = 0;
+      for (let seed = 1; seed <= 15; seed += 1) if ((await day(seed, [], cards, [...claims, about(from)]))!.rounds.some((r) => r.prompt.en === 'Played for Nobody')) n += 1;
+      return n;
+    };
+    expect(await dealt(0)).toBeGreaterThan(0);
+    expect(await dealt(220)).toBe(0);
   });
 
   it('never lets "stopped playing" tell the mines from the rest', async () => {

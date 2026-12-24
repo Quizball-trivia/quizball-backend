@@ -1,6 +1,6 @@
 -- The Question Checker: every night two agents of different model families answer a few hundred bank questions without
 -- seeing our answer (game 'bank' in harness.content_rounds; what each found is kept in content_checks like Kick Off's).
--- New tables only: nothing that is in use is locked.
+-- New tables only (their link to public.questions holds up writes to it for a moment).
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 

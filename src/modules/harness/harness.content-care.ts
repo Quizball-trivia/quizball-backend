@@ -67,7 +67,7 @@ const KEEP_DAYS = 90;
 /** More than this share of a round switched off, or objected to by one checker, says the checker is off, not the questions. */
 const TOO_MANY = 0.3;
 /** With fewer live questions than this a share says nothing. */
-const ENOUGH_TO_JUDGE = 8;
+export const ENOUGH_TO_JUDGE = 8;
 /** Places a round keeps for questions a daily checker objected to, before new ones fill it: they never wait forever. */
 const RECHECKS_PER_ROUND = 2;
 /** Places for new questions in a round of `size`: enough live ones stay to judge by, and the recheck places are kept. */
@@ -209,6 +209,8 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 // ── new questions from the bank ────────────────────────────────────────────
 
 const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
+/** Pure: whether a question only makes sense with a picture. */
+export const needsPicture = (prompt: string) => PICTURE.test(prompt);
 /** Wording that stops being true by itself. */
 const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only(?! goal\b(?!.*\b(history|ever|career)\b))|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa'.split(' '));
@@ -532,7 +534,9 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
 export function shown(asked: Asked, payload: Record<string, unknown>, category: string) {
   const en = (v: unknown) => String((v as Text | undefined)?.en ?? '');
   const options = payload.options as Text[]; const unit = payload.unit as Text | undefined;
-  const otherLanguages = Object.fromEntries(ROOM_LOCALES.filter((l) => l !== 'en').map((l) => [l,
+  // A language it is not (wholly) written in is left out: "undefined" would read as a wrong translation.
+  const written = (l: string) => [payload.prompt as Text, ...(asked.order ? options : [])].every((t) => t[l]?.trim());
+  const otherLanguages = Object.fromEntries(ROOM_LOCALES.filter((l) => l !== 'en' && written(l)).map((l) => [l,
     [(payload.prompt as Text)[l], ...(asked.order ? asked.order.map((o, i) => `${LETTERS[i]}: ${options[o]![l]}`) : unit?.[l] ? [unit[l]] : [])].join(' | ')]));
   return asked.order
     ? { id: asked.id, category, question: en(payload.prompt), options: Object.fromEntries(asked.order.map((o, i) => [LETTERS[i], en(options[o])])), otherLanguages }
@@ -625,6 +629,19 @@ async function giveUp(tx: Db, round: Round, error: string, status: 'failed' | 'h
   await tx`UPDATE harness.content_rounds SET status = ${status}, error = ${error.slice(0, 500)}, result = ${result ? sql.json(result as never) : null}, finished_at = now() WHERE id = ${round.id}`;
   await releaseWritten(tx, round);
   await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Kick Off check ${round.number} changed nothing: ${error}`.slice(0, 1000)})`;
+}
+
+/** A category that now has too few leaves the draft by itself; a person should hear of it. `off`: the copies just switched off. */
+export async function warnThin(tx: Db, off: readonly string[]): Promise<void> {
+  if (off.length === 0) return;
+  const thin = await tx<Array<{ name: string; mcq: number; stat: number }>>`
+    SELECT max(payload->'category'->'name'->>'en') AS name, (count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]))::int AS mcq, (count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]))::int AS stat
+      FROM room_pool WHERE game = ${GAME} AND enabled
+       AND payload->'category'->>'id' IN (SELECT payload->'category'->>'id' FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${off as string[]}::text[]))
+     GROUP BY payload->'category'->>'id' HAVING count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]) < ${ZONE_PICKABLE_MIN} OR count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]) < ${ZONE_PICKABLE_STATS_MIN}`;
+  for (const c of thin) {
+    await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Kick Off: ${c.name} is out of the draft, it has ${c.mcq} questions (needs ${ZONE_PICKABLE_MIN}) and ${c.stat} number questions (needs ${ZONE_PICKABLE_STATS_MIN})`})`;
+  }
 }
 
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
@@ -770,15 +787,7 @@ async function settle(round: Round): Promise<void> {
       if (r.asked.candidate?.pooled) await tx`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${r.asked.id} AND content_hash = ${r.asked.hash}`;
     }
     const result = tally();
-    // A category that now has too few leaves the draft by itself; a person should hear of it.
-    const thin = result.switchedOff === 0 ? [] : await tx<Array<{ name: string; mcq: number; stat: number }>>`
-      SELECT max(payload->'category'->'name'->>'en') AS name, (count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]))::int AS mcq, (count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]))::int AS stat
-        FROM room_pool WHERE game = ${GAME} AND enabled
-         AND payload->'category'->>'id' = ANY(${results.filter((r) => r.outcome === 'switchedOff').map((r) => String((pool.get(r.asked.id)!.payload.category as { id?: string } | undefined)?.id))}::text[])
-       GROUP BY payload->'category'->>'id' HAVING count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]) < ${ZONE_PICKABLE_MIN} OR count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]) < ${ZONE_PICKABLE_STATS_MIN}`;
-    for (const c of thin) {
-      await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Kick Off: ${c.name} is out of the draft, it has ${c.mcq} questions (needs ${ZONE_PICKABLE_MIN}) and ${c.stat} number questions (needs ${ZONE_PICKABLE_STATS_MIN})`})`;
-    }
+    await warnThin(tx, results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id));
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await releaseWritten(tx, round);
     await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', ${result.switchedOff ? 'warn' : 'info'},
@@ -809,7 +818,7 @@ export const contentCare = {
   async runDue(): Promise<void> {
     await settleOpen();
     await startRound();
-    await sql`DELETE FROM harness.content_rounds WHERE status <> 'checking' AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
+    await sql`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
   },
 
   async switchOn(on: boolean, by: string): Promise<{ on: boolean }> {

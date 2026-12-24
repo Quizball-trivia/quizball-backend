@@ -1,6 +1,6 @@
 import { cellEase, gridFame, nameFootballer } from './football-grid-bot-fame.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
-import { footballGridBotMiss } from './football-grid-bot-miss.js';
+import { footballGridBotMiss, rememberFootballGridNames } from './football-grid-bot-miss.js';
 import { getFootballGridBoardPlayers } from './football-grid-options.js';
 import { footballGridLocalNames, type FootballGridLocalNames } from './football-grid-roster-names.js';
 import { config } from '../../core/config.js';
@@ -476,6 +476,7 @@ export const footballGridBotService = {
         } : {}),
       });
       const outcome: 'correct' | 'wrong' | 'pass' = accurate ? 'correct' : passes ? 'pass' : 'wrong';
+      if (boardPlayers) rememberFootballGridNames(boardPlayers);
       const missed = outcome === 'wrong' && boardPlayers
         ? footballGridBotMiss({ cellIndex, boardPlayers, claims: previous.claims, unit: unit(runtime.rngSeed, previous.turnNumber, 0x7f4a7c) })
         : null;

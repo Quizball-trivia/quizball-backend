@@ -2,14 +2,31 @@ import type { FootballGridBoardPlayer } from './football-grid-options.js';
 
 /**
  * Whom a computer player "meant" by a wrong answer. A person's miss shows the rival the footballer they named, so a
- * computer player's has to name one too, or the missing name would say who is a computer. It names what a person
- * most often gets wrong: a footballer who fits one of the square's two clues and not the other, taken from the
- * squares of the same row and column. A square that is already claimed is used first (nobody can use its answers any
- * more, so the name gives nothing away); only without one does it come from a square still open, as a person's does.
+ * computer player's names one too, or the missing name would say who is a computer. It must give nothing away: nobody
+ * who fits a square still open is ever named. It names what a person often gets wrong, a footballer from a square
+ * already claimed (of the same row or column first), else a well-known one from boards played lately who has no
+ * place on this one. With neither, nobody: the rival reads that the name was not right, as for a person's typo.
  */
 
 /** Of a square's answers (best known first), how many a miss is drawn from: names a person would plausibly try. */
 const WELL_KNOWN = 8;
+/** Well-known footballers of the boards this process has lately seen, newest last. */
+const REMEMBERED = 400;
+const remembered = new Map<string, FootballGridBoardPlayer>();
+
+/** Every board a computer player sits at leaves its best-known names behind, for its misses on other boards. */
+export function rememberFootballGridNames(boardPlayers: ReadonlyMap<number, readonly FootballGridBoardPlayer[]>): void {
+  for (const players of boardPlayers.values()) {
+    for (const player of players.slice(0, WELL_KNOWN)) {
+      remembered.delete(player.playerId);
+      remembered.set(player.playerId, player);
+    }
+  }
+  for (const id of remembered.keys()) {
+    if (remembered.size <= REMEMBERED) break;
+    remembered.delete(id);
+  }
+}
 
 const sharesClue = (a: number, b: number): boolean => a !== b && (Math.floor(a / 3) === Math.floor(b / 3) || a % 3 === b % 3);
 
@@ -20,22 +37,25 @@ export function footballGridBotMiss(input: {
   claims: ReadonlyArray<{ cellIndex: number; footballPlayerId: string }>;
   /** 0..1, the bot's own draw for this turn. */
   unit: number;
+  /** Tests: the names from other boards. */
+  elsewhere?: readonly FootballGridBoardPlayer[];
 }): FootballGridBoardPlayer | null {
-  const fits = new Set((input.boardPlayers.get(input.cellIndex) ?? []).map((player) => player.playerId));
-  const used = new Set(input.claims.map((claim) => claim.footballPlayerId));
   const claimed = new Set(input.claims.map((claim) => claim.cellIndex));
-  const cells = [...input.boardPlayers.keys()].filter((cell) => cell !== input.cellIndex).sort((a, b) => a - b);
+  const used = new Set(input.claims.map((claim) => claim.footballPlayerId));
+  const cells = [...input.boardPlayers.keys()].sort((a, b) => a - b);
+  // The square answered is open too: a miss is never one of its right answers.
+  const helps = new Set(cells.filter((cell) => cell === input.cellIndex || !claimed.has(cell))
+    .flatMap((cell) => (input.boardPlayers.get(cell) ?? []).map((player) => player.playerId)));
+  const nobodysAnswer = (player: FootballGridBoardPlayer) => !helps.has(player.playerId) && !used.has(player.playerId);
+  const closed = cells.filter((cell) => cell !== input.cellIndex && claimed.has(cell));
+  const from = (pool: readonly number[]) => pool.flatMap((cell) => (input.boardPlayers.get(cell) ?? []).filter(nobodysAnswer).slice(0, WELL_KNOWN));
   const pools = [
-    cells.filter((cell) => sharesClue(cell, input.cellIndex) && claimed.has(cell)),
-    cells.filter((cell) => sharesClue(cell, input.cellIndex) && !claimed.has(cell)),
-    cells.filter((cell) => !sharesClue(cell, input.cellIndex)),
+    () => from(closed.filter((cell) => sharesClue(cell, input.cellIndex))),
+    () => from(closed.filter((cell) => !sharesClue(cell, input.cellIndex))),
+    () => (input.elsewhere ?? [...remembered.values()]).filter(nobodysAnswer),
   ];
   for (const pool of pools) {
-    const seen = new Set<string>();
-    const names = pool.flatMap((cell) => (input.boardPlayers.get(cell) ?? [])
-      .filter((player) => !fits.has(player.playerId) && !used.has(player.playerId))
-      .slice(0, WELL_KNOWN))
-      .filter((player) => !seen.has(player.playerId) && Boolean(seen.add(player.playerId)));
+    const names = [...new Map(pool().map((player) => [player.playerId, player])).values()];
     if (names.length > 0) return names[Math.min(names.length - 1, Math.floor(Math.max(0, input.unit) * names.length))];
   }
   return null;

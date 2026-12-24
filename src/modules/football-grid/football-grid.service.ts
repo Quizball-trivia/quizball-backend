@@ -94,13 +94,21 @@ export interface FootballGridCommandResult {
 
 /** Whom a refused answer named, from the game's own records. */
 function attemptedFootballer(
-  content: Pick<FootballGridBoardAnswerContent, 'playerNamesById'>,
+  content: Pick<FootballGridBoardAnswerContent, 'playerNamesById' | 'renown'>,
   resolution: FootballGridResolvedAnswer,
   identified: { playerId: string; name: string } | null,
+  suggestedPlayerId: string | null = null,
 ): FootballGridCommandResult['attempted'] {
   if (identified) return { name: identified.name, ...footballGridLocalNames(identified.playerId) };
   if (resolution.diagnostics.reason !== 'recognized_not_in_cell') return undefined;
-  for (const playerId of resolution.diagnostics.candidatePlayerIds) {
+  const candidates = [...new Set([...resolution.diagnostics.candidatePlayerIds, ...(resolution.namesakeIds ?? [])])];
+  // Several footballers carry the name: the one he tapped, else the one clearly best known; otherwise nobody is named,
+  // rather than somebody he never meant.
+  const known = (id: string) => content.renown?.get(id) ?? 0;
+  const [first, second] = [...candidates].sort((a, b) => known(b) - known(a));
+  const meant = suggestedPlayerId && candidates.includes(suggestedPlayerId) ? suggestedPlayerId
+    : candidates.length === 1 || (first && known(first) > known(second)) ? first : null;
+  for (const playerId of meant ? [meant] : []) {
     const onBoard = content.playerNamesById.get(playerId);
     if (onBoard) return { name: onBoard.nameEn, ...footballGridLocalNames(playerId, onBoard) };
     const onRoster = footballGridRosterName(playerId);
@@ -294,6 +302,7 @@ type ShadowPlan = {
     cellIndex: number;
     text: string;
     pickedPlayerId: string | null;
+    suggestedPlayerId?: string | null;
     legacy: FootballGridResolvedAnswer;
   };
 };
@@ -321,7 +330,7 @@ async function runShadow(inbox: FootballGridCommandInboxRow, plan: ShadowPlan): 
     let shadow: { outcome: string; playerId: string | null; reason: string; checksum: string };
     try {
       const board = await footballGridJudge.getJudgedBoard(input.content.boardId, versionId);
-      const verdict = await judgeAnswer(board, input.cellIndex, input.text, input.pickedPlayerId, async () => used);
+      const verdict = await judgeAnswer(board, input.cellIndex, input.text, input.pickedPlayerId, async () => used, input.suggestedPlayerId ?? null);
       shadow = { outcome: verdict.outcome, playerId: verdict.playerId, reason: verdict.diagnostics.reason, checksum: board.checksum };
     } catch (error) {
       // Counted as a comparison that could not be made, so it never silently leaves the denominator.
@@ -635,7 +644,7 @@ async function processInbox(
       appMetrics.footballGridResolverDuration.record(performance.now() - resolverStartedAt);
       if (!content.judgeVersionId) {
         shadow = await planShadow(leased.id, async () => usedBefore ?? footballGridRepo.getClaimedPlayerIds(leased.match_id));
-        if (shadow) shadow.input = { content, cellIndex: leased.cell_index, text: leased.submitted_text, pickedPlayerId, legacy: resolution };
+        if (shadow) shadow.input = { content, cellIndex: leased.cell_index, text: leased.submitted_text, pickedPlayerId, suggestedPlayerId, legacy: resolution };
       }
       // Only typed answers: a picked option names its footballer by id, there is no spelling to fix.
       if (!pickedPlayerId) {
@@ -651,7 +660,7 @@ async function processInbox(
           leased, processingFence, content, content.judgeVersionId, resolution, usedBefore, !admittedProcessingFence, checked,
         );
       }
-      if (resolution.outcome === 'wrong') attempted = attemptedFootballer(content, resolution, checked.identified);
+      if (resolution.outcome === 'wrong') attempted = attemptedFootballer(content, resolution, checked.identified, suggestedPlayerId);
     }
 
     const result = await footballGridRepo.runInTransaction(async (tx) => {
@@ -896,10 +905,10 @@ export const footballGridService = {
     try {
       const processingFence = randomUUID();
       // The inbox has one place for a footballer's id, and a pick-from-four match reads it as the pick. A tapped
-      // suggestion is kept only where answers are typed (the board's content is in memory by now, or loads for the
-      // judging that follows); if that cannot be told, the name is judged as typed.
+      // suggestion is kept only where answers are typed. Asked of the match's own row, never of the board's content:
+      // that can take a while to load, and until the answer is admitted the turn's clock is still running.
       const suggestedPlayerId = input.suggestedPlayerId && !input.optionPlayerId
-        && await getBoardAnswerContent(input.matchId).then((content) => content.settings.answerMode === 'type', () => false)
+        && await footballGridRepo.getMatchJudgePin(input.matchId).then((match) => match?.settings.answerMode === 'type', () => false)
         ? input.suggestedPlayerId
         : null;
       const inbox = await footballGridRepo.admitCommand({

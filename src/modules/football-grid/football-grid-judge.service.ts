@@ -304,10 +304,19 @@ export async function footballGridJudgeAnswer(
     // The claimed footballers are read only when the tap can change the reading.
     if (suggestionApplies(resolution, suggested, cellPlayerIds, canonical)) {
       resolution = meantBySuggestion(resolution, suggested, cellPlayerIds, canonical, await usedPlayerIds());
+    } else if (resolution.outcome === 'ambiguous' && !cellPlayerIds.includes(suggested) && readAs(resolution, suggested, canonical)) {
+      // He said which one he meant, and that one does not fit: a wrong answer, not a question (or each line could be
+      // tried for nothing).
+      resolution = { ...resolution, outcome: 'wrong', playerId: null, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'recognized_not_in_cell' } };
     }
   }
   return resolution;
 }
+
+/** The typed name was read as the tapped footballer, alone or among others. */
+const readAs = (resolution: FootballGridResolvedAnswer, suggestedPlayerId: string, canonical: (id: string) => string): boolean => (
+  [...resolution.diagnostics.candidatePlayerIds, ...(resolution.namesakeIds ?? []), ...(resolution.playerId ? [resolution.playerId] : [])].some((id) => canonical(id) === suggestedPlayerId)
+);
 
 /** The typed name was read as several footballers, the tapped one among them, and he fits the square. */
 function suggestionApplies(
@@ -317,8 +326,7 @@ function suggestionApplies(
   canonical: (id: string) => string,
 ): boolean {
   if (resolution.outcome === 'wrong' || resolution.playerId === suggestedPlayerId) return false;
-  const read = [...resolution.diagnostics.candidatePlayerIds, ...(resolution.namesakeIds ?? []), ...(resolution.playerId ? [resolution.playerId] : [])];
-  return read.some((id) => canonical(id) === suggestedPlayerId) && cellPlayerIds.includes(suggestedPlayerId);
+  return readAs(resolution, suggestedPlayerId, canonical) && cellPlayerIds.includes(suggestedPlayerId);
 }
 
 /**

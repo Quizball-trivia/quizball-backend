@@ -170,7 +170,7 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
   const players = [...byId.values()].sort((a, b) => a.nameEn.localeCompare(b.nameEn));
   // Names can be added to a release in place (Russian and Greek aliases), so the key also covers the roster itself,
   // and what the suggestions say about each footballer.
-  const rosterHash = createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify([...facts])).digest('hex').slice(0, 16);
+  const rosterHash = createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify([...facts].sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 16);
   return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${rosterHash}`, players, facts };
 }
 

@@ -20,7 +20,7 @@ import {
   type FootballGridState,
 } from '../../src/modules/football-grid/index.js';
 import { footballGridBotMiss } from '../../src/modules/football-grid/football-grid-bot-miss.js';
-import { meantBySuggestion } from '../../src/modules/football-grid/football-grid-judge.service.js';
+import { footballGridJudgeAnswer, meantBySuggestion } from '../../src/modules/football-grid/football-grid-judge.service.js';
 import { GridSuggestIndex } from '../../src/modules/football-grid/football-grid-suggest.js';
 
 const criterion = (id: string) => ({ id, key: id, family: 'club' as const, labelEn: id, labelKa: id, assetKey: null, difficulty: 'normal' as const });
@@ -116,6 +116,33 @@ describe('a tapped suggestion says which namesake is meant', () => {
   });
 });
 
+describe('a tap among many of one name, judged end to end', () => {
+  const names = Array.from({ length: 28 }, (_, i) => `p${String(i).padStart(2, '0')}`);
+  const [best, other] = ['p27', 'p26'];
+  const content = {
+    aliases: names.map((playerId) => ({ id: `alias-${playerId}`, playerId, alias: 'Paulinho', normalizedAlias: 'paulinho', locale: 'en' as const, acceptancePolicy: 'exact' as const })),
+    validPlayerIdsByCell: new Map([[0, [best, other]]]),
+    boardPlayerIds: names,
+    boardPlayerNames: [],
+    universe: { holders: () => [] },
+    canonicalOf: undefined,
+    renown: new Map([[best, 90], [other, 20]]),
+  } as unknown as Parameters<typeof footballGridJudgeAnswer>[0];
+  const judge = (tapped: string | null, used: string[] = []) => footballGridJudgeAnswer(content, 0, 'Paulinho', null, async () => used, tapped);
+
+  it('credits the one tapped however many carry the name, used or not', async () => {
+    expect(await judge(null)).toMatchObject({ outcome: 'correct', playerId: best });
+    expect(await judge(other)).toMatchObject({ outcome: 'correct', playerId: other });
+    expect(await judge(null, [best])).toMatchObject({ outcome: 'ambiguous' });
+    expect(await judge(other, [best])).toMatchObject({ outcome: 'correct', playerId: other });
+    expect(await judge(best, [best])).toMatchObject({ outcome: 'already_used', playerId: best });
+  });
+
+  it('takes a tap on one who does not fit as the answer it is, not as a free try', async () => {
+    expect(await judge('p03', [best])).toMatchObject({ outcome: 'wrong', playerId: null, diagnostics: { reason: 'recognized_not_in_cell' } });
+  });
+});
+
 describe('suggestions that tell namesakes apart', () => {
   const p = (id: string, nameEn: string) => ({ id, nameEn, nameKa: null, nameRu: null, nameEl: null, nameAr: null });
   const roster = [p('d1', 'Danilo'), p('d2', 'Danilo'), p('d3', 'Danilo'), p('dp', 'Danilo Pereira'), p('x1', 'Xabi Prieto'), p('x2', 'Xabi Prieto')];
@@ -166,9 +193,15 @@ describe('what a computer player names when it misses', () => {
     expect(missed?.playerId).toBe('col-mate');
   });
 
-  it('falls back to an open square of the same row or column, then to any other', () => {
-    expect(footballGridBotMiss({ cellIndex: 0, boardPlayers, claims: [], unit: 0 })?.playerId).toBe('row-mate');
-    expect(footballGridBotMiss({ cellIndex: 0, boardPlayers: new Map([[0, [player(0, 'fits-0')]], [8, [player(8, 'far')]]]), claims: [], unit: 0.99 })?.playerId).toBe('far');
+  it('never names anyone who fits a square still open: nothing is given away', () => {
+    // An empty board: every one of its answers would help the rival.
+    expect(footballGridBotMiss({ cellIndex: 0, boardPlayers, claims: [], unit: 0, elsewhere: [] })).toBeNull();
+    // Somebody well known from another board, who has no place on this one.
+    const elsewhere = [player(4, 'row-mate'), player(4, 'famous')];
+    for (let unit = 0; unit < 1; unit += 0.1) {
+      expect(footballGridBotMiss({ cellIndex: 0, boardPlayers, claims: [], unit, elsewhere })?.playerId).toBe('famous');
+      expect(['col-mate', 'famous']).toContain(footballGridBotMiss({ cellIndex: 0, boardPlayers, claims: [{ cellIndex: 3, footballPlayerId: 'used' }], unit, elsewhere })?.playerId);
+    }
   });
 
   it('never names a right answer of the square, a footballer already on the board, or anyone when there is nobody', () => {
@@ -176,6 +209,6 @@ describe('what a computer player names when it misses', () => {
       const missed = footballGridBotMiss({ cellIndex: 0, boardPlayers, claims: [{ cellIndex: 3, footballPlayerId: 'used' }], unit });
       expect(['fits-0', 'both', 'used']).not.toContain(missed?.playerId);
     }
-    expect(footballGridBotMiss({ cellIndex: 0, boardPlayers: new Map([[0, [player(0, 'fits-0')]]]), claims: [], unit: 0.5 })).toBeNull();
+    expect(footballGridBotMiss({ cellIndex: 0, boardPlayers: new Map([[0, [player(0, 'fits-0')]]]), claims: [], unit: 0.5, elsewhere: [] })).toBeNull();
   });
 });

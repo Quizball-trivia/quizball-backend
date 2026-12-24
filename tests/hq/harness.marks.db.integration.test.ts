@@ -7,7 +7,6 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 const member = vi.hoisted(() => vi.fn());
 vi.mock('../../src/db/index.js', () => ({ get sql() { if (db.down) throw new Error('down'); return db.sql; } }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: member } }));
-vi.mock('../../src/modules/harness/harness.game-lines.js', () => ({ SAME_AS: { friendly: 'ranked' } }));
 
 const url = process.env.CONTENT_MARKS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
@@ -84,6 +83,9 @@ describe.skipIf(!url)('marks, stored', () => {
     again.items[0]!.title = 'Another question';
     expect((await contentMarks.onPage('orshabatoba', 'show', again)).items[0]!.marks).toEqual([]);
     expect((await contentMarks.onPage('orshabatoba', 'show', page('day:1:0'))).items[0]!.marks).toHaveLength(1);
+    member.mockResolvedValue({ kind: 'human', status: 'active', id: 'm2', name: 'Second' });
+    const said = await contentMarks.set('orshabatoba', 'show', body({ itemId: 'day:1:0', title: 'Another question' }), 'u');
+    expect(said.marks.map((m) => m.by)).toEqual(['Second']);
   });
 
   it('keeps a mark on a duel round with the game it belongs to, and with the person after a new name', async () => {

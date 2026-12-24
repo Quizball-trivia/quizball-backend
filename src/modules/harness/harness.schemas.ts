@@ -25,7 +25,7 @@ export const EDITABLE_POLICIES = {
   'classic.kick_off.next': z.array(z.string().trim().regex(/^[a-z0-9-]{1,80}$/)).max(50),
   // What the desk agents are told about the company.
   'company.profile': z.string().trim().min(20).max(4000),
-  // The Day Builder: how many days ahead Football Clues should be stored, and whether finished rounds become days.
+  // The Day Builder: how many days ahead Who Am I? should be stored, and whether finished rounds become days.
   'days.pistas.ahead': z.number().int().min(0).max(90),
   'days.pistas.store': z.boolean(),
   'days.ultimo.ahead': z.number().int().min(0).max(90),
@@ -42,6 +42,26 @@ export const EDITABLE_POLICIES = {
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),
+  'days.shared-player.ahead': z.number().int().min(0).max(90),
+  'days.shared-player.store': z.boolean(),
+  'days.shared-player.judge': z.boolean(),
+  'days.dato-falso.ahead': z.number().int().min(0).max(90),
+  'days.dato-falso.store': z.boolean(),
+  'days.dato-falso.judge': z.boolean(),
+  'days.conexiones.ahead': z.number().int().min(0).max(90),
+  'days.conexiones.store': z.boolean(),
+  'days.conexiones.judge': z.boolean(),
+  'days.buscaminas.ahead': z.number().int().min(0).max(90),
+  'days.buscaminas.store': z.boolean(),
+  'days.buscaminas.judge': z.boolean(),
+  'days.tenable.ahead': z.number().int().min(0).max(90),
+  'days.tenable.store': z.boolean(),
+  'days.tenable.judge': z.boolean(),
+  // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
+  'quality.on': z.boolean(),
+  'quality.per_day': z.number().int().min(0).max(40),
+  // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
+  'closest_wins.kick_off': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

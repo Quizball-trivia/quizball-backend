@@ -374,6 +374,8 @@ async function tick(): Promise<void> {
   if (running) return;
   running = true;
   try {
+    // No agent works here, so it runs while HQ is paused too: a question somebody called bad still has to leave the game.
+    await (await import('./harness.closest-wins.js')).closestWins.runDue().catch((err: unknown) => logger.warn({ err }, 'Closest Wins did not take Kick Off’s questions'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
@@ -391,6 +393,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
     // The Question Checker: the question bank, a few hundred every night.
     await (await import('./harness.question-checker.js')).questionChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Question Checker round not started'));
+    // The Quality Reader: a part of what every game asks, read by an editor.
+    await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
     await (await import('./harness.content-writer.js')).contentWriter.runDue().catch((err: unknown) => logger.warn({ err }, 'Kick Off writer not started'));
     // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.

@@ -4,13 +4,15 @@ import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harne
 import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
 import { gameLines } from './harness.game-lines.js';
-import { AuthorizationError } from '../../core/errors.js';
+import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import type { ShelfPage } from './harness.game-shelves.js';
+import { qualityReader } from './harness.quality.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
@@ -49,6 +51,8 @@ import type {
 } from './harness.schemas.js';
 
 const userId = (req: Request) => req.user?.id ?? null;
+/** A page with what the Quality Reader and the team said of each item. */
+const said = async (game: string, shelf: string, page: ShelfPage, me: string | null) => contentMarks.onPage(game, shelf, await qualityReader.onPage(game, shelf, page), me);
 
 /** How old an answer is by this server's clock: the browser's own may be wrong. */
 const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
@@ -114,17 +118,19 @@ export const harnessController = {
     const { game } = req.validated.params as { game: string };
     const line = await gameLines.one(game);
     // Read now: the line itself may be a few seconds old, and a mark just made must be on it.
-    const first = line.first && { ...line.first, page: await contentMarks.onPage(game, line.first.shelf, line.first.page, userId(req)) };
+    const first = line.first && { ...line.first, page: await said(game, line.first.shelf, line.first.page, userId(req)) };
     res.json(withAge({ ...line, first }));
   },
   /** The questions themselves, by category, kind or day. */
   async gameItems(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
-    res.json(await contentMarks.onPage(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
+    res.json(await said(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
   },
   /** Good or bad, and why: one person's word on one item. */
   async setMark(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
+    // That list shows questions of the others: a mark is kept where the question itself is.
+    if (shelf === 'judged') throw new NotFoundError('Mark it in the list it is asked from');
     res.json(await contentMarks.set(game, gameLines.shelf(game, shelf), req.validated.body as SetMarkBody, userId(req)));
   },
   async marks(req: Request, res: Response): Promise<void> {

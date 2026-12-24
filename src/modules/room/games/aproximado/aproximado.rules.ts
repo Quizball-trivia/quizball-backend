@@ -10,7 +10,7 @@ export type SeatStatus = "in" | "away" | "withdrawn";
 
 export interface AproximadoQuestion {
   id: string;
-  kind: "fee" | "value" | "goals" | "attendance" | "height" | "apps" | "age";
+  kind: "fee" | "value" | "goals" | "attendance" | "height" | "apps" | "age" | "year" | "points" | "count";
   prompt: string;
   unit: string;
   /** Decimals a guess may carry (0 for goals, 1 for €M fees); 0–3. */

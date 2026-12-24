@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -5,6 +6,9 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
+import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
+import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -33,6 +37,9 @@ export interface ShelfGroup {
   note: string;
 }
 export type LineMark = 'right' | 'wrong' | null;
+export type ReadVerdict = 'good' | 'medium' | 'bad';
+/** What the Quality Reader said of an item (harness.quality.ts). `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue in it. */
+export interface QualityWord { verdict: ReadVerdict; reasons: string[]; right: number | null; doubt: string; why: string; at: string }
 export interface ShelfItem {
   id: string;
   title: string;
@@ -48,10 +55,14 @@ export interface ShelfItem {
   note: string;
   /** What the team said about it (harness.marks.ts), once read. */
   marks?: Array<{ mark: 'good' | 'bad'; reasons: string[]; note: string; by: string; at: string; mine: boolean }>;
+  quality?: QualityWord;
+  /** The list it belongs to, where it is shown in another one. */
+  shelf?: string;
 }
 export interface ShelfPage { total: number; items: ShelfItem[] }
-export interface ShelfQuery { group?: string; q?: string; page: number }
+export interface ShelfQuery { group?: string; q?: string; page: number; /** These alone, a page of them at most: how something that was read reads now. Lists kept in a table know them; days do not. */ ids?: readonly string[] }
 export const SHELF_PAGE = 30;
+const only = (column: ReturnType<typeof sql>, ids: readonly string[] | undefined) => (ids ? sql`AND ${column} = ANY(${[...ids]}::text[])` : sql``);
 
 const right = (text: string) => ({ text, mark: 'right' as const });
 const wrong = (text: string) => ({ text, mark: 'wrong' as const });
@@ -178,7 +189,7 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
     })),
   };
 }
-const words = (q: string | undefined) => (q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``);
+const words = (q: string | undefined, ids?: readonly string[]) => sql`${q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``} ${ids ? sql`AND q.id = ANY(${[...ids]}::uuid[])` : sql``}`;
 
 const bank: ShelfDef = {
   title: 'Questions', group: ['category', 'categories'], item: ['question', 'questions'], search: true, groupIs: ID,
@@ -191,7 +202,7 @@ const bank: ShelfDef = {
        WHERE q.status = 'published' AND q.type = 'mcq_single' GROUP BY 1, 2, 3, 4`;
     return groupsOf(rows.map((r) => ({ ...r, note: r.active ? '' : 'Players cannot choose it' }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.type = 'mcq_single' ${group ? sql`AND q.category_id = ${group}::uuid` : sql``} ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.type = 'mcq_single' ${group ? sql`AND q.category_id = ${group}::uuid` : sql``} ${words(q, ids)}`, page),
 };
 
 const DAILY_TYPES = Object.keys(TYPE_NAMES).filter((t) => t !== 'mcq_single');
@@ -204,7 +215,7 @@ const types: ShelfDef = {
         FROM questions q WHERE q.status = 'published' AND q.type = ANY(${DAILY_TYPES}) GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: TYPE_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.type = ANY(${group ? [group] : DAILY_TYPES}) ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.type = ANY(${group ? [group] : DAILY_TYPES}) ${words(q, ids)}`, page),
 };
 
 const partner: ShelfDef = {
@@ -216,7 +227,7 @@ const partner: ShelfDef = {
         FROM partner_content_pool p JOIN questions q ON q.id = p.question_id GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: FREECROCO_GAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: (_game, { group, q, page }) => questionPage(sql`q.id IN (SELECT question_id FROM partner_content_pool WHERE active ${group ? sql`AND game_id = ${group}` : sql``}) ${words(q)}`, page),
+  items: (_game, { group, q, page, ids }) => questionPage(sql`q.id IN (SELECT question_id FROM partner_content_pool WHERE active ${group ? sql`AND game_id = ${group}` : sql``}) ${words(q, ids)}`, page),
 };
 
 const refused: ShelfDef = {
@@ -260,10 +271,10 @@ const kickoff: ShelfDef = {
         FROM room_pool WHERE game = 'zone_match' GROUP BY 1, 3`;
     return groupsOf(rows).map((g) => (g.key ? g : { ...g, key: 'none', name: 'No category', note: 'Left from before they had one, never asked' })).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
-       WHERE game = 'zone_match' ${group === 'none' ? sql`AND payload -> 'category' ->> 'id' IS NULL` : group ? sql`AND payload -> 'category' ->> 'id' = ${group}` : sql``}
+       WHERE game = 'zone_match' ${only(sql`item_id`, ids)} ${group === 'none' ? sql`AND payload -> 'category' ->> 'id' IS NULL` : group ? sql`AND payload -> 'category' ->> 'id' = ${group}` : sql``}
          ${q ? sql`AND payload -> 'prompt' ->> 'en' ILIKE ${like(q)}` : sql``}
        ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: rows.map(kickoffItem) };
@@ -281,7 +292,7 @@ export function kickoffItem(r: Pick<PoolRow, 'item_id' | 'difficulty' | 'enabled
   };
 }
 
-const ROOM_KINDS: Readonly<Record<string, string>> = { fee: 'Transfer fees', value: 'Market values', attendance: 'Attendances', goals: 'Goals', height: 'Heights' };
+const ROOM_KINDS: Readonly<Record<string, string>> = { fee: 'Transfer fees', value: 'Market values', attendance: 'Attendances', goals: 'Goals', height: 'Heights', apps: 'Matches played', year: 'Years', points: 'Points', count: 'Other numbers' };
 const languageName = (code: string) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
 
 /** How a set from the friends' pool is wrapped so the reader of the same game's days can read it. */
@@ -305,25 +316,26 @@ function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
 /** A page of stored sets. The names of all of them are read at once, one read per directory. */
 async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   const readings = rows.map(readingOf);
+  const placeOf = (payload: J) => { const from = directoryOf(payload); return `${from.kind}|${from.release}`; };
   const wanted = new Map<string, { kind: string; release: string; ids: string[] }>();
   for (const x of readings) {
     if (!x?.reader.entities) continue;
-    const from = directoryOf(x.payload);
-    const key = `${from.kind}|${from.release}`;
-    wanted.set(key, { ...from, ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
+    const key = placeOf(x.payload);
+    wanted.set(key, { ...directoryOf(x.payload), ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
   }
-  const names = new Map<string, string>();
-  for (const { ids, ...from } of wanted.values()) for (const [id, name] of await entityNames(from, ids)) names.set(id, name);
-  return rows.map((r, i) => poolItem(r, readings[i]!, names));
+  // Kept apart: one id can be another man in another release.
+  const names = new Map<string, Map<string, string>>();
+  for (const [key, { ids, ...from }] of wanted) names.set(key, await entityNames(from, ids));
+  return rows.map((r, i) => { const x = readings[i] ?? null; return poolItem(r, x, x ? names.get(placeOf(x.payload)) : undefined); });
 }
 
 /** Pure: one stored set, read by the reader of the same game's days. */
 export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string, string> = new Map()): ShelfItem {
   const p = obj(r.payload);
   const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : 'Switched off' };
-  if (r.game === 'aproximado') return { ...base, title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
+  if (r.game === 'aproximado') return { ...base, ...(r.tags?.includes('kick-off') ? { madeBy: 'Taken from Kick Off' } : {}), title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
-  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => str(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
+  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };
   const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
   const [first, ...rest] = sections;
@@ -349,18 +361,18 @@ const room: ShelfDef = {
     const name = (k: string) => (game === 'aproximado' ? (ROOM_KINDS[k] ?? k) : game === 'codenames' ? languageName(k) : k);
     return groupsOf(rows.map((r) => ({ ...r, name: name(r.key ?? '') }))).sort(byStock);
   },
-  items: async (game, { group, page }) => {
+  items: async (game, { group, page, ids }) => {
     // Codenames had picture cards before its words: those have no language and are not words.
     const all = game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``;
     const where = !group ? all : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
-       WHERE game = ${roomGame(game)} ${where} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+       WHERE game = ${roomGame(game)} ${where} ${only(sql`game || ':' || item_id`, ids)} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },
 };
 
-const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Football Clues', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
+const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Who Am I?', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
 const duel: ShelfDef = {
   title: 'Rounds for friend duels', group: ['game', 'games'], item: ['round', 'rounds'],
   groups: async (game) => {
@@ -371,11 +383,11 @@ const duel: ShelfDef = {
         FROM duel_pool WHERE ${own ? sql`game = ${game}` : sql`true`} GROUP BY 1, 3`;
     return groupsOf(rows.map((r) => ({ ...r, name: DUEL_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: async (game, { group, page }) => {
+  items: async (game, { group, page, ids }) => {
     const own = game !== 'duels';
     const rows = await sql<PoolRow[]>`
       SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, count(*) OVER ()::int AS total FROM duel_pool
-       WHERE ${own ? sql`game = ${game}` : sql`true`} ${group ? (own ? sql`AND difficulty = ${group}` : sql`AND game = ${group}`) : sql``}
+       WHERE ${own ? sql`game = ${game}` : sql`true`} ${group ? (own ? sql`AND difficulty = ${group}` : sql`AND game = ${group}`) : sql``} ${only(sql`game || ':' || item_id`, ids)}
        ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },
@@ -403,7 +415,11 @@ const days: ShelfDef = {
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)) };
+    const daily = DAILY_GAMES.find((d) => d.key === game);
+    // The day itself matters more than what the judge said of it.
+    const said = daily ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
+    // A board is judged as a whole; its word stands at the first group.
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
   },
 };
 
@@ -466,10 +482,10 @@ const sky: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM sky_shot_questions GROUP BY 1`;
     return groupsOf(rows.map((r) => ({ ...r, name: SKY_KINDS[r.key ?? ''] ?? r.key }))).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<Array<{ id: string; status: string; source: string; content: unknown; note: string | null; created_at: Date; total: number }>>`
       SELECT id, status, source, content, note, created_at, count(*) OVER ()::int AS total FROM sky_shot_questions
-       WHERE true ${group ? sql`AND coalesce(content ->> 'kind', 'other') = ${group}` : sql``} ${q ? sql`AND content -> 'question' ->> 'en' ILIKE ${like(q)}` : sql``}
+       WHERE true ${only(sql`id::text`, ids)} ${group ? sql`AND coalesce(content ->> 'kind', 'other') = ${group}` : sql``} ${q ? sql`AND content -> 'question' ->> 'en' ILIKE ${like(q)}` : sql``}
        ORDER BY created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
@@ -485,19 +501,55 @@ const sky: ShelfDef = {
   },
 };
 
+const euros = (v: string): string => (Number(v) < 1_000_000 ? `€${Math.round(Number(v) / 1_000).toLocaleString('en-US')},000` : `€${Math.round(Number(v) / 100_000) / 10} million`);
+/** What players bid on in Auction: footballers by name, in packs. Their figures are worked out from our records. */
+const packs: ShelfDef = {
+  title: 'Packs', group: ['pack', 'packs'], item: ['footballer', 'footballers'], search: true,
+  groups: async () => {
+    const rows = await sql<CountRow[]>`
+      SELECT p.slug AS key, p.title ->> 'en' AS name, coalesce(c.position_group, f.position_group) AS split, count(c.*) FILTER (WHERE p.status = 'active')::int AS live, count(c.*) FILTER (WHERE p.status <> 'active')::int AS off,
+             count(*) FILTER (WHERE c.created_at > now() - interval '14 days')::int AS fresh, max(c.created_at) AS last,
+             coalesce('For players ' || nullif(concat_ws(' or ', CASE WHEN cardinality(p.audience_countries) > 0 THEN 'in ' || array_to_string(p.audience_countries, ', ') END,
+                                                          CASE WHEN cardinality(p.audience_languages) > 0 THEN 'who read ' || array_to_string(p.audience_languages, ', ') END), ''), '') AS note
+        FROM auction_packs p JOIN auction_pack_cards c ON c.pack_id = p.id JOIN football_players f ON f.id = c.football_player_id GROUP BY p.id, 3 ORDER BY p.sort_order, p.slug`;
+    return groupsOf(rows.map((r) => ({ ...r, split: r.split && (POSITIONS[r.split] ?? r.split) })));
+  },
+  // One row for a footballer, whatever the number of packs he is in.
+  items: async (_game, { group, q, page, ids }) => {
+    const rows = await sql<Array<{ id: string; name: string; packs: string[]; live: boolean; lines: string[] | null; club: string | null; nation: string | null; now_eur: string | null; best_eur: string | null; rating: number | null; prime: number | null; made_at: Date; total: number }>>`
+      SELECT f.id, f.name, array_agg(p.title ->> 'en' ORDER BY p.sort_order, p.slug) AS packs, bool_or(p.status = 'active') AS live, array_agg(DISTINCT coalesce(c.position_group, f.position_group)) FILTER (WHERE coalesce(c.position_group, f.position_group) IS NOT NULL) AS lines, f.current_club AS club, f.nationality AS nation,
+             nullif(f.current_value_eur, 0) AS now_eur, nullif(greatest(f.peak_value_eur, f.current_value_eur), 0) AS best_eur, f.auction_rating AS rating, f.auction_prime_rating AS prime, max(c.created_at) AS made_at, count(*) OVER ()::int AS total
+        FROM football_players f JOIN auction_pack_cards c ON c.football_player_id = f.id JOIN auction_packs p ON p.id = c.pack_id
+       WHERE true ${only(sql`f.id::text`, ids)} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
+       GROUP BY f.id ${group ? sql`HAVING bool_or(p.slug = ${group})` : sql``}
+       ORDER BY f.current_value_eur DESC NULLS LAST, f.name, f.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => ({
+        id: r.id, title: r.name,
+        lines: [
+          [(r.lines ?? []).map((l) => POSITIONS[l] ?? l).join(' or '), r.club ?? '', r.nation ?? ''].filter(Boolean).join(', '),
+          [r.club && r.now_eur && `Worth ${euros(r.now_eur)} now`, r.best_eur && (!r.club || r.best_eur !== r.now_eur) && `${euros(r.best_eur)} at his best`, r.rating !== null && `rating ${r.rating}`, r.prime !== null && `rating at his best ${r.prime}`].filter(Boolean).join(', '),
+        ].filter(Boolean).map(plain),
+        tags: r.packs, missing: [], madeBy: 'Code, from our records', madeAt: iso(r.made_at), live: r.live, sources: [], note: '',
+      })),
+    };
+  },
+};
+
 const cards: ShelfDef = {
-  title: 'Footballer cards', group: ['level', 'levels'], item: ['card', 'cards'], search: true,
+  title: 'Clue cards (older Auction)', group: ['level', 'levels'], item: ['card', 'cards'], search: true,
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT difficulty AS key, NULL AS name, NULL AS split, count(*) FILTER (WHERE status = 'published')::int AS live, count(*) FILTER (WHERE status <> 'published')::int AS off,
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM player_clue_cards WHERE locale = 'en' GROUP BY 1`;
     return groupsOf(rows).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
+  items: async (_game, { group, q, page, ids }) => {
     const rows = await sql<Array<{ id: string; name: string | null; clue_1: string; clue_2: string; clue_3: string; difficulty: string; status: string; source: string; model: string | null; urls: unknown; note: string | null; created_at: Date; total: number }>>`
       SELECT c.id, f.name, c.clue_1, c.clue_2, c.clue_3, c.difficulty, c.status, c.source, c.generation_model AS model, c.evidence #> '{verification,source_urls}' AS urls, c.rejection_reason AS note, c.created_at, count(*) OVER ()::int AS total
         FROM player_clue_cards c LEFT JOIN football_players f ON f.id = c.football_player_id
-       WHERE c.locale = 'en' ${group ? sql`AND c.difficulty = ${group}` : sql``} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
+       WHERE c.locale = 'en' ${only(sql`c.id::text`, ids)} ${group ? sql`AND c.difficulty = ${group}` : sql``} ${q ? sql`AND f.name ILIKE ${like(q)}` : sql``}
        ORDER BY (c.status = 'published') DESC, c.created_at DESC, c.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
@@ -519,9 +571,9 @@ const spins: ShelfDef = {
              count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM squad_spin_combos GROUP BY 1`;
     return groupsOf(rows.map((r) => ({ ...r, name: TIERS[r.key ?? ''] ?? r.key }))).sort((a, b) => Object.keys(TIERS).indexOf(a.key) - Object.keys(TIERS).indexOf(b.key));
   },
-  items: async (_game, { group, page }) => {
+  items: async (_game, { group, page, ids }) => {
     const rows = await sql<Array<{ id: string; tier: string; active: boolean; position: string; criteria: string[]; answers: string[]; n: number; created_at: Date; total: number }>>`
-      WITH l AS (SELECT c.*, count(*) OVER ()::int AS total FROM squad_spin_combos c WHERE ${group ? sql`tier = ${group}` : sql`true`} ORDER BY id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE})
+      WITH l AS (SELECT c.*, count(*) OVER ()::int AS total FROM squad_spin_combos c WHERE ${group ? sql`tier = ${group}` : sql`true`} ${only(sql`c.id::text`, ids)} ORDER BY id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE})
       SELECT l.id, l.tier, l.active, l.position_group AS position, l.n_answers AS n, l.created_at, l.total,
              ARRAY(SELECT k.label_en FROM unnest(ARRAY[l.club_id, l.nation_id] || l.extra_ids) WITH ORDINALITY u(id, o) JOIN squad_spin_criteria k ON k.id = u.id ORDER BY u.o) AS criteria,
              ARRAY(SELECT p.name_en FROM squad_spin_players p WHERE p.id = ANY(l.answer_ids) ORDER BY p.peak_value_eur DESC NULLS LAST) AS answers
@@ -544,10 +596,10 @@ const goals: ShelfDef = {
              count(*) FILTER (WHERE status <> 'published')::int AS off, count(*) FILTER (WHERE created_at > now() - interval '14 days')::int AS fresh, max(created_at) AS last FROM goal_choreographies GROUP BY 1, 2, 3`;
     return groupsOf(rows).sort(byStock);
   },
-  items: async (_game, { group, page }) => {
+  items: async (_game, { group, page, ids }) => {
     const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; total: number }>>`
       SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, count(*) OVER ()::int AS total FROM goal_choreographies
-       WHERE ${group ? sql`status = ${group}` : sql`true`} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+       WHERE ${group ? sql`status = ${group}` : sql`true`} ${only(sql`id::text`, ids)} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
@@ -614,6 +666,40 @@ const boards: ShelfDef = {
   },
 };
 
+// ── what the Quality Reader said, across all lists of a game ──
+
+const SAID: ReadonlyArray<[string, string, string]> = [
+  ['doubt', 'Looks untrue', 'Somebody has to check it: the reader can be wrong'], ['bad', 'Weak', ''], ['medium', 'So-so', ''], ['good', 'Good', ''],
+];
+const homeOf = (game: string) => SAME_AS[game] ?? game;
+const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND doubt <> ''` : group ? sql`AND verdict = ${group}` : sql``);
+const judged: ShelfDef = {
+  title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
+  groups: async (game) => {
+    // Without this list the game's page still opens.
+    const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
+      SELECT k.key, count(*)::int AS n, max(read_at) AS last
+        FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} AND NOT gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
+    const by = new Map(rows.map((r) => [r.key, r]));
+    return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
+  },
+  items: async (game, { group, q, page }) => {
+    const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
+      SELECT shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
+       WHERE game = ${homeOf(game)} AND NOT gone ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
+       ORDER BY read_at DESC, shelf, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => ({
+        // Where it is asked: its day, its category or its kind.
+        tags: [...new Set([r.shelf === 'days' ? dayText(r.item_id.slice(0, 10)) : r.item_group, ...r.tags])].filter(Boolean),
+        id: r.item_id, shelf: r.shelf, title: r.title, lines: r.lines, missing: [], madeBy: r.made_by, madeAt: null, live: true, sources: [], note: '',
+        quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() },
+      })),
+    };
+  },
+};
+
 /** A pool two very different games share has its own words for each. */
 const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>> = {
   'aproximado:room': { title: 'Number questions', group: ['kind', 'kinds'], item: ['question', 'questions'] },
@@ -622,7 +708,64 @@ const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>
 };
 export const shelfWords = (game: string, key: ShelfKey): Pick<ShelfDef, 'title' | 'group' | 'item'> => WORDS[`${game}:${key}`] ?? (game !== 'duels' && key === 'duel' ? { ...SHELVES.duel, group: ['level', 'levels'] } : SHELVES[key]);
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, cards, spins, goals, show, boards } as const satisfies Record<string, ShelfDef>;
+/** The ways a script counts a Top 10 list (harness.top_lists.family), as HQ names them. */
+const LIST_KINDS: Readonly<Record<string, string>> = {
+  'season-scorers': 'Top scorers of a season', 'big-five-scorers': 'Top scorers of the five big leagues', 'window-scorers': 'Most goals over the years', 'window-apps': 'Most matches over the years',
+  'club-scorers': "A club's top scorers", 'club-apps': 'Most matches for a club', 'country-scorers': 'Most goals from one country', 'country-apps': 'Most matches from one country', countries: 'Countries by goals',
+  'best-season': 'Best scoring seasons', 'hat-tricks': 'Hat-tricks', penalties: 'Penalties', 'from-the-bench': 'Goals as a substitute', 'last-minute': 'Last-minute goals', young: 'Goals before 21', teenagers: 'Goals by teenagers',
+  veterans: 'Goals after 35', against: 'Goals against one club', 'clean-sheets': 'Clean sheets', knockout: 'Goals in knockout rounds', table: 'Final tables', 'clubs-window': 'Clubs over the years', coaches: 'Coaches',
+};
+/** Why a waiting list can no longer be given to a day. */
+const NOT_FREE = { 'taken out': 'Taken out', bad: 'The team called it bad', 'turned down': 'The Day Judge turned it down', used: 'Used already', 'in a room': 'Shares four or more names with a room list, which would give the day away', 'like a day': 'Nearly the same ten as another day' } as const;
+interface WaitingRow { id: string; family: string; tier: string; created_at: Date; state: keyof typeof NOT_FREE | 'free' }
+/** Every list and where it stands, the free ones first. */
+async function waitingRows(): Promise<WaitingRow[]> {
+  const rows = await sql<Array<Omit<WaitingRow, 'state'> & { off: boolean; bad: boolean; eids: string[] }>>`
+    SELECT l.topic_key AS id, l.family, l.list->>'tier' AS tier, l.created_at, l.off_at IS NOT NULL AS off, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(l.list->'slots') AS s) AS eids,
+           EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
+      FROM harness.top_lists l ORDER BY l.topic_key`;
+  const stands = standingOf(await usedLists(sql));
+  const down = await turnedDown(sql, 'tenable', TOP_TEN);
+  const out = rows.map(({ off, bad, eids, ...r }): WaitingRow => { const at = stands(r.id, eids); return { ...r, state: at === 'used' ? at : off ? 'taken out' : bad ? 'bad' : down.has(r.id) ? 'turned down' : at }; });
+  return [...out.filter((r) => r.state === 'free'), ...out.filter((r) => r.state !== 'free')];
+}
+const waiting: ShelfDef = {
+  title: 'Lists waiting for a day', group: ['kind', 'kinds'], item: ['list', 'lists'],
+  groups: async () => {
+    const fortnight = Date.now() - 14 * 86_400_000;
+    const counts = new Map<string, CountRow>();
+    for (const r of await waitingRows()) {
+      const at = `${r.family}|${r.tier}`;
+      const c = counts.get(at) ?? { key: r.family, name: LIST_KINDS[r.family] ?? r.family, split: r.tier, live: 0, off: 0, fresh: 0, last: r.created_at };
+      const free = r.state === 'free' ? 1 : 0;
+      counts.set(at, { ...c, live: c.live + free, off: c.off + 1 - free, fresh: c.fresh + (r.created_at.getTime() > fortnight ? 1 : 0), last: c.last && c.last > r.created_at ? c.last : r.created_at });
+    }
+    return groupsOf([...counts.values()]).sort(byStock);
+  },
+  items: async (_game, { group, page, ids }) => {
+    const all = (await waitingRows()).filter((r) => (!group || r.family === group) && (!ids || ids.includes(r.id)));
+    const state = new Map(all.slice(page * SHELF_PAGE, (page + 1) * SHELF_PAGE).map((r) => [r.id, r.state]));
+    const rows = await sql<Array<{ id: string; list: TopList['list']; said: string; finds: number | null; used: string | null; created_at: Date }>>`
+      SELECT l.topic_key AS id, l.list, l.said, l.finds, l.created_at, (SELECT CASE WHEN count(*) > 0 THEN coalesce(min(t.day)::text, 'a room') END FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) AS used
+        FROM harness.top_lists l WHERE l.topic_key = ANY(${sql.array([...state.keys()])}::text[]) ORDER BY array_position(${sql.array([...state.keys()])}::text[], l.topic_key)`;
+    const release = rows.length ? await releasesInUse(sql) : new Map<string, string>();
+    const names = new Map<string, string>();
+    for (const kind of new Set(rows.map((r) => r.list.kind))) {
+      const found = await entityNames({ kind, release: release.get(kind) ?? '' }, rows.filter((r) => r.list.kind === kind).flatMap((r) => r.list.slots.map((s) => s.eid)));
+      for (const [id, name] of found) names.set(id, name);
+    }
+    return {
+      total: all.length,
+      items: rows.map((r) => ({
+        id: r.id, title: en(r.list.title), lines: r.list.slots.map((s, i) => right(`${i + 1}. ${names.get(s.eid) ?? '?'} ${s.figure.value}`)), tags: [r.list.tier, ...(r.finds === null ? [] : [`a fan finds ${r.finds} of 10`])],
+        missing: missingIn(r.list.title), madeBy: 'A script, from match records; read by an AI editor', madeAt: iso(r.created_at), live: state.get(r.id) === 'free', sources: [],
+        note: ((s) => (r.used ? (r.used === 'a room' ? 'Used in a room' : `Used on ${dayText(r.used)}`) : !s || s === 'free' ? r.said : NOT_FREE[s]))(state.get(r.id)),
+      })),
+    };
+  },
+};
+
+export const SHELVES = { bank, refused, types, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
@@ -630,7 +773,7 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   ranked: ['bank', 'refused'], friendly: ['bank', 'refused'], 'party-quiz': ['bank', 'refused'], 'free-kicks': ['bank', 'refused'], 'weekend-league': ['bank', 'refused'],
   'daily-challenges': ['types'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
-  tenable: ['days', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
+  tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
-  'football-grid': ['boards'], auction: ['cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
+  'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

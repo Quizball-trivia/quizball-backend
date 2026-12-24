@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
-import { decide, fromBank, judge, judgeWithEvidence, letsIn, needsPicture, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { decide, fromBank, judge, judgeWithEvidence, letsIn, needsPicture, optionOrder, reasonOf, askedBefore, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
 import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -197,8 +197,8 @@ describe('the daily check of questions', () => {
     expect(fromBank({ ...bank(), prompt: { en: 'Only English?' } }, category)).toBeNull();
   });
   it('recognises the same question in other words', () => {
-    expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who won the Lunar Cup in 3010?')).toBe(true);
-    expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who scored first in the Mars derby?')).toBe(false);
+    expect(askedBefore([{ en: 'Which club won the Lunar Cup in 3010?' }]).has({ en: 'Who won the Lunar Cup in 3010?' })).toBe(true);
+    expect(askedBefore([{ en: 'Which club won the Lunar Cup in 3010?' }]).has({ en: 'Who scored first in the Mars derby?' })).toBe(false);
   });
 });
 

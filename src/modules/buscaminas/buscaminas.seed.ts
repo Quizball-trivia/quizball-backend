@@ -216,9 +216,10 @@ export async function seedDays(
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '60s'`;
     await tx`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
-    // One seed at a time (gameplay's FOR SHARE row locks do not conflict with this table lock).
-    await tx`LOCK TABLE buscaminas_days IN SHARE ROW EXCLUSIVE MODE`;
+    // One seed at a time, HQ's own day maker included: it takes this lock first too, then writes the table.
     await tx`SELECT pg_advisory_xact_lock(hashtext(${BUSCAMINAS_CONTENT_LOCK}))`;
+    // Gameplay's FOR SHARE row locks do not conflict with this table lock.
+    await tx`LOCK TABLE buscaminas_days IN SHARE ROW EXCLUSIVE MODE`;
     const storedRows = await tx<Array<Omit<BuscaminasDayRow, 'contentVersion'> & { contentVersion: string }>>`
       SELECT day::text AS day, number, content_version AS "contentVersion", board, answers FROM buscaminas_days
     `;

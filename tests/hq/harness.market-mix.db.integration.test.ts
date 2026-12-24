@@ -41,10 +41,13 @@ describe.skipIf(!url)('what each country sees, stored', () => {
   });
 
   it('stores a level, changes it, and normal is nothing stored', async () => {
+    // More categories than a match offers: with fewer, even one that is never wanted fills a place.
+    const known = catalog.value as { categories: object[] };
+    known.categories.push(...Array.from({ length: 20 }, (_, i) => ({ id: randomUUID(), name: { en: `Comet League ${i}` }, questions: 40 })));
     expect((await marketMix.set({ market: 'ar', categoryIds: [moon, star], level: 'more' }, 'u')).set).toHaveLength(2);
     const view = await marketMix.set({ market: 'ar', categoryIds: [moon], level: 'never' }, 'u');
     expect(view.set.find((s) => s.categoryId === moon)).toMatchObject({ market: 'ar', level: 'never', by: 'Tester' });
-    expect(view.chance.ar[moon]).toBeGreaterThanOrEqual(0);
+    expect(view.chance.ar[moon]).toBe(0);
     await marketMix.set({ market: 'ar', categoryIds: [moon, star], level: 'normal' }, 'u');
     expect(await db.sql`SELECT 1 FROM market_mix`).toHaveLength(0);
     expect(note).toHaveBeenCalledTimes(3);

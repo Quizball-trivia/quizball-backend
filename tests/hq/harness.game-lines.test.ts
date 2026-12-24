@@ -4,7 +4,7 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, SHELVES, questionLines } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -25,6 +25,11 @@ describe('each game', () => {
   it('has a list to open for every game that is drawn', () => {
     expect(Object.keys(ROUTES).filter((g) => !GAME_SHELVES[g]?.length)).toEqual([]);
     for (const keys of Object.values(GAME_SHELVES)) for (const k of keys) expect(SHELVES[k]).toBeDefined();
+  });
+
+  it('shows the answers of a round whose names are written per language', () => {
+    const row = { game: 'ultimo', item_id: 'u-1', difficulty: 'easy', enabled: true, created_at: now, payload: { title: { en: 'Moons of Vexor' }, hint: { en: 'Any size' }, answers: [{ id: 'a', display: { en: 'Pell' } }, { id: 'b', display: { en: 'Dru' } }] } };
+    expect(poolItem(row as never, null).lines).toEqual([{ text: 'Any size', mark: null }, { text: 'Pell, Dru', mark: 'right' }]);
   });
 
   it('lists an ordering question from its first place, whichever way the values run', () => {
@@ -91,6 +96,17 @@ describe('each game', () => {
     expect(gameMakers('ranked', parts(false), read, now).find((m) => m.key === 'questions')).toMatchObject({ state: 'working' });
   });
 
+  it('says who makes a day: a person until the switch of the game is on, then HQ and its reader', () => {
+    const at = (game: string, on: boolean) => gameMakers(game, { flow: { games: [] }, counts: [], agents: new Map(), on: (key: string) => on && key === 'days.conexiones.store', builder: null } as never, { waiting: [], seats: new Map(), notStored: new Set() } as never, now);
+    expect(at('conexiones', false).map((m) => [m.key, m.state])).toEqual([['draw', 'off'], ['hand', 'quiet']]);
+    expect(at('conexiones', true).map((m) => [m.key, m.steps.map((s) => s.name)])).toEqual([['draw', ['Read each day']]]);
+    expect(at('conexiones', true)[0]!.steps[0]!.does).not.toBe('');
+    // A game drawn from loaded data has no reader.
+    expect(at('name-chain', true).map((m) => [m.key, m.steps])).toEqual([['draw', []]]);
+    expect(routesNow('conexiones', () => false).map((r) => r.maker)).toEqual(['hand']);
+    expect(routesNow('conexiones', () => true).map((r) => r.maker)).toEqual(['draw']);
+  });
+
   it('calls another AI a stand-in, not a newer version of the same one', () => {
     const line = MAKERS.find((m) => m.key === 'questions')!;
     const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', model, used, status: 'active' }]]), () => false, null, now).steps[0]!;
@@ -139,6 +155,16 @@ describe('snapshotCache', () => {
     await cache.get('k', async () => at(t, 2));
     await settle();
     expect((await cache.get('k', down)).v).toBe(2);
+  });
+
+  it('leaves it alone too when there has never been an answer', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    const down = vi.fn(async () => { throw new Error('db down'); });
+    for (t of [1_000, 2_000, 30_000]) await expect(cache.get('k', down)).rejects.toThrow('db down');
+    expect(down).toHaveBeenCalledTimes(1);
+    t = 31_001;
+    expect((await cache.get('k', async () => at(t, 2))).v).toBe(2);
   });
 
   it('takes the newer answer another server kept instead of asking the database again', async () => {

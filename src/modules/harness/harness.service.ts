@@ -1,4 +1,5 @@
 import { contentMap } from './harness.content-map.js';
+import { daysBeingRead } from './harness.days.judge.js';
 import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
 import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
@@ -540,7 +541,8 @@ export const harnessService = {
     if (isDrawnGame(game)) {
       const built = await drawnDays.build(game, who(me));
       contentMap.clearCache();
-      return { built, ordered: 0 };
+      // Days made from football facts are read by an agent before they are stored.
+      return { built, ordered: built.length ? 0 : await daysBeingRead(game) };
     }
     return dayBuilder.build(game, who(me));
   },

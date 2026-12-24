@@ -1,0 +1,254 @@
+import { logger } from '../../core/logger.js';
+import { sql } from '../../db/index.js';
+import { englishHash } from '../room/content-checks.js';
+import { SAME_AS } from './harness.games.js';
+import { kickoffItem, SHELF_PAGE, SHELVES, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { listedGames } from './harness.content-map.js';
+import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
+
+// The Quality Reader: an AI editor reads a part of what every game asks, every day, and says whether a fan would enjoy
+// it, why not, and what looks untrue (agent `quality-reader`, job `quality_read`; quizball-agents, src/harness/
+// quality-reader.ts). HQ shows it at the question and counts it per game. It decides nothing: a question leaves a game
+// only by a person or by the checkers of facts.
+
+export interface GameQuality {
+  read: number;
+  good: number;
+  medium: number;
+  bad: number;
+  /** Something in it looks untrue. */
+  doubts: number;
+  lastAt: string;
+  /** Why the weak ones are weak, the most common first. */
+  why: Array<{ reason: string; n: number }>;
+}
+
+const AGENT = 'quality-reader';
+const AT_ONCE = 20;
+/** What was read stays read this long, unless its text changes. */
+const AGAIN_DAYS = 180;
+/** A part of a game that had nothing new to read, or could not be read, is left alone this long. */
+const REST_HOURS = 20;
+const TITLE = 600;
+const homeOf = (game: string) => SAME_AS[game] ?? game;
+const titleOf = (s: string) => s.trim().slice(0, TITLE);
+/** Pure: all that was read of an item. With other clues, options or another right answer it is a new thing to read. */
+export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, 40).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
+/** What is asked now: fixed pieces of SQL, one per list that is kept in a table. */
+const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
+  kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
+  room: `SELECT game || ':' || item_id FROM room_pool WHERE game <> 'zone_match' AND enabled`,
+  duel: `SELECT game || ':' || item_id FROM duel_pool WHERE enabled`,
+  bank: `SELECT id::text FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+  types: `SELECT id::text FROM questions WHERE type <> 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+  partner: `SELECT p.question_id::text FROM partner_content_pool p JOIN questions q ON q.id = p.question_id AND q.status = 'published' WHERE p.active`,
+  sky: `SELECT id::text FROM sky_shot_questions WHERE status = 'ready'`,
+  cards: `SELECT id::text FROM player_clue_cards WHERE status = 'published'`,
+  spins: `SELECT id::text FROM squad_spin_combos WHERE active`,
+  goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
+};
+const KEPT_IN_TABLES = Object.keys(IN_GAME);
+/** Lists of many right answers ("61 answers: …"), which grow and change order by themselves: that is no correction. */
+const LONG_LISTS: readonly ShelfKey[] = ['sky', 'spins'];
+const answersIn = (lines: ShelfItem['lines']): number => Number(lines.find((l) => l.mark === 'right')?.text.match(/^\d+/)?.[0] ?? 0);
+/** Pure: whether an item was put right since it was read: other words, or on a long list another question or an answer less. */
+export function corrected(shelf: ShelfKey, was: Pick<ShelfItem, 'title' | 'lines'>, now: Pick<ShelfItem, 'title' | 'lines'>): boolean {
+  return LONG_LISTS.includes(shelf) ? titleOf(was.title) !== titleOf(now.title) || answersIn(now.lines) < answersIn(was.lines) : readWords(was) !== readWords(now);
+}
+const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
+
+/** Pure: how a game's questions were read, all of it. */
+export function qualityOf(rows: ReadonlyArray<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>): Map<string, GameQuality> {
+  const out = new Map<string, GameQuality & { count: Map<string, number> }>();
+  for (const r of rows) {
+    const q = out.get(r.game) ?? { read: 0, good: 0, medium: 0, bad: 0, doubts: 0, lastAt: r.last.toISOString(), why: [], count: new Map<string, number>() };
+    q.read += r.n;
+    q[r.verdict] += r.n;
+    q.doubts += r.doubts;
+    if (r.last.toISOString() > q.lastAt) q.lastAt = r.last.toISOString();
+    if (r.verdict === 'bad') for (const reason of r.reasons) q.count.set(reason, (q.count.get(reason) ?? 0) + r.n);
+    out.set(r.game, q);
+  }
+  return new Map([...out].map(([game, { count, ...q }]) => [game, { ...q, why: [...count].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n).slice(0, 5) }]));
+}
+
+/** Pure: a day whose parts are one puzzle, as one thing to read. It stands at its first part. */
+export function asOne(items: readonly ShelfItem[]): ShelfItem[] {
+  const [first, ...rest] = items;
+  if (!first) return [];
+  return [{ ...first, lines: [...first.lines, ...rest.flatMap((i) => [{ text: [i.title, i.lines.map((l) => l.text).join(', ')].filter(Boolean).join(': '), mark: null }])] }];
+}
+
+const dayOf = (id: string) => id.slice(0, id.lastIndexOf(':'));
+
+/** Pure: an item as the reader gets it. Without marks where only one answer is listed anyway. */
+export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, level = ''): string {
+  const marked = new Set(item.lines.map((l) => l.mark)).size > 1;
+  return [`${level ? `[${level}] ` : ''}${item.title.trim().slice(0, 400)}`, ...item.lines.slice(0, 30).map((l) => `${marked && l.mark === 'right' ? '*' : ''}${l.text.slice(0, 420)}`)].join('\n   ');
+}
+
+/** What is new comes first, then pages at random: every page has the same chance, and a big bank is never read to the end. */
+async function unread(place: ReadPlace): Promise<ShelfItem[]> {
+  const def: ShelfDef = SHELVES[place.shelf];
+  const groups = (await def.groups(place.game)).filter((g) => g.live > 0 && (!place.group || g.key === place.group));
+  if (groups.length === 0) return [];
+  const byDay = place.shelf === 'days' || place.shelf === 'show';
+  const today = new Date().toISOString().slice(0, 10);
+  // Days still to come are worth reading; for the rest, one page of the newest and three of any.
+  const pages: Array<{ group?: string; page: number }> = byDay
+    ? groups.filter((g) => g.key >= today).slice(0, 40).map((g) => ({ group: g.key, page: 0 }))
+    : [{ group: place.group, page: 0 }, ...Array.from({ length: 3 }, () => {
+        const g = groups[Math.floor(Math.random() * groups.length)]!;
+        return { group: g.key, page: Math.floor(Math.random() * Math.ceil(g.live / 30)) };
+      })];
+  const out = new Map<string, ShelfItem>();
+  for (const { group, page } of pages) {
+    if (out.size >= AT_ONCE) break;
+    const { items } = await def.items(place.game, { group, page });
+    const live = (place.whole ? asOne(items) : items).filter((i) => i.live && i.title);
+    if (live.length === 0) continue;
+    const known = new Map((await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines'] }>>`
+      SELECT item_id, title, lines FROM harness.quality_readings
+       WHERE game = ${homeOf(place.game)} AND shelf = ${place.shelf} AND item_id = ANY(${live.map((i) => i.id)}::text[]) AND read_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => [r.item_id, readWords(r)]));
+    for (const i of live) if (out.size < AT_ONCE && known.get(i.id) !== readWords(i)) out.set(i.id, i);
+  }
+  return [...out.values()];
+}
+
+export const qualityReader = {
+  /** Per game (games that ask the same questions share theirs): what was said of what was read. */
+  async byGame(): Promise<Map<string, GameQuality>> {
+    const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>>`
+      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings WHERE NOT gone GROUP BY 1, 2, 3`;
+    return qualityOf(rows);
+  },
+
+  /** Kick Off has a judge of its own, before a question gets in (content_quality). His word is kept with the others', so every page of HQ shows it the same way. */
+  async copyKickOff(): Promise<number> {
+    let copied = 0;
+    for (let after = ''; ;) {
+      const rows = await sql<Array<Parameters<typeof kickoffItem>[0] & { text_hash: string; verdict: ReadVerdict; reasons: string[]; models: string[]; judged_at: Date }>>`
+        SELECT p.item_id, p.difficulty, p.enabled, p.payload, p.created_at, q.text_hash, q.verdict, q.reasons, q.models, q.judged_at
+          FROM content_quality q JOIN room_pool p ON p.game = q.game AND p.item_id = q.item_id AND p.enabled
+          LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = q.item_id
+         WHERE q.game = 'zone_match' AND q.item_id > ${after} AND (r.item_id IS NULL OR r.read_at < date_trunc('milliseconds', q.judged_at)) ORDER BY q.item_id LIMIT 300`;
+      // His word is about one wording: a question reworded since counts as not judged.
+      const said = rows.filter((r) => englishHash(r.payload as Record<string, unknown>) === r.text_hash).map((r) => {
+        const item = kickoffItem(r);
+        return { item_id: item.id, item_group: item.tags[item.tags.length - 1] ?? '', title: titleOf(item.title), lines: item.lines, tags: item.tags, made_by: item.madeBy.slice(0, 160), verdict: r.verdict, reasons: r.reasons, model: r.models.join(', ').slice(0, 80), read_at: r.judged_at };
+      });
+      if (said.length) await sql`
+        INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, model, read_at)
+        SELECT 'zone-match', 'kickoff', s.* FROM jsonb_to_recordset(${sql.json(said as never)}::jsonb) AS s(item_id text, item_group text, title text, lines jsonb, tags text[], made_by text, verdict text, reasons text[], model text, read_at timestamptz)
+        ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
+          verdict = excluded.verdict, reasons = excluded.reasons, right_share = NULL, doubt = '', why = '', model = excluded.model, read_at = excluded.read_at, gone = false`;
+      copied += said.length;
+      if (rows.length < 300) return copied;
+      after = rows[rows.length - 1]!.item_id;
+    }
+  },
+
+  /** What left a game is not counted there any more, and is again if it comes back. Days are left alone: a played day was asked. */
+  async markGone(): Promise<number> {
+    let changed = 0;
+    for (const [shelf, live] of Object.entries(IN_GAME)) {
+      changed += (await sql.unsafe(`
+        WITH live AS MATERIALIZED (${live}), now AS (SELECT q.game, q.item_id, q.item_id NOT IN (SELECT * FROM live) AS gone FROM harness.quality_readings q WHERE q.shelf = $1)
+        UPDATE harness.quality_readings q SET gone = n.gone FROM now n WHERE q.shelf = $1 AND q.game = n.game AND q.item_id = n.item_id AND q.gone <> n.gone`, [shelf])).count;
+    }
+    return changed;
+  },
+
+  /**
+   * What was called weak or untrue and has been corrected since: that word was about words nobody is asked any more, so
+   * it goes, and the question is new to the reader. (A good one that changed is found when its page is read.)
+   */
+  async dropOld(): Promise<number> {
+    let dropped = 0;
+    const rows = await sql<Array<{ game: string; shelf: ShelfKey; item_id: string; title: string; lines: ShelfItem['lines']; read_at: string }>>`
+      SELECT game, shelf, item_id, title, lines, read_at::text AS read_at FROM harness.quality_readings WHERE NOT gone AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
+    for (let i = 0; i < rows.length;) {
+      const { game, shelf } = rows[i]!;
+      const part = rows.slice(i, i + SHELF_PAGE).filter((r) => r.game === game && r.shelf === shelf);
+      i += part.length;
+      const def: ShelfDef = SHELVES[shelf];
+      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, x]));
+      const old = part.filter((r) => now.has(r.item_id) && corrected(shelf, r, now.get(r.item_id)!));
+      // One read again in the meantime stays.
+      if (old.length) dropped += (await sql`
+        DELETE FROM harness.quality_readings q USING unnest(${old.map((r) => r.item_id)}::text[], ${old.map((r) => r.read_at)}::text[]) AS o(item_id, read_at)
+         WHERE q.game = ${game} AND q.shelf = ${shelf} AND q.item_id = o.item_id AND q.read_at = o.read_at::timestamptz`).count;
+    }
+    return dropped;
+  },
+
+  /** The page with the reader's word at each item it has read as it is now. Without it the page still opens. */
+  async onPage<P extends ShelfPage>(game: string, shelf: string, page: P): Promise<P> {
+    if (page.items.length === 0 || shelf === 'judged') return page;
+    try {
+      const rows = await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines']; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date }>>`
+        SELECT item_id, title, lines, verdict, reasons, right_share, doubt, why, read_at FROM harness.quality_readings
+         WHERE game = ANY(${[...new Set([homeOf(game), ...(shelf === 'duel' ? ['duels'] : [])])]}::text[]) AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
+      const by = new Map(rows.map((r) => [r.item_id, r]));
+      const whole = READ_PLACES.some((p) => p.whole && p.game === homeOf(game) && p.shelf === shelf);
+      return { ...page, items: page.items.map((i) => {
+        const r = by.get(i.id);
+        // Where a day is one puzzle, all its parts were read as one.
+        const now = r && whole ? asOne(page.items.filter((x) => dayOf(x.id) === dayOf(i.id)))[0]! : i;
+        return r && readWords(r) === readWords(now) ? { ...i, quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() } satisfies QualityWord } : i;
+      }) };
+    } catch (error) {
+      logger.warn({ err: error, game, shelf }, 'Quality readings unavailable');
+      return page;
+    }
+  },
+
+  /** Gives the reader its next twenty, from the part of a game that has waited longest. */
+  async runDue(): Promise<string | null> {
+    await qualityReader.copyKickOff().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: the word on Kick Off could not be copied'));
+    if (Date.now() - lookedForGone > REST_HOURS * 3_600_000) {
+      lookedForGone = Date.now();
+      await qualityReader.markGone().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what left the games'));
+      await qualityReader.dropOld().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what was corrected'));
+    }
+    const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
+      SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;
+    if (!rules?.on) return null;
+    const asked = await sql<Array<{ place: string; at: Date; open: boolean }>>`
+      SELECT input ->> 'place' AS place, max(created_at) AS at, bool_or(status IN ('queued', 'running')) AS open FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '60 days' GROUP BY 1`;
+    // One at a time: a reader without a free account must not pile up work.
+    if (asked.some((a) => a.open)) return null;
+    const [today] = await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '24 hours'`;
+    if (today!.n >= rules.perDay) return null;
+    for (const place of nextPlaces(asked, new Set(listedGames().map((g) => g.key)), Date.now()).slice(0, TRIES)) {
+      const items = await unread(place).catch((error: unknown) => { logger.warn({ err: error, place: placeKey(place) }, 'Quality Reader: this part of a game could not be read'); return []; });
+      if (items.length === 0) { rested.set(placeKey(place), Date.now()); continue; }
+      const said = await sql.begin(async (t) => {
+        const tx = t as unknown as typeof sql;
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_quality_read'))`;
+        // Another server may have been first.
+        const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.jobs WHERE kind = 'quality_read' AND (status IN ('queued', 'running') OR created_at > now() - interval '5 minutes')) AS yes`;
+        if (open!.yes) return null;
+        await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('quality_read', ${AGENT}, 6, 1, ${tx.json({
+          place: placeKey(place), game: homeOf(place.game), shelf: place.shelf, name: place.name, about: place.about,
+          items: items.map((i) => ({ id: i.id, group: i.tags[i.tags.length - 1] ?? '', title: titleOf(i.title), lines: i.lines.slice(0, 40), tags: i.tags.slice(0, 20), madeBy: i.madeBy.slice(0, 160), text: readText(i) })),
+        } as never)})`;
+        return `${place.name}: ${items.length} given to the Quality Reader`;
+      });
+      return said as string | null;
+    }
+    return null;
+  },
+};
+
+const TRIES = 4;
+let lookedForGone = 0;
+/** Parts that had nothing to read, on this server: looked at again after a rest. */
+const rested = new Map<string, number>();
+
+/** Pure: the parts of open games in the order they are read: never read first, then the longest ago. */
+export function nextPlaces(asked: ReadonlyArray<{ place: string; at: Date }>, open: ReadonlySet<string>, now: number, rests: ReadonlyMap<string, number> = rested): ReadPlace[] {
+  const at = new Map(asked.map((a) => [a.place, a.at.getTime()]));
+  return READ_PLACES.filter((p) => open.has(p.game) && now - Math.max(rests.get(placeKey(p)) ?? 0, at.get(placeKey(p)) ?? 0) >= REST_HOURS * 3_600_000)
+    .sort((a, b) => (at.get(placeKey(a)) ?? 0) - (at.get(placeKey(b)) ?? 0));
+}

@@ -1,14 +1,17 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
 import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
-import { GAMES, type GameGroup, type GameState } from './harness.games.js';
+import { GAMES, SAME_AS, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
+import { qualityReader, type GameQuality } from './harness.quality.js';
+import { READ_PLACES } from './harness.quality-rules.js';
 import { gameRecipe, STEP_WORDS, type GameRecipe } from './harness.recipes.js';
-import { DAILY_GAMES } from './harness.runway.js';
+import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // HQ → Content → Live map → Each game: for every game, who makes what it asks, whether that is running or stuck and
 // why, how much was made lately, and everything there is, by category or kind, with the right answers.
@@ -50,6 +53,10 @@ export interface GameLine {
   storedThrough: string | null;
   /** It plays the same questions as this game. */
   sameAs: string | null;
+  /** What the Quality Reader said of what it has read of this game. Null: nothing read. */
+  quality: GameQuality | null;
+  /** The Quality Reader reads this game. */
+  qualityRead: boolean;
 }
 export interface GameLines { at: string; paused: boolean; games: GameLine[] }
 
@@ -69,9 +76,6 @@ const DAY_MS = 86_400_000;
 /** Content nobody makes by itself needs more warning than content that refills. */
 export const SHORT_DAYS = { machine: 7, hand: 14 } as const;
 const FULL_DAYS = 60;
-
-/** Games that play the same questions: opened once, named by the other. */
-export const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };
 
 // ── what is waiting and why ──
 
@@ -154,7 +158,7 @@ interface Counted { stock: number; groups: number; last: string | null; byDay: M
 /** Where the count of a game is kept. A calendar game is counted in days. */
 const COUNT_KEY: Readonly<Record<string, string>> = {
   ranked: 'bank', friendly: 'bank', 'party-quiz': 'bank', 'free-kicks': 'bank', 'weekend-league': 'bank', 'daily-challenges': 'types', 'partner-games': 'partner', 'zone-match': 'room:zone_match',
-  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'cards', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
+  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
 };
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
@@ -165,9 +169,9 @@ async function counts(): Promise<Map<string, Counted>> {
   const dated = new Set(columns.map((c) => c.t));
   const day = (column: string) => `(${column} AT TIME ZONE 'Asia/Tbilisi')::date::text`;
   const recent = (column: string) => `${column} > now() - interval '${DAYS + 1} days'`;
-  const place = (key: string, from: string, live: string, group: string, at = 'created_at') => ({
-    total: `SELECT ${key} AS key, count(*)::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
-    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(*)::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
+  const place = (key: string, from: string, live: string, group: string, at = 'created_at', each = '*') => ({
+    total: `SELECT ${key} AS key, count(${each})::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
+    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(${each})::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
   });
   const places = [
     place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, 'questions', `status = 'published' AND visibility = 'public'`, `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
@@ -175,21 +179,23 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
-    place(`'cards'`, 'player_clue_cards', `status = 'published' AND locale = 'en'`, 'difficulty'),
+    // A footballer counts once, on the day his first card was made: packs share him, and one that is put together again has new cards.
+    place(`'packs'`, `(SELECT c.football_player_id AS man, c.pack_id, min(c.created_at) OVER (PARTITION BY c.football_player_id) AS created_at FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active') m`, 'true', 'pack_id', 'created_at', 'DISTINCT man'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),
     place(`'sky'`, 'sky_shot_questions', `status = 'ready'`, `content ->> 'kind'`),
     place(`'rounds:' || game`, 'harness.day_rounds', `status <> 'dropped'`, 'status'),
     // Table names come from the fixed list, never from input.
-    ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, 'true', 'day')),
+    ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, `true${notPlayable(g.key)}`, 'day')),
   ];
   const [totals, lately, agents] = [
     await sql.unsafe<Array<{ key: string; stock: number; groups: number; last: Date | null }>>(places.map((p) => p.total).join(' UNION ALL ')),
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
-       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}`),
+       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
+         AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,
@@ -198,10 +204,11 @@ async function counts(): Promise<Map<string, Counted>> {
 }
 // The counts read every question and board: about a second and a half of work for the database, so not more often.
 const countsCache = ttlCache<'counts', Map<string, Counted>>(10 * 60_000);
+const qualityCache = ttlCache<'quality', Map<string, GameQuality>>(10 * 60_000);
 const shelfCache = ttlCache<string, LineShelf>(10 * 60_000);
 const recipeCache = ttlCache<string, GameRecipe>(10 * 60_000);
 
-interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string> }
+interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality> }
 const readNotStored = async (): Promise<Set<string>> => new Set((await sql<Array<{ game: string }>>`
   SELECT split_part(key, '.', 2) AS game FROM harness.policies WHERE key LIKE 'days.%.store' AND value = 'false'::jsonb`).map((r) => r.game));
 const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
@@ -222,7 +229,7 @@ export function lastDays(byDay: ReadonlyMap<string, number>, now: Date): Array<{
 /** Pure: one game's makers, each counted for this game alone where its work names a game. */
 export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts' | 'agents' | 'on' | 'builder'>, { waiting, seats, notStored }: Pick<Read, 'waiting' | 'seats' | 'notStored'>, now: Date): GameMaker[] {
   const stored = parts.flow.games.find((g) => g.key === game)?.lastStoredAt ?? null;
-  return (ROUTES[game]?.routes ?? []).map((route) => {
+  return (ROUTES[game]?.routes ?? []).filter((route) => !(route.unless && parts.on(route.unless))).map((route) => {
     const def = MAKERS.find((m) => m.key === route.maker)!;
     const mine = <T extends { game?: string | null }>(rows: readonly T[]) => rows.filter((r) => !r.game || r.game === game);
     // Off for this game: what it does now is for other games.
@@ -230,11 +237,12 @@ export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts
     const { stores: _stores, steps, ...view } = makerView(def, elsewhere ? [] : mine(parts.counts), parts.agents, parts.on, stored, now, def.key === 'longshot' ? parts.builder : null, makerIsOn);
     // The Day Builder and the daily draw have a switch for each game: with it off, nothing they make reaches the game.
     const off = elsewhere || (notStored.has(game) && (def.key === 'days' || def.key === 'draw') && view.state !== 'working');
-    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.map((s, i) => ({ ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause((elsewhere ? [] : mine(waiting)).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
+    return { ...view, state: off ? 'off' : view.state, reads: route.reads.map((k) => INPUTS.find((i) => i.key === k)!.name), steps: steps.flatMap((s, i) => (def.steps[i]!.games?.includes(game) === false ? [] : { ...s, does: STEP_WORDS[def.key]?.[s.name] ?? '', stuck: stuckBecause((elsewhere ? [] : mine(waiting)).filter((w) => def.steps[i]!.kinds.includes(w.kind)), seats) })) };
   });
 }
 
-const shelvesOf = (game: string): readonly ShelfKey[] => GAME_SHELVES[game] ?? [];
+/** What the Quality Reader said is the last list of every game that has one. */
+const shelvesOf = (game: string): readonly ShelfKey[] => (GAME_SHELVES[game] ? [...GAME_SHELVES[game], 'judged'] : []);
 
 function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar'] }, parts: FlowParts, found: Read, now: Date): GameLine {
   const c = found.counted.get(countKey(game.key));
@@ -248,7 +256,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   return {
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
-    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null,
+    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)),
     status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:') }),
   };
 }
@@ -258,7 +266,7 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored() };
+  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
@@ -272,7 +280,7 @@ const redisStore = (): SnapshotStore | null => {
   return redis?.isReady ? { read: (key) => redis.get(key), write: (key, value) => redis.set(key, value, { EX: KEEP_SECONDS }) } : null;
 };
 /** Part of the key: raise it when the shape of these answers changes, so a new server never serves an old shape. */
-const SHAPE = 1;
+const SHAPE = 2;
 const linesCache = snapshotCache<GameLines>(`games.v${SHAPE}`, 10_000, redisStore);
 const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisStore);
 
@@ -348,5 +356,6 @@ export const gameLines = {
     countsCache.clear();
     shelfCache.clear();
     recipeCache.clear();
+    qualityCache.clear();
   },
 };

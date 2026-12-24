@@ -56,9 +56,9 @@ describe('content map', () => {
 
   it('shows a stored day as it is stored, block by block, and a missing one as not stored', () => {
     const at = new Date('2026-12-01T10:00:00Z');
-    expect(dayView({ key: 'pistas', name: 'Football Clues' }, '2026-12-05', undefined)).toEqual({ game: 'pistas', name: 'Football Clues', day: '2026-12-05', stored: false, number: null, sections: [], languages: [], storedAt: null });
+    expect(dayView({ key: 'pistas', name: 'Who Am I?' }, '2026-12-05', undefined)).toEqual({ game: 'pistas', name: 'Who Am I?', day: '2026-12-05', stored: false, number: null, sections: [], languages: [], storedAt: null });
     // Invented content.
-    const clues = dayView({ key: 'pistas', name: 'Football Clues' }, '2026-12-05', {
+    const clues = dayView({ key: 'pistas', name: 'Who Am I?' }, '2026-12-05', {
       number: 40, stored_at: at,
       payload: [{ difficulty: 'easy', answer: { display: { en: 'A Player', ka: 'x' } }, clues: [{ text: { en: 'First clue.', ka: 'x' } }, { text: { en: 'Second clue.' } }] }],
     });

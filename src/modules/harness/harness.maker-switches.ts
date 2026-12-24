@@ -46,7 +46,9 @@ export async function reportMaker(id: string, r: MakerReport, now: Date): Promis
   await sql`
     INSERT INTO harness.makers AS m (id, seen_at, finished_at, result, last_ok_at, says) VALUES (${id}, ${now}, ${finished}, ${r.result}, ${r.result === 'ok' ? finished : null}, ${r.says})
     ON CONFLICT (id) DO UPDATE SET seen_at = greatest(m.seen_at, excluded.seen_at), result = excluded.result, says = excluded.says, last_ok_at = greatest(m.last_ok_at, excluded.last_ok_at),
-      finished_at = CASE WHEN m.run_key = ${key} THEN greatest(excluded.finished_at, m.started_at) ELSE excluded.finished_at END
+      finished_at = CASE WHEN m.run_key = ${key} THEN greatest(excluded.finished_at, m.started_at)
+        WHEN ${key}::text IS NOT NULL AND m.run_key IS NOT NULL AND m.started_at > coalesce(m.finished_at, '-infinity') THEN least(excluded.finished_at, m.started_at - interval '1 millisecond')
+        ELSE excluded.finished_at END
       WHERE m.finished_at IS NULL OR m.finished_at < excluded.finished_at OR m.run_key = ${key}`;
   await sql`INSERT INTO harness.maker_runs (maker_id, run_key, finished_at, result, says) VALUES (${id}, ${key}, ${finished}, ${r.result}, ${r.says}) ON CONFLICT DO NOTHING`;
   await sql`DELETE FROM harness.maker_runs WHERE maker_id = ${id} AND finished_at < now() - make_interval(days => ${KEEP_RUNS_DAYS})`;

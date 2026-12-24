@@ -65,7 +65,7 @@ export function parsePoolFile(raw: unknown): SeedList[] {
   return lists;
 }
 
-async function loadDirectory(tx: Sql, kind: EntityKind, release: string): Promise<Directory> {
+export async function loadDirectory(tx: Sql, kind: EntityKind, release: string): Promise<Directory> {
   const rows = kind === 'player'
     ? await tx<TenableEntity[]>`
         SELECT p.pid AS eid, p.name, p.game_name AS known, p.fame, p.aliases, m.qualifier

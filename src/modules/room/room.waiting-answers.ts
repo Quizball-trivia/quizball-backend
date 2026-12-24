@@ -2,9 +2,9 @@ import { getRedisClient } from '../../realtime/redis.js';
 
 /**
  * Answers that have reached a server and are not handled yet (they wait for the database or the match). The match's
- * timer may run on another server, so it asks here before it closes a question on them.
+ * timer (or the rival's late answer) may be handled on another server, so it asks here before it closes a question on them.
  */
-const KEPT_MS = 3_000;
+const KEPT_MS = 8_000;
 const ASK_TIMEOUT_MS = 100;
 const keyOf = (matchId: string) => `room:answers_waiting:${matchId}`;
 const here = new Map<string, Set<string>>();
@@ -25,14 +25,14 @@ export const waitingAnswers = {
     if (redis?.isOpen) void redis.sRem(keyOf(matchId), commandId).catch(() => {});
   },
 
-  /** Never holds the caller up: when Redis doesn't say in time, only this server's own count. */
-  async any(matchId: string): Promise<boolean> {
-    if (here.has(matchId)) return true;
+  /** Any but `except`. Never holds the caller up: when Redis doesn't say in time, only this server's own count. */
+  async any(matchId: string, except?: string): Promise<boolean> {
+    if ([...(here.get(matchId) ?? [])].some((id) => id !== except)) return true;
     const redis = getRedisClient();
     if (!redis?.isOpen) return false;
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([
-      redis.exists(keyOf(matchId)).then((n) => n > 0, () => false),
+      redis.sMembers(keyOf(matchId)).then((ids) => ids.some((id) => id !== except), () => false),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ASK_TIMEOUT_MS); }),
     ]).finally(() => clearTimeout(timer));
   },

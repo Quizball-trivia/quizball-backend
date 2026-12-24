@@ -4,7 +4,7 @@ import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '.
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, openToAnswers, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
@@ -312,6 +312,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
   apply: (state, content, seat, command, nowMs, arrivedMs) => applyCommand(state, content, seat, command, nowMs, 'match', arrivedMs),
   judgedByArrival,
+  openToAnswers,
   categoryStats: (state) => categoryTally(state),
   itemAnswers: (state, content) => itemAnswers(state, content),
   badgeFacts: (state) => badgeFacts(state),

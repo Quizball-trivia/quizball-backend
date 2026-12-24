@@ -338,6 +338,13 @@ async function settleTo(tx: TransactionSql, l: Loaded, state: EngineState, nowMs
 
 const wasDown = ({ row }: Loaded): boolean => !!row.phase_deadline_at && row.now.getTime() - row.phase_deadline_at.getTime() > ROOM_OUTAGE_MS;
 
+/** The open question is due, but an answer to it (not `except`) has reached a server and is still waiting to be handled. */
+async function answerGoesFirst(l: Loaded, except?: string): Promise<boolean> {
+  const overdueMs = l.row.phase_deadline_at ? l.row.now.getTime() - l.row.phase_deadline_at.getTime() : -1;
+  if (overdueMs < 0 || overdueMs >= ANSWER_FIRST_MAX_MS || !l.engine.openToAnswers?.(l.row.state as EngineState)) return false;
+  return waitingAnswers.any(l.row.id, except);
+}
+
 /** The database clock when a command reached this process (`receivedAt`, its `performance.now()`), never over ROOM_OUTAGE_MS ago. */
 function arrivalMs({ row }: Loaded, receivedAt: number | undefined): number {
   const waited = receivedAt === undefined || row.clockAskedAt === undefined ? 0 : row.clockAskedAt - receivedAt;
@@ -636,6 +643,10 @@ export const roomService = {
       // Not once the clocks have moved for a server that was down or a player who was away: that time is past.
       const byArrival = parsed.success && !carried && !wasDown(l) && l.engine.judgedByArrival?.(l.row.state as EngineState, parsed.data, arrivedMs);
       const atMs = byArrival ? arrivedMs : nowMs;
+      // Too late itself, it would only close the question on the one that waits.
+      if (!carried && atMs >= (l.row.phase_deadline_at?.getTime() ?? Infinity) && await answerGoesFirst(l, commandId)) {
+        return { result: await record({ ok: false, code: 'rejected' }), effects: null };
+      }
       const advanced = await advance(tx, l, atMs);
       let state = advanced.state;
       let result: RoomCommandResult = { ok: true };
@@ -766,10 +777,8 @@ export const roomService = {
         return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at });
       }
       if (l.row.status === 'ready') return closeGate(tx, l, true);
-      const nowMs = l.row.now.getTime();
-      if (l.engine.judgedByArrival && nowMs - l.row.phase_deadline_at.getTime() < ANSWER_FIRST_MAX_MS && await waitingAnswers.any(l.row.id)) {
-        return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(nowMs + ANSWER_FIRST_MS) });
-      }
+      // Nothing changed, so nobody is told: only the timer is set again.
+      if (await answerGoesFirst(l)) return { ...effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(l.row.now.getTime() + ANSWER_FIRST_MS) }), userIds: [] };
       const advanced = await advance(tx, l);
       return persist(tx, l, advanced.state);
     }));

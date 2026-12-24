@@ -223,6 +223,35 @@ describe('the timer gets to the match before an answer that is already here', ()
     expect(r.state().match.battleStep).toBe(open === 'mcq' ? 'mcqReveal' : 'numericReveal');
   });
 
+  it.each(['mcq', 'numeric'] as const)("the rival's answer, too late, does not close it on one that waits either (%s)", async (open) => {
+    const matchId = nextId();
+    const r = room(matchId, open);
+    const command = open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 };
+    r.pass(r.untilNext() - 20);
+    const inTime = r.received();
+    waitingAnswers.add(matchId, 'mine');
+    r.pass(30);
+    expect(await r.send('b', r.received(), command)).toEqual({ ok: false, code: 'rejected' });
+    expect(await r.send('b', r.received(), { type: 'ban', categoryId: 'cat1' })).toMatchObject({ ok: false });
+    expect(r.state().match.battleStep).toBe(open);
+    expect(await r.send('a', inTime, command)).toEqual({ ok: true });
+    waitingAnswers.done(matchId, 'mine');
+  });
+
+  it('holds only an open question, and tells nobody (nothing changed)', async () => {
+    const matchId = nextId();
+    const r = room(matchId);
+    waitingAnswers.add(matchId, 'c1');
+    expect((await r.wake(0))!.userIds).toEqual([]);
+    waitingAnswers.done(matchId, 'c1');
+    await r.wake(0);
+    expect(r.state().match.battleStep).toBe('mcqReveal');
+    waitingAnswers.add(matchId, 'c2');
+    await r.wake(0);
+    expect(r.state().match.battleStep).not.toBe('mcqReveal');
+    waitingAnswers.done(matchId, 'c2');
+  });
+
   it('waits two seconds at most', async () => {
     const matchId = nextId();
     const r = room(matchId);

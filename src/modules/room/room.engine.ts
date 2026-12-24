@@ -109,9 +109,11 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   /**
    * Whether a command is judged by when it reached the server, not by when it got to it, so a wait for the match or the
    * database is not the player's. The clock is then settled only up to `arrivedMs` before `apply` (which gets it too), and
-   * to the present after it; the timer lets an answer that is already here go first. `state`: as stored. Absent: never.
+   * to the present after it. `state`: as stored. Absent: never.
    */
   judgedByArrival?(state: State, command: Command, arrivedMs: number): boolean;
+  /** Whether the phase now running takes such commands: while one waits to be handled, neither the timer nor a late command closes it. */
+  openToAnswers?(state: State): boolean;
   terminal(state: State): 'completed' | 'cancelled' | null;
   standings(state: State): RoomEngineStanding[];
   /**

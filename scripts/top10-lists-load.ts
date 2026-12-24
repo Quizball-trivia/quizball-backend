@@ -35,8 +35,8 @@ try {
   const by = (of: (l: (typeof lists)[number]) => string) => lists.reduce<Record<string, number>>((a, l) => ({ ...a, [of(l)]: (a[of(l)] ?? 0) + 1 }), {});
   const keys = lists.map((l) => l.key);
   const [had] = await sql<Array<{ waiting: number; same: number; used: number }>>`
-    SELECT (SELECT count(*)::int FROM harness.top_lists) AS waiting, (SELECT count(*)::int FROM harness.top_lists WHERE topic_key = ANY(${sql.array(keys)}::text[])) AS same,
-           (SELECT count(DISTINCT topic_key)::int FROM tenable_content_ledger WHERE topic_key = ANY(${sql.array(keys)}::text[])) AS used`;
+    SELECT (SELECT count(*)::int FROM harness.top_lists) AS waiting, (SELECT count(*)::int FROM harness.top_lists WHERE topic_key = ANY(${keys}::text[])) AS same,
+           (SELECT count(DISTINCT topic_key)::int FROM tenable_content_ledger WHERE topic_key = ANY(${keys}::text[])) AS used`;
   console.log({ target: target.kind, lists: lists.length, kinds: by((l) => l.list.kind), tiers: by((l) => l.list.tier), families: by((l) => l.family), before: had });
   const stands = standingOf(await usedLists(sql));
   const release = await releasesInUse(sql);

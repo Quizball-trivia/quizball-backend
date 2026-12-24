@@ -4,7 +4,8 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { fewestSets, GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { repeatsOf, repeatsSay, tooMany } = await import('../../src/modules/harness/harness.seen-before.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -57,6 +58,39 @@ describe('each game', () => {
     expect(status({ daysLeft: 90 }).label).toBe('Full');
     expect(status({ missing: true }).label).toBe('Not live yet');
     expect(status({}).tone).toBe('quiet');
+  });
+
+  it('counts what players had had before per game and language, and says so when it is a lot', () => {
+    const on = (day: string, game: string, lang: string, players: number, shown: number, again: number) => ({ day, game, lang, players, shown, again });
+    const all = repeatsOf([
+      on('2026-12-23', 'dato_falso', 'en', 20, 200, 10), on('2026-12-24', 'dato_falso', 'en', 20, 200, 30), on('2026-12-24', 'dato_falso', 'it', 5, 100, 60),
+      // Too few things, and too few people: a regular who has seen it all is not the game.
+      on('2026-12-24', 'dato_falso', 'el', 9, 10, 9), on('2026-12-24', 'dato_falso', 'fr', 4, 90, 90),
+      // A day with two regulars, in a game that is full on other days, says nothing; nor do few people on many days.
+      on('2026-12-22', 'dato_falso', 'it', 2, 500, 500),
+      ...['2026-12-20', '2026-12-21', '2026-12-22'].map((day) => on(day, 'pistas', 'en', 14, 900, 900)),
+      on('2026-12-24', 'minuto', 'en', 60, 99, 99),
+    ]);
+    expect([...all.keys()]).toEqual(['dato-falso']);
+    const r = all.get('dato-falso')!;
+    expect(r).toEqual({ share: 33, shown: 600, langs: [{ lang: 'it', share: 60, shown: 100 }, { lang: 'en', share: 10, shown: 400 }] });
+    expect(repeatsSay(r)).toBe('In matches with others this week, of 100 things dealt to a player 33 were not new to them (in Italian 60)');
+    expect(repeatsSay({ ...r, langs: [] })).toBe('In matches with others this week, of 100 things dealt to a player 33 were not new to them');
+    expect(tooMany(r)).toBe(true);
+    expect(tooMany({ share: 10, shown: 500, langs: [{ lang: 'it', share: 50, shown: 80 }] })).toBe(true);
+    expect(tooMany({ share: 24, shown: 500, langs: [{ lang: 'it', share: 49, shown: 80 }] })).toBe(false);
+    expect(status({ daysLeft: 90, repeats: r })).toMatchObject({ tone: 'short', label: 'Repeats in matches' });
+    // What stops a game today comes before it, and so does a game that runs out and is made by hand.
+    expect(status({ makers: [maker({ run: 'person' })], daysLeft: 10, repeats: r }).label).toBe('Runs out soon');
+    expect(status({ makers: [maker({}, [{ stuck: 'no seat' }])], repeats: r }).tone).toBe('stuck');
+    expect(status({ daysLeft: 90, repeats: { ...r, share: 5, langs: [] } }).label).toBe('Full');
+  });
+
+  it('names the languages with the fewest sets, only when they differ', () => {
+    expect(fewestSets(new Map([['en', 5], ['it', 5]]))).toBe('');
+    expect(fewestSets(new Map())).toBe('');
+    expect(fewestSets(new Map([['en', 9], ['it', 2], ['el', 2]]))).toBe('Only 2 of them for Greek, Italian: a set made for one country is dealt only there');
+    expect(fewestSets(new Map([['ka', 9], ...['en', 'it', 'el', 'fr', 'id'].map((l): [string, number] => [l, 2])]))).toContain('Only 2 of them for English, French, Greek and 2 more languages');
   });
 
   it('counts a day in Georgia, oldest first', () => {

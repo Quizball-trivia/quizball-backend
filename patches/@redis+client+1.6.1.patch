@@ -1,3 +1,16 @@
+diff --git a/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js b/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
+index 4be78e1..46f6b8c 100644
+--- a/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
++++ b/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
+@@ -26,6 +26,8 @@ class StringComposer {
+     }
+     reset() {
+         this.string = '';
++        // Half of a multi-byte letter from before the drop.
++        this.decoder = new string_decoder_1.StringDecoder();
+     }
+ }
+ exports.default = StringComposer;
 diff --git a/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js b/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js
 index 0f62fc8..066a05e 100644
 --- a/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js

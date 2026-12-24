@@ -16,7 +16,7 @@ export function maskMessage(message: string): string {
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')
     .replace(/\b0x[0-9a-f]+\b/gi, '<id>')
     .replace(/\b(?=[a-z_-]*\d)(?=[\d_-]*[a-z])[\w-]{12,}\b/gi, '<id>')
-    .replace(/<phone>|\d+(?:[.,]\d+)*/g, '#')
+    .replace(/(\bCode=-?\d+)|<phone>|\d+(?:[.,]\d+)*/g, (_, code?: string) => code ?? '#')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_MESSAGE);
@@ -42,10 +42,12 @@ function readFrame(line: string): { name: string; file: string } | null {
   if (jsc) return { name: jsc[1] ?? '', file: jsc[2] ?? '' };
   // A native crash: "3  QuizBall  0x0000000104 symbol + 128" or "#03 pc 000abc  /lib/arm64/libgame.so (symbol+12)".
   const apple = /^\d+\s+(\S+)\s+0x[0-9a-f]+\s+(.+?)(?:\s\+\s\d+)?$/i.exec(raw);
-  if (apple) return { name: apple[2] ?? '', file: apple[1] ?? '' };
+  // Without symbols only the place in the library tells two crashes apart, if just within one build.
+  if (apple) return apple[1] === apple[2] ? { name: '', file: `${apple[1]}(+${/\+\s(\d+)$/.exec(raw)?.[1] ?? ''})` } : { name: apple[2] ?? '', file: apple[1] ?? '' };
   const linux = /^#\d+\s+pc\s+[0-9a-f]+\s+(\S+)(?:\s+\((.+?)(?:\+\d+)?\))?/i.exec(raw);
   if (linux) return { name: linux[2] ?? '', file: linux[1] ?? '' };
-  return null;
+  const symbol = /^(_Z\w+|[\w~<>:*&, ]+::[\w~<>:*& ]+(?=\())/.exec(raw);
+  return symbol ? { name: symbol[1] ?? '', file: '' } : null;
 }
 
 /** The first frame that names our own code, without line and column (they move with every build). */

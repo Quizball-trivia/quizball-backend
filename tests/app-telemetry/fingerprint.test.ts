@@ -28,6 +28,8 @@ describe('usefulFrame', () => {
     expect(usefulFrame('spinZorb@main.jsbundle:1:12345\nglobal code@main.jsbundle:1:1')).toBe('spinZorb');
     expect(usefulFrame('at com.moon.zorb.Spinner.spin(Spinner.java:120)')).toBe('com.moon.zorb.Spinner.spin Spinner.java');
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 __pthread_kill + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
+    expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 libsystem_kernel.dylib + 8\n1   Moon  0x0000000104a2 Moon + 4128')).toBe('Moon(+4128)');
+    expect(usefulFrame('/lib/libmoon.so\nmoon::zorb::Spinner::spin(int)')).toBe('moon::zorb::Spinner::spin');
     expect(usefulFrame('0   libsystem_malloc.dylib  0x00000001 nano_free + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
     expect(usefulFrame('#00 pc 000abc  /data/app/x/lib/arm64/libmoon.so (spinZorb+12)')).toBe('spinZorb libmoon.so');
   });

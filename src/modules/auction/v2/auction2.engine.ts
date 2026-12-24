@@ -230,38 +230,11 @@ function availableCards(
   return (plain.length > 0 ? plain : left).slice(0, RESERVE_WINDOW);
 }
 
-/** How many of the lots to come the table is shown. */
-const NEXT_UP = 3;
-
-/**
- * The next lot of a line, and the ones after it. The order is drawn ahead (a few cards at a time) and kept, so the
- * "next up" the table is shown is what really comes; a card that has gone meanwhile simply drops out of it.
- */
-function drawLot(
-  state: Auction2MatchState,
-  options: readonly AuctionFootballer[],
-  position: PositionGroup,
-  context: ResolvedAuctionEngineContext
-): { footballer: AuctionFootballer; keys: string[] } {
-  const byKey = new Map(options.map((card) => [cardKeyOf(card), card]));
-  const queued = state.drawQueue?.line === position ? state.drawQueue.keys.filter((key) => byKey.has(key)) : [];
-  const footballer = queued.length > 0 ? byKey.get(queued[0])! : options[Math.floor(context.random() * options.length)];
-  const keys = queued.filter((key) => key !== cardKeyOf(footballer));
-  const rest = options.filter((card) => cardKeyOf(card) !== cardKeyOf(footballer) && !keys.includes(cardKeyOf(card)));
-  while (keys.length < NEXT_UP && rest.length > 0) {
-    const [card] = rest.splice(Math.floor(context.random() * rest.length), 1);
-    keys.push(cardKeyOf(card));
-  }
-  return { footballer, keys };
-}
-
 /** What the table may know of the pack while `position` is being bought (see Auction2Market). */
 function marketOf(
   state: Auction2MatchState,
   cards: Auction2CardPool,
-  position: Auction2LotPosition,
-  queue: readonly string[],
-  options: readonly AuctionFootballer[]
+  position: Auction2LotPosition
 ): Auction2Market {
   const used = new Set(state.usedCardIds);
   const left = Object.fromEntries(POSITION_GROUPS.map((line) => [
@@ -270,15 +243,8 @@ function marketOf(
   const active = buyers(state);
   const lines: Auction2LotPosition[] = [...POSITION_GROUPS, 'MGR'];
   const nextLine = lines.slice(lines.indexOf(position) + 1).find((line) => active.some((seat) => seatNeeds(seat, line))) ?? null;
-  if (position === 'MGR') return { left, nextUp: [], nextLine: null };
-  // Lots this line still needs after the one on the block, if every one of them is sold.
-  const toCome = active.reduce((sum, seat) => sum + Math.max(0, seat.team.formation.required[position] - seat.team.slots[position].length), 0) - 1;
-  const byKey = new Map(options.map((card) => [cardKeyOf(card), card]));
-  const nextUp = queue.slice(0, Math.max(0, Math.min(NEXT_UP, toCome))).flatMap((key) => {
-    const card = byKey.get(key);
-    return card ? [{ name: card.name, positionGroup: position, position: card.position ?? null, imageUrl: card.imageUrl ?? null }] : [];
-  });
-  return { left, nextUp, nextLine };
+  // The lots to come are not shown: `nextUp` stays in the shape for clients that read it, always empty.
+  return { left, nextUp: [], nextLine: position === 'MGR' ? null : nextLine };
 }
 
 /** Stand-in for a position the category has run dry of, so a squad can always be completed. */
@@ -345,14 +311,13 @@ export function openNextLotOrFinish(
   // Only one manager still needs this position: nobody to bid against, so the
   // player is his for the minimum price, whoever comes up. His reserve always covers it.
   const lone = needers.length === 1 ? needers[0] : null;
-  const { footballer, keys } = drawLot(next, options, position, context);
+  const footballer = options[Math.floor(context.random() * options.length)];
   const lot = openLot(next, position, footballer, needers, now, context);
   const drawn: Auction2MatchState = {
     ...next,
     usedCardIds: [...new Set([...next.usedCardIds, cardKeyOf(footballer)])],
-    drawQueue: { line: position, keys },
   };
-  const opened: Auction2MatchState = { ...drawn, market: marketOf(drawn, cards, position, keys, options) };
+  const opened: Auction2MatchState = { ...drawn, market: marketOf(drawn, cards, position) };
 
   if (lone) {
     return settle(opened, lot, {
@@ -388,8 +353,7 @@ function openManagerLot(
     manager,
   };
   const taken: Auction2MatchState = { ...state, usedCardIds: [...new Set([...state.usedCardIds, managerKeyOf(manager)])] };
-  const { drawQueue: _spent, ...rest } = taken;
-  const opened: Auction2MatchState = { ...rest, market: marketOf(taken, cards, 'MGR', [], []) };
+  const opened: Auction2MatchState = { ...taken, market: marketOf(taken, cards, 'MGR') };
   // The last manager without a bench: nobody to bid against.
   if (needers.length === 1) {
     return settle(opened, lot, { resolution: 'assigned', winnerSeatId: needers[0].seatId, price: AUCTION2_MIN_PLAYER_COST }, context);

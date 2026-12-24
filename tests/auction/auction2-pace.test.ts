@@ -146,40 +146,26 @@ describe('auction 2.0 pace: the clocks', () => {
 });
 
 describe('auction 2.0 pace: the market on show', () => {
-  it('shows the next lots of the line as they then come, and how many players each line has left', () => {
+  it('shows how many players each line has left, and never the lots to come', () => {
     const { ctx } = world();
     const cards = pool(12);
-    let state = openNextLotOrFinish(table(ctx), cards, ctx);
-    // Four goalkeepers to buy: after the one on the block, three more.
+    const state = openNextLotOrFinish(table(ctx), cards, ctx);
     expect(state.market!.left).toEqual({ GK: 11, DEF: 12, MID: 12, FWD: 12 });
-    expect(state.market!.nextUp).toHaveLength(3);
-    expect(state.market!.nextLine).toBe('DEF');
-    const promised = state.market!.nextUp.map((entry) => entry.name);
-    const came: string[] = [];
-    for (let lots = 0; lots < 3; lots++) {
-      state = applyClockExpiry(applyBid(state, state.currentLot!.eligibleSeatIds[0], 3 * M, ctx), ctx);
-      state = openNextLotOrFinish(state, cards, ctx);
-      came.push(state.currentLot!.footballer.name);
-    }
-    expect(came).toEqual(promised);
-    // The last goalkeeper went to the one manager without (given at once): the line is done, defenders are on.
-    expect(state.currentLot!.positionGroup).toBe('GK');
     expect(state.market!.nextUp).toEqual([]);
+    expect(state.market!.nextLine).toBe('DEF');
     // A rating is never part of it.
-    expect(JSON.stringify(toPublicAuction2MatchState(openNextLotOrFinish(table(world().ctx), cards, world().ctx)).market)).not.toContain('rating');
+    expect(JSON.stringify(toPublicAuction2MatchState(state).market)).not.toContain('rating');
   });
 
-  it('keeps the promised order when a lot goes unsold, and offers no card twice', () => {
+  it('offers no card twice when a lot goes unsold', () => {
     const { ctx } = world();
     const cards = pool(12);
     let state = openNextLotOrFinish(table(ctx), cards, ctx);
     const first = cardKeyOf(state.currentLot!.footballer);
-    const promised = state.market!.nextUp.map((entry) => entry.name);
-    // Nobody bids: he goes, and the next one promised comes up.
+    // Nobody bids: he goes, and another comes up.
     state = openNextLotOrFinish(applyClockExpiry(state, ctx), cards, ctx);
-    expect(state.currentLot!.footballer.name).toBe(promised[0]);
     expect(state.usedCardIds).toContain(first);
-    expect(state.market!.nextUp.map((entry) => entry.name).slice(0, 2)).toEqual(promised.slice(1));
+    expect(cardKeyOf(state.currentLot!.footballer)).not.toBe(first);
   });
 });
 

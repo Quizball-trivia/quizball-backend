@@ -343,12 +343,10 @@ export interface Auction2MatchState {
   /** Scout points: right "guess the price" answers so far, by seat. */
   scout?: Record<string, number>;
   /**
-   * What the table can see of the pack: how many players of each line have not been put up yet, and the next
-   * lots of the line being bought, in the order they will come (names only: a rating is never here).
+   * What the table can see of the pack: how many players of each line have not been put up yet. The lots to come
+   * are not shown.
    */
   market?: Auction2Market;
-  /** The next cards of `line`, already drawn (card keys): what `market.nextUp` shows is what comes. */
-  drawQueue?: { line: PositionGroup; keys: string[] };
   /**
    * A fast forward of the league replay that someone has asked for: which part, who wants it, and when each bot
    * seat agrees (never told apart from a person's vote). It happens once every manager still watching wants it.
@@ -374,6 +372,7 @@ export interface Auction2MatchState {
 
 export interface Auction2Market {
   left: Record<PositionGroup, number>;
+  /** Always empty: the lots to come are not shown. Kept so a client that reads it does not break. */
   nextUp: { name: string; positionGroup: PositionGroup; position: string | null; imageUrl: string | null }[];
   /** The line that follows once this one is bought ('MGR': the managers); null when nothing follows. */
   nextLine: Auction2LotPosition | null;

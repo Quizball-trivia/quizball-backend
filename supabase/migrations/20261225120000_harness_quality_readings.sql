@@ -21,6 +21,8 @@ CREATE TABLE harness.quality_readings (
   why         text NOT NULL DEFAULT '',
   model       text NOT NULL,
   read_at     timestamptz NOT NULL DEFAULT now(),
+  -- It is not in the game any more: kept, in case it comes back, and not counted.
+  gone        boolean NOT NULL DEFAULT false,
   PRIMARY KEY (game, shelf, item_id)
 );
 CREATE INDEX harness_quality_readings_said ON harness.quality_readings (game, verdict, read_at DESC);
@@ -61,7 +63,7 @@ BEGIN
          coalesce(a ->> 'doubt', ''), coalesce(a ->> 'why', ''), left(p_model, 80)
     FROM jsonb_array_elements(j.input -> 'items') AS g JOIN jsonb_array_elements(p_items) AS a ON a ->> 'id' = g ->> 'id'
   ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
-    verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = now();
+    verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = now(), gone = false;
   RETURN true;
 END;
 $$;

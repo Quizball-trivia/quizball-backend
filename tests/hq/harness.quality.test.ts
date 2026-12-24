@@ -10,9 +10,10 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember
 const url = process.env.QUALITY_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { asOne, nextPlaces, qualityOf, qualityReader, readText } = await import('../../src/modules/harness/harness.quality.js');
+const { asOne, nextPlaces, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
 const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { englishHash } = await import('../../src/modules/room/content-checks.js');
 const { SAME_AS } = await import('../../src/modules/harness/harness.games.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
 
@@ -40,6 +41,14 @@ describe('what is read', () => {
     expect(asOne([])).toEqual([]);
     expect(readText(item('a'))).toBe('Moon a\n   *Vexor\n   Pell');
     expect(readText(item('a', { lines: [{ text: 'Vexor', mark: 'right' }] }))).toBe('Moon a\n   Vexor');
+  });
+
+  it('is a new thing to read with other words, another right answer or another option, not with other spaces', () => {
+    const now = item('a');
+    expect(readWords(item('a', { title: ' Moon a ' }))).toBe(readWords(now));
+    expect(readWords(item('a', { title: 'Moon b' }))).not.toBe(readWords(now));
+    expect(readWords(item('a', { lines: [{ text: 'Vexor', mark: 'wrong' }, { text: 'Pell', mark: 'right' }] }))).not.toBe(readWords(now));
+    expect(readWords(item('a', { lines: [now.lines[0]!, { text: 'Dru', mark: 'wrong' }] }))).not.toBe(readWords(now));
   });
 
   it('adds up a game', () => {
@@ -116,9 +125,10 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
 
   it('keeps what the judge of Kick Off said with the rest, once, and again when he read it again', async () => {
     await db.sql`DELETE FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'moon-%'`;
+    const asked = (id: string) => ({ prompt: { en: `Who scored on ${id}?` }, options: [{ en: 'Vexor' }, { en: 'Pell' }], correctIndex: 1, category: { name: { en: 'Moons' } } });
     const put = (id: string, verdict: string, enabled = true) => db.sql`
-      WITH p AS (INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${id}, 'easy', ${`fp-${id}`}, ${db.sql.json({ prompt: { en: `Who scored on ${id}?` }, options: [{ en: 'Vexor' }, { en: 'Pell' }], correctIndex: 1, category: { name: { en: 'Moons' } } })}, ${enabled}) RETURNING 1)
-      INSERT INTO content_quality (game, item_id, text_hash, verdict, reasons, models) VALUES ('zone_match', ${id}, ${'0'.repeat(32)}, ${verdict}, '{}', '{one,two}') ON CONFLICT (game, item_id) DO UPDATE SET verdict = excluded.verdict, judged_at = now()`;
+      WITH p AS (INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${id}, 'easy', ${`fp-${id}`}, ${db.sql.json(asked(id))}, ${enabled}) RETURNING 1)
+      INSERT INTO content_quality (game, item_id, text_hash, verdict, reasons, models) VALUES ('zone_match', ${id}, ${englishHash(asked(id))}, ${verdict}, '{}', '{one,two}') ON CONFLICT (game, item_id) DO UPDATE SET verdict = excluded.verdict, judged_at = now()`;
     await rule('quality.on', false);
     await put('moon-a', 'good');
     await put('moon-b', 'medium');
@@ -131,17 +141,35 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await db.sql`UPDATE content_quality SET verdict = 'bad', judged_at = now() + interval '1 second' WHERE item_id = 'moon-b'`;
     expect(await qualityReader.copyKickOff()).toBe(1);
     expect((await qualityReader.byGame()).get('zone-match')).toMatchObject({ read: 2, bad: 1 });
+    // Reworded since: his word was about the other wording.
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Who missed on moon-b?"') WHERE item_id = 'moon-b'`;
+    await db.sql`UPDATE content_quality SET judged_at = now() + interval '2 seconds' WHERE item_id = 'moon-b'`;
+    expect(await qualityReader.copyKickOff()).toBe(0);
+    const shown = await qualityReader.onPage('zone-match', 'kickoff', await SHELVES.kickoff.items('zone-match', { page: 0 }));
+    expect(Object.fromEntries(shown.items.filter((i) => i.id.startsWith('moon-')).map((i) => [i.id, i.quality?.verdict]))).toEqual({ 'moon-a': 'good', 'moon-b': undefined, 'moon-c': undefined });
+    // Out of the game: not counted, until it is back.
+    await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = 'moon-b'`;
+    expect(await qualityReader.markGone()).toBe(1);
+    expect((await qualityReader.byGame()).get('zone-match')).toMatchObject({ read: 1, good: 1, bad: 0 });
+    expect((await SHELVES.judged.items('zone-match', { page: 0 })).items.map((i) => i.id)).toEqual(['moon-a']);
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = 'moon-b'`;
+    expect(await qualityReader.markGone()).toBe(1);
+    expect((await qualityReader.byGame()).get('zone-match')).toMatchObject({ read: 2 });
     await db.sql`DELETE FROM content_quality WHERE item_id LIKE 'moon-%'`;
     await db.sql`DELETE FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'moon-%'`;
   });
 
   it('reads one again when its text changed, and not before', async () => {
     await card('vexor');
-    const read = (title: string) => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, model) VALUES ('aproximado', 'room', 'aproximado:vexor', ${title}, 'good', 'm')`;
+    const read = (title: string) => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('aproximado', 'room', 'aproximado:vexor', ${title}, ${db.sql.json([{ mark: 'right', text: '12 m' }])}, 'good', 'He is 13 m', 'm')`;
     await read('How tall is vexor?');
     await until('aproximado:room:');
     expect(await qualityReader.runDue()).toBeNull();
-    await db.sql`UPDATE harness.quality_readings SET title = 'How high is vexor?'`;
+    const word = async () => (await qualityReader.onPage('aproximado', 'room', await SHELVES.room.items('aproximado', { page: 0 }))).items[0]!.quality?.doubt;
+    expect(await word()).toBe('He is 13 m');
+    // Somebody corrected the number: what was said of it goes.
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{value}', '13') WHERE game = 'aproximado'`;
+    expect(await word()).toBeUndefined();
     vi.setSystemTime(Date.now() + 21 * 3_600_000);
     expect(await qualityReader.runDue()).toMatch(/^Closest Wins: 1 /);
     vi.useRealTimers();
@@ -155,6 +183,18 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await contentMarks.set('ranked', 'bank', setMarkBodySchema.parse({ itemId: 'q1', mark: 'bad', reasons: ['wrong'], title: 'Which moon is green?' }), 'u');
     const page = await contentMarks.onPage('friendly', 'judged', await SHELVES.judged.items('friendly', { page: 0 }), 'u');
     expect(page.items.map((i) => [i.id, i.marks?.length])).toEqual([['q1', 1], ['q2', 0]]);
+  });
+
+  it('finds the word on a day that is one puzzle, and on a round friends duel on, also under the game itself', async () => {
+    const day = { total: 2, items: [item('2027-01-01:0', { title: 'Ten moons', lines: [{ text: 'Vexor', mark: null }] }), item('2027-01-01:1', { title: 'The rule', lines: [{ text: 'By size', mark: null }] })] };
+    const [whole] = asOne(day.items);
+    await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, model) VALUES ('tenable', 'days', '2027-01-01:0', 'Ten moons', ${db.sql.json(whole!.lines)}, 'good', 'm'),
+      ('duels', 'duel', 'pistas:p1', 'Moon a', ${db.sql.json(item('a').lines)}, 'bad', 'm')`;
+    expect((await qualityReader.onPage('tenable', 'days', day)).items.map((i) => i.quality?.verdict)).toEqual(['good', undefined]);
+    const other = { total: 2, items: [day.items[0]!, { ...day.items[1]!, lines: [{ text: 'By age', mark: null }] }] };
+    expect((await qualityReader.onPage('tenable', 'days', other)).items.map((i) => i.quality?.verdict)).toEqual([undefined, undefined]);
+    const round = { total: 1, items: [item('pistas:p1', { title: 'Moon a' })] };
+    for (const game of ['duels', 'pistas']) expect((await qualityReader.onPage(game, 'duel', round)).items[0]!.quality?.verdict).toBe('bad');
   });
 
   it('opens a page without it when the table cannot be read', async () => {

@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -413,7 +414,8 @@ const days: ShelfDef = {
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
     const daily = DAILY_GAMES.find((d) => d.key === game);
-    const said = daily ? await judgedDay(game, day.day, daily.table) : new Map();
+    // The day itself matters more than what the judge said of it.
+    const said = daily ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
     // A board is judged as a whole; its word stands at the first group.
     return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
   },
@@ -636,16 +638,17 @@ const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND doubt <> ''` 
 const judged: ShelfDef = {
   title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
   groups: async (game) => {
+    // Without this list the game's page still opens.
     const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
       SELECT k.key, count(*)::int AS n, max(read_at) AS last
-        FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} GROUP BY 1`;
+        FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} AND NOT gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
     const by = new Map(rows.map((r) => [r.key, r]));
     return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
   },
   items: async (game, { group, q, page }) => {
     const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
       SELECT shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
-       WHERE game = ${homeOf(game)} ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
+       WHERE game = ${homeOf(game)} AND NOT gone ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
        ORDER BY read_at DESC, shelf, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,

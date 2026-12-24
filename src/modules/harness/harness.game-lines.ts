@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
 import { getRedisClient } from '../../realtime/redis.js';
@@ -8,6 +9,7 @@ import { GAMES, SAME_AS, type GameGroup, type GameState } from './harness.games.
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { qualityReader, type GameQuality } from './harness.quality.js';
+import { READ_PLACES } from './harness.quality-rules.js';
 import { gameRecipe, STEP_WORDS, type GameRecipe } from './harness.recipes.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
@@ -53,6 +55,8 @@ export interface GameLine {
   sameAs: string | null;
   /** What the Quality Reader said of what it has read of this game. Null: nothing read. */
   quality: GameQuality | null;
+  /** The Quality Reader reads this game. */
+  qualityRead: boolean;
 }
 export interface GameLines { at: string; paused: boolean; games: GameLine[] }
 
@@ -251,7 +255,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   return {
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
-    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null,
+    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)),
     status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:') }),
   };
 }
@@ -261,7 +265,7 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()) };
+  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))

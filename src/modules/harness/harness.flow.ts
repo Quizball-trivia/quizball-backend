@@ -169,7 +169,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
-  duels: pool({ maker: 'hand', reads: ['records', 'matchdata'] }),
+  duels: pool({ maker: 'share', reads: ['own'], when: 'duels.past_days' }, { maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   'guess-the-goal': pool({ maker: 'hand', reads: ['pictures'] }),
 };

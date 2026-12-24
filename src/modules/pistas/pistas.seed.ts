@@ -230,7 +230,7 @@ export async function duelPoolOverlap(sql: Sql, rows: readonly PistasDayRow[]): 
   const [table] = await sql<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
   if (!table?.present) return 0;
   const pool = await sql<Array<{ answer: { display: Record<string, string>; accepted: string[] } }>>`
-    SELECT payload->'answer' AS answer FROM duel_pool WHERE game = 'pistas' AND enabled
+    SELECT payload->'answer' AS answer FROM duel_pool WHERE game = 'pistas' AND enabled AND day_part IS NULL
   `;
   const players = pool.map((item) => ({ display: Object.values(item.answer?.display ?? {}), accepted: item.answer?.accepted ?? [] }));
   return rows.reduce((n, row) => n + row.rounds.filter((round) =>

@@ -92,6 +92,11 @@ export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, leve
 /** What is new comes first, then pages at random: every page has the same chance, and a big bank is never read to the end. */
 async function unread(place: ReadPlace): Promise<ShelfItem[]> {
   const def: ShelfDef = SHELVES[place.shelf];
+  // Rounds of past days get into duels by the reader's word, so they come before what is asked already.
+  if (place.shelf === 'duel' && place.group) {
+    const ids = await (await import('./harness.duel-days.js')).duelDays.unread(place.group, AT_ONCE);
+    if (ids.length > 0) return (await def.items(place.game, { page: 0, ids })).items;
+  }
   const groups = (await def.groups(place.game)).filter((g) => g.live > 0 && (!place.group || g.key === place.group));
   if (groups.length === 0) return [];
   const byDay = place.shelf === 'days' || place.shelf === 'show';

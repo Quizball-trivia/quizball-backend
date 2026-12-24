@@ -278,6 +278,12 @@ export interface Auction2MatchCategory {
   slug: string;
   /** Display name per locale; "en" is the fallback. */
   title: Record<string, string>;
+  /**
+   * A drawn pack (ranked, practice): the slugs of every pack the draw was made from, this one included. The reel on
+   * the client spins through these, so it never shows a pack this table could not have been dealt. Absent on a
+   * friendly table (the host chose) and on matches made before 2026-12-24.
+   */
+  drawnFrom?: string[];
 }
 
 export interface Auction2MatchState {
@@ -290,6 +296,13 @@ export interface Auction2MatchState {
   rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
+  /**
+   * Cards the people at this table were dealt in their last matches (`dealKeyOf`), written down when the match was
+   * made: its deck is dealt around them, the same way every time the pool is rebuilt. Absent: nothing to deal around.
+   */
+  avoidCardKeys?: string[];
+  /** The rule its deck is dealt by (`AUCTION2_DECK_RULE` when it was made). Absent: a match from before the rules were numbered, rule 1. */
+  deckRule?: import('./auction2.packs.js').Auction2DeckRule;
   phase: Auction2Phase;
   formation: FormationName;
   seats: AuctionPlayer[];

@@ -302,39 +302,97 @@ export function deckQuota(size: number): Record<Auction2DeckBand, number> {
 }
 
 /**
+ * The most often one card may come up: in about this share of the matches of its pack. A band a pack is thin in at a
+ * position (two superstar defenders, one superstar keeper) would otherwise put the same faces up in every match.
+ * So a band deals at most this share of the cards the pack has there, and what it cannot deal is owed to the band below.
+ */
+export const AUCTION2_DECK_CARD_SHARE = 1 / 3;
+
+/** How a card is written down in a player's memory of recent deals: short, so a match's state stays small. */
+export const dealKeyOf = (footballPlayerId: string): string => footballPlayerId.slice(0, 8);
+
+/**
+ * How a match's deck is dealt. A match keeps the rule it was made under to its end, because its pool is rebuilt
+ * between lots: 1 = every band dealt in full (matches made before 2026-12-24), 2 = the share and the table's memory.
+ */
+export const AUCTION2_DECK_RULE = 2;
+export type Auction2DeckRule = 1 | 2;
+
+export interface Auction2DeckOptions {
+  /** Cards the people at this table were dealt lately (`dealKeyOf`): they go to the back of their band's draw. */
+  avoid?: ReadonlySet<string>;
+  /** The rule the match was made under. Absent: the current one. */
+  rule?: Auction2DeckRule;
+}
+
+/**
+ * How many of a band's `count` cards one match may deal: the share (for a table of four; a bigger table is dealt in
+ * proportion), with the fraction decided by the match's own draw.
+ */
+function bandCap(count: number, seed: string, seatCount: number): number {
+  const exact = Math.min(count, count * AUCTION2_DECK_CARD_SHARE * Math.max(1, seatCount / AUCTION2_DECK_SEATS));
+  const whole = Math.floor(exact);
+  return whole + (seededHash(seed) / 4294967296 < exact - whole ? 1 : 0);
+}
+
+/**
  * Deals one match's deck from its pool. The same match always gets the same
  * deck, so the pool can be rebuilt between lots. A band the pack is short of
  * at a position is made up from the band below, and only when there is
- * nothing below from the cards above. The cards left over are the match's
- * reserve: a player who went unsold never comes back, so a table that keeps
- * passing is shown new ones from there.
+ * nothing below from the cards above. No band deals more than a third of its
+ * cards (`AUCTION2_DECK_CARD_SHARE`), and cards the table saw lately come
+ * last in their band, so the same faces do not come up match after match. The
+ * cards left over are the match's reserve: a player who went unsold never
+ * comes back, so a table that keeps passing is shown new ones from there.
  */
-export function buildMatchDeck(pool: Auction2CardPool, matchId: string, seatCount: number = AUCTION2_DECK_SEATS): Auction2CardPool {
+export function buildMatchDeck(
+  pool: Auction2CardPool,
+  matchId: string,
+  seatCount: number = AUCTION2_DECK_SEATS,
+  options: Auction2DeckOptions = {}
+): Auction2CardPool {
   const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   const reserve: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
+  const shared = (options.rule ?? AUCTION2_DECK_RULE) >= 2;
+  const seenLately = (card: AuctionFootballer) => (shared && options.avoid?.has(dealKeyOf(card.id))) ?? false;
   for (const position of POSITION_GROUPS) {
     // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
-    const cards = [...(pool[position] ?? [])]
+    const drawn = [...(pool[position] ?? [])]
       .map((card) => ({ card, draw: seededHash(`${matchId}|deck|${card.id}`) }))
       .sort((a, b) => a.draw - b.draw || a.card.id.localeCompare(b.card.id))
       .map((entry) => entry.card);
+    // Fresh cards first, in the match's order; the ones this table saw lately keep that order behind them.
+    const cards = [...drawn.filter((card) => !seenLately(card)), ...drawn.filter(seenLately)];
     // A friendly table of another size is dealt in proportion: the same room to pass per manager.
     const size = Math.min(Math.ceil(AUCTION2_DECK_SIZE[position] * seatCount / AUCTION2_DECK_SEATS), cards.length);
     const quota = deckQuota(size);
     const dealt = new Set<AuctionFootballer>();
     let owed = 0;
     for (const { band } of AUCTION2_DECK_BANDS) {
+      const inBand = cards.filter((card) => deckBandOf(card.rating) === band);
       const want = quota[band] + owed;
-      const taken = cards.filter((card) => deckBandOf(card.rating) === band).slice(0, want);
+      const most = shared ? bandCap(inBand.length, `${matchId}|cap|${position}|${band}`, seatCount) : inBand.length;
+      const taken = inBand.slice(0, Math.min(want, most));
       for (const card of taken) dealt.add(card);
       owed = want - taken.length;
     }
-    // Still short: the pack has too few lower cards here. The best of what is left would tilt the match, so it is the draw that decides.
-    for (const card of cards) {
-      if (dealt.size >= size) break;
-      dealt.add(card);
+    if (shared) {
+      // Still short: the pack is too small here for the share to hold. The lowest band fills up first, in the match's
+      // order, so a thin pack costs variety among its squad players before it puts its few stars up every time.
+      for (const { band } of [...AUCTION2_DECK_BANDS].reverse()) {
+        for (const card of cards) {
+          if (dealt.size >= size) break;
+          if (deckBandOf(card.rating) === band) dealt.add(card);
+        }
+      }
+    } else {
+      // The rule before: the best of what is left would tilt the match, so it is the draw that decides.
+      for (const card of cards) {
+        if (dealt.size >= size) break;
+        dealt.add(card);
+      }
     }
-    deck[position] = cards.filter((card) => dealt.has(card));
+    deck[position] = drawn.filter((card) => dealt.has(card));
     // The rest of the pack, for a table that passes on more players than the deck allows for. Good and squad
     // players first, in the match's own order: passing on players must not be a way to more stars.
     const rest = cards.filter((card) => !dealt.has(card));
@@ -345,8 +403,8 @@ export function buildMatchDeck(pool: Auction2CardPool, matchId: string, seatCoun
 }
 
 /**
- * One match's deal, for an editor to look at: the deck the match with this id
- * is dealt (the same functions the match itself uses), each line in an order
+ * One match's deal, for an editor to look at: the deck a table with no recent
+ * matches behind it is dealt for this id (the same functions the match itself uses), each line in an order
  * its cards could come up in. In a match the order inside a line is a fresh
  * draw every lot, and how many of a line are put up depends on the bidding;
  * the deck, and which of a player's two cards is in it, are exactly the match's.

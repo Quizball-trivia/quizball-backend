@@ -418,20 +418,18 @@ function classifyCandidates(input: {
     const kept = byPlayer.get(alias.playerId);
     if (!kept || (!kept.id && alias.id)) byPlayer.set(alias.playerId, alias);
   }
-  const { renown } = input;
-  const inCellOrder = (a: string, b: string): number => input.validRank.get(a)! - input.validRank.get(b)!;
-  const standing = new Map<string, number>();
-  if (renown && byPlayer.size > 1) {
-    const typed = footballGridMatchKey(input.normalizedInput);
+  const known = (id: string): number => input.renown?.get(id) ?? 0;
+  const wholeName = new Set<string>();
+  if (byPlayer.size > 1) {
+    const words = (key: string): string => wordSetKey(key) ?? key;
+    const typed = words(footballGridMatchKey(input.normalizedInput));
     for (const player of input.players) {
-      if (!byPlayer.has(player.playerId)) continue;
-      const known = renown.get(player.playerId) ?? 0;
-      standing.set(player.playerId, known > LITTLE_KNOWN && ownNames(player).includes(typed) ? Infinity : known);
+      if (byPlayer.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN && ownNames(player).some((name) => words(name) === typed)) wholeName.add(player.playerId);
     }
   }
-  const standingOf = (id: string): number => standing.get(id) ?? 0;
-  const cellCandidates = [...byPlayer.values()].sort((a, b) => (standingOf(a.playerId) === standingOf(b.playerId)
-    ? inCellOrder(a.playerId, b.playerId) : standingOf(b.playerId) - standingOf(a.playerId)));
+  const cellCandidates = [...byPlayer.values()].sort((a, b) => Number(wholeName.has(b.playerId)) - Number(wholeName.has(a.playerId))
+    || known(b.playerId) - known(a.playerId)
+    || input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
   if (cellCandidates.length === 0) {
     const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
@@ -473,7 +471,7 @@ export function resolveFootballGridAnswer(input: {
   submittedText: string;
   /** The board's aliases. Keep the array's identity stable per board: its index is cached on it. */
   aliases: readonly FootballGridAliasRecord[];
-  /** Best known first: when several of them answer to the typed name, the first is credited. */
+  /** The first of those equally well known (`renown`) who answer to the typed name is credited. */
   validPlayerIds: Iterable<string>;
   boardPlayerIds: Iterable<string>;
   usedPlayerIds: Iterable<string>;
@@ -487,7 +485,8 @@ export function resolveFootballGridAnswer(input: {
   universe?: FootballGridNameUniverse;
   /**
    * How well known each footballer is (football-grid-eligibility.repo.ts getRenown). With it, a text that is a
-   * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away.
+   * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away,
+   * and a name several right answers share is credited to the best known.
    */
   renown?: ReadonlyMap<string, number>;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */

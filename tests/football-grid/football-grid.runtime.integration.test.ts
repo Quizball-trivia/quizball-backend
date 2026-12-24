@@ -1183,6 +1183,28 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     return rows[0];
   }
 
+  it('claims only the results of the match and player asked for, and each result once', async (context) => {
+    if (!hasRuntimeDb(context)) return;
+    const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });
+    runtimeSeriesIds.push(seriesId);
+    const match = await createReadyTurn('private', seriesId);
+    await footballGridService.forfeit({ matchId: match.matchId, userId: match.playerB, expectedStateVersion: match.stateVersion });
+    const mine = { matchId: match.matchId, userId: match.playerA };
+    expect(await footballGridRepo.claimPendingResultDeliveries({ matchId: randomUUID() })).toEqual([]);
+    expect(await footballGridRepo.claimPendingResultDeliveries({ matchId: match.matchId, userId: randomUUID() })).toEqual([]);
+    expect(await footballGridRepo.claimPendingResultDeliveries(mine)).toMatchObject([{ match_id: match.matchId, user_id: match.playerA }]);
+    expect(await footballGridRepo.claimPendingResultDeliveries(mine)).toEqual([]);
+    const theirs = { matchId: match.matchId, userId: match.playerB };
+    await db.begin(async (otherServer) => {
+      await otherServer`SELECT 1 FROM football_grid_result_deliveries WHERE match_id = ${theirs.matchId} AND user_id = ${theirs.userId} FOR UPDATE`;
+      expect(await footballGridRepo.claimPendingResultDeliveries(theirs)).toEqual([]);
+    });
+    expect(await footballGridRepo.claimPendingResultDeliveries(theirs)).toMatchObject([{ user_id: match.playerB }]);
+    await db`UPDATE football_grid_result_deliveries SET processing_lease_until = now() - interval '1 second'
+      WHERE match_id = ${match.matchId} AND user_id = ${match.playerA}`;
+    expect(await footballGridRepo.claimPendingResultDeliveries({ matchId: match.matchId })).toMatchObject([{ user_id: match.playerA, attempt_count: 2 }]);
+  });
+
   it('retries at once when a reconnect lands while an offline delivery is being parked', async (context) => {
     if (!hasRuntimeDb(context)) return;
     const seriesId = await footballGridRepo.createSeries({ origin: 'private', lobbyId: null, format: 'single' });

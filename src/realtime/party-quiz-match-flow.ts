@@ -1,3 +1,4 @@
+import { answerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import { storeAppRoom } from './client-games.js';
 import { gameplayDbTaskLimiter } from './socket-db-task-limiter.js';
 import type { QuizballServer, QuizballSocket } from './socket-server.js';
@@ -70,8 +71,8 @@ const PARTY_READY_GATE_TTL_SEC = 60;
 const FORFEIT_TTL_SEC = 600;
 
 /**
- * A question goes out without its answer: a tap is judged by the ack. Only the store app from before Season 3 still gets
- * it, because it paints a right tap red until it knows the answer.
+ * A question goes out with a check, not its answer: the tap shows right or wrong at once, the ack brings the points. Only
+ * the store app from before Season 3 still gets the answer, because it paints a right tap red until it knows it.
  */
 function emitPartyQuestion(
   io: QuizballServer,
@@ -80,7 +81,10 @@ function emitPartyQuestion(
   correctIndex: number
 ): void {
   const appRooms = userIds.map(storeAppRoom);
-  io.to(`match:${question.matchId}`).except(appRooms).emit('match:question', question);
+  io.to(`match:${question.matchId}`).except(appRooms).emit('match:question', {
+    ...question,
+    tapCheck: answerCheck(question.question.id, question.qIndex, correctIndex),
+  });
   if (appRooms.length > 0) io.to(appRooms).emit('match:question', { ...question, correctIndex });
 }
 
@@ -316,7 +320,9 @@ export async function emitPartyQuizStateToSocket(
     question: question.question,
     playableAt: timing?.shown_at ?? undefined,
     deadlineAt: timing?.deadline_at ?? new Date().toISOString(),
-    ...(socket.data.legacyClient && correctIndex !== null ? { correctIndex } : {}),
+    ...(correctIndex === null
+      ? {}
+      : socket.data.legacyClient ? { correctIndex } : { tapCheck: answerCheck(question.question.id, qIndex, correctIndex) }),
     phaseKind: 'normal',
     phaseRound: qIndex + 1,
     shooterSeat: null,

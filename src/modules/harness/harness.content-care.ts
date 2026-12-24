@@ -38,7 +38,7 @@ const NEW_PER_ROUND = 5;
 /** Written questions one round asks about at most: they wait for nothing else. */
 const WRITTEN_PER_ROUND = 10;
 /** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
-const ENOUGH = 300;
+export const ENOUGH = 300;
 /** Categories a round looks into for new bank questions, and bank questions it reads of each: the slow part of its transaction. */
 const CATEGORIES_LOOKED_AT = 8;
 const BANK_ROWS_READ = 60;
@@ -89,7 +89,7 @@ export interface Judged { verdict: CheckVerdict; how: 'known' | 'web' | 'unsure'
 
 const hex = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 /** The pool id of a bank question, as kickOffPoolId in content-checks makes it in SQL. */
-const poolIdOf = (bankId: string) => `zq-${hex(bankId)}`;
+export const poolIdOf = (bankId: string) => `zq-${hex(bankId)}`;
 
 /** Pure: the order the options are shown in, its own for every question and round, so an agent learns nothing from a position. */
 export function optionOrder(id: string, salt: string): number[] {
@@ -200,7 +200,7 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 
 const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
 /** Wording that stops being true by itself. */
-const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
+const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only(?! goal\b(?!.*\b(history|ever|career)\b))|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa'.split(' '));
 const words = (s: string) => new Set(s.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter((w) => w && !STOP.has(w)));
 const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
@@ -210,6 +210,19 @@ const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
 };
 /** Pure: the same question in other words. */
 export const sameQuestion = (a: string, b: string): boolean => sameWords(words(a), words(b));
+const NAMES = /\p{Lu}[\p{L}\p{M}'’.-]*|\d+(?:[/–-]\d+)?/gu;
+/**
+ * Pure: the same number question. Those of one kind share most of their words ("How many times did … play for …?"), so
+ * it is the same only when the number is too, or when no name and no year tells them apart.
+ */
+export function sameNumberQuestion(a: { en: string; value?: unknown }, b: { en: string; value?: unknown }): boolean {
+  if (!sameQuestion(a.en, b.en)) return false;
+  if (a.value !== undefined && a.value !== null && Number(a.value) === Number(b.value)) return true;
+  // (The first word has a capital because it is first.)
+  const names = (s: string) => new Set(s.replace(/^\P{L}*\p{L}+/u, '').normalize('NFC').match(NAMES) ?? []);
+  const x = names(a.en), y = names(b.en);
+  return x.size === y.size && [...x].every((n) => y.has(n));
+}
 
 export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[] }
 /** Pure: a bank question as Kick Off stores it, or null when it cannot be one. */
@@ -246,6 +259,9 @@ export function writtenFault(tag: 'mcq' | 'stat', payload: Record<string, unknow
     return gaps.length ? gaps.join('. ') : null;
   }
   if (!zoneStatPoolItemSchema.safeParse(payload).success) return 'Not a valid number question';
+  if (PICTURE.test(prompt.en ?? '')) return 'Needs a picture';
+  // "As of 2026" says when it was true, so it stays true.
+  if (LIVE.test((prompt.en ?? '').replace(/\bas of (the end of )?(19|20)\d\d\b/gi, ''))) return 'Its answer can change';
   const gaps = languageGaps({ sentences: [prompt], options: [], optional: [(payload.unit ?? {}) as Text] });
   return gaps.length ? gaps.join('. ') : null;
 }
@@ -258,7 +274,7 @@ interface Quality { text_hash: string; verdict: string }
 export const letsIn = (now: string, judged: Quality | undefined, made: readonly string[]): boolean =>
   (judged?.text_hash === now ? judged.verdict === 'good' : made.includes(now));
 
-const judgements = async (db: Db, itemIds: readonly string[]): Promise<Map<string, Quality>> => new Map((itemIds.length ? await db<Array<Quality & { item_id: string }>>`
+export const judgements = async (db: Db, itemIds: readonly string[]): Promise<Map<string, Quality>> => new Map((itemIds.length ? await db<Array<Quality & { item_id: string }>>`
   SELECT item_id, text_hash, verdict FROM content_quality WHERE game = ${GAME} AND item_id = ANY(${itemIds as string[]}::text[])` : []).map((r) => [r.item_id, r]));
 
 /** The wordings of these bank questions as they were made under a contract with the editors' rules (`bar`). */
@@ -383,7 +399,9 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
     SELECT item_id FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`).map((r) => r.item_id));
   const checked = new Map<string, Set<string>>();
   for (const k of await db<Array<{ item_id: string; content_hash: string }>>`
-    SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`) {
+    SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])
+       -- Asked here before, or turned down by anybody. An approval from outside that let nothing in is no reason to skip it.
+       AND (checker = ANY(${DAILY}::text[]) OR verdict NOT IN ('ok', 'unsure'))`) {
     checked.set(k.item_id, (checked.get(k.item_id) ?? new Set()).add(k.content_hash));
   }
   const byCategory = new Map<string, string[]>();

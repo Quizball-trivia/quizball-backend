@@ -82,6 +82,8 @@ const configSchema = z.object({
   // Mobile app telemetry (POST /api/v1/app/telemetry). On unless 'false'/'0'; off = 404 and the app stops sending.
   APP_TELEMETRY_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Above this size of its tables only crashes are kept.
+  APP_TELEMETRY_MAX_DISK_GB: z.coerce.number().positive().max(100).default(5),
   // Background sweep that recomputes CMS/HQ Analytics caches every 8 min. Off unless 'true'/'1': on prod it kept
   // heavy analytics.events scans running back to back and starved gameplay of CPU (2026-12-11).
   ANALYTICS_BOARD_WARMER_ENABLED: z.string().optional()
@@ -801,6 +803,8 @@ const configSchema = z.object({
   // Quiz-page agent: sha256 (hex) of its bearer token and the user its writes are recorded as. Both unset = off.
   CAMPAIGN_AGENT_TOKEN_SHA256: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^[a-f0-9]{64}$/).optional()),
   CAMPAIGN_AGENT_USER_ID: z.preprocess((value) => value === '' ? undefined : value, z.string().uuid().optional()),
+  // Machines that run content makers for HQ: "server=<sha256 of its token>,facts=…,desk=…". Unset = the route answers 404.
+  HQ_MACHINE_TOKENS_SHA256: z.string().optional(),
   // Where player contact/feedback submissions are emailed.
   FEEDBACK_RECIPIENT_EMAIL: z.string().email().default("nika@quizball.io"),
 });

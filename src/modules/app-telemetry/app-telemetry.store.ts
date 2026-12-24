@@ -19,6 +19,15 @@ export class TelemetryWriteTimeout extends Error {
   constructor() { super('App telemetry write took too long'); }
 }
 
+/**
+ * Accounts being deleted take this lock alone and then clear what is stored of them (app_telemetry_on_account_deleted), so
+ * they see all that is written here. Never waited for: the queue tries the batch again.
+ */
+async function lockOutDeletions(tx: Db): Promise<void> {
+  const [row] = await tx<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock_shared(hashtext('app-telemetry-writer')) AS ok`;
+  if (!row!.ok) throw Object.assign(new Error('Accounts are being deleted'), { code: '55P03' });
+}
+
 const loginKey = (login: { provider: string; subject: string }) => `${login.provider}:${login.subject}`;
 
 /** The existing accounts behind the logins of these batches. None is ever made here. */
@@ -28,7 +37,8 @@ async function accounts(tx: Db, batches: BatchRow[]): Promise<Map<string, string
   const rows = await tx<{ provider: string; subject: string; user_id: string }[]>`
     SELECT i.provider, i.subject, i.user_id
       FROM jsonb_to_recordset(${tx.json(logins as never)}) AS l(provider text, subject text)
-      JOIN user_identities i ON i.provider = l.provider AND i.subject = l.subject`;
+      JOIN user_identities i ON i.provider = l.provider AND i.subject = l.subject
+      JOIN users u ON u.id = i.user_id AND NOT u.is_deleted`;
   return new Map(rows.map((r) => [loginKey(r), r.user_id]));
 }
 
@@ -58,17 +68,19 @@ async function ownersOf(tx: Db, ids: string[]): Promise<Map<string, Owner>> {
   return new Map(rows.map(({ id, ...owner }) => [id, owner]));
 }
 
-async function screensBefore(tx: Db, batches: BatchRow[]): Promise<Map<string, string>> {
+interface ScreenAt { seq: number; screen: string }
+
+async function screensBefore(tx: Db, batches: BatchRow[]): Promise<Map<string, ScreenAt>> {
   const keys = batches.filter((b) => b.seq > 0).map((b) => ({ session_id: b.session.id, seq: b.seq }));
   if (keys.length === 0) return new Map();
-  const rows = await tx<{ session_id: string; seq: number; last_screen: string }[]>`
-    SELECT b.session_id, b.seq, p.last_screen
+  const rows = await tx<{ session_id: string; seq: number; last_screen: string; last_seq: number }[]>`
+    SELECT b.session_id, b.seq, p.last_screen, p.last_seq
       FROM jsonb_to_recordset(${tx.json(keys)}) AS b(session_id uuid, seq int)
       CROSS JOIN LATERAL (
-        SELECT s.last_screen FROM analytics.app_steps s
+        SELECT s.last_screen, s.seq AS last_seq FROM analytics.app_steps s
          WHERE s.session_id = b.session_id AND s.seq < b.seq AND s.last_screen IS NOT NULL
          ORDER BY s.seq DESC LIMIT 1) p`;
-  return new Map(rows.map((r) => [`${r.session_id}:${r.seq}`, r.last_screen]));
+  return new Map(rows.map((r) => [`${r.session_id}:${r.seq}`, { seq: r.last_seq, screen: r.last_screen }]));
 }
 
 async function insertProblems(tx: Db, problems: ProblemRow[]): Promise<Set<string>> {
@@ -183,6 +195,7 @@ export async function storeBatches(input: BatchRow[]): Promise<void> {
       return work();
     };
 
+    await step(() => lockOutDeletions(tx));
     const userOf = await step(() => accounts(tx, input));
     // A session's own batches describe it better than a problem reported by a later one.
     const named = new Map<string, SessionRow>();
@@ -206,13 +219,15 @@ export async function storeBatches(input: BatchRow[]): Promise<void> {
 
     const known = await step(() => screensBefore(tx, batches));
     const screenBefore = new Map<BatchRow, string | null>();
-    let previous: { session: string; screen: string | null } | null = null;
+    let previous: { session: string; at: ScreenAt } | null = null;
     const steps = batches.map((batch) => {
-      const sameSession: { screen: string | null } | null = previous?.session === batch.session.id ? previous : null;
-      const start = sameSession?.screen ?? known.get(`${batch.session.id}:${batch.seq}`) ?? null;
+      // The nearest batch before this one, be it in this flush or stored already.
+      const stored = known.get(`${batch.session.id}:${batch.seq}`);
+      const here: ScreenAt | null = previous?.session === batch.session.id ? previous.at : null;
+      const start = (here && here.seq >= (stored?.seq ?? -1) ? here : stored)?.screen ?? null;
       screenBefore.set(batch, start);
       const end = lastScreen(batch.steps, start);
-      previous = { session: batch.session.id, screen: end };
+      if (end !== null) previous = { session: batch.session.id, at: { seq: batch.seq, screen: end } };
       return { session_id: batch.session.id, seq: batch.seq, steps: batch.steps, step_count: batch.steps.length, last_screen: end };
     });
     const inserted = steps.length === 0 ? [] : await step(() => tx<{ session_id: string; seq: number }[]>`

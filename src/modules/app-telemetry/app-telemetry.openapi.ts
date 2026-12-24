@@ -80,7 +80,8 @@ export function registerAppTelemetryOpenApi(registry: OpenAPIRegistry): void {
     pathParams: sessionParamsSchema, responses: { 200: { description: 'The session', schema: sessionDetailSchema }, ...missing, ...denied },
   });
   registerEndpoint(registry, {
-    method: 'get', path: '/api/v1/internal/ops/app-health-alerts', summary: 'App alerts due now, for the monitor that sends them (x-ops-report-token)', tags: ['Ops'],
+    method: 'get', path: '/api/v1/internal/ops/app-health-alerts', summary: 'App alerts due now, for the monitor that sends them', tags: ['Ops'],
+    headers: z.object({ 'x-ops-report-token': z.string().openapi({ description: 'The shared ops secret' }) }),
     responses: { 200: { description: 'Alerts with a stable key each', schema: alertsSchema }, 401: denied[401] },
   });
 }

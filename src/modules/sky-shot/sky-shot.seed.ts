@@ -101,7 +101,8 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       days = Array.from({ length: opts.count }, (_, i) => addDays(first, i));
     }
     const outcome: BuildOutcome = { ready: 0, from: null, through: null, built: 0, stored };
-    if (days.length === 0) return outcome;
+    // Another server stored the missing day first.
+    if (days.length === 0) return wanted ? { ...outcome, stored: -1 } : outcome;
     // Unused ready questions only (used ones are matched in the database), the owner's first, then in library order.
     // The review log is read whole, as before, but only for builder questions: it decides whether one may be dealt.
     const rows = await tx<Array<LibraryQuestion & { source: string; origin: unknown }>>`

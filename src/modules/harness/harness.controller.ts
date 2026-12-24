@@ -2,6 +2,16 @@ import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
 import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
+import { contentFlow } from './harness.flow.js';
+import { gameLines } from './harness.game-lines.js';
+import { AuthorizationError } from '../../core/errors.js';
+import { answerChecks } from './harness.answer-checks.js';
+import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
+import { footballDatabase, type FootballCopy } from './harness.football.js';
+import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
+import { makersService, type MakerSync } from './harness.makers.js';
+import type { MakerHost } from './harness.makers.list.js';
+import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -23,6 +33,7 @@ import type {
   IdParam,
   CategoryParam,
   CreateRequestBody,
+  GameItemsQuery,
   ItemActionBody,
   ItemParam,
   PolicyKeyParam,
@@ -37,6 +48,9 @@ import type {
 } from './harness.schemas.js';
 
 const userId = (req: Request) => req.user?.id ?? null;
+
+/** How old an answer is by this server's clock: the browser's own may be wrong. */
+const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
 
 export const harnessController = {
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
@@ -79,6 +93,85 @@ export const harnessController = {
   /** The content map: every game, what it runs on, and its next days. */
   async contentMap(req: Request, res: Response): Promise<void> {
     res.json(await contentMap.overview((req.validated.query as { days?: number }).days));
+  },
+  /** The live map: who makes each game's content, from what, and what is running now. */
+  async contentFlow(_req: Request, res: Response): Promise<void> {
+    res.json(await contentFlow.view());
+  },
+  /** What each country is shown more or less of in Kick Off. */
+  async marketMix(_req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.view());
+  },
+  async setMarketMix(req: Request, res: Response): Promise<void> {
+    res.json(await marketMix.set(req.validated.body as SetMarketMixBody, userId(req)));
+  },
+  /** Every game: who makes what it asks, whether that works, and how much was made lately. */
+  async gameLines(_req: Request, res: Response): Promise<void> {
+    res.json(withAge(await gameLines.list()));
+  },
+  async gameLine(req: Request, res: Response): Promise<void> {
+    res.json(withAge(await gameLines.one((req.validated.params as { game: string }).game)));
+  },
+  /** The questions themselves, by category, kind or day. */
+  async gameItems(req: Request, res: Response): Promise<void> {
+    const { game, shelf } = req.validated.params as { game: string; shelf: string };
+    res.json(await gameLines.items(game, shelf, req.validated.query as GameItemsQuery));
+  },
+  /** How each game judges answers, and what the last check of real answers found. */
+  async answerChecks(_req: Request, res: Response): Promise<void> {
+    res.json(await answerChecks());
+  },
+
+  /** A text read as the games would read it. */
+  async tryAnswer(req: Request, res: Response): Promise<void> {
+    res.json(tryAnswer(req.validated.body as TryAnswer));
+  },
+  /** What our football database holds: every club with its counts, and the faults found in it. */
+  async football(_req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.list());
+  },
+  /** The same without the clubs, for the pages that only show totals. */
+  async footballSummary(_req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.summary());
+  },
+  /** A machine: the football database's copy for HQ. Only from the computer it lives on. */
+  async receiveFootball(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The football database does not live on this machine');
+    res.json(await footballDatabase.receive(req.validated.body as FootballCopy));
+  },
+  /** A machine: one day of refused answers, read again. Only from the computer the check runs on. */
+  async receiveRefused(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
+  },
+  /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
+  async refused(req: Request, res: Response): Promise<void> {
+    res.json(await refusedAnswers.list(req.validated.query as RefusedQuery));
+  },
+  async decideRefused(req: Request, res: Response): Promise<void> {
+    res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));
+  },
+  async footballPeople(req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.people((req.validated.query as { q: string }).q));
+  },
+  async footballClub(req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.club((req.validated.params as { id: string }).id));
+  },
+  /** Everything that makes content outside HQ's own agents. */
+  async makers(_req: Request, res: Response): Promise<void> {
+    res.json(await makersService.list());
+  },
+  async switchMaker(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));
+  },
+  async runMaker(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.runNow((req.validated.params as { id: string }).id, req.user?.id));
+  },
+  async switchAgent(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.setAgent((req.validated.params as { slug: string }).slug, (req.validated.body as { on: boolean }).on, req.user?.id));
+  },
+  async syncMakers(req: Request, res: Response): Promise<void> {
+    res.json(await makersService.sync(res.locals.makerHost as MakerHost, req.validated.body as MakerSync));
   },
   /** What players get from one game on one day. */
   async contentDay(req: Request, res: Response): Promise<void> {

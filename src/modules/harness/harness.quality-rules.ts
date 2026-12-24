@@ -64,7 +64,6 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'dato-falso', shelf: 'room', name: 'Odd One Out: cards for friends', about: ODD },
   { game: 'shared-player', shelf: 'days', name: 'Played for Both: days', about: BOTH },
   { game: 'shared-player', shelf: 'room', name: 'Played for Both: pairs for friends', about: BOTH },
-  { game: 'auction', shelf: 'cards', name: 'Auction: footballer cards', about: 'Three clues about a footballer. Players bid for him without seeing his name, and guess who he is and what he is worth. GOOD: a fan can recognise him from the clues although he is not named, and each says something of its own.' },
   { game: 'aproximado', shelf: 'room', name: 'Closest Wins', about: CLOSEST },
   { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE },
   { game: 'duels', shelf: 'duel', group: 'buscaminas', name: 'Friend duels: Minesweeper', about: MINES },
@@ -83,5 +82,6 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'sky-shot:days': 'Taken from its question library, which is read',
   'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',
   'draft:days': 'A draw of rules, no question', 'football-race:days': 'A draw from match records, no question', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
+  'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
   'football-grid:boards': 'Boards are scored from how players do on them',
 };

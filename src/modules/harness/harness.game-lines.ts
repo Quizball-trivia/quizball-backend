@@ -158,7 +158,7 @@ interface Counted { stock: number; groups: number; last: string | null; byDay: M
 /** Where the count of a game is kept. A calendar game is counted in days. */
 const COUNT_KEY: Readonly<Record<string, string>> = {
   ranked: 'bank', friendly: 'bank', 'party-quiz': 'bank', 'free-kicks': 'bank', 'weekend-league': 'bank', 'daily-challenges': 'types', 'partner-games': 'partner', 'zone-match': 'room:zone_match',
-  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'cards', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
+  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
 };
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
@@ -169,9 +169,9 @@ async function counts(): Promise<Map<string, Counted>> {
   const dated = new Set(columns.map((c) => c.t));
   const day = (column: string) => `(${column} AT TIME ZONE 'Asia/Tbilisi')::date::text`;
   const recent = (column: string) => `${column} > now() - interval '${DAYS + 1} days'`;
-  const place = (key: string, from: string, live: string, group: string, at = 'created_at') => ({
-    total: `SELECT ${key} AS key, count(*)::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
-    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(*)::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
+  const place = (key: string, from: string, live: string, group: string, at = 'created_at', each = '*') => ({
+    total: `SELECT ${key} AS key, count(${each})::int AS stock, count(DISTINCT ${group})::int AS groups, max(${at}) AS last FROM ${from} WHERE ${live} GROUP BY 1`,
+    recent: `SELECT ${key} AS key, ${day(at)} AS day, count(${each})::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
   });
   const places = [
     place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, 'questions', `status = 'published' AND visibility = 'public'`, `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
@@ -179,7 +179,8 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
-    place(`'cards'`, 'player_clue_cards', `status = 'published' AND locale = 'en'`, 'difficulty'),
+    // A footballer counts once, on the day his first card was made: packs share him, and one that is put together again has new cards.
+    place(`'packs'`, `(SELECT c.football_player_id AS man, c.pack_id, min(c.created_at) OVER (PARTITION BY c.football_player_id) AS created_at FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active') m`, 'true', 'pack_id', 'created_at', 'DISTINCT man'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),

@@ -29,10 +29,10 @@ describe('what is read', () => {
 
   it('starts with what was never read, then the longest ago, and rests between', () => {
     const now = Date.parse('2027-01-10T00:00:00Z');
-    const open = new Set(['auction', 'aproximado', 'minuto']);
-    const asked = [{ place: 'auction:cards:', at: new Date(now - 3 * 86_400_000) }, { place: 'minuto:days:', at: new Date(now - 3_600_000) }];
-    expect(nextPlaces(asked, open, now, new Map()).map((p) => p.game)).toEqual(['aproximado', 'auction']);
-    expect(nextPlaces(asked, open, now, new Map([['aproximado:room:', now - 3_600_000]])).map((p) => p.game)).toEqual(['auction']);
+    const open = new Set(['squad-spin', 'aproximado', 'minuto']);
+    const asked = [{ place: 'squad-spin:spins:', at: new Date(now - 3 * 86_400_000) }, { place: 'minuto:days:', at: new Date(now - 3_600_000) }];
+    expect(nextPlaces(asked, open, now, new Map()).map((p) => p.game)).toEqual(['aproximado', 'squad-spin']);
+    expect(nextPlaces(asked, open, now, new Map([['aproximado:room:', now - 3_600_000]])).map((p) => p.game)).toEqual(['squad-spin']);
   });
 
   it('gives a day that is one puzzle as one, and marks the right answer only where there are others', () => {
@@ -204,9 +204,23 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
 
   it('asks every list kept in a table for some of its questions by name', async () => {
     const id = '00000000-0000-4000-8000-00000000000f';
-    for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {
+    for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['packs', 'auction'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {
       expect(await SHELVES[shelf].items(game, { page: 0, ids: [id] }), shelf).toEqual({ total: 0, items: [] });
     }
+  });
+
+  it('shows the footballers of the Auction packs with their figures', async () => {
+    const [pack] = await db.sql<Array<{ id: string }>>`INSERT INTO auction_packs (slug, title, status, audience_countries, audience_languages) VALUES ('moon-men', ${db.sql.json({ en: 'Moon men' })}, 'active', ARRAY['GE'], ARRAY['ka']) RETURNING id`;
+    const [man] = await db.sql<Array<{ id: string }>>`INSERT INTO football_players (transfermarkt_id, name, position_group, current_club, nationality, current_value_eur, peak_value_eur, auction_rating, auction_prime_rating) VALUES (990000001, 'Vexor Dru', 'FWD', 'Moon Rovers', 'Moon', 25000, 80000000, 71, 91) RETURNING id`;
+    await db.sql`INSERT INTO auction_pack_cards (pack_id, football_player_id) VALUES (${pack!.id}, ${man!.id})`;
+    const groups = await SHELVES.packs.groups('auction');
+    const { items } = await SHELVES.packs.items('auction', { group: 'moon-men', q: 'vexor', page: 0 });
+    const [same] = (await SHELVES.packs.items('auction', { page: 0, ids: [items[0]!.id] })).items;
+    await db.sql`DELETE FROM auction_packs WHERE id = ${pack!.id}`;
+    await db.sql`DELETE FROM football_players WHERE id = ${man!.id}`;
+    expect(groups.find((g) => g.key === 'moon-men')).toMatchObject({ name: 'Moon men', live: 1, note: 'For players in GE or who read ka' });
+    expect(items).toMatchObject([{ title: 'Vexor Dru', tags: ['Moon men'], live: true, lines: [{ text: 'forward, Moon Rovers, Moon' }, { text: 'Worth €25,000 now, €80 million at his best, rating 71, rating at his best 91' }] }]);
+    expect(same).toEqual(items[0]);
   });
 
   it('lists what was said, the untrue first, and a mark made there counts at the question itself', async () => {

@@ -51,12 +51,8 @@ export function guessFor(value: number, precision: number, skill: number, rand: 
   return validGuess(typed, precision) ? typed : Number(Math.min(MAX_GUESS, Math.max(0, guess)).toFixed(precision));
 }
 
-/**
- * Numbers everybody knows the size of: nobody types 142 cm for a footballer or 1517 for a year. People are off by 2% of a
- * height in the middle (production, four days to 2026-12-24, 1,296 guesses); how far off a year or a season's points
- * they are, Kick Off knows (guessNumber).
- */
-const KNOWN_SIZE: ReadonlySet<AproximadoItem['kind']> = new Set(['height', 'year', 'points', 'age']);
+/** Numbers everybody knows the size of: nobody types 1517 for a year. How far off people are, Kick Off knows (guessNumber). */
+const KNOWN_SIZE: ReadonlySet<AproximadoItem['kind']> = new Set(['year', 'points']);
 
 /** The seat's guess for this question: by what it asks, where that says more than the number. */
 export function guessAt(q: Pick<AproximadoItem, 'kind' | 'value' | 'precision' | 'prompt' | 'unit'>, skill: number, rand: () => number): number {

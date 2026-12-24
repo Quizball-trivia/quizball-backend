@@ -106,6 +106,11 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   /** `nowMs`: when the changes happened (an absence deadline settled in order, or the database clock for a live change). */
   seatsChanged(state: State, changes: readonly RoomSeatChange[], nowMs: number): State;
   apply(state: State, content: Content, seat: number, command: Command, nowMs: number): { state: State; error?: string };
+  /**
+   * Commands judged by when they reached the server, not by when it got to them: a wait for the match or the database is
+   * never the player's. `apply` then gets that earlier time, and the clock runs on to the present after it. Absent: none.
+   */
+  timedByArrival?(command: Command): boolean;
   terminal(state: State): 'completed' | 'cancelled' | null;
   standings(state: State): RoomEngineStanding[];
   /**

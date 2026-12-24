@@ -277,9 +277,9 @@ export const roomRealtimeService = {
     await deliver(io, effects);
   },
 
-  async handleCommand(io: QuizballServer, socket: QuizballSocket, data: { matchId: string; commandId: string; command: unknown }): Promise<void> {
+  async handleCommand(io: QuizballServer, socket: QuizballSocket, data: { matchId: string; commandId: string; command: unknown }, receivedAt?: number): Promise<void> {
     // The slot covers the commit only: the broadcast below waits for its own budget without holding a gameplay slot.
-    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command));
+    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt));
     socket.emit('room:command_result', { matchId: data.matchId, commandId: data.commandId, ...result });
     if (effects) await deliver(io, effects);
     else if (!result.ok) await emitSnapshot(io, data.matchId, socket.data.user.id);

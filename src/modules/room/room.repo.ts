@@ -19,6 +19,8 @@ export interface RoomMatchRow {
   result: RoomResult | null;
   /** The database clock when the row was locked (read after the lock wait). */
   now: Date;
+  /** This process's `performance.now()` just before that clock was read (locked rows only). */
+  clockAskedAt?: number;
   /** The match still has its content row (a replica keeps live content in memory and must notice when the row is gone). */
   has_content: boolean;
 }
@@ -241,8 +243,9 @@ export const roomRepo = {
     const q = exec(tx);
     const [row] = await q<RoomMatchRow[]>`SELECT ${q.unsafe(MATCH_COLUMNS)} FROM room_matches WHERE id = ${id} FOR UPDATE`;
     if (!row) return null;
+    const clockAskedAt = performance.now();
     const [clock] = await q<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
-    return { ...row, now: clock.now };
+    return { ...row, now: clock.now, clockAskedAt };
   },
 
   async getMatch(id: string): Promise<RoomMatchRow | null> {

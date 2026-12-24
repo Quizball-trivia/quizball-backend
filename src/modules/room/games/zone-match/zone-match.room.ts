@@ -292,6 +292,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   afterOutage: (state, _content, nowMs) => afterOutage(state, nowMs),
   seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
   apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
+  timedByArrival: (command) => command.type === 'answer' || command.type === 'guess',
   categoryStats: (state) => categoryTally(state),
   itemAnswers: (state, content) => itemAnswers(state, content),
   badgeFacts: (state) => badgeFacts(state),

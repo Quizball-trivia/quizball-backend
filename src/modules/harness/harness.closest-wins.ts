@@ -137,5 +137,5 @@ async function keepWord(tx: typeof sql, rows: readonly ClosestRow[]): Promise<vo
       FROM jsonb_to_recordset(${tx.json(said as never)}::jsonb) AS s("from" text, item_id text, item_group text, title text, lines jsonb, tags text[], made_by text)
       JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = s."from"
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
-      verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = excluded.read_at`;
+      verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = excluded.doubt, why = excluded.why, model = excluded.model, read_at = excluded.read_at, gone = false`;
 }

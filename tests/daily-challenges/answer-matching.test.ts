@@ -70,7 +70,7 @@ describe('a nickname the open clues already say', () => {
   const names = ['Pavo Zelko', 'Zelko', 'The Heron', 'El Heron', 'Heronn', 'ჰერონ', 'Night King', 'ZEL', 'P9'];
   const right = (typed: string, ...clues: string[]) => matchesUnseenName(typed, names, 'Pavo Zelko', clues, { names: null });
 
-  it.each(['Heron', 'the heron', 'El Heron', 'ჰერონ'])('"%s" is no answer any more', (typed) => {
+  it.each(['Heron', 'the heron', 'El Heron', 'Heronn', 'ჰერონ'])('"%s" is no answer any more', (typed) => {
     expect(right(typed, 'I was born near a lake.')).toBe(true);
     expect(right(typed, 'I was born near a lake.', 'They called me "El Heron" at home.')).toBe(false);
   });

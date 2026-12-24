@@ -643,14 +643,16 @@ const judged: ShelfDef = {
     return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: r.fresh, lastAt: iso(r.last), split: [], note }] : []; });
   },
   items: async (game, { group, q, page }) => {
-    const rows = await sql<Array<{ shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
-      SELECT shelf, item_id, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
+    const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
+      SELECT shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
        WHERE game = ${homeOf(game)} ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
        ORDER BY read_at DESC, shelf, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
-        id: r.item_id, shelf: r.shelf, title: r.title, lines: r.lines, tags: r.tags, missing: [], madeBy: r.made_by, madeAt: null, live: true, sources: [], note: '',
+        // Where it is asked: its day, its category or its kind.
+        tags: [...new Set([r.shelf === 'days' ? dayText(r.item_id.slice(0, 10)) : r.item_group, ...r.tags])].filter(Boolean),
+        id: r.item_id, shelf: r.shelf, title: r.title, lines: r.lines, missing: [], madeBy: r.made_by, madeAt: null, live: true, sources: [], note: '',
         quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() },
       })),
     };

@@ -11,7 +11,7 @@ import {
   type Auction2Timeline,
 } from './auction2.constants.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
-import { emptySlotsOf, maxBidFor, minBidFor } from './auction2.rules.js';
+import { emptySlotsOf, hostSeatOf, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2Fixture,
   Auction2LotResolution,
@@ -120,6 +120,8 @@ export interface PublicAuction2Lot {
   penalties: Auction2Penalty[];
   /** Once settled: the seats whose "guess the price" was right. */
   scoutHits?: string[];
+  /** The silent auction: when the numbers can be written, and who has written one (never how much, until the lot settles: then `bids` holds them all). */
+  silent?: { from: string; seatIds: string[] };
 }
 
 export interface PublicAuction2Ranking {
@@ -173,11 +175,8 @@ export interface PublicAuction2MatchState {
   scout?: Record<string, number>;
   /** What the table can see of the pack: players left per line, and the next lots of the line being bought. */
   market?: Auction2Market;
-  /**
-   * A fast forward of the league somebody has asked for: which part, who wants it so far, and how many managers
-   * have to. It happens once they all do.
-   */
-  skip?: { stage: 'intro' | 'league' | 'final'; seatIds: string[]; needed: number };
+  /** A friendly table: the seat that may set how fast the league plays. */
+  hostSeatId?: string;
   /** The January transfer window, when this league has one. */
   transferWindow: PublicAuction2TransferWindow | null;
   rankings: PublicAuction2Ranking[] | null;
@@ -318,6 +317,7 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     ...(lot.clockMs ? { clockMs: lot.clockMs } : {}),
     ...(lot.pricedOutSeatIds?.length ? { pricedOutSeatIds: [...lot.pricedOutSeatIds] } : {}),
     ...(lot.resolution !== null && lot.scoutHits?.length ? { scoutHits: [...lot.scoutHits] } : {}),
+    ...(lot.silentFrom ? { silent: { from: lot.silentFrom, seatIds: Object.keys(lot.sealed ?? {}) } } : {}),
     resolution: lot.resolution,
     winnerSeatId: lot.winnerSeatId,
     winningBid: lot.winningBid,
@@ -363,23 +363,7 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
   };
 }
 
-/**
- * The fast forward as the table sees it: a bot seat counts among those who want it from the moment it agrees, and
- * among those who have to from the start, exactly like a person.
- */
-function publicSkip(state: Auction2MatchState, nowMs: number): PublicAuction2MatchState['skip'] {
-  const skip = state.skip;
-  if (!skip || state.phase !== 'tournament') return undefined;
-  const bots = Object.entries(skip.botAt);
-  const waitedFor = state.seats.filter((seat) => !seat.isBot && !seat.forfeited && !seat.leftReplay && !seat.awaySince);
-  return {
-    stage: skip.stage,
-    seatIds: [...skip.seatIds, ...bots.filter(([, at]) => Date.parse(at) <= nowMs).map(([seatId]) => seatId)],
-    needed: waitedFor.length + bots.length,
-  };
-}
-
-export function toPublicAuction2MatchState(state: Auction2MatchState, nowMs: number = Date.now()): PublicAuction2MatchState {
+export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuction2MatchState {
   // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
   const hideBotIds = state.origin === 'practice';
   const paid = paidBySeat(state);
@@ -421,7 +405,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState, nowMs: num
     ...(state.scout && Object.keys(state.scout).length > 0 ? { scout: { ...state.scout } } : {}),
     // The pack is only of interest while it is being bought.
     ...(state.market && (state.phase === 'bidding' || state.phase === 'lot_result') ? { market: state.market } : {}),
-    ...(publicSkip(state, nowMs) ? { skip: publicSkip(state, nowMs) } : {}),
+    ...(hostSeatOf(state) ? { hostSeatId: hostSeatOf(state)!.seatId } : {}),
     transferWindow: publicTransferWindow(state),
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({

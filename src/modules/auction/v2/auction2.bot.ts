@@ -8,6 +8,7 @@ import {
   AUCTION2_FORMATIONS,
   AUCTION2_MIN_PLAYER_COST,
   AUCTION2_SQUAD_SIZE,
+  AUCTION2_SILENT,
   AUCTION2_STARTING_BUDGET,
   AUCTION2_TACTICS,
 } from './auction2.constants.js';
@@ -354,6 +355,25 @@ const toStep = (amount: number) => Math.round(amount / AUCTION2_BID_STEP) * AUCT
 /** People bid in round numbers: the nearest €5M. */
 const toRound = (amount: number) => Math.round(amount / ROUND) * ROUND;
 
+/**
+ * The silent auction: one number, without seeing the others'. A manager writes a little under the most he would pay
+ * (a careful one well under it), a fan all of it; an odd million or two on top, so as not to lose to a round number.
+ */
+function silentNumber(state: Auction2MatchState, seat: AuctionPlayer, lot: Auction2LotState, timing: Auction2BotTiming): Auction2BotDecision {
+  if (lot.sealed?.[seat.seatId]) return { action: 'wait' };
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, 'silent', salt);
+  const character = botCharacter(seat);
+  // Counted from the lot's opening: after the announcement, and as long as a person takes to think and type.
+  const real = timing.maxDelayMs >= 1_000;
+  const delayMs = real ? AUCTION2_SILENT.introMs + 2_200 + Math.round(8_500 * clamp(roll('delay') * (0.7 + 0.6 * character.pace), 0, 1)) : timing.minDelayMs;
+  const view = botView(state, seat, lot);
+  if (!view.wanted || view.limit < AUCTION2_MIN_PLAYER_COST) return { action: 'out', delayMs };
+  const share = view.fan ? 0.92 + 0.08 * roll('share') : { nibbler: 0.66, sniper: 0.74, stepper: 0.76, jumper: 0.84 }[character.hand] + 0.16 * roll('share');
+  const round = toRound(view.limit * share);
+  const amount = round + (roll('odd') < 0.65 ? 1 + Math.floor(2 * roll('odd-by')) : 0) * AUCTION2_BID_STEP;
+  return { action: 'bid', amount: clamp(amount, AUCTION2_MIN_PLAYER_COST, view.limit), delayMs };
+}
+
 export function decideAuction2Bot(
   state: Auction2MatchState,
   seatId: string,
@@ -364,6 +384,7 @@ export function decideAuction2Bot(
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || !seat.isBot || !isLiveBidder(seat, lot)) return { action: 'wait' };
   if (lot.highestBidderSeatId === seatId) return { action: 'wait' };
+  if (lot.silentFrom) return silentNumber(state, seat, lot, timing);
 
   const character = botCharacter(seat);
   const turn = lot.bids.length;
@@ -519,38 +540,36 @@ export function botTalkTactic(seed: string, seat: AuctionPlayer, lost: boolean, 
 
 // ── In the room: reactions ───────────────────────────────────────────────────
 
-/** What a sale looks like next to the going rate: a rating point above a minimum-price player costs about POINT_PRICE. */
-export function saleVerdict(rating: number, price: number): 'steal' | 'fair' | 'overpaid' {
-  const expected = AUCTION2_MIN_PLAYER_COST + Math.max(0, rating - REPLACEMENT_RATING) * POINT_PRICE;
-  if (price <= expected * 0.6 && expected - price >= 6 * AUCTION2_BID_STEP) return 'steal';
-  if (price >= expected * 1.5 && price - expected >= 6 * AUCTION2_BID_STEP) return 'overpaid';
-  return 'fair';
-}
-
 /**
- * What a bot seat sends to the room when the hammer falls, if anything. Most sales pass without a word: a manager
- * reacts to what is worth reacting to (a star, a steal, somebody overpaying, being beaten to a player), a talkative
- * one more often than a quiet one, and never two of the same lot's reactions from one seat.
+ * What a bot seat sends to the room when the hammer falls, if anything. Most lots pass without a word: a manager
+ * reacts to what a person would (a star changing hands, a price that makes the room laugh, a bargain nobody saw, a
+ * silent auction gone wrong), and is less likely to while the room has only just seen a reaction (`quietFor` lots
+ * without one). Only the faces everybody has: a word emote would show a computer seat has something nobody could buy.
+ * `big`: worth a second reaction.
  */
-export function botReaction(state: Auction2MatchState, seat: AuctionPlayer): { kind: Auction2Reaction; delayMs: number } | null {
+export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99): { kind: Auction2Reaction; delayMs: number; big: boolean } | null {
   const lot = state.currentLot;
   if (!seat.isBot || seat.forfeited || !lot || lot.resolution !== 'sold' || lot.positionGroup === 'MGR') return null;
   const rating = lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
-  const verdict = saleVerdict(rating, lot.winningBid);
+  const price = lot.winningBid;
+  const expected = AUCTION2_MIN_PLAYER_COST + Math.max(0, rating - REPLACEMENT_RATING) * POINT_PRICE;
   const self = String(seat.botProfile?.personalitySeed ?? seat.displayName);
-  // Some managers hardly ever react; a few do at every chance.
-  const chatty = 0.35 + 0.65 * botUnit('character', self, 'chatty');
-  const roll = botUnit(state.matchId, seat.seatId, lot.lotId, 'react');
-  const which = botUnit(state.matchId, seat.seatId, lot.lotId, 'react-kind');
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, salt);
   const won = lot.winnerSeatId === seat.seatId;
-  const fought = lot.bids.some((bid) => bid.seatId === seat.seatId);
-  const options: [Auction2Reaction, number][] = won
-    ? (rating >= 90 ? [['fire', 0.4]] : verdict === 'steal' ? [['fire', 0.25]] : [])
-    : verdict === 'overpaid' ? [[which < 0.6 ? 'overpaid' : 'laugh', fought ? 0.5 : 0.3]]
-      : verdict === 'steal' ? [[which < 0.65 ? 'steal' : 'shock', fought ? 0.2 : 0.35]]
-        : rating >= 92 ? [[fought ? 'shock' : 'applause', 0.22]]
-          : [];
-  const [kind, chance] = options[0] ?? [null, 0];
-  if (!kind || roll >= chance * chatty) return null;
-  return { kind, delayMs: 450 + Math.round(1_100 * botUnit(state.matchId, seat.seatId, lot.lotId, 'react-delay')) };
+  // The silent auction: how far the winner's number stood above the next one.
+  const second = lot.silentFrom ? lot.bids[lot.bids.length - 2]?.amount ?? 0 : null;
+  const [kind, chance, big]: [Auction2Reaction | null, number, boolean] = second !== null
+    ? (won ? [null, 0, false] : price - second >= 15 * AUCTION2_BID_STEP ? ['laugh', 0.6, true] : price - second <= 2 * AUCTION2_BID_STEP ? ['shock', 0.5, true] : ['applause', 0.25, false])
+    : won ? [null, 0, false]
+      : price >= expected * 1.8 && price - expected >= 14 * AUCTION2_BID_STEP ? [roll('which') < 0.65 ? 'laugh' : 'shock', 0.5, true]
+        : price <= expected * 0.4 && expected - price >= 14 * AUCTION2_BID_STEP ? ['shock', 0.35, false]
+          : rating >= 93 ? ['applause', 0.3, false]
+            : [null, 0, false];
+  if (!kind) return null;
+  // Some managers hardly ever react; a few do when they can.
+  const chatty = 0.3 + 0.7 * botUnit('character', self, 'chatty');
+  const calm = big ? 1 : quietFor < 3 ? 0 : quietFor < 6 ? 0.5 : 1;
+  if (roll('react') >= chance * chatty * calm) return null;
+  // The numbers of a silent auction are turned over first.
+  return { kind, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
 }

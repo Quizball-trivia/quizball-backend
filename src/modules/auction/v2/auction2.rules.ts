@@ -4,7 +4,7 @@ import {
   AUCTION2_BID_STEP,
   AUCTION2_MIN_PLAYER_COST,
 } from './auction2.constants.js';
-import type { Auction2LotPosition, Auction2LotState } from './auction2.types.js';
+import type { Auction2LotPosition, Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /** The match auctions managers and this seat has not got one yet. */
 export const needsManager = (seat: AuctionPlayer): boolean => Boolean(seat.needsManager) && !seat.manager;
@@ -102,3 +102,15 @@ export function isOfferedBand(lot: Pick<Auction2LotState, 'bids'>, band: Auction
 }
 
 export const priceInBand = (price: number, band: Auction2PriceBand): boolean => price >= band.min && (band.max === null || price < band.max);
+
+/** Who runs a friendly table: its host, or the next person at it once he has left. Nobody in ranked. */
+export function hostSeatOf(state: Auction2MatchState): AuctionPlayer | null {
+  if (state.origin !== 'lobby') return null;
+  const here = state.seats.filter((seat) => !seat.isBot && !seat.forfeited && !seat.leftReplay);
+  return here.find((seat) => seat.userId === state.hostUserId) ?? here[0] ?? null;
+}
+
+/** The managers whose number a silent lot still waits for. */
+export const sealedToCome = (seats: readonly AuctionPlayer[], lot: Auction2LotState): AuctionPlayer[] => (
+  seats.filter((seat) => isLiveBidder(seat, lot) && !lot.sealed?.[seat.seatId])
+);

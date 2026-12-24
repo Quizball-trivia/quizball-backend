@@ -6,7 +6,9 @@ import {
   AUCTION2_TIMELINE_LEGACY,
   AUCTION2_TOURNAMENT_TIMELINE,
   auction2ChangeWindowMs,
-  auction2StageStartMs,
+  AUCTION2_SILENT,
+  auction2ElapsedAt,
+  auction2TimelineAtSpeed,
   auction2TimelineOf,
   auction2TournamentDurationMs,
 } from '../../src/modules/auction/v2/auction2.constants.js';
@@ -16,20 +18,15 @@ import {
   applyClockExpiry,
   applyGuess,
   applyOut,
-  applySkip,
-  applySkipVote,
+  applyForfeit,
+  applyLeagueSpeed,
   beginTournament,
   changeWindowOpen,
   createAuction2Match,
-  markLeftReplay,
-  nobodyWatching,
   openNextLotOrFinish,
-  playOutTournament,
-  skipDueAt,
-  skippableStage,
 } from '../../src/modules/auction/v2/auction2.engine.js';
-import { botReaction, saleVerdict } from '../../src/modules/auction/v2/auction2.bot.js';
-import { auction2PriceBands, cardKeyOf, isOfferedBand, priceInBand } from '../../src/modules/auction/v2/auction2.rules.js';
+import { botReaction, decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
+import { auction2PriceBands, maxBidFor, cardKeyOf, isOfferedBand, priceInBand } from '../../src/modules/auction/v2/auction2.rules.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 
@@ -240,84 +237,166 @@ describe('auction 2.0 pace: the league is optional to watch', () => {
     expect(auction2TournamentDurationMs(6, false, null, false, false, AUCTION2_TIMELINE_LEGACY)).toBe(424_000);
   });
 
-  it('fast forwards the league once every person watching has asked, a moment after the bots go along', () => {
-    const { ctx, clock, state, started } = league(2);
-    const [a, b] = state.seats.map((seat) => seat.seatId);
-    clock.at = started + 30_000;
-    expect(skippableStage(state, clock.at)).toBe('league');
-    expect(() => applySkipVote(state, a, 'final', ctx)).toThrow();
-    let next = applySkipVote(state, a, 'league', ctx);
-    expect(skipDueAt(next)).toBeNull();
-    // What the table sees: one of four so far, bots included among those who have to.
-    expect(toPublicAuction2MatchState(next, clock.at).skip).toEqual({ stage: 'league', seatIds: [a], needed: 4 });
-    expect(applySkipVote(next, a, 'league', ctx)).toBe(next);
-    next = applySkipVote(next, b, 'league', ctx);
-    const dueAt = skipDueAt(next)!;
-    // The bots agree within three seconds of the first ask, each at his own moment.
-    expect(dueAt).toBeGreaterThan(clock.at);
-    expect(dueAt).toBeLessThanOrEqual(clock.at + 2_700);
-    expect(toPublicAuction2MatchState(next, dueAt).skip).toMatchObject({ seatIds: expect.arrayContaining(next.seats.map((seat) => seat.seatId)), needed: 4 });
-
-    clock.at = dueAt;
-    const skipped = applySkip(next, 'league', ctx);
-    expect(skipped.skip).toBeUndefined();
-    // Every talk before the last is closed: the league is played, the talk before the final is still to come.
-    expect(skipped.tournamentRevisions).toBe(5);
-    expect(skipped.tournamentRevised).toBeFalsy();
-    const elapsed = clock.at - Date.parse(skipped.tournamentStartedAt!);
-    expect(elapsed).toBe(auction2StageStartMs('lastTable', 6));
-    // The screens are at the final table, the whole league told; who wins the final is not.
-    const shown = toPublicAuction2MatchState(skipped, clock.at).tournament!;
-    expect(shown.league.every((fixture) => fixture.events!.length > 0 || fixture.homeGoals + fixture.awayGoals === 0)).toBe(true);
-    expect(shown.table.reduce((sum, row) => sum + row.played, 0)).toBe(24);
-    expect(shown.final.winnerSeatId).toBeNull();
-    // The talk before the final opens after that table, as on any league.
-    const talk = auction2ChangeWindowMs(6);
-    expect(changeWindowOpen(skipped, Date.parse(skipped.tournamentStartedAt!) + talk.opensMs)).toBe(true);
-    expect(skippableStage(skipped, clock.at)).toBe('final');
-
-    // Asked again: the final too, straight to the closing screen.
-    const again = applySkip(skipped, 'final', ctx);
-    expect(again.tournamentRevised).toBe(true);
-    expect(clock.at - Date.parse(again.tournamentStartedAt!)).toBe(auction2TournamentDurationMs(6, Boolean(again.tournament!.final.penalties)));
-    expect(skippableStage(again, clock.at)).toBeNull();
+  it('plays a friendly league faster for its host: the same moment, shorter matches, the same time to choose', () => {
+    const { ctx, clock, state: ranked, started } = league(2);
+    const [a, b] = ranked.seats.map((seat) => seat.seatId);
+    // Matchday 1, a quarter of the way in.
+    clock.at = started + 26_000 + 10_000;
+    expect(() => applyLeagueSpeed(ranked, a, 2, ctx)).toThrow();
+    const state: Auction2MatchState = { ...ranked, origin: 'lobby', hostUserId: 'user-2' };
+    expect(toPublicAuction2MatchState(state).hostSeatId).toBe(b);
+    expect(toPublicAuction2MatchState(ranked).hostSeatId).toBeUndefined();
+    expect(() => applyLeagueSpeed(state, a, 2, ctx)).toThrow();
+    expect(() => applyLeagueSpeed(state, b, 5, ctx)).toThrow();
+    const fast = applyLeagueSpeed(state, b, 2, ctx);
+    expect(fast.timeline).toMatchObject({ speed: 2, matchdayMs: 20_000, changeMs: 10_000, transferMs: 30_000, finalMs: 30_000 });
+    // Still a quarter into the same match; nothing has been played on or skipped.
+    expect(clock.at - Date.parse(fast.tournamentStartedAt!)).toBe(fast.timeline!.introMs + 5_000);
+    expect(fast.tournament).toBe(state.tournament);
+    expect(fast.tournamentRevisions ?? 0).toBe(0);
+    expect(applyLeagueSpeed(fast, b, 2, ctx)).toBe(fast);
+    // And back.
+    expect(applyLeagueSpeed(fast, b, 1, ctx).tournamentStartedAt).toBe(state.tournamentStartedAt);
+    // The host has left: the next person at the table has the controls.
+    expect(toPublicAuction2MatchState({ ...state, seats: state.seats.map((seat) => (seat.seatId === b ? { ...seat, forfeited: true } : seat)) }).hostSeatId).toBe(a);
   });
 
-  it('lets everyone ready move on from the squads and the market report', () => {
-    const { ctx, clock, state, started } = league(1);
-    clock.at = started + 4_000;
-    const voted = applySkipVote(state, state.seats[0].seatId, 'intro', ctx);
-    clock.at = skipDueAt(voted)!;
-    const moved = applySkip(voted, 'intro', ctx);
-    expect(clock.at - Date.parse(moved.tournamentStartedAt!)).toBe(AUCTION2_TOURNAMENT_TIMELINE.introMs);
-    expect(moved.tournamentRevisions ?? 0).toBe(0);
-    // Too late for it: nothing moves.
-    clock.at += 60_000;
-    expect(applySkip(voted, 'intro', ctx).tournamentStartedAt).toBe(state.tournamentStartedAt);
+  it('keeps every part of the league in its place at any speed', () => {
+    const base = AUCTION2_TOURNAMENT_TIMELINE;
+    for (const speed of [2, 3]) {
+      const fast = auction2TimelineAtSpeed(speed);
+      const shape = { transferAfter: 3, finalOnPenalties: true };
+      expect(auction2ElapsedAt(auction2TournamentDurationMs(6, true, 3), 6, shape, base, fast)).toBe(auction2TournamentDurationMs(6, true, 3, false, false, fast));
+      for (const talk of [1, 3, 6]) {
+        const [slow, quick] = [auction2ChangeWindowMs(talk, 3), auction2ChangeWindowMs(talk, 3, fast)];
+        expect(quick.closesMs - quick.opensMs).toBe(slow.closesMs - slow.opensMs);
+        expect(auction2ElapsedAt(slow.opensMs + 4_000, 6, shape, base, fast)).toBe(quick.opensMs + 4_000);
+      }
+    }
+  });
+});
+
+describe('auction 2.0: the silent auction', () => {
+  const silentTable = (n: number, humans = 4) => {
+    const { ctx, clock } = world(Date.parse('2026-12-24T10:00:00.000Z') + n);
+    let state = createAuction2Match({
+      matchId: `silent-${n}`, silentAuction: true, raiseClockMs: 6_000, duelClockMs: 4_000,
+      humans: Array.from({ length: humans }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` })),
+      // A different draw at every table.
+      context: { ...ctx, random: (() => { let roll = 7 + n * 7919; return () => { roll = (roll * 16807) % 2147483647; return (roll - 1) / 2147483646; }; })() },
+    });
+    return { ctx: { ...ctx, random: (() => { let roll = 11 + n * 104729; return () => { roll = (roll * 16807) % 2147483647; return (roll - 1) / 2147483646; }; })() }, clock, state };
+  };
+  /** Plays on, the neediest manager taking every open lot, until the silent lot is up (or the auction is over). */
+  const toSilent = (start: Auction2MatchState, ctx: AuctionEngineContext, cards = pool(24)) => {
+    let state = openNextLotOrFinish(start, cards, ctx);
+    for (let step = 0; step < 400 && state.phase !== 'tactics' && state.phase !== 'tournament'; step++) {
+      if (state.phase === 'bidding' && state.currentLot!.silentFrom) return state;
+      if (state.phase === 'bidding') state = applyClockExpiry(applyBid(state, state.currentLot!.eligibleSeatIds[step % state.currentLot!.eligibleSeatIds.length], 3 * M, ctx), ctx);
+      else state = openNextLotOrFinish(state, cards, ctx);
+    }
+    return state;
+  };
+
+  it('comes exactly once, on a player rated 84 or more, never a goalkeeper, never first or last', () => {
+    const lines = new Set<string>();
+    for (let n = 0; n < 60; n++) {
+      const { ctx, state: start } = silentTable(n);
+      const state = toSilent(start, ctx);
+      expect(state.phase).toBe('bidding');
+      const lot = state.currentLot!;
+      expect(lot.footballer.rating).toBeGreaterThanOrEqual(AUCTION2_SILENT.minRating);
+      expect(['DEF', 'MID', 'FWD']).toContain(lot.positionGroup);
+      lines.add(lot.positionGroup);
+      const signed = state.seats.reduce((sum, seat) => sum + seat.team.slots.DEF.length + seat.team.slots.MID.length + seat.team.slots.FWD.length, 0);
+      expect(signed).toBeGreaterThan(0);
+      expect(40 - signed).toBeGreaterThan(AUCTION2_SILENT.lotsAfter);
+      expect(lot.eligibleSeatIds.length).toBeGreaterThanOrEqual(2);
+      // Not again after it.
+      let after = applyBid(state, lot.eligibleSeatIds[0], 5 * M, ctx);
+      for (const seatId of lot.eligibleSeatIds.slice(1)) after = applyOut(after, seatId, ctx);
+      expect(after.phase).toBe('lot_result');
+      expect(toSilent(after, ctx).phase).toBe('tactics');
+    }
+    // Defenders at one table, midfielders or forwards at another.
+    expect(lines.size).toBeGreaterThanOrEqual(2);
   });
 
-  it('does not wait for a manager who has left the replay or lost his connection', () => {
-    const { ctx, clock, state, started } = league(2);
-    const [a, b] = state.seats.map((seat) => seat.seatId);
-    clock.at = started + 30_000;
-    const voted = applySkipVote(state, a, 'league', ctx);
-    expect(skipDueAt(voted)).toBeNull();
-    expect(skipDueAt(applyAway(voted, b, true, ctx))).not.toBeNull();
-    expect(toPublicAuction2MatchState(applyAway(voted, b, true, ctx), clock.at).skip!.needed).toBe(3);
-    const left = markLeftReplay(voted, b, ctx);
-    expect(skipDueAt(left)).not.toBeNull();
-    expect(toPublicAuction2MatchState(left, clock.at).seats.find((seat) => seat.seatId === b)).toMatchObject({ left: true, forfeited: false });
-    expect(nobodyWatching(left)).toBe(false);
-    expect(nobodyWatching(markLeftReplay(left, a, ctx))).toBe(true);
+  it('is not held where nobody asked for one', () => {
+    const { ctx } = world();
+    expect(toSilent(table(ctx), ctx).phase).toBe('tactics');
   });
 
-  it('settles a league nobody is watching at once, with the places the replay would have ended on', () => {
-    const { ctx, state } = league(1);
-    const settled = playOutTournament(markLeftReplay(state, state.seats[0].seatId, ctx), ctx);
-    expect(settled.phase).toBe('finished');
-    expect(settled.tournamentRevised).toBe(true);
-    expect(settled.rankings!.map((row) => row.rank).sort()).toEqual([1, 2, 3, 4]);
-    expect(settled.rankings!.find((row) => row.seatId === state.seats[0].seatId)!.forfeited).toBe(false);
+  it('keeps every number to itself until the last is written, then sells to the highest for what he wrote', () => {
+    const { ctx, clock, state: start } = silentTable(3);
+    let state = toSilent(start, ctx);
+    const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
+    const budget = state.seats.find((seat) => seat.seatId === b)!.budget;
+    expect(Date.parse(state.currentLot!.clockEndsAt!) - clock.at).toBe(AUCTION2_SILENT.introMs + AUCTION2_SILENT.writeMs);
+    state = applyBid(state, a, 21 * M, ctx);
+    const seen = toPublicAuction2MatchState(state);
+    expect(seen.currentLot).toMatchObject({ silent: { seatIds: [a] }, bids: [], highestBid: 0, highestBidderSeatId: null });
+    expect(JSON.stringify(seen)).not.toContain('21000000');
+    // Written once; more than he has is refused.
+    expect(() => applyBid(state, a, 30 * M, ctx)).toThrow();
+    expect(() => applyBid(state, b, maxBidFor(state.seats.find((seat) => seat.seatId === b)!) + M, ctx)).toThrow();
+    state = applyBid(state, b, 34 * M, ctx);
+    for (const seatId of rest) { expect(state.phase).toBe('bidding'); state = applyOut(state, seatId, ctx); }
+    expect(state.phase).toBe('lot_result');
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 34 * M });
+    expect(state.seats.find((seat) => seat.seatId === b)!.budget).toBe(budget - 34 * M);
+    expect(toPublicAuction2MatchState(state).currentLot!.bids).toEqual([{ seatId: a, amount: 21 * M }, { seatId: b, amount: 34 * M }]);
+  });
+
+  it('gives two equal numbers to the first written, and closes on the clock with whoever has written', () => {
+    const { ctx, clock, state: start } = silentTable(5);
+    let state = toSilent(start, ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(state, b, 20 * M, ctx);
+    clock.at += 1_000;
+    state = applyClockExpiry(applyBid(state, a, 20 * M, ctx), ctx);
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 20 * M });
+  });
+
+  it('charges everyone who needed him when nobody writes a number, like any lot without a bid', () => {
+    const { ctx, state: start } = silentTable(6);
+    const state = applyClockExpiry(toSilent(start, ctx), ctx);
+    expect(state.currentLot!.resolution).toBe('unsold');
+    expect(state.currentLot!.penalties.map((penalty) => penalty.amount)).toEqual(state.currentLot!.eligibleSeatIds.map(() => 3 * M));
+  });
+
+  it('does not wait for a manager who has left, and his number leaves with him', () => {
+    const { ctx, state: start } = silentTable(7);
+    let state = toSilent(start, ctx);
+    const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(applyBid(state, a, 40 * M, ctx), b, 12 * M, ctx);
+    for (const seatId of rest) state = applyForfeit(state, seatId, ctx);
+    if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
+    expect(state.currentLot).toMatchObject({ winnerSeatId: a, winningBid: 40 * M });
+    let again = toSilent(silentTable(7).state, silentTable(7).ctx);
+    const seats = again.currentLot!.eligibleSeatIds;
+    again = applyForfeit(applyBid(applyBid(again, seats[0], 40 * M, ctx), seats[1], 12 * M, ctx), seats[0], ctx);
+    if (again.phase === 'bidding') again = applyClockExpiry(again, ctx);
+    expect(again.currentLot).toMatchObject({ winnerSeatId: seats[1], winningBid: 12 * M });
+  });
+
+  it('has every bot write once, after the announcement, inside its money and not all the same', () => {
+    const numbers = new Set<number>();
+    for (let n = 0; n < 40; n++) {
+      const { ctx, state: start } = silentTable(n, 1);
+      const state = toSilent(start, ctx);
+      const lot = state.currentLot!;
+      for (const seat of state.seats.filter((entry) => entry.isBot && lot.eligibleSeatIds.includes(entry.seatId))) {
+        const decision = decideAuction2Bot(state, seat.seatId);
+        if (decision.action === 'wait') throw new Error('a bot must write something');
+        expect(decision.delayMs).toBeGreaterThan(AUCTION2_SILENT.introMs);
+        expect(decision.delayMs).toBeLessThan(AUCTION2_SILENT.introMs + AUCTION2_SILENT.writeMs - 1_000);
+        if (decision.action === 'bid') { expect(decision.amount).toBeLessThanOrEqual(maxBidFor(seat)); numbers.add(decision.amount); }
+        const written = decision.action === 'bid' ? applyBid(state, seat.seatId, decision.amount, ctx) : applyOut(state, seat.seatId, ctx);
+        if (written.phase === 'bidding') expect(decideAuction2Bot(written, seat.seatId)).toEqual({ action: 'wait' });
+      }
+    }
+    expect(numbers.size).toBeGreaterThan(8);
   });
 });
 
@@ -338,10 +417,6 @@ describe('auction 2.0 pace: an absent manager, and the room', () => {
   });
 
   it('judges a sale against the going rate, and has a bot react only when there is something to react to', () => {
-    expect(saleVerdict(81, 3 * M)).toBe('fair');
-    expect(saleVerdict(91, 20 * M)).toBe('steal');
-    expect(saleVerdict(91, 55 * M)).toBe('fair');
-    expect(saleVerdict(84, 40 * M)).toBe('overpaid');
     const { ctx } = world();
     let state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
     const lot = state.currentLot!;
@@ -359,9 +434,9 @@ describe('auction 2.0 pace: an absent manager, and the room', () => {
       const reaction = botReaction(over, over.seats.find((seat) => seat.seatId === rival)!);
       if (reaction) {
         said++;
-        expect(['overpaid', 'laugh']).toContain(reaction.kind);
-        expect(reaction.delayMs).toBeGreaterThanOrEqual(450);
-        expect(reaction.delayMs).toBeLessThanOrEqual(1_550);
+        expect(['shock', 'laugh']).toContain(reaction.kind);
+        expect(reaction.delayMs).toBeGreaterThanOrEqual(500);
+        expect(reaction.delayMs).toBeLessThanOrEqual(1_800);
       }
       expect(botReaction(over, over.seats.find((seat) => seat.seatId === me)!)).toBeNull();
     }

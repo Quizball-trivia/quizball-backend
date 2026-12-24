@@ -25,9 +25,10 @@ export const AUCTION2_RAISE_CLOCK_MS = 6_000;
 export const AUCTION2_DUEL_CLOCK_MS = 4_000;
 /** A manager whose connection is gone does not hold a lot up: his seat folds this soon after the lot opens (or after he drops). */
 export const AUCTION2_AWAY_FOLD_MS = 1_500;
-/** The presets a manager can send to the room. */
-export const AUCTION2_REACTIONS = ['applause', 'laugh', 'shock', 'fire', 'overpaid', 'steal'] as const;
+/** What a manager can send to the room: three faces everybody has, and the word emotes (sold in the store; see auction2.emotes.ts). */
+export const AUCTION2_REACTIONS = ['applause', 'laugh', 'shock', 'overpaid', 'steal'] as const;
 export type Auction2Reaction = (typeof AUCTION2_REACTIONS)[number];
+export const AUCTION2_FREE_REACTIONS: readonly Auction2Reaction[] = ['applause', 'laugh', 'shock'];
 /** One reaction per manager in this long. */
 export const AUCTION2_REACTION_EVERY_MS = 2_000;
 /** A squad slot nobody could be bought for plays as a youth player. */
@@ -42,6 +43,29 @@ export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
 
 /** How long a settled lot stays on screen (rating reveal for a sale) before the next one opens. */
 export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 1_800 } as const;
+
+/**
+ * The silent auction (owner 2026-12-25): one lot a match on which every manager writes one number, unseen by the
+ * others; all are shown at once and the highest takes the player for what he wrote.
+ */
+export const AUCTION2_SILENT = {
+  /** Only a player this good is worth it. */
+  minRating: 84,
+  /** "Silent auction": the announcement on every screen before the numbers are written. */
+  introMs: 3_500,
+  /** The time to write a number, once it is over. */
+  writeMs: 15_000,
+  /** The settled lot stays longer: the numbers turn over, then the winner, then the hammer. */
+  resultMs: 6_500,
+  /**
+   * When it comes: once this share of the outfield signings has been made (drawn between the two for each match),
+   * on the next player who is good enough. So never the first lots and never the last ones.
+   */
+  from: 0.08,
+  to: 0.7,
+  /** Signings that must still be to come after it. */
+  lotsAfter: 3,
+} as const;
 
 /** Breathing room between "match found" and the first lot. */
 export const AUCTION2_FIRST_LOT_DELAY_MS = 5_000;
@@ -79,6 +103,8 @@ export interface Auction2Timeline {
   shootoutMs: number;
   /** Champion, player of the tournament, top scorer, golden glove: how long they are shown before the match closes. */
   awardsMs: number;
+  /** How fast a friendly table's host has set the league to play: the lengths above are already the shorter ones. Absent: 1. */
+  speed?: number;
 }
 
 /**
@@ -141,22 +167,60 @@ export function auction2ChangeWindowMs(
   return { opensMs, closesMs: opensMs + (transferAfter === matchday ? t.transferMs : t.changeMs) };
 }
 
-/**
- * Where the replay stands when the screens are sent ahead (a fast forward everyone agreed to), in milliseconds after
- * its start: the end of the squads and market report, the table after the last league matchday, and the closing screen.
- */
-export function auction2StageStartMs(
-  stage: 'matchday1' | 'lastTable' | 'end',
+/** The speeds the host of a friendly table can play the league at. Ranked always plays at 1. */
+export const AUCTION2_LEAGUE_SPEEDS = [1, 2, 3] as const;
+/** However fast the league plays, a table or an intro stays long enough to be read. */
+const SHORTEST_READ_MS = 3_500;
+
+/** The timetable at another speed: the matches and the screens between them, never the time a manager has to choose. */
+export function auction2TimelineAtSpeed(speed: number): Auction2Timeline {
+  const base = AUCTION2_TOURNAMENT_TIMELINE;
+  const played = (ms: number) => Math.round(ms / speed);
+  const read = (ms: number) => Math.max(Math.min(ms, SHORTEST_READ_MS), played(ms));
+  const marketMs = read(base.marketMs);
+  return {
+    ...base,
+    introMs: read(base.introMs - base.marketMs) + marketMs, marketMs,
+    matchdayMs: played(base.matchdayMs), tableMs: read(base.tableMs),
+    semiMs: played(base.semiMs), finalMs: played(base.finalMs), shootoutMs: played(base.shootoutMs),
+    ...(speed === 1 ? {} : { speed }),
+  };
+}
+
+/** Every part of the replay in order, with its length. */
+function auction2Stages(
   leagueMatchdays: number,
-  options: { finalOnPenalties?: boolean; transferAfter?: number | null; semis?: boolean; semisOnPenalties?: boolean } = {},
-  t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE
-): number {
-  if (stage === 'matchday1') return t.introMs;
-  if (stage === 'lastTable') {
-    // The talk after the last matchday's table is still to come: everything before it, less that table itself.
-    return auction2ChangeWindowMs(leagueMatchdays, options.transferAfter ?? null, t).opensMs - t.tableMs;
+  options: { finalOnPenalties?: boolean; transferAfter?: number | null; semis?: boolean; semisOnPenalties?: boolean },
+  t: Auction2Timeline
+): number[] {
+  const stages = [t.introMs - t.marketMs, t.marketMs];
+  for (let matchday = 1; matchday <= leagueMatchdays; matchday++) {
+    stages.push(t.matchdayMs, t.tableMs);
+    if (matchday >= t.changeAfterMatchday) stages.push(options.transferAfter === matchday ? t.transferMs : t.changeMs);
   }
-  return auction2TournamentDurationMs(leagueMatchdays, options.finalOnPenalties, options.transferAfter ?? null, options.semis, options.semisOnPenalties, t) - t.awardsMs;
+  if (options.semis) stages.push(t.semiMs, options.semisOnPenalties ? t.shootoutMs : 0);
+  stages.push(t.finalMs, options.finalOnPenalties ? t.shootoutMs : 0, t.awardsMs);
+  return stages;
+}
+
+/** The same moment of the replay on another timetable: as far into the same part as it is now. */
+export function auction2ElapsedAt(
+  elapsedMs: number,
+  leagueMatchdays: number,
+  options: { finalOnPenalties?: boolean; transferAfter?: number | null; semis?: boolean; semisOnPenalties?: boolean },
+  from: Auction2Timeline,
+  to: Auction2Timeline
+): number {
+  const before = auction2Stages(leagueMatchdays, options, from);
+  const after = auction2Stages(leagueMatchdays, options, to);
+  let left = Math.max(0, elapsedMs);
+  let at = 0;
+  for (let index = 0; index < before.length; index++) {
+    if (left < before[index]) return Math.round(at + (left / before[index]) * after[index]);
+    left -= before[index];
+    at += after[index];
+  }
+  return Math.round(at + left);
 }
 
 /**

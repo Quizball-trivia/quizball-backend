@@ -405,6 +405,13 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     return row ?? null;
   },
 
+  /** Every seat's receipt of one match, best place first. */
+  async tableChanges(source: RatedSource, matchId: string): Promise<Array<Pick<RatingChangeRow, 'seat_user_id' | 'delta_rp' | 'new_rp' | 'placement_game_no'> & { place: number | null }>> {
+    return sql`
+      SELECT seat_user_id::text AS seat_user_id, delta_rp, new_rp, placement_game_no, place FROM rating_changes
+      WHERE source = ${source} AND match_id = ${matchId} ORDER BY place NULLS LAST, delta_rp DESC`;
+  },
+
   async outcomeState(source: RatedSource, matchId: string): Promise<{ outcome: RatedOutcome; settled: boolean } | null> {
     const [row] = await sql<Array<{ outcome: RatedOutcome; settled: boolean }>>`
       SELECT outcome, settled_at IS NOT NULL AS settled FROM rated_outcomes WHERE source = ${source} AND match_id = ${matchId}`;

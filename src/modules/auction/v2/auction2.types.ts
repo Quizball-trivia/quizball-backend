@@ -63,6 +63,10 @@ export interface Auction2LotState {
   guesses?: Record<string, { min: number; max: number | null }>;
   /** Set when the lot settles: the seats whose guess was right. */
   scoutHits?: string[];
+  /** The silent auction: when the announcement is over and the numbers can be written. */
+  silentFrom?: string;
+  /** The number each manager has written, by seat (0: he wants no part of it). Never leaves the server while the lot is open. */
+  sealed?: Record<string, { amount: number; at: string }>;
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
@@ -347,11 +351,10 @@ export interface Auction2MatchState {
    * are not shown.
    */
   market?: Auction2Market;
-  /**
-   * A fast forward of the league replay that someone has asked for: which part, who wants it, and when each bot
-   * seat agrees (never told apart from a person's vote). It happens once every manager still watching wants it.
-   */
-  skip?: Auction2Skip;
+  /** One silent auction in this match (ranked always, a friendly table if its host wants one). `after`: how many outfield signings come first; `lotId`: it has been. */
+  silent?: { after: number; lotId?: string };
+  /** A friendly table's host: he sets how fast the league plays. */
+  hostUserId?: string;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;
@@ -376,17 +379,6 @@ export interface Auction2Market {
   nextUp: { name: string; positionGroup: PositionGroup; position: string | null; imageUrl: string | null }[];
   /** The line that follows once this one is bought ('MGR': the managers); null when nothing follows. */
   nextLine: Auction2LotPosition | null;
-}
-
-/** 'intro': the squads and the market report. 'league': every matchday still to come. 'final': the final itself. */
-export type Auction2SkipStage = 'intro' | 'league' | 'final';
-
-export interface Auction2Skip {
-  stage: Auction2SkipStage;
-  /** Managers who pressed it. */
-  seatIds: string[];
-  /** When each bot seat joins in (ISO), set with the first vote. */
-  botAt: Record<string, string>;
 }
 
 export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {

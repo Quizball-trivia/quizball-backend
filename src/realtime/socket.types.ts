@@ -800,6 +800,8 @@ export interface RankResultPayload {
   /** A guest: the coins signing up would pay (held from its ranked matches, capped). */
   guestCoins?: number;
   bands?: Array<{ tier: string; minRp: number }>;
+  /** Everybody's Elo after a table of more than two (Auction), best place first. `rp` once their placement games are played. */
+  table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
 }
 
 /** Zone match (Ranked 2.0 beta) queue: searching → matched (the match itself arrives as room:found). */
@@ -1246,11 +1248,10 @@ export type Auction2StateEvent =
   /** A manager's connection dropped (his seat folds for him meanwhile), and he is back. */
   | { type: 'away'; seatId: string }
   | { type: 'back'; seatId: string }
-  /** A manager left the league replay for his result: his squad plays on. */
-  | { type: 'left'; seatId: string }
-  /** Somebody wants the league fast forwarded; then it happened. */
-  | { type: 'skip_vote'; seatId: string }
-  | { type: 'skipped'; stage: 'intro' | 'league' | 'final' }
+  /** The silent auction: a manager has written his number (never what it is). */
+  | { type: 'sealed'; seatId: string }
+  /** A friendly table's host set how fast the league plays. */
+  | { type: 'speed'; speed: number }
   | { type: 'tournament_started' }
   | { type: 'finished' };
 
@@ -1261,7 +1262,7 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** His "guess the price" on the open lot. */ guess?: { lotId: string; min: number; max: number | null } };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** His "guess the price" on the open lot. */ guess?: { lotId: string; min: number; max: number | null }; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
 }
 
 /** A reaction sent to the room, shown at the sender's seat. */
@@ -1285,9 +1286,9 @@ export interface Auction2ReactPayload {
   kind: string;
 }
 
-export interface Auction2SkipPayload {
+export interface Auction2SpeedPayload {
   matchId: string;
-  stage: 'intro' | 'league' | 'final';
+  speed: 1 | 2 | 3;
 }
 
 export interface Auction2FinishedPayload {
@@ -1689,7 +1690,7 @@ export interface ClientToServerEvents {
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction2:guess': (data: Auction2GuessPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;
-  'auction2:skip': (data: Auction2SkipPayload) => void;
+  'auction2:speed': (data: Auction2SpeedPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;
   'auction:solo_pick_select': (data: AuctionSoloPickSelectPayload) => void;
   'auction:ui_ready': (data: AuctionUiReadyPayload) => void;

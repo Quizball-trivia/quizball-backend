@@ -125,10 +125,11 @@ export const auction2GuessSchema = z.object({
 
 export const auction2ReactSchema = z.object({
   matchId: z.string().min(1).max(64),
-  kind: z.enum(['applause', 'laugh', 'shock', 'fire', 'overpaid', 'steal']),
+  kind: z.enum(['applause', 'laugh', 'shock', 'overpaid', 'steal']),
 });
 
-export const auction2SkipSchema = z.object({
+/** A friendly table's host: how fast the league plays. */
+export const auction2SpeedSchema = z.object({
   matchId: z.string().min(1).max(64),
-  stage: z.enum(['intro', 'league', 'final']),
+  speed: z.union([z.literal(1), z.literal(2), z.literal(3)]),
 });

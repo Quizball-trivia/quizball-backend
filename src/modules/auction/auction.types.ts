@@ -134,6 +134,8 @@ export interface AuctionPlayer {
   tactic?: AuctionTactic;
   /** Auction 2.0: the manager has confirmed his tactic. */
   tacticReady?: boolean;
+  /** Auction 2.0: the emotes he has bought, read when the table formed. Only he is told. */
+  emotes?: string[];
   /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
   leftReplay?: boolean;
   /** Auction 2.0: `forfeited` because he quit, not because he was gone too long. */

@@ -418,6 +418,18 @@ export const realMoneyRepo = {
     await tx.unsafe(`DELETE FROM store_chest_claims WHERE purchase_id = $1`, [purchaseId]);
   },
 
+  /** Products this member already got from another Fan Kit (not refunded in full). */
+  async fanKitItemIdsInTx(tx: TransactionSql, userId: string, exceptPurchaseId: string): Promise<Set<string>> {
+    const rows = await tx.unsafe<Array<{ product_id: string }>>(
+      `SELECT DISTINCT item->>'productId' AS product_id
+       FROM store_purchases p CROSS JOIN LATERAL jsonb_array_elements(p.grant_result->'items') AS item
+       WHERE p.user_id = $1 AND p.id <> $2 AND p.status = 'completed'
+         AND p.grant_quote ? 'kit' AND jsonb_typeof(p.grant_result->'items') = 'array'`,
+      [userId, exceptPurchaseId]
+    );
+    return new Set(rows.map((row) => row.product_id));
+  },
+
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */
   async lockInventoryInTx(tx: TransactionSql, userId: string, productIds: string[]): Promise<Map<string, number>> {
     if (productIds.length === 0) return new Map();

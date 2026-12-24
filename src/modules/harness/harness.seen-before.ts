@@ -4,8 +4,8 @@ import { listedGames } from './harness.content-map.js';
 
 // How often players get something they already had. A game with few questions looks fine in every list, but its regular
 // players meet the same ones again and again, and in one language more than in another: what is made for one country is
-// dealt only there. Once a day a sample of the players of every game played with others is looked at, each with their last
-// match; HQ shows the result on the game's page and in its status, so the content that is missed most is made first.
+// dealt only there. Once a day a sample of the players of every game played in rooms (not Tic Tac Toe, Auction, the Party
+// Quiz or duels, which keep their questions elsewhere) is looked at, each with their last match; HQ shows the result on the game's page and in its status, so the content that is missed most is made first.
 
 type Db = typeof sql;
 
@@ -15,7 +15,7 @@ const HISTORY = 40;
 /** What is dealt anew from the same names, words or teams every time: meeting them again is the game. */
 const COMES_BACK = ['draft', 'name_chain', 'codenames', 'football_race'];
 /** The quietest hours of the site, on Georgia's clock. */
-const FROM_HOUR = 7;
+const FROM_HOUR = 9;
 const TO_HOUR = 12;
 const WEEK = 7;
 
@@ -27,32 +27,29 @@ export interface Repeats {
   langs: Array<{ lang: string; share: number; shown: number }>;
 }
 
-/** `players`: the most different people on one of the days. */
-interface Row { game: string; lang: string; players: number; shown: number; again: number }
+interface Row { day: string; game: string; lang: string; players: number; shown: number; again: number }
 
-/** Too few things or people to say anything about a language, or a game: a few regulars are not the game. */
+/** Too few things in the week to say anything about a language, or a game; and a day with too few people is left out: a few regulars are not the game. */
 const FEW = { lang: { shown: 60, players: 5 }, game: { shown: 100, players: 15 } };
 const percent = (again: number, shown: number) => Math.round((100 * again) / shown);
 
 /** Pure: the counted lines of some days, put together per game (by its name in HQ). */
 export function repeatsOf(rows: readonly Row[]): Map<string, Repeats> {
-  type Sum = Omit<Row, 'game' | 'lang'>;
-  const add = (a: Sum, b: Sum): Sum => ({ players: a.players + b.players, shown: a.shown + b.shown, again: a.again + b.again });
-  const none: Sum = { players: 0, shown: 0, again: 0 };
-  const by = new Map<string, Map<string, Sum>>();
-  for (const r of rows) {
-    const game = r.game.replaceAll('_', '-');
-    const langs = by.get(game) ?? by.set(game, new Map()).get(game)!;
-    langs.set(r.lang, add(langs.get(r.lang) ?? none, r));
-  }
+  const group = (list: readonly Row[], key: (r: Row) => string): Map<string, Row[]> => {
+    const by = new Map<string, Row[]>();
+    for (const r of list) (by.get(key(r)) ?? by.set(key(r), []).get(key(r))!).push(r);
+    return by;
+  };
+  const sum = (list: readonly Row[], of: 'players' | 'shown' | 'again') => list.reduce((n, r) => n + r[of], 0);
   const out = new Map<string, Repeats>();
-  for (const [game, langs] of by) {
-    const all = [...langs.values()].reduce(add, none);
-    if (all.shown < FEW.game.shown || all.players < FEW.game.players) continue;
-    out.set(game, {
-      share: percent(all.again, all.shown), shown: all.shown,
-      langs: [...langs].filter(([lang, l]) => lang && l.shown >= FEW.lang.shown && l.players >= FEW.lang.players).map(([lang, l]) => ({ lang, share: percent(l.again, l.shown), shown: l.shown })).sort((a, b) => b.share - a.share || b.shown - a.shown),
-    });
+  for (const [game, all] of group(rows, (r) => r.game.replaceAll('_', '-'))) {
+    const told = [...group(all, (r) => r.day).values()].filter((day) => sum(day, 'players') >= FEW.game.players).flat();
+    const shown = sum(told, 'shown');
+    if (shown < FEW.game.shown) continue;
+    const langs = [...group(all.filter((r) => r.lang && r.players >= FEW.lang.players), (r) => r.lang)]
+      .map(([lang, list]) => ({ lang, share: percent(sum(list, 'again'), sum(list, 'shown')), shown: sum(list, 'shown') }))
+      .filter((l) => l.shown >= FEW.lang.shown);
+    out.set(game, { share: percent(sum(told, 'again'), shown), shown, langs: langs.sort((x, y) => y.share - x.share || y.shown - x.shown) });
   }
   return out;
 }
@@ -68,6 +65,9 @@ export function repeatsSay(r: Repeats): string {
 /** Pure: so many repeats that new content is needed, for everybody or in one language. */
 export const tooMany = (r: Repeats): boolean => r.share >= 25 || (r.langs[0]?.share ?? 0) >= 50;
 
+/** A match that was called off put less to its players than was dealt; of Kick Off we know what it asked. */
+const played = (game: string) => (game === 'zone_match' ? sql`true` : sql`m.status = 'completed'`);
+
 /**
  * What a match really put to its players. Kick Off is dealt ten questions of every category that can be chosen, about
  * two hundred, and asks some thirty: the match keeps which.
@@ -82,12 +82,12 @@ async function measure(tx: Db, game: string): Promise<Array<Omit<Row, 'game'>>> 
     WITH latest AS (
       SELECT DISTINCT ON (s.user_id) s.user_id, m.id, m.created_at, left(s.locale, 8) AS lang
         FROM room_matches m JOIN room_seats s ON s.match_id = m.id AND s.admitted JOIN users u ON u.id = s.user_id AND NOT coalesce(u.is_ai, false)
-       WHERE m.game = ${game} AND m.started_at > now() - interval '24 hours' ORDER BY s.user_id, m.created_at DESC
+       WHERE m.game = ${game} AND m.started_at > now() - interval '24 hours' AND ${played(game)} ORDER BY s.user_id, m.created_at DESC
     ), people AS MATERIALIZED (SELECT * FROM latest ORDER BY md5(id::text || user_id::text) LIMIT ${PLAYERS}),
     earlier AS MATERIALIZED (
       SELECT p.user_id, h.id FROM people p CROSS JOIN LATERAL (
         SELECT m.id FROM room_seats r JOIN room_matches m ON m.id = r.match_id
-         WHERE r.user_id = p.user_id AND r.admitted AND m.game = ${game} AND m.started_at IS NOT NULL AND m.created_at < p.created_at ORDER BY m.created_at DESC LIMIT ${HISTORY}
+         WHERE r.user_id = p.user_id AND r.admitted AND m.game = ${game} AND m.started_at IS NOT NULL AND ${played(game)} AND m.created_at < p.created_at ORDER BY m.created_at DESC LIMIT ${HISTORY}
       ) h
     ), had AS MATERIALIZED (SELECT DISTINCT e.user_id, x.item FROM earlier e CROSS JOIN LATERAL (${askedIn(game, sql`e.id`)}) x),
     now_dealt AS MATERIALIZED (SELECT DISTINCT p.user_id, p.lang, x.item FROM people p CROSS JOIN LATERAL (${askedIn(game, sql`p.id`)}) x)
@@ -107,7 +107,7 @@ export const seenBefore = {
   /** What the last week says, per game by its name in HQ. */
   async byGame(): Promise<Map<string, Repeats>> {
     return repeatsOf(await sql<Row[]>`
-      SELECT game, lang, max(players)::int AS players, sum(shown)::int AS shown, sum(again)::int AS again FROM harness.seen_before WHERE day > current_date - ${WEEK}::int GROUP BY 1, 2`);
+      SELECT day::text AS day, game, lang, players, shown, again FROM harness.seen_before WHERE day > current_date - ${WEEK}::int`);
   },
 
   /** Once a day, one game after another. Each is written down by the server that is first. Returns the games it counted. */

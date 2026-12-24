@@ -61,11 +61,15 @@ describe('each game', () => {
   });
 
   it('counts what players had had before per game and language, and says so when it is a lot', () => {
+    const on = (day: string, game: string, lang: string, players: number, shown: number, again: number) => ({ day, game, lang, players, shown, again });
     const all = repeatsOf([
-      { game: 'dato_falso', lang: 'en', players: 40, shown: 400, again: 40 }, { game: 'dato_falso', lang: 'it', players: 5, shown: 100, again: 60 },
+      on('2026-12-23', 'dato_falso', 'en', 20, 200, 10), on('2026-12-24', 'dato_falso', 'en', 20, 200, 30), on('2026-12-24', 'dato_falso', 'it', 5, 100, 60),
       // Too few things, and too few people: a regular who has seen it all is not the game.
-      { game: 'dato_falso', lang: 'el', players: 9, shown: 10, again: 9 }, { game: 'dato_falso', lang: 'fr', players: 4, shown: 90, again: 90 },
-      { game: 'minuto', lang: 'en', players: 60, shown: 99, again: 99 }, { game: 'pistas', lang: 'en', players: 14, shown: 900, again: 900 },
+      on('2026-12-24', 'dato_falso', 'el', 9, 10, 9), on('2026-12-24', 'dato_falso', 'fr', 4, 90, 90),
+      // A day with two regulars, in a game that is full on other days, says nothing; nor do few people on many days.
+      on('2026-12-22', 'dato_falso', 'it', 2, 500, 500),
+      ...['2026-12-20', '2026-12-21', '2026-12-22'].map((day) => on(day, 'pistas', 'en', 14, 900, 900)),
+      on('2026-12-24', 'minuto', 'en', 60, 99, 99),
     ]);
     expect([...all.keys()]).toEqual(['dato-falso']);
     const r = all.get('dato-falso')!;
@@ -76,7 +80,8 @@ describe('each game', () => {
     expect(tooMany({ share: 10, shown: 500, langs: [{ lang: 'it', share: 50, shown: 80 }] })).toBe(true);
     expect(tooMany({ share: 24, shown: 500, langs: [{ lang: 'it', share: 49, shown: 80 }] })).toBe(false);
     expect(status({ daysLeft: 90, repeats: r })).toMatchObject({ tone: 'short', label: 'Repeats in matches' });
-    // What stops a game today comes before it.
+    // What stops a game today comes before it, and so does a game that runs out and is made by hand.
+    expect(status({ makers: [maker({ run: 'person' })], daysLeft: 10, repeats: r }).label).toBe('Runs out soon');
     expect(status({ makers: [maker({}, [{ stuck: 'no seat' }])], repeats: r }).tone).toBe('stuck');
     expect(status({ daysLeft: 90, repeats: { ...r, share: 5, langs: [] } }).label).toBe('Full');
   });

@@ -10,8 +10,8 @@ const url = process.env.SEEN_BEFORE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { seenBefore } = await import('../../src/modules/harness/harness.seen-before.js');
 
-/** 25 December, 07:30 in Georgia. */
-const morning = new Date('2026-12-25T03:30:00Z');
+/** 25 December, 09:30 in Georgia. */
+const morning = new Date('2026-12-25T05:30:00Z');
 
 describe.skipIf(!url)('how often players get what they had, counted', () => {
   const people: string[] = [];
@@ -32,10 +32,10 @@ describe.skipIf(!url)('how often players get what they had, counted', () => {
     people.push(id);
     return id;
   };
-  const match = async (game: string, hoursAgo: number, items: string[], seats: Array<{ id: string; locale: string; admitted?: boolean }>, state: object = {}): Promise<void> => {
+  const match = async (game: string, hoursAgo: number, items: string[], seats: Array<{ id: string; locale: string; admitted?: boolean }>, state: object = {}, status = 'completed'): Promise<void> => {
     const id = randomUUID();
     const at = new Date(Date.now() - hoursAgo * 3_600_000);
-    await db.sql`INSERT INTO room_matches (id, game, engine_version, status, state, result, created_at, started_at, ended_at) VALUES (${id}, ${game}, 1, 'completed', ${db.sql.json(state as never)}, '{}', ${at}, ${at}, ${at})`;
+    await db.sql`INSERT INTO room_matches (id, game, engine_version, status, state, result, created_at, started_at, ended_at) VALUES (${id}, ${game}, 1, ${status}, ${db.sql.json(state as never)}, '{}', ${at}, ${at}, ${at})`;
     matches.push(id);
     await db.sql`INSERT INTO room_match_content (match_id, item_ids, content) VALUES (${id}, ${items}, '{}')`;
     for (const [i, s] of seats.entries()) {
@@ -50,6 +50,9 @@ describe.skipIf(!url)('how often players get what they had, counted', () => {
     // Another game and a match the person never got into are not "had before".
     await match('tenable', 50, ['d'], [{ id: ann, locale: 'it' }]);
     await match('dato_falso', 40, ['d'], [{ id: ann, locale: 'it', admitted: false }]);
+    // Nor is a match that was called off, neither before nor now.
+    await match('dato_falso', 30, ['d'], [{ id: ann, locale: 'it' }], {}, 'cancelled');
+    await match('dato_falso', 1, ['a'], [{ id: ann, locale: 'it' }], {}, 'cancelled');
     await match('dato_falso', 2, ['a', 'b', 'd'], [{ id: ann, locale: 'it' }, { id: bo, locale: 'en' }, { id: robot, locale: 'en' }]);
     // Bo counts once, with the last match.
     await match('dato_falso', 1, ['a', 'x', 'y'], [{ id: bo, locale: 'en' }, { id: ann, locale: 'it', admitted: false }]);

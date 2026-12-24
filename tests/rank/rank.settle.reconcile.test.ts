@@ -49,13 +49,11 @@ describe('the rank reconciler', () => {
     expect(m.endedWithoutOutcome.mock.calls.map((c) => c[1])).toEqual([[], ['bad']]);
   });
 
-  it('settles queued outcomes on every pass, and looks for missing ones only on the passes that ask for it', async () => {
+  it('looks for missing outcomes among the last minutes on every pass, and through all of them when asked to', async () => {
     m.endedWithoutOutcome.mockResolvedValue([]);
     await rankSettleService.reconcile(25, false);
-    expect(m.dueOutcomes).toHaveBeenCalledTimes(1);
-    expect(m.endedWithoutOutcome).not.toHaveBeenCalled();
     await rankSettleService.reconcile(25, true);
+    expect(m.endedWithoutOutcome.mock.calls.map((c) => c[2])).toEqual([10, undefined]);
     expect(m.dueOutcomes).toHaveBeenCalledTimes(2);
-    expect(m.endedWithoutOutcome).toHaveBeenCalledTimes(1);
   });
 });

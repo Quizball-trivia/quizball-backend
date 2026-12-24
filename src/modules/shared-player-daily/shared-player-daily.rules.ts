@@ -1,7 +1,7 @@
 import { rejected } from '../daily/daily.errors.js';
 import type { ChainAlphabet } from '../footballers/footballers.overlay.js';
 import type { Universe } from '../footballers/footballers.universe.js';
-import type { SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
+import { onlyFirstName, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
 
@@ -25,7 +25,7 @@ export const OTHERS = 5;
 
 export type PairEnd = 'found' | 'time';
 export interface PairResult { pid: string | null; left: number }
-export interface Feedback { n: number; kind: 'ok' | 'wrong'; text: string }
+export interface Feedback { n: number; kind: 'ok' | 'wrong'; text: string; surnameNeeded?: true }
 
 /**
  * shared_player_runs.state: r = pair index; open = its clock is running; dl = the deadline (epoch ms) while open;
@@ -94,7 +94,7 @@ export function answer(s: RunState, pair: SharedPlayerItem, universe: Universe, 
   if (now < s.lock) return { state: s, result: 'locked' };
   const shown = text.trim().slice(0, 60);
   const pid = universe.pickAmong(text, pair.accepted);
-  if (pid === null) return { state: { ...s, att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
+  if (pid === null) return { state: { ...s, att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown, ...onlyFirstName(universe, text) } }, result: 'wrong' };
   const left = Math.max(0, Math.min(raceMs / 100, Math.round((s.dl - now) / 100)));
   return { state: { ...settle(s, pid, left), att: s.att + 1, last: { n: s.att, kind: 'ok', text: universe.player(pid)?.name ?? shown } }, result: 'ok' };
 }

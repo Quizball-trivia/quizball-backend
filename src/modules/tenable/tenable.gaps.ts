@@ -3,9 +3,9 @@ import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import type { TenableList } from './tenable.content.js';
 import { sharedReadings, TENABLE_JUDGE_VERSION, type Directory } from './tenable.identify.js';
 
-const GAP_OF: Partial<Record<string, GapVerdict>> = { unknown: 'unknown', ambiguous: 'ambiguous', wrong: 'miss' };
+const GAP_OF: Partial<Record<string, GapVerdict>> = { unknown: 'unknown', ambiguous: 'ambiguous', wrong: 'miss', right: 'accepted' };
 
-/** A Tenable answer as a content gap: an unknown or ambiguous text, or a real entity the list does not hold. */
+/** A Tenable answer as a content gap: an unknown or ambiguous text, or a real entity the list does not hold; or one it accepted. */
 export function tenableGap(kind: string, text: string, eid: string | null, list: TenableList, directory: Directory | null): GapSeen | null {
   const gap = GAP_OF[kind];
   if (!gap || !text) return null;

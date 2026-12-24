@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
-import { decide, fromBank, judge, judgeWithEvidence, letsIn, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { decide, fromBank, judge, judgeWithEvidence, letsIn, needsPicture, optionOrder, reasonOf, sameQuestion, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
 import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -199,5 +199,12 @@ describe('the daily check of questions', () => {
   it('recognises the same question in other words', () => {
     expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who won the Lunar Cup in 3010?')).toBe(true);
     expect(sameQuestion('Which club won the Lunar Cup in 3010?', 'Who scored first in the Mars derby?')).toBe(false);
+  });
+});
+
+describe('needsPicture', () => {
+  it('tells a photo question from one about cards', () => {
+    for (const q of ['Which stadium is shown here?', 'Which club is pictured?', 'Look at the logo above.']) expect(needsPicture(q)).toBe(true);
+    for (const q of ['How many red cards were shown in the invented final?', 'In which cup was a yellow card shown to the mascot?', 'Which player was shown the red card?']) expect(needsPicture(q)).toBe(false);
   });
 });

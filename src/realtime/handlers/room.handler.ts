@@ -20,8 +20,9 @@ const leaveSchema = z.object({ matchId, commandId: z.string().uuid() });
 const reportSchema = z.object({ matchId, round: z.number().int().min(0).max(63), text: z.string().max(60).regex(/[\p{L}\p{N}]/u) });
 
 export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket): void {
-  const on = <T>(event: string, schema: z.ZodType<T>, operation: DuelOperation, task: (data: T) => Promise<void>) => {
+  const on = <T>(event: string, schema: z.ZodType<T>, operation: DuelOperation, task: (data: T, receivedAt: number) => Promise<void>) => {
     socket.on(event as never, ((payload: unknown) => {
+      const receivedAt = performance.now();
       void (async () => {
         if (!(await allowDuelOperation(socket.data.user.id, operation, 'room'))) {
           socket.emit('room:error', { code: 'rate_limited', message: 'rate_limited' });
@@ -36,13 +37,13 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
         // room:pointer carries no payload (parsed.data is undefined).
         const id = (parsed.data as { matchId?: string } | undefined)?.matchId;
         // The gameplay DB limiter wraps only the service's writes (not reads or the broadcast after them).
-        await task(parsed.data).catch((error) => roomRealtimeService.emitError(socket, error, id));
+        await task(parsed.data, receivedAt).catch((error) => roomRealtimeService.emitError(socket, error, id));
       })().catch((error) => roomRealtimeService.emitError(socket, error));
     }) as never);
   };
 
   on('room:ready', readySchema, 'command', (data) => roomRealtimeService.handleReady(io, socket, data));
-  on('room:command', commandSchema, 'command', (data) => roomRealtimeService.handleCommand(io, socket, data));
+  on('room:command', commandSchema, 'command', (data, receivedAt) => roomRealtimeService.handleCommand(io, socket, data, receivedAt));
   on('room:resync', resyncSchema, 'sync', (data) => roomRealtimeService.handleResync(io, socket, data));
   on('room:leave', leaveSchema, 'command', (data) => roomRealtimeService.handleLeave(io, socket, data));
   on('room:report', reportSchema, 'report', (data) => roomRealtimeService.handleReport(socket, data));

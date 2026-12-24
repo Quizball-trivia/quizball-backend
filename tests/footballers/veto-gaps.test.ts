@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  awaitFootballerNames, currentFootballerNames, FOOTBALLER_NAMES_LOADING, footballerNamesOf, installFootballerNames,
+  awaitFootballerNames, currentFootballerNames, FOOTBALLER_NAMES_LOADING, footballerNamesOf, installFootballerNames, namesSomeoneElse,
 } from '../../src/modules/footballers/footballers.names.js';
 import { buildGreekIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { isAcceptedGuess } from '../../src/modules/pistas/pistas.normalize.js';
 import { matchAnswer, type UltimoCategory } from '../../src/modules/ultimo/ultimo.match.js';
 import { fuzzyMatchesAnswer, matchAnswerV2 } from '../../src/realtime/possession-answer-matching.js';
 import { buildDirectory, footballerTypoVeto, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
-import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
+import { resolvePassChainPlayer as resolvePassChain } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { resolveSquadSpinAnswer } from '../../src/modules/squad-spin/squad-spin.resolver.js';
 import { NAMES, UNIVERSE } from './names-fixture.js';
 
@@ -26,6 +26,8 @@ const CATEGORY: UltimoCategory = {
 };
 const MANAGERS = (rows: Array<[string, string, string]>): TenableEntity[] =>
   rows.map(([eid, name, known]) => ({ eid, name, known, fame: 50, aliases: [], qualifier: null }));
+
+const resolvePassChainPlayer = ((...args: Parameters<typeof resolvePassChain>) => resolvePassChain(...args).row) as (...args: Parameters<typeof resolvePassChain>) => { id: string } | null;
 
 afterEach(() => installFootballerNames(null));
 
@@ -109,7 +111,7 @@ describe('gap 2: re-spacing reads typos only, and reads the answer the same way'
   const names = footballerNamesOf(buildUniverse('rel-space', [
     P('ama-t', 'Teo Amarilon', 50), P('ama-o', 'Ama Rilon', 10),
     { pid: 'var-t', name: 'Tomas Varnik', game: 'Varnik', fame: 70, aliases: ['Tommo Varnik'] }, P('var-o', 'Tamas Varnik', 10),
-    P('kel-a', 'Alden Varo De Kelm', 40), P('kel-o', 'Aldon Varo De Kelm', 10),
+    P('kel-a', 'Alden Varo De Kelm', 40), P('kel-o', 'Aldon Varo De Kelm', 25),
   ]));
 
   it('a reading the answer\'s own words decide is never refused by an unrelated split of it', () => {
@@ -155,5 +157,24 @@ describe('CodeRabbit on #1010', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('names of little-known footballers (knownOnly)', () => {
+  const known = { knownOnly: true };
+  const isTarget = (pid: string) => pid === 'mik-a';
+  it('a single word of theirs refuses nothing, a whole name still does', () => {
+    expect(namesSomeoneElse(NAMES, 'Oskarel', isTarget)).toBe(true);
+    expect(namesSomeoneElse(NAMES, 'Oskarel', isTarget, known)).toBe(false);
+    expect(namesSomeoneElse(NAMES, 'Gautero', isTarget, known)).toBe(false);
+    expect(namesSomeoneElse(NAMES, 'Ezio Gautero', isTarget, known)).toBe(true);
+    expect(namesSomeoneElse(NAMES, 'Galtero', isTarget, known)).toBe(true);
+  });
+  it('first names are those of well-known footballers, best known first', () => {
+    expect(NAMES.firstNamed!('luka')).toEqual(['enr-a', 'hen-a']);
+    expect(NAMES.firstNamed!('ლუკა')).toEqual(['enr-a', 'hen-a']);
+    expect(NAMES.firstNamed!('Jobo')).toEqual(['kell-b']);
+    expect(NAMES.firstNamed!('Maelo')).toEqual([]);
+    expect(NAMES.firstNamed!('Zevo')).toEqual([]);
   });
 });

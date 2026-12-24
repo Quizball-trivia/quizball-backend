@@ -1,4 +1,7 @@
-import type { Universe } from './footballers.universe.js';
+import { normalizeName } from './footballers.text.js';
+import type { HeardName, NearName, Universe, UniversePlayer } from './footballers.universe.js';
+import { NAME_RULES } from '../name-reader/name-reader.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 
 /**
  * Every footballer's exact names (name, known name, aliases; Latin and Georgian, and Greek when a Greek version is
@@ -21,39 +24,73 @@ export interface FootballerNames {
   pendingUntil?: number;
   /** True when Greek texts are read with loaded Greek names; otherwise a Greek text holds nobody. */
   greek?: boolean;
+  /** True when Arabic texts are read with loaded Arabic names; without them no Arabic typo is forgiven. */
+  arabic?(): boolean;
+  player?(pid: string): UniversePlayer | undefined;
+  /** The well-known footballers whose first name is this word, best known first. */
+  firstNamed?(word: string): readonly string[];
+  /** The footballers people have heard of a slip away from this text, nearest first. */
+  near?(text: string): readonly NearName[];
+  /** The well-known footballers whose Latin name a Georgian text sounds like, nearest first. */
+  heard?(text: string): readonly HeardName[];
 }
 
 // The release compares Latin and Georgian letters only and drops any other: "Саро Velmar" would read as "velmar".
 const FOREIGN_LETTER = /[^\P{L}\p{Script=Latin}\p{Script=Georgian}]/u;
 const GREEK_LETTER = /\p{Script=Greek}/u;
 const NOT_GREEK_LETTER = /[^\P{L}\p{Script=Greek}]/u;
+const ARABIC_LETTER = /\p{Script=Arabic}/u;
+const NOT_ARABIC_LETTER = /[^\P{L}\p{Script=Arabic}]/u;
+const CYRILLIC_LETTER = /\p{Script=Cyrillic}/u;
+const NOT_CYRILLIC_LETTER = /[^\P{L}\p{Script=Cyrillic}]/u;
 /** Written in Greek letters only: read with the Greek names (a text mixing scripts holds nobody). */
 const isGreekOnly = (text: string): boolean => GREEK_LETTER.test(text) && !NOT_GREEK_LETTER.test(text);
 
-type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed'>>;
+type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'heard'>>;
+export interface NameOverlays {
+  pendingUntil?: number;
+  /** The release's Russian names, while this process holds them. */
+  russian?: () => Named | null;
+  /** The same for the Arabic ones. Asked for on every Arabic text, so the loader knows when they are wanted. */
+  arabic?: () => Named | null;
+}
 
 /**
- * A text with a letter of another script holds nobody here (Russian names are not part of this index); a Greek text
- * is read with the release's Greek names when it has them, and holds nobody otherwise. `greek: 'loading'` is an active
- * Greek version that could not be read yet: Greek texts are then pending.
+ * Each text is read with the names of its own script: Greek, Russian and Arabic ones when this process holds them. A text
+ * whose names are not held, or that mixes scripts, holds nobody. `greek: 'loading'` is an active Greek version that could
+ * not be read yet: Greek texts are then pending.
  */
 export const footballerNamesOf = (
   universe: Named,
   greek: Named | 'loading' | null = null,
-  { pendingUntil = Infinity }: { pendingUntil?: number } = {},
-): FootballerNames => ({
-  holders: (text) => (isGreekOnly(text) ? (greek && greek !== 'loading' ? greek.named(text) : []) : FOREIGN_LETTER.test(text) ? [] : universe.named(text)),
-  surnamed: (text) => (isGreekOnly(text) ? (greek && greek !== 'loading' ? greek.surnamed?.(text) ?? [] : []) : FOREIGN_LETTER.test(text) ? [] : universe.surnamed?.(text) ?? []),
-  // Held back until `pendingUntil` at most, even if no later load replaces these names.
-  ...(greek === 'loading' ? { pending: (text: string) => GREEK_LETTER.test(text) && Date.now() < pendingUntil, pendingUntil } : {}),
-  ...(greek && greek !== 'loading' ? { greek: true } : {}),
-});
+  { pendingUntil = Infinity, russian, arabic }: NameOverlays = {},
+): FootballerNames => {
+  const readerOf = (text: string): Named | null => {
+    if (isGreekOnly(text)) return greek === 'loading' ? null : greek;
+    if (CYRILLIC_LETTER.test(text) && !NOT_CYRILLIC_LETTER.test(text)) return russian?.() ?? null;
+    if (ARABIC_LETTER.test(text) && !NOT_ARABIC_LETTER.test(text)) return arabic?.() ?? null;
+    return FOREIGN_LETTER.test(text) ? null : universe;
+  };
+  return {
+    holders: (text) => readerOf(text)?.named(text) ?? [],
+    surnamed: (text) => readerOf(text)?.surnamed?.(text) ?? [],
+    firstNamed: (word) => readerOf(word)?.firstNamed?.(word) ?? [],
+    near: (text) => readerOf(text)?.near?.(text) ?? [],
+    heard: (text) => readerOf(text)?.heard?.(text) ?? [],
+    ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
+    ...(arabic ? { arabic: () => arabic() !== null } : {}),
+    // Held back until `pendingUntil` at most, even if no later load replaces these names.
+    ...(greek === 'loading' ? { pending: (text: string) => GREEK_LETTER.test(text) && Date.now() < pendingUntil, pendingUntil } : {}),
+    ...(greek && greek !== 'loading' ? { greek: true } : {}),
+  };
+};
 
 /** Before the first load of a process that loads the names: every text is pending. */
 export const FOOTBALLER_NAMES_LOADING: FootballerNames = { holders: () => [], pending: () => true };
 
-/** The global veto index lacks Arabic names. Keep Arabic matches exact while avoiding guesses across namesakes. */
-export const namesPending = (names: FootballerNames | null | undefined, text: string): boolean => (names != null && /\p{Script=Arabic}/u.test(text)) || (names?.pending?.(text) ?? false);
+/** No typo can be told from somebody else's name yet; an Arabic one never without the Arabic names. */
+export const namesPending = (names: FootballerNames | null | undefined, text: string): boolean =>
+  (names != null && ARABIC_LETTER.test(text) && !names.arabic?.()) || (names?.pending?.(text) ?? false);
 
 let installed: FootballerNames | null = null;
 let awaited = false;
@@ -142,17 +179,34 @@ export function holdersOf(names: FootballerNames, forms: Iterable<string>): Set<
  * (a surname, a span of its words, a shortened name) keeps the spacing it was read with, so an unrelated split of it
  * ("Amari lon" as "Ama Rilon") never refuses it.
  */
-export interface VetoReading { respace?: boolean }
+export interface VetoReading {
+  respace?: boolean;
+  /** A surname (or any one word) refuses the text only when it is a well-known footballer's; a whole name always does. */
+  knownOnly?: boolean;
+}
+
+/** The footballers whose name the text is, those who may refuse it (see VetoReading). */
+function refusers(names: FootballerNames, text: string, { respace = false, knownOnly = false }: VetoReading): readonly string[] {
+  const own = names.holders(text);
+  if (own.length === 0) return respace ? respacedHolders(names, text) : own;
+  if (!knownOnly || !names.player) return own;
+  const typed = normalizeName(text);
+  const known = own.some((pid) => {
+    const player = names.player!(pid);
+    return (player?.fame ?? 0) >= NAME_RULES.wellKnown || (text.trim().includes(' ') && normalizeName(player?.game ?? '') !== typed);
+  });
+  return known ? own : [];
+}
 
 /** The text is, as typed (or for a typo, with its spaces placed anew), a footballer's name, and none of them is the target. */
-export function namesSomeoneElse(names: FootballerNames | null | undefined, text: string, isTarget: (pid: string) => boolean, { respace = false }: VetoReading = {}): boolean {
-  if (!names) return false;
-  const holders = respace ? holdersOfText(names, text) : names.holders(text);
+export function namesSomeoneElse(names: FootballerNames | null | undefined, text: string, isTarget: (pid: string) => boolean, reading: VetoReading = {}): boolean {
+  const holders = names ? refusers(names, text, reading) : [];
   return holders.length > 0 && !holders.some(isTarget);
 }
 
 const GEORGIAN = /[\u10a0-\u10ff]/u;
-const scriptOf = (text: string): 'georgian' | 'greek' | 'arabic' | 'latin' => (/\p{Script=Arabic}/u.test(text) ? 'arabic' : GEORGIAN.test(text) ? 'georgian' : GREEK_LETTER.test(text) ? 'greek' : 'latin');
+export const scriptOf = (text: string): 'georgian' | 'greek' | 'arabic' | 'cyrillic' | 'latin' =>
+  (ARABIC_LETTER.test(text) ? 'arabic' : CYRILLIC_LETTER.test(text) ? 'cyrillic' : GEORGIAN.test(text) ? 'georgian' : GREEK_LETTER.test(text) ? 'greek' : 'latin');
 /** A whole name: at least two words that are not initials ("T. Varnik" names every T. Varnik; "N'Daro Varnik" is whole). */
 const isWholeName = (form: string): boolean =>
   form.trim().split(/[\s.]+/u).filter((word) => [...word].length > 1).length > 1;
@@ -167,12 +221,12 @@ export function namesSomeoneElseThan(
   names: FootballerNames | null | undefined,
   text: string,
   forms: () => Iterable<string>,
-  { person = false, respace = false }: { person?: boolean } & VetoReading = {},
+  { person = false, ...reading }: { person?: boolean } & VetoReading = {},
 ): boolean {
-  if (!names || (respace ? holdersOfText(names, text) : names.holders(text)).length === 0) return false;
+  const holders = names ? refusers(names, text, reading) : [];
+  if (!names || holders.length === 0) return false;
   const target = identityOf(names, text, forms());
-  if (target.size === 0) return person;
-  return namesSomeoneElse(names, text, (pid) => target.has(pid), { respace });
+  return target.size === 0 ? person : !holders.some((pid) => target.has(pid));
 }
 
 /** Who an answer known by these forms is, read for a text typed in a given script (see namesSomeoneElseThan). */
@@ -182,7 +236,19 @@ export function identityOf(names: FootballerNames, text: string, forms: Iterable
   const sameScript = all.filter((form) => scriptOf(form) === script);
   const pool = sameScript.length > 0 ? sameScript : all;
   const whole = pool.filter(isWholeName);
-  const target = holdersOf(names, whole.length > 0 ? whole : pool);
+  // "de Farran" is only the surname of "Pim de Farran": it does not make him every man the release calls just that.
+  const keys = whole.map((form) => ` ${normalizeAnswer(form)}`);
+  const onlySurname = (pid: string, key: string): boolean => {
+    // His whole name is on file in Latin only.
+    if (scriptOf(key) !== 'latin') return true;
+    const full = ` ${normalizeAnswer(names.player?.(pid)?.name ?? '')}`;
+    return full.length > key.length && full.endsWith(key);
+  };
+  const first = new Set(whole.flatMap((form, i) => {
+    const cut = keys.some((key) => key.length > keys[i].length && key.endsWith(keys[i]));
+    return names.holders(form).filter((pid) => !cut || !onlySurname(pid, keys[i]));
+  }));
+  const target = first.size > 0 ? first : holdersOf(names, whole.length > 0 ? whole : pool);
   if (target.size > 0 || whole.length === 0) return target;
   // Whole names the release does not know: a one-word name of its own ("Zinho") still says who it is; a surname cut
   // from a whole name ("Moss" of "Taro Arlan Moss") does not.

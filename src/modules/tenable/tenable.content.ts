@@ -45,9 +45,12 @@ export const tenableListSchema = z.object({
   slots: z.array(z.object({
     eid: z.string().min(1).max(64),
     figure: z.object({ value: z.number().finite().nonnegative(), unit: z.enum(FIGURE_UNITS) }).strict(),
+    /** Other entities that are the same answer on this list: a country whose totals are joined to this one's, or its earlier name. */
+    also: z.array(z.string().min(1).max(64)).min(1).max(6).optional(),
   }).strict()).length(SLOTS),
 }).strict().superRefine((list, ctx) => {
-  if (new Set(list.slots.map((s) => s.eid)).size !== SLOTS) ctx.addIssue({ code: 'custom', message: 'a list names ten different entities', path: ['slots'] });
+  const named = list.slots.flatMap((s) => [s.eid, ...(s.also ?? [])]);
+  if (new Set(named).size !== named.length) ctx.addIssue({ code: 'custom', message: 'a list names ten different entities', path: ['slots'] });
 });
 export type TenableList = z.infer<typeof tenableListSchema>;
 
@@ -63,6 +66,7 @@ export function listProblems(list: TenableList, directory: Directory): string[] 
   list.slots.forEach((slot, i) => {
     const entity = directory.entity(slot.eid);
     if (!entity) { problems.push(`slot ${i + 1}: ${slot.eid} is not in the release`); return; }
+    for (const eid of slot.also ?? []) if (!directory.entity(eid)) problems.push(`slot ${i + 1}: ${eid} is not in the release`);
     // What the answer box can really send: a typed name of at most ANSWER_MAX_LENGTH that the matcher reads as this
     // entity, or a suggestion found by typing its name (the box searches the first SUGGEST_MAX letters and sends the id).
     const typeable = [entity.name, entity.known, ...entity.aliases].filter((form) => form.length <= ANSWER_MAX_LENGTH);

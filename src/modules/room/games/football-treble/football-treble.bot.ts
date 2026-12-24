@@ -1,8 +1,8 @@
 import type { RoomSeatStatus } from '../../room.engine.js';
 import { withBots, type BotPolicy, type WithBotsState } from '../../kit/with-bots.js';
 import { botDecide, botThinkMs, type BotPersona } from './engine/board.bots.js';
-import { canAct, indexPack, type BoardPack, type PackIndex } from './engine/board.rules.js';
-import { trebleRoomEngine, type TrebleCommand, type TrebleContent, type TrebleState } from './football-treble.room.js';
+import { canAct } from './engine/board.rules.js';
+import { idxOf, trebleRoomEngine, type TrebleCommand, type TrebleContent, type TrebleState } from './football-treble.room.js';
 
 /**
  * Computer seats for Football Treble's online table: the local game's "smart" bot with the roster bot's own skill and
@@ -11,13 +11,6 @@ import { trebleRoomEngine, type TrebleCommand, type TrebleContent, type TrebleSt
  */
 export const TREBLE_BOT_MODEL = 'treble-bot-v2';
 export const TREBLE_BOT_DEFAULT_SKILL = 0.6;
-
-const indexCache = new WeakMap<BoardPack, PackIndex>();
-const idxOf = (pack: BoardPack): PackIndex => {
-  let idx = indexCache.get(pack);
-  if (!idx) { idx = indexPack(pack); indexCache.set(pack, idx); }
-  return idx;
-};
 
 export const trebleBotPolicy: BotPolicy<TrebleState, TrebleContent, TrebleCommand> = {
   // One plan per window; a list card adds the seat's guess count, so each typed guess is its own decision. A seat

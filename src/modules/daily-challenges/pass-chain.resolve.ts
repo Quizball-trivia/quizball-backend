@@ -69,23 +69,34 @@ function fitting<Row extends PassChainNamed>(found: readonly Row[], step: PassCh
 /** Shorter texts are never read, so a shorter alias key can never be answered. */
 export const PASS_CHAIN_MIN_INPUT = 3;
 
+/** Why a text names nobody: several players it may be, or only a first name. */
+export type PassChainUnread = 'which_one' | 'surname_needed';
+export interface PassChainRead<Row> { row: Row | null; why: PassChainUnread | null }
+
 /**
  * Same tolerance as the web answer matcher: an exact alias (or, failing that, a name the footballer release gives only
  * players of the pool), then a whole-word surname, then 1–2 typos on names ≥ 5 chars with a unique nearest. A name two
  * players share is read against the step (fitting); the tier decides even when that leaves it unknown. A text that is,
- * as typed, a footballer's name is never forgiven as a typo of another one.
+ * as typed, a footballer's name is never forgiven as a typo of another one. (Not on the shared reader yet: its table
+ * holds records whose Georgian names are other players', and a whole pool is read more loosely than one question's list.)
  */
 export function resolvePassChainPlayer<Row extends PassChainNamed>(
   players: readonly Row[],
   text: string,
   step: PassChainStep<Row> = {},
   names: FootballerNames | null = currentFootballerNames(),
-): Row | null {
+): PassChainRead<Row> {
   const normalized = normalizeAnswerString(text);
-  if (!normalized || normalized.length < PASS_CHAIN_MIN_INPUT) return null;
+  if (!normalized || normalized.length < PASS_CHAIN_MIN_INPUT) return { row: null, why: null };
   const input = foldLatin(normalized);
+  const oneOf = (found: readonly Row[], namesakes = true): PassChainRead<Row> => {
+    const row = fitting(found, step, namesakes);
+    if (row) return { row, why: null };
+    const first = found.every((p) => !keys(p).some((key) => key === input || key.endsWith(` ${input}`)));
+    return { row, why: first ? 'surname_needed' : 'which_one' };
+  };
   const exact = players.filter((p) => keys(p).includes(input));
-  if (exact.length > 0) return fitting(exact, step);
+  if (exact.length > 0) return oneOf(exact);
   // A name the release gives, as typed, only players of the pool; one it also gives an
   // outsider may mean the outsider.
   const own = names?.holders(text) ?? [];
@@ -93,25 +104,25 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   const ids = new Set(holders);
   if (own.length > 0) {
     const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return fitting(named, step);
+    if (named.length === ids.size) return oneOf(named);
   }
   // A text that is, as typed, somebody's own name never stands for several words inside a longer name; nor for a typo,
   // also when its spaces placed anew name somebody who is not in the pool.
   const someone = own.length > 0 || (holders.length > 0 && !players.some((p) => ids.has(p.id)));
   const contained = own.length > 0 && input.includes(' ') ? [] : players.filter((p) => keys(p).some((alias) => alias.startsWith(`${input} `) || alias.endsWith(` ${input}`) || alias.includes(` ${input} `)));
-  if (contained.length > 0) return fitting(contained, step, false);
+  if (contained.length > 0) return oneOf(contained, false);
   // Spaces never decide: a player's own key typed with other spacing is that key (before the re-spaced holders below,
   // whose ids need not be this game's).
   const spaceless = input.replace(/ /g, '');
   const respaced = own.length > 0 ? [] : players.filter((p) => keys(p).some((key) => key.replace(/ /g, '') === spaceless));
-  if (respaced.length > 0) return fitting(respaced, step);
+  if (respaced.length > 0) return oneOf(respaced);
   // With its spaces placed anew it names only players of the pool: it is them, never a typo of another one.
   if (own.length === 0 && holders.length > 0) {
     const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return fitting(named, step);
+    if (named.length === ids.size) return oneOf(named);
   }
   // While the names are loading no typo is forgiven: it cannot be told from somebody else's name yet.
-  if (input.length < 4 || someone || namesPending(names, text)) return null;
+  if (input.length < 4 || someone || namesPending(names, text)) return { row: null, why: null };
   const allowed = (target: string) => (target.length < 5 ? 0 : target.length > 6 ? 2 : 1);
   let best: { rows: Row[]; distance: number } | null = null;
   for (const p of players) {
@@ -125,5 +136,6 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
     }
   }
   // Two different names equally near is a guess, whatever the step: only a unique nearest counts.
-  return best && new Set(best.rows.map((row) => row.id)).size === 1 ? best.rows[0] : null;
+  if (!best) return { row: null, why: null };
+  return new Set(best.rows.map((row) => row.id)).size === 1 ? { row: best.rows[0], why: null } : { row: null, why: 'which_one' };
 }

@@ -64,6 +64,75 @@ describe('what a computer player knows', () => {
     for (let i = 0; i < 500; i += 1) expect(K.guessNumber({ value: 3, step: 1 }, { error: 0.6, bias: -0.3 }, 1.7)).toBeGreaterThan(0);
   });
 
+  describe('never a number that makes no sense, however wild the guesses it learned from', () => {
+    // What a few people typing "1" for a year do to what is learned.
+    const junk = { error: 0.3, bias: -0.2 };
+    const guesses = (value: number, en: string, unit = '', guess: { error: number; bias: number } | undefined = junk, miss = 1.7) =>
+      Array.from({ length: 3000 }, () => K.guessNumber({ value, step: 1, prompt: { en }, unit: { en: unit } }, guess, miss, Math.random, 2026));
+
+    it('a year: never in the future, near the real one, nearer the more recent it is', () => {
+      for (const guess of [junk, undefined, { error: 0.005, bias: 0 }]) {
+        const typed = guesses(2019, 'In which year did an invented striker win the golden boot?', '', guess);
+        expect(Math.max(...typed)).toBeLessThanOrEqual(2026);
+        expect(Math.min(...typed)).toBeGreaterThanOrEqual(2010);
+        expect(typed.every(Number.isInteger)).toBe(true);
+        expect(new Set(typed).size).toBeGreaterThan(5);
+      }
+      const old = guesses(1962, 'In which year was an invented club founded?');
+      expect(Math.min(...old)).toBeGreaterThan(1930);
+      expect(Math.max(...old)).toBeLessThan(1995);
+    });
+
+    it('a World Cup year is a year with a World Cup', () => {
+      const typed = new Set(guesses(2006, 'In which year did an invented country win the World Cup?'));
+      expect([...typed].every((year) => (year - 1930) % 4 === 0 && year <= 2026)).toBe(true);
+      expect(typed.size).toBeGreaterThan(2);
+      // An ordinary year in a question that mentions one stays an ordinary year.
+      expect(guesses(1998, 'In which year was the invented World Cup winner born?').some((year) => year % 2 === 1)).toBe(true);
+    });
+
+    it('learns no lean from junk: as many years early as late', () => {
+      const typed = guesses(2000, 'In which year was an invented club founded?', '', { error: 0.1, bias: -0.1 }, 1);
+      const early = typed.filter((year) => year < 2000).length / typed.length;
+      const late = typed.filter((year) => year > 2000).length / typed.length;
+      expect(Math.abs(early - late)).toBeLessThan(0.1);
+    });
+
+    it('knows the Club World Cup is yearly, and what the question itself says', () => {
+      expect(guesses(2010, 'In which year did an invented club win the Club World Cup?').some((year) => year % 2 === 1)).toBe(true);
+      expect(guesses(1982, 'An invented country hosted the 1974 World Cup. In which year did it host the World Cup again?')).not.toContain(1974);
+      expect(guesses(71, 'The invented champions had 74 points. How many points did the runners-up get?')).not.toContain(74);
+      expect(guesses(31, 'How many goals did an invented striker score in the 2031/32 season?', 'goals', junk, 1)).toContain(32);
+    });
+
+    it.each([
+      ['a height', 181, 'How tall is an invented keeper?', 'cm', 160, 205],
+      ['a minute', 89, 'In which minute did an invented striker score?', 'min', 1, 90],
+      ['a minute of extra time', 113, 'In which minute did an invented striker score?', 'min', 1, 120],
+      ['an age', 22, 'How old was an invented striker?', 'years', 16, 42],
+      ['a shirt number', 19, 'What shirt number did an invented striker wear?', '', 1, 26],
+      ['a season’s points', 97, 'How many points did an invented club get?', 'points', 40, 105],
+      ['points without a unit', 97, 'How many points did an invented club get?', '', 40, 105],
+      ['matches at one tournament', 6, 'How many matches did an invented striker play at the 2031 Invented Cup?', 'matches', 1, 8],
+      ['matches at every World Cup', 19, 'How many World Cup matches did an invented striker play in a whole career?', 'matches', 5, 30],
+      ['a record crowd', 150_000, 'What was the attendance of an invented final?', '', 15_000, 200_000],
+      ['a fee', 180, 'For how much did an invented striker move?', '€M', 70, 225],
+      ['a crowd', 60_000, 'How many fans does an invented stadium hold?', 'fans', 15_000, 110_000],
+      ['goals', 40, 'How many goals did an invented striker score?', 'goals', 14, 82],
+      ['a count that looks like a year', 1999, 'How many goals did an invented league see?', '', 797, 4000],
+    ])('%s', (_what, value, en, unit, least, most) => {
+      const typed = guesses(value, en, unit, { error: 1.5, bias: 1 });
+      expect(Math.min(...typed)).toBeGreaterThanOrEqual(least);
+      expect(Math.max(...typed)).toBeLessThanOrEqual(most);
+      expect(new Set(typed).size).toBeGreaterThan(5);
+    });
+
+    it('a stronger player is still nearer', () => {
+      const off = (miss: number) => guesses(1990, 'In which year was an invented club founded?', '', junk, miss).reduce((sum, year) => sum + Math.abs(year - 1990), 0);
+      expect(off(0.35)).toBeLessThan(off(1) * 0.6);
+    });
+  });
+
   it('has its own strong and weak categories, the same every match, its country among the strong', () => {
     expect(K.topicLean('u1', 'c1')).toBe(K.topicLean('u1', 'c1'));
     expect(K.topicLean('u1', 'c1')).not.toBe(K.topicLean('u2', 'c1'));
@@ -135,7 +204,7 @@ describe('a match records what its players answered', () => {
       now += 700;
     }
     expect(s.phase).toBe('over');
-    const answers = itemAnswers(s);
+    const answers = itemAnswers(s, content);
     const picks = answers.flatMap((a) => ('pick' in a ? [a] : []));
     expect(picks.length).toBeGreaterThan(8);
     expect(picks.every((a) => a.pick >= 0 && a.pick <= 3 && mcqs.some((q) => q.id === a.itemId))).toBe(true);

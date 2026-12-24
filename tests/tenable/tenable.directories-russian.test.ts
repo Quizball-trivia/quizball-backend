@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const db = vi.hoisted(() => ({ pinned: false }));
+const db = vi.hoisted(() => ({ pinned: false, aliases: false }));
 // Invented clubs only: the repository is public.
 vi.mock('../../src/db/index.js', () => {
   const mocked = {
   sql: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join('?');
+    if (text.includes('tenable_alias_releases')) return db.aliases ? [{ version: 'names' }] : [];
+    if (text.includes('tenable_aliases')) return [{ eid: 'c-1', aliases: ['Северные ворота'] }];
     if (text.includes('tenable_ru_releases')) return db.pinned ? [{ players_version: null, names_version: 'v' }] : [];
     if (text.includes('tenable_ru_names')) return values.includes('') ? [{ eid: 'c-1', name: 'Нортгейт', known: 'Нортгейт', aliases: [], qualifier: null }] : [];
     if (text.includes('tenable_entities')) return values.includes('') ? [{ eid: 'c-1', name: 'Northgate', known: 'Northgate', fame: 50, aliases: [], qualifier: null }] : [];
@@ -62,5 +64,17 @@ describe('manager typos while the footballer names load', () => {
     }
     expect(directory.identify('Нортгейтт')).toEqual({ kind: 'entity', eid: 'c-1' });
     expect(directory.identify('Northgatte')).toEqual({ kind: 'entity', eid: 'c-1' });
+  });
+});
+
+describe('pinned spellings', () => {
+  it('in Russian letters are read by the Russian directory', async () => {
+    tenableDirectories.clear();
+    db.pinned = true;
+    db.aliases = true;
+    const directory = await tenableDirectories.get('club', 'spelt');
+    db.aliases = false;
+    expect(directory.identify('Северные ворота')).toEqual({ kind: 'entity', eid: 'c-1' });
+    expect(directory.identify('Нортгейт')).toEqual({ kind: 'entity', eid: 'c-1' });
   });
 });

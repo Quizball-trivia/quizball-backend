@@ -47,7 +47,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hand', how: 'Built and fact-checked outside HQ, loaded by a person', shares: ['Connections rooms'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hand', how: 'Built outside HQ, loaded by a person', shares: ['Odd One Out rooms'] },
-  codenames: { content: 'A board of cards and its clues', madeIn: 'hand', how: 'Built outside HQ, loaded by a person', shares: ['Codenames rooms'] },
+  codenames: { content: 'A board of 25 words in each language, and its four clues', madeIn: 'hq', how: 'HQ deals each day’s boards itself from the checked word lists and keeps a month ahead', shares: ['Codenames rooms'] },
   'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hand', how: 'Built from the footballer data, loaded by a person', shares: ['Name Chain', 'the footballer data'] },
   'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder on the HQ server writes questions and answers (Opus), two separate reviews check each one (Opus: facts; Astra 6.3: players and languages), approved ones go into the library, days of seven are built from it; HQ shows every answer with its source', shares: [] },
@@ -338,12 +338,18 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
     },
   },
   codenames: {
-    column: 'board',
+    column: 'boards',
     read: (p) => {
-      const clues = arr(p.clues).map(obj);
+      const languages = Object.keys(p);
       return {
-        languages: langs(clues[0]?.word),
-        sections: clues.map((c) => ({ title: `${en(c.word)} (${str(c.count)})`, lines: clean(arr(c.cards).map(obj).map((k) => `${str(k.id)}: ${en(k.why)}`)) })),
+        languages,
+        sections: languages.map((lang) => ({
+          title: lang.toUpperCase(),
+          lines: clean(arr(obj(p[lang]).clues).map(obj).map((c) => {
+            const word = new Map(arr(obj(p[lang]).cards).map(obj).map((k) => [str(k.id), str(k.word)]));
+            return `${str(c.word)} (${str(c.count)}): ${arr(c.cards).map(obj).map((k) => word.get(str(k.id)) ?? str(k.id)).join(', ')}`;
+          })),
+        })),
       };
     },
   },

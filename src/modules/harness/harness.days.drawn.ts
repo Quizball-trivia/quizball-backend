@@ -10,6 +10,9 @@ import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
+import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
+import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
+import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 
@@ -19,6 +22,7 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 //   name-chain  a day is the footballer release that judges it and a random seed (the game draws the start from it)
 //   draft       a day is the next league in turn, the standard era and formation, and a random seed
 //   football-race  a day is four nations of a stored tournament and the stats that split them (harness.days.race.ts)
+//   codenames   a day is one word board per language, dealt from the word lists the game already plays
 //   grid-daily  a day is one board from the Tic Tac Toe pool, picked and published with care (harness.days.grid.ts)
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
@@ -29,6 +33,7 @@ export const DRAWN_GAMES = {
   'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
   draft: { label: 'Football Draft', table: 'draft_days', ahead: 60, calendar: draftCalendar },
   'football-race': { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, ahead: FOOTBALL_RACE.ahead, calendar: footballRaceCalendar },
+  codenames: { label: 'Codenames', table: 'codenames_word_days', ahead: 30, calendar: codenamesWordsCalendar },
   'grid-daily': { label: GRID_DAILY.label, table: GRID_DAILY.table, ahead: GRID_DAILY.ahead, calendar: gridDailyCalendar },
 } as const;
 export type DrawnGame = keyof typeof DRAWN_GAMES;
@@ -75,7 +80,7 @@ export function draftDay(day: string, release: string, leagueIds: readonly strin
  * Pure: the statement that stores one day. The content goes in as the object itself: the driver writes a jsonb
  * parameter as JSON, so a string here would be stored as a JSON string, which the day tables refuse.
  */
-export function insertOf(table: string, payload: 'chain' | 'setup' | 'race', r: DrawnRow): { text: string; params: unknown[] } {
+export function insertOf(table: string, payload: 'chain' | 'setup' | 'race' | 'boards', r: DrawnRow): { text: string; params: unknown[] } {
   return {
     text: `INSERT INTO public.${table} (day, number, content_version, ${payload}) VALUES ($1::date, $2, $3, $4::jsonb) ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`,
     params: [r.day, r.number, r.contentVersion, r.content],
@@ -102,13 +107,18 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     if ((await policy(tx, `days.${game}.store`)) !== true) return [];
     const wanted = Number(await policy(tx, `days.${game}.ahead`));
     const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
-    const today = releaseDay(now);
+    // Codenames starts on its word boards' first day, so HQ can fill them before it.
+    const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
     const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
     const days = missingDays(today, ahead, stored, def.calendar.LAST_DAY);
-    if (days.length === 0) return [];
+    if (days.length === 0) {
+      // New days first: a word list that cannot be added must never hold them up.
+      if (game === 'codenames') await addCodenamesLanguages(tx, now);
+      return [];
+    }
 
     let rows: DrawnRow[];
-    let payload: 'chain' | 'setup' | 'race';
+    let payload: 'chain' | 'setup' | 'race' | 'boards';
     if (game === 'name-chain') {
       payload = 'chain';
       // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
@@ -141,6 +151,19 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
         // Between days the server answers whoever is waiting.
         await new Promise((resolve) => setImmediate(resolve));
       }
+    } else if (game === 'codenames') {
+      payload = 'boards';
+      const decks = await loadDecks(tx);
+      const stored = await tx<Array<{ boards: unknown }>>`SELECT boards FROM codenames_word_days ORDER BY day DESC LIMIT 10`;
+      // Newest first: a word or a clue of the last days rests before it comes back.
+      const recent = stored.flatMap((r) => { const b = wordBoardsSchema.safeParse(r.boards); return b.success ? [b.data] : []; });
+      rows = [];
+      for (const day of days.slice(0, CODENAMES_DAYS_PER_ROUND)) {
+        const boards = await dealBoards(decks, recent);
+        if (!boards) throw new Error('The English Codenames word list deals no daily board');
+        recent.unshift(boards);
+        rows.push({ day, number: codenamesWordsCalendar.dayNumber(day), contentVersion: boardsVersion(boards), content: boards });
+      }
     } else {
       payload = 'setup';
       const [pack] = await tx<Array<{ release: string; pack: unknown }>>`SELECT release, pack FROM draft_packs WHERE active ORDER BY release DESC LIMIT 1`;
@@ -161,6 +184,32 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     }
     return added;
   }) as Promise<string[]>;
+}
+
+/** Dealing 12 languages takes real work: a round deals at most this many days, and the next round the rest. */
+const CODENAMES_DAYS_PER_ROUND = 10;
+
+/** A language whose word list arrived later joins the days nobody can have opened yet (from the day after tomorrow). */
+async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
+  // Only days that lack a language are read: a day's boards are about 70 KB and this runs every round.
+  const rows = await tx<Array<{ day: string; boards: unknown }>>`
+    SELECT day::text AS day, boards FROM codenames_word_days
+    WHERE day > ${addDays(releaseDay(now), 1)}::date AND NOT boards ?& ARRAY(
+      SELECT substr(t, 6) FROM room_pool, unnest(tags) AS t WHERE game = 'codenames' AND enabled AND t LIKE 'word-%'
+      GROUP BY 1 HAVING count(*) >= ${WORDS_BOARD.size})
+    ORDER BY day LIMIT ${CODENAMES_DAYS_PER_ROUND}`;
+  if (rows.length === 0) return;
+  const decks = await loadDecks(tx);
+  // The days before these, newest first: a new board avoids their words and clues too.
+  const before = await tx<Array<{ boards: unknown }>>`SELECT boards FROM codenames_word_days WHERE day < ${rows[0].day}::date ORDER BY day DESC LIMIT 10`;
+  const recent = before.flatMap((r) => wordBoardsSchema.safeParse(r.boards).data ?? []);
+  for (const row of rows) {
+    const boards = wordBoardsSchema.safeParse(row.boards);
+    if (!boards.success) continue;
+    const next = await addLanguages(boards.data, decks, recent);
+    recent.unshift(next);
+    if (next !== boards.data) await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${boardsVersion(next)} WHERE day = ${row.day}`;
+  }
 }
 
 export const drawnDays = {

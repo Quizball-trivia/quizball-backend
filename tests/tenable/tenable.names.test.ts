@@ -60,6 +60,24 @@ describe('shownName', () => {
   });
 });
 
+describe('an English row', () => {
+  it('corrects the release\'s own name for every language without a name of its own, only when it means that entity', async () => {
+    const nations = buildDirectory('nation', 'rel', [
+      { eid: 'n1', name: 'Norlandish', known: 'Norlandish', fame: 60, aliases: ['Norland', 'Norlanda'], qualifier: null },
+      { eid: 'n2', name: 'Sudland', known: 'Sudland', fame: 60, aliases: [], qualifier: null },
+    ]);
+    setDisplayNames([
+      { locale: 'en', kind: 'nation', eid: 'n1', name: 'Norland' }, { locale: 'pt', kind: 'nation', eid: 'n1', name: 'Norlanda' },
+      { locale: 'en', kind: 'nation', eid: 'n2', name: 'Westland' },
+    ]);
+    for (const locale of [undefined, 'en', 'ka', 'tr', 'de']) expect(shownName(nations, 'n1', locale)).toBe('Norland');
+    expect(shownName(nations, 'n1', 'pt')).toBe('Norlanda');
+    expect(shownName(nations, 'n2', 'en')).toBe('Sudland');
+    dirs.current = nations;
+    expect((await suggest('nation', 'rel', 'Norl'))[0].label).toBe('Norland');
+  });
+});
+
 describe('namesakes beyond the suggestions', () => {
   it('a name another entity is called is refused even when many better-known names hide it', () => {
     const crowd = Array.from({ length: 12 }, (_, i) => ({ eid: `u${i}`, name: `Union Athletic ${String.fromCharCode(65 + i)}`, known: `Union Athletic ${String.fromCharCode(65 + i)}`, fame: 90, aliases: [], qualifier: null }));

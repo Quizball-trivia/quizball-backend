@@ -12,7 +12,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { checksEnabled, recall, search } from '../open-answers/open-answers.check.js';
 import type { CheckStep } from '../open-answers/open-answers.budget.js';
-import { judge, type JudgeDeps, type JudgementStore, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
+import { coversAll, judge, outranks, type JudgeDeps, type JudgementStore, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
 import { answerKey, buildMatcher, type Matcher } from '../sky-shot/sky-shot.match.js';
 import { ANSWER_KINDS, type AnswerKind, type SkyShotPrompt, type Verdict } from '../sky-shot/sky-shot.rules.js';
 import { wlRedis } from './wl-redis.js';
@@ -61,7 +61,10 @@ export function wlSkyQuestion(questionId: string, promptEn: string, evaluation: 
 }
 
 const verdictKey = (questionId: string, key: string) => `wl:sky:${questionId}:v:${key.slice(0, 120)}`;
-const tiersKey = (questionId: string) => `wl:sky:${questionId}:tiers`;
+const namedKey = (questionId: string) => `wl:sky:${questionId}:named`;
+/** Every verdict of a question by what was typed, kept long enough to read a show the day after; no answer is judged by it. */
+export const showLogKey = (questionId: string) => `wl:sky:${questionId}:log`;
+const LOG_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
  * Same rules as the daily's store: the first verdict stands, except a doubt that a later reading settles. One script, so
@@ -85,21 +88,31 @@ export const showJudgements: JudgementStore = {
   },
   async put(questionId, key, row) {
     const redis = wlRedis();
-    let tier = row.tier;
-    if (row.fits && row.name && !row.answerId && tier !== null) {
-      // Two spellings of one new answer are worth the same.
+    let verdict: StoredJudgement = { fits: row.fits, name: row.name, tier: row.tier, answerId: row.answerId, unsure: row.unsure, searched: row.searched, pending: true };
+    if (row.name && !row.answerId) {
+      // A new answer is judged once and is worth the same, however it is spelled.
       const name = answerKey(row.name);
-      await redis.hSetNX(tiersKey(questionId), name, String(tier));
-      await redis.expire(tiersKey(questionId), TTL_SECONDS);
-      tier = Number(await redis.hGet(tiersKey(questionId), name));
+      if (coversAll(verdict)) await redis.hSetNX(namedKey(questionId), name, JSON.stringify(verdict));
+      await redis.expire(namedKey(questionId), TTL_SECONDS);
+      const stands = await this.named(questionId, row.name);
+      if (stands && outranks(row, stands)) {
+        verdict = { ...verdict, tier: row.fits ? (stands.fits ? stands.tier : row.tier) : null };
+        await redis.hSet(namedKey(questionId), name, JSON.stringify(verdict));
+      } else if (stands) {
+        verdict = { ...verdict, fits: stands.fits, tier: stands.tier, unsure: false, searched: row.searched || stands.searched };
+      }
     }
-    const verdict: StoredJudgement = { fits: row.fits, name: row.name, tier, answerId: row.answerId, unsure: row.unsure, searched: row.searched, pending: true };
     const stands = await redis.eval(SKY_VERDICT_SCRIPT, {
       keys: [verdictKey(questionId, key)],
-      arguments: [JSON.stringify(verdict), String(TTL_SECONDS), row.unsure ? '1' : '0', row.searched ? '1' : '0'],
+      arguments: [JSON.stringify(verdict), String(TTL_SECONDS), verdict.unsure ? '1' : '0', verdict.searched ? '1' : '0'],
     }) as string;
-    logger.info({ questionId, typed: row.typed, name: row.name, fits: row.fits, unsure: row.unsure, searched: row.searched, listed: row.answerId !== null, tier }, 'WL show: answer checked');
+    await redis.multi().hSet(showLogKey(questionId), row.typed, stands).expire(showLogKey(questionId), LOG_TTL_SECONDS).exec();
+    logger.info({ questionId, typed: row.typed, name: row.name, fits: row.fits, unsure: row.unsure, searched: row.searched, listed: row.answerId !== null, tier: verdict.tier }, 'WL show: answer checked');
     return JSON.parse(stands) as StoredJudgement;
+  },
+  async named(questionId, name) {
+    const raw = await wlRedis().hGet(namedKey(questionId), answerKey(name));
+    return raw ? (JSON.parse(raw) as StoredJudgement) : null;
   },
   async touch() { /* the show keeps no counts */ },
 };

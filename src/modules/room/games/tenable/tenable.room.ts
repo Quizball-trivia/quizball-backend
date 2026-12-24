@@ -93,7 +93,7 @@ export const tenableRoomEngine: RoomEngine<TenableContent, TenableState, Tenable
     if (!Number.isInteger(round) || round < 0 || round >= LISTS || !listRevealed(state, round) || !content.directories || !normalizeTyped(text)) return null;
     const list = content.pack.lists[round];
     const directory = content.directories[round];
-    const verdict = judge(directory, list.slots.map((s) => s.eid), new Set(), text);
+    const verdict = judge(directory, list.slots, new Set(), text);
     if (verdict.kind === 'right') return null;
     return { release: list.release, subject: list.id, resolvedPid: verdict.kind === 'wrong' ? verdict.eid : null };
   },

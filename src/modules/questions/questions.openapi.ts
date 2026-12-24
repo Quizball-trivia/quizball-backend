@@ -70,6 +70,8 @@ const putInOrderPayloadOpenApiSchema = z.object({
       details: i18nFieldSchema.nullable().optional(),
       emoji: z.string().nullable().optional(),
       sort_value: z.number(),
+      value: z.number().optional(),
+      source: z.string().min(1).optional(),
     })
   ).min(3),
 });

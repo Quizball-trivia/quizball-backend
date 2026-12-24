@@ -14,22 +14,22 @@ const short = (value: unknown) => createHash('sha1').update(JSON.stringify(value
  * "Played for both": a text the pair did not accept. Nobody the release knows → unknown; one footballer → a miss (he
  * may have played for both and the pair lacks him); several namesakes → ambiguous.
  */
-export function sharedPlayerGap(universe: Universe, pair: { a: { key: string }; b: { key: string }; accepted: readonly string[] }, text: string, russianVersion?: string | null, greekVersion?: string | null, arabicVersion?: string | null): GapSeen | null {
+export function sharedPlayerGap(universe: Universe, pair: { a: { key: string }; b: { key: string }; accepted: readonly string[] }, text: string, russianVersion?: string | null, greekVersion?: string | null, arabicVersion?: string | null, accepted = false): GapSeen | null {
   if (!text.trim()) return null;
-  const pids = universe.resolve(text);
+  const pids = accepted ? [] : universe.resolve(text);
   return {
     game: 'shared_player',
     boardKey: [pair.a.key, pair.b.key].sort().join('|'),
     context: `${universe.releaseId}|${overlays(russianVersion, greekVersion, arabicVersion)}|${short([...pair.accepted].sort())}`,
-    verdict: pids.length === 0 ? 'unknown' : pids.length === 1 ? 'miss' : 'ambiguous',
+    verdict: accepted ? 'accepted' : pids.length === 0 ? 'unknown' : pids.length === 1 ? 'miss' : 'ambiguous',
     text,
     resolvedId: pids.length === 1 ? pids[0] : null,
     candidateIds: pids.length > 1 ? pids.slice(0, 10) : null,
   };
 }
 
-/** The name chain: a name the release does not know (a refusal for the letter or a repeat is the player's, not ours). */
-export function nameChainGap(universe: Universe, text: string, russianVersion?: string | null, greekVersion?: string | null, arabicVersion?: string | null): GapSeen | null {
-  if (!text.trim() || universe.understood(text).length > 0) return null;
-  return { game: 'name_chain', boardKey: universe.releaseId, context: `${universe.releaseId}|${overlays(russianVersion, greekVersion, arabicVersion)}`, verdict: 'unknown', text };
+/** The name chain: a name the release does not know (a refusal for the letter or a repeat is the player's, not ours), or one it took. */
+export function nameChainGap(universe: Universe, text: string, russianVersion?: string | null, greekVersion?: string | null, arabicVersion?: string | null, accepted = false): GapSeen | null {
+  if (!text.trim() || (!accepted && universe.understood(text).length > 0)) return null;
+  return { game: 'name_chain', boardKey: universe.releaseId, context: `${universe.releaseId}|${overlays(russianVersion, greekVersion, arabicVersion)}`, verdict: accepted ? 'accepted' : 'unknown', text };
 }

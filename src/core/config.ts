@@ -510,6 +510,9 @@ const configSchema = z.object({
   /** The online queue: only people can take the seat for this long, then a bot joins after a random wait up to the max. */
   ONLINE_HUMAN_ONLY_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
   ONLINE_BOT_JOIN_MAX_MS: z.coerce.number().int().min(0).max(120_000).default(30_000),
+  /** First day (Buenos Aires) of the daily Codenames word boards; the picture boards end the day before. The web has the same date. */
+  CODENAMES_WORDS_START: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((day) => { const ms = Date.parse(`${day}T00:00:00Z`); return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(day); }, 'Not a real date').default('2026-12-26'),
   /** The league the ranked Football Draft queue plays (one table for everyone; changed per season or week). */
   ONLINE_DRAFT_LEAGUE: z.string().trim().regex(/^[a-z0-9-]{1,20}$/).default('pl'),
   /** The bot-fallback window is drawn at random per search: a fixed delay reads as scripted (owner feedback 2026-08-26). */

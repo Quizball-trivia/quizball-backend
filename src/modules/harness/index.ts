@@ -7,6 +7,7 @@ export { agentSlugParamSchema, makerParamSchema, makerSyncBodySchema, switchMake
 export { footballClubParamSchema, footballCopySchema, footballPeopleQuerySchema } from './harness.football.js';
 export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './harness.marks.js';
 export { setMarketMixBodySchema } from './harness.market-mix.js';
+export { tryAnswerBodySchema } from './harness.try-answer.js';
 export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refusedReportSchema } from './harness.refused.js';
 export { startMakerSwitches } from './harness.maker-switches.js';
 export { startReportsLoop, stopReportsLoop } from './harness.reports.js';

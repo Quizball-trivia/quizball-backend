@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleBotPolicy, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
 import { AWAY_DECIDE_MS, tableLang, toCard, TREBLE_QUESTIONS, TREBLE_SCOUTING, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
 import { botMove, rightChance } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
-import { canAct, indexPack, leave, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
+import { act, canAct, indexPack, leave, type Action, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
+import { NAMES } from '../footballers/names-fixture.js';
 
 // Invented universe only: the repository is public.
 const LEAGUES = ['ENG', 'ESP', 'ITA', 'GER', 'FRA', 'BRA', 'ARG', 'SAU', 'LEG'];
@@ -286,5 +288,103 @@ describe('Football Treble room engine', () => {
     expect(tableLang(['es', 'es'], false)).toBe('es');
     expect(tableLang(['es', 'ka'], false)).toBe('en');
     expect(tableLang(['es'], true)).toBe('en');
+  });
+});
+
+describe('Football Treble list cards: typed names are read like in every other game', () => {
+  afterEach(() => installFootballerNames(null));
+
+  const PEOPLE: Challenge = { id: 'l0', kind: 'list', prompt: { en: 'Name 3 invented footballers' }, need: 3,
+    accepted: [['Tomas Varnik'], ['Lars Østergard', 'ლარს ოსტერგარდი'], ['Judo Kellerman'], ['Jobo Kellerman'], ['Ezio Galtero']] };
+  const CLUBS: Challenge = { id: 'l1', kind: 'list', prompt: { en: 'Name 2 invented clubs' }, need: 2, accepted: [['Atlético Aurora', 'Aurora'], ['Real Brisa', 'Brisa'], ['Deportivo Nube']] };
+
+  /** An online table with seat 0 (a person) or seat 1 (a computer player) on a list card. */
+  function onList(card: Challenge, turn = 0) {
+    const c = content();
+    c.pack.challenges.push(card, card.id === CLUBS.id ? PEOPLE : CLUBS);
+    const start = trebleOnlineEngine.start(3, c, 1_000_000, { locales: [], russianVersion: null, bots: [false, true, true], botSkill: [null, 1, 1] });
+    const g = start.game.game;
+    const lists = g.seats.map(() => ({ hits: [], tried: [], right: [] }));
+    const game = { ...g, turn, opensAt: 1_000_000, deadline: 1_060_000, phase: { k: 'challenge' as const, card: card.id, reason: 'square' as const, rival: null, all: false, answers: [null, null, null], lists } };
+    return { c, state: { ...start, game: { ...start.game, game, deadline: game.deadline }, bots: { ...start.bots, plans: [null, null, null], done: [null, null, null] } } as Online };
+  }
+  const guess = (state: Online, c: TrebleContent, text: string) => {
+    const command = { k: 'guess' as const, text, window: state.game.game.window };
+    const out = trebleOnlineEngine.apply(state, c, 0, command, 1_000_100);
+    const gaps = out.error ? [] : trebleOnlineEngine.gaps!(state, out.state, c, 0, command);
+    return { ...out, gaps };
+  };
+  const mine = (state: Online, seat = 0) => { const p = state.game.game.phase; return p.k === 'challenge' ? p.lists![seat] : null; };
+  const result = (state: Online) => state.game.game.events.findLast((e) => e.k === 'challenge');
+
+  it.each([['a slip', 'Tomas Varnk', 0], ['a surname', 'galtero', 4], ['another order', 'Varnik Tomas', 0], ['another script', 'ლარს ოსტერგარდი', 1], ['no accents', 'ostergard', 1]])('%s counts', (_what, text, index) => {
+    installFootballerNames(NAMES);
+    const { c, state } = onList(PEOPLE);
+    const out = guess(state, c, text);
+    expect(out.error).toBeUndefined();
+    expect(mine(out.state)).toMatchObject({ hits: [index], right: [true] });
+  });
+
+  it('another footballer\'s name is a wrong guess, and it is kept for the content team', () => {
+    installFootballerNames(NAMES);
+    const { c, state } = onList(PEOPLE);
+    const out = guess(state, c, 'Tamas Varnik');
+    expect(mine(out.state)).toEqual({ hits: [], tried: ['tamas varnik'], right: [false] });
+    expect(out.gaps).toEqual([{ game: 'football_treble', boardKey: expect.stringMatching(/^[0-9a-f]{12}$/), context: expect.any(String), verdict: 'miss', text: 'Tamas Varnik' }]);
+    expect(guess(state, c, 'varnik').gaps).toMatchObject([{ verdict: 'accepted', text: 'varnik' }]);
+  });
+
+  it('a kept guess is filed under the same card in every match, whatever its id there', () => {
+    const one = onList(PEOPLE);
+    const two = onList({ ...PEOPLE, id: 'c9' });
+    expect(guess(two.state, two.c, 'nobody').gaps[0].boardKey).toBe(guess(one.state, one.c, 'nobody').gaps[0].boardKey);
+  });
+
+  it('a surname two of them share costs nothing; an entry already found cannot be found or charged again', () => {
+    installFootballerNames(NAMES);
+    const { c, state } = onList(PEOPLE);
+    expect(guess(state, c, 'Kellerman')).toMatchObject({ state, error: 'ambiguous_guess' });
+    const found = guess(state, c, 'Tomas Varnik').state;
+    for (const again of ['Varnik', 'Tomas Varnk', 'TOMAS VARNIK']) expect(guess(found, c, again), again).toMatchObject({ state: found, error: 'already_tried' });
+  });
+
+  it('a list of clubs is read too', () => {
+    installFootballerNames(NAMES);
+    let { state } = onList(CLUBS);
+    const { c } = onList(CLUBS);
+    expect(mine(guess(state, c, 'Real Aurora Norte').state)?.right).toEqual([false]);
+    for (const text of ['atletico auroa', 'brisa']) state = guess(state, c, text).state;
+    expect(result(state)).toMatchObject({ right: true });
+  });
+
+  it('a game goes on between an old and a new server: a forgiven slip still wins the card on a server that reads exact names', () => {
+    installFootballerNames(NAMES);
+    const { c, state } = onList(PEOPLE);
+    const exact = indexPack(c.pack);
+    const send = (text: string): Action => ({ k: 'guess', text });
+    // New server first, an old one settles.
+    let s = guess(guess(state, c, 'Tomas Varnk').state, c, 'galtero').state;
+    const settledByOld = act(s.game.game, exact, 0, send('Judo Kellerman'), 1_000_200);
+    expect(settledByOld.events.findLast((e) => e.k === 'challenge')).toMatchObject({ right: true });
+    // An old one first, the new server settles.
+    s = { ...state, game: { ...state.game, game: act(act(state.game.game, exact, 0, send('Tomas Varnik'), 1_000_100), exact, 0, send('Ezio Galtero'), 1_000_100) } };
+    expect(result(guess(s, c, 'Jobo Kelerman').state)).toMatchObject({ right: true });
+  });
+
+  it('a computer player still finds the list, and its wrong guesses are wrong', () => {
+    installFootballerNames(NAMES);
+    for (const card of [PEOPLE, CLUBS]) {
+      const { c, state } = onList(card, 1);
+      let s = trebleOnlineEngine.tick(state, c, 1_000_000);
+      for (let i = 0; i < 12 && !result(s); i += 1) s = trebleOnlineEngine.tick(s, c, s.deadline);
+      expect(result(s), card.id).toMatchObject({ seat: 1, right: true });
+      for (let n = 0; n < 20; n += 1) {
+        const wrong = trebleBotPolicy.decide(state.game, c, 1, () => (n + 0.5) / 20, 0, null)!;
+        const out = trebleRoomEngine.apply(state.game, c, 1, wrong.command, 1_000_100);
+        expect(out.error).toBeUndefined();
+        const p = out.state.game.phase;
+        expect(p.k === 'challenge' && p.lists![1].right).toEqual([false]);
+      }
+    }
   });
 });

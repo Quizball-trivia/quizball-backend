@@ -8,11 +8,14 @@
  * single house margin is taken at cash-out, so every strategy returns the same RTP.
  * The cash-out / spin-again decision is made BEFORE the next combo is shown.
  *
- * Reel semantics (squad-spin-content/build.mjs, private store): a combo's answer set is the
- * intersection of independent whole-career Grid memberships — club, league, manager
- * and trophy may each come from a different spell; nation is the player's country
- * criterion and position is his single main position_group. Nothing requires the reels
- * to overlap in time. The web intro/clue copy (squadSpin.ruleCareer / clueScope) states this.
+ * Reel semantics: a combo's answer set holds every footballer who fits each reel at some
+ * point of his career. Club means a league game for the first team; club, league, manager
+ * and trophy may each come from a different spell, nothing requires them to overlap in time.
+ * Nation is a country he has senior caps for, his main nationality, or a second nationality
+ * when he was born there or played for its youth teams. Position is his main one, or one he
+ * started in at least half of his known line-ups (40 or more). So a footballer can fit two
+ * nations or two positions, which the web copy (squadSpin.ruleCareer) does not say yet.
+ * The lists are built outside this repository; every change is recorded in squad_spin_list_loads.
  */
 export const SQUAD_SPIN_MIN_STAKE = 5;
 export const SQUAD_SPIN_MAX_STAKE = 500;

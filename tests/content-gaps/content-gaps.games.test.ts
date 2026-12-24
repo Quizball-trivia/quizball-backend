@@ -13,13 +13,13 @@ describe('Darts 501 → content gaps', () => {
   // Without Yan Zorr in it: "Zorr" has no holder in the category, so it stays ambiguous.
   const noZorr = { ...cat, entries: cat.entries.filter((e) => e.eid !== 'p12') };
 
-  it('logs unknown, ambiguous (with candidates), uncovered and miss; never a score or a repeat', () => {
+  it('logs unknown, ambiguous (with candidates), uncovered and miss; an accepted one as such, never a repeat', () => {
     expect(judged('Nobody Atall')).toMatchObject({ game: 'darts501', boardKey: 'cat-x', verdict: 'unknown', resolvedId: null });
-    expect(judged('Zorr')).toBeNull();
+    expect(judged('Zorr')).toMatchObject({ verdict: 'accepted' });
     expect(judged('Zorr', noZorr)).toMatchObject({ verdict: 'ambiguous', candidateIds: expect.arrayContaining(['p12', 'p13']) });
     expect(judged('Wim Xell')).toMatchObject({ verdict: 'uncovered', resolvedId: 'p11' });
     expect(judged('Udo Varn')).toMatchObject({ verdict: 'miss', resolvedId: 'p10' });
-    expect(judged('Emil Fosk')).toBeNull();
+    expect(judged('Emil Fosk')).toMatchObject({ verdict: 'accepted' });
     expect(dartsGap('repeat', 'Emil Fosk', 'p2', cat, directory)).toBeNull();
   });
 

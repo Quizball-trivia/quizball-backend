@@ -9,7 +9,8 @@
  *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
  *
  * The new answers go live only when every guard holds: additions of an ordinary size, every language written, no pack
- * emptied, and every typed name accepted before is still accepted. Otherwise the old answers stay and the night says
+ * emptied, and every typed name accepted before is still accepted (one the square check doubts is read again on every
+ * real board with its square). Otherwise the old answers stay and the night says
  * why in HQ. Prints counts only. Back to an older version: football-grid-judge-build.ts --activate <label>.
  */
 import 'dotenv/config';
@@ -18,7 +19,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
-import { footballGridSquareJudge, footballGridSquareReader, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { footballGridKeptOnBoards, footballGridSquareJudge, footballGridSquareReader, footballGridVersionAnswers, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
 import { teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
 import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
@@ -44,6 +45,12 @@ export function measureNight(typed: TypedName[], before: (name: TypedName) => bo
     if (was && !is) numbers.lost += name.n;
   }
   return numbers;
+}
+
+/** The square check is stricter than the game: names the real boards still accept are not lost. */
+export function keepNames(numbers: NightNumbers, kept: Iterable<TypedName>): NightNumbers {
+  const n = [...kept].reduce((sum, name) => sum + name.n, 0);
+  return { ...numbers, after: numbers.after + n, lost: numbers.lost - n };
 }
 
 /** Why a night's additions must not go out on their own; null when they may. */
@@ -282,7 +289,8 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   if (!active) throw new Error('No answers are active');
   const common = { waiting: summary.waiting, sources: nightSources(summary.sources) };
   const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
-  const readBefore = await footballGridSquareReader(active.id);
+  const activeAnswers = await footballGridVersionAnswers(active.id);
+  const readBefore = await footballGridSquareReader(active.id, undefined, activeAnswers);
   const before = (typed: TypedName) => { const reading = readBefore(typed); return reading === null ? null : reading !== false; };
   const now = measureNight(typed, before, before);
   const base = { kind: 'nightly' as const, base: active.label };
@@ -323,7 +331,19 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   };
   // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, { ...(await versionChanges(sql, active.id, versionId)), before: readBefore }));
+    const newAnswers = await footballGridVersionAnswers(versionId);
+    const guarded = await footballGridSquareJudge(versionId, { ...(await versionChanges(sql, active.id, versionId)), before: readBefore }, newAnswers);
+    const doubted: TypedName[] = [];
+    numbers = measureNight(typed, before, (name) => {
+      const is = guarded(name);
+      if (is === false && before(name)) doubted.push(name);
+      return is;
+    });
+    if (doubted.length > 0) {
+      const { kept, boards, unread } = await footballGridKeptOnBoards(activeAnswers, newAnswers, doubted);
+      console.log(`Read on ${boards} real boards: ${doubted.length} names in doubt, ${kept.size} still accepted on every one${unread > 0 ? `, ${unread} not read (too many boards)` : ''}`);
+      numbers = keepNames(numbers, kept);
+    }
     const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
     if (stopped) return await refuse(stopped);
     const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`

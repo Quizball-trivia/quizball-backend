@@ -119,6 +119,9 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
   return {
     ...engine,
     hydrate: engine.hydrate ? (content, state, tx) => engine.hydrate!(content, state?.game ?? null, tx) : undefined,
+    // The plans of the computer seats run on the clock `apply` gets: these games are judged as they are handled.
+    judgedByArrival: undefined,
+    openToAnswers: undefined,
 
     start(seats: number, content: Content, nowMs: number, context?: RoomStartContext): WithBotsState<S, C> {
       const game = engine.start(seats, content, nowMs, context);
@@ -196,7 +199,7 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
     refusal: engine.refusal ? (state, content, round, text) => engine.refusal!(state.game, content, round, text) : undefined,
     gaps: engine.gaps ? (before, after, content, seat, command) => engine.gaps!(before.game, after.game, content, seat, command) : undefined,
     categoryStats: engine.categoryStats ? (state) => engine.categoryStats!(state.game) : undefined,
-    itemAnswers: engine.itemAnswers ? (state) => engine.itemAnswers!(state.game) : undefined,
+    itemAnswers: engine.itemAnswers ? (state, content) => engine.itemAnswers!(state.game, content) : undefined,
     badgeFacts: engine.badgeFacts ? (state) => engine.badgeFacts!(state.game) : undefined,
   };
 }

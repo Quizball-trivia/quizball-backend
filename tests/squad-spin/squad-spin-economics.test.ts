@@ -90,5 +90,14 @@ describe('squad-spin economics', () => {
       const up = computeCalibration(great, { accuracy_bp: { t3e: 3_000, t3m: 3_000, t4: 3_000, t5: 3_000 } });
       for (const tier of SQUAD_SPIN_TIERS) expect(up.accuracy[tier]).toBeGreaterThan(8_500);
     });
+
+    it('a price lift lowers the step of its own tier only and leaves the measured accuracy alone', () => {
+      const obs = SQUAD_SPIN_TIERS.map((tier) => ({ tier, correct: 5_000, total: 10_000 }));
+      const plain = computeCalibration(obs, null); const lifted = computeCalibration(obs, null, { t4: 400 });
+      expect(lifted.accuracy).toEqual(plain.accuracy);
+      expect(lifted.steps.t4).toBeLessThan(plain.steps.t4);
+      expect({ ...lifted.steps, t4: 0 }).toEqual({ ...plain.steps, t4: 0 });
+      expect(computeCalibration(obs, null, {})).toEqual(plain);
+    });
   });
 });

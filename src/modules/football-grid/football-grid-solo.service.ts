@@ -218,6 +218,7 @@ export function resolveInCell(
     boardPlayerNames: content.boardPlayerNames,
     universe: content.universe,
     renown: content.renown,
+    squareDecidesSlips: true,
     validPlayerNames: cellPlayerIds.flatMap((id) => {
       const names = content.namesById.get(id);
       return names ? [{ playerId: id, nameEn: names.nameEn, nameKa: names.nameKa, nameRu: names.nameRu, nameEl: names.nameEl, nameAr: names.nameAr }] : [];

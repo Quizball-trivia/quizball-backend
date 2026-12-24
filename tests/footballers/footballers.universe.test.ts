@@ -65,7 +65,7 @@ describe('who a text means when a surname alone is enough', () => {
     expect(u.understood('ლუკა ძნელძე')).toEqual(['p-geo']);
   });
   it('never forgives the first letter, a short text or a surname of a little-known footballer', () => {
-    for (const text of ['Erlenn', 'Orlan', 'Bakkoo', 'Brandolni', '']) expect(u.understood(text)).toEqual([]);
+    for (const text of ['Erlenn', 'Orla', 'Bakkoo', 'Brandolni', '']) expect(u.understood(text)).toEqual([]);
   });
   it('keeps the exact holders and the typos resolve forgives', () => {
     expect(u.understood('NESTO')).toEqual(['p-nesto', 'p-nesto2']);
@@ -145,5 +145,23 @@ describe('Russian names (shared overlay index)', () => {
     expect(lastLetterCyrillic('Цой')).toBe('О');
     expect(lastLetterCyrillic('Пуйоль')).toBe('Л');
     expect(lastLetterCyrillic('Белы\u0306')).toBe('Л');
+  });
+});
+
+describe('one wrong letter of a well-known name', () => {
+  const near = buildUniverse('near', [
+    P('star', 'Tarin Orlenko', 'Orlenko', 80, ['Tarin']), P('dust', 'Pavo Orlanko', 'Orlanko', 5), P('mid', 'Ivo Orlinko', 'Orlinko', 45), P('bako', 'Bako', 'Bako', 90), P('beko', 'Beko', 'Beko', 5), P('first', 'Tarim', 'Tarim', 5),
+    P('byfirst', 'Velmo Ardasti', 'Velmo', 80, ['Velmo']), P('near', 'Velma', 'Velma', 5),
+  ]);
+  it('is that name when it is otherwise only the name of footballers hardly anybody knows', () => {
+    expect(near.pickAmong('Orlanko', ['star'])).toBe('star');
+    expect(near.pickAmong('Orlanko', ['star', 'dust'])).toBe('dust');
+    expect(near.pickAmong('Orlanko', ['mid', 'bako'])).toBe('mid');
+    expect(near.pickAmong('Velma', ['byfirst'])).toBe('byfirst');
+  });
+  it('is not when others are known by it, the name is short, or it is his first name alone', () => {
+    expect(near.pickAmong('Tarim', ['star'])).toBeNull();
+    expect(near.pickAmong('Orlinko', ['star'])).toBeNull();
+    expect(near.pickAmong('Beko', ['bako'])).toBeNull();
   });
 });

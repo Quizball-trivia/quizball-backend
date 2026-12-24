@@ -143,6 +143,9 @@ const putInOrderItemSchema = z.object({
   details: i18nFieldSchema.nullish(),
   emoji: z.string().nullable().optional(),
   sort_value: z.number(),
+  /** The number behind the rank and where it was read. Never sent to a player. */
+  value: z.number().optional(),
+  source: z.string().min(1).optional(),
 });
 
 const putInOrderPayloadBaseSchema = z.object({

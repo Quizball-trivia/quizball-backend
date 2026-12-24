@@ -40,4 +40,35 @@ describe('gameplay limiter scope: room commands', () => {
     expect(emitted).toContain('room:command_result');
     expect(gameplayDbTaskLimiter.stats().active).toBe(0);
   });
+
+  it('a command carries the time it arrived, before anything it had to wait for', async () => {
+    roomService.command.mockReset().mockResolvedValue({ result: { ok: true }, effects: null });
+    const { allowDuelOperation } = await import('../../src/realtime/services/duel-rate-limit.service.js');
+    vi.mocked(allowDuelOperation).mockImplementationOnce(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); return true; });
+    const handlers = new Map<string, (payload: unknown) => void>();
+    const socket = { data: { user: { id: 'u1' } }, on: (event: string, fn: (payload: unknown) => void) => handlers.set(event, fn), emit: vi.fn() };
+    registerRoomHandlers({} as never, socket as never);
+    const before = performance.now();
+    handlers.get('room:command')!({ matchId: '22222222-2222-4222-8222-222222222222', commandId: '33333333-3333-4333-8333-333333333333', command: { type: 'answer' } });
+    const after = performance.now();
+    await vi.waitFor(() => expect(roomService.command).toHaveBeenCalledOnce());
+    const receivedAt = roomService.command.mock.calls[0]![4];
+    expect(receivedAt).toBeGreaterThanOrEqual(before);
+    expect(receivedAt).toBeLessThanOrEqual(after);
+  });
+
+  it.each([['answer', true], ['guess', true], ['ban', false]])('while a command waits, the timer can see it is an answer (%s)', async (type, seen) => {
+    const { waitingAnswers } = await import('../../src/modules/room/room.waiting-answers.js');
+    const matchId = '22222222-2222-4222-8222-222222222222';
+    let fail!: (error: Error) => void;
+    roomService.command.mockReset().mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const handlers = new Map<string, (payload: unknown) => void>();
+    const socket = { data: { user: { id: 'u1' } }, on: (event: string, fn: (payload: unknown) => void) => handlers.set(event, fn), emit: vi.fn() };
+    registerRoomHandlers({} as never, socket as never);
+    handlers.get('room:command')!({ matchId, commandId: '33333333-3333-4333-8333-333333333333', command: { type } });
+    await vi.waitFor(() => expect(roomService.command).toHaveBeenCalledOnce());
+    expect(await waitingAnswers.any(matchId)).toBe(seen);
+    fail(new Error('database away'));
+    await vi.waitFor(async () => expect(await waitingAnswers.any(matchId)).toBe(false));
+  });
 });

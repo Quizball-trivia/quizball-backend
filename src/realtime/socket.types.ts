@@ -1,3 +1,4 @@
+import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
 import type { AvatarCustomization } from '../modules/users/avatar-customization.js';
 import type { I18nField } from '../db/types.js';
@@ -308,6 +309,8 @@ export interface MatchQuestionPayload {
   deadlineAt: string;
   serverNow?: string;
   correctIndex?: number;
+  /** Party Quiz: what a tap is held against for an instant right or wrong (`key` is the qIndex). */
+  tapCheck?: AnswerCheck;
   phaseKind?: MatchPhaseKind;
   phaseRound?: number | null;
   shooterSeat?: 1 | 2 | null;
@@ -1735,7 +1738,7 @@ export interface ClientToServerEvents {
   'match:question_revealed': (data: { matchId: string; qIndex: number }) => void;
   'connection:ping': (
     data: { sentAt: number },
-    ack?: (result: { sentAt: number; serverNow: string }) => void
+    ack?: (result: { sentAt: number; serverNow: string; zoneLateMs?: number }) => void
   ) => void;
   // Client reports its own measured RTT so the opponent can be shown this
   // player's ping (the server doesn't otherwise know it). Stored per-user with

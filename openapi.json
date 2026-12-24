@@ -22794,6 +22794,13 @@
                         "club",
                         "manager"
                       ]
+                    },
+                    "why": {
+                      "type": "string",
+                      "enum": [
+                        "which_one",
+                        "surname_needed"
+                      ]
                     }
                   },
                   "required": [

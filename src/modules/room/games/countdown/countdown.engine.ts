@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { countdownMatch } from '../../../daily-challenges/verified/answer-matching.js';
+import type { CountdownGroup } from '../../../daily-challenges/verified/answer-matching.js';
+import { readCountdown } from '../../../daily-challenges/verified/countdown.read.js';
 import type { RoomEngineStanding, RoomSeatStatus } from '../../room.engine.js';
 import { claimStandings, isRealGuess, loneAway, textIn, textsSchema, type ClaimState } from '../claim-duel/claim-duel.js';
 
@@ -80,10 +81,14 @@ export function tick(s: CountdownState, content: CountdownContent, nowMs: number
 
 export const afterOutage = (s: CountdownState, nowMs: number): CountdownState => (s.phase === 'list' ? { ...s, deadline: nowMs + LIST_MS } : s);
 
+const groupsOf = new WeakMap<CountdownList, CountdownGroup[]>();
+
 /** The answer `text` names on a list, taken or not; null when it names none (or could be several). */
 export function answerNamed(list: CountdownList, text: string): number | null {
   if (!isRealGuess(text, list.answers.map((a) => a.accepted))) return null;
-  const id = countdownMatch(text, list.answers.map((a, i) => ({ id: String(i), acceptedAnswers: a.accepted })), []);
+  let groups = groupsOf.get(list);
+  if (!groups) groupsOf.set(list, (groups = list.answers.map((a, i) => ({ id: String(i), acceptedAnswers: a.accepted }))));
+  const id = readCountdown(text, groups, []);
   return id === null ? null : Number(id);
 }
 

@@ -1,3 +1,4 @@
+import { answerTag } from '../../src/modules/room/games/zone-match/zone-match.answer-check.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import '../setup.js';
@@ -152,6 +153,7 @@ vi.mock('../../src/modules/matches/match-answers.repo.js', () => ({
 vi.mock('../../src/modules/matches/match-questions.repo.js', () => ({
   matchQuestionsRepo: {
     setQuestionTiming: (...args: unknown[]) => setQuestionTimingMock(...args),
+    getMatchQuestionTiming: async () => null,
     getMatchQuestion: (...args: unknown[]) => getMatchQuestionMock(...args),
     getRandomQuestionForMatch: vi.fn(),
     insertMatchQuestionIfMissing: vi.fn(),
@@ -184,15 +186,15 @@ vi.mock('../../src/modules/matches/matches.service.js', async (importOriginal) =
 });
 
 function createIoMock() {
-  const events: Array<{ room: string; event: string; payload: unknown }> = [];
-  const io = {
-    to(room: string) {
-      return {
-        emit(event: string, payload?: unknown) {
-          events.push({ room, event, payload });
-        },
-      };
+  const events: Array<{ room: string | string[]; except?: string[]; event: string; payload: unknown }> = [];
+  const target = (room: string | string[], except?: string[]) => ({
+    emit(event: string, payload?: unknown) {
+      events.push({ room, ...(except ? { except } : {}), event, payload });
     },
+    except: (rooms: string[]) => target(room, rooms),
+  });
+  const io = {
+    to: (room: string | string[]) => target(room),
     in() {
       return {
         fetchSockets: async () => [],
@@ -203,11 +205,12 @@ function createIoMock() {
   return { io, events };
 }
 
-function createSocketMock(userId: string) {
+function createSocketMock(userId: string, legacyClient = false) {
   const emitted: Array<{ event: string; payload: unknown }> = [];
   const socket = {
     data: {
       user: { id: userId, role: 'user' },
+      legacyClient,
     },
     emit(event: string, payload?: unknown) {
       emitted.push({ event, payload });
@@ -217,6 +220,12 @@ function createSocketMock(userId: string) {
 
   return { socket, emitted };
 }
+
+/** The option the browser's instant check calls right. */
+const rightOption = (payload: unknown): number => {
+  const { tapCheck } = payload as { tapCheck: { salt: string; tag: number } };
+  return [0, 1, 2, 3].findIndex((index) => answerTag(tapCheck.salt, index) === tapCheck.tag);
+};
 
 describe('party quiz realtime flow', () => {
   let partyState: {
@@ -414,10 +423,10 @@ describe('party quiz realtime flow', () => {
         id: 'question-1',
         prompt: { en: 'Who scored?' },
         options: [
-          { id: 'a', text: { en: 'A' }, is_correct: false },
-          { id: 'b', text: { en: 'B' }, is_correct: false },
-          { id: 'c', text: { en: 'C' }, is_correct: true },
-          { id: 'd', text: { en: 'D' }, is_correct: false },
+          { en: 'A' },
+          { en: 'B' },
+          { en: 'C' },
+          { en: 'D' },
         ],
         categoryId: 'cat-1',
         categoryName: { en: 'Football' },
@@ -596,7 +605,12 @@ describe('party quiz realtime flow', () => {
       currentQuestion: expect.objectContaining({ qIndex: 1, correctIndex: 2 }),
       answers: {},
     }));
-    expect(events.some((entry) => entry.event === 'match:question')).toBe(true);
+    const apps = ['store-app:u1', 'store-app:u2', 'store-app:u3'];
+    const [toBrowsers, toApps, ...more] = events.filter((entry) => entry.event === 'match:question');
+    expect(more).toEqual([]);
+    expect(toBrowsers).toMatchObject({ room: 'match:match-1', except: apps, payload: { matchId: 'match-1', qIndex: 1, tapCheck: { key: 1 } } });
+    expect(JSON.stringify(toBrowsers!.payload)).not.toMatch(/correct/i);
+    expect(toApps).toMatchObject({ room: apps, payload: { matchId: 'match-1', qIndex: 1, correctIndex: 2 } });
     const questionTimerCall = realtimeTimerMocks.schedule.mock.calls.find(
       (call) => call[0] === 'party_question' && call[1] === 'match-1:1'
     );
@@ -606,6 +620,30 @@ describe('party quiz realtime flow', () => {
       'party_round_transition',
       'match-1:0'
     );
+  });
+
+  it('does not tell a browser the answer when a paused question comes back', async () => {
+    const { resumePartyQuizQuestion } = await import('../../src/realtime/party-quiz-match-flow.js');
+    const { io, events } = createIoMock();
+    expect(await resumePartyQuizQuestion(io, 'match-1', 0, Date.now())).toBe(true);
+    const [toBrowsers, toApps] = events.filter((entry) => entry.event === 'match:question');
+    expect(toBrowsers).toMatchObject({ room: 'match:match-1', except: ['store-app:u1', 'store-app:u2', 'store-app:u3'] });
+    expect(JSON.stringify(toBrowsers!.payload)).not.toMatch(/correct/i);
+    expect(rightOption(toBrowsers!.payload)).toBe(2);
+    expect(toApps!.payload).toMatchObject({ qIndex: 0, correctIndex: 2 });
+  });
+
+  it('does not tell a browser the answer when it reconnects before answering', async () => {
+    const { emitPartyQuizStateToSocket } = await import('../../src/realtime/party-quiz-match-flow.js');
+    const browser = createSocketMock('u1');
+    const app = createSocketMock('u2', true);
+    await emitPartyQuizStateToSocket(browser.socket, 'match-1');
+    await emitPartyQuizStateToSocket(app.socket, 'match-1');
+    const question = (from: typeof browser) => from.emitted.find((entry) => entry.event === 'match:question')?.payload;
+    expect(question(browser)).toMatchObject({ qIndex: 0, tapCheck: { key: 0 } });
+    expect(rightOption(question(browser))).toBe(2);
+    expect(JSON.stringify(browser.emitted)).not.toMatch(/correctIndex|is_correct/);
+    expect(question(app)).toMatchObject({ qIndex: 0, correctIndex: 2 });
   });
 
   it('advances immediately when a shared Redis ready gate receives every ack', async () => {

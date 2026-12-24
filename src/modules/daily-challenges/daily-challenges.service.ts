@@ -61,6 +61,7 @@ import { buildFifaFaceUrl } from './fifa-face-url.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { normalizeAnswerString } from './answer-normalize.js';
+import { withFeeSource } from '../questions/fee-source.js';
 import { resolvePassChainPlayer, type PassChainStep } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
@@ -875,6 +876,15 @@ function passChainGapFresh(puzzleId: string, text: string): boolean {
   return true;
 }
 
+/**
+ * "unknown" also covers a name two players share that the step cannot tell apart. Stateless: the same text on the same
+ * puzzle is counted once per 2 minutes per replica, absorbing client retries.
+ */
+function notePassChain(universe: { players: PassChainPlayerRow[] }, { puzzleId, text }: { puzzleId: string; text: string }, verdict: 'unknown' | 'accepted', locale?: string): void {
+  if (!passChainGapFresh(puzzleId, text)) return;
+  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale });
+}
+
 async function loadPassChainUniverse() {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
@@ -1246,19 +1256,16 @@ export const dailyChallengesService = {
     if (!from || !target) throw new NotFoundError('Puzzle not found');
     logger.debug({ userId, puzzleId: body.puzzleId }, 'pass chain link attempt');
 
-    const candidate = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
+    const { row: candidate, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
-      // "unknown" also covers a name two players share that the step cannot tell apart. Stateless:
-      // the same text on the same puzzle is counted once per 2 minutes per replica, absorbing client retries.
-      if (passChainGapFresh(body.puzzleId, body.text)) {
-        contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: body.puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict: 'unknown', text: body.text, locale });
-      }
-      return { status: 'unknown' as const, ...none };
+      notePassChain(universe, body, 'unknown', locale);
+      return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
     const via = sharedClub(from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
     if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    notePassChain(universe, body, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,
@@ -1282,16 +1289,15 @@ export const dailyChallengesService = {
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
-    const candidate = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
+    const { row: candidate, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
-      if (passChainGapFresh(input.puzzleId, input.text)) {
-        contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: input.puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict: 'unknown', text: input.text, locale });
-      }
-      return { status: 'unknown' as const, ...none };
+      notePassChain(universe, input, 'unknown', locale);
+      return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
     const via = sharedClub(from, candidate);
     if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    notePassChain(universe, input, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,
@@ -1937,7 +1943,7 @@ export const dailyChallengesService = {
           id,
           difficulty,
           kind: payload.kind,
-          prompt: getLocalizedText(payload.prompt as Json, 'Stat', locale),
+          prompt: withFeeSource(payload.kind, getLocalizedText(payload.prompt as Json, 'Stat', locale)),
           unit: getLocalizedText(payload.unit as Json, '', locale),
           value: payload.value,
           min: payload.min,

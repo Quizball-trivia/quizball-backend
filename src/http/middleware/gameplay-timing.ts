@@ -3,7 +3,7 @@ import { getRequestContext, markGameplay } from '../../core/request-context.js';
 import { logger } from '../../core/logger.js';
 
 // Only literal game names and actions. Never emit a raw URL, query, player or run ID.
-const daily = /^\/api\/v1\/((?:buscaminas|tenable|darts501|name-chain|shared-player|ultimo|pistas|football-race|codenames|minuto|conexiones|dato-falso|grid-daily|draft\/(?:classic|budget|knowledge|play\/free)|football-grid\/solo|squad-spin\/rounds)(?:\/(?:start|answer|tap|next|bank|spin|respin|pick|finish|academy|undo|pass|reveal|guess|open|flip|giveup|stop|choose|tie|continue|options|current|suggest|boards))?)\/?$/;
+const daily = /^\/api\/v1\/((?:buscaminas|tenable|darts501|name-chain|shared-player|ultimo|pistas|football-race|codenames\/words\/daily|codenames|minuto|conexiones|dato-falso|grid-daily|draft\/(?:classic|budget|knowledge|play\/free)|football-grid\/solo|squad-spin\/rounds)(?:\/(?:start|answer|tap|next|bank|spin|respin|pick|finish|academy|undo|pass|reveal|guess|open|flip|giveup|stop|choose|tie|continue|options|current|suggest|boards))?)\/?$/;
 function operation(path: string) {
   const challenge = /^\/api\/v1\/daily-challenges\/(moneyDrop|trueFalse|statSniper|missingXi)\/session\/?$/.exec(path);
   if (challenge) return `daily-session/${challenge[1]}`;

@@ -1,8 +1,10 @@
 import { config } from '../../core/config.js';
 import { careerSpellings, withCareerVeto } from './footballers.career.js';
 import { logger } from '../../core/logger.js';
+import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion } from './footballers.arabic.js';
 import { activeGreekVersion, greekIndex, greekView } from './footballers.greek.js';
 import { awaitFootballerNames, footballerNamesOf, installFootballerNames, stopAwaitingFootballerNames } from './footballers.names.js';
+import { heldRussianIndex, knownActiveRussianVersion, russianView } from './footballers.russian.js';
 import { footballersRepo } from './footballers.repo.js';
 import { footballersService } from './footballers.service.js';
 import { MATCHER_VERSION, type Universe } from './footballers.universe.js';
@@ -62,6 +64,27 @@ async function greekNames(release: Universe): Promise<{ version: string | null; 
   }
 }
 
+/** The Russian names, when the word games loaded them: this loader never does. */
+function russianNames(release: Universe): Universe | null {
+  const version = knownActiveRussianVersion();
+  const index = version ? heldRussianIndex(version) : undefined;
+  return index ? russianView(release, index) : null;
+}
+
+let arabicAskedAt = 0;
+/** The Arabic names, loaded on the first Arabic text: few processes ever see one. */
+function arabicNames(release: Universe): Universe | null {
+  const version = knownActiveArabicVersion();
+  const index = version ? heldArabicIndex(version) : undefined;
+  if (index) return arabicView(release, index);
+  if (Date.now() - arabicAskedAt > FOOTBALLER_NAMES_STEP_MS) {
+    arabicAskedAt = Date.now();
+    void activeArabicVersion().then((active) => (active ? arabicIndex(active) : undefined))
+      .catch((error: unknown) => logger.warn({ err: error }, 'Arabic footballer names could not be loaded'));
+  }
+  return null;
+}
+
 /** True when the names are complete (nothing pending): no early retry is needed. */
 async function refresh(): Promise<boolean> {
   const seq = ++refreshes;
@@ -81,7 +104,7 @@ async function refresh(): Promise<boolean> {
     // A failed Greek refresh keeps the complete install of this release (and is retried).
     if (!greek.ok && loaded?.release === releaseId) return false;
     if (seq < installedBy) return true;
-    let names = footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil });
+    let names = footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil, russian: () => russianNames(universe), arabic: () => arabicNames(universe) });
     if (pilot) {
       const { sql } = await import('../../db/index.js');
       const rows = await within(careerSpellings(sql), 'Career spellings').catch(() => []);

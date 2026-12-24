@@ -112,6 +112,28 @@ describe('career path', () => {
   });
 });
 
+describe('typed answers read by the shared matcher', () => {
+  // The names of the matcher's own fixture: Tomas Varnik, and a well-known Tamas Varnik he must not be taken for.
+  const answer = { en: 'Tomas Varnik', ka: 'ტომას ვარნიკი' };
+  const accepted = ['Tomas Varnik', 'Varnik', 'Tomas', 'T. Varnik', 'ვარნიკი'];
+  const career = careerPathRules.snapshot(row({ type: 'career_path', clubs: [{ en: 'Club A' }, { en: 'Club B' }], display_answer: answer, accepted_answers: accepted }))!;
+  const countdown = countdownRules.snapshot(row({ type: 'countdown_list', prompt: { en: 'Fixture list' }, answer_groups: [{ id: 'g0', display: answer, accepted_answers: accepted }] }))!;
+  const reads = (guess: string) => [
+    careerPathRules.answer(career, careerPathRules.initialState(career), { guess }, ctx).feedback!.correct,
+    countdownRules.answer(countdown, countdownRules.initialState(countdown), { guess }, ctx).feedback!.accepted,
+  ];
+
+  it('counts every listed form, a first name too, and two letters swapped; never another known footballer', async () => {
+    const { installFootballerNames } = await import('../../../../src/modules/footballers/footballers.names.js');
+    const { NAMES } = await import('../../../footballers/names-fixture.js');
+    installFootballerNames(NAMES);
+    try {
+      for (const form of [...accepted, ...Object.values(answer), 'TOMAS VARNIK', 'Tomas Vranik', 'Vranik']) expect(reads(form), form).toEqual([true, true]);
+      expect(reads('Tamas Varnik')).toEqual([false, false]);
+    } finally { installFootballerNames(null); }
+  });
+});
+
 describe('higher / lower', () => {
   const item = higherLowerRules.snapshot(row({
     type: 'high_low',

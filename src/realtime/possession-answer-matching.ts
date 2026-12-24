@@ -1,4 +1,5 @@
 import type { MatchQuestionEvaluation } from '../modules/matches/matches.service.js';
+import { editDistance } from '../lib/edit-distance.js';
 import { foldLatin } from '../lib/latin-fold.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../modules/footballers/footballers.names.js';
 import { clamp } from './scoring.js';
@@ -39,7 +40,8 @@ export function normalizeAnswer(value: string): string {
 /**
  * A typo, or several words found inside a longer accepted name, never credits a text that is, as typed or with its
  * spaces placed anew, the name of a footballer the answer is not ("Tamas Varnik" or "TamasVarnik" for Tomas Varnik,
- * "Arlan Moss" inside "Teo Arlan Moss"). While the names are loading no typo is credited.
+ * "Arlan Moss" inside "Teo Arlan Moss"), unless hardly anybody knows that footballer. While the names are loading no
+ * typo is credited.
  */
 function vetoed(kind: AcceptedAnswerMatchKind | 'spaceless', normalizedInput: string, acceptedAnswers: string[], names: FootballerNames | null): boolean {
   if (!names) return false;
@@ -48,7 +50,7 @@ function vetoed(kind: AcceptedAnswerMatchKind | 'spaceless', normalizedInput: st
   // Words typed without (some of) their spaces are read as the words they joined ("arlanm oss" is "arlan moss").
   const text = kind === 'spaceless' ? spacedSpan(normalizedInput.replace(/ /g, ''), accepted()) ?? normalizedInput : normalizedInput;
   if (kind !== 'typo' && !((kind === 'wholeWord' || kind === 'spaceless') && text?.includes(' '))) return false;
-  return namesSomeoneElseThan(names, text!, accepted, { respace: kind === 'typo' });
+  return namesSomeoneElseThan(names, text!, accepted, { respace: kind === 'typo', knownOnly: true });
 }
 
 /** The run of an accepted answer's words that, joined, is this spaceless input. */
@@ -176,7 +178,7 @@ function matchNormalizedAcceptedAnswer(
     const allowedDistance = maxTypoDistance(target);
     if (allowedDistance <= 0) continue;
 
-    const distance = levenshtein(normalizedInput, target);
+    const distance = editDistance(normalizedInput, target);
     if (distance <= allowedDistance) {
       bestTypo = betterAcceptedMatch(bestTypo, { kind: 'typo', distance });
     }
@@ -270,7 +272,7 @@ export function explainClueGuess(input: string, acceptedAnswers: string[]): Clue
 
     for (const target of typoTargets) {
       if (!target) continue;
-      const distance = levenshtein(normalizedGuess, target);
+      const distance = editDistance(normalizedGuess, target);
       if (nearestDistance === null || distance < nearestDistance) {
         nearestDistance = distance;
       }
@@ -521,7 +523,7 @@ function matchNormalizedAcceptedAnswerV2(
   for (const target of typoTargets) {
     const allowedDistance = maxTypoDistance(target);
     if (allowedDistance <= 0) continue;
-    const distance = levenshtein(normalizedInput, target);
+    const distance = editDistance(normalizedInput, target);
     if (distance <= allowedDistance) {
       if (!bestTypo || distance < bestTypo.distance) bestTypo = { kind: 'typo', distance };
     }

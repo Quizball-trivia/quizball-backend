@@ -72,7 +72,7 @@ export const GAMES: readonly GameDef[] = [
   { ...daily('draft', 'Football Draft', 'Draft a squad within a budget and play it against others.', '/football-draft', { preview: { kind: 'playground', game: 'draft' }, runs: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], room: 'draft' }) },
   daily('conexiones', 'Football Connections', '16 footballers hide four groups of four. Find them.', '/conexiones-futboleras', { preview: { kind: 'playground', game: 'conexiones' }, room: 'conexiones' }),
   daily('dato-falso', 'Odd One Out', 'Four facts about a footballer, one is false. Spot it.', '/dato-falso-futbolero', { preview: { kind: 'playground', game: 'datofalso' }, room: 'dato_falso' }),
-  daily('codenames', 'Football Codenames', 'Give one-word clues that link several footballers on the board.', '/codenames', { preview: { kind: 'playground', game: 'codenames' }, room: 'codenames' }),
+  daily('codenames', 'Football Codenames', '25 football words with a second meaning: one clue links several of yours.', '/codenames', { preview: { kind: 'playground', game: 'codenames' }, room: 'codenames' }),
   daily('football-race', 'Football Horserace', 'Pick the clubs or players that will finish ahead in a race of real numbers.', '/horserace', { preview: { kind: 'playground', game: 'carrera' }, room: 'football_race' }),
   daily('shared-player', 'Played for Both', 'Name a footballer who played for both clubs.', '/ortak-futbolcu', { room: 'shared_player' }),
   daily('sky-shot', 'Sky Shot', 'Seven questions a day with many right answers: the rarer the answer, the higher the ball flies.', '/sky-shot'),

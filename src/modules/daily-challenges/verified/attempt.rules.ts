@@ -8,7 +8,9 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
-import { countdownMatch, fuzzyMatchesAnswer, matchesName, normalizeAnswer } from './answer-matching.js';
+import { fuzzyMatchesAnswer, matchesName, normalizeAnswer } from './answer-matching.js';
+import { readCountdown } from './countdown.read.js';
+import type { PassChainUnread } from '../pass-chain.resolve.js';
 import { CD_CLUE_COSTS, freeCluesFor, isClueKey, type CdClueKey } from '../../partners/games/card-detective/cd-partner.rules.js';
 
 export type EndCause = 'answered' | 'timeout' | 'skipped';
@@ -41,6 +43,7 @@ export type PassChainLinkJudge = (input: { puzzleId: string; fromPlayerId: strin
 
 export interface PassChainLinkResult {
   status: 'linked' | 'noLink' | 'unknown';
+  why?: PassChainUnread;
   player: { id: string; name: string; clubs: string[]; imageUrl: string | null } | null;
   viaClub: string | null;
   viaKind: 'club' | 'manager' | null;
@@ -48,6 +51,8 @@ export interface PassChainLinkResult {
   targetClub: string | null;
   targetKind: 'club' | 'manager' | null;
 }
+
+export interface TypedAgainst { unit: string; answers: readonly string[]; text: string }
 
 export interface AttemptRules<I = any, S extends ItemStateBase = any, A = any, R extends Record<string, unknown> = any> {
   type: DailyChallengeType;
@@ -64,6 +69,8 @@ export interface AttemptRules<I = any, S extends ItemStateBase = any, A = any, R
   view(item: I, s: S, run: R): unknown;
   action: z.ZodType<A>;
   act(item: I, s: S, action: A, ctx: StepContext<R>): StepResult<S, R> | Promise<StepResult<S, R>>;
+  /** The answers a typed text was judged against, for the record of refused texts (content gaps); null for any other step. */
+  typed?(item: I, action: A): TypedAgainst | null;
   close(item: I, s: S, cause: EndCause, run: R, ctx: { index: number; itemCount: number }): { state: S; run?: R; runEnds?: boolean };
   /** The answer fields of a resolved item, named as the legacy session named them. */
   reveal(item: I, s: S): unknown;
@@ -115,6 +122,8 @@ function singleAnswerRules<I extends Record<string, unknown>, T, A extends { typ
   action: z.ZodType<A>;
   input(action: A): T | null;
   judge(item: I, value: T): boolean;
+  /** Typed games only: the answers a text is judged against. */
+  accepted?(item: I): readonly string[];
   reveal(item: I): Record<string, unknown>;
 }): AttemptRules<I, SingleState<T>, A, Record<string, never>> {
   return {
@@ -130,6 +139,10 @@ function singleAnswerRules<I extends Record<string, unknown>, T, A extends { typ
       if (value === null) return { state: { resolved: true, cause: 'skipped', picked: null, correct: false }, feedback: { correct: false } };
       const correct = spec.judge(item, value);
       return { state: { resolved: true, cause: 'answered', answered: true, picked: value, correct }, feedback: { correct } };
+    },
+    typed(item, action) {
+      const value = spec.input(action);
+      return spec.accepted && typeof value === 'string' ? { unit: String(item.id), answers: spec.accepted(item), text: value } : null;
     },
     close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause, correct: false } }),
     reveal: (item, s) => ({ ...spec.reveal(item), picked: s.picked ?? null, correct: s.correct === true }),
@@ -176,6 +189,7 @@ const careerPathRules = singleAnswerRules<Record<string, unknown> & { displayAns
   action: z.object({ type: z.literal('guess'), text: text().nullable() }),
   input: (action) => (action.text?.trim() ? action.text.trim() : null),
   judge: (item, value) => fuzzyMatchesAnswer(value, item.acceptedAnswers),
+  accepted: (item) => item.acceptedAnswers,
   reveal: (item) => ({ displayAnswer: item.displayAnswer }),
 });
 
@@ -185,6 +199,7 @@ const footballLogicRules = singleAnswerRules<Record<string, unknown> & { display
   action: z.object({ type: z.literal('guess'), text: text().nullable() }),
   input: (action) => (action.text?.trim() ? action.text.trim() : null),
   judge: (item, value) => fuzzyMatchesAnswer(value, item.acceptedAnswers),
+  accepted: (item) => item.acceptedAnswers,
   reveal: (item) => ({ displayAnswer: item.displayAnswer, explanation: item.explanation ?? null }),
 });
 
@@ -295,7 +310,7 @@ const moneyDropRules: AttemptRules<MoneyDropItem, MoneyDropState, MoneyDropActio
   total: (_items, _states, run) => (run.manual ? run.bank : 0),
   // Every question played with the player's own bet and the whole bank kept to the end.
   perfect: (_items, _states, run, score) => run.completed && run.manual && !run.autoBet && score === run.startingMoney,
-  publicRun: (run) => ({ bank: run.bank, fiftyUsed: run.fiftyUsed, clueUsed: run.clueUsed, changeUsed: run.changeUsed }),
+  publicRun: (run) => ({ bank: run.bank, manual: run.manual, fiftyUsed: run.fiftyUsed, clueUsed: run.clueUsed, changeUsed: run.changeUsed }),
 };
 
 // --- Who Am I (clues) ----------------------------------------------------------------------------------------------
@@ -352,6 +367,7 @@ const cluesRules: AttemptRules<CluesItem, CluesState, { type: 'guess'; text: str
     }
     return { state: { ...s, resolved: true, cause: 'answered', answered: true, solved: false, points: 0 }, feedback: { correct: false } };
   },
+  typed: (item, action) => ({ unit: item.id, answers: item.acceptedAnswers, text: action.text }),
   close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause, solved: s.solved ?? false, points: s.points ?? 0 } }),
   reveal: (item, s) => ({ displayAnswer: item.displayAnswer, clues: item.clues, solved: s.solved === true, points: s.points ?? 0 }),
   points: (_item, s) => s.points ?? 0,
@@ -398,7 +414,7 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     if (!seen && s.tried.length >= COUNTDOWN_MAX_GUESSES_PER_ROUND) return { state: s, feedback: { accepted: false, limited: true } };
     // A guess typed is a round played, found or not (the game checks while you type, so a word, not a prefix of one).
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
-    const id = countdownMatch(action.text, item.answerGroups, s.found);
+    const id = readCountdown(action.text, item.answerGroups, s.found);
     if (!id) return { state: next, feedback: { accepted: false } };
     const found = [...s.found, id];
     const display = item.answerGroups.find((g) => g.id === id)?.display ?? '';
@@ -571,6 +587,11 @@ const missingXiRules: AttemptRules<MissingXiItem, MissingXiState, { type: 'name'
     const misses = s.misses + 1;
     const out = misses >= MISSING_XI_MAX_MISSES;
     return { state: { ...s, misses, answered: true, ...(out ? { resolved: true, cause: 'answered' as const } : {}) }, feedback: { ok: false, misses } };
+  },
+  // Wrong as this slot's man, whoever else of the squad he is.
+  typed(item, action) {
+    const slot = action.type === 'name' ? item.slots.find((entry) => entry.id === action.slotId) : undefined;
+    return slot && action.type === 'name' ? { unit: `${item.id}#${slot.id}`, answers: slot.acceptedAnswers, text: action.text } : null;
   },
   close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause } }),
   reveal: (item, s) => ({ slots: item.slots.map((slot) => ({ id: slot.id, name: slot.name, imageUrl: slot.imageUrl })), claimed: s.claimed }),
@@ -755,6 +776,7 @@ const cardDetectiveRules: AttemptRules<CardItem, CardState, { type: 'buy'; clue:
     }
     return { state: { ...s, answered: true, wrong: s.wrong + 1, coins: Math.max(0, s.coins - CARD_DETECTIVE_WRONG) }, feedback: { correct: false } };
   },
+  typed: (item, action) => (action.type === 'guess' ? { unit: item.id, answers: item.acceptedAnswers, text: action.text } : null),
   close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause, solved: s.solved ?? false } }),
   reveal: (item, s) => ({
     name: item.name,

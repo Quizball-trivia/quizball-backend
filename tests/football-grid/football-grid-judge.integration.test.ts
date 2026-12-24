@@ -572,6 +572,99 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await m.judge.getJudgedBoard(BOARD_IDS[0], factVersion)).boardPlayerIds.length).toBeGreaterThan(0);
   });
 
+  it('takes another footballer\'s name off a footballer and shows him by his own', async (context) => {
+    if (!ready(context)) return;
+    const dir = mkdtempSync(join(tmpdir(), 'grid-judge-wrong-name-'));
+    const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
+    const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
+    const stamp = Date.now();
+    const extend = (label: string, from: string, allowRetract = true) => m.builder.extend(db, { label: `it-wrong-name-${label}-${stamp}`, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract });
+    // The little one of the square carries the name of a star who does not fit it.
+    const star = { player_id: randomUUID(), name_en: 'Quenn Sablewick', name_ka: 'ქვენ საბლვიკი', name_ru: 'Квенн Сейблвик', name_el: 'Κουέν Σέιμπλγουικ', name_ar: 'كوين سابلويك' };
+    const little = { player_id: randomUUID(), name_en: 'Quenn', name_ka: star.name_ka, name_ru: 'Квенн', name_el: 'Κουέν', name_ar: 'كوين' };
+    put('players.jsonl', [star, little]);
+    put('facts.jsonl', [[star, 1], [little, 0]].flatMap(([player, i]) => [
+      { player_id: (player as typeof star).player_id, criterion_key: ROW_KEYS[i as number], family: 'club' },
+      { player_id: (player as typeof star).player_id, criterion_key: COL_KEYS[i as number], family: 'country' },
+    ]));
+    // Written one way in the version and another in the correction: ё or е, a hyphen, capitals, the surname first.
+    put('aliases.jsonl', [['Квённ Сёйблвик', 'ru'], ['Сейблвик, Квенн', 'ru'], ['Сейблвик', 'ru']].map(([alias, locale]) => ({ player_id: little.player_id, alias, locale })));
+    const wrongId = (await extend('base', base.label))!;
+    const [wrong] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${wrongId}`;
+    const reads = async (version: string, text: string) => m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], version), 0, text, []);
+    expect(await reads(wrongId, star.name_ka)).toMatchObject({ outcome: 'correct', playerId: little.player_id });
+
+    for (const file of ['players.jsonl', 'aliases.jsonl', 'facts.jsonl']) put(file, []);
+    const off = { player_id: little.player_id, remove: [star.name_ka, 'квенн-сейблвик', 'Сёйблвик'], ka: 'ქვენი' };
+    const refusals: Array<[object, RegExp]> = [
+      [{ ...off, ka: undefined }, /without his own in its place/],
+      [{ ...off, ka: star.name_ka }, /wrong too/],
+      [{ ...off, ka: 'Quenn' }, /not written in its language/],
+      [{ ...off, ka: 'ქ'.repeat(161) }, /too long/],
+      // Every last word of a shown name is accepted too, so taking off the surname alone would change nothing.
+      [{ player_id: little.player_id, remove: ['საბლვიკი'] }, /without his own in its place/],
+      [{ ...off, remove: [...off.remove, 'საბლვიკი'], ka: 'ნოვა საბლვიკი' }, /wrong too/],
+      [{ ...off, remove: [...off.remove, little.name_ar] }, /Arabic name/],
+      [{ ...off, remove: [...off.remove, 'სხვა'] }, /has no spelling/],
+      [{ ...off, remove: [little.name_en.toUpperCase()] }, /English name/],
+      [{ ...off, remove: [] }, /no spelling to take off/],
+      [{ ...off, player_id: randomUUID() }, /not a footballer/],
+    ];
+    for (const [row, message] of refusals) {
+      put('wrong-names.jsonl', [row]);
+      await expect(extend('refused', wrong.label)).rejects.toThrow(message);
+    }
+    put('wrong-names.jsonl', [off]);
+    await expect(extend('refused', wrong.label, false)).rejects.toThrow(/needs allowRetract/);
+    put('aliases.jsonl', [{ player_id: little.player_id, alias: 'Саблвик', locale: 'ru' }, { player_id: little.player_id, alias: 'СЕЙБЛВИК', locale: 'ru' }]);
+    await expect(extend('refused', wrong.label)).rejects.toThrow(/both added and taken off/);
+    put('aliases.jsonl', []);
+    expect((await db`SELECT 1 FROM football_grid_judge_versions WHERE label = ${`it-wrong-name-refused-${stamp}`}`).length).toBe(0);
+
+    const fixedId = (await extend('fixed', wrong.label))!;
+    for (const text of [...off.remove, 'საბლვიკი', 'Квённ Сёйблвик', 'Сейблвик Квенн', 'Сейблвик']) expect((await reads(fixedId, text)).outcome, text).toBe('wrong');
+    for (const text of ['ქვენი', 'Quenn', 'Квенн']) expect(await reads(fixedId, text), text).toMatchObject({ outcome: 'correct', playerId: little.player_id });
+    const shown = await db<{ id: string; ka: string }[]>`SELECT football_player_id::text AS id, name_ka AS ka FROM football_grid_judge_players WHERE judge_version_id = ${fixedId} AND football_player_id = ANY(${[star.player_id, little.player_id]}::uuid[])`;
+    expect(new Map(shown.map((row) => [row.id, row.ka]))).toEqual(new Map([[star.player_id, star.name_ka], [little.player_id, 'ქვენი']]));
+    // The version it came from stays as it was, for the games pinned to it.
+    expect(await reads(wrongId, star.name_ka)).toMatchObject({ outcome: 'correct', playerId: little.player_id });
+
+    // An automatic update that offers the name again leaves it out; a person can put it back.
+    const [fixed] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${fixedId}`;
+    const listed = async (id: string) => (await db<{ list: string[] | null }[]>`SELECT source->'takenBackNames' AS list FROM football_grid_judge_versions WHERE id = ${id}`)[0].list ?? [];
+    // The surname alone was accepted as the last word of the wrong name shown for him, so it is remembered as well.
+    expect((await listed(fixedId)).map((entry) => entry.split('|')[0]).sort()).toEqual(['квенн сеиблвик', 'сеиблвик', 'საბლვიკი', 'საბლვიკი ქვენ']);
+    put('wrong-names.jsonl', []);
+    put('aliases.jsonl', [{ player_id: little.player_id, alias: 'сёйблвик', locale: 'ru' }, { player_id: little.player_id, alias: 'საბლვიკი', locale: 'ka' }]);
+    expect(await extend('offered', fixed.label, false)).toBeNull();
+    put('aliases.jsonl', [{ player_id: little.player_id, alias: 'сёйблвик', locale: 'ru' }, { player_id: little.player_id, alias: 'Квеннушка', locale: 'ru' }]);
+    const laterId = (await extend('later', fixed.label, false))!;
+    expect((await reads(laterId, 'Сейблвик')).outcome).toBe('wrong');
+    expect((await reads(laterId, 'Квеннушка')).outcome).toBe('correct');
+    expect(await listed(laterId)).toEqual(await listed(fixedId));
+    // His Georgian name is a good one, so the one offered here is not used and stays on the list.
+    put('names.jsonl', [{ player_id: little.player_id, ka: star.name_ka }]);
+    const putBackId = (await extend('put-back', fixed.label))!;
+    put('names.jsonl', []);
+    expect((await reads(putBackId, 'Сейблвик')).outcome).toBe('correct');
+    expect((await listed(putBackId)).length).toBe(3);
+
+    // Nor does it come back with a version made from an older one, or with a full build from the releases.
+    await activateVersion(fixedId);
+    const [older] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${(await extend('older', wrong.label))!}`;
+    await expect(m.builder.activate(db, older.label)).rejects.toThrow(/would bring back 4 names taken back since/);
+    put('aliases.jsonl', []);
+    const [holder] = await db<{ id: string }[]>`SELECT football_player_id::text AS id FROM football_grid_judge_aliases WHERE judge_version_id = ${fixedId} AND alias = ${TWIN_STUB_KA}`;
+    put('wrong-names.jsonl', [{ player_id: holder.id, remove: [TWIN_STUB_KA] }]);
+    const twinId = (await extend('twin', fixed.label))!;
+    await activateVersion(twinId);
+    await expect(m.builder.build(db, { label: `it-wrong-name-full-${stamp}`, compatOnly: true, wordgameKa: false, allowProduction: false })).rejects.toThrow(/names taken back from the answers in use would return/);
+    await m.builder.discard(db, `it-wrong-name-full-${stamp}`);
+    await expect(m.builder.build(db, { label: `it-wrong-name-full-${stamp}`, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false })).rejects.toThrow(/read by --extend only/);
+    await db`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${twinId}`;
+    m.judge.resetCaches();
+  });
+
   it('adds a footballer who was never on the list: in every language, under the record he already has', async (context) => {
     if (!ready(context)) return;
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-join-'));
@@ -636,6 +729,85 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await footballGridSquareJudge(near))(typo)).toBe(true);
     expect((await footballGridSquareJudge(near, guard))(typo)).toBe(false);
     expect((await footballGridSquareJudge(near, guard))(typed)).toBe(true);
+    // The real boards settle a doubt. The board put together in memory is the game's own, square by square.
+    const { footballGridBoardReader, footballGridKeptOnBoards, footballGridVersionAnswers } = await import('../../src/modules/football-grid/football-grid-square-judge.js');
+    const [joinedAnswers, nearAnswers] = [await footballGridVersionAnswers(joined), await footballGridVersionAnswers(near)];
+    const gameBoard = await m.judge.getJudgedBoard(BOARD_IDS[0], near);
+    const memoryBoard = footballGridBoardReader(nearAnswers, [...ROW_KEYS], [...COL_KEYS]);
+    for (let cell = 0; cell < 9; cell += 1) {
+      expect([...memoryBoard.cells[cell]].sort(), `cell ${cell}`).toEqual([...gameBoard.validPlayerIdsByCell.get(cell)!].sort());
+      for (const text of ['Fenn Tollo', 'Fenn Toll', 'Fenn Tolla', 'Orrin Vask']) {
+        const { outcome, playerId } = m.judge.resolveTyped(gameBoard, cell, text, []);
+        expect(memoryBoard.read(cell, text), `${text} in ${cell}`).toMatchObject({ outcome, playerId });
+      }
+    }
+    // The typo is refused on a board that holds both; one that was never right there, or a square on no board, is told apart.
+    const nowhere = { ...typed, column: 'judge-it:country:nowhere' };
+    const neverRight = { ...typed, text: 'Nobody Atall' };
+    const settled = await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [typo, typed, neverRight, nowhere]);
+    expect([...settled.kept]).toEqual([typed, neverRight]);
+    expect(settled).toMatchObject({ unread: 0 });
+    expect(settled.boards).toBeGreaterThan(0);
+    // Off the diagonal and turned round, a name is still looked for in its own square.
+    const tollaThere = { ...typed, row: COL_KEYS[1], column: ROW_KEYS[1], text: 'Fenn Tolla' };
+    const tollaElsewhere = { ...typed, row: COL_KEYS[1], column: ROW_KEYS[0], text: 'Fenn Tollo' };
+    expect((await footballGridKeptOnBoards(nearAnswers, nearAnswers, [tollaThere, tollaElsewhere])).kept.size).toBe(2);
+    expect((await footballGridKeptOnBoards(nearAnswers, joinedAnswers, [tollaThere])).kept.size).toBe(0);
+    // A name past the boards a check may read is never waved through.
+    expect(await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [typed], 0)).toMatchObject({ kept: new Set(), unread: 1 });
+    // One who joins the same square under exactly a typo is right for it too, until he has been played: then it is lost.
+    // Named anew each run: the footballers of an earlier run stay in the database, and an exact name wins over a slip.
+    const surnameOnce = `Q${Array.from({ length: 9 }, () => 'aeiourlmn'[Math.floor(Math.random() * 9)]).join('')}`;
+    const inSquare = (name_en: string) => ({ ...tolla, player_id: randomUUID(), name_en });
+    const join0 = async (name: string, player: { player_id: string }, from: string) => {
+      put('facts.jsonl', [{ player_id: player.player_id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id: player.player_id, criterion_key: COL_KEYS[0], family: 'country' }]);
+      put('players.jsonl', [player]);
+      const id = (await m.builder.extend(db, { label: `it-join-${name}-${stamp}`, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+      return { id, label: `it-join-${name}-${stamp}`, answers: await footballGridVersionAnswers(id) };
+    };
+    const [first, slipOwner] = [inSquare(`Brisk ${surnameOnce}st`), inSquare(`Brisk ${surnameOnce}s`)];
+    const alone = await join0('alone', first, joinedLabel.label);
+    const taken = await join0('taken', slipOwner, alone.label);
+    const slipText = { ...typed, text: slipOwner.name_en };
+    expect(footballGridBoardReader(alone.answers, [...ROW_KEYS], [...COL_KEYS]).read(0, slipText.text)).toMatchObject({ outcome: 'correct', playerId: first.player_id });
+    const takenBoard = footballGridBoardReader(taken.answers, [...ROW_KEYS], [...COL_KEYS]);
+    expect(takenBoard.read(0, slipText.text)).toMatchObject({ outcome: 'correct', playerId: slipOwner.player_id });
+    expect(takenBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('already_used');
+    expect((await footballGridKeptOnBoards(alone.answers, taken.answers, [slipText])).kept.size).toBe(0);
+    // Two who join under that exact name: with one of them played the player is asked who, with both played it is lost.
+    const twins = await join0('twins', inSquare(slipOwner.name_en), taken.label);
+    const twinsBoard = footballGridBoardReader(twins.answers, [...ROW_KEYS], [...COL_KEYS]);
+    expect(twinsBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('ambiguous');
+    expect((await footballGridKeptOnBoards(alone.answers, twins.answers, [slipText])).kept.size).toBe(0);
+    // One whose name ends in what was a slip for him joins the square and is credited instead: that stops the night.
+    const other = { player_id: randomUUID(), name_en: 'Karl Fenn Tolo', name_ka: 'კარლ ფენ ტოლო', name_ru: 'Карл Фенн Толо', name_el: 'Καρλ Φεν Τόλο', name_ar: 'كارل فين تولو' };
+    const swapped = await join0('swapped', other, joinedLabel.label);
+    const slipped = { ...typed, text: 'Fenn Tolo' };
+    const swappedGame = await m.judge.getJudgedBoard(BOARD_IDS[0], swapped.id);
+    expect(m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], joined), 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: freshId });
+    expect(m.judge.resolveTyped(swappedGame, 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: other.player_id });
+    expect([...(await footballGridKeptOnBoards(joinedAnswers, swapped.answers, [slipped, typed])).kept]).toEqual([typed]);
+    // A surname two of the square share moves to the other one when he comes near the first in fame: no loss, either is meant.
+    const sharer = { ...other, player_id: randomUUID(), name_en: 'Aldo Tollo' };
+    const shared = await join0('shared', sharer, joinedLabel.label);
+    const knownAs = (first: number, second: number) => {
+      const renown = new Map([[firstId, first]]);
+      return { ...shared.answers, data: { ...shared.answers.data, renown: { get: (id: string) => renown.get(id) ?? second } as unknown as typeof shared.answers.data.renown } };
+    };
+    const surname = { ...typed, text: 'Tollo' };
+    const readsAs = (answers: typeof shared.answers) => footballGridBoardReader(answers, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text);
+    const firstRead = readsAs({ ...shared.answers, data: { ...shared.answers.data, renown: new Map() } });
+    expect(firstRead.outcome).toBe('correct');
+    const firstId = firstRead.playerId!;
+    expect([freshId, sharer.player_id]).toContain(firstId);
+    const secondId = firstId === freshId ? sharer.player_id : freshId;
+    expect(readsAs(knownAs(20, 40))).toMatchObject({ outcome: 'correct', playerId: secondId });
+    expect(readsAs(knownAs(21, 40))).toMatchObject({ outcome: 'correct', playerId: firstId });
+    expect([...(await footballGridKeptOnBoards(knownAs(20, 40), knownAs(21, 40), [surname])).kept]).toEqual([surname]);
+    // A name the square check doubts, though no board refuses it, is given back.
+    const doubted = { ...typed, text: 'Фенн Иванович Толло' };
+    expect((await footballGridSquareJudge(near, guard))(doubted)).toBe(false);
+    expect([...(await footballGridKeptOnBoards(joinedAnswers, nearAnswers, [doubted])).kept]).toEqual([doubted]);
     // A namesake who joins another square cannot take a name read without typos: it still credits the same footballer.
     const twin = { player_id: randomUUID(), name_en: 'Fenn Tollo', name_ka: 'ფენ ტოლო', name_ru: 'Фенн Толло', name_el: 'Φεν Τόλο', name_ar: 'فين تولو' };
     put('facts.jsonl', [{ player_id: twin.player_id, criterion_key: ROW_KEYS[1], family: 'club' }, { player_id: twin.player_id, criterion_key: COL_KEYS[1], family: 'country' }]);

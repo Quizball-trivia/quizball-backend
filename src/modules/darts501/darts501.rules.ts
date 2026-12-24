@@ -1,4 +1,6 @@
 import { boardNamesake, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { nearestKnown } from '../name-reader/name-reader.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
@@ -62,7 +64,7 @@ export interface Board {
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 4;
+export const DARTS_JUDGE_REVISION = 5;
 
 export type Read =
   | { free: true; verdict: FreeVerdict; eid: string | null }
@@ -302,6 +304,22 @@ function dominantTypo(directory: Directory, text: string): string | null {
   return starts.some((s) => !near.includes(s.eid) && rival(directory.entity(s.eid)?.fame ?? 0)) ? null : near[0];
 }
 
+/** A slip in a shorter text is only read as a star of DOMINANT_MIN_FAME: any other short name may be somebody else's. */
+const SLIP_MIN_LETTERS = 7;
+/**
+ * Whom the shared reader says a misspelt text means, when that is sure: reading it can cost the dart, so any doubt leaves
+ * it free. It is no unfinished name of somebody about as known, either.
+ */
+function wholeSlip(directory: Directory, text: string): string | null {
+  const names = currentFootballerNames();
+  const meant = names && nearestKnown(names, text);
+  const fame = meant ? directory.entity(meant)?.fame : undefined;
+  if (!meant || fame === undefined) return null;
+  if (fame < DOMINANT_MIN_FAME && text.replace(/\P{L}/gu, '').length < SLIP_MIN_LETTERS) return null;
+  const starts = directory.suggest(text);
+  return starts.length < SUGGEST_LIMIT && starts.every((s) => s.eid === meant || (directory.entity(s.eid)?.fame ?? 0) <= fame * DOMINANT_RATIO) ? meant : null;
+}
+
 export function readDart(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const byPick = Boolean(picked && board.directory.entity(picked));
   let identity: Identity = byPick ? { kind: 'entity', eid: picked! } : board.directory.identify(text);
@@ -315,6 +333,12 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
     }
     const typo = dominantTypo(board.directory, text);
     if (typo) identity = { kind: 'entity', eid: typo };
+  }
+  // The shared reader last: a slip the directory does not forgive, in any script. Read against the whole release, never
+  // the category, so it costs a dart like any other name.
+  if (identity.kind !== 'entity' && !byPick) {
+    const meant = wholeSlip(board.directory, text);
+    if (meant) identity = { kind: 'entity', eid: meant };
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
   let eid = identity.eid;

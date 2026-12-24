@@ -9617,6 +9617,13 @@
                     },
                     "sort_value": {
                       "type": "number"
+                    },
+                    "value": {
+                      "type": "number"
+                    },
+                    "source": {
+                      "type": "string",
+                      "minLength": 1
                     }
                   },
                   "required": [
@@ -42001,6 +42008,13 @@
                         "noLink"
                       ]
                     },
+                    "why": {
+                      "type": "string",
+                      "enum": [
+                        "which_one",
+                        "surname_needed"
+                      ]
+                    },
                     "player": {
                       "type": "object",
                       "nullable": true,
@@ -45789,6 +45803,13 @@
                                       },
                                       "sort_value": {
                                         "type": "number"
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      },
+                                      "source": {
+                                        "type": "string",
+                                        "minLength": 1
                                       }
                                     },
                                     "required": [
@@ -46836,6 +46857,13 @@
                                       },
                                       "sort_value": {
                                         "type": "number"
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      },
+                                      "source": {
+                                        "type": "string",
+                                        "minLength": 1
                                       }
                                     },
                                     "required": [
@@ -48304,6 +48332,13 @@
                                       },
                                       "sort_value": {
                                         "type": "number"
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      },
+                                      "source": {
+                                        "type": "string",
+                                        "minLength": 1
                                       }
                                     },
                                     "required": [

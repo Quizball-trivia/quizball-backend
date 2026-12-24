@@ -152,7 +152,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   conexiones: day('hand', 'answers', 'matchdata'),
   'dato-falso': day('hand', 'answers', 'records'),
   'shared-player': day('hand', 'answers', 'matchdata'),
-  codenames: day('hand', 'pictures'),
+  codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'hand', reads: ['matchdata'] }),
@@ -299,6 +299,9 @@ const liveCache = ttlCache<'flow', FlowParts>(4_000);
 const dayCache = ttlCache<'day', { counts: KindCount[]; recent: JobRow[] }>(30_000);
 const storedCache = ttlCache<'stored', { added: Map<string, string>; changed: Map<string, string> }>(60_000);
 
+/** The Question Checker's rounds use the same job kind as Kick Off's check and are not its work. */
+const notBank = () => sql`(j.input ->> 'line') IS DISTINCT FROM 'bank'`;
+
 /** What ended in the last day. No index covers it, so it is read apart, twice a minute at most. */
 async function lastDay(): Promise<{ counts: KindCount[]; recent: JobRow[] }> {
   const [counts, recent] = await boundedAll([
@@ -306,12 +309,12 @@ async function lastDay(): Promise<{ counts: KindCount[]; recent: JobRow[] }> {
     () => sql<KindCount[]>`
       SELECT j.kind, j.status, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.finished_at) AS last
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
-       WHERE j.kind = ANY(${KINDS}) AND j.status IN ('done', 'failed') AND j.finished_at > now() - interval '24 hours'
+       WHERE j.kind = ANY(${KINDS}) AND ${notBank()} AND j.status IN ('done', 'failed') AND j.finished_at > now() - interval '24 hours'
        GROUP BY 1, 2, 3`,
     () => sql<JobRow[]>`
       SELECT j.id, j.kind, j.status, j.agent_slug, coalesce(d.game, j.input ->> 'game') AS game, j.finished_at AS at, NULL::text AS model
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
-       WHERE j.status IN ('done', 'failed') AND j.kind = ANY(${KINDS}) AND j.finished_at > now() - interval '24 hours'
+       WHERE j.status IN ('done', 'failed') AND j.kind = ANY(${KINDS}) AND ${notBank()} AND j.finished_at > now() - interval '24 hours'
        ORDER BY j.finished_at DESC LIMIT 12`,
   ], 1);
   return { counts, recent };
@@ -350,7 +353,7 @@ async function build(now: Date): Promise<FlowParts> {
     () => sql<KindCount[]>`
       SELECT j.kind, j.status, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.started_at) AS last
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
-       WHERE j.kind = ANY(${KINDS}) AND (j.status = 'queued' OR (j.status = 'running' AND j.lease_until > now()))
+       WHERE j.kind = ANY(${KINDS}) AND ${notBank()} AND (j.status = 'queued' OR (j.status = 'running' AND j.lease_until > now()))
        GROUP BY 1, 2, 3`,
     () => sql<AgentNow[]>`
       SELECT a.slug, a.name, a.model, a.status,
@@ -360,7 +363,7 @@ async function build(now: Date): Promise<FlowParts> {
       SELECT j.id, j.kind, j.status, j.agent_slug, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS at,
              (SELECT r.model FROM harness.runs r WHERE r.agent_slug = j.agent_slug AND r.started_at >= j.started_at AND r.job_id = j.id ORDER BY r.started_at DESC LIMIT 1) AS model
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
-       WHERE j.status = 'running' AND j.lease_until > now() AND j.kind = ANY(${KINDS}) ORDER BY j.started_at DESC LIMIT 30`,
+       WHERE j.status = 'running' AND j.lease_until > now() AND j.kind = ANY(${KINDS}) AND ${notBank()} ORDER BY j.started_at DESC LIMIT 30`,
     () => builderStatus(sql, now),
     () => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key = ANY(${SWITCHES})`,
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,

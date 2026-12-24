@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { judgingUniverse, type ChainAlphabet } from '../../../footballers/footballers.overlay.js';
+import { NAME_RULES } from '../../../name-reader/name-reader.js';
 import type { Universe } from '../../../footballers/footballers.universe.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange, RoomStartContext } from '../../room.engine.js';
 import type { RoomLocale } from '../../room.types.js';
@@ -73,7 +74,16 @@ export const sharedPlayerCommandSchema = z.object({
 export type SharedPlayerCommand = z.infer<typeof sharedPlayerCommandSchema>;
 
 export type Phase = 'countdown' | 'race' | 'settle' | 'reveal' | 'over' | 'cancelled';
-export interface Feedback { attempt: number; kind: 'ok' | 'wrong'; text: string }
+export interface Feedback { attempt: number; kind: 'ok' | 'wrong'; text: string; /** Refused, and only a first name. */ surnameNeeded?: true }
+/**
+ * A refused text that is only a well-known footballer's first name: the surname is asked for. Not when it is also a well-known
+ * footballer's whole name or surname: then he was meant. (Some unknown man nearly always has it as a name.)
+ */
+export const onlyFirstName = (universe: Universe, text: string): { surnameNeeded?: true } => {
+  if (universe.firstNamed(text).length === 0) return {};
+  const meant = [...universe.understood(text), ...universe.surnamed(text)].some((pid) => (universe.player(pid)?.fame ?? 0) >= NAME_RULES.wellKnown);
+  return meant ? {} : { surnameNeeded: true };
+};
 export interface Round {
   /** Seats that scored, in the order they answered. */
   winners: number[];
@@ -224,7 +234,7 @@ export function submitAnswer(s: SharedPlayerState, content: SharedPlayerContent,
   // (Counted as a try when the text is some footballer's name, right for this pair or not.)
   const typed = s.typed && !s.typed[seat] && (pid !== null || universe.resolve(text).length > 0) ? { typed: s.typed.map((t, i) => t || i === seat) } : {};
   if (pid === null) {
-    return { state: { ...s, ...typed, attempts, lockedUntil: s.lockedUntil.map((t, i) => (i === seat ? now + WRONG_LOCK_MS : t)), last: say({ attempt: command.attempt, kind: 'wrong', text }) } };
+    return { state: { ...s, ...typed, attempts, lockedUntil: s.lockedUntil.map((t, i) => (i === seat ? now + WRONG_LOCK_MS : t)), last: say({ attempt: command.attempt, kind: 'wrong', text, ...onlyFirstName(universe, text) }) } };
   }
   const next: SharedPlayerState = {
     ...s, ...typed, ...(s.typed && s.phase === 'race' && now - (s.deadline - RACE_MS) >= FAIR_CHANCE_MS ? { late: true } : {}),

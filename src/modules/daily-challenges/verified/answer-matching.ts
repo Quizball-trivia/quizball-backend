@@ -1,7 +1,11 @@
+import { foldArabic } from '../../../lib/arabic-fold.js';
+import { editDistance } from '../../../lib/edit-distance.js';
+import { foldLatin } from '../../../lib/latin-fold.js';
+import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
+
 /**
- * The classic dailies' answer matching, ported 1:1 from the web (frontend `src/lib/answerMatching.ts` and
- * `src/features/mini-games/lib/matching.ts`): the browser judged these games until Season 3, so the server judges them
- * with the same rules and a name accepted before is accepted now. Keep the two in step.
+ * The classic dailies' answer matching. The web has the same rules (`src/lib/answerMatching.ts`) for the sessions it
+ * still judges itself, all but the ones that need every footballer's name, which only the server has. Keep them in step.
  */
 
 const MIN_PREFIX_LENGTH = 3;
@@ -13,14 +17,13 @@ interface Match {
 }
 
 export function normalizeAnswer(value: string): string {
-  return value
+  return foldLatin(foldArabic(value)
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase())
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-    .replace(/ς/g, 'σ');
+    .trim();
 }
 
 export function levenshtein(left: string, right: string): number {
@@ -102,9 +105,93 @@ function matchAccepted(input: string, accepted: string[]): Match | null {
   }, null);
 }
 
+/** Name words that name nobody on their own, in the compared form. */
+const PARTICLES = new Set([
+  'de', 'di', 'da', 'do', 'dos', 'das', 'del', 'della', 'du', 'la', 'le', 'el', 'al', 'los', 'van', 'von', 'der', 'den', 'dem', 'ter', 'ten', 'bin', 'ben', 'mac', 'mc', 'st',
+  'დე', 'დი', 'და', 'დოს', 'დას', 'დელ', 'დიუ', 'ლა', 'ლე', 'ელ', 'ალ', 'ვან', 'ფონ', 'დერ', 'დენ', 'დემ', 'ტერ', 'ტენ', 'ბინ', 'ბენ', 'მაკ',
+  'де', 'да', 'ди', 'дос', 'дас', 'дель', 'ла', 'ле', 'эль', 'аль', 'ван', 'фон', 'дер', 'ден', 'тер', 'бин', 'бен', 'мак',
+  'ντε', 'ντα', 'ντι', 'ντοσ', 'ντελ', 'λα', 'λε', 'ελ', 'αλ', 'βαν', 'φον', 'ντερ', 'ντεν', 'μπιν', 'μπεν', 'μακ', 'دي', 'دا', 'دو', 'فان', 'فون', 'بن', 'ال',
+]);
+const SUFFIXES = new Set(['jr', 'junior', 'უმცროსი', 'ჟუნიორი', 'жуниор', 'джуниор', 'τζουνιορ', 'جونيور']);
+
+const joined = (text: string) => text.replace(/ /g, '');
+const count = (map: Map<string, number>, word: string) => map.set(word, (map.get(word) ?? 0) + 1);
+
+/**
+ * How an answer may be named: its whole names, and every ending of one that starts at a surname or before it ("de
+ * Quell", "Quell"). Lists hold a name both ways round ("Quell Taro de"), so a word is a surname when it ends whole
+ * names at least as often as it opens them; `first` are the others that open or stand inside one.
+ */
+function namesOf(accepted: readonly string[]): { whole: Set<string>; endings: Set<string>; first: Set<string> } {
+  const whole = new Set(accepted.filter(Boolean));
+  // Up to the surname: without "Junior", the "de" of a turned name, or the last letter of "Quel'l".
+  const names = [...whole].filter((name) => name.includes(' ')).map((name) => {
+    const words = tokens(name);
+    let end = words.length;
+    while (end > 1 && (SUFFIXES.has(words[end - 1]) || PARTICLES.has(words[end - 1]) || words[end - 1].length === 1)) end -= 1;
+    return { words, end };
+  });
+  const opens = new Map<string, number>();
+  const ends = new Map<string, number>();
+  for (const { words, end } of names) {
+    if (end > 1) count(opens, words[0]);
+    count(ends, words[end - 1]);
+  }
+  const isSurname = (word: string) => ends.has(word) && ends.get(word)! >= (opens.get(word) ?? 0);
+  const endings = new Set<string>();
+  const first = new Set<string>();
+  for (const { words, end } of names) {
+    for (const word of words.slice(0, end)) if (!PARTICLES.has(word) && !isSurname(word)) first.add(word);
+    if (!isSurname(words[end - 1])) continue;
+    for (let from = Math.min(1, end - 1); from < end; from += 1) endings.add(words.slice(from, end).join(' ')).add(words.slice(from).join(' '));
+  }
+  return { whole, endings, first };
+}
+
+export interface AnswerReading {
+  names?: FootballerNames | null;
+  normalize?: (value: string) => string;
+}
+
+/**
+ * A word that is not his surname still names the answer when he is known by it (a nickname), or when hardly anybody else
+ * is brought to mind by it. False without the names of the footballers, or for a man not among them.
+ */
+function knownBy(names: FootballerNames | null, word: string, accepted: readonly string[]): boolean {
+  const answer = names?.player && names.firstNamed ? identityOf(names, word, accepted) : new Set<string>();
+  if (answer.size === 0) return false;
+  const fameOf = (pid: string) => names!.player!(pid)?.fame ?? 0;
+  if ([...answer].some((pid) => normalizeName(names!.player!(pid)?.game ?? '') === normalizeName(word))) return true;
+  const others = (pids: readonly string[]) => pids.filter((pid) => !answer.has(pid));
+  const namesakes = names!.firstNamed!(word);
+  const rival = Math.max(0, ...others([...namesakes, ...names!.holders(word)]).map(fameOf));
+  return namesakes.length > others(namesakes).length && rival <= Math.max(...[...answer].map(fameOf)) / 3;
+}
+
 /** The free-text check of Who Am I, Career Path, Football Logic and Missing XI. */
-export function fuzzyMatchesAnswer(input: string, accepted: string[]): boolean {
-  return matchAccepted(input, accepted) !== null;
+export function fuzzyMatchesAnswer(input: string, accepted: string[], { names = currentFootballerNames(), normalize = normalizeAnswer }: AnswerReading = {}): boolean {
+  const said = normalize(input);
+  if (!said) return false;
+  const { whole, endings, first } = namesOf(accepted.map(normalize));
+  // What the content lists always counts, a first name too, and in Georgian letters as well.
+  if (whole.has(said) || [...whole].some((name) => normalizeName(name) === normalizeName(said))) return true;
+  const known = (word: string) => knownBy(names, word, accepted);
+  if (first.has(said)) return known(said);
+  const forms = [...whole, ...endings].map(joined);
+  if (!PARTICLES.has(said)) {
+    if (forms.includes(joined(said))) return true;
+    if ([...whole].some((name) => hasTokenAliasMatch(said, name))) return true;
+    // Two or more of his names ("Tarvin Oleg" of "Tarvin Oleg Quellbrook") that are not another man's.
+    if (tokens(said).filter((word) => !PARTICLES.has(word)).length > 1 && [...whole].some((name) => containsWholeWord(name, said))) {
+      return !namesSomeoneElseThan(names, input, () => accepted, { knownOnly: true });
+    }
+  }
+  const typed = joined(said);
+  if (typed.length < 4) return false;
+  const close = (form: string) => editDistance(typed, form) <= maxTypoDistance(form);
+  if (!forms.some(close) && ![...first].some((word) => close(word) && known(word))) return false;
+  // A slip is not forgiven when the text, as typed, is the name of another footballer people know.
+  return !namesSomeoneElseThan(names, input, () => accepted, { person: true, respace: true, knownOnly: true });
 }
 
 function hasPrefixMatch(accepted: string[], normalizedInput: string): boolean {
@@ -154,21 +241,6 @@ function normalizeName(value: string): string {
   return normalizeAnswer(out.replace(/ı/g, 'i').replace(/İ/g, 'i'));
 }
 
-/** Card Detective's name check (typo, accent and Georgian/Turkish transliteration tolerant). */
-export function matchesName(input: string, accepted: string[]): boolean {
-  const ni = normalizeName(input);
-  if (!ni) return false;
-  for (const answer of accepted) {
-    const na = normalizeName(answer);
-    if (!na) continue;
-    if (ni === na) return true;
-    const parts = na.split(' ');
-    if (ni.length >= 4 && (parts.includes(ni) || na.includes(ni))) return true;
-    const allowed = ni.length < 5 ? 1 : ni.length > 8 ? 3 : 2;
-    for (const target of [na, ...parts]) {
-      if (Math.abs(target.length - ni.length) > allowed) continue;
-      if (levenshtein(ni, target) <= allowed) return true;
-    }
-  }
-  return false;
-}
+/** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
+export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>
+  fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, ...(names === undefined ? {} : { names }) });

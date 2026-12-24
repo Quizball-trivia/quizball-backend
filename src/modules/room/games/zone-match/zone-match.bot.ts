@@ -7,7 +7,7 @@ import { roomRepo } from '../../room.repo.js';
 import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks.js';
 import { getRedisClient } from '../../../../realtime/redis.js';
 import { isRetired } from '../../../../realtime/serving-servers.js';
-import type { ZoneMatchCommand, ZoneMatchContent, ZoneMatchView } from './zone-match.engine.js';
+import { optionOrder, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchView } from './zone-match.engine.js';
 import { DRAFT_BANS, draftBans, draftRanked } from './engine/zoneMatch.machine.js';
 import { itemCrowds } from '../../room.item-crowd.js';
 import { abilityAt, answerTimeMs, averageRight, beatTheClock, EMPTY_MIND, guessNumber, guessOption, knowsChance, labelCrowd, numberTimeMs, tempoOf, topicLeans, type BotMind } from './zone-match.knowledge.js';
@@ -277,13 +277,16 @@ async function mindOf(content: ZoneMatchContent, botUserId: string): Promise<Bot
     itemCrowds('zone_match', [...content.mcqs.map((q) => q.id), ...content.numerics.map((n) => n.id)]),
     topicLeans(botUserId, content.categories.map((c) => c.id)),
   ]);
+  const asked = new Map(content.mcqs.map((q) => [q.id, q]));
   return {
     leans,
     tempo: tempoOf(botUserId),
-    crowd: new Map([...items.values()].map((i) => [i.itemId, {
-      options: i.options ?? labelCrowd(i.difficulty, content.mcqs.find((q) => q.id === i.itemId)?.correctIndex ?? 0),
-      ...(i.guess ? { guess: i.guess } : {}),
-    }])),
+    crowd: new Map([...items.values()].map((i) => {
+      const q = asked.get(i.itemId);
+      // The crowd is counted in the stored order; this match shows its own.
+      const shares = i.options && q ? optionOrder(q).map((from) => i.options![from]) : i.options;
+      return [i.itemId, { options: shares ?? labelCrowd(i.difficulty, q?.correctIndex ?? 0), ...(i.guess ? { guess: i.guess } : {}) }];
+    })),
   };
 }
 
@@ -328,7 +331,7 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
           return stop();
         }
         if (cmd) {
-          const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd);
+          const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd, performance.now());
           // The human's screens hear of the bot's move the way they hear of anyone's: snapshots and timer effects.
           if (effects) await roomRealtimeService.deliver(io, effects);
           if (!result.ok && result.code !== 'stale' && result.code !== 'rejected') {
@@ -408,4 +411,4 @@ export async function recoverZoneMatchBots(io: QuizballServer): Promise<number> 
 export const zoneBotDrivers = drivers;
 
 /** Tests only. */
-export const zoneBotInternals = { decide, nextStepMs, takeSeatsAgain: () => { released = false; } };
+export const zoneBotInternals = { decide, mindOf, nextStepMs, takeSeatsAgain: () => { released = false; } };

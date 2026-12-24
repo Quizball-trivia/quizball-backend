@@ -42,14 +42,18 @@ export const declares = (data: { games?: readonly string[] } | undefined, game: 
   !isGated(game) || (data?.games ?? []).includes(game);
 
 /** On connect, next to the user room: the legacy rooms of every gated game this tab did not declare. */
-export function joinLegacyRooms(socket: { data: { games?: readonly string[] }; join: (room: string) => void }): void {
+export function joinLegacyRooms(socket: { data: { games?: readonly string[]; legacyClient?: boolean; user?: { id: string } }; join: (room: string) => void }): void {
   for (const game of GATED_ROOM_GAMES) if (!declares(socket.data, game)) socket.join(legacyRoom(game));
   // The same for a newer version of a game (Codenames word boards `@2`, turn timers `@3`): `caps:no-codenames@<v>`. A
   // socket held by a replica from before that version is in no such room; release order covers it: this backend is on
   // every replica before the web that can pick Words or a timer (or send a Scout's marks) ships, and its old replicas'
   // sockets reconnect through new ones on the way.
   for (const token of CLIENT_VERSION_TOKENS) if (!(socket.data.games ?? []).includes(token)) socket.join(legacyRoom(token));
+  if (socket.data.legacyClient && socket.data.user) socket.join(storeAppRoom(socket.data.user.id));
 }
+
+/** The sockets of one player that are the store app from before Season 3 (`legacyClient`). */
+export const storeAppRoom = (userId: string): string => `store-app:${userId}`;
 
 /** The broadcast target for these rooms, minus the tabs that cannot draw `game` (at `version`, for a match). */
 export function toCapable(io: QuizballServer, rooms: string | string[], game: string | null | undefined, version?: number | null): ReturnType<QuizballServer['to']> {

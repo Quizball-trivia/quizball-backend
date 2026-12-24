@@ -105,7 +105,15 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   afterOutage(state: State, content: Content, nowMs: number): State;
   /** `nowMs`: when the changes happened (an absence deadline settled in order, or the database clock for a live change). */
   seatsChanged(state: State, changes: readonly RoomSeatChange[], nowMs: number): State;
-  apply(state: State, content: Content, seat: number, command: Command, nowMs: number): { state: State; error?: string };
+  apply(state: State, content: Content, seat: number, command: Command, nowMs: number, arrivedMs?: number): { state: State; error?: string };
+  /**
+   * Whether a command is judged by when it reached the server, not by when it got to it, so a wait for the match or the
+   * database is not the player's. The clock is then settled only up to `arrivedMs` before `apply` (which gets it too), and
+   * to the present after it. `state`: as stored. Absent: never.
+   */
+  judgedByArrival?(state: State, command: Command, arrivedMs: number): boolean;
+  /** Whether the phase now running takes such commands: while one waits to be handled, neither the timer nor a late command closes it. */
+  openToAnswers?(state: State): boolean;
   terminal(state: State): 'completed' | 'cancelled' | null;
   standings(state: State): RoomEngineStanding[];
   /**
@@ -150,7 +158,7 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
    * Per question of a completed match, each seat's own first answer (no helpline that changes the choice): the runtime
    * adds the humans' to how the crowd answers it (room.item-crowd), which computer players answer from.
    */
-  itemAnswers?(state: State): SeatItemAnswer[];
+  itemAnswers?(state: State, content: Content): SeatItemAnswer[];
   /**
    * Season 3 badge evidence per seat for a completed match (feats, per-category questions faced); null when the match
    * cannot earn (not ended on the score, or its accounting is incomplete). The runtime records it once, at completion.

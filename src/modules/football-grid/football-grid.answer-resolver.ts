@@ -1,9 +1,12 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
+import { boundedTypoDistance } from '../name-reader/name-text.js';
 import type {
   FootballGridAliasRecord,
   FootballGridResolvedAnswer,
   FootballGridResolutionDiagnostics,
 } from './football-grid.types.js';
+
+export { boundedTypoDistance };
 
 export function normalizeFootballGridAnswer(input: string): string {
   return foldArabic(input.normalize('NFKC'))
@@ -118,32 +121,6 @@ export function boundedLevenshtein(left: string, right: string, limit: number): 
     previous = current;
   }
   return previous[right.length];
-}
-
-/** boundedLevenshtein that also counts two swapped neighbouring letters ("Taiosn") as one slip. */
-export function boundedTypoDistance(left: string, right: string, limit: number): number {
-  if (Math.abs(left.length - right.length) > limit) return limit + 1;
-  let beforePrevious: number[] = [];
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  let previousMin = 0;
-  for (let i = 1; i <= left.length; i += 1) {
-    const current = [i];
-    let rowMin = i;
-    for (let j = 1; j <= right.length; j += 1) {
-      let value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
-        value = Math.min(value, beforePrevious[j - 2] + 1);
-      }
-      current.push(value);
-      rowMin = Math.min(rowMin, value);
-    }
-    // A swap reaches back two rows, so only two rows over the limit end the search.
-    if (rowMin > limit && previousMin > limit) return limit + 1;
-    beforePrevious = previous;
-    previous = current;
-    previousMin = rowMin;
-  }
-  return Math.min(previous[right.length], limit + 1);
 }
 
 const PATRONYMIC = /(ович|евич|ьич|овна|евна|ична|инична)$/;
@@ -495,6 +472,8 @@ export function resolveFootballGridAnswer(input: {
    * and a name several right answers share is credited to the one clearly best known.
    */
   renown?: ReadonlyMap<string, number>;
+  /** A slip as near to a right answer as to somebody else's name is the right answer (daily and solo: nobody loses by it). */
+  squareDecidesSlips?: boolean;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */
   exactOnly?: boolean;
 }): FootballGridResolvedAnswer {
@@ -664,7 +643,7 @@ export function resolveFootballGridAnswer(input: {
     return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput,
       diagnostics: diagnostics(nearest.length === 0 ? 'no_matching_alias' : 'nearest_typo_not_in_cell', nearest.length === 0 ? 'none' : method, nearestAliases) };
   }
-  if (blockers.length > 0) {
+  if (blockers.length > 0 && !input.squareDecidesSlips) {
     return { outcome: 'ambiguous', playerId: null, aliasId: null, normalizedInput,
       diagnostics: diagnostics('multiple_typo_candidates', method, nearestAliases, creditedPlayers.size) };
   }

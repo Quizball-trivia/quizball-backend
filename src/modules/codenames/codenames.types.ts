@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
+import type { RoomLocale } from '../room/room.types.js';
 import { BOARD_SIZE, MAX_CLUE_CHARS, type TermLabel } from '../room/games/codenames/codenames.rules.js';
 
 export type DayKind = 'mine' | 'theirs' | 'neutral' | 'owngoal';
@@ -42,7 +43,8 @@ export type Player = { kind: 'member'; userId: string } | { kind: 'guest'; guest
 export interface RunFlip { card: number; kind: DayKind; clue: number }
 
 /** codenames_runs.state. The guesses left follow from the flips on the current clue. */
-export interface RunState { v: 1; flips: RunFlip[]; clue: number; done: boolean; end: 'complete' | 'owngoal' | 'clues' | null }
+/** `lang`: a word run keeps the language it was started in, whatever the player switches to. */
+export interface RunState { v: 1; flips: RunFlip[]; clue: number; done: boolean; end: 'complete' | 'owngoal' | 'clues' | null; lang?: RoomLocale }
 
 export interface PublicClue { word: TermLabel; count: number; cards?: Array<{ id: string; why: TermLabel }> }
 

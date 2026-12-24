@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { categoryProblems, d501CategorySchema, MIN_SCORING, finishWithin } from '../../src/modules/darts501/darts501.content.js';
 import { checkoutWindow, D501, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
+import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
+import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
 import { buildDirectory } from '../../src/modules/tenable/tenable.identify.js';
 import { boardFor, category, coverage, directory, UNCOVERED } from './fixture.js';
 
@@ -40,6 +42,37 @@ describe('readDart: who first, then the category', () => {
     expect(readDart(board, new Set(), 501, 'Nobody Atall', null)).toEqual({ free: true, verdict: 'unknown', eid: null });
     expect(readDart(board, new Set(), 501, 'Zorrr', null)).toMatchObject({ free: true });
     expect(readDart(board, new Set(['p0']), 501, 'Bandel', null)).toEqual({ free: true, verdict: 'repeat', eid: 'p0' });
+  });
+  it('reads a slip the directory does not forgive, unless it may be the start of another name', () => {
+    const rows = [
+      { eid: 'big', name: 'Rolo Mettvarnik', known: 'Mettvarnik', fame: 90, aliases: [], qualifier: null },
+      { eid: 'other', name: 'Ivo Oskel', known: 'Oskel', fame: 60, aliases: [], qualifier: null },
+    ];
+    const read = (people: typeof rows, text: string) => {
+      installFootballerNames(footballerNamesOf(buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })))));
+      try {
+        return readDart({ directory: buildDirectory('player', 'rel', people), coverage: new Set(people.map((p) => p.eid)), entries: new Map([['big', 40]]) }, new Set(), 501, text, null);
+      } finally { installFootballerNames(null); }
+    };
+    expect(read(rows, 'Metvranik')).toMatchObject({ verdict: 'score', eid: 'big' });
+    expect(read(rows, 'Xetvranok')).toMatchObject({ free: true, verdict: 'unknown' });
+    expect(read([...rows, { eid: 'start', name: 'Metvranikosta', known: 'Metvranikosta', fame: 80, aliases: [], qualifier: null }], 'Metvranik')).toMatchObject({ free: true });
+  });
+  it('a slip that costs a dart is a sure one: somebody else as near, or a short text and no star, stays free', () => {
+    const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
+    const read = (people: Array<ReturnType<typeof P>>, text: string) => {
+      installFootballerNames(footballerNamesOf(buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })))));
+      try {
+        return readDart({ directory: buildDirectory('player', 'rel', people), coverage: new Set(people.filter((p) => p.eid !== 'near').map((p) => p.eid)), entries: new Map() }, new Set(), 501, text, null);
+      } finally { installFootballerNames(null); }
+    };
+    const star = P('star', 'Rolo Mettvarnik', 60);
+    // Nobody else it could be: he is outside the category, so the dart is lost as with the right spelling.
+    expect(read([star], 'Metvranik')).toMatchObject({ free: false, verdict: 'miss', eid: 'star' });
+    expect(read([star, P('near', 'Udo Mettvarnok', 90)], 'Mettvarnk')).toMatchObject({ free: true });
+    const unheard = P('unheard', 'Udo Oskal', 5);
+    expect(read([P('known', 'Ivo Oskel', 60), unheard], 'Oskil')).toMatchObject({ free: false, verdict: 'miss' });
+    expect(read([P('known', 'Ivo Oskel', 30), unheard], 'Oskil')).toMatchObject({ free: true });
   });
   it('a name the release gives to someone outside the category scores its one namesake inside it', () => {
     const named = buildDirectory('player', 'rel', [

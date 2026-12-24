@@ -33,6 +33,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const PLUS_PHONE = /(?<![\w.])\+\d[\d\s().-]{7,20}\d/g;
 const NAMED_PHONE = /\b((?:phone|mobile|tel)\w{0,10}\\*["']?\s{0,9}[:=]\s{0,9}\\*["']?)\+?\d[\d\s().-]{5,20}\d/gi;
+/** In a frame only right after its label: "showCode + 123456" is a place in the code. */
+const CODE_IN_FRAME = new RegExp(`((?:code|${CODE_WORD})\\\\*["']?\\s?[=:]\\s?\\\\*["']?)\\d{6}(?!\\d)`, 'gi');
 const NOT_INSIDE_A_NUMBER = '(?<![\\w.,:#-])';
 const PHONES = [
   // 0555 12 34 56, 06.12.34.56.78, 599.12.34.56
@@ -78,11 +80,12 @@ function scrubForms(line: string): string {
 const scrubAddresses = (line: string) => line.replace(IPV4, '<ip>')
   .replace(IPV6, (match) => (match.includes('::') && !/\d/.test(match) && !LETTERS_ONLY_ADDRESS.test(match) ? match : '<ip>'));
 
-const scrubFrame = (line: string): string => scrubAddresses(scrubForms(line));
+const scrubPlace = (line: string): string => scrubAddresses(scrubForms(line));
+const scrubFrame = (line: string): string => scrubPlace(line.replace(NAMED_PHONE, '$1<phone>').replace(CODE_IN_FRAME, '$1<token>'));
 /** In a message also numbers that look like a phone's or a login code. */
 const scrubMessage = (line: string): string => PHONES.reduce(
   (text, phone) => text.replace(phone, '<phone>'),
-  scrubFrame(line.replace(NAMED_PHONE, '$1<phone>').replace(ONE_TIME_CODE, '$1<token>').replace(SIX_DIGITS, '$1$2<token>').replace(CODE_BEFORE, '<token>')),
+  scrubPlace(line.replace(NAMED_PHONE, '$1<phone>').replace(ONE_TIME_CODE, '$1<token>').replace(SIX_DIGITS, '$1$2<token>').replace(CODE_BEFORE, '<token>')),
 ).replace(LONG_NUMBER, '<phone>').replace(CODE_FIELD, (all, field: string) => (/phone|mobile/i.test(line) ? `${field}<token>` : all));
 
 /**
@@ -151,12 +154,26 @@ const QUOTED_BEFORE = new RegExp(`${OF_CODE}((?<![a-z\\d\\u0080-\\uffff])'|["\`â
 /** JSON inside JSON. */
 const ESCAPED_BEFORE = new RegExp(`${OF_CODE}(\\\\+["'])((?:(?!\\2)[^\\n]){1,300})(\\2)(\\s*:)?`, 'gi');
 const WORD_BEFORE = /(?<!\S)(?=\S*\d)(?=\S*[a-z])[^\s"'{}[\]<>]{6,}(?!\S)|(?<![\w./:-])(?=[a-z]*\d)(?=\d*[a-z])\w{6,}(?![\w./:-])/gi;
+/** `zorb is not a valid password`: what such a sentence is about, with the sentence's own words left. */
+const SAID_BEFORE = /(?<=^|\n|[.:;,!?]\s|[([])([^\n]{1,200}?)(?=\s(?:(?:is|are|was|were)(?:\s(?:not|no|never))?|(?:isn|wasn|aren|doesn|didn)['â€™]t|(?:does|did|do)\snot|cannot\sbe|must\snot\sbe|contains|matches)(?:\s(?:match|contain|equal|an?|the|your|my|this|any|no|valid|invalid|correct|incorrect|right|wrong|good|weak|strong|known|used|accepted|allowed|as|for)){0,5}\s$)/i;
+const SENTENCE_WORD = /^(?:it|that|which|what|there|here|value|text|response|request|result|data|argument|parameter|provided|given|received|entered|expected|actual|new|old|server|client|account|you|we|sent|type)$/i;
 const LOCATION = /^\(?(?:0x[0-9a-f]+|[\w./@-]+(?::\d+){1,2}|v?\d+(?:\.\d+)+)[),.:]?$/i;
 const MARK = /^<\w+>$/;
+const EDGE = 300;
 
 function hideQuoted(all: string, ofCode: string | undefined, open: string, value: string, close: string, colon: string | undefined, at: number, text: string): string {
   const key = colon && /(?:^|[{,[\n])\s*$/.test(text.slice(Math.max(0, at - 20), at));
   return ofCode || key || MARK.test(value) ? all : `${open}<token>${close}${colon ?? ''}`;
+}
+
+function hideSaid(before: string): string {
+  const edge = Math.max(0, before.length - EDGE);
+  return before.slice(0, edge) + before.slice(edge).replace(SAID_BEFORE, (said: string) => {
+    const from = /^[\s\S]*[.:;,!?]\s/.exec(said)?.[0].length ?? 0;
+    const words = said.slice(from).split(/(?<=\s)/);
+    const known = words.findIndex((word) => word.trim() && !SENTENCE_WORD.test(word.trim()) && matchEnd(HARMLESS, word, 0) < word.length);
+    return known < 0 ? said : `${said.slice(0, from)}${words.slice(0, known).join('')}<token>`;
+  });
 }
 
 function hideSecrets(text: string): string {
@@ -170,10 +187,10 @@ function hideSecrets(text: string): string {
     if (path.index + path[0].length > from) start = Math.max(start, path.index + path[0].length);
   }
   const named = text.slice(from, start);
-  const before = text.slice(0, from)
+  const before = hideSaid(text.slice(0, from)
     .replace(ESCAPED_BEFORE, hideQuoted)
     .replace(QUOTED_BEFORE, hideQuoted)
-    .replace(WORD_BEFORE, (word) => (LOCATION.test(word) ? word : '<token>'));
+    .replace(WORD_BEFORE, (word) => (LOCATION.test(word) ? word : '<token>')));
   const end = harmlessEnd(text, start, /token|(?:error|exception)$/i.test(named));
   if (end >= text.length) return before + text.slice(from);
   const kept = text.slice(from, end);
@@ -191,7 +208,6 @@ const FRAME = new RegExp(
 /** In a frame a name is most often a function's; only with a value behind it does it say a secret. */
 const NAMED_IN_FRAME = new RegExp(`((?:${NAME.source})\\\\*["'\`]?\\s*(?:=|:\\s|:\\\\*["'\`]))(?!(?:Swift\\.)?(?:String|Data|Int|Bool)\\??[,)])[^\\n]*`, 'i');
 
-const EDGE = 300;
 /**
  * Cut twice: a little late first, so that a secret at the edge is still whole when it is looked for. Cleaning shortens: when
  * the late cut itself ends up in what is kept, its last word may be half a secret nobody recognised.
@@ -205,7 +221,6 @@ function cleanAndCut(value: string, max: number, scrub: (value: string) => strin
 }
 
 const MAX_LINE = 300;
-const MAX_MESSAGE_LINE = 2_000;
 /** The frames of a stack one by one; what stands between them is one text, for a secret may run over lines. */
 function cleanLines(lines: string[], maxLine: number): string {
   const out: string[] = [];
@@ -220,7 +235,8 @@ function cleanLines(lines: string[], maxLine: number): string {
       flush();
       out.push(cleanAndCut(line, MAX_LINE, scrubFrame).replace(NAMED_IN_FRAME, '$1<token>'));
     } else {
-      message.push(cleanAndCut(line, MAX_MESSAGE_LINE, scrubMessage));
+      // Not cut yet: a name past the cut tells what the next line holds.
+      message.push(scrubMessage(line));
     }
   }
   flush();

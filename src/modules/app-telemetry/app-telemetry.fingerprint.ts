@@ -23,8 +23,9 @@ export function maskMessage(message: string): string {
 }
 
 /** Code every error passes through: it says nothing about whose error it is. */
-const PLUMBING = /node_modules|react-native\/|\[native code\]|\(native\)|regenerator|^(?:anonymous|<anonymous>|\?anon_\d*_?|global code|eval|value|next|_next|step|_step|asyncGeneratorStep|tryCatch|invoke|apply|call|Promise|new Promise|construct|_construct|_callSuper|emit|callFunctionReturnFlushedQueue|__callFunction|__guard|__invokeCallbacks|flushedQueue|runApplication)$/i;
+const PLUMBING = /node_modules|InternalBytecode|react-native\/|\[native code\]|\(native\)|regenerator|^(?:anonymous|<anonymous>|\?anon_\d*_?|global code|eval|value|next|_next|step|_step|asyncGeneratorStep|tryCatch|invoke|apply|call|Promise|new Promise|construct|_construct|_callSuper|emit|callFunctionReturnFlushedQueue|__callFunction|__guard|__invokeCallbacks|flushedQueue|runApplication)$/i;
 const NATIVE_PLUMBING = /^(?:libsystem_|abort_message|libswift|libc\+\+|lib(?:c|m|art|base|log)\.so|art::|(?:java|javax|kotlin|kotlinx|android|androidx|dalvik|com\.android|com\.facebook\.(?:react|jni|yoga)|libdispatch|libobjc|CoreFoundation|UIKitCore|abort|raise|__pthread_kill|pthread_kill|objc_exception_throw|__exceptionPreprocess)\b)/;
+const SOURCE_FILE = /\.(?:[jt]sx?|kt|java|swift|mm?|cpp|cs)$/i;
 const BUNDLE = /(?:\.bundle|\.jsbundle|\.hbc|address at|index\.(?:android|ios))/i;
 
 function readFrame(line: string): { name: string; file: string } | null {
@@ -61,11 +62,13 @@ export function usefulFrame(stack: string): string {
     // Bundles are renamed by every release and hold the whole app; only real files say something.
     const file = BUNDLE.test(frame.file) || /^https?:/.test(frame.file)
       ? ''
-      : (frame.file.replace(/\?.*$/, '').replace(/(?::\d+){1,2}$/, '').split('/').pop() ?? '');
+      : (frame.file.replace(/\?.*$/, '').replace(/(?::\d+){1,2}$/, '').split(/[/!]/).pop() ?? '');
     const label = [name, file].filter((part) => part && part !== 'native' && part !== 'Unknown Source').join(' ');
     if (!label) continue;
     fallback ||= label;
-    if (PLUMBING.test(name) || PLUMBING.test(frame.file) || NATIVE_PLUMBING.test(name) || NATIVE_PLUMBING.test(frame.file)) continue;
+    // "next" in a file of ours is ours. A library of the system is known by its name, wherever it lies.
+    if (PLUMBING.test(frame.file) || (PLUMBING.test(name) && !SOURCE_FILE.test(file))) continue;
+    if (NATIVE_PLUMBING.test(name) || NATIVE_PLUMBING.test(frame.file) || (file.startsWith('lib') && NATIVE_PLUMBING.test(file))) continue;
     return label.slice(0, 200);
   }
   return fallback.slice(0, 200);

@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
-import { normalizeFootballGridAnswer, resolveFootballGridAnswer, type FootballGridNameUniverse, type FootballGridPlayerNameRecord } from './football-grid.answer-resolver.js';
+import { footballGridMatchKey, normalizeFootballGridAnswer, resolveFootballGridAnswer, type FootballGridNameUniverse, type FootballGridPlayerNameRecord } from './football-grid.answer-resolver.js';
 
 /** A name a player typed in a square, the square named by its row and column keys. */
 export interface TypedName { row: string; column: string; text: string; n: number; kind: 'accepted' | 'refused' }
@@ -224,12 +224,13 @@ export function footballGridBoardReader(answers: VersionAnswers, rows: string[],
 }
 type BoardReader = ReturnType<typeof footballGridBoardReader>;
 
-/** A name now credited to another footballer means him only when it is his own whole name, or he is the better known. */
+/** A name now credited to another footballer means him when it is his own whole name, or when the game's own rule (clearlyBestKnown) would not put the earlier one before him. */
 function meansHim(next: VersionAnswers, id: string, was: string, normalizedText: string): boolean {
+  const words = (text: string) => footballGridMatchKey(text).split(' ').sort().join(' ');
   const player = next.nameOf.get(id);
   const own = [player?.nameEn, player?.nameKa, player?.nameRu, player?.nameEl, player?.nameAr];
-  if (own.some((name) => name && normalizeFootballGridAnswer(name) === normalizedText)) return true;
-  return (next.data.renown.get(id) ?? 0) > (next.data.renown.get(was) ?? 0);
+  if (own.some((name) => name && words(normalizeFootballGridAnswer(name)) === words(normalizedText))) return true;
+  return 2 * (next.data.renown.get(id) ?? 0) > (next.data.renown.get(was) ?? 0);
 }
 
 /**

@@ -686,14 +686,26 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const twinsBoard = footballGridBoardReader(twins.answers, [...ROW_KEYS], [...COL_KEYS]);
     expect(twinsBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('ambiguous');
     expect((await footballGridKeptOnBoards(alone.answers, twins.answers, [slipText])).kept.size).toBe(0);
-    // A namesake no better known who joins the square and would be credited instead stops the night; his own whole name does not.
-    const other = { player_id: '00000000-0000-4000-8000-000000000777', name_en: 'Aldo Tollo', name_ka: 'ალდო ტოლო', name_ru: 'Альдо Толло', name_el: 'Άλντο Τόλο', name_ar: 'ألدو تولو' };
+    // One whose name ends in what was a slip for him joins the square and is credited instead: that stops the night.
+    const other = { player_id: randomUUID(), name_en: 'Karl Fenn Tolo', name_ka: 'კარლ ფენ ტოლო', name_ru: 'Карл Фенн Толо', name_el: 'Καρλ Φεν Τόλο', name_ar: 'كارل فين تولو' };
     const swapped = await join0('swapped', other, joinedLabel.label);
-    const surname = { ...typed, text: 'Tollo' };
+    const slipped = { ...typed, text: 'Fenn Tolo' };
     const swappedGame = await m.judge.getJudgedBoard(BOARD_IDS[0], swapped.id);
-    expect(m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], joined), 0, surname.text, [])).toMatchObject({ outcome: 'correct', playerId: freshId });
-    expect(m.judge.resolveTyped(swappedGame, 0, surname.text, [])).toMatchObject({ outcome: 'correct', playerId: other.player_id });
-    expect([...(await footballGridKeptOnBoards(joinedAnswers, swapped.answers, [surname, typed])).kept]).toEqual([typed]);
+    expect(m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], joined), 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: freshId });
+    expect(m.judge.resolveTyped(swappedGame, 0, slipped.text, [])).toMatchObject({ outcome: 'correct', playerId: other.player_id });
+    expect([...(await footballGridKeptOnBoards(joinedAnswers, swapped.answers, [slipped, typed])).kept]).toEqual([typed]);
+    // A surname two of the square share moves to the other one when he comes near the first in fame: no loss, either is meant.
+    const shared = await join0('shared', { ...other, player_id: randomUUID(), name_en: 'Aldo Tollo' }, joinedLabel.label);
+    const knownAs = (first: number, second: number) => {
+      const renown = new Map([[firstId, first]]);
+      return { ...shared.answers, data: { ...shared.answers.data, renown: { get: (id: string) => renown.get(id) ?? second } as unknown as typeof shared.answers.data.renown } };
+    };
+    const surname = { ...typed, text: 'Tollo' };
+    const readsAs = (answers: typeof shared.answers) => footballGridBoardReader(answers, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text).playerId;
+    const firstId = footballGridBoardReader({ ...shared.answers, data: { ...shared.answers.data, renown: new Map() } }, [...ROW_KEYS], [...COL_KEYS]).read(0, surname.text).playerId!;
+    expect(readsAs(knownAs(20, 40))).not.toBe(firstId);
+    expect(readsAs(knownAs(21, 40))).toBe(firstId);
+    expect([...(await footballGridKeptOnBoards(knownAs(20, 40), knownAs(21, 40), [surname])).kept]).toEqual([surname]);
     // A name the square check doubts, though no board refuses it, is given back.
     const doubted = { ...typed, text: 'Фенн Иванович Толло' };
     expect((await footballGridSquareJudge(near, guard))(doubted)).toBe(false);

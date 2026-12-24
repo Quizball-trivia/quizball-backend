@@ -916,7 +916,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (!args.allowRetract && facts.some((fact) => fact.op === 'retract')) throw new Error('facts.jsonl takes facts away: that needs allowRetract, which no automatic update sets');
   if (!args.allowRetract && wrongNames.length > 0) throw new Error('wrong-names.jsonl takes names away: that needs allowRetract, which no automatic update sets');
   for (const wrong of wrongNames) wrong.player_id = canonical(wrong.player_id);
-  const { aliasIds: wrongAliasIds, gone: removedNames } = await checkWrongNames(sql, base.id, wrongNames);
+  const { aliasIds: wrongAliasIds, gone: removedNames, lastWords } = await checkWrongNames(sql, base.id, wrongNames);
   const takenBackNames = new Set(base.source.takenBackNames ?? []);
   const nameEntries = (playerId: string, name: string) => nameKeys(name).map((key) => `${key}|${canonical(playerId)}`);
   const aliasEntry = (alias: AliasRecord) => `${nameKey(alias.alias)}|${canonical(alias.player_id)}`;
@@ -943,6 +943,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const both = given.find((entry) => removedNames.has(entry));
   if (both) throw new Error(`${both} is both added and taken off`);
   for (const entry of removedNames) takenBackNames.add(entry);
+  for (const entry of lastWords) if (!given.includes(entry)) takenBackNames.add(entry);
   // A wrong fact is taken off the copy of the base; the base and the games pinned to it stay as they were.
   const retracts = await retractions(sql, base.id, facts.filter((fact) => fact.op === 'retract').map((fact) => ({ ...fact, player_id: canonical(fact.player_id) })));
   facts = facts.filter((fact) => fact.op !== 'retract');
@@ -1103,9 +1104,9 @@ async function spelledAs(sql: postgres.Sql, versionId: string, ids: string[]): P
  * The version's spellings to leave out, and every "spelling|footballer" that stops being accepted with them. Refuses one
  * the footballer does not have, and one a name shown for him would still be accepted by.
  */
-async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames: WrongNameRecord[]): Promise<{ aliasIds: string[]; gone: Set<string> }> {
-  const gone = new Set<string>();
-  if (wrongNames.length === 0) return { aliasIds: [], gone };
+async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames: WrongNameRecord[]): Promise<{ aliasIds: string[]; gone: Set<string>; lastWords: Set<string> }> {
+  const gone = new Set<string>(); const lastWords = new Set<string>(); const left: string[] = [];
+  if (wrongNames.length === 0) return { aliasIds: [], gone, lastWords };
   const ids = wrongNames.map((wrong) => wrong.player_id);
   if (new Set(ids).size < ids.length) throw new Error('wrong-names.jsonl names a footballer twice');
   const spelled = await spelledAs(sql, versionId, ids);
@@ -1134,10 +1135,14 @@ async function checkWrongNames(sql: postgres.Sql, versionId: string, wrongNames:
     // The last words of a wrong name shown for him were accepted without being listed: they are his no more either.
     const kept = new Set([...his.aliases.filter((alias) => !wrongAlias(alias)).flatMap((alias) => alias.keys),
       ...[his.en, his.ar, wrong.ka ?? his.ka, wrong.ru ?? his.ru, wrong.el ?? his.el].flatMap((name) => (name ? nameKeys(name) : []))]);
-    const lastWords = [his.ka, his.ru, his.el].flatMap((name) => (readsAs(name) ? nameKeys(name!) : []));
-    for (const key of [...off, ...lastWords.filter((form) => !kept.has(form))]) gone.add(`${key}|${wrong.player_id}`);
+    for (const key of off) gone.add(`${key}|${wrong.player_id}`);
+    for (const key of [his.ka, his.ru, his.el].flatMap((name) => (readsAs(name) ? nameKeys(name!) : []))) {
+      if (kept.has(key)) left.push(`${key}|${wrong.player_id}`);
+      else if (!off.has(key)) lastWords.add(`${key}|${wrong.player_id}`);
+    }
   }
-  return { aliasIds: leftOut, gone };
+  if (left.length > 0) console.log(`Last words of wrong names that stay, being his by another spelling: ${left.join(', ')}`);
+  return { aliasIds: leftOut, gone, lastWords };
 }
 
 type TakenBack = Array<{ entry: string; key: string; all: string[]; keep: string[] }>;
@@ -1152,7 +1157,9 @@ async function takenBackIn(sql: postgres.Sql, versionId: string, now: ReadonlyMa
   const [version] = await sql<Array<{ list: string[] | null }>>`SELECT source->${list}::text AS list FROM football_grid_judge_versions WHERE id = ${versionId}`;
   const before = await identitiesOf(sql, versionId);
   // A record since folded into another one takes that one's names, so what was wrong for it may be right for the other.
-  const entries = (version?.list ?? []).filter((entry) => list === 'takenBack' || !now.has(entry.split('|')[1]));
+  const folded = list === 'takenBackNames' ? (version?.list ?? []).filter((entry) => now.has(entry.split('|')[1])) : [];
+  if (folded.length > 0) console.log(`Names taken back from records since folded into another, no longer watched: ${folded.join(', ')}`);
+  const entries = (version?.list ?? []).filter((entry) => !folded.includes(entry));
   return entries.map((entry) => { const [key, player] = entry.split('|'); return { entry, key, ...takenBackRecords(player, before, now) }; });
 }
 

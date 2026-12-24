@@ -373,11 +373,19 @@ function withoutBorrowedSpellings(
 }
 
 /**
+ * The first in the cell's order, unless another is at least twice as well known: that order puts the board's own known
+ * answers first, and close counts say nothing about whom people mean.
+ */
+function clearlyBestKnown<T extends { playerId: string | null }>(inCellOrder: T[], known: (id: string) => number): T {
+  const best = inCellOrder.reduce((a, b) => (known(b.playerId!) > known(a.playerId!) ? b : a));
+  return known(best.playerId!) >= 2 * known(inCellOrder[0].playerId!) ? best : inCellOrder[0];
+}
+
+/**
  * Several footballers right for the cell answer to the typed name (a surname two qualifying players share): every one of
- * them is right, so the best known is credited, as Squad Spin does: a well-known one whose whole name it is, then by
- * `renown`, then in the cell's answer order (alone, that order says little: most footballers rank the same). Only while none of them
- * is used yet: once one is, the name may well mean that one again, and the player is asked for more (free) instead
- * of being handed the other.
+ * them is right, so the best known is credited, as Squad Spin does: among well-known ones whose whole name it is,
+ * if any, else among all, the clearly best known by `renown`. Only while none of them is used yet: once one is, the
+ * name may well mean that one again, and the player is asked for more (free) instead of being handed the other.
  */
 function classifyCandidates(input: {
   candidates: FootballGridAliasRecord[];
@@ -404,9 +412,7 @@ function classifyCandidates(input: {
       if (byPlayer.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN && ownNames(player).some((name) => words(name) === typed)) wholeName.add(player.playerId);
     }
   }
-  const cellCandidates = [...byPlayer.values()].sort((a, b) => Number(wholeName.has(b.playerId)) - Number(wholeName.has(a.playerId))
-    || known(b.playerId) - known(a.playerId)
-    || input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
+  const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
   if (cellCandidates.length === 0) {
     const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
@@ -418,7 +424,7 @@ function classifyCandidates(input: {
     return { outcome: 'ambiguous', playerId: null, aliasId: null, normalizedInput: input.normalizedInput,
       diagnostics: diagnostics('multiple_cell_candidates', input.method, input.candidates, cellCandidates.length) };
   }
-  const candidate = cellCandidates[0];
+  const candidate = clearlyBestKnown(wholeName.size > 0 ? cellCandidates.filter((alias) => wholeName.has(alias.playerId)) : cellCandidates, known);
   const method = !candidate.id && (input.method === 'exact' || input.method === 'orthographic') ? 'name_form' : input.method;
   if (usedCount > 0) {
     return { outcome: 'already_used', playerId: candidate.playerId, aliasId: candidate.id || null, normalizedInput: input.normalizedInput,
@@ -448,7 +454,7 @@ export function resolveFootballGridAnswer(input: {
   submittedText: string;
   /** The board's aliases. Keep the array's identity stable per board: its index is cached on it. */
   aliases: readonly FootballGridAliasRecord[];
-  /** The first of those equally well known (`renown`) who answer to the typed name is credited. */
+  /** The board's known answers first: the first who answers to the typed name is credited, unless `renown` clearly names another. */
   validPlayerIds: Iterable<string>;
   boardPlayerIds: Iterable<string>;
   usedPlayerIds: Iterable<string>;
@@ -463,7 +469,7 @@ export function resolveFootballGridAnswer(input: {
   /**
    * How well known each footballer is (football-grid-eligibility.repo.ts getRenown). With it, a text that is a
    * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away,
-   * and a name several right answers share is credited to the best known.
+   * and a name several right answers share is credited to the one clearly best known.
    */
   renown?: ReadonlyMap<string, number>;
   /** A slip as near to a right answer as to somebody else's name is the right answer (daily and solo: nobody loses by it). */
@@ -572,7 +578,7 @@ export function resolveFootballGridAnswer(input: {
       .map((shortened) => resolveFootballGridAnswer({ ...input, submittedText: shortened, exactOnly: true }))
       .filter((reread) => reread.diagnostics.reason !== 'no_matching_alias');
     // The readings are read together, as one: a used and an unused right answer between them is ambiguous, as for a
-    // shared name; otherwise the best-known right answer wins, as everywhere.
+    // shared name; otherwise the clearly best-known right answer wins, as everywhere.
     const mixed = rereads.find((candidate) => candidate.outcome === 'ambiguous')
       ?? (rereads.some((candidate) => candidate.outcome === 'already_used') && rereads.some((candidate) => candidate.outcome === 'correct')
         ? { outcome: 'ambiguous' as const, playerId: null, aliasId: null, normalizedInput,
@@ -580,10 +586,10 @@ export function resolveFootballGridAnswer(input: {
         : undefined);
     if (mixed) return { ...mixed, normalizedInput };
     const correct = rereads.filter((candidate) => candidate.outcome === 'correct')
-      .sort((a, b) => (input.renown?.get(b.playerId!) ?? 0) - (input.renown?.get(a.playerId!) ?? 0)
-        || (validRank.get(a.playerId!) ?? Infinity) - (validRank.get(b.playerId!) ?? Infinity));
+      .sort((a, b) => (validRank.get(a.playerId!) ?? Infinity) - (validRank.get(b.playerId!) ?? Infinity));
     // Failing that, a right answer already played names the cell's player better than a reading outside the cell.
-    const reread = correct[0] ?? rereads.find((candidate) => candidate.outcome === 'already_used') ?? rereads[0];
+    const reread = correct.length > 0 ? clearlyBestKnown(correct, (id) => input.renown?.get(id) ?? 0)
+      : rereads.find((candidate) => candidate.outcome === 'already_used') ?? rereads[0];
     if (reread) return { ...reread, normalizedInput };
   }
 

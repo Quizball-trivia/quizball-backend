@@ -25,7 +25,7 @@ CREATE INDEX harness_question_repairs_question ON harness.question_repairs (ques
 ALTER TABLE harness.question_repairs ENABLE ROW LEVEL SECURITY;
 
 -- A repair round is a content round of its own (game 'bank_repair') with one job. NOT VALID: the rules only get wider,
--- 20261224230010 validates them without blocking the queue.
+-- 20261224233200 validates them without blocking the queue.
 DO $$
 DECLARE
   kinds text := (SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conrelid = 'harness.jobs'::regclass AND conname = 'harness_jobs_kind');

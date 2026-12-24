@@ -3,6 +3,7 @@ import {
   applyCommand, seatsChanged, standings, startMatch, tick, winnerOf, zoneMatchPackSchema, type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import { zoneMatchRoomEngine } from '../../src/modules/room/games/zone-match/zone-match.room.js';
+import { LATE_ANSWER_MS } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { MATCH_ROUNDS } from '../../src/modules/room/games/zone-match/engine/zoneMatch.rules.js';
 import { outcomeFromRoom } from '../../src/modules/rank/rank.outcome.js';
 
@@ -93,7 +94,7 @@ describe('both players of a Kick Off match gone', () => {
     const window = s.deadline - asked;
     const at = s.deadline - 100;
     const resumed = back(s, at);
-    expect([resumed.match.mcq!.deadline - at, resumed.deadline - at]).toEqual([window, window]);
+    expect([resumed.match.mcq!.deadline - at, resumed.deadline - at]).toEqual([window - LATE_ANSWER_MS, window]);
     // From here on the clock runs: a second drop and return gains nothing.
     expect(back(change(resumed, 0, 'away'), at + 1_000).deadline).toBe(resumed.deadline);
     expect(seatsChanged(resumed, [{ seat: 1, change: 'back' }], at + 1_000).deadline).toBe(resumed.deadline);

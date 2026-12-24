@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  afterOutage, applyCommand, seatsChanged, standings, startMatch, tick, viewOf, zoneMatchPackSchema,
+  afterOutage, applyCommand, engineContent, seatsChanged, standings, startMatch, tick, viewOf, zoneMatchPackSchema,
   type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
+import { IDLE, LATE_ANSWER_MS, reducer } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 
 // Invented content only (the repo is public): made-up categories, questions and numbers.
 const text = (t: string) => ({ en: t, es: t });
@@ -221,5 +222,43 @@ describe('zone match room engine: Kick Off', () => {
     expect(applyCommand(s, content, 0, { type: 'answer', key, index: 0 }, startedAt).error).toBeUndefined();
     expect(applyCommand(s, content, 0, { type: 'answer', key, index: 0 }, deadline).error).toBeUndefined();
     expect(afterOutage(s, startedAt - 500)).toBe(s);
+  });
+
+  it('counts an answer tapped in time that arrives a moment late, and shows the answers only after that moment', () => {
+    const { s } = toQuestion(startMatch(2, content, 0));
+    const { key, deadline, question } = s.match.mcq!;
+    const right = question.correctIndex;
+    expect(s.deadline).toBe(deadline + LATE_ANSWER_MS);
+    expect(tick(s, content, deadline + LATE_ANSWER_MS - 1)).toBe(s);
+    const late = applyCommand(s, content, 0, { type: 'answer', key, index: right }, deadline + LATE_ANSWER_MS - 1);
+    expect(late.error).toBeUndefined();
+    expect(late.state.match.mcq!.answers.player).toBe(right);
+    expect(applyCommand(s, content, 0, { type: 'answer', key, index: right }, deadline + LATE_ANSWER_MS + 1).error).toBe('rejected');
+    expect(tick(s, content, deadline + LATE_ANSWER_MS).match.battleStep).toBe('mcqReveal');
+  });
+
+  it('goes on with a question a server from before the late moment asked: it ends at its clock', () => {
+    const { s } = toQuestion(startMatch(2, content, 0));
+    const { deadline } = s.match.mcq!;
+    const older = { ...s, deadline, match: { ...s.match, advanceAt: deadline } };
+    expect(tick(older, content, deadline).match.battleStep).toBe('mcqReveal');
+  });
+
+  it('gives the late moment on a clock cut short by Time Wasting too, and no longer', () => {
+    const { s } = toQuestion(startMatch(2, content, 0));
+    const { key, deadline } = s.match.mcq!;
+    const cut = { ...s, match: { ...s.match, mcq: { ...s.match.mcq!, squeeze: { player: 5_000, opponent: 0 } } } };
+    const at = (ms: number) => applyCommand(cut, content, 0, { type: 'answer', key, index: 0 }, ms).error;
+    expect(at(deadline - 5_000 + LATE_ANSWER_MS)).toBeUndefined();
+    expect(at(deadline - 5_000 + LATE_ANSWER_MS + 1)).toBe('rejected');
+  });
+
+  it('scores a penalty answer that arrived late: it still beats a wrong one, with the least points', () => {
+    let m = reducer(IDLE, { type: 'LAB_SHOOTOUT', categoryPool: startMatch(2, content, 0).match.categoryPool, opener: 'player', now: 0 });
+    const pack = engineContent(content);
+    m = reducer(m, { type: 'ADVANCE', content: pack, now: m.advanceAt! });
+    m = reducer(m, { type: 'ANSWER', side: 'player', index: m.mcq!.question.correctIndex, now: m.mcq!.deadline + LATE_ANSWER_MS });
+    while (m.shootout!.kicks.length === 0) m = reducer(m, { type: 'ADVANCE', content: pack, now: m.advanceAt! });
+    expect(m.shootout!.kicks[0]).toMatchObject({ result: 'goal', points: { player: 10, opponent: 0 } });
   });
 });

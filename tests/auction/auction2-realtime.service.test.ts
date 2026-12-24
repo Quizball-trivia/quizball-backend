@@ -278,6 +278,18 @@ describe('auction 2.0 realtime', () => {
     expect(started.deckRule).toBe(2);
   });
 
+  it('carries the packs the draw was made from to the clients, for the reel', async () => {
+    const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+    vi.mocked(content.pickRankedPool).mockResolvedValueOnce({
+      category: { id: 'cat-1', slug: 'la-liga', title: { en: 'La Liga' } }, pool: pool.value, counts: {}, drawnFrom: ['all-stars', 'la-liga', 'serie-a'],
+    } as never);
+    const { io, emitted } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    expect(started.category).toEqual({ id: 'cat-1', slug: 'la-liga', title: { en: 'La Liga' }, drawnFrom: ['all-stars', 'la-liga', 'serie-a'] });
+    const sent = emitted.map((entry) => entry.payload as { state?: { category?: { drawnFrom?: string[] } } }).find((payload) => payload?.state?.category);
+    expect(sent?.state?.category?.drawnFrom).toEqual(['all-stars', 'la-liga', 'serie-a']);
+  });
+
   it('a match in play when the deck rule changed keeps the deal it began with', async () => {
     const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
     const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);

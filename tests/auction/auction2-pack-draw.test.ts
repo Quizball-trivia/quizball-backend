@@ -51,6 +51,16 @@ describe('auction 2.0: which pack a table draws', () => {
     expect(await draws([{ country: 'GE', language: 'en' }, { country: 'US', language: 'ka' }])).toEqual(new Set(['all-stars', 'georgians']));
   });
 
+  it('says what the draw was made from: only packs this table could have been dealt', async () => {
+    repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('la-liga'), pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] })]);
+    const outsider = await auction2ContentService.pickRankedPool(() => 0, new Date('2026-12-24T12:00:00Z'), [{ country: 'ES', language: 'es' }], ['premier-league']);
+    expect(outsider.drawnFrom).toEqual(['all-stars', 'la-liga']);
+    expect(outsider.drawnFrom).toContain(outsider.category.slug);
+    const georgian = await auction2ContentService.pickRankedPool(() => 0.99, new Date('2026-12-24T12:00:00Z'), [{ country: 'GE', language: 'ka' }]);
+    expect(new Set(georgian.drawnFrom)).toEqual(new Set(['all-stars', 'premier-league', 'la-liga', 'georgians']));
+    expect(georgian.drawnFrom).toContain(georgian.category.slug);
+  });
+
   it('leaves out the pack a player at the table has just played, while another can be dealt', async () => {
     repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('la-liga')]);
     const drawn = new Set<string>();

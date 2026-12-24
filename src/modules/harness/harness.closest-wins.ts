@@ -33,7 +33,8 @@ export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['p
   if (measure === 'cm') return 'height';
   if (value < LEAST) return null;
   if (measure === 'goals') return 'goals';
-  if (measure === 'matches') return 'apps';
+  // A stadium's matches are nobody's appearances.
+  if (measure === 'matches') return kind.startsWith('stadium_') ? 'count' : 'apps';
   if (measure === 'points') return 'points';
   if (measure !== '') return null;
   return Number.isInteger(value) && value >= 1850 && value <= 2100 && !/\bhow (many|much)\b/i.test(asked) ? 'year' : 'count';

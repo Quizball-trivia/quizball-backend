@@ -26,6 +26,7 @@ describe('which number questions suit the game', () => {
     expect(kind('How many goals did Vexor Dru score?', 'goals', 31)).toBe('goals');
     expect(kind('How many goals did Vexor Dru score?', 'goals', 7)).toBeNull();
     expect(kind('How many matches did Vexor Dru play?', 'matches', 25)).toBe('apps');
+    expect(kind('How many Moon Cup matches did the Crater Dome host?', 'matches', 10, 'stadium_matches')).toBe('count');
     expect(kind('How many points did Moon Rovers get?', 'points', 88)).toBe('points');
     expect(kind('In which year was the Moon Cup first played?', '', 1931)).toBe('year');
     expect(kind('How many people saw the Moon Cup final?', '', 1931)).toBe('count');

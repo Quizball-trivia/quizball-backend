@@ -31,6 +31,7 @@ import {
   reviseTournament,
   openNextLotOrFinish as openNextLot,
 } from '../../src/modules/auction/v2/auction2.engine.js';
+import { decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
 import { maxBidFor, minBidFor, noBidPenaltyFor, reserveFor } from '../../src/modules/auction/v2/auction2.rules.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
@@ -421,12 +422,39 @@ describe('auction 2.0 engine', () => {
     const [a, b, c] = state.currentLot!.eligibleSeatIds;
     state = applyBid(state, a, 5 * M, ctx);
     state = applyBid(state, b, 9 * M, ctx);
-    state = applyForfeit(state, b, ctx);
+    // Only a friendly table: elsewhere a bot plays the seat on.
+    state = applyForfeit({ ...state, origin: 'lobby' }, b, ctx);
     expect(state.phase).toBe('bidding');
     expect(state.currentLot).toMatchObject({ highestBidderSeatId: a, highestBid: 5 * M });
     expect(() => applyBid(state, b, 20 * M, ctx)).toThrow();
     state = applyBid(state, c, 6 * M, ctx);
     expect(state.currentLot!.highestBidderSeatId).toBe(c);
+  });
+
+  it('a bot plays on for a manager who leaves a ranked table, and the seat still finishes last', () => {
+    const ctx = context(11);
+    const cards = pool(30);
+    let state = openNextLotOrFinish(newMatch(ctx), cards, ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(state, a, 5 * M, ctx);
+    state = applyBid(state, b, 9 * M, ctx);
+    const budget = state.seats.find((seat) => seat.seatId === b)!.budget;
+    state = applyForfeit(state, b, ctx, true);
+    // The bid, the money and the squad are the bot's now.
+    expect(state.currentLot).toMatchObject({ highestBidderSeatId: b, highestBid: 9 * M });
+    expect(state.seats.find((seat) => seat.seatId === b)).toMatchObject({ forfeited: true, botTakeover: true, isBot: false, budget });
+    expect(toPublicAuction2MatchState(state).seats.filter((seat) => seat.botTakeover).map((seat) => seat.seatId)).toEqual([b]);
+    expect(decideAuction2Bot({ ...state, currentLot: { ...state.currentLot!, highestBidderSeatId: a } }, b).action).not.toBe('wait');
+
+    for (let steps = 0; state.phase !== 'tournament'; steps++) {
+      if (steps > 5000) throw new Error('auction did not finish');
+      state = state.phase === 'bidding' ? applyClockExpiry(state, ctx) : openNextLotOrFinish(state, cards, ctx);
+    }
+    const seat = state.seats.find((entry) => entry.seatId === b)!;
+    expect(isTeamComplete(seat.team)).toBe(true);
+    expect([state.tournament!.final.homeSeatId, state.tournament!.final.awaySeatId]).not.toContain(b);
+    const last = finishAuction2Match(state, ctx).rankings!.at(-1)!;
+    expect(last).toMatchObject({ seatId: b, forfeited: true, rank: 4 });
   });
 
   function playTable(seed: number, count = 4, friendly = false) {

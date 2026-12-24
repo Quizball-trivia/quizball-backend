@@ -10,7 +10,7 @@ import {
   AUCTION2_TOURNAMENT_TIMELINE,
 } from './auction2.constants.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
-import { emptySlotsOf, maxBidFor, minBidFor } from './auction2.rules.js';
+import { emptySlotsOf, maxBidFor, minBidFor, isVacant } from './auction2.rules.js';
 import type {
   Auction2Fixture,
   Auction2LotResolution,
@@ -75,6 +75,8 @@ export interface PublicAuction2Seat {
   maxBid: number;
   emptySlots: number;
   forfeited: boolean;
+  /** Its manager left and a bot plays the seat on. Never says so of a seat that was a bot from the start. */
+  botTakeover?: true;
   /** The manager this seat bought, and whether this match auctions managers at all. */
   manager: AuctionPlayer['manager'];
   managerNeeded: boolean;
@@ -258,6 +260,7 @@ function toPublicSeat(
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),
     forfeited: Boolean(seat.forfeited),
+    ...(seat.botTakeover ? { botTakeover: true as const } : {}),
     manager: seat.manager ?? null,
     managerNeeded: Boolean(seat.needsManager),
     formation: formation.name,
@@ -362,7 +365,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
     // Everything still to be signed, the managers included.
     lotsRemaining: state.seats
-      .filter((seat) => !seat.forfeited)
+      .filter((seat) => !isVacant(seat))
       .reduce((sum, seat) => sum + emptySlotsOf(seat), 0),
     firstLotAt: state.firstLotAt ?? null,
     tacticsEndsAt: state.phase === 'tactics' ? state.tacticsEndsAt ?? null : null,

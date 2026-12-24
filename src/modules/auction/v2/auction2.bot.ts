@@ -12,7 +12,7 @@ import {
 } from './auction2.constants.js';
 import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, deckQuota } from './auction2.packs.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf } from './auction2.positions.js';
-import { canRaise, emptySlotsOf, isLiveBidder, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
+import { canRaise, emptySlotsOf, isComputerRun, isLiveBidder, isVacant, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
 import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /**
@@ -311,7 +311,7 @@ export function botView(state: Auction2MatchState, seat: AuctionPlayer, lot: Auc
   const rated = estimate - (fits ? 0 : AUCTION2_OUT_OF_POSITION_PENALTY);
   // Behind the table in this line (the others have theirs nearly done): it has to start winning some.
   const rivalNeeds = state.seats
-    .filter((other) => other.seatId !== seat.seatId && !other.forfeited)
+    .filter((other) => other.seatId !== seat.seatId && !isVacant(other))
     .map((other) => Math.max(0, other.team.formation.required[line] - other.team.slots[line].length))
     .filter((need) => need > 0);
   const behind = rivalNeeds.length > 0 ? Math.max(0, open[line] - rivalNeeds.reduce((sum, need) => sum + need, 0) / rivalNeeds.length) : 0;
@@ -361,7 +361,7 @@ export function decideAuction2Bot(
   const lot = state.currentLot;
   if (state.phase !== 'bidding' || !lot || lot.resolution !== null) return { action: 'wait' };
   const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || !seat.isBot || !isLiveBidder(seat, lot)) return { action: 'wait' };
+  if (!seat || !isComputerRun(seat) || !isLiveBidder(seat, lot)) return { action: 'wait' };
   if (lot.highestBidderSeatId === seatId) return { action: 'wait' };
 
   const character = botCharacter(seat);

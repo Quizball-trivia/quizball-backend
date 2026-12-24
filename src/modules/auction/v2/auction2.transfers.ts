@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isComputerRun, isVacant } from './auction2.rules.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../auction.types.js';
 import type { ClubSeason, DraftPlayer, Pos, Role } from '../../draft/draft.rules.js';
@@ -178,7 +179,7 @@ export function dealTransferOffers(state: Auction2MatchState, market: TransferMa
   const offered = new Set<string>();
   const offers: Record<string, Auction2TransferOffer> = {};
   for (const seat of state.seats) {
-    if (seat.forfeited) continue;
+    if (isVacant(seat)) continue;
     const league = market.leagues[Math.floor(seededUnit(`${seed}|league|${seat.seatId}`) * market.leagues.length)];
     const club = market.spin(league.id, 'all', `${seed}|club|${seat.seatId}`, used);
     used.push(club.clubId);
@@ -269,9 +270,9 @@ export function closeTransferWindow(state: Auction2MatchState): Auction2MatchSta
   if (!window || window.deals) return state;
   const deals: Auction2TransferDeal[] = [];
   const seats = state.seats.map((seat): AuctionPlayer => {
-    if (seat.forfeited) return seat;
+    if (isVacant(seat)) return seat;
     const offer = window.offers?.[seat.seatId];
-    const choice = seat.isBot ? botTransferChoice(seat, offer) : window.choices?.[seat.seatId] ?? null;
+    const choice = isComputerRun(seat) ? botTransferChoice(seat, offer) : window.choices?.[seat.seatId] ?? null;
     if (!choice) return seat;
     let checked: ReturnType<typeof checkChoice>;
     try {

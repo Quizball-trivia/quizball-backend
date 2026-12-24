@@ -179,6 +179,11 @@ export interface AuctionPlayer {
    * below every non-forfeiter and never receive coin rewards.
    */
   forfeited?: boolean;
+  /**
+   * Auction 2.0, ranked: its manager left and a bot plays the seat on with the same squad and budget. Always set
+   * together with `forfeited`, which still ranks the seat below everyone who stayed. Public: the table is told.
+   */
+  botTakeover?: true;
 }
 
 export interface AuctionBidValidationInput {

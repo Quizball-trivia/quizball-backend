@@ -1,4 +1,5 @@
 import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
+import { isComputerRun } from '../../modules/auction/v2/auction2.rules.js';
 import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
@@ -218,7 +219,7 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   // re-plans the others, and that must not make them start thinking all over again.
   const since = Date.parse(lot.bids[lot.bids.length - 1]?.placedAt ?? lot.startedAt);
   const from = Number.isFinite(since) ? since : now.getTime();
-  await Promise.all(state.seats.filter((seat) => seat.isBot).map(async (seat) => {
+  await Promise.all(state.seats.filter(isComputerRun).map(async (seat) => {
     const decision = decideAuction2Bot(state, seat.seatId, BOT_TIMING);
     if (decision.action === 'wait') return;
     const dueAt = Math.max(now.getTime() + 20, Math.min(from + decision.delayMs, latest));

@@ -64,9 +64,15 @@ AS $$
    ORDER BY 7 DESC, 3 DESC;
 $$;
 
+-- The categories the agents fill before the others: those the team boosted.
+CREATE OR REPLACE FUNCTION harness.kick_off_first() RETURNS SETOF uuid
+LANGUAGE sql STABLE
+SET search_path = public, harness, pg_temp
+AS $$ SELECT s.category_id FROM harness.steering s WHERE s.priority = 'boost' $$;
+
 -- Kick Off's own shelves: what players can get there now, what is good enough and waits to get in, what is being made.
 -- `shortage` is what may be ordered now, not the whole gap (that is needed - pool - in_pipeline): the day's number is
--- shared out, boosted categories first, then the emptiest.
+-- shared out: the categories to fill first (kick_off_first), then the emptiest.
 CREATE OR REPLACE FUNCTION harness.kick_off_health(p_target integer, p_per_day integer, p_next text[])
 RETURNS TABLE (
   category_id uuid, slug text, views_30d bigint, pool bigint, in_pipeline bigint, needed bigint, shortage bigint,
@@ -132,12 +138,18 @@ AS $$
   ), ordered AS (
     SELECT b.category_id, sum(b.count) AS n, count(*) AS briefs FROM harness.briefs b WHERE b.mode = 'classic' AND b.status = 'open' GROUP BY 1
   ), failed AS (
-    -- A category whose questions keep failing steps back, or it would take every day's number for nothing.
-    SELECT i.category_id, count(*) AS n FROM harness.items i
-     WHERE i.mode = 'classic' AND i.stage IN ('rejected', 'escalated') AND i.created_at > now() - interval '7 days' GROUP BY 1
+    -- What was asked for in the last seven days and what came to nothing: questions turned down, and orders given up.
+    SELECT t.category_id, sum(t.bad) AS n, sum(t.asked) AS asked FROM (
+      SELECT i.category_id, count(*) FILTER (WHERE i.stage IN ('rejected', 'escalated')) AS bad, count(*) AS asked FROM harness.items i
+       WHERE i.mode = 'classic' AND i.created_at > now() - interval '7 days' GROUP BY 1
+      UNION ALL
+      SELECT b.category_id, sum(b.count), sum(b.count) FROM harness.briefs b
+       WHERE b.mode = 'classic' AND b.status = 'cancelled' AND b.source = 'health' AND b.created_at > now() - interval '7 days'
+         AND NOT EXISTS (SELECT 1 FROM harness.items i WHERE i.brief_id = b.id) GROUP BY 1
+    ) t GROUP BY 1
   ), orders AS (
-    SELECT greatest(1, coalesce((SELECT (p.value #>> '{}')::int FROM harness.policies p WHERE p.key = 'classic.brief_size' AND jsonb_typeof(p.value) = 'number'), 10)) AS size,
-           greatest(1, coalesce((SELECT (p.value #>> '{}')::int FROM harness.policies p WHERE p.key = 'classic.max_open_briefs_per_category' AND jsonb_typeof(p.value) = 'number'), 2)) AS briefs,
+    SELECT greatest(1, coalesce((SELECT floor((p.value #>> '{}')::numeric)::int FROM harness.policies p WHERE p.key = 'classic.brief_size' AND jsonb_typeof(p.value) = 'number'), 10)) AS size,
+           greatest(1, coalesce((SELECT floor((p.value #>> '{}')::numeric)::int FROM harness.policies p WHERE p.key = 'classic.max_open_briefs_per_category' AND jsonb_typeof(p.value) = 'number'), 2)) AS briefs,
            -- Without the editors' rules in the active contract nothing they write could get in: order nothing.
            CASE WHEN EXISTS (SELECT 1 FROM harness.contracts k WHERE k.mode = 'classic' AND k.active AND k.body @> '{"bar": 1}'::jsonb)
              -- Ordered and not written yet counts too.
@@ -149,7 +161,8 @@ AS $$
     SELECT c.id, c.slug, w.n AS needed, coalesce(p.n, 0) AS pool, coalesce(x.n, 0) AS pipe, coalesce(o.n, 0) AS ordered,
            w.n - coalesce(p.n, 0) - coalesce(x.n, 0) - coalesce(o.n, 0) AS gap,
            CASE WHEN coalesce(o.briefs, 0) >= (SELECT r.briefs FROM orders r) THEN 0 ELSE (SELECT r.size * r.briefs FROM orders r) - coalesce(o.n, 0) END AS room,
-           coalesce(t.priority, 'normal') AS priority, coalesce(f.n, 0) AS failed,
+           coalesce(t.priority, 'normal') AS priority, coalesce(f.n, 0) AS failed, coalesce(f.n >= 10 AND f.n * 2 > f.asked, false) AS failing,
+           w.category_id IN (SELECT harness.kick_off_first()) AS first,
            coalesce(p.e, 0) AS pe, coalesce(p.m, 0) AS pm, coalesce(p.h, 0) AS ph, coalesce(x.e, 0) AS xe, coalesce(x.m, 0) AS xm, coalesce(x.h, 0) AS xh
       FROM wanted w
       JOIN public.categories c ON c.id = w.category_id AND c.is_active
@@ -160,7 +173,8 @@ AS $$
       LEFT JOIN harness.steering t ON t.category_id = w.category_id
   ), wants AS (
     SELECT r.*, CASE WHEN r.priority = 'hold' THEN 0 ELSE greatest(0, least(r.gap, r.room)) END AS want,
-           row_number() OVER (ORDER BY (r.priority = 'boost') DESC, r.gap - r.failed DESC, md5(r.id::text || (now() AT TIME ZONE 'Asia/Tbilisi')::date::text)) AS turn
+           -- One whose questions mostly come to nothing goes last for a week, or it would take every day's number.
+           row_number() OVER (ORDER BY r.failing, r.first DESC, r.gap - r.failed DESC, md5(r.id::text || (now() AT TIME ZONE 'Asia/Tbilisi')::date::text)) AS turn
       FROM rows r
   ), shared AS (
     SELECT v.*, greatest(0, least(v.want, (SELECT r.remaining FROM orders r) - coalesce(sum(v.want) OVER (ORDER BY v.turn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))) AS share FROM wants v
@@ -213,10 +227,11 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id(), harness.kick_off_first() FROM PUBLIC;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id() TO service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id(), harness.kick_off_first() TO service_role';
+    EXECUTE 'GRANT SELECT ON public.room_pool, public.content_quality, public.content_checks, public.content_pending TO service_role';
   END IF;
 END $$;

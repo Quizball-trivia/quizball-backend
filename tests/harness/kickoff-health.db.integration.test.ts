@@ -142,6 +142,29 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     expect(await short()).toEqual({ [THIN]: 20 });
   });
 
+  it('counts an order given up as failed, and one that a person called off not', async () => {
+    await follow({ target: 50, per_day: 20 });
+    await brief(EMPTY, 10);
+    await sql`UPDATE harness.briefs SET status = 'cancelled', source = 'request'`;
+    expect(await short()).toEqual({ [EMPTY]: 20 });
+    await sql`UPDATE harness.briefs SET source = 'health'`;
+    expect(await short()).toEqual({ [THIN]: 20 });
+  });
+
+  it('puts a category last for a week when most of what it is asked for fails, boosted or not', async () => {
+    await follow({ target: 50, per_day: 10 });
+    await sql`INSERT INTO harness.steering (category_id, priority) VALUES (${EMPTY}::uuid, 'boost')`;
+    for (let i = 0; i < 9; i += 1) await item(EMPTY, { stage: 'rejected' });
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+    await item(EMPTY, { stage: 'rejected' });
+    expect(await short()).toEqual({ [THIN]: 10 });
+    // Most of them went well after all.
+    for (let i = 0; i < 12; i += 1) await item(EMPTY, { stage: 'live' });
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+    await sql`UPDATE harness.items SET created_at = now() - interval '8 days'`;
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+  });
+
   it('orders nothing while the rules in use would not let a question in', async () => {
     await rules(900);
     await follow({ target: 50 });

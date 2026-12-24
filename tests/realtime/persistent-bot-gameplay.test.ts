@@ -353,8 +353,8 @@ describe('sampleAnswerTimeMs follows the human timing priors', () => {
 // Label-based ACCURACY prior. Without fresh question_stats the accuracy backoff
 // lands on category_type/type/global, so every question in a category looked
 // equally hard to the bot and its correctness ignored the difficulty label.
-// Prod (ranked, humans, normal phase, 7d to 2026-09-17): easy 70.2% correct,
-// medium 53.7%, hard 42.0%. When the accuracy scope is NOT 'question' the
+// Prod (humans, tags of 2026-12-24): easy 74.2% correct, medium 56.9%,
+// hard 38.9%. When the accuracy scope is NOT 'question' the
 // label prior replaces the backed-off accuracy before the difficulty link.
 describe('decideMcq accuracy prior by difficulty label', () => {
   const GLOBAL_ACC = 0.60;

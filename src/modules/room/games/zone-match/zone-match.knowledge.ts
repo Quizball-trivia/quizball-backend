@@ -30,8 +30,8 @@ const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x
 const logit = (p: number) => Math.log(p / (1 - p));
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
-/** Right answers the crowd gives to a question nobody has rated, by its label (people in Kick Off, production 2026-12-22). */
-const LABEL_RIGHT: Record<string, number> = { easy: 0.66, medium: 0.46, hard: 0.39 };
+/** Right answers the crowd gives to a question nobody has rated, by its label (people in Kick Off, production, tags of 2026-12-24). */
+const LABEL_RIGHT: Record<string, number> = { easy: 0.73, medium: 0.52, hard: 0.32 };
 const DEFAULT_GUESS = { error: 0.2, bias: 0 };
 /** Somebody who doesn't know still lands on the right option this often. */
 const LUCK = 0.2;

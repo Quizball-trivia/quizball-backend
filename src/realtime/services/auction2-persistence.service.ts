@@ -4,6 +4,7 @@ import { isTeamComplete } from '../../modules/auction/auction-rules.js';
 import { toPublicAuction2MatchState } from '../../modules/auction/v2/auction2.public.js';
 import { auction2StateStore } from '../../modules/auction/v2/auction2-state.store.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
+import { auction2RecordService } from '../../modules/auction/v2/auction2.record.js';
 import { matchPlayersRepo } from '../../modules/matches/match-players.repo.js';
 import { matchesRepo } from '../../modules/matches/matches.repo.js';
 import { matchesService } from '../../modules/matches/matches.service.js';
@@ -148,6 +149,8 @@ async function saveAndPay(state: Auction2MatchState, rankings: NonNullable<Aucti
       })), tx);
     },
   });
+
+  if (origin === 'queue') await auction2RecordService.forget(rows.filter((row) => !row.ranking.isBot).map((row) => row.userId));
 
   const waitingUserIds: string[] = [];
   const payout = await matchesRepo.payAuctionRewardsOnce(state.matchId, async (tx): Promise<Payout> => {

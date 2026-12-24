@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../auction.types.js';
 import type { ClubSeason, DraftPlayer, Pos, Role } from '../../draft/draft.rules.js';
-import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2FormatOf, auction2TransferMatchday } from './auction2.constants.js';
+import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2FormatOf, auction2TimelineOf, auction2TransferMatchday } from './auction2.constants.js';
 import { isAuction2Position, positionInLine, slotPenalty, type Auction2Position } from './auction2.positions.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
@@ -112,7 +112,7 @@ export function transferWindowOpen(state: Auction2MatchState, nowMs: number): bo
   // The window is the talk after its matchday: it is open only while that talk is the next one to close.
   const closed = state.tournamentRevisions ?? 0;
   if (closed !== window.matchday - 1) return false;
-  const { opensMs, closesMs } = auction2ChangeWindowMs(window.matchday, window.matchday);
+  const { opensMs, closesMs } = auction2ChangeWindowMs(window.matchday, window.matchday, auction2TimelineOf(state));
   const started = Date.parse(state.tournamentStartedAt);
   return nowMs >= started + opensMs && nowMs < started + closesMs;
 }

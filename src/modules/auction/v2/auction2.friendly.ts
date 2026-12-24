@@ -20,6 +20,8 @@ export const auction2FriendlyOptionsSchema = z.object({
   clock: oneOf(AUCTION2_FRIENDLY_CLOCKS_S).optional(),
   /** Whether managers are auctioned after the players. */
   managers: z.boolean().optional(),
+  /** One silent auction in the match, as ranked always has. Off unless the host turns it on (owner 2026-12-25). */
+  silent: z.boolean().optional(),
   /** The league once or home and away. Absent: the default for the table's size (home and away up to six). */
   rounds: z.union([z.literal(1), z.literal(2)]).optional(),
   /** After the league: semi-finals (four or more players) or straight to the final. Absent: semi-finals for five or six. */
@@ -30,7 +32,7 @@ export type Auction2FriendlyOptions = z.infer<typeof auction2FriendlyOptionsSche
 
 /** The table a room's stored options describe. Options that no longer parse (an older shape) play as the defaults. */
 export function auction2FriendlyTableOf(options: unknown): {
-  packSlug: string | null; startingBudget: number; bidClockMs: number; managers: boolean;
+  packSlug: string | null; startingBudget: number; bidClockMs: number; managers: boolean; silentAuction: boolean;
   /** Only what the host chose; the rest is the default for the table's size when the match starts. */
   format: { rounds?: 1 | 2; semis?: boolean };
 } {
@@ -41,6 +43,7 @@ export function auction2FriendlyTableOf(options: unknown): {
     startingBudget: chosen.budget ? chosen.budget * 1_000_000 : AUCTION2_STARTING_BUDGET,
     bidClockMs: chosen.clock ? chosen.clock * 1000 : AUCTION2_BID_CLOCK_MS,
     managers: chosen.managers ?? true,
+    silentAuction: chosen.silent ?? false,
     format: {
       ...(chosen.rounds ? { rounds: chosen.rounds } : {}),
       ...(chosen.knockout ? { semis: chosen.knockout === 'semis' } : {}),

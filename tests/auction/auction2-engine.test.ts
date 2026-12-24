@@ -770,10 +770,10 @@ describe('auction 2.0 engine', () => {
       expect(window).toBe(3);
       for (let matchday = 1; matchday <= 6; matchday++) {
         const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, window);
-        // Each talk follows its matchday's table and lasts seven seconds (the window longer); the earlier talks have pushed it back.
+        // Each talk follows its matchday's table and lasts ten seconds (the window longer); the earlier talks have pushed it back.
         const extra = window !== null && matchday > window ? t.transferMs - t.changeMs : 0;
         expect(opensMs).toBe(t.introMs + matchday * (t.matchdayMs + t.tableMs) + (matchday - 1) * t.changeMs + extra);
-        expect(closesMs - opensMs).toBe(matchday === window ? t.transferMs : 7000);
+        expect(closesMs - opensMs).toBe(matchday === window ? t.transferMs : 10_000);
         expect(changeWindowOpen(state, started + opensMs - 1)).toBe(false);
         expect(changeWindowOpen(state, started + opensMs)).toBe(true);
         expect(changeWindowOpen(state, started + closesMs)).toBe(false);

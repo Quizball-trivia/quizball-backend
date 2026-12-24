@@ -36,6 +36,18 @@ describe('rounds of past days for friend duels', () => {
     ]);
   });
 
+  it('a round that waits for a language, or was called weak, keeps no complete one out', async () => {
+    const { el: _, ...eleven } = all('clue 4');
+    const lacks = who('Berko Tarn', { clues: who('x').clues.map((c, i) => (i === 4 ? { ...c, text: eleven } : c)) });
+    const rounds = await pastRounds('pistas', [day('2026-10-04', [lacks]), day('2026-10-03', [who('Berko Tarn')]), day('2026-10-02', [who('Kelvo Umbrio')])],
+      [{ itemId: 'd20260901-1', fingerprint: '', payload: { answer: who('Kelvo Umbrio').answer }, counts: false }]);
+    expect(rounds.map((r) => r.held)).toEqual(['language', null, null]);
+  });
+
+  it('a day with a hole in it still gives its other rounds', async () => {
+    expect((await pastRounds('buscaminas', [day('2026-10-04', { rounds: [null, mines('Alpha')] }, { r1: twelve })], [])).map((r) => r.itemId)).toEqual(['d20261004-2']);
+  });
+
   it('knows the same claim, whatever its footballers', async () => {
     const rounds = await pastRounds('buscaminas', [day('2026-10-04', { rounds: [mines('Alpha')] }, { r1: twelve }), day('2026-10-03', { rounds: [mines('Alpha'), { ...mines('Beta'), id: 'r2' }] }, { r1: twelve, r2: twelve })], []);
     expect(rounds.map((r) => r.held)).toEqual([null, 'repeat', null]);

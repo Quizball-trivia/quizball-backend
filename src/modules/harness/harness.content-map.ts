@@ -43,7 +43,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
   tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead (off until its switch is turned on)', shares: ['Tenable rooms', 'the footballer data'] },
-  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person', shares: ['Darts 501 rooms'] },
+  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person. Friends and online play a set of their own; HQ adds the boards of days played more than a month ago that the Quality Reader calls good (off until its switch is turned on)', shares: ['Darts 501 rooms'] },
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
@@ -281,7 +281,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
       const goal = (g: J): DaySection => {
         const minute = obj(g.minute);
         const added = Number(minute.added) > 0 ? `+${str(minute.added)}` : '';
-        return { title: `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}`, lines: [`Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`] };
+        return { title: `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}`, lines: clean([
+          `Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`,
+          // The player sees both: who scored twice is told apart by them.
+          Array.isArray(g.scoreAfter) && Array.isArray(g.score) ? `It made it ${arr(g.scoreAfter).map(str).join('–')}, the match ended ${arr(g.score).map(str).join('–')}` : '',
+        ]) };
       };
       return { languages: langs(obj(goals[0]?.scorer).name), sections: goals.map(goal) };
     },

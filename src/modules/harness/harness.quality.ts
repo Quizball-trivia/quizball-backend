@@ -25,6 +25,8 @@ export interface GameQuality {
 
 const AGENT = 'quality-reader';
 const AT_ONCE = 20;
+/** Of them, at most this many that wait for the word to get into a game: what is in it is read again too. */
+const WAITING = 15;
 /** What was read stays read this long, unless its text changes. */
 const AGAIN_DAYS = 180;
 /** A part of a game that had nothing new to read, or could not be read, is left alone this long. */
@@ -91,12 +93,21 @@ export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, leve
 
 /** What is new comes first, then pages at random: every page has the same chance, and a big bank is never read to the end. */
 async function unread(place: ReadPlace): Promise<ShelfItem[]> {
+  const waiting = await waitingItems(place);
+  if (waiting.length === 0) return unreadLive(place);
+  const ids = new Set(waiting.map((i) => i.id));
+  return [...waiting, ...(await unreadLive(place)).filter((i) => !ids.has(i.id))].slice(0, AT_ONCE);
+}
+
+/** What comes from a past day gets into friends' games by the reader's word, so most of a reading is for it. */
+async function waitingItems(place: ReadPlace): Promise<ShelfItem[]> {
+  const ids = place.shelf === 'duel' && place.group ? await (await import('./harness.duel-days.js')).duelDays.unread(place.group, WAITING)
+    : place.shelf === 'room' && place.game === 'darts501' ? await (await import('./harness.room-days.js')).roomDays.unread(WAITING) : [];
+  return ids.length > 0 ? (await SHELVES[place.shelf].items(place.game, { page: 0, ids })).items : [];
+}
+
+async function unreadLive(place: ReadPlace): Promise<ShelfItem[]> {
   const def: ShelfDef = SHELVES[place.shelf];
-  // Rounds of past days get into duels by the reader's word, so they come before what is asked already.
-  if (place.shelf === 'duel' && place.group) {
-    const ids = await (await import('./harness.duel-days.js')).duelDays.unread(place.group, AT_ONCE);
-    if (ids.length > 0) return (await def.items(place.game, { page: 0, ids })).items;
-  }
   const groups = (await def.groups(place.game)).filter((g) => g.live > 0 && (!place.group || g.key === place.group));
   if (groups.length === 0) return [];
   const byDay = place.shelf === 'days' || place.shelf === 'show';
@@ -169,11 +180,12 @@ export const qualityReader = {
   /**
    * What was called weak or untrue and has been corrected since: that word was about words nobody is asked any more, so
    * it goes, and the question is new to the reader. (A good one that changed is found when its page is read.)
+   * Rounds that wait to get into friends' games are out of them, and are looked at all the same.
    */
   async dropOld(): Promise<number> {
     let dropped = 0;
     const rows = await sql<Array<{ game: string; shelf: ShelfKey; item_id: string; title: string; lines: ShelfItem['lines']; read_at: string }>>`
-      SELECT game, shelf, item_id, title, lines, read_at::text AS read_at FROM harness.quality_readings WHERE NOT gone AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
+      SELECT game, shelf, item_id, title, lines, read_at::text AS read_at FROM harness.quality_readings WHERE (NOT gone OR shelf IN ('duel', 'room')) AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
     for (let i = 0; i < rows.length;) {
       const { game, shelf } = rows[i]!;
       const part = rows.slice(i, i + SHELF_PAGE).filter((r) => r.game === game && r.shelf === shelf);

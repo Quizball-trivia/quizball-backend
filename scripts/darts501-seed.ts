@@ -19,7 +19,6 @@
  * Prints counts only, never a footballer or a number.
  */
 import 'dotenv/config';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
@@ -29,7 +28,7 @@ import { categoryProblems, d501CategorySchema, finishWithin, FINISH_DARTS, unrea
 import { CONTENT_START, darts501Calendar } from '../src/modules/darts501-daily/darts501-daily.days.js';
 import { addDays, releaseDay } from '../src/modules/daily/daily.calendar.js';
 import { tenableDirectories } from '../src/modules/tenable/tenable.directories.js';
-import { batchRefusal, keysOf, topicProblem, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
+import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
 
@@ -42,7 +41,6 @@ const daysSchema = z.object({ days: z.array(z.object({ day: z.string().regex(/^\
 const cardsSchema = z.object({ cards: z.array(z.object({ category_id: z.string().min(1).max(80), card: z.unknown() }).strict()).min(1).max(2_000) }).strict();
 const poolSchema = z.object({ items: z.array(z.object({ item_id: z.string().min(1).max(64), difficulty: z.enum(['easy', 'medium', 'hard']), category: z.unknown() }).strict()).min(1).max(2_000) }).strict();
 
-const versionOf = (value: unknown) => (parseInt(createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;
 
 function parseArgs(argv: string[]) {
   const args: { coverage?: string; coverageId?: string; days?: string; pool?: string; cards?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };

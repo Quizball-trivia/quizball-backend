@@ -3,7 +3,7 @@ import '../setup.js';
 
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
-const { startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
+const { judgedByArrival, startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 const { roomEngineFor } = await import('../../src/modules/room/room.registry.js');
 const { LATE_ANSWER_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
 type ZoneMatchState = import('../../src/modules/room/games/zone-match/zone-match.engine.js').ZoneMatchState;
@@ -154,13 +154,16 @@ describe('an answer that reached the server in time while the server was slow', 
     expect(open === 'mcq' ? match.mcq!.answeredAt.player : match.numeric!.guesses.player.lockedAtMs).toBe(START + r.now());
   });
 
-  it('any other move is judged when the server gets to it', async () => {
-    const r = room(nextId());
-    r.pass(3_000);
-    const receivedAt = r.received();
-    r.pass(2_000);
-    await r.send('a', receivedAt, { type: 'card', duel: 1, card: null });
-    expect(r.state().lastMoveAt?.[0] ?? START).not.toBe(START + 3_000);
+  it('only answers and guesses, and only in the question they were given to', () => {
+    const mcq = room(nextId()).state();
+    const numeric = room(nextId(), 'numeric').state();
+    expect(judgedByArrival(mcq, { type: 'answer', key: 1, index: 0 }, START + 2_000)).toBe(true);
+    expect(judgedByArrival(mcq, { type: 'answer', key: 1, index: 0 }, START + 1_999)).toBe(false);
+    expect(judgedByArrival(numeric, { type: 'guess', key: 1, value: 3 }, START)).toBe(true);
+    expect(judgedByArrival(numeric, { type: 'guess', key: 1, value: 3 }, START - 1)).toBe(false);
+    for (const command of [{ type: 'ban', categoryId: 'cat1' }, { type: 'category', round: 0, categoryId: 'cat1' }, { type: 'card', duel: 1, card: null }, { type: 'home', duel: 1, categoryId: 'cat1' }] as const) {
+      expect(judgedByArrival(mcq, command, START + 5_000), command.type).toBe(false);
+    }
   });
 });
 

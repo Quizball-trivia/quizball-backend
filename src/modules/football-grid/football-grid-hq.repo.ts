@@ -18,7 +18,7 @@ export interface HqGridRefusal { playerId: string; player: string; lacksId: stri
 export interface HqGridShortName { typed: string; player: string; times: number }
 
 /** Switches in force: the latest event of a board or release that has not expired (as the board picker reads them). */
-const SWITCHED_OFF = `
+export const SWITCHED_OFF = `
   SELECT release_id, board_id, reason FROM (
     SELECT DISTINCT ON (release_id, board_id) release_id, board_id, action, reason
       FROM football_grid_content_quarantines WHERE expires_at IS NULL OR expires_at > now()

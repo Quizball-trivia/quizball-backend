@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { authMiddleware } from './middleware/auth.js';
 import { requireRole } from './middleware/require-role.js';
 import { campaignAgentAuth } from './middleware/campaign-agent-auth.js';
+import { makerMachineAuth } from './middleware/maker-machine-auth.js';
 import { requireOpsToken } from '../modules/ops/ops.controller.js';
 
 function keepRawBody(req: IncomingMessage, _res: unknown, buf: Buffer): void {
@@ -12,7 +13,7 @@ function keepRawBody(req: IncomingMessage, _res: unknown, buf: Buffer): void {
 const adminOnly = [authMiddleware, requireRole('admin')];
 
 /**
- * The only routes allowed a body above the app-wide 1 MB, or given the raw body. Each runs its own caller check
+ * The only routes with a body limit of their own (most above the app-wide 1 MB), or given the raw body. Each runs its own caller check
  * before its parser, so a large body is only read for a caller the route would accept. Mounted before the app-wide
  * parsers, which then skip the already-parsed body.
  */
@@ -34,6 +35,10 @@ export function mountRouteBodyParsers(app: Express): void {
   app.post('/api/v1/admin/campaign-quizzes', ...adminOnly, campaignPage);
   app.put('/api/v1/admin/campaign-quizzes/:slug', ...adminOnly, campaignPage);
   app.post(['/api/v1/agent/campaign-quizzes/validate', '/api/v1/agent/campaign-quizzes/commit'], campaignAgentAuth, campaignPage);
+
+  // The football database's nightly copy comes in parts of about 200 KB, and the biggest club alone is 280 KB: parsing
+  // one must not hold up games.
+  app.post(['/api/v1/agent/makers/sync', '/api/v1/agent/makers/football', '/api/v1/agent/makers/refused'], makerMachineAuth, express.json({ limit: '512kb' }));
 
   // Up to 200 generated cards, each with its PNG as a data URL the schema does not bound: kept at the old ceiling.
   app.post('/api/v1/questions/image-mcq/save-drafts', ...adminOnly, express.json({ limit: '500mb' }));

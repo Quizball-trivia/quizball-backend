@@ -14,6 +14,7 @@ import {
   type GridDifficultySample,
 } from './football-grid-difficulty.js';
 import type { FootballGridDifficulty } from './football-grid.types.js';
+import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 
 const WRITE_BATCH = 500;
 const RECOMPUTE_STATEMENT_TIMEOUT = '120s';
@@ -338,8 +339,12 @@ export const footballGridDifficultyService = {
   startNightly(): void {
     if (nightlyStartupTimer || nightlyIntervalTimer) return;
     const tick = (): void => {
-      void this.runNightly().catch((error: unknown) => {
+      if (!makerIsOn('ttt-difficulty')) return;
+      void this.runNightly().then((did) => {
+        if (did === 'done') makerRan('ttt-difficulty', 'ok', 'Every board scored');
+      }).catch((error: unknown) => {
         logger.warn({ error }, 'Football Grid board difficulty check failed');
+        makerRan('ttt-difficulty', 'failed', 'The scoring stopped on an error');
       });
     };
     nightlyStartupTimer = setTimeout(() => {

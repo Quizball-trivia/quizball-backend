@@ -156,7 +156,7 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       sql: db.sql as never, take: async () => true, takeIn: hq().learned, now: () => NOW,
       search: vi.fn(async (_question: unknown, text: string) => ({ name: said[text][0], verdict: said[text][1], rarity: 4, source: 'https://example.test/proof' })),
     };
-    expect(await learn(deps)).toEqual({ looked: 4, answers: 1, spellings: 1, settled: 1, disputed: 1 });
+    expect(await learn(deps)).toEqual({ looked: 4, answers: 1, spellings: 1, settled: 1, disputed: 1, spent: false });
     // Not again the same day, by this server or another.
     expect(await learn(deps)).toMatchObject({ looked: 0 });
     const question = await hq().question('league-0');

@@ -8,7 +8,7 @@ import {
   careerOver, careers, clubCore, clubNames, countryOf, FINALS, managerSpells, mayChange, mentions, portraitUrl, refName, rulesOut, TRANSFERS, withoutNamesakes, type Career, type Spell,
 } from './harness.days.careers.js';
 import {
-  answerSet, breathe, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type Lang, type MadeDay, type Text12,
+  answerSet, breathe, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
@@ -340,7 +340,14 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
   return out;
 }
 
+/** A board is one puzzle: its groups are only good or bad together. */
+const boardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<JudgedItem[][]> => rows.map((r) => {
+  const { board } = dayBoardSchema.parse(r.content);
+  const names = new Map(board.tiles.map((t) => [t.id, t.name.en]));
+  return [{ key: board.id, text: board.groups.map((g) => `${g.link.en}: ${g.members.map((m) => names.get(m)).join(', ')}`).join(' || ') }];
+});
+
 export const CONEXIONES: DayMaker = {
-  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rows: conexionesRows,
+  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rows: conexionesRows, items: boardItems,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
 };

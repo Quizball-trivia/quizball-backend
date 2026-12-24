@@ -9,6 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
+import { judgedDays } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
@@ -35,6 +36,8 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 //   dato-falso     ten footballers, each with four true claims and one his career rules out (harness.days.oddone.ts)
 //   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
 //   buscaminas     twenty claims, each with twelve footballers it is true of and four mines (harness.days.mines.ts)
+//
+// Before a day made from the facts is stored, an AI editor reads it (harness.days.judge.ts).
 //
 // A stored day is never touched: only days that have no row are added, so a day someone has played stays as it is.
 
@@ -115,8 +118,6 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
   if (game === 'grid-daily') return buildGridDays(by, now);
   const def = DRAWN_GAMES[game];
   const maker = makerOf(game);
-  // A maker that ran out of good days today is not asked again before tomorrow: each try reads the facts.
-  if (maker && by === SCHEDULE && ranOut.get(game) === releaseDay(now)) return [];
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await tx`SET LOCAL lock_timeout = '5s'`;
@@ -142,11 +143,17 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     if (maker) {
       payload = maker.column;
       const round = days.slice(0, DAYS_PER_ROUND);
-      rows = await maker.rows(tx, round, releaseDay(now));
-      if (rows.length < round.length) {
-        ranOut.set(game, releaseDay(now));
-        logger.warn({ game, made: rows.length, wanted: round.length }, 'Not enough good content left to make every missing day');
-      }
+      const make = async (avoid?: ReadonlySet<string>): Promise<MadeDay[]> => {
+        // A maker that ran out of good days today is not asked again before tomorrow: each try reads the facts.
+        if (by === SCHEDULE && ranOut.get(game) === releaseDay(now)) return [];
+        const made = await maker.rows(tx, round, releaseDay(now), undefined, avoid);
+        if (made.length < round.length) {
+          ranOut.set(game, releaseDay(now));
+          logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
+        }
+        return made;
+      };
+      rows = (await policy(tx, `days.${game}.judge`)) === false ? await make() : await judgedDays(tx, game, maker, days, releaseDay(now), make);
     } else if (game === 'name-chain') {
       payload = 'chain';
       // New days are judged by the footballers the newest stored day uses, if that release is still here; a game

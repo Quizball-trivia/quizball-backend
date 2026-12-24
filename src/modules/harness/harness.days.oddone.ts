@@ -9,7 +9,7 @@ import {
   careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mentions, portraitUrl, rulesOut, TRANSFERS, type Career, withoutNamesakes,
 } from './harness.days.careers.js';
 import {
-  answerSet, breathe, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type Lang, type MadeDay, type Text12,
+  answerSet, breathe, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
@@ -96,6 +96,8 @@ export interface Universe {
   squads: ReadonlyMap<string, ReadonlySet<string>>;
   /** Footballers by the decade they were born in. */
   decades: ReadonlyArray<ReadonlySet<string>>;
+  /** Cards that were turned down before: a footballer and a kind of claim. */
+  avoid?: ReadonlySet<string>;
 }
 
 const BIG_COUNTRIES = new Set(LEAGUES.values());
@@ -204,7 +206,7 @@ function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<str
       .map((k) => ({ k, at: random() ** (1 / left[k]) })).sort((a, b) => b.at - a.at).map((x) => x.k);
     for (const kind of kinds) {
       for (const p of order) {
-        if (p.fame < low || p.fame >= high || used.has(p.id)) continue;
+        if (p.fame < low || p.fame >= high || used.has(p.id) || u.avoid?.has(cardKey(p.id, kind))) continue;
         const career = careerOf.get(p.id)!;
         const name = dfPlayerKeys({ player: { id: p.id, name: career.name ?? { en: p.name }, portrait: null } } as never).name;
         const whos = [`id:${p.id}`, `id:${p.pid}`, `name:${name}`];
@@ -266,7 +268,7 @@ export function topicsOf(lists: readonly Clue[], known: ReadonlyArray<{ kind: st
 const READ_FIRST = 260;
 const READ_MORE = 60;
 
-export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<MadeDay[]> {
+export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const shown = (await tx<Array<{ day: string; kind: string; id: string; name: unknown; fake: string; art: DfArt }>>`
     SELECT d.day::text AS day, c->>'category' AS kind, c->'player'->>'id' AS id, c->'player'->'name' AS name,
            c->'options'->(c->>'fake')::int->'label'->>'en' AS fake, c->'options'->(c->>'fake')::int->'art' AS art
@@ -291,7 +293,7 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
   const free = people.filter((p) => !inRooms.has(`id:${p.id}`) && !inRooms.has(`id:${p.pid}`) && !inRooms.has(`name:${dfPlayerKeys({ player: { id: p.id, name: { en: p.name }, portrait: null } } as never).name}`)
     && (Object.keys(topics) as Kind[]).some((k) => count(k, p.id) >= 4));
   const u: Universe = {
-    people: free, topics,
+    people: free, topics, avoid,
     squads: new Map(lists.filter((c) => c.family === 'trophy_award' && c.how !== 'winning-campaign-appearance').map((c) => [c.ref, c.players])),
     decades: lists.filter((c) => c.ref.startsWith('wildcard:born-')).map((c) => c.players),
   };
@@ -320,6 +322,12 @@ async function writeLedger(tx: Db, row: MadeDay): Promise<void> {
     ON CONFLICT DO NOTHING`;
 }
 
+const cardKey = (id: string, kind: string): string => `${id}|${kind}`;
+const cardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<JudgedItem[][]> => rows.map((r) => dayCardsSchema.parse(r.content).cards.map((c) => ({
+  key: cardKey(c.player.id, c.category),
+  text: `[${c.category}, ${c.difficulty}] ${c.player.name.en} | ${c.options.map((o, i) => `${i === c.fake ? '*' : ''}${o.label.en}`).join(' / ')}`,
+})));
+
 export const DATO_FALSO: DayMaker = {
-  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rows: datoFalsoRows, stored: writeLedger,
+  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rows: datoFalsoRows, items: cardItems, stored: writeLedger,
 };

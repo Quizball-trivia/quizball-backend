@@ -16,6 +16,9 @@ export interface MadeDay {
   apart?: Record<string, object>;
 }
 
+/** One puzzle of a day. `key`: what identifies it when a later day is made. */
+export interface JudgedItem { key: string; text: string }
+
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
   label: string;
@@ -26,8 +29,14 @@ export interface DayMaker {
   calendar: { LAST_DAY: string };
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
-  /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. */
-  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number): Promise<MadeDay[]>;
+  /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. */
+  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number, avoid?: ReadonlySet<string>): Promise<MadeDay[]>;
+  /** Each day puzzle by puzzle, as the Day Judge reads it (harness.days.judge.ts). */
+  items(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>): Promise<JudgedItem[][]>;
+  /** The column its answers are kept in, when that is not `column`. */
+  apart?: string;
+  /** Faults of one dealing, which say nothing against the puzzle itself: it may come back with other footballers. */
+  dealt?: readonly string[];
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
 }

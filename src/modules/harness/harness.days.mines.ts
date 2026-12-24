@@ -9,7 +9,7 @@ import {
   careerOver, careers, clubNames, countryOf, countryOfName, FINALS, LEAGUES, managerSpells, mayChange, mentions, refName, rulesOut, TRANSFERS, withoutNamesakes, type Career,
 } from './harness.days.careers.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
-import { answerSet, breathe, clues, daysApart, foldText, mergeClubs, newestRelease, seeded, text12, type Clue, type DayMaker, type Footballer, type MadeDay, type Text12 } from './harness.days.facts.js';
+import { answerSet, breathe, clues, daysApart, foldText, mergeClubs, newestRelease, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type MadeDay, type Text12 } from './harness.days.facts.js';
 
 // Minesweeper days, made by HQ. A round is a claim and sixteen cards: twelve footballers it is true of, four it is not.
 //
@@ -268,7 +268,7 @@ export function minesweeperDay(day: string, claims: readonly Claim[], cards: rea
 /** The days a person loaded are the first ones; claims are taken from these. */
 const LOADED_DAYS = 200;
 
-export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<MadeDay[]> {
+export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const rounds = await tx<Array<{ prompt: unknown; yes: string[] | null; no: string[] | null }>>`
     WITH loaded AS MATERIALIZED (
       SELECT x.r->'prompt' AS prompt, x.r->'cards' AS cards, d.answers->(x.r->>'id') AS answers
@@ -312,7 +312,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   for (const day of days) {
     // What can change until the day decides which claims are certain; most days share the answer.
     const window = `${mayChange(today, day, TRANSFERS)}|${mayChange(today, day, FINALS)}`;
-    const claims = certain.get(window) ?? claimsOf(today, day, cards, asked, lists, links).filter((c) => !duels.has(roundKey(c.text)));
+    const claims = certain.get(window) ?? claimsOf(today, day, cards, asked, lists, links).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
     await breathe();
     const made = minesweeperDay(day, claims, cards, shown, seedOf());
@@ -325,6 +325,13 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   return out;
 }
 
+interface StoredRound { id: string; difficulty: string; prompt: Text12; cards: Array<{ id: string; name: string }> }
+const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?: Record<string, object> }>): Promise<JudgedItem[][]> => rows.map((r) => (r.content as { rounds: StoredRound[] }).rounds.map((x) => {
+  const fits = new Set((r.apart?.answers as Record<string, string[]> | undefined)?.[x.id] ?? []);
+  const names = (fit: boolean) => x.cards.filter((c) => fits.has(c.id) === fit).map((c) => c.name).join(', ');
+  return { key: x.prompt.en, text: `[${x.difficulty}] ${x.prompt.en} | fit: ${names(true)} | mines: ${names(false)}` };
+}));
+
 export const BUSCAMINAS: DayMaker = {
-  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rows: buscaminasRows,
+  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rows: buscaminasRows, items: roundItems, apart: 'answers', dealt: ['mines stand out'],
 };

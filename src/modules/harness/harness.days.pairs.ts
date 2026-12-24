@@ -3,7 +3,7 @@ import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
-import { answerSet, breathe, clues, daysApart, foldText, footballers, mergeClubs, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type Text12 } from './harness.days.facts.js';
+import { answerSet, breathe, clues, daysApart, foldText, footballers, mergeClubs, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
 // for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
@@ -180,7 +180,7 @@ async function reviewed(tx: Db, release: string, clubs: readonly string[]): Prom
 export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
 
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
-export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<PairsRow[]> {
+export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<PairsRow[]> {
   const { shown, rooms, clubs: stored, release } = await used(tx);
   // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
   const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;
@@ -191,7 +191,7 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   const idOf = new Map(people.map((p) => [p.pid, p.id]));
   const fame = new Map(people.map((p) => [p.pid, p.fame]));
   const clubs = pairClubs((await clues(tx, version, ['club'], people)).map((c) => ({ ...c, players: new Set([...c.players].map((id) => pidOf.get(id)!)) })), stored);
-  const options = pairOptions(clubs, fame);
+  const options = pairOptions(clubs, fame).filter((o) => !avoid.has(o.key));
   const chosen: Array<{ day: string; picked: PairOption[]; seed: number }> = [];
   for (const day of days) {
     const seed = seedOf();
@@ -226,6 +226,17 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   return chosen.map((c) => pairsDay(c.day, release, c.picked, counts, c.seed));
 }
 
+const NAMES_SHOWN = 6;
+async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<JudgedItem[][]> {
+  const packs = rows.map((r) => sharedPlayerPackSchema.parse(r.content));
+  const names = new Map((await tx<Array<{ pid: string; name: string }>>`
+    SELECT DISTINCT ON (pid) pid, name FROM wordgame_players WHERE pid = ANY(${tx.array([...new Set(packs.flatMap((p) => p.pairs.flatMap((x) => x.accepted.slice(0, NAMES_SHOWN))))])}::text[]) ORDER BY pid, release_id DESC`).map((r) => [r.pid, r.name]));
+  return packs.map((p) => p.pairs.map((x) => ({
+    key: clubPairKey(x.a.key, x.b.key),
+    text: `${x.a.label.en} + ${x.b.label.en} | ${x.accepted.length} count; best known: ${x.accepted.slice(0, NAMES_SHOWN).flatMap((id) => names.get(id) ?? []).join(', ')}`,
+  })));
+}
+
 export const SHARED_PLAYER: DayMaker = {
-  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rows: sharedPlayerRows,
+  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rows: sharedPlayerRows, items: pairItems,
 };

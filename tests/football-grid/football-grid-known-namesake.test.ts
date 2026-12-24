@@ -11,9 +11,15 @@ const names: Record<string, FootballGridPlayerNameRecord> = {
   mono: { playerId: 'mono', nameEn: 'Pelro', nameKa: null },
   monoUnknown: { playerId: 'monoUnknown', nameEn: 'Pelro', nameKa: null },
   long: { playerId: 'long', nameEn: 'Joam Pelro', nameKa: null },
+  monoStar: { playerId: 'monoStar', nameEn: 'Pelro', nameKa: null },
+  longer: { playerId: 'longer', nameEn: 'Karel Joam Pelro', nameKa: null },
+  first: { playerId: 'first', nameEn: 'Vanek Dorovich', nameKa: null, nameRu: 'Ванек Дорович' },
+  middle: { playerId: 'middle', nameEn: 'Vanek Petrovich', nameKa: null, nameRu: 'Ванек Петрович' },
 };
-const renown = new Map([['son', 3], ['father', 60], ['mono', LITTLE_KNOWN + 1], ['monoUnknown', LITTLE_KNOWN], ['long', 40]]);
-const spellings: Array<[string, string]> = [['son', 'Velmor'], ['father', 'Velmor'], ['son', 'ველმორი'], ['father', 'ველმორი'], ['long', 'Pelro']];
+const renown = new Map([['son', 3], ['father', 60], ['mono', LITTLE_KNOWN + 1], ['monoUnknown', LITTLE_KNOWN], ['long', 40], ['monoStar', 60],
+  ['longer', 70], ['first', 5], ['middle', 30]]);
+const spellings: Array<[string, string]> = [['son', 'Velmor'], ['father', 'Velmor'], ['son', 'ველმორი'], ['father', 'ველმორი'], ['long', 'Pelro'],
+  ['longer', 'Joam Pelro']];
 const alias = ([playerId, text]: [string, string]): FootballGridAliasRecord => ({
   id: `x:${playerId}`, playerId, alias: text, normalizedAlias: normalizeFootballGridAnswer(text), locale: 'en', acceptancePolicy: 'exact' });
 
@@ -52,5 +58,20 @@ describe('a surname several right answers share', () => {
   it('puts a well-known footballer whose whole name it is first, never a little-known one', () => {
     expect(resolve('Pelro', ['long', 'mono'])).toMatchObject({ outcome: 'correct', playerId: 'mono' });
     expect(resolve('Pelro', ['monoUnknown', 'long'])).toMatchObject({ outcome: 'correct', playerId: 'long' });
+  });
+
+  it('of two well-known footballers of the very same name credits the better known, in either order', () => {
+    for (const valid of [['mono', 'monoStar'], ['monoStar', 'mono']]) expect(resolve('Pelro', valid)).toMatchObject({ outcome: 'correct', playerId: 'monoStar' });
+  });
+
+  it('knows a whole name with the surname first too', () => {
+    for (const text of ['Joam Pelro', 'Pelro Joam']) expect(resolve(text, ['longer', 'long']), text).toMatchObject({ outcome: 'correct', playerId: 'long' });
+  });
+
+  it('credits the best known of the footballers a Russian name of three words can be read as', () => {
+    for (const valid of [['first', 'middle'], ['middle', 'first']]) {
+      expect(resolve('Ванек Петрович Дорович', valid, { known: null })).toMatchObject({ outcome: 'correct', playerId: valid[0] });
+      expect(resolve('Ванек Петрович Дорович', valid)).toMatchObject({ outcome: 'correct', playerId: 'middle' });
+    }
   });
 });

@@ -41,8 +41,8 @@ export const AUCTION2_POINTS = { win: 3, draw: 1 } as const;
 /** Neutral-venue goals at level strength, and the most a dominant side is expected to score. */
 export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
 
-/** How long a settled lot stays on screen (rating reveal for a sale) before the next one opens. */
-export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 1_800 } as const;
+/** How long a settled lot stays on screen (rating reveal for a sale; for a lot nobody bid on, who paid for it) before the next one opens. */
+export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 2_600 } as const;
 
 /**
  * The silent auction (owner 2026-12-25): one lot a match on which every manager writes one number, unseen by the

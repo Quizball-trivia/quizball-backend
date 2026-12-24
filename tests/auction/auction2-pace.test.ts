@@ -81,7 +81,7 @@ const AUCTION2_MIN_PLAYER_COST_FOR_TEST = 3 * M;
 
 describe('auction 2.0 pace: the clocks', () => {
   it('holds a settled lot two seconds (a pass 1.8 s), where it was 3.5 / 3.0 / 2.5', () => {
-    expect(AUCTION2_LOT_RESULT_MS).toEqual({ sold: 2_000, assigned: 2_000, unsold: 1_800 });
+    expect(AUCTION2_LOT_RESULT_MS).toEqual({ sold: 2_000, assigned: 2_000, unsold: 2_600 });
   });
 
   it('gives a bid the raise clock while three are in the lot, and four seconds once it is a duel', () => {

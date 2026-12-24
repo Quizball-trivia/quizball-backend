@@ -88,7 +88,7 @@ router.get('/friendly-options', async (_req, res, next) => {
         : null,
       budgets: AUCTION2_FRIENDLY_BUDGETS_M,
       clocks: AUCTION2_FRIENDLY_CLOCKS_S,
-      defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true },
+      defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true, silent: false },
       maxPlayers: AUCTION2_FRIENDLY_MAX_SEATS,
     });
   } catch (error) {

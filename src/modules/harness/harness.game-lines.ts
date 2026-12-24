@@ -4,7 +4,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
-import { GAMES, type GameGroup, type GameState } from './harness.games.js';
+import { GAMES, SAME_AS, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { gameRecipe, STEP_WORDS, type GameRecipe } from './harness.recipes.js';
@@ -69,9 +69,6 @@ const DAY_MS = 86_400_000;
 /** Content nobody makes by itself needs more warning than content that refills. */
 export const SHORT_DAYS = { machine: 7, hand: 14 } as const;
 const FULL_DAYS = 60;
-
-/** Games that play the same questions: opened once, named by the other. */
-export const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };
 
 // ── what is waiting and why ──
 

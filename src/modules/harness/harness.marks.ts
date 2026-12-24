@@ -3,7 +3,7 @@ import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqService } from '../hq/hq.service.js';
-import { SAME_AS } from './harness.game-lines.js';
+import { SAME_AS } from './harness.games.js';
 import type { ShelfItem, ShelfPage } from './harness.game-shelves.js';
 
 // The team's word on what a game asks: good or bad, and why. The writing and judging agents read the latest ones

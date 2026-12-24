@@ -21,7 +21,7 @@ const EMAIL = /(?<![\w.+%-])[\w.+%\u0080-\uffff-]{1,64}(?:@|%40|\\u0040)(?:[\w\u
 const HALF_EMAIL = /(?<![\w.+%-])[\w.+%-]{1,64}(?:@|%40)(?:[a-z][\w.-]{0,64})?$/i;
 const SOURCE_FILE = /\.(?:js|ts|tsx|jsx|bundle|jsbundle|hbc|java|kt)$/i;
 /** Up to the last "@": a password may hold one. */
-const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]{1,200}@/gi;
+const URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/?#]+@/gi;
 /** A login whose "@" was cut off; a port has digits only. */
 const HALF_URL_LOGIN = /(\b[a-z][a-z\d+.-]{1,20}:\/\/)[^\s/@:]{1,100}:(?!\d{0,5}$)[^\s/@]{1,200}$/i;
 /** The query of a URL or path; the ":line:column" a stack frame ends with stays. */
@@ -154,9 +154,9 @@ function harmlessEnd(text: string, start: number, freely: boolean): number {
 /** Before the name a value goes too: `"…" is no password`, `"received":"…","path":["password"]`. Not a key, nor what code is called. */
 const OF_CODE = '(\\b(?:property|reading|evaluating|variable|module|component|function|method|field|prop|type|class) )?';
 /** An apostrophe inside a word opens nothing. */
-const QUOTED_BEFORE = new RegExp(`${OF_CODE}((?<![a-z\\d\\u0080-\\uffff])'|["\`“‘«„])((?:(?!\\2)[^\\n"”’»“]){1,300})(["'\`”’»“])(\\s*:)?`, 'gi');
+const QUOTED_BEFORE = new RegExp(`${OF_CODE}((?<![a-z\\d\\u0080-\\uffff])'|["\`“‘«„])((?:(?!\\2)[^\\n"”’»“])+)(["'\`”’»“])(\\s*:)?`, 'gi');
 /** JSON inside JSON. */
-const ESCAPED_BEFORE = new RegExp(`${OF_CODE}(\\\\+["'])((?:(?!\\2)[^\\n]){1,300})(\\2)(\\s*:)?`, 'gi');
+const ESCAPED_BEFORE = new RegExp(`${OF_CODE}(\\\\+["'])((?:(?!\\2)[^\\n])+)(\\2)(\\s*:)?`, 'gi');
 const WORD_BEFORE = /(?<!\S)(?=\S*\d)(?=\S*[a-z])[^\s"'{}[\]<>]{6,}(?!\S)|(?<![\w./:-])(?=[a-z]*\d)(?=\d*[a-z])\w{6,}(?![\w./:-])/gi;
 /** `zorb is not a valid password`: what such a sentence is about, with the sentence's own words left. */
 const SAID_BEFORE = /(?<=^|\n|[.:;,!?]\s|[([])([^\n]{1,200}?)(?=\s(?:(?:is|are|was|were)(?:\s(?:not|no|never))?|(?:isn|wasn|aren|doesn|didn)['’]t|(?:does|did|do)\snot|cannot\sbe|must\snot\sbe|contains|matches)(?:\s(?:match|contain|equal|an?|the|your|my|this|any|no|valid|invalid|correct|incorrect|right|wrong|good|weak|strong|known|used|accepted|allowed|as|for)){0,5}\s$)/i;
@@ -178,6 +178,20 @@ function hideSaid(before: string): string {
     const known = words.findIndex((word) => word.trim() && !SENTENCE_WORD.test(word.trim()) && matchEnd(HARMLESS, word, 0) < word.length);
     return known < 0 ? said : `${said.slice(0, from)}${words.slice(0, known).join('')}<token>`;
   });
+}
+
+const QUOTED_VALUE = new RegExp(`(?:${NAME.source})\\\\*["'\`]?\\s*(?:=|:|%3[ad])\\s*(\\\\*["'\`])`, 'gi');
+/** The quote around a value that has not ended yet: the next line belongs to it, whatever it looks like. */
+function openQuote(message: string): string | undefined {
+  let ended = 0;
+  for (const found of message.matchAll(QUOTED_VALUE)) {
+    if (found.index < ended) continue;
+    const from = found.index + found[0].length;
+    const close = message.indexOf(found[1]!, from);
+    if (close < 0) return found[1];
+    ended = close + 1;
+  }
+  return undefined;
 }
 
 function hideSecrets(text: string): string {
@@ -233,9 +247,16 @@ function cleanLines(lines: string[], maxLine: number): string {
     if (message.length) out.push(...hideSecrets(message.join('\n')).split('\n').map((line) => line.slice(0, maxLine)));
     message = [];
   };
-  for (const line of lines) {
+  let quoted = -1;
+  for (const [index, line] of lines.entries()) {
+    const isFrame = index > quoted && FRAME.test(line.slice(0, MAX_LINE));
+    if (isFrame && message.length) {
+      const quote = openQuote(message.join('\n'));
+      // Never closed: then only what stands before the frames is the value.
+      if (quote) quoted = lines.findIndex((later, at) => at >= index && later.includes(quote));
+    }
     // A frame's own secrets make it no message: they go first, as does what the cut would leave of it.
-    if (FRAME.test(line.slice(0, MAX_LINE))) {
+    if (isFrame && index > quoted) {
       flush();
       out.push(cleanAndCut(line, MAX_LINE, scrubFrame).replace(NAMED_IN_FRAME, '$1<token>'));
     } else {

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
+// No database here: these two would wait for one before every command.
+vi.mock('../../src/modules/footballers/footballers.russian.js', async (original) => ({ ...(await original<object>()), activeRussianVersion: async () => null }));
+vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) => ({ ...(await original<object>()), activeGreekVersion: async () => null }));
+
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { judgedByArrival, startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');

@@ -7,7 +7,7 @@ import { localCountry } from '../../core/local-country.js';
 import { resolveTrustedClientIp } from '../client-ip.js';
 import { selectAuthToken } from '../middleware/auth.js';
 import { appTelemetryService } from '../../modules/app-telemetry/app-telemetry.service.js';
-import { spendBudget } from '../../modules/app-telemetry/app-telemetry.budget.js';
+import { refundBudget, spendBudget } from '../../modules/app-telemetry/app-telemetry.budget.js';
 import { fitsLimits, telemetrySchema, type Telemetry } from '../../modules/app-telemetry/app-telemetry.schemas.js';
 
 /**
@@ -37,6 +37,18 @@ function whenOn(_req: Request, _res: Response, next: NextFunction): void {
   next(config.APP_TELEMETRY_ENABLED === false ? new NotFoundError('Telemetry is off') : undefined);
 }
 
+// The size as sent and unpacked: a chunked or compressed body has no usable content-length.
+const sizes = new WeakMap<object, number>();
+const measure = (req: object, _res: unknown, body: Buffer) => { sizes.set(req, body.length); };
+const sizeOf = (req: Request) => sizes.get(req) ?? 0;
+
+/** Before the body is read any closer: that is the work an address must not be able to buy without end. */
+function withinBudget(req: Request, _res: Response, next: NextFunction): void {
+  const problems = (req.body as { problems?: unknown } | undefined)?.problems;
+  const fatal = Array.isArray(problems) && problems.some((p) => (p as { fatal?: unknown } | null)?.fatal === true);
+  next(spendBudget(bucketIp(req.ip), sizeOf(req), fatal) ? undefined : new RateLimitError());
+}
+
 /** The contract promises 400 (drop it), where the shared validator answers 422. */
 function parse(req: Request, _res: Response, next: NextFunction): void {
   if (!fitsLimits(req.body)) {
@@ -61,16 +73,13 @@ function edgeCountry(req: Request): string | null {
 
 const router = Router();
 
-router.post('/', whenOn, perIp, express.json({ limit: BODY_LIMIT }), parse, perInstall, (req, res, next) => {
+router.post('/', whenOn, perIp, express.json({ limit: BODY_LIMIT, verify: measure }), withinBudget, parse, perInstall, (req, res, next) => {
   const body = req.validated.body as Telemetry;
-  // A chunked or compressed body has no usable content-length: count what will be held in memory.
-  const bytes = Buffer.byteLength(JSON.stringify(req.body));
-  if (!spendBudget(bucketIp(req.ip), bytes, body.problems.some((p) => p.fatal))) {
-    next(new RateLimitError());
-    return;
-  }
-  appTelemetryService.receive(body, { token: selectAuthToken(req.headers.authorization, null), country: edgeCountry(req), bytes })
-    .then(() => res.status(204).end(), next);
+  appTelemetryService.receive(body, { token: selectAuthToken(req.headers.authorization, null), country: edgeCountry(req), bytes: sizeOf(req) })
+    .then(() => res.status(204).end(), (error) => {
+      if (error instanceof AppError && error.statusCode === 503) refundBudget(bucketIp(req.ip), sizeOf(req));
+      next(error);
+    });
 });
 
 export const appTelemetryRoutes = router;

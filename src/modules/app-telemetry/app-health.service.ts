@@ -4,7 +4,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { sql } from '../../db/index.js';
 import { addDays, georgiaToday } from '../analytics-board/analytics-board.days.js';
 import { readOnly, type Tx } from '../analytics-board/analytics-board.db.js';
-import { appHealthRepo, MAX_SESSION_PROBLEMS, type FacetRow, type GroupRow, type SessionDbRow } from './app-health.repo.js';
+import { appHealthRepo, MAX_ALERT_CRASHES, MAX_SESSION_PROBLEMS, type FacetRow, type GroupRow, type SessionDbRow } from './app-health.repo.js';
 import type {
   Alerts, Group, GroupDetail, Groups, GroupsQuery, GroupStateBody, Overview, OverviewQuery, Session, SessionDetail, Sessions, SessionsQuery, Versions, VersionsQuery,
 } from './app-health.schemas.js';
@@ -22,7 +22,7 @@ const CRASH_FREE_MIN = 98;
 const CRASH_FREE_MIN_SESSIONS = 50;
 /** Words from a phone, for a chat message: one line, and nothing the chat would turn into a link or a mention. */
 export const plainWords = (text: string, max: number) =>
-  text.replace(/[\s\p{C}]+/gu, ' ').trim().slice(0, max).replace(/([.:@/])(?=\S)/g, '$1\u200b');
+  [...text.replace(/[\s\p{C}]+/gu, ' ').trim()].slice(0, max).join('').replace(/([.:@/])(?=\S)/g, '$1\u200b');
 /** Raised when a group's state changes, so the lists do not show the old one until the cache runs out. */
 const REVISION_KEY = 'app-health:revision';
 
@@ -213,6 +213,9 @@ export const appHealthService = {
         text: `${platformsLabel(c.platforms)}: ${c.state === 'came_back' ? 'a fixed crash came back' : 'a new crash'} hit ${c.players} players. `
           + `${plainWords([c.name, c.message].filter(Boolean).join(': ') || c.kind.replace('_', ' '), 200)}. Screen ${plainWords(c.screen, 80) || 'unknown'}, version ${plainWords(c.app_version, 40)}.`,
       }));
+      if (crashes.length >= MAX_ALERT_CRASHES) {
+        alerts.push({ key: `app-crash-many:${georgiaToday(now)}`, type: 'new_crash', text: `App: ${MAX_ALERT_CRASHES} or more new crashes at once, some are not in these messages.` });
+      }
       for (const p of perPlatform) {
         if (p.sessions < CRASH_FREE_MIN_SESSIONS || (p.sessions - p.crashed) * 100 >= CRASH_FREE_MIN * p.sessions) continue;
         alerts.push({

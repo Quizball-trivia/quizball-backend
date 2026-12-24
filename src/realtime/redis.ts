@@ -180,6 +180,15 @@ function stopWatchdog(): void {
   stalledRounds = 0;
 }
 
+// A client whose replies are shifted against its commands still answers PING,
+// just with another command's reply. The reply itself is never logged: it can be
+// another user's data. Subscribed clients answer 'pong', possibly as a Buffer.
+function assertPong(reply: unknown): void {
+  if (String(reply).toUpperCase() !== 'PONG') {
+    throw new Error('redis ping got a reply that is not PONG');
+  }
+}
+
 function pingWithTimeout(client: RedisClientType, timeoutMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -191,6 +200,7 @@ function pingWithTimeout(client: RedisClientType, timeoutMs: number): Promise<vo
 
     Promise.resolve()
       .then(() => client.ping())
+      .then(assertPong)
       .then(
         () => {
           if (settled) return;
@@ -319,6 +329,9 @@ async function restoreSubClientSubscriptions(client: RedisClientType): Promise<v
 // and flushes the command queue WITHOUT sending a QUIT (which would itself hang
 // on a dead socket); connect() then re-establishes. This is the recycle v4's
 // own reconnectStrategy never triggers for a stalled-but-not-closed connection.
+// Safe while v4's own reconnect is still running only because of
+// patches/@redis+client: unpatched, both loops connect and two sockets answer
+// one command queue, handing replies to the wrong callers.
 async function forceReconnect(named: NamedClient): Promise<void> {
   const { name, client } = named;
   try {
@@ -359,8 +372,9 @@ export async function runWatchdogTick(
     );
 
     const stalled = results
-      .map((result, index) => ({ result, named: clients[index]! }))
-      .filter(({ result }) => result.status === 'rejected');
+      .flatMap((result, index) => result.status === 'rejected'
+        ? [{ named: clients[index]!, reason: (result.reason as Error).message }]
+        : []);
 
     if (!shouldContinue()) return;
 
@@ -374,6 +388,7 @@ export async function runWatchdogTick(
     logger.error(
       {
         stalledClients: stalled.map(({ named }) => named.name),
+        reasons: stalled.map(({ reason }) => reason),
         stalledRounds,
         maxStalledRounds,
       },

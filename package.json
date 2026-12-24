@@ -9,9 +9,9 @@
   },
   "scripts": {
     "dev": "tsx watch src/bootstrap.ts",
-    "build": "tsc",
+    "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc",
     "start": "node dist/bootstrap.js",
-    "lint": "tsc --noEmit",
+    "lint": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit",
     "lint:roster": "tsc --noEmit -p tsconfig.roster.json",
     "roster:measure": "tsx scripts/persistent-bot-roster/measure.ts",
     "roster:generate": "tsx scripts/persistent-bot-roster/generate.ts",

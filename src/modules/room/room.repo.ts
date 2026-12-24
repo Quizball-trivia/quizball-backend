@@ -84,7 +84,12 @@ function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDra
  * a show holds (by id, or by its prompt in any language), or one with a picture. `held` goes into the query's WITH.
  */
 export function rankedBankSql(showDrafts: boolean) {
+  // Everything but what the shows and the league hold (content-checks heldElsewhere tells that for many at once).
+  const open = sql`q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+      AND NOT (qp.payload ? 'image')
+      AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')`;
   return {
+    open,
     held: sql`packs AS (${showPacksSql(showDrafts)}),
     show_questions AS (
       SELECT DISTINCT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
@@ -97,9 +102,7 @@ export function rankedBankSql(showDrafts: boolean) {
       FROM (SELECT doc FROM packs UNION ALL SELECT payload FROM wl_questions) d, jsonb_path_query(d.doc, 'strict $.**.prompt.*') AS held(value)
       WHERE jsonb_typeof(held.value) = 'string'
     )`,
-    allowed: sql`q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
-      AND NOT (qp.payload ? 'image')
-      AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
+    allowed: sql`${open}
       AND NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = q.id)
       AND NOT EXISTS (SELECT 1 FROM show_questions s WHERE s.id = q.id::text)
       AND NOT EXISTS (

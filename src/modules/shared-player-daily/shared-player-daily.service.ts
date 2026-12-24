@@ -111,7 +111,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         const pair = day.pairs[s.r];
         if (!pair) throw contentChanged();
         const out = rules.answer(s, pair, day.universe, text, now, rules.raceMsFor(day.day));
-        if (out.result === 'wrong') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe, s.oa));
+        if (out.result === 'wrong' || out.result === 'ok') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe, s.oa, out.result === 'ok'));
         seen.locale = s.ru ? 'ru' : s.gr ? 'el' : s.ar ? 'ar' : null;
         return { state: out.state, extra: { result: out.result } };
       });

@@ -170,7 +170,7 @@ function normalizedDifficulty(difficulty?: string): QuestionDifficulty {
   return 'medium';
 }
 
-/** Measured human accuracy for the label relative to medium (easy ~1.31, hard ~0.78). */
+/** Measured human accuracy for the label relative to medium (easy ~1.30, hard ~0.68). */
 function difficultyCorrectnessMultiplier(difficulty?: string): number {
   return humanAccuracyRatioToMedium(normalizedDifficulty(difficulty));
 }

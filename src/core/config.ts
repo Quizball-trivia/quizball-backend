@@ -79,6 +79,9 @@ const configSchema = z.object({
   // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
   ANALYTICS_EVENTS_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // Mobile app telemetry (POST /api/v1/app/telemetry). On unless 'false'/'0'; off = 404 and the app stops sending.
+  APP_TELEMETRY_ENABLED: z.string().optional()
+    .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
   // Background sweep that recomputes CMS/HQ Analytics caches every 8 min. Off unless 'true'/'1': on prod it kept
   // heavy analytics.events scans running back to back and starved gameplay of CPU (2026-12-11).
   ANALYTICS_BOARD_WARMER_ENABLED: z.string().optional()
@@ -91,6 +94,9 @@ const configSchema = z.object({
   DB_INFLIGHT_LIMIT: z.coerce.number().int().min(1).max(30).default(12),
   DB_QUEUE_LIMIT: z.coerce.number().int().min(0).max(1_000).default(12),
   DB_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(1500),
+  // A connection silent this long while it owes an answer is dropped. Keep it above the 60 s Supavisor lets a statement
+  // wait for a server plus the 30 s it may then run: a write dropped before that is done anyway.
+  DB_REPLY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(100_000),
   DB_MAX_LIFETIME_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
   /**
    * Prepared statements for operator scripts on a session connection (one round trip per query instead of two). Never
@@ -502,6 +508,9 @@ const configSchema = z.object({
   /** The online queue: only people can take the seat for this long, then a bot joins after a random wait up to the max. */
   ONLINE_HUMAN_ONLY_MS: z.coerce.number().int().min(0).max(120_000).default(10_000),
   ONLINE_BOT_JOIN_MAX_MS: z.coerce.number().int().min(0).max(120_000).default(30_000),
+  /** First day (Buenos Aires) of the daily Codenames word boards; the picture boards end the day before. The web has the same date. */
+  CODENAMES_WORDS_START: z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((day) => { const ms = Date.parse(`${day}T00:00:00Z`); return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(day); }, 'Not a real date').default('2026-12-26'),
   /** The league the ranked Football Draft queue plays (one table for everyone; changed per season or week). */
   ONLINE_DRAFT_LEAGUE: z.string().trim().regex(/^[a-z0-9-]{1,20}$/).default('pl'),
   /** The bot-fallback window is drawn at random per search: a fixed delay reads as scripted (owner feedback 2026-08-26). */

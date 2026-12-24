@@ -37,3 +37,9 @@ export function mergeAliases(entities: readonly TenableEntity[], rows: ReadonlyA
     return added.length ? { ...e, aliases: [...e.aliases, ...added] } : e;
   });
 }
+
+const SCRIPTS = { cyrillic: /\p{Script=Cyrillic}/u, greek: /\p{Script=Greek}/u, arabic: /\p{Script=Arabic}/u };
+
+/** The pinned spellings (withAliases) written in one of the scripts with a directory of its own: the Latin one cannot read them. */
+export const aliasesIn = (kind: EntityKind, entity: TenableEntity, script: keyof typeof SCRIPTS): string[] =>
+  ALIAS_KINDS.has(kind) ? entity.aliases.filter((alias) => SCRIPTS[script].test(alias)) : [];

@@ -18,3 +18,11 @@ export const dayQuerySchema = z.object({ day: daySchema.optional() });
 export type DayQuery = z.infer<typeof dayQuerySchema>;
 export const reviewQuerySchema = z.object({ day: daySchema });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;
+
+/** The daily word boards: 25 cards, and the language the run is played in. */
+const locale = z.string().max(10).optional();
+export const wordStartSchema = startSchema.extend({ locale });
+export type WordStartRequest = z.infer<typeof wordStartSchema>;
+export const wordFlipSchema = flipSchema.extend({ card: z.number().int().min(0).max(24) });
+export const wordReviewQuerySchema = reviewQuerySchema.extend({ locale });
+export type WordReviewQuery = z.infer<typeof wordReviewQuerySchema>;

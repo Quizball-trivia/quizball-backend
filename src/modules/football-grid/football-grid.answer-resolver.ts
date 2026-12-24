@@ -1,9 +1,12 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
+import { boundedTypoDistance } from '../name-reader/name-text.js';
 import type {
   FootballGridAliasRecord,
   FootballGridResolvedAnswer,
   FootballGridResolutionDiagnostics,
 } from './football-grid.types.js';
+
+export { boundedTypoDistance };
 
 export function normalizeFootballGridAnswer(input: string): string {
   return foldArabic(input.normalize('NFKC'))
@@ -118,32 +121,6 @@ export function boundedLevenshtein(left: string, right: string, limit: number): 
     previous = current;
   }
   return previous[right.length];
-}
-
-/** boundedLevenshtein that also counts two swapped neighbouring letters ("Taiosn") as one slip. */
-export function boundedTypoDistance(left: string, right: string, limit: number): number {
-  if (Math.abs(left.length - right.length) > limit) return limit + 1;
-  let beforePrevious: number[] = [];
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  let previousMin = 0;
-  for (let i = 1; i <= left.length; i += 1) {
-    const current = [i];
-    let rowMin = i;
-    for (let j = 1; j <= right.length; j += 1) {
-      let value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
-        value = Math.min(value, beforePrevious[j - 2] + 1);
-      }
-      current.push(value);
-      rowMin = Math.min(rowMin, value);
-    }
-    // A swap reaches back two rows, so only two rows over the limit end the search.
-    if (rowMin > limit && previousMin > limit) return limit + 1;
-    beforePrevious = previous;
-    previous = current;
-    previousMin = rowMin;
-  }
-  return Math.min(previous[right.length], limit + 1);
 }
 
 const PATRONYMIC = /(ович|евич|ьич|овна|евна|ична|инична)$/;
@@ -359,11 +336,56 @@ function diagnostics(
 
 type Method = Exclude<FootballGridResolutionDiagnostics['method'], 'none'>;
 
+/** "Ph" for "f" is two letters apart. */
+const BORROWED_DISTANCE = 2;
+
+const ownNames = (player: FootballGridPlayerNameRecord): string[] =>
+  [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
+    .flatMap((name) => (name ? [footballGridMatchKey(normalizeFootballGridAnswer(name))] : []));
+
+/**
+ * A spelling can be one footballer's whole name and, as an extra accepted spelling, also stand for another whose own
+ * name is nearly the same. With the first right for the cell, the text means him. A footballer whose own name has those
+ * words in it (a shared first name or surname), or who goes by them (a nickname, nothing like his name), is as good a
+ * reading and stays. Latin letters only: other alphabets write one and the same name in several ways ("Ronaldo" and
+ * "Ronaldu" in Georgian), so there it proves nothing.
+ */
+function withoutBorrowedSpellings(
+  candidates: FootballGridAliasRecord[],
+  players: readonly FootballGridPlayerNameRecord[],
+  validRank: ReadonlyMap<string, number>,
+): FootballGridAliasRecord[] {
+  const ids = new Set(candidates.map((alias) => alias.playerId));
+  if (ids.size < 2) return candidates;
+  const namesById = new Map(players.filter((player) => ids.has(player.playerId)).map((player) => [player.playerId, ownNames(player)]));
+  const words = (key: string): string => key.split(' ').sort().join(' ');
+  const keyOf = (alias: FootballGridAliasRecord): string => words(footballGridMatchKey(alias.normalizedAlias));
+  const owned = new Set(candidates.filter((alias) => validRank.has(alias.playerId)
+    && /^[\p{Script=Latin}\d ]+$/u.test(keyOf(alias)) && namesById.get(alias.playerId)?.some((name) => words(name) === keyOf(alias))).map(keyOf));
+  if (owned.size === 0) return candidates;
+  return candidates.filter((alias) => {
+    const key = keyOf(alias);
+    const names = namesById.get(alias.playerId);
+    if (!owned.has(key) || !names) return true;
+    const shares = names.some((name) => key.split(' ').every((word) => name.split(' ').includes(word)));
+    return shares || !names.some((name) => boundedLevenshtein(key, words(name), BORROWED_DISTANCE) <= BORROWED_DISTANCE);
+  });
+}
+
+/**
+ * The first in the cell's order, unless another is at least twice as well known: that order puts the board's own known
+ * answers first, and close counts say nothing about whom people mean.
+ */
+function clearlyBestKnown<T extends { playerId: string | null }>(inCellOrder: T[], known: (id: string) => number): T {
+  const best = inCellOrder.reduce((a, b) => (known(b.playerId!) > known(a.playerId!) ? b : a));
+  return known(best.playerId!) >= 2 * known(inCellOrder[0].playerId!) ? best : inCellOrder[0];
+}
+
 /**
  * Several footballers right for the cell answer to the typed name (a surname two qualifying players share): every one of
- * them is right, so the best known (the cell's answer order) is credited, as Squad Spin does. Only while none of them
- * is used yet: once one is, the name may well mean that one again, and the player is asked for more (free) instead
- * of being handed the other.
+ * them is right, so the best known is credited, as Squad Spin does: among well-known ones whose whole name it is,
+ * if any, else among all, the clearly best known by `renown`. Only while none of them is used yet: once one is, the
+ * name may well mean that one again, and the player is asked for more (free) instead of being handed the other.
  */
 function classifyCandidates(input: {
   candidates: FootballGridAliasRecord[];
@@ -371,13 +393,24 @@ function classifyCandidates(input: {
   usedPlayerIds: Set<string>;
   normalizedInput: string;
   method: Method;
+  players: readonly FootballGridPlayerNameRecord[];
+  renown?: ReadonlyMap<string, number>;
 }): FootballGridResolvedAnswer {
   // One record per player, a published alias (it has an id) over a name form or a universe name.
   const byPlayer = new Map<string, FootballGridAliasRecord>();
-  for (const alias of input.candidates) {
+  for (const alias of withoutBorrowedSpellings(input.candidates, input.players, input.validRank)) {
     if (!input.validRank.has(alias.playerId)) continue;
     const kept = byPlayer.get(alias.playerId);
     if (!kept || (!kept.id && alias.id)) byPlayer.set(alias.playerId, alias);
+  }
+  const known = (id: string): number => input.renown?.get(id) ?? 0;
+  const wholeName = new Set<string>();
+  if (byPlayer.size > 1) {
+    const words = (key: string): string => wordSetKey(key) ?? key;
+    const typed = words(footballGridMatchKey(input.normalizedInput));
+    for (const player of input.players) {
+      if (byPlayer.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN && ownNames(player).some((name) => words(name) === typed)) wholeName.add(player.playerId);
+    }
   }
   const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
@@ -391,7 +424,7 @@ function classifyCandidates(input: {
     return { outcome: 'ambiguous', playerId: null, aliasId: null, normalizedInput: input.normalizedInput,
       diagnostics: diagnostics('multiple_cell_candidates', input.method, input.candidates, cellCandidates.length) };
   }
-  const candidate = cellCandidates[0];
+  const candidate = clearlyBestKnown(wholeName.size > 0 ? cellCandidates.filter((alias) => wholeName.has(alias.playerId)) : cellCandidates, known);
   const method = !candidate.id && (input.method === 'exact' || input.method === 'orthographic') ? 'name_form' : input.method;
   if (usedCount > 0) {
     return { outcome: 'already_used', playerId: candidate.playerId, aliasId: candidate.id || null, normalizedInput: input.normalizedInput,
@@ -421,7 +454,7 @@ export function resolveFootballGridAnswer(input: {
   submittedText: string;
   /** The board's aliases. Keep the array's identity stable per board: its index is cached on it. */
   aliases: readonly FootballGridAliasRecord[];
-  /** Best known first: when several of them answer to the typed name, the first is credited. */
+  /** The board's known answers first: the first who answers to the typed name is credited, unless `renown` clearly names another. */
   validPlayerIds: Iterable<string>;
   boardPlayerIds: Iterable<string>;
   usedPlayerIds: Iterable<string>;
@@ -435,9 +468,12 @@ export function resolveFootballGridAnswer(input: {
   universe?: FootballGridNameUniverse;
   /**
    * How well known each footballer is (football-grid-eligibility.repo.ts getRenown). With it, a text that is a
-   * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away.
+   * little-known footballer's name outside the square is read as a slip for a much better-known right answer one letter away,
+   * and a name several right answers share is credited to the one clearly best known.
    */
   renown?: ReadonlyMap<string, number>;
+  /** A slip as near to a right answer as to somebody else's name is the right answer (daily and solo: nobody loses by it). */
+  squareDecidesSlips?: boolean;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */
   exactOnly?: boolean;
 }): FootballGridResolvedAnswer {
@@ -455,8 +491,9 @@ export function resolveFootballGridAnswer(input: {
       ? cachedIndex(formIndexes, input.boardPlayerNames, () => footballGridNameFormCandidates([...input.boardPlayerNames!]))
       : indexEntries(footballGridNameFormCandidates(input.validPlayerNames)),
   ];
+  const players = input.boardPlayerNames ?? input.validPlayerNames;
   const classify = (candidates: FootballGridAliasRecord[], method: Method) =>
-    classifyCandidates({ candidates, validRank, usedPlayerIds, normalizedInput, method });
+    classifyCandidates({ candidates, validRank, usedPlayerIds, normalizedInput, method, players, renown: input.renown });
 
   // Exact identity first, then keyboard-folded variants (Turkish ı, ß, ø, æ, ł…): a weaker fidelity never reinterprets
   // a stronger one. At each fidelity the board's aliases, the board players' name forms and the universe's footballers
@@ -482,8 +519,7 @@ export function resolveFootballGridAnswer(input: {
     const known = Math.max(0, ...[...folded, ...inOtherOrders()].filter((alias) => !validRank.has(alias.playerId)).map(renownOf));
     if (known > LITTLE_KNOWN) return [];
     const texts = [matchKey, ...(matchKey.split(' ').length <= 3 ? otherWordOrders(matchKey) : [])];
-    const names = input.boardPlayerNames ?? input.validPlayerNames;
-    const isWholeName = (alias: FootballGridAliasRecord): boolean => names.some((player) => player.playerId === alias.playerId
+    const isWholeName = (alias: FootballGridAliasRecord): boolean => players.some((player) => player.playerId === alias.playerId
       && [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
         .some((name) => name && normalizeFootballGridAnswer(name) === alias.normalizedAlias));
     let distance = 1;
@@ -542,7 +578,7 @@ export function resolveFootballGridAnswer(input: {
       .map((shortened) => resolveFootballGridAnswer({ ...input, submittedText: shortened, exactOnly: true }))
       .filter((reread) => reread.diagnostics.reason !== 'no_matching_alias');
     // The readings are read together, as one: a used and an unused right answer between them is ambiguous, as for a
-    // shared name; otherwise the best-known right answer (validPlayerIds order) wins, as everywhere.
+    // shared name; otherwise the clearly best-known right answer wins, as everywhere.
     const mixed = rereads.find((candidate) => candidate.outcome === 'ambiguous')
       ?? (rereads.some((candidate) => candidate.outcome === 'already_used') && rereads.some((candidate) => candidate.outcome === 'correct')
         ? { outcome: 'ambiguous' as const, playerId: null, aliasId: null, normalizedInput,
@@ -552,7 +588,8 @@ export function resolveFootballGridAnswer(input: {
     const correct = rereads.filter((candidate) => candidate.outcome === 'correct')
       .sort((a, b) => (validRank.get(a.playerId!) ?? Infinity) - (validRank.get(b.playerId!) ?? Infinity));
     // Failing that, a right answer already played names the cell's player better than a reading outside the cell.
-    const reread = correct[0] ?? rereads.find((candidate) => candidate.outcome === 'already_used') ?? rereads[0];
+    const reread = correct.length > 0 ? clearlyBestKnown(correct, (id) => input.renown?.get(id) ?? 0)
+      : rereads.find((candidate) => candidate.outcome === 'already_used') ?? rereads[0];
     if (reread) return { ...reread, normalizedInput };
   }
 
@@ -590,6 +627,10 @@ export function resolveFootballGridAnswer(input: {
       nearest.push(...entries);
     }
   }
+  const owners = new Set(withoutBorrowedSpellings(nearest.map((entry) => entry.alias), players, validRank));
+  const own = nearest.filter((entry) => owners.has(entry.alias));
+  // Only while it leaves somebody to credit: a name too short to take a slip must not turn a free answer into a wrong one.
+  if (own.some(receives)) nearest = own;
   const credited = nearest.filter(receives);
   const creditedPlayers = new Set(credited.map((entry) => entry.alias.playerId));
   // A nearest name that cannot take the credit (another board player's, or a right answer's too short to absorb a
@@ -602,7 +643,7 @@ export function resolveFootballGridAnswer(input: {
     return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput,
       diagnostics: diagnostics(nearest.length === 0 ? 'no_matching_alias' : 'nearest_typo_not_in_cell', nearest.length === 0 ? 'none' : method, nearestAliases) };
   }
-  if (blockers.length > 0) {
+  if (blockers.length > 0 && !input.squareDecidesSlips) {
     return { outcome: 'ambiguous', playerId: null, aliasId: null, normalizedInput,
       diagnostics: diagnostics('multiple_typo_candidates', method, nearestAliases, creditedPlayers.size) };
   }

@@ -250,7 +250,7 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
   if (!text) return { state: s, error: 'invalid' };
   const list = content.pack.lists[s.list];
   const taken = new Set(s.claimed.flatMap((by, i) => (by === null ? [] : [i])));
-  const verdict = judge(directoryOf(content, s.list), list.slots.map((x) => x.eid), taken, text, command.pick ?? null);
+  const verdict = judge(directoryOf(content, s.list), list.slots, taken, text, command.pick ?? null);
   const feedback: Feedback = {
     epoch: s.epoch, attempt: command.attempt, seat, kind: verdict.kind, text,
     eid: verdict.kind === 'right' || verdict.kind === 'wrong' || verdict.kind === 'repeat' ? verdict.eid : null,

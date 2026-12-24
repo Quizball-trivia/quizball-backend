@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 import { LAST_DAY as BUSCAMINAS_LAST, releaseDay } from '../buscaminas/buscaminas.days.js';
-import { codenamesCalendar } from '../codenames/codenames.days.js';
+import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { conexionesCalendar } from '../conexiones/conexiones.days.js';
 import { darts501Calendar } from '../darts501-daily/darts501-daily.days.js';
 import { datoFalsoCalendar } from '../dato-falso/dato-falso.days.js';
@@ -27,7 +27,7 @@ const OPEN = '9999-12-31';
 /** `startsOn`: a game not played yet counts its days from its first day, not from today. */
 export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string }> = [
   { key: 'buscaminas', label: 'Minesweeper', table: 'buscaminas_days', lastAllowed: BUSCAMINAS_LAST },
-  { key: 'codenames', label: 'Codenames', table: 'codenames_days', lastAllowed: codenamesCalendar.LAST_DAY },
+  { key: 'codenames', label: 'Codenames', table: 'codenames_word_days', lastAllowed: codenamesWordsCalendar.LAST_DAY, startsOn: CODENAMES_WORDS_START },
   { key: 'conexiones', label: 'Conexiones', table: 'conexiones_days', lastAllowed: conexionesCalendar.LAST_DAY },
   { key: 'darts501', label: 'Darts 501', table: 'darts501_days', lastAllowed: darts501Calendar.LAST_DAY },
   { key: 'dato-falso', label: 'Dato Falso', table: 'dato_falso_days', lastAllowed: datoFalsoCalendar.LAST_DAY },

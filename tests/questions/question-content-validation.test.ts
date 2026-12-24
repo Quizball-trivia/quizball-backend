@@ -128,6 +128,26 @@ describe('validateQuestionContent', () => {
       });
       expect(codes(blockingIssues(issues))).toContain('tied-sort-values');
     });
+
+    it('blocks stored values that do not give the ranked order, and leaves rank-only questions alone', () => {
+      const blockers = (values: Array<number | undefined>, direction: string) =>
+        codes(blockingIssues(validateQuestionContent({
+          type: 'put_in_order',
+          prompt: prompt('Order these.'),
+          payload: {
+            type: 'put_in_order',
+            direction,
+            prompt: prompt('Order these.'),
+            items: ['One', 'Two', 'Three'].map((name, i) => ({ ...orderItem(name, 'სახელი', i + 1), value: values[i] })),
+          },
+        })));
+      expect(blockers([1, 5, 9], 'asc')).toEqual([]);
+      expect(blockers([9, 5, 1], 'desc')).toEqual([]);
+      expect(blockers([undefined, undefined, undefined], 'asc')).toEqual([]);
+      expect(blockers([1, 5, 5], 'asc')).toContain('order-value-mismatch');
+      expect(blockers([1, 9, 5], 'asc')).toContain('order-value-mismatch');
+      expect(blockers([1, undefined, 9], 'asc')).toContain('order-value-mismatch');
+    });
   });
 
   describe('typed-answer coverage', () => {

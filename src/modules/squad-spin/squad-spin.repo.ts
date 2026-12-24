@@ -239,22 +239,44 @@ export const squadSpinRepo = {
    * Human answers (timeouts count as wrong) per tier inside the calibration window.
    * Bots are excluded and one account counts for at most CALIBRATION_MAX_ANSWERS_PER_USER
    * rows per tier, so a single grinder cannot move everyone's multipliers.
+   * Answers count as the lists of today would have judged them (hit_lift_bp): those from before a load
+   * that is in are lifted, those given while a load was in that has been taken out again are lowered.
    */
   async getHumanTierObservations(tx: TransactionSql): Promise<TierObservation[]> {
     const rows = await exec(tx)<Array<{ tier: SquadSpinTier; correct: string; total: string }>>`
       WITH ranked AS (
-        SELECT e.tier, e.answer_correct,
+        SELECT e.tier, e.answer_correct, e.created_at,
                row_number() OVER (PARTITION BY e.user_id, e.tier ORDER BY e.id DESC) AS rn
         FROM squad_spin_events e
         JOIN users u ON u.id = e.user_id
         WHERE e.event_type = 'answer' AND e.tier IS NOT NULL AND u.is_ai = false
           AND e.created_at > now() - make_interval(days => ${CALIBRATION_WINDOW_DAYS})
+      ), lifts AS MATERIALIZED (
+        -- Read once: the nightly loads leave a row each, almost all without a lift.
+        SELECT loaded_at, undone_at, hit_lift_bp FROM squad_spin_list_loads
+        WHERE hit_lift_bp <> '{}' AND coalesce(undone_at, loaded_at) > now() - make_interval(days => ${CALIBRATION_WINDOW_DAYS})
       )
-      SELECT tier, count(*) FILTER (WHERE answer_correct)::text AS correct, count(*)::text AS total
-      FROM ranked WHERE rn <= ${CALIBRATION_MAX_ANSWERS_PER_USER}
-      GROUP BY tier
+      SELECT r.tier, count(*)::text AS total,
+             greatest(0, round(count(*) FILTER (WHERE r.answer_correct) + coalesce(sum(lift.bp), 0) / 10000))::text AS correct
+      FROM ranked r
+      LEFT JOIN LATERAL (
+        SELECT sum((l.hit_lift_bp->>r.tier)::numeric * CASE WHEN l.undone_at IS NULL THEN 1 ELSE -1 END) AS bp FROM lifts l
+        WHERE CASE WHEN l.undone_at IS NULL THEN r.created_at < l.loaded_at ELSE r.created_at >= l.loaded_at AND r.created_at < l.undone_at END
+      ) lift ON true
+      WHERE r.rn <= ${CALIBRATION_MAX_ANSWERS_PER_USER}
+      GROUP BY r.tier
     `;
     return rows.map((row) => ({ tier: row.tier, correct: Number(row.correct), total: Number(row.total) }));
+  },
+
+  /** What the price needs on top of the measured accuracy since the lists grew. */
+  async getListPriceLift(tx: TransactionSql): Promise<Partial<Record<SquadSpinTier, number>>> {
+    const rows = await exec(tx)<Array<{ tier: SquadSpinTier; bp: string }>>`
+      SELECT t.key AS tier, sum(t.value::numeric)::text AS bp
+      FROM squad_spin_list_loads l, jsonb_each_text(l.price_lift_bp) t
+      WHERE l.undone_at IS NULL GROUP BY t.key
+    `;
+    return Object.fromEntries(rows.map((row) => [row.tier, Number(row.bp)]));
   },
 
   // Sweeper / stats --------------------------------------------------------

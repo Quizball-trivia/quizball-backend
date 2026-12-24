@@ -206,6 +206,22 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(await judgementStore.put('league-0', 'nrthfld', verdict({ typed: 'nrthfld', name: 'Northfield', answerId: 'northfield' }))).toMatchObject({ fits: true, unsure: false, searched: true });
   });
 
+  it('keeps one verdict for an answer, whatever its spelling: a search settles the earlier ones, HQ\'s stay', async () => {
+    await add(0);
+    const no = { fits: false, tier: null, name: 'Brenmoor' };
+    await judgementStore.put('league-0', 'brenmor', verdict({ typed: 'brenmor', ...no }));
+    await judgementStore.put('league-0', 'brenmur', verdict({ typed: 'brenmur', ...no, unsure: true }));
+    // A no from memory alone covers no other spelling, and settles no doubt; a yes settles the doubt only.
+    expect(await judgementStore.named('league-0', 'BRENMOOR')).toBeNull();
+    expect(await judgementStore.put('league-0', 'brenmoor', verdict({ typed: 'brenmoor', name: 'Brenmoor' }))).toMatchObject({ fits: true });
+    const all = async () => (await db.sql`SELECT key, fits, unsure FROM sky_shot_judgements ORDER BY created_at`).map((r) => [r.key, r.fits, r.unsure]);
+    expect(await all()).toEqual([['brenmor', false, false], ['brenmur', true, false], ['brenmoor', true, false]]);
+    expect(await judgementStore.put('league-0', 'brenmoore', verdict({ typed: 'brenmoore', name: 'Brenmoor', searched: true }))).toMatchObject({ fits: true });
+    expect((await db.sql`SELECT DISTINCT fits, unsure FROM sky_shot_judgements`).map((r) => ({ ...r }))).toEqual([{ fits: true, unsure: false }]);
+    await db.sql`UPDATE sky_shot_judgements SET fits = false, review = 'changed' WHERE key = 'brenmoor'`;
+    expect(await judgementStore.put('league-0', 'brenmooor', verdict({ typed: 'brenmooor', name: 'Brenmoor', searched: true }))).toMatchObject({ fits: false });
+  });
+
   it('on a closed list HQ adds an answer to the list instead of accepting it beside the list', async () => {
     await hq().createQuestion({ id: 'league-0', content: { ...content(0), open: false }, status: 'ready', source: 'owner', note: '' } as never, null);
     await judgementStore.put('league-0', 'brenmoor', verdict({ typed: 'brenmoor', fits: false, name: 'Brenmoor', tier: null }));

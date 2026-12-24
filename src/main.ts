@@ -25,6 +25,8 @@ import { startRoadToGoalSweeper, stopRoadToGoalSweeper, startRoadToGoalBots, sto
 import { startSquadSpinSweeper, stopSquadSpinSweeper, startSquadSpinBots, stopSquadSpinBots } from './modules/squad-spin/index.js';
 import { stopContentGapsRecorder } from './modules/content-gaps/content-gaps.recorder.js';
 import { startContentGapsSweeper, stopContentGapsSweeper } from './modules/content-gaps/content-gaps.sweeper.js';
+import { stopAppTelemetry } from './modules/app-telemetry/app-telemetry.queue.js';
+import { startAppTelemetrySweeper, stopAppTelemetrySweeper } from './modules/app-telemetry/app-telemetry.sweeper.js';
 import { startItemOwnershipSweeper, stopItemOwnershipSweeper } from './modules/items/items.ownership.js';
 import { startRealMoneyReconciler, stopRealMoneyReconciler } from './modules/store/real-money.reconcile.js';
 import { startTriviaMinesSweeper, stopTriviaMinesSweeper, startTriviaMinesBots, stopTriviaMinesBots } from './modules/trivia-mines/index.js';
@@ -62,6 +64,7 @@ import { startDailyAttemptSweeper, stopDailyAttemptSweeper } from './modules/dai
 import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
+import { startContentFreshnessCheck } from './core/content-freshness.js';
 import { logger } from './core/logger.js';
 import { shutdownLokiLogStream } from './core/loki.js';
 import { shutdownTelemetry } from './core/otel.js';
@@ -148,6 +151,7 @@ startRoadToGoalSweeper();
 startRoadToGoalBots();
 startSquadSpinSweeper();
 startContentGapsSweeper();
+startAppTelemetrySweeper();
 startItemOwnershipSweeper();
 startRealMoneyReconciler();
 startSquadSpinBots();
@@ -242,6 +246,7 @@ const dbWatchdog = new DbWatchdog({
 if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
+startContentFreshnessCheck();
 
 // Graceful shutdown: hand the players over, let local work run out, then close from the outside in.
 // scripts/chaos/deploy-handover.ts plays a deploy against real servers.
@@ -330,6 +335,7 @@ const shutdown = async (signal: string) => {
     stopSeason3FeedbackWorker(),
     stopDailyAttemptSweeper(),
     stopWlRewardsWorker(),
+    stopAppTelemetrySweeper(),
     footballGridJudgeWarmer.stop(),
   ]);
 
@@ -372,7 +378,7 @@ const shutdown = async (signal: string) => {
   phase = 'dependencies';
   // Requests are done: drain the content-gap and analytics-event buffers and let a running sweep finish, before the pool closes.
   await bounded('buffers', 5_000, allOf([
-    stopContentGapsRecorder(), stopContentGapsSweeper(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
+    stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
   ]));
   await bounded('connections', 7_000, allOf([closeRedisClients(), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
   logger.info({ ...handover, botSeats, totalMs: Date.now() - startedAt }, 'Server closed');

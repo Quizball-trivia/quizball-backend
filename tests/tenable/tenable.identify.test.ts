@@ -26,8 +26,16 @@ describe('identify (list-independent)', () => {
     expect(id('tarin orlen')).toEqual({ kind: 'entity', eid: 'p-orlen' });
     expect(id('T. ORLEN')).toEqual({ kind: 'entity', eid: 'p-orlen' });
     expect(id('ozkan ilter')).toEqual({ kind: 'entity', eid: 'p-ilter' });
-    expect(id('ილტერ')).toEqual({ kind: 'unknown' });
+    expect(id('ილტერ')).toEqual({ kind: 'entity', eid: 'p-ilter' }); // no Georgian spelling on file: read by its sound
+    expect(id('ილკერ')).toEqual({ kind: 'unknown' });
     expect(id('ლუკა ძნელაძე')).toEqual({ kind: 'entity', eid: 'p-geo' });
+  });
+
+  it('a person typed surname first', () => {
+    expect(id('Orlen Tarin')).toEqual({ kind: 'entity', eid: 'p-orlen' });
+    expect(id('de Valen Dario')).toEqual({ kind: 'entity', eid: 'p-valen' });
+    expect(id('ძნელაძე ლუკა')).toEqual({ kind: 'entity', eid: 'p-geo' });
+    expect(buildDirectory('club', 'r', [E('c', 'Orlen Tarvo', 'Orlen Tarvo', 50)]).identify('Tarvo Orlen')).not.toEqual({ kind: 'entity', eid: 'c' });
   });
 
   it('a shared name means its holder only when that one dominates', () => {
@@ -100,11 +108,11 @@ describe('judge', () => {
 });
 
 describe('suggest', () => {
-  it('finds Georgian full-name aliases by surname without changing the pinned typed matcher', () => {
+  it('finds Georgian full-name aliases by surname, and the typed surname by its sound', () => {
     expect(dir.suggest('ძნ').map(s => s.eid)).toContain('p-geo');
     expect(dir.suggest('ძნელ').map(s => s.eid)).toContain('p-geo');
     expect(dir.suggest('ლუკ').map(s => s.eid)).toContain('p-geo');
-    expect(dir.identify('ძნელაძე')).toEqual({ kind: 'unknown' });
+    expect(dir.identify('ძნელაძე')).toEqual({ kind: 'entity', eid: 'p-geo' });
     const pick = dir.suggest('ძნელ')[0];
     expect(judge(dir, ['p-geo'], new Set(), pick.label, pick.eid)).toEqual({ kind: 'right', slot: 0, eid: 'p-geo' });
     expect(judge(dir, [], new Set(), pick.label, pick.eid)).toEqual({ kind: 'wrong', eid: 'p-geo' });

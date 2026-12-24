@@ -1,5 +1,6 @@
 import type { Sql } from 'postgres';
 import { normalizeNameGreek } from '../footballers/footballers.text.js';
+import { aliasesIn } from './tenable.aliases.js';
 import type { EntityKind, TenableEntity } from './tenable.identify.js';
 
 const PAGE = 20_000;
@@ -35,7 +36,7 @@ export async function greekRows(db: Sql, kind: EntityKind, releaseId: string, la
           WHERE n.version = ${pin.names_version} AND n.kind = ${kind} AND n.eid > ${after} ORDER BY n.eid LIMIT ${PAGE}`;
     for (const row of page) {
       const own = byEid.get(row.eid);
-      if (own) out.push({ eid: row.eid, name: row.name, known: row.known, fame: own.fame, aliases: row.aliases, qualifier: row.qualifier ?? own.qualifier });
+      if (own) out.push({ eid: row.eid, name: row.name, known: row.known, fame: own.fame, aliases: [...row.aliases, ...aliasesIn(kind, own, 'greek')], qualifier: row.qualifier ?? own.qualifier });
     }
     if (page.length < PAGE) break;
     after = page[page.length - 1].eid;

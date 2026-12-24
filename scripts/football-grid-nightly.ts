@@ -9,7 +9,8 @@
  *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
  *
  * The new answers go live only when every guard holds: additions of an ordinary size, every language written, no pack
- * emptied, and every typed name accepted before is still accepted. Otherwise the old answers stay and the night says
+ * emptied, and every typed name accepted before is still accepted (one the square check doubts is read again on every
+ * real board with its square). Otherwise the old answers stay and the night says
  * why in HQ. Prints counts only. Back to an older version: football-grid-judge-build.ts --activate <label>.
  */
 import 'dotenv/config';
@@ -18,7 +19,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
-import { footballGridSquareJudge, footballGridSquareReader, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
+import { footballGridKeptOnBoards, footballGridSquareJudge, footballGridSquareReader, footballGridVersionAnswers, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
 import { teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
 import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
@@ -44,6 +45,12 @@ export function measureNight(typed: TypedName[], before: (name: TypedName) => bo
     if (was && !is) numbers.lost += name.n;
   }
   return numbers;
+}
+
+/** The square check is stricter than the game: names the real boards still accept are not lost. */
+export function keepNames(numbers: NightNumbers, kept: Iterable<TypedName>): NightNumbers {
+  const n = [...kept].reduce((sum, name) => sum + name.n, 0);
+  return { ...numbers, after: numbers.after + n, lost: numbers.lost - n };
 }
 
 /** Why a night's additions must not go out on their own; null when they may. */
@@ -113,12 +120,35 @@ export function nightRow(night: string, row: Record<string, NightValue>): Record
   return { night, ran_at: new Date(), version_label: null, note: null, ...EMPTY_NIGHT, ...row };
 }
 
-/** A morning whose new answers went into use keeps its row: a later failure or an empty rerun the same day does not erase it. */
-export async function record(sql: postgres.Sql, night: string, row: Record<string, NightValue>): Promise<void> {
+/**
+ * One run as HQ shows it. `compared`: the new set and the one in use were both measured on the same typed names; only
+ * then are its after/lost/skipped numbers kept. Without a new set, what the one in use accepts is kept, never a "0 lost".
+ */
+export interface Run { kind: 'nightly' | 'sweep'; base: string | null; candidate: string | null; numbers: NightNumbers | null; compared: boolean }
+export function runRow(night: string, row: Record<string, NightValue>, run: Run): Record<string, unknown> {
+  const sources = (row.sources ?? null) as NightSources | null;
+  const n = run.numbers;
+  return {
+    night, kind: run.kind, status: row.status, base_label: run.base, candidate_label: run.candidate, compared: run.compared && n !== null,
+    right_typed: n?.typed ?? null, right_in_game: n?.inGame ?? null, right_before: n?.before ?? null,
+    right_after: run.compared && n ? n.after : null, lost: run.compared && n ? n.lost : null, skipped: run.compared && n ? n.skipped : null,
+    players_added: row.players_added ?? 0, facts_added: row.facts_added ?? 0, waiting: row.waiting ?? null,
+    typed_nights: typeof sources?.typedNights === 'number' ? sources.typedNights : null,
+    football_db: typeof sources?.footballDb === 'string' ? sources.footballDb : null,
+    note: typeof row.note === 'string' ? row.note.slice(0, 500) : null,
+  };
+}
+
+/**
+ * A morning whose new answers went into use keeps its row: a later failure or an empty rerun the same day does not erase it.
+ * With `run`, call it inside a transaction (`sql.begin`, or the switch's own): the night and its run go in together.
+ */
+export async function record(sql: postgres.Sql, night: string, row: Record<string, NightValue>, run?: Run): Promise<void> {
   const values: Record<string, unknown> = nightRow(night, row);
   if (values.sources) values.sources = sql.json(values.sources as postgres.JSONValue);
   await sql`INSERT INTO football_grid_answer_nights ${sql(values as never)} ON CONFLICT (night) DO UPDATE SET ${sql(values as never)}
     WHERE football_grid_answer_nights.status <> 'updated' OR ${values.status as string} = 'updated'`;
+  if (run) await sql`INSERT INTO football_grid_answer_runs ${sql(runRow(night, row, run) as never)}`;
 }
 
 async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean): Promise<void> {
@@ -259,13 +289,15 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   if (!active) throw new Error('No answers are active');
   const common = { waiting: summary.waiting, sources: nightSources(summary.sources) };
   const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
-  const save = async (row: Record<string, NightValue>): Promise<void> => {
-    console.log(JSON.stringify({ night, ...common, ...row }));
-    if (!args.dryRun) await record(sql, night, { ...common, ...row });
-  };
-  const readBefore = await footballGridSquareReader(active.id);
+  const activeAnswers = await footballGridVersionAnswers(active.id);
+  const readBefore = await footballGridSquareReader(active.id, undefined, activeAnswers);
   const before = (typed: TypedName) => { const reading = readBefore(typed); return reading === null ? null : reading !== false; };
   const now = measureNight(typed, before, before);
+  const base = { kind: 'nightly' as const, base: active.label };
+  const save = async (row: Record<string, NightValue>, run: Run = { ...base, candidate: null, numbers: now, compared: false }): Promise<void> => {
+    console.log(JSON.stringify({ night, ...common, ...row }));
+    if (!args.dryRun) await sql.begin((tx) => record(tx as unknown as postgres.Sql, night, { ...common, ...row }, run));
+  };
   // The fill worked from the export: answers switched since then would be judged against the wrong base.
   if (manifest.versionId !== active.id) {
     await save({ status: 'stopped', note: `The answers in use changed to ${active.label} after the export of ${manifest.label}. The next morning starts again from them.`, ...measured(now), version_label: active.label });
@@ -294,11 +326,24 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   let numbers: NightNumbers | null = null;
   const refuse = async (note: string): Promise<void> => {
     await revoke(sql, label);
-    await save({ status: 'stopped', note: note.slice(0, 500), ...(numbers ? measured({ ...numbers, after: numbers.before }) : measured(now)), version_label: active.label });
+    await save({ status: 'stopped', note: note.slice(0, 500), ...(numbers ? measured({ ...numbers, after: numbers.before }) : measured(now)), version_label: active.label },
+      { ...base, candidate: label, numbers: numbers ?? now, compared: numbers !== null });
   };
   // From here a version is sealed: whatever goes wrong before it is switched on, it is revoked, never left ready.
   try {
-    numbers = measureNight(typed, before, await footballGridSquareJudge(versionId, { ...(await versionChanges(sql, active.id, versionId)), before: readBefore }));
+    const newAnswers = await footballGridVersionAnswers(versionId);
+    const guarded = await footballGridSquareJudge(versionId, { ...(await versionChanges(sql, active.id, versionId)), before: readBefore }, newAnswers);
+    const doubted: TypedName[] = [];
+    numbers = measureNight(typed, before, (name) => {
+      const is = guarded(name);
+      if (is === false && before(name)) doubted.push(name);
+      return is;
+    });
+    if (doubted.length > 0) {
+      const { kept, boards, unread } = await footballGridKeptOnBoards(activeAnswers, newAnswers, doubted);
+      console.log(`Read on ${boards} real boards: ${doubted.length} names in doubt, ${kept.size} still accepted on every one${unread > 0 ? `, ${unread} not read (too many boards)` : ''}`);
+      numbers = keepNames(numbers, kept);
+    }
     const stopped = stopReason(counts, numbers, await languageProblems(sql, label));
     if (stopped) return await refuse(stopped);
     const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
@@ -306,7 +351,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
     const row = { ...common, status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') };
     // Saved in the switch's own transaction: the morning says "updated" exactly when the new answers are in use.
-    await activate(sql, label, active.label, (tx) => record(tx, night, row));
+    await activate(sql, label, active.label, (tx) => record(tx, night, row, { ...base, candidate: label, numbers, compared: true }));
     console.log(JSON.stringify({ night, ...row }));
   } catch (error) {
     if (error instanceof ActivationRefused) return await refuse(error.message);
@@ -325,7 +370,8 @@ async function main(): Promise<void> {
   try {
     if (args.export) await exportContent(sql, args.export, args.candidates);
     else if (args.failed) {
-      await record(sql, args.night!, { status: 'failed', note: args.failed.slice(0, 500) });
+      const failed = { status: 'failed', note: args.failed.slice(0, 500) };
+      await sql.begin((tx) => record(tx as unknown as postgres.Sql, args.night!, failed, { kind: 'nightly', base: null, candidate: null, numbers: null, compared: false }));
       await clearLeftovers(sql);
     }
     else await apply(sql, args.apply!, args);

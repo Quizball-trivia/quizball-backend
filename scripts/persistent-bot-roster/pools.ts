@@ -1,85 +1,29 @@
 /**
- * Hand-curated component pools for the name generator. The COMBINATION RATES
- * (how often a surname is appended, digits are added, casing is lowered, etc.)
- * come from the MEASURED patterns.json — only the raw material below is curated.
- *
- * Roots are Georgian first names and surname stems with transliteration
- * variants, seeded from the real named-user corpus on staging and expanded by
- * hand to ~120 first-name roots and ~90 surname stems so the reachable
- * combination space vastly exceeds 1,000 draws + the ~23.5k exclusion set.
+ * Raw material for the name generator. How often each piece is used comes from the measured patterns.json. The name
+ * lists themselves are private (name-pools.json next to patterns.json): with them and a guessed seed, anyone could
+ * rebuild the bots' names from this public code.
  */
 
-/** Georgian male first-name roots (Latin transliteration, common variants). */
-export const FIRST_NAMES_M: string[] = [
-  'Giorgi', 'Gio', 'Goga', 'Gogi', 'Gigi', 'Giga',
-  'Davit', 'Daviti', 'Dato', 'Datuna', 'Data',
-  'Nika', 'Nikoloz', 'Niko', 'Nikusha',
-  'Luka', 'Lukas', 'Luka',
-  'Zuka', 'Zuriko', 'Zura', 'Zaza', 'Zviad',
-  'Guga', 'Gugu',
-  'Koka', 'Kakha', 'Kakhi', 'Kaki', 'Kako',
-  'Temuri', 'Temo', 'Temur', 'Temol',
-  'Bacho', 'Beka', 'Beso', 'Bidzina',
-  'Mirian', 'Merab', 'Malkhaz',
-  'Oto', 'Otar', 'Otari',
-  'Tornike', 'Toko', 'Tornik',
-  'Levan', 'Lasha', 'Lado', 'Lekso',
-  'Irakli', 'Ika', 'Irakay',
-  'Rezi', 'Revaz', 'Rezo',
-  'Tazo', 'Taso', 'Tato',
-  'Vaska', 'Vaso', 'Vakhtang', 'Vato',
-  'Sandro', 'Saba', 'Sergo', 'Soso', 'Sulkhan',
-  'Gega', 'Gela', 'Genadi',
-  'Grigol', 'Grisha', 'Gocha',
-  'Givi', 'Guram', 'Gubaz',
-  'Shota', 'Sopho', 'Shalva',
-  'Vakho', 'Vova', 'Valeri',
-  'Ilia', 'Iuri', 'Ioseb',
-  'Paata', 'Pavle', 'Pridon',
-  'Ramaz', 'Roin', 'Rati',
-  'Zaal', 'Zezva', 'Zurab',
-  'Bachana', 'Badri', 'Buba',
-  'Elguja', 'Emzar', 'Eldar',
-  'Konstantine', 'Kote', 'Kukuri',
-  'Mamuka', 'Mikheil', 'Misha', 'Miqa',
-  'Nodar', 'Nugo', 'Nugzar',
-  'Tengiz', 'Tengo', 'Teimuraz',
-  'Ucha', 'Ushangi',
-  'Jaba', 'Jano', 'Jemal',
-];
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
-/** Georgian female first-name roots (smaller share, as in the real corpus). */
-export const FIRST_NAMES_F: string[] = [
-  'Natia', 'Nino', 'Nana', 'Nutsa',
-  'Ana', 'Ania', 'Anano',
-  'Mari', 'Mariam', 'Maka', 'Mako',
-  'Tako', 'Tamar', 'Tamta', 'Tea',
-  'Salome', 'Sopo', 'Sopho',
-  'Lela', 'Lika', 'Lali',
-  'Keti', 'Ketevan', 'Khatia',
-  'Eka', 'Elene', 'Eliso',
-  'Marjana', 'Manana', 'Medea',
-];
+export interface NamePools {
+  firstNamesM: string[];
+  firstNamesF: string[];
+  /** Combined with a suffix below to form a surname. */
+  surnameStems: string[];
+  /** The few names written in Georgian script. */
+  georgianScript: string[];
+  /** Famous players' names: never emitted bare, always with digits or an ending, so a bot never reads as the player. */
+  athleteTokens: string[];
+  /** Generic football words seen among real names. */
+  footballTokens: string[];
+}
 
-/**
- * Georgian surname stems. Combined with a suffix at generation time to form
- * realistic surnames (-shvili, -idze, -adze, -ava, -iani, -eli, -ua). Stems are
- * chosen so stem+suffix reads naturally.
- */
-export const SURNAME_STEMS: string[] = [
-  'Japar', 'Lordkipa', 'Bakur', 'Talakh', 'Gagosh', 'Arsen', 'Aval', 'Kublash',
-  'Darakhvel', 'Maisur', 'Sanik', 'Kraveish', 'Tsaguri', 'Matchavar', 'Inasar',
-  'Chadun', 'Nozad', 'Zark', 'Mika', 'Kemokl', 'Janjgav', 'Beber', 'Skang',
-  'Qorid', 'Araki', 'Tomad', 'Chirad', 'Phkhovel', 'Lesg', 'Kalatoz', 'Tsalugel',
-  'Beridz', 'Kapan', 'Gelash', 'Chkhart', 'Dolidz', 'Eliash', 'Gogich', 'Iremash',
-  'Jugel', 'Khubul', 'Lomid', 'Meladz', 'Nadir', 'Okrop', 'Papav', 'Qavtar',
-  'Rustav', 'Shengel', 'Tabag', 'Ubil', 'Vashal', 'Zhvan', 'Abash', 'Bagrat',
-  'Chkhikv', 'Dgeb', 'Elizbar', 'Gvaram', 'Iashvil', 'Kldiash', 'Lobzh', 'Mamul',
-  'Natenad', 'Oniani', 'Peikrish', 'Rurad', 'Sakvarel', 'Turash', 'Ugreli',
-  'Vephkhv', 'Zumbul', 'Amiran', 'Bochor', 'Chanturi', 'Dvali', 'Ekhvai',
-  'Gugesh', 'Imnadz', 'Kikn', 'Lezhav', 'Mgel', 'Nachkeb', 'Odish', 'Purtsel',
-  'Ratian', 'Samkhar', 'Tsereteli', 'Ugul',
-];
+/** The private lists stored beside the patterns file. */
+export function readNamePools(patternsPath: string): NamePools {
+  return JSON.parse(readFileSync(path.join(path.dirname(patternsPath), 'name-pools.json'), 'utf8')) as NamePools;
+}
 
 /** Surname suffixes with rough real-world prevalence weights. */
 export const SURNAME_SUFFIXES: { value: string; weight: number }[] = [
@@ -95,27 +39,6 @@ export const SURNAME_SUFFIXES: { value: string; weight: number }[] = [
 
 /** Diminutive suffixes occasionally appended to a first name (kukusha, gogaB). */
 export const DIMINUTIVE_SUFFIXES: string[] = ['o', 'a', 'ika', 'ka', 'iko', 'ushka', 'una'];
-
-/**
- * Exact famous-athlete tokens (finding #8). Real players DO use these
- * (hamsik971 was measured), but a bare `ronaldo` reads as impersonation, so the
- * name generator NEVER emits these unmodified — they ALWAYS take decoration
- * (digits/diminutive/suffix), mirroring how the real cohort uses them.
- */
-export const PROTECTED_ATHLETE_TOKENS: string[] = [
-  'messi', 'ronaldo', 'cr7', 'neymar', 'mbappe', 'pele', 'maradona', 'zlatan',
-  'vidal', 'arteta', 'ramos', 'hamsik', 'kaka',
-];
-
-/**
- * Generic football-reference tokens seen among real names (roles, echoes). Used
- * at a low, measured rate. Bare <=2-letter tokens (cf, fc, gk) are deliberately
- * excluded — they read as obviously synthetic (finding #8).
- */
-export const FOOTBALL_TOKENS: string[] = [
-  'costa', 'belardi', 'goat', 'baller', 'striker', 'kaisa', 'golden', 'legend',
-  'maestro', 'trequarti', 'libero', 'catenaccio',
-];
 
 /**
  * Transliteration variant map: some roots have kh/x, ts/c alternates. Applying
@@ -170,19 +93,3 @@ export const COUNTRY_CITIES: Record<string, { name: string; lat: number; lng: nu
     { name: 'Barcelona', lat: 41.3874, lng: 2.1686 },
   ],
 };
-
-/** Football clubs for favorite_club, weighted from the measured non-null set. */
-export const CLUBS: { value: string; weight: number }[] = [
-  { value: 'FC Barcelona', weight: 19 },
-  { value: 'Real Madrid', weight: 12 },
-  { value: 'Arsenal FC', weight: 11 },
-  { value: 'AC Milan', weight: 7 },
-  { value: 'Bayern Munich', weight: 6 },
-  { value: 'Manchester United', weight: 5 },
-  { value: 'Aston Villa', weight: 4 },
-  { value: 'Liverpool FC', weight: 3 },
-  { value: 'Brentford FC', weight: 3 },
-  { value: 'Chelsea FC', weight: 2 },
-  { value: 'Paris Saint-Germain', weight: 2 },
-  { value: 'Dinamo Tbilisi', weight: 4 },
-];

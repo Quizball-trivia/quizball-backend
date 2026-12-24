@@ -31,21 +31,25 @@ describe('Pistas typos', () => {
     expect(ok(accepted('Άρης'), 'αρησ')).toBe(true);
   });
 
-  it('short guesses and short answers stay exact', () => {
-    expect(ok(accepted('Tavi'), 'Tavo')).toBe(false);
-    expect(ok(accepted('Tavi Rond', 'Rond'), 'Ronf')).toBe(false);
+  it('a four-letter answer takes one slip when its first letter is right and the names can be checked', () => {
+    expect(ok(accepted('Tavi'), 'Tavo')).toBe(true);
+    expect(ok(accepted('Tavi'), 'Tavo', null)).toBe(false);
+    expect(ok(accepted('Tavi Rond', 'Rond'), 'Bond')).toBe(false);
+    expect(ok(accepted('Tavi Rond', 'Rond'), 'Rnd')).toBe(false);
   });
 
   it('a long name is also accepted without its first word', () => {
-    expect(ok(accepted('Juan Arno Pellegrini'), 'Arno Pellegrini')).toBe(true);
-    expect(ok(accepted('Arno Pellegrini'), 'Pellegrini')).toBe(false);
+    expect(ok(accepted('Juan Arno Quellegrin'), 'Arno Quellegrin')).toBe(true);
+    // The surname too, unless it is another well-known man's.
+    expect(ok(accepted('Arno Quellegrin'), 'Quellegrin')).toBe(true);
+    expect(ok(accepted('Arno Kellerman'), 'Kellerman')).toBe(false);
   });
 
   it('a guess that is, as typed, another footballer\'s name is never a typo or a shortened name', () => {
     expect(ok(kellerman, 'Jobo Kellerman')).toBe(false);
-    expect(ok(kellerman, 'Jobo Kellerman', null)).toBe(true);
+    // Two letters off in a short word is another name, whoever has it.
+    expect(ok(kellerman, 'Jobo Kellerman', null)).toBe(false);
     expect(ok(accepted('Teo Arlan Moss', 'Moss'), 'Arlan Moss')).toBe(false);
-    expect(ok(accepted('Teo Arlan Moss', 'Moss'), 'Arlan Moss', null)).toBe(true);
     expect(ok(accepted('Mikkel'), 'Mikael')).toBe(false);
     // Typed without its spaces it is still that name.
     expect(ok(accepted('Teo Arlan Moss', 'Moss'), 'ArlanMoss')).toBe(false);
@@ -71,7 +75,7 @@ describe('Pistas typos', () => {
 
   it('folding an answer never widens who it is, nor vetoes its own alias', () => {
     const names = footballerNamesOf(buildUniverse('rel-compat-2', [
-      { pid: 'rof-a', name: 'Tavi Ro\uFB03n', game: 'Ro\uFB03n', fame: 60, aliases: ['Tavi Ro\uFB03m'] },
+      { pid: 'rof-a', name: 'Tavi Roffin', game: 'Roffin', fame: 60, aliases: ['Tavi Roffim'] },
       { pid: 'rof-b', name: 'Tavi Roffim', game: 'Roffim', fame: 20, aliases: ['Tavu Roffin'] },
     ]));
     expect(ok(accepted('Tavi Ro\uFB03n'), 'Tavu Roffin', names)).toBe(false);

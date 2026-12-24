@@ -93,6 +93,9 @@ export function judge(universe: Universe, used: ReadonlySet<string>, letter: str
   return onLetter.length ? { verdict: 'repeat', pid: onLetter[0] } : { verdict: 'letter', pid: candidates[0] };
 }
 
+/** A refused text is a footballer's first name alone: the player is asked for the surname. */
+export const surnameNeeded = (universe: Universe, verdict: Verdict, text: string): boolean => verdict === 'unknown' && universe.firstNamed(text).length > 0;
+
 /** True when nobody unused is left on the letter: the game then supplies a fresh name. */
 export const letterExhausted = (universe: Universe, used: ReadonlySet<string>, letter: string): boolean => unusedOn(universe, letter, used) === 0;
 

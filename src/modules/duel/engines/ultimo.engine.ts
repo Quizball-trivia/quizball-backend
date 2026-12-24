@@ -119,9 +119,9 @@ export const ultimoDuelEngine: DuelEngine<UltimoDuelContent, UltimoDuelState, Ul
 
   gaps(before, after, content, seat) {
     const last = after.last;
-    if (!last || last === before.last || last.seat !== seat || (last.kind !== 'wrong' && last.kind !== 'ambiguous')) return [];
+    if (!last || last === before.last || last.seat !== seat || last.kind === 'repeat') return [];
     const category = content.rounds[before.c];
-    return [{ game: 'ultimo', boardKey: category.id, context: revisionOf(category), verdict: last.kind === 'wrong' ? 'miss' : 'ambiguous', text: last.text }];
+    return [{ game: 'ultimo', boardKey: category.id, context: revisionOf(category), verdict: last.kind === 'ok' ? 'accepted' : last.kind === 'wrong' ? 'miss' : 'ambiguous', text: last.text }];
   },
 
   view(s, content, _seat, locale) {

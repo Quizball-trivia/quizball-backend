@@ -11,6 +11,7 @@ import { config } from '../../core/config.js';
 import { toAccountDeletionResponse, toAchievementsResponse, toUserResponse, toPublicProfileResponse, type AdminBanUserBody, type AdminSetProgressionBody, type AdminUsersListQuery, type UpdateProfileRequest, type UserIdParam, type UserSearchQuery } from './users.schemas.js';
 import { maybeIdentifyUserProfile } from '../../core/analytics.js';
 import { logger } from '../../core/logger.js';
+import { karmaOn, karmaService } from '../karma/karma.service.js';
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
@@ -95,6 +96,12 @@ export const usersController = {
   async getMyAchievements(req: Request, res: Response): Promise<void> {
     const achievements = await achievementsService.listForUser(req.user!.id);
     res.json(toAchievementsResponse(achievements));
+  },
+
+  async getKarma(req: Request, res: Response): Promise<void> {
+    const { userId } = req.validated.params as UserIdParam;
+    const karma = karmaOn() ? (await karmaService.of([userId])).get(userId)! : null;
+    res.json({ karma: karma && userId !== req.user!.id ? { band: karma.band } : karma });
   },
 
   async getUserBadges(req: Request, res: Response): Promise<void> {

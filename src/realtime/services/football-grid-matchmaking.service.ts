@@ -1,4 +1,5 @@
 import { assertCapability, isGuestUser } from '../../modules/users/capabilities.js';
+import { karmaRealtimeService } from './karma-realtime.service.js';
 import { allowGuestOperation } from '../../modules/guest/guest-rate-limit.js';
 import { socketIpBucket } from '../socket-auth.js';
 import {
@@ -1161,6 +1162,10 @@ export const footballGridMatchmakingService = {
     }
     const stoppedByCancel = await watchCancels('grid', userId, input);
     if (await resumeActiveMatchOnStart(io, userId, input.resume)) return;
+    if (!input.resume && await karmaRealtimeService.refuseSearch(socket)) {
+      emitSearchState(io, userId, { state: 'idle', searchId: input.searchId ?? null });
+      return;
+    }
     // Queue admission is per-user and does not need the global pairing lock.
     // Keeping it behind the global lock made a burst behave like a try-lock:
     // every caller except the current match creator was rejected instead of

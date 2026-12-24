@@ -1,4 +1,5 @@
 import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -1258,6 +1259,7 @@ export const footballGridRealtimeService = {
       if (state) await applyAndBroadcast(io, async () => state);
       return;
     }
+    await karmaService.markQuit('grid', input.matchId, socket.data.user.id);
     const state = await applyAndBroadcast(io, () => footballGridService.forfeit({
       matchId: input.matchId,
       userId: socket.data.user.id,

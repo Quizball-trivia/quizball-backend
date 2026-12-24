@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { karmaRealtimeService } from './karma-realtime.service.js';
 import { config } from '../../core/config.js';
 import { harnessDelayMs } from '../../core/harness-timing.js';
 import { logger } from '../../core/logger.js';
@@ -445,6 +446,10 @@ export const zoneMatchMatchmakingService = {
     const redis = getRedisClient();
     if (!redis?.isOpen) {
       socket.emit('error', { code: 'ZONE_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
+      return;
+    }
+    if (!start.resume && await karmaRealtimeService.refuseSearch(socket)) {
+      socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
       return;
     }
     // Answers go to this tab only: other tabs did not ask (and a screen there checks the ids it holds anyway).

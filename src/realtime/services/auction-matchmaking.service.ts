@@ -1,4 +1,5 @@
 import { assertCapability } from '../../modules/users/capabilities.js';
+import { karmaRealtimeService } from './karma-realtime.service.js';
 import { randomUUID } from 'crypto';
 import { emitAuctionMatchFound, botPlayerSummaries } from './auction-prematch.js';
 import { ErrorCode } from '../../core/errors.js';
@@ -308,6 +309,11 @@ export const auctionMatchmakingService = {
         code: 'auction_queue_unavailable',
         message: 'Matchmaking is temporarily unavailable',
       });
+      return;
+    }
+
+    if (!input.resume && await karmaRealtimeService.refuseSearch(socket)) {
+      tellStopped(null);
       return;
     }
 

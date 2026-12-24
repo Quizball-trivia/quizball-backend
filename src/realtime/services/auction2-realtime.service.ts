@@ -1,4 +1,5 @@
 import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
 import { isComputerRun } from '../../modules/auction/v2/auction2.rules.js';
 import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
@@ -1076,6 +1077,7 @@ export async function forfeitAuction2Seat(
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');
+  if (result.saved.rated) await karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away');
 
   await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);
   try {

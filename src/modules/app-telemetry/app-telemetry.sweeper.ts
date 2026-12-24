@@ -7,6 +7,7 @@ import type { TransactionSql } from 'postgres';
 import { logger } from '../../core/logger.js';
 import { startSweepInterval } from '../../core/sweep-interval.js';
 import { sql } from '../../db/index.js';
+import { MAX_DISK_BYTES, noteDiskUse } from './app-telemetry.budget.js';
 
 const EVERY_MS = 60 * 60_000;
 const BATCH = 1_000;
@@ -93,16 +94,34 @@ export async function oldestKept(): Promise<Record<'steps' | 'dailyCounts' | 'pr
   return row!;
 }
 
+/** Tables, indexes and all, for the budget of this server. */
+export async function checkDiskUse(): Promise<number> {
+  const [row] = await sql<{ bytes: string }[]>`
+    SELECT sum(pg_total_relation_size(to_regclass('analytics.' || t))) AS bytes
+      FROM unnest('{app_sessions,app_steps,app_counts,app_problems,app_problem_groups}'::text[]) t`;
+  const bytes = Number(row!.bytes);
+  noteDiskUse(bytes);
+  if (bytes > MAX_DISK_BYTES) logger.error({ bytes, limit: MAX_DISK_BYTES }, 'App telemetry has used up its disk: only crashes are kept until the tables are rebuilt or the limit is raised');
+  return bytes;
+}
+
+const noteDisk = () => checkDiskUse().catch((error: unknown) => {
+  logger.warn({ err: error }, 'App telemetry disk check failed');
+  return null;
+});
+
 let stopInterval: (() => void) | null = null;
 let running: Promise<unknown> | null = null;
 
 export function startAppTelemetrySweeper(): void {
   if (stopInterval) return;
   stopped = false;
+  // A new server must not take an hour to learn that the disk is full.
+  void noteDisk();
   stopInterval = startSweepInterval(() => {
     if (running) return;
-    running = sweepAppTelemetry()
-      .then(async (deleted) => logger.info({ deleted, oldest: await oldestKept() }, 'App telemetry swept'))
+    running = noteDisk()
+      .then(async (bytes) => logger.info({ bytes, deleted: await sweepAppTelemetry(), oldest: await oldestKept() }, 'App telemetry swept'))
       .catch((error: unknown) => logger.warn({ err: error }, 'App telemetry sweep failed'))
       .finally(() => { running = null; });
   }, EVERY_MS);

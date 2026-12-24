@@ -7,6 +7,8 @@ import { enqueueBatch, queueHasRoom, storeUrgently } from './app-telemetry.queue
 import type { Telemetry } from './app-telemetry.schemas.js';
 
 const MAX_CHECKS = 4;
+/** Per server. Made-up tokens would otherwise use up the login service's own limit, which the games need. */
+const MAX_CHECKS_PER_MINUTE = 60;
 const CHECK_MS = 2_000;
 const LOGIN_KEPT_MS = 5 * 60_000;
 const MAX_LOGINS = 5_000;
@@ -22,6 +24,8 @@ function expiryOf(token: string): number {
 
 const logins = new Map<string, { login: Login; until: number }>();
 let checks = 0;
+let minute = 0;
+let checksThisMinute = 0;
 
 /**
  * Whose login the token is: verified, and nothing more. No account is made, read or changed here, and a check that
@@ -34,8 +38,14 @@ async function loginOf(token: string | null): Promise<Login | null> {
   const known = logins.get(key);
   if (known && known.until > Date.now()) return known.login;
   logins.delete(key);
-  if (checks >= MAX_CHECKS) return null;
+  const now = Math.floor(Date.now() / 60_000);
+  if (now !== minute) {
+    minute = now;
+    checksThisMinute = 0;
+  }
+  if (checks >= MAX_CHECKS || checksThisMinute >= MAX_CHECKS_PER_MINUTE) return null;
   checks += 1;
+  checksThisMinute += 1;
   const check = getAuthProvider().verifyToken(token)
     .then(({ provider, subject }): Login => {
       const until = Math.min(Date.now() + LOGIN_KEPT_MS, expiryOf(token));

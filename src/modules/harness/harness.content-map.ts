@@ -56,7 +56,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about footballers', madeIn: 'hand', how: 'Not described yet', shares: [], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
-  duels: { content: 'The daily games’ rounds, kept apart from the daily calendar', madeIn: 'hand', how: 'A pool per game', shares: ['Minesweeper', 'What Minute?', 'Football Clues'], pool: 'A pool per game' },
+  duels: { content: 'The daily games’ rounds, kept apart from the daily calendar', madeIn: 'hand', how: 'A pool per game', shares: ['Minesweeper', 'What Minute?', 'Who Am I?'], pool: 'A pool per game' },
   'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   'squad-spin': { content: 'A file of squads', madeIn: 'hand', how: 'One content file loaded by a person', shares: [], pool: 'Fixed content' },
   'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hand', how: 'Loaded by a person', shares: [], pool: 'Fixed content' },

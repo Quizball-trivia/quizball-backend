@@ -13,6 +13,7 @@ import { startAudienceWorker, stopAudienceWorker } from './modules/audience/inde
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
 import { startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop } from './modules/harness/index.js';
+import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
@@ -139,6 +140,7 @@ startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
 startShowPackLoop();
 startMakerSwitches();
+marketMixService.warm('zone_match');
 startReportsLoop();
 startGameBuildLoop();
 startPartnerJanitor();

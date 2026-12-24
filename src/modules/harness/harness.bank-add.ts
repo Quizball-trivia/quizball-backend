@@ -1,7 +1,7 @@
 import { sql } from '../../db/index.js';
 import { contentHash, englishHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { rankedBankSql } from '../room/room.repo.js';
-import { type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameNumberQuestion, sameQuestion, writtenFault } from './harness.content-care.js';
+import { askedBefore, type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameNumberQuestion, writtenFault } from './harness.content-care.js';
 
 // Questions that are already judged good and already checked, put into Kick Off in bulk (scripts/kickoff-bank-add.ts):
 // four-option ones the bank has, and number questions written outside. The daily check takes a few a day; this is for a
@@ -23,9 +23,9 @@ export interface CategoryAdd { category: string; before: number; added: number; 
 const words = (v: unknown) => String((v as { en?: unknown } | null | undefined)?.en ?? '');
 
 interface Ready { itemId: string; categoryId: string; difficulty: string; fingerprint: string; payload: Record<string, unknown> }
-interface Tally extends CategoryAdd { asked: Array<{ en: string; value?: unknown }> }
-const plain = (done: ReadonlyMap<string, Tally>): CategoryAdd[] =>
-  [...done.values()].map(({ asked: _asked, ...c }) => c).sort((a, b) => a.before - b.before || a.category.localeCompare(b.category));
+type Asked = Array<{ en: string; value?: unknown }>;
+const plain = (done: ReadonlyMap<string, CategoryAdd>): CategoryAdd[] =>
+  [...done.values()].sort((a, b) => a.before - b.before || a.category.localeCompare(b.category));
 const leave = (at: CategoryAdd, why: LeftOut) => { at.left[why] = (at.left[why] ?? 0) + 1; };
 
 /** Every Kick Off publisher's locks, in every publisher's order: the shows, the Weekend League, then publishing. */
@@ -44,24 +44,28 @@ async function checksOf(tx: Db, itemIds: readonly string[]): Promise<Map<string,
 }
 
 /** Puts in, in the order given, those nobody holds and nothing live asks already, at most `max` to a category; the rest are counted. */
-async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, Tally>, { tag, max, reason }: { tag: 'mcq' | 'stat'; max: number; reason: string }): Promise<void> {
+async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, CategoryAdd>, { tag, max, reason, live }: { tag: 'mcq' | 'stat'; max: number; reason: string; live: Asked }): Promise<void> {
   const taken = await heldElsewhere(tx as never, ready.map((c) => ({ item_id: c.itemId, prompt: c.payload.prompt })));
   // The same words anywhere in Kick Off, whatever the category: the database would store the second copy switched off.
   // A number question somebody switched off does not come back under another id either.
   const keyed = ready.length ? await tx<Array<{ item_id: string; key: string; live: boolean }>>`
-    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM room_pool o WHERE o.game = ${GAME} AND (o.enabled OR o.payload->>'value' = f.value) AND zone_prompt_key(o.payload->'prompt'->>'en') = zone_prompt_key(f.en)) AS live
+    -- The key of every stored wording is worked out once: once for each new question took minutes for a load of hundreds.
+    WITH pool AS MATERIALIZED (SELECT zone_prompt_key(payload->'prompt'->>'en') AS key, enabled, payload->>'value' AS value FROM room_pool WHERE game = ${GAME})
+    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM pool o WHERE o.key = zone_prompt_key(f.en) AND (o.enabled OR o.value = f.value)) AS live
       FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[], ${ready.map((c) => (tag === 'stat' ? String(c.payload.value) : null))}::text[]) AS f(item_id, en, value)` : [];
   const keyOf = new Map(keyed.map((k) => [k.item_id, k.key]));
   const said = new Set(keyed.filter((k) => k.live).map((k) => k.key));
+  // Asked anywhere in Kick Off, whatever the category: a match mixes several, so a player would meet it twice.
+  const asked = [...live];
+  const four = askedBefore(tag === 'mcq' ? live.map((a) => a.en) : []);
   const put: Ready[] = [];
   for (const c of ready) {
     const at = done.get(c.categoryId)!;
     const en = words(c.payload.prompt);
-    const asks = (p: Tally['asked'][number]) => (tag === 'mcq' ? sameQuestion(p.en, en) : sameNumberQuestion(p, { en, value: c.payload.value }));
     if (taken.has(c.itemId)) leave(at, 'heldElsewhere');
-    else if (said.has(keyOf.get(c.itemId)!) || at.asked.some(asks)) leave(at, 'asksTheSame');
+    else if (said.has(keyOf.get(c.itemId)!) || (tag === 'mcq' ? four.has(en) : asked.some((p) => sameNumberQuestion(p, { en, value: c.payload.value })))) leave(at, 'asksTheSame');
     else if (at.before + at.added >= ENOUGH || at.added >= max) leave(at, 'categoryFull');
-    else { put.push(c); at.added += 1; at.asked.push({ en, value: c.payload.value }); said.add(keyOf.get(c.itemId)!); }
+    else { put.push(c); at.added += 1; four.add(en); asked.push({ en, value: c.payload.value }); said.add(keyOf.get(c.itemId)!); }
   }
 
   await tx`SELECT set_config('quizball.content_actor', ${BANK_ADD_ACTOR}, true), set_config('quizball.content_reason', ${reason}, true)`;
@@ -111,8 +115,8 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
   const judged = await judgements(tx, itemIds);
   const checks = await checksOf(tx, itemIds);
 
-  const done = new Map<string, Tally>();
-  for (const q of ours) if (!done.has(q.category_id)) done.set(q.category_id, { category: words(pool.get(q.category_id)!.category.name) || q.category_id, before: pool.get(q.category_id)!.prompts.length, added: 0, left: {}, asked: pool.get(q.category_id)!.prompts.map((en) => ({ en })) });
+  const done = new Map<string, CategoryAdd>();
+  for (const q of ours) if (!done.has(q.category_id)) done.set(q.category_id, { category: words(pool.get(q.category_id)!.category.name) || q.category_id, before: pool.get(q.category_id)!.prompts.length, added: 0, left: {} });
   const out = (categoryId: string, why: LeftOut) => leave(done.get(categoryId)!, why);
   const allowed = new Set(rows.map((r) => r.id));
   for (const q of ours) if (!good.get(poolIdOf(q.id))) out(q.category_id, 'notChecked'); else if (!allowed.has(q.id)) out(q.category_id, 'notAllowed');
@@ -127,7 +131,7 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
     else ready.push({ ...c, itemId, categoryId: row.category_id });
   }
 
-  await putIn(tx, ready, done, { tag: 'mcq', max, reason: reasonOfRun(run) });
+  await putIn(tx, ready, done, { tag: 'mcq', max, reason: reasonOfRun(run), live: [...pool.values()].flatMap((c) => c.prompts.map((en) => ({ en }))) });
   return { categories: plain(done), notThere: waiting.length - ours.length };
 }
 
@@ -142,7 +146,7 @@ export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: st
   if (!BANK_ADD_RUN.test(run)) throw new Error('A run is named like 20261224-first');
   await takeLocks(tx);
   // Its four-option questions are read too: one that asks the same shows the number among its options.
-  const pool = new Map((await tx<Array<{ id: string; name: { en?: string }; numbers: number; asked: Tally['asked'] }>>`
+  const pool = new Map((await tx<Array<{ id: string; name: { en?: string }; numbers: number; asked: Asked }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'->'name') FILTER (WHERE tags @> ARRAY['mcq']::text[]))[1] AS name,
            count(*) FILTER (WHERE tags @> ARRAY['stat']::text[])::int AS numbers,
            jsonb_agg(jsonb_build_object('en', payload->'prompt'->>'en', 'value', payload->'value')) AS asked
@@ -153,14 +157,14 @@ export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: st
   const fresh = items.filter((i) => !had.has(i.item_id) && !had.has(i.fingerprint));
   const judged = await judgements(tx, ids);
   const checks = await checksOf(tx, ids);
-  const done = new Map<string, Tally>();
+  const done = new Map<string, CategoryAdd>();
   const ready: Ready[] = [];
   let notThere = 0;
   for (const item of fresh) {
     const categoryId = String((item.payload.category as { id?: unknown } | undefined)?.id ?? '');
     const category = pool.get(categoryId);
     if (!category) { notThere += 1; continue; }
-    if (!done.has(categoryId)) done.set(categoryId, { category: words(category.name) || categoryId, before: category.numbers, added: 0, left: {}, asked: [...category.asked] });
+    if (!done.has(categoryId)) done.set(categoryId, { category: words(category.name) || categoryId, before: category.numbers, added: 0, left: {} });
     const at = done.get(categoryId)!;
     if (item.payload.id !== item.item_id || writtenFault('stat', item.payload)) leave(at, 'cannotBeAsked');
     else if (judged.get(item.item_id)?.verdict !== 'good') leave(at, 'notJudgedGood');
@@ -168,7 +172,7 @@ export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: st
     else if (!loadable(checks.get(item.item_id) ?? [], contentHash(item.payload), 'stat')) leave(at, 'notChecked');
     else ready.push({ itemId: item.item_id, categoryId, difficulty: item.difficulty, fingerprint: item.fingerprint, payload: item.payload });
   }
-  await putIn(tx, ready, done, { tag: 'stat', max, reason: reasonOfRun(run, 'a file') });
+  await putIn(tx, ready, done, { tag: 'stat', max, reason: reasonOfRun(run, 'a file'), live: [...pool.values()].flatMap((c) => c.asked) });
   return { categories: plain(done), notThere, hadAlready: items.length - fresh.length };
 }
 

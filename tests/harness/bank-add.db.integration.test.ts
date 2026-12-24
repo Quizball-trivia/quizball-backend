@@ -73,6 +73,16 @@ describe.skipIf(!url)('bank questions put into Kick Off in bulk', () => {
     expect((await load()).categories.reduce((n, d) => n + d.added, 0)).toBe(0);
   });
 
+  it('asks nothing twice in other words, in this load or in another category', async () => {
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'live-1', 'easy', 'fp-1', ${db.sql.json({ id: 'live-1', category: { ...category, id: OTHER }, prompt: L('Which amber goalkeeper stopped five shots in the Basalt Final?'), options: OPTIONS.map(L), correctIndex: 0 })}, ARRAY['mcq'])`;
+    await add('In the Basalt Final, which amber goalkeeper stopped five shots?');
+    await add('Which tiny forward scored for Pebble Rovers in the Granite Cup?');
+    await add('Which tiny forward scored in the Granite Cup for Pebble Rovers?', { cat: OTHER });
+    const { categories: done } = await load();
+    expect(done.reduce((n, d) => n + d.added, 0)).toBe(1);
+    expect(done.reduce((n, d) => n + (d.left.asksTheSame ?? 0), 0)).toBe(2);
+  });
+
   it('asks one of two that ask the same, and stops where it was told', async () => {
     await add('Which copper goalkeeper saved three invented quasar penalties on Titan?');
     await add('Which copper goalkeeper saved three invented quasar penalties at Titan?');

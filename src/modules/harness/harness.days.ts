@@ -13,7 +13,7 @@ import { dailyRunway } from './harness.runway.js';
 import { MINUTO_CONTENT_LOCK } from '../minuto/minuto.seed.js';
 
 // The Day Builder (table harness.day_rounds): agents write the next days of a
-// daily game before its calendar runs out. First game: Football Clues, where a
+// daily game before its calendar runs out. First game: Who Am I?, where a
 // day is ten rounds and a round is one footballer told in ten clues.
 //
 // Agents name footballers, write the clues, check every clue against the web,
@@ -44,7 +44,7 @@ const WRITER = 'day-builder';
 
 /** The games the builder builds. `unit`: what one round of the game is about, as it is named to people. */
 export const DAY_GAMES: Record<DayGame, { label: string; runwayKey: string; unit: string; perDay: Record<PistasDifficulty, number>; maxOpen: number }> = {
-  pistas: { label: 'Football Clues', runwayKey: 'pistas', unit: 'footballer', perDay: PER_DAY, maxOpen: 60 },
+  pistas: { label: 'Who Am I?', runwayKey: 'pistas', unit: 'footballer', perDay: PER_DAY, maxOpen: 60 },
   // A day is five lists (two easy, two medium, one hard); a round is one list.
   ultimo: { label: 'Último', runwayKey: 'ultimo', unit: 'list', perDay: ULTIMO_PER_DAY, maxOpen: 30 },
   // A day is ten goals (four easy, four medium, two hard); a round is one goal, picked from the candidate table.

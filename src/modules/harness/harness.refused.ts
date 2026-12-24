@@ -76,7 +76,9 @@ export const refusedAnswers = {
         FROM jsonb_to_recordset(${tx.json(report.answers as never)})
           AS a(id text, game text, question text, answer text, players int, verdict text, reason text, cause text, action text, state text)
         ON CONFLICT (id) DO UPDATE SET day = excluded.day, question = excluded.question, answer = excluded.answer, players = excluded.players,
-          verdict = excluded.verdict, reason = excluded.reason, cause = excluded.cause, action = excluded.action,
+          -- What stays ready or added stays right: a new doubt does not undo a person's word by itself.
+          verdict = CASE WHEN excluded.verdict <> 'right' AND (f.state = 'added' OR (f.state = 'ready' AND f.state_by IS NOT NULL)) THEN f.verdict ELSE excluded.verdict END,
+          reason = excluded.reason, cause = excluded.cause, action = excluded.action,
           state = CASE WHEN f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state ELSE excluded.state END,
           state_at = CASE WHEN f.state = excluded.state OR f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state_at ELSE now() END
         WHERE f.day <= excluded.day RETURNING id`;

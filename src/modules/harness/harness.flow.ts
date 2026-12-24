@@ -80,7 +80,7 @@ export const MAKERS: readonly MakerDef[] = [
     ],
   },
   {
-    key: 'kickoff', name: 'Kick Off line', run: 'agents', store: 'bank', what: 'Writes new Kick Off questions every day. Two checkers from different AI makers answer each one blind before it goes live. Number questions are counted outside HQ and leave no jobs here.',
+    key: 'kickoff', name: 'Kick Off line', run: 'agents', store: 'pools', what: 'Writes new Kick Off questions every day. Two checkers from different AI makers answer each one blind before it goes live. Number questions are counted outside HQ and leave no jobs here.',
     switches: ['content_write.zone_match.on', 'content_check.zone_match.on'],
     steps: [
       { kinds: ['content_write'], name: 'Write', agent: 'kickoff-writer' },
@@ -115,7 +115,7 @@ export const STORES: ReadonlyArray<Named<FlowStore>> = [
   { key: 'bank', name: 'Question bank', what: 'Every question by category, with its translations. Several games read the same stock.' },
   { key: 'show', name: 'Show packs', what: 'One pack of questions per Monday show.' },
   { key: 'calendar', name: 'Daily calendar', what: 'One stored day per game per date.' },
-  { key: 'pools', name: 'Boards and cards', what: 'Sets a game draws from again and again: boards, footballer cards, rounds for friends.' },
+  { key: 'pools', name: 'Game pools', what: 'Sets a game draws from again and again: Kick Off questions, boards, footballer cards, rounds for friends.' },
 ];
 
 export interface FlowRoute {
@@ -143,7 +143,7 @@ const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes }
 export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   ranked: BANK,
   friendly: BANK,
-  'zone-match': { store: 'bank', routes: [{ maker: 'questions', reads: ['pages'], when: 'classic.kick_off.on' }, { maker: 'kickoff', reads: ['pages', 'facts'] }, { maker: 'oldline', reads: ['memory'] }] },
+  'zone-match': { store: 'pools', routes: [{ maker: 'questions', reads: ['pages'], when: 'classic.kick_off.on' }, { maker: 'kickoff', reads: ['pages', 'facts'] }, { maker: 'oldline', reads: ['memory'] }] },
   'party-quiz': BANK,
   'free-kicks': BANK,
   'weekend-league': BANK,

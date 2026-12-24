@@ -127,7 +127,8 @@ export const contentMarks = {
           tags = excluded.tags, made_by = excluded.made_by, marked_at = now(), settled_by = NULL, settled_at = NULL`;
     }
     const rows = await sql<Stored[]>`
-      SELECT mark, reasons, note, member, member_id, marked_at FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} ORDER BY marked_at`;
+      SELECT mark, reasons, note, member, member_id, marked_at FROM harness.content_marks
+       WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} AND title = ${body.title.trim().slice(0, TITLE)} ORDER BY marked_at`;
     return { itemId: body.itemId, marks: rows.map((r) => markOf(r, me.id)) };
   },
 

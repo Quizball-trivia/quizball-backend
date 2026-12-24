@@ -25,7 +25,7 @@ export const EDITABLE_POLICIES = {
   'classic.kick_off.next': z.array(z.string().trim().regex(/^[a-z0-9-]{1,80}$/)).max(50),
   // What the desk agents are told about the company.
   'company.profile': z.string().trim().min(20).max(4000),
-  // The Day Builder: how many days ahead Football Clues should be stored, and whether finished rounds become days.
+  // The Day Builder: how many days ahead Who Am I? should be stored, and whether finished rounds become days.
   'days.pistas.ahead': z.number().int().min(0).max(90),
   'days.pistas.store': z.boolean(),
   'days.ultimo.ahead': z.number().int().min(0).max(90),

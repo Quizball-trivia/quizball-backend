@@ -8,7 +8,7 @@ import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { gameRecipe, STEP_WORDS, type GameRecipe } from './harness.recipes.js';
-import { DAILY_GAMES } from './harness.runway.js';
+import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // HQ → Content → Live map → Each game: for every game, who makes what it asks, whether that is running or stuck and
 // why, how much was made lately, and everything there is, by category or kind, with the right answers.
@@ -182,14 +182,15 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'sky'`, 'sky_shot_questions', `status = 'ready'`, `content ->> 'kind'`),
     place(`'rounds:' || game`, 'harness.day_rounds', `status <> 'dropped'`, 'status'),
     // Table names come from the fixed list, never from input.
-    ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, 'true', 'day')),
+    ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, `true${notPlayable(g.key)}`, 'day')),
   ];
   const [totals, lately, agents] = [
     await sql.unsafe<Array<{ key: string; stock: number; groups: number; last: Date | null }>>(places.map((p) => p.total).join(' UNION ALL ')),
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
-       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}`),
+       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
+         AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const store = vi.hoisted(() => ({ calls: [] as { seq: number }[][], error: null as unknown, running: 0, most: 0, gate: null as Promise<void> | null }));
+const store = vi.hoisted(() => ({ calls: [] as { seq: number }[][], written: [] as number[], error: null as unknown, running: 0, most: 0, gate: null as Promise<void> | null }));
 vi.mock('../../src/modules/app-telemetry/app-telemetry.store.js', () => ({
   TelemetryWriteTimeout: class extends Error {},
   storeBatches: async (batches: { seq: number }[]) => {
@@ -12,6 +12,7 @@ vi.mock('../../src/modules/app-telemetry/app-telemetry.store.js', () => ({
       await store.gate;
       const error = typeof store.error === 'function' ? store.error(batches) : store.error;
       if (error) throw error;
+      store.written.push(...batches.map((b) => b.seq));
     } finally {
       store.running -= 1;
     }
@@ -28,7 +29,7 @@ const seqs = () => store.calls.map((c) => c.map((b) => b.seq));
 beforeEach(() => {
   vi.useFakeTimers();
   __test.reset();
-  Object.assign(store, { calls: [], error: null, running: 0, most: 0, gate: null });
+  Object.assign(store, { calls: [], written: [], error: null, running: 0, most: 0, gate: null });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -137,7 +138,7 @@ describe('app telemetry queue', () => {
     enqueueBatch(row(5));
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
-    expect(seqs()).toContainEqual([5]);
+    expect(store.written).toEqual([0, 2, 3, 5]);
   });
 
   it('loses nothing while the whole database is slow for minutes', async () => {
@@ -152,7 +153,8 @@ describe('app telemetry queue', () => {
     store.error = null;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(__test.size()).toBe(0);
-    expect(new Set(seqs().flat()).size).toBe(300);
+    expect(new Set(store.written).size).toBe(300);
+    expect(store.written).toHaveLength(300);
   });
 
   it('empties itself at shutdown, also during a pause, and takes nothing after', async () => {

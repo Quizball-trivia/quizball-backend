@@ -61,7 +61,9 @@ export function spendBudget(ip: string, bytes: number, fatal: boolean, now = Dat
 }
 
 /** For a batch that was not kept after all: its phone sends it again. The minute stays spent, as it cost work. */
-export function refundBudget(ip: string, bytes: number): void {
+export function refundBudget(ip: string, bytes: number, spentAt: number): void {
+  // Another day has its own budget, which this was never taken from.
+  if (Math.floor(spentAt / DAY_MS) !== day) return;
   if (perDay.has(ip)) book(perDay, ip, -bytes);
   total = Math.max(0, total - bytes);
 }

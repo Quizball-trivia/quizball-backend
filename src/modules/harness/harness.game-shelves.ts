@@ -343,7 +343,7 @@ async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   return rows.map((r, i) => { const x = readings[i] ?? null; return poolItem(r, x, x ? names.get(placeOf(x.payload)) : undefined); });
 }
 
-/** Why a round of a past day is not asked in friend duels. */
+/** Why what came from a past day is not asked with friends. */
 const HELD: Readonly<Record<string, string>> = { '': 'Asked only when the Quality Reader calls it good', language: 'Not there in every language yet', repeat: 'Duels have the same one already' };
 
 /** Pure: one stored set, read by the reader of the same game's days. */
@@ -401,7 +401,7 @@ const room: ShelfDef = {
     const all = game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``;
     const where = !group ? all : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
     const rows = await sql<PoolRow[]>`
-      SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
+      SELECT game, item_id, difficulty, enabled, payload, tags, created_at, (SELECT substr(t, 5) FROM unnest(tags) t WHERE t LIKE 'day:%' LIMIT 1) AS day_part, count(*) OVER ()::int AS total FROM room_pool
        WHERE game = ${roomGame(game)} ${where} ${only(sql`game || ':' || item_id`, ids)} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },

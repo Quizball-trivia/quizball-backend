@@ -11,6 +11,8 @@ const { duelDays } = await import('../../src/modules/harness/harness.duel-days.j
 const { duelPoolOverlap } = await import('../../src/modules/buscaminas/buscaminas.seed.js');
 const { duelRepo } = await import('../../src/modules/duel/duel.repo.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { seenNow } = await import('../../src/modules/harness/harness.days.judge.js');
+const { qualityReader } = await import('../../src/modules/harness/harness.quality.js');
 const { LANGS } = await import('../../src/modules/harness/harness.days.facts.js');
 
 // Invented footballers only: this repository is public.
@@ -31,7 +33,7 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await db.sql`DELETE FROM pistas_days`;
     await db.sql`DELETE FROM buscaminas_days`;
     await db.sql`DELETE FROM harness.quality_readings WHERE game IN ('duels', 'pistas', 'buscaminas')`;
-    await db.sql`DELETE FROM harness.content_marks WHERE shelf = 'duel'`;
+    await db.sql`DELETE FROM harness.content_marks WHERE game IN ('pistas', 'buscaminas')`;
     await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'duels.past_days'`;
   };
   beforeEach(clean);
@@ -90,5 +92,76 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     const rounds = (claims: string[]) => [{ day: '2026-12-31', number: 3, contentVersion: 1, board: { rounds: claims.map((c, i) => mines(`r${i}`, c)) }, answers: {} }] as never;
     expect(await duelPoolOverlap(db.sql as never, rounds(['Beta']))).toEqual([]);
     expect(await duelPoolOverlap(db.sql as never, rounds(['Gamma']))).toHaveLength(1);
+  });
+
+  const bad = (game: string, shelf: string, itemId: string) =>
+    db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES (${game}, ${shelf}, ${itemId}, 'bad', '{}', '', 'x', '[]', '{}', '', 'Ann', 'm1')`;
+
+  it('a round somebody called bad on its day is not asked, whatever the reader says', async () => {
+    await pistasDay('2026-11-20', 1, ['Berko Tarn', 'Kelvo Umbrio']);
+    await duelDays.bringIn(TODAY);
+    for (const n of [1, 2]) await say('duels', 'duel', `pistas:d20261120-${n}`, await shown(`pistas:d20261120-${n}`), 'good');
+    await bad('pistas', 'days', '2026-11-20:0');
+    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 1, out: 0 });
+    expect((await pool()).map((r) => r[3])).toEqual([false, true]);
+  });
+
+  it('takes a round again when its day got the missing language or was corrected, and has it read again', async () => {
+    const lacks = who('Berko Tarn');
+    delete (lacks.clues[4]!.text as Record<string, string>).el;
+    const put = (rounds: unknown[], version = 1) => db.sql`
+      INSERT INTO pistas_days (day, number, content_version, rounds) VALUES ('2026-11-20', 1, ${version}, ${db.sql.json(rounds as never)})
+      ON CONFLICT (day) DO UPDATE SET rounds = excluded.rounds, content_version = excluded.content_version, updated_at = now()`;
+    await put([lacks, who('Kelvo Umbrio')]);
+    expect(await duelDays.bringIn(TODAY)).toBe(2);
+    await say('duels', 'duel', 'pistas:d20261120-2', await shown('pistas:d20261120-2'), 'good');
+    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 1, out: 0 });
+    expect(await duelDays.bringIn(TODAY)).toBe(0);
+    expect((await pool()).map((r) => r[2])).toEqual(['language', null]);
+    // The language arrives; the second man turns out to be another one.
+    await put([who('Berko Tarn'), who('Dorvo Lent')], 2);
+    expect(await duelDays.bringIn(TODAY)).toBe(0);
+    expect(await pool()).toEqual([['pistas:d20261120-1', '2026-11-20:0', null, false], ['pistas:d20261120-2', '2026-11-20:1', null, true]]);
+    expect((await shown('pistas:d20261120-2')).title).toContain('Dorvo Lent');
+    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 0, out: 1 });
+    expect(await duelDays.unread('pistas', 10)).toHaveLength(2);
+    // A round that left its day leaves duels.
+    await put([who('Berko Tarn')], 3);
+    await duelDays.bringIn(TODAY);
+    expect((await pool()).map((r) => r[0])).toEqual(['pistas:d20261120-1']);
+  });
+
+  it('a broken day stops neither the other games nor the rounds that must leave', async () => {
+    await pistasDay('2026-11-20', 1, ['Berko Tarn']);
+    await duelDays.bringIn(TODAY);
+    await say('duels', 'duel', 'pistas:d20261120-1', await shown('pistas:d20261120-1'), 'good');
+    await duelDays.settle(true, TODAY);
+    await bad('pistas', 'duel', 'pistas:d20261120-1');
+    await db.sql`INSERT INTO buscaminas_days (day, number, content_version, board, answers) VALUES ('2026-11-21', 1, 1, '{"rounds": [null, 7]}', '{}')`;
+    await db.sql`ALTER TABLE pistas_days RENAME TO pistas_days_away`;
+    try {
+      expect(await duelDays.runDue()).toEqual({ added: 0, asked: 0, out: 1 });
+    } finally {
+      await db.sql`ALTER TABLE pistas_days_away RENAME TO pistas_days`;
+    }
+  });
+
+  it('the judge of new days does not start over because an old round came or went', async () => {
+    const maker = { table: 'buscaminas_days', rooms: { table: 'duel_pool', game: 'buscaminas' } } as never;
+    await minesDay('2026-11-20', 1, ['Alpha']);
+    const before = await seenNow(db.sql as never, maker);
+    await duelDays.bringIn(TODAY);
+    expect(await seenNow(db.sql as never, maker)).toBe(before);
+    await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('buscaminas', 'mine', 'easy', 'f', ${db.sql.json({ ...mines('mine', 'Gamma'), ok: twelve } as never)}, true)`;
+    expect(await seenNow(db.sql as never, maker)).not.toBe(before);
+  });
+
+  it('a waiting round that was called weak and has been corrected is read again', async () => {
+    await pistasDay('2026-11-20', 1, ['Berko Tarn']);
+    await duelDays.bringIn(TODAY);
+    await say('duels', 'duel', 'pistas:d20261120-1', { title: 'Its old words', lines: [{ text: 'x', mark: null }] }, 'bad');
+    await qualityReader.markGone();
+    expect(await qualityReader.dropOld()).toBe(1);
+    expect(await duelDays.unread('pistas', 10)).toEqual(['pistas:d20261120-1']);
   });
 });

@@ -133,6 +133,12 @@ describe('POST /api/v1/app/telemetry', () => {
     expect((await post(batch())).status).toBe(204);
   });
 
+  it('charges a made-up list of problems no more than a real one', async () => {
+    const problems = [{ fatal: true }, ...Array<number>(3_900).fill(0)];
+    for (let i = 0; i < 40; i += 1) expect((await post({ problems })).status).toBe(400);
+    expect((await post(batch())).status).toBe(204);
+  });
+
   it('ignores a session that started more than 40 days ago', async () => {
     expect((await post(batch({ session: phone({ started: Date.now() - 41 * 86_400_000 }) }))).status).toBe(204);
     expect(__test.size()).toBe(0);

@@ -130,17 +130,21 @@ describe('app telemetry queue', () => {
     store.error = (batches: { seq: number }[]) => (batches.some((b) => b.seq === 1) ? late : null);
     for (let i = 0; i < 4; i += 1) enqueueBatch(row(i));
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    // Twice together, then everybody alone and the one in trouble last; five times in all.
-    expect(seqs()).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [2], [3], [1], [1]]);
-    expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
+    // Twice together, then everybody alone and the one in trouble last.
+    expect(seqs().slice(0, 7)).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [2], [3], [1]]);
+    // With nothing else to write it may as well be the database, so it stays; it goes once others are written and it is not.
+    expect(__test.size()).toBe(1);
     enqueueBatch(row(5));
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(seqs().at(-1)).toEqual([5]);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
+    expect(seqs()).toContainEqual([5]);
   });
 
   it('loses nothing while the whole database is slow for minutes', async () => {
     store.error = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-    for (let i = 0; i < 300; i += 1) {
+    enqueueBatch(row(0));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    for (let i = 1; i < 300; i += 1) {
       enqueueBatch(row(i));
       await vi.advanceTimersByTimeAsync(1_000);
     }

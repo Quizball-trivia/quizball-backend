@@ -39,8 +39,6 @@ export class FootballGridJudgeUnavailableError extends ExternalServiceError {
   }
 }
 
-type PlayerNames = { nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null };
-
 interface VersionData {
   aliasesByPlayer: Map<string, FootballGridAliasRecord[]>;
   namesakes: FootballGridNameUniverse;
@@ -64,7 +62,7 @@ export interface FootballGridJudgedBoard {
   aliases: FootballGridAliasRecord[];
   validPlayerIdsByCell: Map<number, string[]>;
   boardPlayerIds: string[];
-  playerNamesById: Map<string, PlayerNames>;
+  playerNamesById: Map<string, SharedPerson>;
   boardPlayerNames: FootballGridPlayerNameRecord[];
   universe: FootballGridNameUniverse;
   /** Per cell, best known first: the choice-mode options and the bot read these. */
@@ -263,7 +261,7 @@ export function resolvePickedOption(
  * them (a name several right answers share is only credited while none of them is used).
  */
 export async function footballGridJudgeAnswer(
-  content: Pick<FootballGridJudgedBoard, 'aliases' | 'validPlayerIdsByCell' | 'boardPlayerIds' | 'playerNamesById' | 'boardPlayerNames' | 'universe' | 'canonicalOf' | 'renown'>,
+  content: Pick<FootballGridJudgedBoard, 'aliases' | 'validPlayerIdsByCell' | 'boardPlayerIds' | 'boardPlayerNames' | 'universe' | 'canonicalOf' | 'renown'>,
   cellIndex: number,
   submittedText: string,
   pickedPlayerId: string | null,

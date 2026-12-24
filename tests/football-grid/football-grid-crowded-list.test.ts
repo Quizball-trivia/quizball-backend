@@ -12,16 +12,17 @@ const person = (playerId: string, nameEn: string): FootballGridPlayerNameRecord 
 
 describe('a square of a list that holds everybody', () => {
   const people = [
-    person('star', 'Kennat Yıldrez'), person('minor', 'Berko Yildrez'), person('late', 'Tarry Henvry'), person('first', 'Henvri Marvino'),
+    person('star', 'Kennat Yıldrez'), person('minor', 'Berko Yildrec'), person('late', 'Tarry Henvry'), person('first', 'Henvri Marvino'),
     person('tall', 'Virgo van Dorck'), person('small', 'Leon van Dorck'), person('named', 'Paolo Verrinho'), person('mono', 'Verrinha'),
     person('whole', 'Jarvo Strelnik'), person('twin', 'Jorvo Strelnik'), person('near', 'Dorn Scharkner'), person('far', 'Walto Schachkner'),
+    person('second', 'Omar Yıldrez'), person('unknown', 'Dario Fabrellin'), person('same', 'Fabio Fabrellan'),
     person('heard', 'Vino Kombany'), person('sound', 'Biello Combany'), person('other', 'Biello Rombany'),
   ];
-  const lists = new Map(people.map((one): [string, FootballGridAliasRecord[]] => [one.playerId, [alias(one.playerId, one.nameEn.split(' ').at(-1)!)]]));
+  const lists = new Map(people.map((one): [string, FootballGridAliasRecord[]] => [one.playerId, [alias(one.playerId, one.nameEn), alias(one.playerId, one.nameEn.split(' ').at(-1)!)]]));
   lists.get('first')!.push(alias('first', 'Henvri'));
-  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, near: 40, heard: 40, minor: 8, first: 6, small: 5, mono: 4, twin: 3, far: 2 };
+  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, near: 40, heard: 40, second: 20, minor: 8, first: 6, small: 5, mono: 4, twin: 3, far: 2 };
   const read = (text: string, valid: string[], options: { board?: string[]; used?: string[]; renown?: Record<string, number> } = {}) => {
-    const board = options.board ?? people.map((one) => one.playerId);
+    const board = options.board ?? people.map((one) => one.playerId).filter((id) => id !== 'second' || valid.includes(id));
     return resolveFootballGridAnswer({
       submittedText: text, aliases: board.flatMap((id) => lists.get(id)!), validPlayerIds: valid, boardPlayerIds: board, usedPlayerIds: options.used ?? [],
       boardPlayerNames: people.filter((one) => board.includes(one.playerId)), universe: footballGridNameUniverse([lists]),
@@ -30,16 +31,16 @@ describe('a square of a list that holds everybody', () => {
   };
 
   it('a little-known footballer of the same surname or nickname does not stand in the way of the right answer', () => {
-    expect(read('Yildrez', ['star'])).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    expect(read('Yildrec', ['star'])).toMatchObject({ outcome: 'correct', playerId: 'star' });
     expect(read('Henvri', ['late'])).toMatchObject({ outcome: 'correct', playerId: 'late' });
     expect(read('Vandorck', ['tall'])).toMatchObject({ outcome: 'correct', playerId: 'tall' });
-    expect(read('Yildrez', ['star'], { board: ['star'] })).toMatchObject({ outcome: 'correct', playerId: 'star' });
+    expect(read('Yildrec', ['star'], { board: ['star'] })).toMatchObject({ outcome: 'correct', playerId: 'star' });
   });
 
   it('a well-known one still does, and so does a little-known one named in full', () => {
     expect(read('Henvri', ['late'], { renown: { first: 11 } }).outcome).toBe('wrong');
     expect(read('Vandorck', ['tall'], { renown: { small: 11 } }).outcome).toBe('ambiguous');
-    expect(read('Berko Yildrez', ['star'])).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell', candidatePlayerIds: ['minor'] } });
+    expect(read('Berko Yildrec', ['star'])).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell', candidatePlayerIds: ['minor'] } });
     expect(read('Leon van Dorck', ['tall']).outcome).toBe('wrong');
   });
 
@@ -59,10 +60,31 @@ describe('a square of a list that holds everybody', () => {
   });
 
   it('he is credited where he is right himself, and only a used name asks for more', () => {
-    expect(read('Yildrez', ['minor'])).toMatchObject({ outcome: 'correct', playerId: 'minor' });
+    expect(read('Yildrec', ['minor'])).toMatchObject({ outcome: 'correct', playerId: 'minor' });
     expect(read('Yildrez', ['star', 'minor'])).toMatchObject({ outcome: 'correct' });
     expect(read('van Dorck', ['tall', 'small'], { used: ['tall'] }).outcome).toBe('ambiguous');
     expect(read('van Dorck', ['tall'], { used: ['tall'] }).outcome).toBe('already_used');
+  });
+
+  it('a right answer of that surname already played never costs the turn', () => {
+    // Written as the unknown one writes it: the first reading knows only him.
+    expect(read('Yildrec', ['star', 'second'], { used: ['star'] })).toMatchObject({ outcome: 'ambiguous', diagnostics: { reason: 'multiple_cell_candidates' } });
+    expect(read('Yildrec', ['star'], { used: ['star'] }).outcome).toBe('already_used');
+    expect(read('Yildrec', ['star', 'second'])).toMatchObject({ outcome: 'correct', playerId: 'star' });
+  });
+
+  it('one unknown footballer is never taken for another, and a one-word name is a whole name', () => {
+    expect(read('Fabrellan', ['unknown']).outcome).toBe('wrong');
+    expect(read('Fabrellan', ['unknown'], { renown: { unknown: 11 } })).toMatchObject({ outcome: 'correct', playerId: 'unknown' });
+    expect(read('Verrinha', ['named']).outcome).toBe('wrong');
+  });
+
+  it('reads the same whether the namesake is on the board or only on the list', () => {
+    for (const text of ['Yildrec', 'van Dorck', 'Vandorck', 'Henvri', 'Leon van Dorck', 'Combany', 'Verrinha']) {
+      for (const right of ['star', 'tall', 'late', 'heard', 'named']) {
+        expect(read(text, [right], { board: [right] }).outcome, `${text} for ${right}`).toBe(read(text, [right]).outcome);
+      }
+    }
   });
 });
 

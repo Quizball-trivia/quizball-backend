@@ -15,6 +15,7 @@ import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
+import { TOP_TEN } from './harness.days.top10.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
@@ -36,6 +37,7 @@ import { raceTournamentDataSchema } from '../room/games/football-race/football-r
 //   dato-falso     ten footballers, each with four true claims and one his career rules out (harness.days.oddone.ts)
 //   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
 //   buscaminas     twenty claims, each with twelve footballers it is true of and four mines (harness.days.mines.ts)
+//   tenable        one list of ten, chosen from those worked out from match records (harness.days.top10.ts)
 //
 // Before a day made from the facts is stored, an AI editor reads it (harness.days.judge.ts).
 //
@@ -48,6 +50,7 @@ const MAKERS = {
   'dato-falso': DATO_FALSO,
   conexiones: CONEXIONES,
   buscaminas: BUSCAMINAS,
+  tenable: TOP_TEN,
 } satisfies Record<string, DayMaker>;
 const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 

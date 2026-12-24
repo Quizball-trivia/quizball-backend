@@ -54,6 +54,9 @@ export const EDITABLE_POLICIES = {
   'days.buscaminas.ahead': z.number().int().min(0).max(90),
   'days.buscaminas.store': z.boolean(),
   'days.buscaminas.judge': z.boolean(),
+  'days.tenable.ahead': z.number().int().min(0).max(90),
+  'days.tenable.store': z.boolean(),
+  'days.tenable.judge': z.boolean(),
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),

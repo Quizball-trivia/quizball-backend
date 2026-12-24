@@ -7,6 +7,7 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays } from './harness.days.judge.js';
+import { releasesInUse, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
@@ -707,7 +708,45 @@ const WORDS: Readonly<Record<string, Pick<ShelfDef, 'title' | 'group' | 'item'>>
 };
 export const shelfWords = (game: string, key: ShelfKey): Pick<ShelfDef, 'title' | 'group' | 'item'> => WORDS[`${game}:${key}`] ?? (game !== 'duels' && key === 'duel' ? { ...SHELVES.duel, group: ['level', 'levels'] } : SHELVES[key]);
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
+/** The ways a script counts a Top 10 list (harness.top_lists.family), as HQ names them. */
+const LIST_KINDS: Readonly<Record<string, string>> = {
+  'season-scorers': 'Top scorers of a season', 'big-five-scorers': 'Top scorers of the five big leagues', 'window-scorers': 'Most goals over the years', 'window-apps': 'Most matches over the years',
+  'club-scorers': "A club's top scorers", 'club-apps': 'Most matches for a club', 'country-scorers': 'Most goals from one country', 'country-apps': 'Most matches from one country', countries: 'Countries by goals',
+  'best-season': 'Best scoring seasons', 'hat-tricks': 'Hat-tricks', penalties: 'Penalties', 'from-the-bench': 'Goals as a substitute', 'last-minute': 'Last-minute goals', young: 'Goals before 21', teenagers: 'Goals by teenagers',
+  veterans: 'Goals after 35', against: 'Goals against one club', 'clean-sheets': 'Clean sheets', knockout: 'Goals in knockout rounds', table: 'Final tables', 'clubs-window': 'Clubs over the years', coaches: 'Coaches',
+};
+const waiting: ShelfDef = {
+  title: 'Lists waiting for a day', group: ['kind', 'kinds'], item: ['list', 'lists'],
+  groups: async () => {
+    const rows = await sql<CountRow[]>`
+      SELECT l.family AS key, NULL AS name, l.list->>'tier' AS split, count(*) FILTER (WHERE l.off_at IS NULL AND NOT u.used)::int AS live, count(*) FILTER (WHERE l.off_at IS NOT NULL OR u.used)::int AS off,
+             count(*) FILTER (WHERE l.created_at > now() - interval '14 days')::int AS fresh, max(l.created_at) AS last
+        FROM harness.top_lists l CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) AS used) u GROUP BY 1, 3`;
+    return groupsOf(rows.map((r) => ({ ...r, name: LIST_KINDS[r.key ?? ''] ?? r.key }))).sort(byStock);
+  },
+  items: async (_game, { group, page, ids }) => {
+    const rows = await sql<Array<{ id: string; list: TopList['list']; said: string; finds: number | null; off: boolean; used: string | null; created_at: Date; total: number }>>`
+      SELECT l.topic_key AS id, l.list, l.said, l.finds, l.off_at IS NOT NULL AS off, u.used, l.created_at, count(*) OVER ()::int AS total
+        FROM harness.top_lists l CROSS JOIN LATERAL (SELECT CASE WHEN count(*) > 0 THEN coalesce(min(t.day)::text, 'a room') END AS used FROM tenable_content_ledger t WHERE t.topic_key = l.topic_key) u
+       WHERE ${group ? sql`l.family = ${group}` : sql`true`} ${only(sql`l.topic_key`, ids)} ORDER BY (l.off_at IS NOT NULL OR u.used IS NOT NULL), l.topic_key LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    const release = rows.length ? await releasesInUse(sql) : new Map<string, string>();
+    const names = new Map<string, string>();
+    for (const kind of new Set(rows.map((r) => r.list.kind))) {
+      const found = await entityNames({ kind, release: release.get(kind) ?? '' }, rows.filter((r) => r.list.kind === kind).flatMap((r) => r.list.slots.map((s) => s.eid)));
+      for (const [id, name] of found) names.set(id, name);
+    }
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => ({
+        id: r.id, title: en(r.list.title), lines: r.list.slots.map((s, i) => right(`${i + 1}. ${names.get(s.eid) ?? '?'} ${s.figure.value}`)), tags: [r.list.tier, ...(r.finds === null ? [] : [`a fan finds ${r.finds} of 10`])],
+        missing: missingIn(r.list.title), madeBy: 'A script, from match records; read by an AI editor', madeAt: iso(r.created_at), live: !r.off && !r.used, sources: [],
+        note: r.off ? 'Taken out' : r.used ? (r.used === 'a room' ? 'Used in a room' : `Used on ${dayText(r.used)}`) : r.said,
+      })),
+    };
+  },
+};
+
+export const SHELVES = { bank, refused, types, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
@@ -715,7 +754,7 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   ranked: ['bank', 'refused'], friendly: ['bank', 'refused'], 'party-quiz': ['bank', 'refused'], 'free-kicks': ['bank', 'refused'], 'weekend-league': ['bank', 'refused'],
   'daily-challenges': ['types'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
-  tenable: ['days', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
+  tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
   'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

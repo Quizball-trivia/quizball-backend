@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { askedClaims, COUNTRIES, honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { askedClaims, COUNTRIES, honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe, uuid, word } from './daily-makers.fixtures.js';
 
 /**
  * Opt-in, real PostgreSQL with every migration applied, filled with invented football:
  *   DAILY_MAKERS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_<name>
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
-vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; } }));
+vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; }, withStatementTimeout: (read: (tx: unknown) => Promise<unknown>) => db.sql.begin(read) }));
 vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
@@ -18,6 +18,8 @@ const { daysBeingRead, judgedDay, judgeSays, nextStep, turnedDown } = await impo
 const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { BUSCAMINAS } = await import('../../src/modules/harness/harness.days.mines.js');
+const { TOP_TEN } = await import('../../src/modules/harness/harness.days.top10.js');
+const { tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 const { SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
 const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
@@ -36,7 +38,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     await storeUniverse(db.sql, u);
     await storeCareers(db.sql, u, []);
     // What the judge does is tried on its own below.
-    for (const game of ['shared-player', 'dato-falso', 'conexiones', 'buscaminas']) await switchTo(`days.${game}.judge`, false);
+    for (const game of ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable']) await switchTo(`days.${game}.judge`, false);
   });
   afterAll(async () => {
     if (!db.sql) return;
@@ -508,6 +510,82 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         SELECT count(*)::int AS n FROM buscaminas_days, jsonb_array_elements(board->'rounds') r
          WHERE day > '2027-01-01' AND (SELECT count(*) FROM jsonb_object_keys(r->'prompt')) < 12`;
       expect(out!.n).toBe(0);
+    });
+  });
+
+  describe('Top 10', () => {
+    // Its own release: here no two footballers may have the same name.
+    const TEN = '2026-01-02-invented';
+    const men = Array.from({ length: 140 }, (_, i) => ({ id: uuid(600_000 + i), name: `${word(i)} ${word(143 - i)}ov` }));
+    const waiting = (from: number, over: { kind?: string; eids?: string[] } = {}) => ({
+      kind: over.kind ?? 'player', tier: 'medium', title: text(`Invented ten ${from}`), note: null, asOf: null,
+      slots: (over.eids ?? men.slice(from, from + 10).map((p) => p.id)).map((eid, i) => ({ eid, figure: { value: 40 - i, unit: 'goals' } })),
+    });
+    const wait = (key: string, list: object) => db.sql`INSERT INTO harness.top_lists (topic_key, family, about, list) VALUES (${key}, ${key.split('-')[0]!}, ${db.sql.array([`league:${key}`])}, ${db.sql.json(list as never)})`;
+    const enter = (side: string, key: string, eids: string[]) => db.sql`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids) VALUES (${side}, ${key}, ${key}, 'player', ${db.sql.array(eids)})`;
+    const eidsAt = (from: number) => men.slice(from, from + 10).map((p) => p.id);
+    const days = () => db.sql<Array<{ day: string; number: number; list: unknown }>>`SELECT day::text AS day, number, list FROM tenable_days ORDER BY day`;
+    beforeAll(async () => {
+      await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES (${TEN}, 'invented-ten', 1, ${men.length}) ON CONFLICT DO NOTHING`;
+      await db.sql`INSERT INTO wordgame_players ${db.sql(men.map((p) => ({ release_id: TEN, pid: p.id, name: p.name, game_name: p.name.toLowerCase(), fame: 50, aliases: [] as string[] })))} ON CONFLICT DO NOTHING`;
+    });
+    beforeEach(async () => {
+      for (const t of ['tenable_days', 'tenable_content_ledger', 'harness.top_lists']) await db.sql`DELETE FROM ${db.sql(t)}`;
+      await db.sql`DELETE FROM room_pool WHERE game = 'tenable'`;
+      const stored = { ...waiting(0), id: 'stored', topicKey: 'stored', release: TEN, matcher: 1 };
+      await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES ('2027-03-02', 142, 1, ${db.sql.json(stored as never)})`;
+      for (const [i, key] of ['a-1', 'b-1', 'c-1', 'd-1', 'e-1'].entries()) await wait(key, waiting(20 + i * 10));
+      await switchTo('days.tenable.ahead', 4);
+      await switchTo('days.tenable.store', true);
+    });
+
+    it('stores nothing while its switch is off', async () => {
+      await switchTo('days.tenable.store', false);
+      expect(await drawnDays.build('tenable', 'test', NOW)).toEqual([]);
+      expect(await days()).toHaveLength(1);
+    });
+
+    it('gives each missing day a waiting list the game can read, and enters it in the ledger', async () => {
+      expect(await drawnDays.build('tenable', 'test', NOW)).toEqual(['2027-03-01', '2027-03-03', '2027-03-04', '2027-03-05']);
+      expect(await drawnDays.build('tenable', 'test', NOW)).toEqual([]);
+      const made = (await days()).filter((d) => d.day !== '2027-03-02').map((d) => ({ ...d, list: tenableListSchema.parse(d.list) }));
+      expect(new Set(made.map((d) => d.list.topicKey)).size).toBe(4);
+      expect(made.every((d) => d.list.release === TEN)).toBe(true);
+      expect(await db.sql`SELECT day::text AS day, topic_key AS topic, side, eids FROM tenable_content_ledger ORDER BY day`)
+        .toEqual(made.map((d) => ({ day: d.day, topic: d.list.topicKey, side: 'day', eids: d.list.slots.map((s) => s.eid) })));
+    });
+
+    it('never takes a used topic, a list a room could give away, one taken out or one with a name the game does not know', async () => {
+      await enter('day', 'a-1', eidsAt(120));
+      await enter('room', 'r-1', [...eidsAt(30).slice(0, 4), ...eidsAt(110).slice(0, 6)]);
+      await db.sql`UPDATE harness.top_lists SET off_at = now() WHERE topic_key = 'c-1'`;
+      await db.sql`DELETE FROM harness.top_lists WHERE topic_key = 'd-1'`;
+      await wait('d-1', waiting(0, { eids: [...eidsAt(50).slice(0, 9), '00000000-0000-4000-8000-00000000dead'] }));
+      expect(await drawnDays.build('tenable', 'test', NOW)).toEqual(['2027-03-01']);
+      expect((await days()).map((d) => tenableListSchema.parse(d.list).topicKey)).toEqual(['e-1', 'stored']);
+    });
+
+    it('shows the waiting lists in HQ, and leaves out one the team calls bad there', async () => {
+      await db.sql`UPDATE harness.top_lists SET off_at = now() WHERE topic_key = 'c-1'`;
+      await enter('day', 'a-1', eidsAt(120));
+      const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+      expect((await SHELVES.waiting.groups('tenable')).map((g) => [g.key, g.live, g.off]).sort()).toEqual([['a', 0, 1], ['b', 1, 0], ['c', 0, 1], ['d', 1, 0], ['e', 1, 0]]);
+      const page = await SHELVES.waiting.items('tenable', { page: 0 });
+      expect(page.items.map((i) => [i.id, i.live])).toEqual([['b-1', true], ['d-1', true], ['e-1', true], ['a-1', false], ['c-1', false]]);
+      expect(page.items[0]!.lines[0]!.text).toBe(`1. ${men[30]!.name} 40`);
+      expect((await SHELVES.waiting.items('tenable', { group: 'd', page: 0 })).items.map((i) => i.id)).toEqual(['d-1']);
+      await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('tenable', 'waiting', 'd-1', 'bad', 'Test', 'topten-test')`;
+      const rows = await TOP_TEN.rows(db.sql as never, ['2027-03-01', '2027-03-03', '2027-03-04'], '2027-03-01', () => 5);
+      await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'topten-test'`;
+      expect(rows.map((r) => tenableListSchema.parse(r.content).topicKey).sort()).toEqual(['b-1', 'e-1']);
+    });
+
+    it('shows the judge the title, the ten names and the figures', async () => {
+      const rows = await TOP_TEN.rows(db.sql as never, ['2027-03-01'], '2027-03-01', () => 5);
+      const [[item]] = await TOP_TEN.items(db.sql as never, rows) as [[{ key: string; text: string }]];
+      const list = tenableListSchema.parse(rows[0]!.content);
+      expect(item.key).toBe(list.topicKey);
+      expect(item.text).toBe(`${list.title.en} (goals) | ${list.slots.map((s, i) => `${i + 1}. ${men.find((p) => p.id === s.eid)!.name} ${40 - i}`).join(', ')}`);
     });
   });
 });

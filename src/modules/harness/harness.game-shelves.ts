@@ -128,6 +128,9 @@ export function groupsOf(rows: readonly CountRow[]): ShelfGroup[] {
 }
 const byStock = (a: ShelfGroup, b: ShelfGroup) => b.live - a.live || b.off - a.off || a.name.localeCompare(b.name);
 
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
 export interface ShelfDef {
   title: string;
   /** What a group is, and what is in it, one and many. */
@@ -137,6 +140,8 @@ export interface ShelfDef {
   href?: string;
   /** Words can be looked for across all its groups. */
   search?: boolean;
+  /** What a group's key looks like, where the database would refuse anything else. */
+  groupIs?: RegExp;
   groups: (game: string) => Promise<ShelfGroup[]>;
   items: (game: string, query: ShelfQuery) => Promise<ShelfPage>;
 }
@@ -175,7 +180,7 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
 const words = (q: string | undefined) => (q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``);
 
 const bank: ShelfDef = {
-  title: 'Questions', group: ['category', 'categories'], item: ['question', 'questions'], search: true,
+  title: 'Questions', group: ['category', 'categories'], item: ['question', 'questions'], search: true, groupIs: ID,
   groups: async () => {
     const rows = await sql<Array<CountRow & { active: boolean }>>`
       SELECT c.id AS key, c.name ->> 'en' AS name, c.is_active AS active, q.difficulty AS split,
@@ -214,7 +219,7 @@ const partner: ShelfDef = {
 };
 
 const refused: ShelfDef = {
-  title: 'Thrown out by the checkers', group: ['category', 'categories'], item: ['question', 'questions'],
+  title: 'Thrown out by the checkers', group: ['category', 'categories'], item: ['question', 'questions'], groupIs: ID,
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT i.category_id AS key, c.name ->> 'en' AS name, CASE i.stage WHEN 'escalated' THEN 'waits for a person' ELSE 'thrown out' END AS split,
@@ -552,7 +557,7 @@ const goals: ShelfDef = {
 };
 
 const show: ShelfDef = {
-  title: 'Shows', group: ['show', 'shows'], item: ['question', 'questions'], href: '/hq/content?tab=show',
+  title: 'Shows', group: ['show', 'shows'], item: ['question', 'questions'], href: '/hq/content?tab=show', groupIs: DAY,
   groups: async () => {
     const rows = await sql<Array<{ day: string; n: number; at: Date }>>`
       SELECT event_date::text AS day, (SELECT coalesce(sum(jsonb_array_length(r -> 'questions')), 0) FROM jsonb_array_elements(pack -> 'rounds') r WHERE jsonb_typeof(r -> 'questions') = 'array')::int AS n, updated_at AS at
@@ -562,7 +567,7 @@ const show: ShelfDef = {
   },
   items: async (_game, { group }) => {
     const [row] = await sql<Array<{ day: string; pack: unknown; at: Date }>>`
-      SELECT event_date::text AS day, pack, updated_at AS at FROM wl_show_packs WHERE slug = 'orshabatoba' ${group ? sql`AND event_date = ${group}::date` : sql``} ORDER BY event_date DESC LIMIT 1`;
+      SELECT event_date::text AS day, pack, updated_at AS at FROM wl_show_packs WHERE slug = 'orshabatoba' ${group ? sql`AND event_date::text = ${group}` : sql``} ORDER BY event_date DESC LIMIT 1`;
     const items = row ? showItems(row.day, row.pack, iso(row.at)) : [];
     return { total: items.length, items };
   },

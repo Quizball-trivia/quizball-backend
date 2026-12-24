@@ -3,6 +3,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo } from './harness.repo.js';
 import { reportMaker, setSwitch, type MakerReport } from './harness.maker-switches.js';
@@ -113,12 +114,17 @@ const note = (text: string) => harnessRepo.note('steering', text).catch(() => un
 
 export const makersService = {
   async list(now: Date = new Date()): Promise<{ at: string; makers: MakerView[] }> {
-    const [rows, runs] = await Promise.all([
-      sql<Row[]>`SELECT * FROM harness.makers`,
-      sql<RunRow[]>`
+    // Something that works every hour reports from every server, so a day of it is more than the last 26 lines.
+    const [rows, runs] = await boundedAll([
+      () => sql<Row[]>`SELECT * FROM harness.makers`,
+      () => sql<RunRow[]>`
         SELECT r.maker_id, r.finished_at, r.result, r.says FROM harness.makers m
-        CROSS JOIN LATERAL (SELECT * FROM harness.maker_runs x WHERE x.maker_id = m.id ORDER BY x.finished_at DESC LIMIT 26) r`,
-    ]);
+        CROSS JOIN LATERAL (
+          SELECT x.maker_id, x.finished_at, x.result, x.says, row_number() OVER (ORDER BY x.finished_at DESC) AS place FROM harness.maker_runs x
+           WHERE x.maker_id = m.id ORDER BY x.finished_at DESC LIMIT 150) r
+        WHERE r.place <= 26 OR r.finished_at > ${now}::timestamptz - interval '25 hours'
+        ORDER BY r.maker_id, r.finished_at DESC`,
+    ], 1);
     const by = new Map(rows.map((r) => [r.id, r]));
     return { at: now.toISOString(), makers: OUTSIDE_MAKERS.map((m) => makerViewOf(m, by.get(m.id), runs, now)) };
   },

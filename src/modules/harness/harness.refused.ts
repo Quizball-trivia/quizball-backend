@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { hqService } from '../hq/hq.service.js';
 
 // HQ → Content → Live map → Refused answers: typed answers our games refused and the daily check read again. The check
@@ -88,18 +89,18 @@ export const refusedAnswers = {
 
   async list(query: RefusedQuery = {}) {
     const where = sql`WHERE true ${query.game ? sql`AND game = ${query.game}` : sql``} ${query.verdict ? sql`AND verdict = ${query.verdict}` : sql``}`;
-    const [days, answers, states, causes] = await Promise.all([
-      sql<RefusedDay[]>`
+    const [days, answers, states, causes] = await boundedAll([
+      () => sql<RefusedDay[]>`
         SELECT day::text AS day, game, refused, judged, was_right AS "right", unsure, spent_cents::float8 AS "spentCents" FROM harness.refused_days
         WHERE day > (SELECT max(day) FROM harness.refused_days) - ${DAYS_SHOWN}::int ORDER BY day DESC, refused DESC, game`,
-      readAnswers(sql`WHERE id IN (
+      () => readAnswers(sql`WHERE id IN (
         SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY state ORDER BY day DESC, players DESC, id) AS place FROM harness.refused_answers ${where}) p WHERE place <= ${SHOWN_PER_STATE}
       ) ORDER BY day DESC, players DESC, id`),
-      sql<Array<{ state: string; n: number }>>`SELECT state, count(*)::int AS n FROM harness.refused_answers WHERE verdict <> 'wrong' GROUP BY state`,
-      sql<RefusedCause[]>`
+      () => sql<Array<{ state: string; n: number }>>`SELECT state, count(*)::int AS n FROM harness.refused_answers WHERE verdict <> 'wrong' GROUP BY state`,
+      () => sql<RefusedCause[]>`
         SELECT cause, count(*)::int AS answers, sum(players)::int AS typed, count(*) FILTER (WHERE state = 'added')::int AS added, count(*) FILTER (WHERE state IN ('found', 'ready'))::int AS ready
         FROM harness.refused_answers WHERE verdict <> 'wrong' AND cause <> '' ${query.game ? sql`AND game = ${query.game}` : sql``} GROUP BY cause ORDER BY 2 DESC, cause`,
-    ]);
+    ], 1);
     const sum = (key: 'refused' | 'judged' | 'right' | 'unsure' | 'spentCents') => Math.round(days.reduce((t, d) => t + d[key], 0) * 100) / 100;
     return {
       days: days.map((d) => ({ ...d })),

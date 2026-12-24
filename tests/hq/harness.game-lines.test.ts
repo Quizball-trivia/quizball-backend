@@ -109,6 +109,43 @@ describe('snapshotCache', () => {
     expect((await cache.get('k', async () => { throw new Error('db down'); })).v).toBe(1);
   });
 
+  it('leaves a database in trouble alone for half a minute before it tries again', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    await cache.get('k', async () => at(t, 1));
+    const down = vi.fn(async () => { throw new Error('db down'); });
+    for (t of [5_000, 6_000, 34_000]) { await cache.get('k', down); await settle(); }
+    expect(down).toHaveBeenCalledTimes(1);
+    t = 35_001;
+    await cache.get('k', async () => at(t, 2));
+    await settle();
+    expect((await cache.get('k', down)).v).toBe(2);
+  });
+
+  it('takes the newer answer another server kept instead of asking the database again', async () => {
+    let t = 1_000;
+    const kept = new Map<string, string>();
+    const store = { read: async (k: string) => kept.get(k) ?? null, write: async (k: string, v: string) => kept.set(k, v) };
+    const [one, other] = [1, 2].map(() => snapshotCache<{ at: string; v: number }>('x', 100, () => store, () => t));
+    await one.get('k', async () => at(t, 1));
+    t = 9_000;
+    kept.clear();
+    await other.get('k', async () => at(t, 2));
+    await settle();
+    const never = vi.fn(async () => at(t, 3));
+    expect((await one.get('k', never)).v).toBe(2);
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  it('waits for a new answer where the work itself runs behind a page', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    await cache.get('k', async () => at(t, 1));
+    expect((await cache.fresh('k', async () => at(t, 9))).v).toBe(1);
+    t = 5_000;
+    expect((await cache.fresh('k', async () => at(t, 2))).v).toBe(2);
+  });
+
   it('opens on what was kept before a restart, and works when the store does not', async () => {
     const kept = new Map<string, string>();
     const store = { read: async (k: string) => kept.get(k) ?? null, write: async (k: string, v: string) => kept.set(k, v) };

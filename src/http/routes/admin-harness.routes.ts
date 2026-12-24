@@ -76,6 +76,7 @@ router.post('/answer-checks/try', validate({ body: tryAnswerBodySchema }), harne
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);
+router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
 router.get('/makers', harnessController.makers);

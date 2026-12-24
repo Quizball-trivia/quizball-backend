@@ -296,7 +296,9 @@ async function problemsOf(game: string, makers: readonly GameMaker[], agents: Fl
 }
 
 async function readOne(key: string, now: Date): Promise<GameLineDetail> {
-  const line = (await gameLines.list(now)).games.find((g) => g.key === key);
+  // Its line must be as new as the rest of the page, not the last known one.
+  const list = await linesCache.fresh('all', () => read(now));
+  const line = list.games.find((g) => g.key === key);
   if (!line) throw new NotFoundError('No such game');
   const parts = await contentFlow.parts(now);
   const all: LineShelf[] = [];
@@ -310,7 +312,7 @@ async function readOne(key: string, now: Date): Promise<GameLineDetail> {
   const top = shelves[0];
   const group = top ? firstGroup(top) : '';
   const first = top ? { shelf: top.key, group, page: await SHELVES[top.key].items(key, { group: group || undefined, page: 0 }) } : null;
-  return { ...line, at: now.toISOString(), shelves, problems: await problemsOf(key, line.makers, parts.agents), recipe: await recipeCache.get(key, () => gameRecipe(key)), first };
+  return { ...line, at: list.at, shelves, problems: await problemsOf(key, line.makers, parts.agents), recipe: await recipeCache.get(key, () => gameRecipe(key)), first };
 }
 
 export const gameLines = {
@@ -329,6 +331,7 @@ export const gameLines = {
     const found = shelvesOf(key).find((s) => s === shelf);
     if (!found || !(listedGames().some((g) => g.key === key) || GAMES.some((g) => g.key === key && g.state() === 'retired'))) throw new NotFoundError('No such list');
     const def: ShelfDef = SHELVES[found];
+    if (query.group && def.groupIs && !def.groupIs.test(query.group)) throw new NotFoundError('No such group');
     return def.items(key, def.search ? query : { ...query, q: undefined });
   },
 

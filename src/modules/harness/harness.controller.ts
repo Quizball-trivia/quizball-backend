@@ -48,6 +48,9 @@ import type {
 
 const userId = (req: Request) => req.user?.id ?? null;
 
+/** How old an answer is by this server's clock: the browser's own may be wrong. */
+const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
+
 export const harnessController = {
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
   async games(_req: Request, res: Response): Promise<void> {
@@ -96,10 +99,10 @@ export const harnessController = {
   },
   /** Every game: who makes what it asks, whether that works, and how much was made lately. */
   async gameLines(_req: Request, res: Response): Promise<void> {
-    res.json(await gameLines.list());
+    res.json(withAge(await gameLines.list()));
   },
   async gameLine(req: Request, res: Response): Promise<void> {
-    res.json(await gameLines.one((req.validated.params as { game: string }).game));
+    res.json(withAge(await gameLines.one((req.validated.params as { game: string }).game)));
   },
   /** The questions themselves, by category, kind or day. */
   async gameItems(req: Request, res: Response): Promise<void> {
@@ -118,6 +121,10 @@ export const harnessController = {
   /** What our football database holds: every club with its counts, and the faults found in it. */
   async football(_req: Request, res: Response): Promise<void> {
     res.json(await footballDatabase.list());
+  },
+  /** The same without the clubs, for the pages that only show totals. */
+  async footballSummary(_req: Request, res: Response): Promise<void> {
+    res.json(await footballDatabase.summary());
   },
   /** A machine: the football database's copy for HQ. Only from the computer it lives on. */
   async receiveFootball(req: Request, res: Response): Promise<void> {

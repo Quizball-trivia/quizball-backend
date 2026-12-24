@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 
 // HQ → Content → Live map → Football database: what our football database holds, club by club, and its faults. Read
 // from the copy the database sends every night (harness.football_*).
@@ -88,19 +89,25 @@ const MAX_CLUBS = 5_000;
 const MAX_PEOPLE = 30;
 const HISTORY_DAYS = 30;
 const KEEP_DAYS = 90;
-const listCache = ttlCache<'list', Awaited<ReturnType<typeof readList>>>(5 * 60_000);
+const summaryCache = ttlCache<'summary', Awaited<ReturnType<typeof readSummary>>>(5 * 60_000);
+const clubsCache = ttlCache<'clubs', FootballClubRow[]>(5 * 60_000);
 
-async function readList() {
-  const [copy, clubs, faults, nights, checks, fixes] = await Promise.all([
-    sql<Array<{ taken_at: Date; totals: Record<string, unknown> }>>`SELECT taken_at, totals FROM harness.football_copy WHERE id`,
-    sql<Row[]>`SELECT id, name, country, players, facts FROM harness.football_clubs ORDER BY players DESC, name LIMIT ${MAX_CLUBS}`,
-    sql<Array<{ id: string; title: string; priority: number; count: number; count_before: number | null; cause: string; hurts: string; fix: string; examples: unknown; status: FootballFault['status']; checked_at: Date }>>`
+const clearCache = (): void => { summaryCache.clear(); clubsCache.clear(); };
+
+const readClubs = async (): Promise<FootballClubRow[]> =>
+  (await sql<Row[]>`SELECT id, name, country, players, facts FROM harness.football_clubs ORDER BY players DESC, name LIMIT ${MAX_CLUBS}`).map(clubOf);
+
+/** Everything about the database but the clubs themselves. */
+async function readSummary() {
+  const [copy, faults, nights, checks, fixes] = await boundedAll([
+    () => sql<Array<{ taken_at: Date; totals: Record<string, unknown> }>>`SELECT taken_at, totals FROM harness.football_copy WHERE id`,
+    () => sql<Array<{ id: string; title: string; priority: number; count: number; count_before: number | null; cause: string; hurts: string; fix: string; examples: unknown; status: FootballFault['status']; checked_at: Date }>>`
       SELECT id, title, priority, count, count_before, cause, hurts, fix, examples, status, checked_at FROM harness.football_faults ORDER BY (status IN ('fixed', 'accepted')), priority, count DESC`,
-    sql<Array<{ fault: string; day: string; count: number }>>`
+    () => sql<Array<{ fault: string; day: string; count: number }>>`
       SELECT fault, day::text, count FROM harness.football_fault_days WHERE day > (SELECT max(day) FROM harness.football_fault_days) - ${HISTORY_DAYS}::int ORDER BY day`,
-    sql<Array<{ at: Date; passed: boolean; tests: unknown; watch: unknown; counts: unknown }>>`SELECT at, passed, tests, watch, counts FROM harness.football_checks ORDER BY at DESC LIMIT ${HISTORY_DAYS}`,
-    sql<Array<{ day: string; at: Date; spent_cents: number; limit_cents: number; by_fault: unknown; samples: unknown }>>`SELECT day::text, at, spent_cents, limit_cents, by_fault, samples FROM harness.football_fixes ORDER BY day DESC LIMIT ${HISTORY_DAYS}`,
-  ]);
+    () => sql<Array<{ at: Date; passed: boolean; tests: unknown; watch: unknown; counts: unknown }>>`SELECT at, passed, tests, watch, counts FROM harness.football_checks ORDER BY at DESC LIMIT ${HISTORY_DAYS}`,
+    () => sql<Array<{ day: string; at: Date; spent_cents: number; limit_cents: number; by_fault: unknown; samples: unknown }>>`SELECT day::text, at, spent_cents, limit_cents, by_fault, samples FROM harness.football_fixes ORDER BY day DESC LIMIT ${HISTORY_DAYS}`,
+  ], 1);
   const history = new Map<string, FootballFault['history']>();
   for (const { fault, day, count } of nights) history.set(fault, [...(history.get(fault) ?? []), { day, count }]);
   const totals = Object.fromEntries(Object.entries(copy[0]?.totals ?? {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
@@ -117,7 +124,6 @@ async function readList() {
       day: f.day, at: f.at.toISOString(), spentCents: f.spent_cents, limitCents: f.limit_cents,
       byFault: z.array(fixedFaultSchema).catch([]).parse(f.by_fault), samples: i === 0 ? z.array(fixSampleSchema).catch([]).parse(f.samples) : [],
     })),
-    clubs: clubs.map(clubOf),
     faults: faults.map(({ count_before, checked_at, examples, ...f }): FootballFault => ({ ...f, history: history.get(f.id) ?? [], countBefore: count_before, checkedAt: checked_at.toISOString(), examples: Array.isArray(examples) ? examples.filter((e): e is string => typeof e === 'string') : [] })),
   };
 }
@@ -198,7 +204,7 @@ export const footballDatabase = {
         INSERT INTO harness.football_checks (at, passed, tests, watch, counts) VALUES (${copy.at}, ${copy.tests.every((t) => t.ok)}, ${sql.json(copy.tests)}, ${sql.json(copy.watch)}, ${sql.json(copy.counts)})
         ON CONFLICT (at) DO UPDATE SET passed = EXCLUDED.passed, tests = EXCLUDED.tests, watch = EXCLUDED.watch, counts = EXCLUDED.counts`;
       await sql`DELETE FROM harness.football_checks WHERE at < ${copy.at}::timestamptz - make_interval(days => ${KEEP_DAYS}::int)`;
-      listCache.clear();
+      clearCache();
       return { written: written.count, removed: 0 };
     }
     if (copy.part === 'fixes') {
@@ -207,7 +213,7 @@ export const footballDatabase = {
         VALUES (${copy.day}, ${copy.at}, ${copy.spentCents}, ${copy.limitCents}, ${sql.json(copy.byFault)}, ${sql.json(copy.samples)})
         ON CONFLICT (day) DO UPDATE SET at = EXCLUDED.at, spent_cents = EXCLUDED.spent_cents, limit_cents = EXCLUDED.limit_cents, by_fault = EXCLUDED.by_fault, samples = EXCLUDED.samples`;
       await sql`DELETE FROM harness.football_fixes WHERE day < ${copy.day}::date - ${KEEP_DAYS}::int`;
-      listCache.clear();
+      clearCache();
       return { written: written.count, removed: 0 };
     }
     const removed = await sql.begin(async (t: TransactionSql) => {
@@ -233,11 +239,16 @@ export const footballDatabase = {
       await tx`DELETE FROM harness.football_fault_days WHERE day < (${copy.takenAt}::timestamptz AT TIME ZONE 'Asia/Tbilisi')::date - ${KEEP_DAYS}::int`;
       return gone.count;
     });
-    listCache.clear();
+    clearCache();
     return { written: 0, removed };
   },
 
-  list: () => listCache.get('list', readList),
+  /** What the pages that only show totals need. */
+  summary: () => summaryCache.get('summary', readSummary),
+  async list() {
+    const summary = await footballDatabase.summary();
+    return { ...summary, clubs: await clubsCache.get('clubs', readClubs) };
+  },
   async club(id: string) {
     const [row] = await sql<Array<Row & { squad: unknown }>>`SELECT id, name, country, players, facts, squad FROM harness.football_clubs WHERE id = ${id}`;
     if (!row) throw new NotFoundError('Club not found');
@@ -271,5 +282,5 @@ export const footballDatabase = {
     for (const man of list) man.clubs.sort((a, b) => (a.from ?? a.to ?? 9999) - (b.from ?? b.to ?? 9999) || (a.to ?? 9999) - (b.to ?? 9999));
     return { people: list.slice(0, MAX_PEOPLE), more: list.length > MAX_PEOPLE };
   },
-  clearCache: () => listCache.clear(),
+  clearCache,
 };

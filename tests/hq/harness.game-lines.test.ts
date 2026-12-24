@@ -136,6 +136,16 @@ describe('snapshotCache', () => {
     expect((await cache.get('k', down)).v).toBe(2);
   });
 
+  it('leaves it alone too when there has never been an answer', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    const down = vi.fn(async () => { throw new Error('db down'); });
+    for (t of [1_000, 2_000, 30_000]) await expect(cache.get('k', down)).rejects.toThrow('db down');
+    expect(down).toHaveBeenCalledTimes(1);
+    t = 31_001;
+    expect((await cache.get('k', async () => at(t, 2))).v).toBe(2);
+  });
+
   it('takes the newer answer another server kept instead of asking the database again', async () => {
     let t = 1_000;
     const kept = new Map<string, string>();

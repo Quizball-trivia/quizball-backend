@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import '../setup.js';
+import { englishHash } from '../../src/modules/room/content-checks.js';
 
 /**
- * What the question agents are told is missing (20261224210000), on real Postgres. Invented questions only.
+ * What the question agents are told is missing (20261224210000, 20261225110000), on real Postgres. Invented questions only.
  *   CONTENT_CARE_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_care
  */
 const url = process.env.CONTENT_CARE_TEST_DATABASE_URL;
@@ -21,7 +22,9 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     // The old rule reads two tables this small database does not have.
     await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
     await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
-    await sql.begin((tx) => tx.unsafe(readFileSync(new URL('../../supabase/migrations/20261224210000_health_follows_kick_off.sql', import.meta.url), 'utf8')));
+    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting']) {
+      await sql.begin((tx) => tx.unsafe(readFileSync(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8')));
+    }
   });
   afterAll(async () => { await sql.end(); });
   beforeEach(async () => {
@@ -45,13 +48,15 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
   };
   const practice = (id: string) => /^[0-3]/.test(createHash('md5').update(id).digest('hex'));
   const newId = (forPractice = false): string => { let id = randomUUID(); while (practice(id) !== forPractice) id = randomUUID(); return id; };
+  const four = (right = [2]) => ({ options: ['Crater', 'Dust', 'Orbit', 'Rover'].map((en, i) => ({ text: { en }, is_correct: right.includes(i) })) });
   async function bank(cat: string, o: { id?: string; eligible?: boolean; payload?: object } = {}): Promise<string> {
     const id = o.id ?? newId();
     await sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt, ranked_eligible) VALUES (${id}::uuid, ${cat}::uuid, 'mcq_single', 'hard', 'published', '{"en": "Which moon?"}', ${o.eligible ?? true})`;
-    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${sql.json((o.payload ?? {}) as never)})`;
+    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${sql.json((o.payload ?? four()) as never)})`;
     return id;
   }
-  const judge = (id: string, verdict: string) => sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${poolId(id)}, repeat('a', 32), ${verdict}, ARRAY['m'])`;
+  const wording = (en: string) => englishHash({ prompt: { en }, options: four().options.map((o) => o.text), correctIndex: 2 });
+  const judge = (id: string, verdict: string, read = 'Which moon?') => sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${poolId(id)}, ${wording(read)}, ${verdict}, ARRAY['m'])`;
   const check = (id: string, checker: string, verdict: string) => sql`
     INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${poolId(id)}, ${checker}, 'm', repeat('a', 32), ${verdict}, 'known')`;
   const brief = (cat: string, count: number) => sql`INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason) VALUES ('classic', 901, ${cat}::uuid, 'easy', ${count}, 'short')`;
@@ -103,7 +108,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     const made = async (id: string) => { await item(EMPTY, { stage: 'live', question: id }); return id; };
     await made(await bank(EMPTY, { id: newId(true) }));
     await made(await bank(EMPTY, { eligible: false }));
-    await made(await bank(EMPTY, { payload: { image: 'x' } }));
+    await made(await bank(EMPTY, { payload: { ...four(), image: 'x' } }));
     await judge(await made(await bank(EMPTY)), 'medium');
     await check(await made(await bank(EMPTY)), 'codex', 'unsure');
     expect((await health()).get(EMPTY)).toMatchObject({ pool: 1 });
@@ -114,6 +119,23 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     const h = await health();
     expect(h.get(EMPTY)).toMatchObject({ pool: 2 });
     expect(h.get(THIN)).toMatchObject({ pool: 4 });
+  });
+
+  it('does not count one reworded since it was judged, or one that is not four options with one right answer', async () => {
+    await judge(await bank(THIN), 'good', 'Which moon was it before?');
+    for (const right of [[], [1, 2]]) await judge(await bank(THIN, { payload: four(right) }), 'good');
+    await judge(await bank(THIN, { payload: {} }), 'good');
+    expect((await health()).get(THIN)).toMatchObject({ pool: 4, short: 1 });
+    await judge(await bank(THIN), 'good');
+    expect((await health()).get(THIN)).toMatchObject({ pool: 5, short: 0 });
+  });
+
+  it('reads a wording as the quality judge’s code does', async () => {
+    for (const en of ['Plain', '  Edges \u00a0', 'Quote " and \\ and /', 'Tab\there, line\nthere', 'Cafe\u0301 – ‘São’ 🏆', '']) {
+      const options = [en, 'b', 'ç', '4–0'].map((t, i) => ({ text: { en: t }, is_correct: i === 3 }));
+      const [row] = await sql<Array<{ h: string }>>`SELECT harness.kick_off_text_hash(${sql.json({ en })}, ${sql.json({ options })}) AS h`;
+      expect(row!.h, en).toBe(englishHash({ prompt: { en }, options: options.map((o) => o.text), correctIndex: 3 }));
+    }
   });
 
   it('shares out exactly the number of the day, the emptiest first', async () => {

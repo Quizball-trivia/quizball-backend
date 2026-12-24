@@ -306,16 +306,17 @@ function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
 /** A page of stored sets. The names of all of them are read at once, one read per directory. */
 async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   const readings = rows.map(readingOf);
+  const placeOf = (payload: J) => { const from = directoryOf(payload); return `${from.kind}|${from.release}`; };
   const wanted = new Map<string, { kind: string; release: string; ids: string[] }>();
   for (const x of readings) {
     if (!x?.reader.entities) continue;
-    const from = directoryOf(x.payload);
-    const key = `${from.kind}|${from.release}`;
-    wanted.set(key, { ...from, ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
+    const key = placeOf(x.payload);
+    wanted.set(key, { ...directoryOf(x.payload), ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
   }
-  const names = new Map<string, string>();
-  for (const { ids, ...from } of wanted.values()) for (const [id, name] of await entityNames(from, ids)) names.set(id, name);
-  return rows.map((r, i) => poolItem(r, readings[i]!, names));
+  // Kept apart: one id can be another man in another release.
+  const names = new Map<string, Map<string, string>>();
+  for (const [key, { ids, ...from }] of wanted) names.set(key, await entityNames(from, ids));
+  return rows.map((r, i) => { const x = readings[i] ?? null; return poolItem(r, x, x ? names.get(placeOf(x.payload)) : undefined); });
 }
 
 /** Pure: one stored set, read by the reader of the same game's days. */
@@ -361,7 +362,7 @@ const room: ShelfDef = {
   },
 };
 
-const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Football Clues', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
+const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Who Am I?', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
 const duel: ShelfDef = {
   title: 'Rounds for friend duels', group: ['game', 'games'], item: ['round', 'rounds'],
   groups: async (game) => {

@@ -222,6 +222,11 @@ const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
 };
 /** Pure: the same question in other words. */
 export const sameQuestion = (a: string, b: string): boolean => sameWords(words(a), words(b));
+/** The same test against many questions, each split into words once. */
+export function askedBefore(texts: readonly string[]): { has(text: string): boolean; add(text: string): void } {
+  const asked = texts.map(words);
+  return { has: (text) => { const w = words(text); return asked.some((a) => sameWords(a, w)); }, add: (text) => void asked.push(words(text)) };
+}
 const NAMES = /\p{Lu}[\p{L}\p{M}'’.-]*|\d+(?:[/–-]\d+)?/gu;
 /**
  * Pure: the same number question. Those of one kind share most of their words ("How many times did … play for …?"), so

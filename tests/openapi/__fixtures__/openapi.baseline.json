@@ -21802,6 +21802,2029 @@
         }
       }
     },
+    "/api/v1/app/telemetry": {
+      "post": {
+        "summary": "Steps and problems from the mobile app (signed in or out)",
+        "tags": [
+          "App"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "v": {
+                    "type": "number",
+                    "enum": [
+                      1
+                    ]
+                  },
+                  "session": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "install": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "started": {
+                        "type": "number"
+                      },
+                      "platform": {
+                        "type": "string",
+                        "enum": [
+                          "ios",
+                          "android"
+                        ]
+                      },
+                      "os": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "model": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "memoryMb": {
+                        "type": "number",
+                        "nullable": true
+                      },
+                      "appVersion": {
+                        "type": "string"
+                      },
+                      "build": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "update": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "locale": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "graphics": {
+                        "type": "string",
+                        "nullable": true
+                      },
+                      "test": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "install",
+                      "started",
+                      "platform",
+                      "appVersion"
+                    ]
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "minItems": 3,
+                      "maxItems": 4,
+                      "description": "[ms since start, kind, name, extra?]"
+                    },
+                    "maxItems": 400
+                  },
+                  "problems": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "at": {
+                          "type": "number"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "js_error",
+                            "promise",
+                            "render",
+                            "native_crash",
+                            "freeze",
+                            "memory",
+                            "exit"
+                          ]
+                        },
+                        "fatal": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "message": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "stack": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "screen": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "trail": {
+                          "type": "array",
+                          "nullable": true,
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "minItems": 3,
+                            "maxItems": 4,
+                            "description": "[ms since start, kind, name, extra?]"
+                          },
+                          "maxItems": 40
+                        },
+                        "session": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "version": {
+                          "type": "object",
+                          "nullable": true,
+                          "properties": {
+                            "appVersion": {
+                              "type": "string"
+                            },
+                            "build": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "update": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "appVersion"
+                          ]
+                        },
+                        "info": {
+                          "type": "object",
+                          "nullable": true,
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "at",
+                        "kind",
+                        "fatal",
+                        "session"
+                      ]
+                    },
+                    "maxItems": 10
+                  }
+                },
+                "required": [
+                  "v",
+                  "session",
+                  "seq",
+                  "steps",
+                  "problems"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Accepted, best effort; stored already if it holds a fatal problem. The app may forget the batch"
+          },
+          "400": {
+            "description": "Not a telemetry batch; the app drops it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Telemetry is switched off; the app sends nothing until its next start",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Over 96 KB; the app drops it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many batches; the app tries again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not stored; the app tries again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/overview": {
+      "get": {
+        "summary": "App health: sessions, crashes, screens and buttons (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "7d"
+            },
+            "required": false,
+            "name": "range",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ios",
+                "android"
+              ]
+            },
+            "required": false,
+            "name": "platform",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "required": false,
+            "name": "version",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "includeTest",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The numbers of the window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "computedAt": {
+                      "type": "string"
+                    },
+                    "sessions": {
+                      "type": "number"
+                    },
+                    "players": {
+                      "type": "number"
+                    },
+                    "sessionsWithCrash": {
+                      "type": "number"
+                    },
+                    "playersWithCrash": {
+                      "type": "number"
+                    },
+                    "crashFreeSessions": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "crashFreePlayers": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "averageSessionSeconds": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "day": {
+                            "type": "string"
+                          },
+                          "sessions": {
+                            "type": "number"
+                          },
+                          "sessionsWithCrash": {
+                            "type": "number"
+                          },
+                          "problems": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "number"
+                            }
+                          }
+                        },
+                        "required": [
+                          "day",
+                          "sessions",
+                          "sessionsWithCrash",
+                          "problems"
+                        ]
+                      }
+                    },
+                    "worstScreens": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "screen": {
+                            "type": "string"
+                          },
+                          "opens": {
+                            "type": "number"
+                          },
+                          "problems": {
+                            "type": "number"
+                          },
+                          "deadTaps": {
+                            "type": "number"
+                          },
+                          "angryTaps": {
+                            "type": "number"
+                          },
+                          "badRequests": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "screen",
+                          "opens",
+                          "problems",
+                          "deadTaps",
+                          "angryTaps",
+                          "badRequests"
+                        ]
+                      }
+                    },
+                    "topScreens": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "screen": {
+                            "type": "string"
+                          },
+                          "opens": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "screen",
+                          "opens"
+                        ]
+                      }
+                    },
+                    "topButtons": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "screen": {
+                            "type": "string"
+                          },
+                          "button": {
+                            "type": "string"
+                          },
+                          "taps": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "screen",
+                          "button",
+                          "taps"
+                        ]
+                      }
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "version": {
+                            "type": "string"
+                          },
+                          "sessions": {
+                            "type": "number"
+                          },
+                          "sessionsWithCrash": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "version",
+                          "sessions",
+                          "sessionsWithCrash"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "computedAt",
+                    "sessions",
+                    "players",
+                    "sessionsWithCrash",
+                    "playersWithCrash",
+                    "crashFreeSessions",
+                    "crashFreePlayers",
+                    "averageSessionSeconds",
+                    "days",
+                    "worstScreens",
+                    "topScreens",
+                    "topButtons",
+                    "versions"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/versions": {
+      "get": {
+        "summary": "App versions in use, most sessions first (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "7d"
+            },
+            "required": false,
+            "name": "range",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ios",
+                "android"
+              ]
+            },
+            "required": false,
+            "name": "platform",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "includeTest",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "For the version filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/problems": {
+      "get": {
+        "summary": "App problem groups, most players hit first (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "default": "7d"
+            },
+            "required": false,
+            "name": "range",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ios",
+                "android"
+              ]
+            },
+            "required": false,
+            "name": "platform",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "required": false,
+            "name": "version",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "includeTest",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "all",
+                "new",
+                "open",
+                "fixed",
+                "came_back",
+                "ignored"
+              ],
+              "default": "active"
+            },
+            "required": false,
+            "name": "state",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "nullable": true,
+              "minimum": 0,
+              "maximum": 100000,
+              "default": 0
+            },
+            "required": false,
+            "name": "offset",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page and the total",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "number"
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "new",
+                              "open",
+                              "fixed",
+                              "came_back",
+                              "ignored"
+                            ]
+                          },
+                          "stateAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fatal": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          },
+                          "players": {
+                            "type": "number"
+                          },
+                          "firstSeen": {
+                            "type": "string"
+                          },
+                          "lastSeen": {
+                            "type": "string"
+                          },
+                          "platforms": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "count"
+                              ]
+                            }
+                          },
+                          "versions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "count"
+                              ]
+                            }
+                          },
+                          "phones": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "count"
+                              ]
+                            }
+                          },
+                          "screens": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "count"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "fingerprint",
+                          "state",
+                          "stateAt",
+                          "kind",
+                          "fatal",
+                          "name",
+                          "message",
+                          "count",
+                          "players",
+                          "firstSeen",
+                          "lastSeen",
+                          "platforms",
+                          "versions",
+                          "phones",
+                          "screens"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "total",
+                    "groups"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/problems/{fingerprint}": {
+      "get": {
+        "summary": "One app problem group with its latest occurrences (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{20}$"
+            },
+            "required": true,
+            "name": "fingerprint",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "includeTest",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "fingerprint": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "new",
+                        "open",
+                        "fixed",
+                        "came_back",
+                        "ignored"
+                      ]
+                    },
+                    "stateAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "fatal": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "number"
+                    },
+                    "players": {
+                      "type": "number"
+                    },
+                    "firstSeen": {
+                      "type": "string"
+                    },
+                    "lastSeen": {
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "phones": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "screens": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "day": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "day",
+                          "count"
+                        ]
+                      }
+                    },
+                    "occurrences": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "fatal": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "stack": {
+                            "type": "string"
+                          },
+                          "screen": {
+                            "type": "string"
+                          },
+                          "trail": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "description": "[ms since start, kind, name, extra?]"
+                            }
+                          },
+                          "info": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            }
+                          },
+                          "sessionId": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "sessionStartedAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "install": {
+                            "type": "string"
+                          },
+                          "userId": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "nickname": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "os": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "model": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "memoryMb": {
+                            "type": "number",
+                            "nullable": true
+                          },
+                          "graphics": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "appVersion": {
+                            "type": "string"
+                          },
+                          "build": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "update": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "test": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "at",
+                          "fatal",
+                          "name",
+                          "message",
+                          "stack",
+                          "screen",
+                          "trail",
+                          "info",
+                          "sessionId",
+                          "sessionStartedAt",
+                          "install",
+                          "userId",
+                          "nickname",
+                          "platform",
+                          "os",
+                          "model",
+                          "memoryMb",
+                          "graphics",
+                          "appVersion",
+                          "build",
+                          "update",
+                          "test"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "fingerprint",
+                    "state",
+                    "stateAt",
+                    "kind",
+                    "fatal",
+                    "name",
+                    "message",
+                    "count",
+                    "players",
+                    "firstSeen",
+                    "lastSeen",
+                    "platforms",
+                    "versions",
+                    "phones",
+                    "screens",
+                    "days",
+                    "occurrences"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/problems/{fingerprint}/state": {
+      "put": {
+        "summary": "Mark an app problem group fixed or ignored, or reopen it (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{20}$"
+            },
+            "required": true,
+            "name": "fingerprint",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "fixed",
+                      "ignored"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/sessions": {
+      "get": {
+        "summary": "App sessions, newest first (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "required": false,
+            "name": "user",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "install",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "problems",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ios",
+                "android"
+              ]
+            },
+            "required": false,
+            "name": "platform",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "required": false,
+            "name": "version",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false"
+            },
+            "required": false,
+            "name": "includeTest",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "name": "beforeId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page and the cursor of the next",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "install": {
+                            "type": "string"
+                          },
+                          "userId": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "nickname": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "os": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "model": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "memoryMb": {
+                            "type": "number",
+                            "nullable": true
+                          },
+                          "appVersion": {
+                            "type": "string"
+                          },
+                          "build": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "update": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "locale": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "graphics": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "test": {
+                            "type": "boolean"
+                          },
+                          "country": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "startedAt": {
+                            "type": "string"
+                          },
+                          "lastAt": {
+                            "type": "string"
+                          },
+                          "screens": {
+                            "type": "number"
+                          },
+                          "taps": {
+                            "type": "number"
+                          },
+                          "deadTaps": {
+                            "type": "number"
+                          },
+                          "angryTaps": {
+                            "type": "number"
+                          },
+                          "events": {
+                            "type": "number"
+                          },
+                          "problems": {
+                            "type": "number"
+                          },
+                          "crashed": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "install",
+                          "userId",
+                          "nickname",
+                          "platform",
+                          "os",
+                          "model",
+                          "memoryMb",
+                          "appVersion",
+                          "build",
+                          "update",
+                          "locale",
+                          "graphics",
+                          "test",
+                          "country",
+                          "startedAt",
+                          "lastAt",
+                          "screens",
+                          "taps",
+                          "deadTaps",
+                          "angryTaps",
+                          "events",
+                          "problems",
+                          "crashed"
+                        ]
+                      }
+                    },
+                    "next": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "before": {
+                          "type": "string"
+                        },
+                        "beforeId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "before",
+                        "beforeId"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sessions",
+                    "next"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/analytics/app-health/sessions/{id}": {
+      "get": {
+        "summary": "One app session, step by step (admin)",
+        "tags": [
+          "Admin Analytics"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "install": {
+                          "type": "string"
+                        },
+                        "userId": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "nickname": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "platform": {
+                          "type": "string"
+                        },
+                        "os": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "model": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "memoryMb": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "appVersion": {
+                          "type": "string"
+                        },
+                        "build": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "update": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "locale": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "graphics": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "test": {
+                          "type": "boolean"
+                        },
+                        "country": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "startedAt": {
+                          "type": "string"
+                        },
+                        "lastAt": {
+                          "type": "string"
+                        },
+                        "screens": {
+                          "type": "number"
+                        },
+                        "taps": {
+                          "type": "number"
+                        },
+                        "deadTaps": {
+                          "type": "number"
+                        },
+                        "angryTaps": {
+                          "type": "number"
+                        },
+                        "events": {
+                          "type": "number"
+                        },
+                        "problems": {
+                          "type": "number"
+                        },
+                        "crashed": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "install",
+                        "userId",
+                        "nickname",
+                        "platform",
+                        "os",
+                        "model",
+                        "memoryMb",
+                        "appVersion",
+                        "build",
+                        "update",
+                        "locale",
+                        "graphics",
+                        "test",
+                        "country",
+                        "startedAt",
+                        "lastAt",
+                        "screens",
+                        "taps",
+                        "deadTaps",
+                        "angryTaps",
+                        "events",
+                        "problems",
+                        "crashed"
+                      ]
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "description": "[ms since start, kind, name, extra?]"
+                      }
+                    },
+                    "stepsExpired": {
+                      "type": "boolean"
+                    },
+                    "stepsCut": {
+                      "type": "boolean"
+                    },
+                    "problemsCut": {
+                      "type": "boolean"
+                    },
+                    "problems": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fatal": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "screen": {
+                            "type": "string"
+                          },
+                          "test": {
+                            "type": "boolean"
+                          },
+                          "at": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "fingerprint",
+                          "kind",
+                          "fatal",
+                          "name",
+                          "message",
+                          "screen",
+                          "test",
+                          "at"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "session",
+                    "steps",
+                    "stepsExpired",
+                    "stepsCut",
+                    "problemsCut",
+                    "problems"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/internal/ops/app-health-alerts": {
+      "get": {
+        "summary": "App alerts due now, for the monitor that sends them (x-ops-report-token)",
+        "tags": [
+          "Ops"
+        ],
+        "responses": {
+          "200": {
+            "description": "Alerts with a stable key each",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "computedAt": {
+                      "type": "string"
+                    },
+                    "alerts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "new_crash",
+                              "crash_free_low"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "type",
+                          "text"
+                        ]
+                      }
+                    },
+                    "lastHour": {
+                      "type": "object",
+                      "properties": {
+                        "sessions": {
+                          "type": "number"
+                        },
+                        "sessionsWithCrash": {
+                          "type": "number"
+                        },
+                        "crashFreeSessions": {
+                          "type": "number",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "sessions",
+                        "sessionsWithCrash",
+                        "crashFreeSessions"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "computedAt",
+                    "alerts",
+                    "lastHour"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/lobbies/public": {
       "get": {
         "summary": "List public lobbies",

@@ -41,6 +41,7 @@ import { registerRoadToGoalOpenApi } from '../../modules/road-to-goal/road-to-go
 import { registerStatsOpenApi } from '../../modules/stats/stats.openapi.js';
 import { registerAdminStatsOpenApi } from '../../modules/admin-stats/admin-stats.openapi.js';
 import { registerAnalyticsBoardOpenApi } from '../../modules/analytics-board/index.js';
+import { registerAppTelemetryOpenApi } from '../../modules/app-telemetry/app-telemetry.openapi.js';
 import { registerStoreOpenApi } from '../../modules/store/store.openapi.js';
 import { registerRankOpenApi } from '../../modules/rank/rank.openapi.js';
 import { registerSeasonRoadOpenApi } from '../../modules/season-road/season-road.openapi.js';
@@ -72,6 +73,7 @@ registerAuthOpenApi(registry);
 registerStatsOpenApi(registry);
 registerAdminStatsOpenApi(registry);
 registerAnalyticsBoardOpenApi(registry);
+registerAppTelemetryOpenApi(registry);
 registerLobbiesOpenApi(registry);
 registerRankedOpenApi(registry);
 registerStoreOpenApi(registry);

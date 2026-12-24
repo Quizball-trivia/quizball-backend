@@ -3,6 +3,7 @@ import { config } from '../../core/config.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { PLATFORM_LABEL, type KnownPlatform } from '../../core/client-platform.js';
 import { FEEDBACK_CATEGORY_LABEL, type FeedbackCategory } from '../feedback/feedback.schemas.js';
 
 // Feedback (tables harness.feedback and harness.feedback_reads): what players
@@ -29,6 +30,7 @@ export interface FormFeedback {
   nickname?: string | null;
   userId?: string | null;
   context?: string | null;
+  platform?: KnownPlatform | null;
   attachments?: string[];
   receivedAt?: Date;
 }
@@ -46,9 +48,9 @@ async function saveForm(f: FormFeedback): Promise<boolean> {
   const email = cut(f.email, 254);
   const userId = f.userId && UUID.test(f.userId) ? f.userId : null;
   const rows = await sql<Array<{ id: string }>>`
-    INSERT INTO harness.feedback (source, source_ref, category, message, nickname, email, user_id, context, attachments, received_at)
+    INSERT INTO harness.feedback (source, source_ref, category, message, nickname, email, user_id, context, platform, attachments, received_at)
     SELECT 'form', ${formRef(email, message)}, ${f.category}, ${message}, ${cut(f.nickname, 120)}, ${email},
-           (SELECT id FROM public.users WHERE id = ${userId}::uuid), ${cut(f.context, 500)},
+           (SELECT id FROM public.users WHERE id = ${userId}::uuid), ${cut(f.context, 500)}, ${f.platform ?? null},
            ${(f.attachments ?? []).filter((u) => /^https:\/\//.test(u)).slice(0, 5)}::text[], ${f.receivedAt ?? new Date()}
     ON CONFLICT (source, source_ref) DO NOTHING
     RETURNING id`;
@@ -65,22 +67,22 @@ async function sync(force = false): Promise<void> {
   if (!force && Date.now() - syncedAt < SYNC_EVERY_MS) return;
   syncedAt = Date.now();
   await sql`
-    INSERT INTO harness.feedback (source, source_ref, category, message, nickname, user_id, locale, received_at)
-    SELECT 'season3', r.id::text, 'idea', left(btrim(r.idea), 4000), left(u.nickname, 120), r.user_id, r.locale, r.created_at
+    INSERT INTO harness.feedback (source, source_ref, category, message, nickname, user_id, locale, platform, received_at)
+    SELECT 'season3', r.id::text, 'idea', left(btrim(r.idea), 4000), left(u.nickname, 120), r.user_id, r.locale, r.platform, r.created_at
       FROM public.season3_survey_responses r
       LEFT JOIN public.users u ON u.id = r.user_id
      WHERE r.kind = 'idea' AND length(btrim(coalesce(r.idea, ''))) > 0 AND r.created_at > now() - interval '30 days'
     ON CONFLICT (source, source_ref) DO NOTHING`;
   await sql`
-    INSERT INTO harness.feedback AS f (source, source_ref, category, message, nickname, user_id, game, rating, locale, received_at)
-    SELECT 'game', g.id::text, 'rating', left(btrim(g.comment), 4000), left(u.nickname, 120), g.user_id, g.game, g.rating, g.locale, g.updated_at
+    INSERT INTO harness.feedback AS f (source, source_ref, category, message, nickname, user_id, game, rating, locale, platform, received_at)
+    SELECT 'game', g.id::text, 'rating', left(btrim(g.comment), 4000), left(u.nickname, 120), g.user_id, g.game, g.rating, g.locale, g.platform, g.updated_at
       FROM public.game_feedback g
       LEFT JOIN public.users u ON u.id = g.user_id
      WHERE length(btrim(coalesce(g.comment, ''))) > 0 AND g.updated_at > now() - interval '30 days'
     ON CONFLICT (source, source_ref) DO UPDATE
       -- New words or new stars: either way it is news to the next recap (new words also reset the translation,
       -- which the table's own trigger does).
-      SET message = EXCLUDED.message, rating = EXCLUDED.rating, received_at = EXCLUDED.received_at, arrived_at = clock_timestamp(), updated_at = now()
+      SET message = EXCLUDED.message, rating = EXCLUDED.rating, platform = EXCLUDED.platform, received_at = EXCLUDED.received_at, arrived_at = clock_timestamp(), updated_at = now()
     WHERE f.message IS DISTINCT FROM EXCLUDED.message OR f.rating IS DISTINCT FROM EXCLUDED.rating`;
   // A player who sends their rating again without a comment took the comment back: it goes from here too
   // (so does the comment of an account that was deleted).
@@ -117,6 +119,7 @@ interface Row {
   email: string | null;
   user_id: string | null;
   context: string | null;
+  platform: KnownPlatform | null;
   attachments: string[];
   game: string | null;
   rating: number | null;
@@ -141,6 +144,8 @@ export function feedbackView(r: Row) {
     email: r.email,
     hasAccount: r.user_id !== null,
     context: r.context,
+    // The phone app or the website; NULL = sent before this was kept.
+    platform: r.platform,
     attachments: (r.attachments ?? []).filter((u) => /^https:\/\//.test(u)),
     game: r.game,
     rating: r.rating,
@@ -213,6 +218,7 @@ export function readerInput(today: string, unread: Array<Pick<Row, 'id' | 'messa
       kind: r.category,
       ...(r.game ? { game: r.game } : {}),
       ...(r.rating ? { stars: r.rating } : {}),
+      ...(r.platform ? { from: PLATFORM_LABEL[r.platform] } : {}),
       text: withoutContacts(r.english ?? r.message).slice(0, TEXT_IN_RECAP),
     })),
   };
@@ -262,7 +268,7 @@ async function startOnce(by: string, due = false) {
     const [a] = await tx<Array<{ status: string }>>`SELECT status FROM harness.agents WHERE slug = ${AGENT}`;
     if (!a) throw new NotFoundError('The Feedback Reader is not set up.');
     if (a.status !== 'active') throw new ConflictError('The Feedback Reader is paused.');
-    const columns = tx`id, number, source, category, message, nickname, email, user_id, context, attachments, game, rating, locale, language, english, received_at`;
+    const columns = tx`id, number, source, category, message, nickname, email, user_id, context, platform, attachments, game, rating, locale, language, english, received_at`;
     const unread = withinBudget(await tx<Row[]>`SELECT ${columns} FROM harness.feedback WHERE language IS NULL ORDER BY received_at DESC LIMIT ${READ_AT_ONCE}`);
     const recent = await tx<Row[]>`
       SELECT ${columns} FROM harness.feedback WHERE received_at > now() - interval '180 days' ORDER BY received_at DESC LIMIT ${RECAP_FROM}`;
@@ -525,7 +531,7 @@ export const feedbackInbox = {
   async list() {
     await sync().catch((err) => logger.warn({ err }, 'Feedback sync skipped'));
     const rows = await sql<Row[]>`
-      SELECT id, number, source, category, message, nickname, email, user_id, context, attachments, game, rating, locale, language, english, received_at
+      SELECT id, number, source, category, message, nickname, email, user_id, context, platform, attachments, game, rating, locale, language, english, received_at
         FROM harness.feedback ORDER BY received_at DESC LIMIT 400`;
     const [counts] = await sql<Array<{ total: number; waiting: number; fresh: number; last7: number; last30: number; bugs: number; translated: number }>>`
       SELECT count(*)::int AS total,

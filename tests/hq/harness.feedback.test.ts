@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { withoutContacts, formRef, feedbackView, readerInput, isFeedbackEmail, parseFeedbackEmail } = await import('../../src/modules/harness/harness.feedback.js');
+const { knownPlatform } = await import('../../src/core/client-platform.js');
 const { FEEDBACK_CATEGORY_LABEL } = await import('../../src/modules/feedback/feedback.schemas.js');
 
 const row = (over: Record<string, unknown> = {}) =>
@@ -42,6 +43,15 @@ describe('feedback', () => {
     const sent = JSON.stringify(input);
     expect(sent).not.toContain('Lucho');
     expect(sent).not.toContain('example.com');
+  });
+
+  it('says which app it came from, to HQ and to the reader', () => {
+    expect(feedbackView(row({ platform: 'android' })).platform).toBe('android');
+    expect(readerInput('2026-11-28', [], [row({ platform: 'android' })]).recent[0]).toMatchObject({ from: 'Android app' });
+    expect(readerInput('2026-11-28', [], [row({ platform: null })]).recent[0]).not.toHaveProperty('from');
+    expect(knownPlatform('ios')).toBe('ios');
+    expect(knownPlatform('android, web')).toBeNull();
+    expect(knownPlatform(undefined)).toBeNull();
   });
 
   it('blanks the ways to reach a player that they typed into the message itself', () => {

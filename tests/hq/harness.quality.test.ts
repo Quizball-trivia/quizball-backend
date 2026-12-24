@@ -186,7 +186,7 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['aproximado:gone', 'aproximado:pell']);
   });
 
-  it('keeps a doubt about a list that only grew: another right answer is no correction', async () => {
+  it('keeps a doubt about a list that only grew, and drops it when an answer was taken out', async () => {
     const sky = (question: string, names: string[]) => db.sql.json({ kind: 'people', question: { en: question }, rule: { en: 'Any moon' }, open: false, answers: names.map((n) => ({ id: n, name: { en: n } })) } as never);
     await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
     await db.sql`INSERT INTO sky_shot_questions (id, status, source, content) VALUES ('moon-a', 'ready', 'owner', ${sky('Name a moon', ['Vexor', 'Pell'])}), ('moon-b', 'ready', 'owner', ${sky('Name a green moon', ['Vexor'])})`;
@@ -197,6 +197,8 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(items).toHaveLength(2);
     expect(await qualityReader.dropOld()).toBe(1);
     expect(await db.sql`SELECT item_id FROM harness.quality_readings`).toEqual([{ item_id: 'moon-a' }]);
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a moon', ['Vexor'])} WHERE id = 'moon-a'`;
+    expect(await qualityReader.dropOld()).toBe(1);
     await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
   });
 

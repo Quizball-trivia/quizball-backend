@@ -24,12 +24,14 @@ export interface ClosestRow { item_id: string; difficulty: string; fingerprint: 
 
 /** Pure: what kind of round a number question makes; null when it does not suit the game. */
 export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['payload']): Kind | null {
-  const asked = prompt.en ?? '';
+  // One broken row must not stop the round for all of them.
+  const asked = prompt?.en ?? '';
+  if (!asked || !unit) return null;
   const measure = unit.en ?? '';
   if (NOT_HERE.has(kind) || /\b(shirt|squad|jersey) number\b|\b(which|what) minute\b|\bhow old\b|\b(which|what) age\b|\b(born|birth)\b/i.test(asked)) return null;
   if (value <= 0) return null;
   // The game says "Transfer fee" or "Market value" over it: what a stadium cost is neither.
-  if (measure === '€M') return kind === 'peak_value' || /\bmarket value\b/i.test(asked) ? 'value' : kind === 'transfer_fee' || /\b(transfer(red)?|fee|join(ed)?|sign(ed)?)\b/i.test(asked) ? 'fee' : null;
+  if (measure === '€M') return kind === 'peak_value' || /\bmarket value\b/i.test(asked) ? 'value' : /\btransfer window\b|\bspen[dt]\b/i.test(asked) ? null : kind === 'transfer_fee' || /\b(transfer(red)?|fee|join(ed)?|sign(ed)?)\b/i.test(asked) ? 'fee' : null;
   if (measure === 'cm') return 'height';
   if (value < LEAST) return null;
   if (measure === 'goals') return 'goals';
@@ -38,7 +40,7 @@ export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['p
   if (measure === 'points') return 'points';
   if (measure !== '') return null;
   // "In which year did a crowd of 90,000 come?" asks for a year; "how big was the crowd at the World Cup final?" does not.
-  const asksYear = /\b(which|what) year\b/i.test(asked)
+  const asksYear = /\b(which|what) year\b|^when\b/i.test(asked)
     || (/\b(year|when|world cup|tournament|season|edition)\b/i.test(asked) && !/\bhow (many|much)\b|\b(attendance|crowd|capacity|spectators|people|fans)\b/i.test(asked));
   return asksYear && Number.isInteger(value) && value >= 1850 && value <= 2100 ? 'year' : 'count';
 }

@@ -48,8 +48,13 @@ const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
   goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
 };
 const KEPT_IN_TABLES = Object.keys(IN_GAME);
-/** Lists of many right answers, which grow and change order by themselves: only another question is a correction there. */
+/** Lists of many right answers ("61 answers: …"), which grow and change order by themselves: that is no correction. */
 const LONG_LISTS: readonly ShelfKey[] = ['sky', 'spins'];
+const answersIn = (lines: ShelfItem['lines']): number => Number(lines.find((l) => l.mark === 'right')?.text.match(/^\d+/)?.[0] ?? 0);
+/** Pure: whether an item was put right since it was read: other words, or on a long list another question or an answer less. */
+export function corrected(shelf: ShelfKey, was: Pick<ShelfItem, 'title' | 'lines'>, now: Pick<ShelfItem, 'title' | 'lines'>): boolean {
+  return LONG_LISTS.includes(shelf) ? titleOf(was.title) !== titleOf(now.title) || answersIn(now.lines) < answersIn(was.lines) : readWords(was) !== readWords(now);
+}
 const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
@@ -167,9 +172,8 @@ export const qualityReader = {
       const part = rows.slice(i, i + SHELF_PAGE).filter((r) => r.game === game && r.shelf === shelf);
       i += part.length;
       const def: ShelfDef = SHELVES[shelf];
-      const words = (x: Pick<ShelfItem, 'title' | 'lines'>) => (LONG_LISTS.includes(shelf) ? titleOf(x.title) : readWords(x));
-      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, words(x)]));
-      const old = part.filter((r) => now.has(r.item_id) && now.get(r.item_id) !== words(r));
+      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, x]));
+      const old = part.filter((r) => now.has(r.item_id) && corrected(shelf, r, now.get(r.item_id)!));
       // One read again in the meantime stays.
       if (old.length) dropped += (await sql`
         DELETE FROM harness.quality_readings q USING unnest(${old.map((r) => r.item_id)}::text[], ${old.map((r) => r.read_at)}::text[]) AS o(item_id, read_at)

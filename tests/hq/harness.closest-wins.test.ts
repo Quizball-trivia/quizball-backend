@@ -42,6 +42,9 @@ describe('which number questions suit the game', () => {
     expect(kind('What was the attendance at the first Moon World Cup final?', '', 1950)).toBe('count');
     expect(kind('Which Moon World Cup did Vexor Dru win?', '', 2014)).toBe('year');
     expect(kind('In which year did a crowd of 90,000 watch the Moon Cup final?', '', 1994)).toBe('year');
+    expect(kind('When was the attendance record of the Crater Dome set?', '', 1994)).toBe('year');
+    expect(kind('How much did Moon Rovers spend in the summer transfer window?', '€M', 70)).toBeNull();
+    expect(closestKind({ value: 70 } as never)).toBeNull();
     // However it is worded.
     expect(kind('At what age did Vexor Dru first play?', '', 17)).toBeNull();
     expect(kind('Vexor Dru first played at…', '', 17, 'age')).toBeNull();

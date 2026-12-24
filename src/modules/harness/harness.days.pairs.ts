@@ -180,7 +180,7 @@ async function reviewed(tx: Db, release: string, clubs: readonly string[]): Prom
 export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
 
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
-export async function sharedPlayerRows(tx: Db, days: readonly string[], seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<PairsRow[]> {
+export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<PairsRow[]> {
   const { shown, rooms, clubs: stored, release } = await used(tx);
   // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
   const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;

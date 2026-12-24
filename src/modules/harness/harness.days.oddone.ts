@@ -6,7 +6,7 @@ import {
   DATO_FALSO_CONTENT_LOCK, DF_ORDER, dfCardSchema, dfPlayerKeys, type DfArt, type DfCard, type DfCategory, type DfDifficulty,
 } from '../room/games/dato-falso/dato-falso.rules.js';
 import {
-  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, LEAGUES, mentions, portraitUrl, rulesOut, transfersOpen, type Career,
+  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mentions, portraitUrl, rulesOut, TRANSFERS, type Career,
 } from './harness.days.careers.js';
 import {
   answerSet, breathe, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type Lang, type MadeDay, type Text12,
@@ -19,8 +19,8 @@ import {
 //   false  his career rules it out, his page does not mention it either, and it is likely enough to make one think:
 //          a club of the footballers he played with, a trophy of a country he played in.
 //
-// "Never played there" can stop being true: around a transfer window only footballers whose career is over are used,
-// and around the cup finals the same goes for trophies.
+// "Never played there" can stop being true: when a transfer window falls between today and the day it is played, only
+// footballers whose career is over are used, and the same goes for trophies and the cup finals.
 //
 // A footballer the friend and online rooms have a card about is never in a daily (their reveal would help), and the
 // wording, crests and flags are those the stored cards already have.
@@ -35,7 +35,7 @@ type Kind = Extract<DfCategory, 'clubs' | 'leagues' | 'trophies'>;
  */
 interface Strictness { player: number; kind: number; fame: Record<DfDifficulty, readonly [number, number]>; most: Record<Kind, number> }
 export const STRICT: Strictness = { player: 14, kind: 60, fame: { easy: [45, 101], medium: [29, 56], hard: [21, 36] }, most: { clubs: 6, leagues: 4, trophies: 2 } };
-export const LOOSER: Strictness = { player: 10, kind: 30, fame: { easy: [36, 101], medium: [25, 50], hard: [21, 36] }, most: { clubs: 8, leagues: 4, trophies: 4 } };
+export const LOOSER: Strictness = { player: 9, kind: 28, fame: { easy: [36, 101], medium: [25, 50], hard: [21, 36] }, most: { clubs: 8, leagues: 5, trophies: 4 } };
 const FAKE_REST_DAYS = 2;
 /** Before he may have the same false claim again. There are only ten countries to choose from. */
 const sameClaimDays = (kind: string): number => (kind === 'leagues' ? 180 : 365);
@@ -99,14 +99,13 @@ export interface Universe {
 }
 
 const BIG_COUNTRIES = new Set(LEAGUES.values());
-const between = (day: string, from: string, to: string): boolean => day.slice(5) >= from && day.slice(5) <= to;
-/** Pure: whether "never" is safe to say about him on this day. */
-const settledFor = (kind: Kind, career: Career, day: string): boolean =>
-  careerOver(career, day) || !(kind === 'trophies' ? between(day, '04-20', '06-15') : transfersOpen(day));
+/** Pure: whether "never" is still true on the day it is played, when the card is made on `made`. */
+export const settledFor = (kind: Kind, career: Career, made: string, day: string): boolean =>
+  careerOver(career, made) || !mayChange(made, day, kind === 'trophies' ? FINALS : TRANSFERS);
 
 /** Pure: a card about him, or null when no good one can be made. */
-export function cardAbout(person: Footballer, career: Career, kind: Kind, difficulty: DfDifficulty, day: string, u: Universe, avoid: ReadonlySet<string>, random: () => number): { card: DfCard; fake: string } | null {
-  if (!career.name || !career.portrait || !settledFor(kind, career, day)) return null;
+export function cardAbout(person: Footballer, career: Career, kind: Kind, difficulty: DfDifficulty, made: string, day: string, u: Universe, avoid: ReadonlySet<string>, random: () => number): { card: DfCard; fake: string } | null {
+  if (!career.name || !career.portrait || !settledFor(kind, career, made, day)) return null;
   const his = u.topics[kind].filter((t) => t.players.has(person.id));
   const others = u.topics[kind].filter((t) => !t.players.has(person.id));
   const at = new Set(u.topics.leagues.filter((t) => t.players.has(person.id)).map((t) => t.key));
@@ -167,8 +166,8 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
 }
 
 /** Pure: the ten cards of a day, or null when too few good ones are left. */
-export const pickCards = (day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number): Picked | null =>
-  attempts(3, (i) => pick(day, u, careerOf, shown, seed + i, STRICT)) ?? attempts(9, (i) => pick(day, u, careerOf, shown, seed + i, LOOSER));
+export const pickCards = (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number): Picked | null =>
+  attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT)) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER));
 
 /** An unlucky order of kinds can leave no card for the last places; another order may do. */
 function attempts<T>(most: number, make: (i: number) => T | null): T | null {
@@ -177,7 +176,7 @@ function attempts<T>(most: number, make: (i: number) => T | null): T | null {
 }
 
 interface Picked { cards: DayCards; shown: Shown[] }
-function pick(day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness): Picked | null {
+function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness): Picked | null {
   const random = seeded(seed);
   const resting = new Map<string, number>();
   const nearest = (key: string, gap: number) => resting.set(key, Math.min(resting.get(key) ?? Infinity, gap));
@@ -211,7 +210,7 @@ function pick(day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, s
         const whos = [`id:${p.id}`, `id:${p.pid}`, `name:${name}`];
         if (taken.has(name) || !whos.every((w) => rested(w, rule.player) && rested(`${w}|${kind}`, rule.kind))) continue;
         const again = new Set(u.topics[kind].filter((t) => whos.some((w) => before.has(`${w}|${kind}|${t.key}`))).map((t) => t.key));
-        const c = cardAbout(p, career, kind, difficulty, day, u, new Set([...fakes, ...again]), random);
+        const c = cardAbout(p, career, kind, difficulty, today, day, u, new Set([...fakes, ...again]), random);
         if (c) { made = { ...c, pid: p.id, name }; break; }
       }
       if (made) break;
@@ -267,7 +266,7 @@ export function topicsOf(lists: readonly Clue[], known: ReadonlyArray<{ kind: st
 const READ_FIRST = 260;
 const READ_MORE = 60;
 
-export async function datoFalsoRows(tx: Db, days: readonly string[], seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<MadeDay[]> {
+export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<MadeDay[]> {
   const shown = (await tx<Array<{ day: string; kind: string; id: string; name: unknown; fake: string; art: DfArt }>>`
     SELECT d.day::text AS day, c->>'category' AS kind, c->'player'->>'id' AS id, c->'player'->'name' AS name,
            c->'options'->(c->>'fake')::int->'label'->>'en' AS fake, c->'options'->(c->>'fake')::int->'art' AS art
@@ -301,7 +300,7 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], seedOf: () 
   const careerOf = await careers(tx, version, some);
   const out: MadeDay[] = [];
   for (const day of days) {
-    const made = pickCards(day, u, careerOf, shown, seedOf());
+    const made = pickCards(today, day, u, careerOf, shown, seedOf());
     if (!made) break;
     shown.push(...made.shown);
     const contentVersion = (parseInt(createHash('sha256').update(JSON.stringify(made.cards)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;

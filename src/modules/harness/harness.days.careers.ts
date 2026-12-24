@@ -8,7 +8,7 @@ import { foldText, type Text12 } from './harness.days.facts.js';
 
 type Db = typeof sql;
 
-export interface Spell { name: string; games: number; now: boolean; to: number }
+export interface Spell { name: string; games: number; now: boolean; from: number; to: number }
 export interface Career {
   spells: Spell[];
   honours: string[];
@@ -37,7 +37,7 @@ export function spellsOf(sheet: Record<string, unknown>): Spell[] {
     const [, from, to, name, games] = found;
     const title = /\(the club (.+?)\)(?: \(loan\))?$/.exec(name!)?.[1];
     const shown = name!.replace(/ \(the club .*$/, '').replace(/ \(loan\)$/, '');
-    return [{ name: [shown, title].filter(Boolean).map((n) => clubCore(n!)).join(' | '), games: Number(games ?? 0), now: to === 'now', to: Number(to === 'now' ? 9999 : to ?? from) }];
+    return [{ name: [shown, title].filter(Boolean).map((n) => clubCore(n!)).join(' | '), games: Number(games ?? 0), now: to === 'now', from: Number(from), to: Number(to === 'now' ? 9999 : to ?? from) }];
   });
 }
 
@@ -59,8 +59,17 @@ export const rulesOut = (career: Pick<Career, 'never' | 'asked'>, refs: readonly
 export const careerOver = (career: Pick<Career, 'spells'>, day: string): boolean =>
   career.spells.length > 0 && career.spells.every((s) => !s.now && s.to < Number(day.slice(0, 4)) - 1);
 
-/** Pure: whether footballers change clubs around this day, so that "never played for ..." may stop being true. */
-export const transfersOpen = (day: string): boolean => (day.slice(5) >= '01-01' && day.slice(5) <= '02-10') || (day.slice(5) >= '06-10' && day.slice(5) <= '09-15');
+/** Months and days when footballers change clubs, with room for a page that is a few days old. */
+export const TRANSFERS = [['01-01', '02-10'], ['06-10', '09-15']] as const;
+/** When the trophies of a season are decided. */
+export const FINALS = [['04-20', '06-15']] as const;
+/** Pure: whether one of these times of the year falls between the day a claim is made and the day it is played: "never" may stop being true in it. */
+export function mayChange(made: string, day: string, times: ReadonlyArray<readonly [string, string]>): boolean {
+  for (let year = Number(made.slice(0, 4)); year <= Number(day.slice(0, 4)); year += 1) {
+    if (times.some(([from, to]) => `${year}-${from}` <= day && `${year}-${to}` >= made)) return true;
+  }
+  return false;
+}
 
 /** The country whose league each club of the answer set plays in, by flag code. A club with a namesake elsewhere is left out. */
 const CLUBS_OF: Record<string, string> = {

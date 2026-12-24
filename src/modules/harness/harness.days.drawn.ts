@@ -135,7 +135,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     if (maker) {
       payload = maker.column;
       const round = days.slice(0, DAYS_PER_ROUND);
-      rows = await maker.rows(tx, round);
+      rows = await maker.rows(tx, round, releaseDay(now));
       if (rows.length < round.length) {
         ranOut.set(game, releaseDay(now));
         logger.warn({ game, made: rows.length, wanted: round.length }, 'Not enough good content left to make every missing day');

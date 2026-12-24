@@ -22,8 +22,8 @@ export interface DayMaker {
   calendar: { LAST_DAY: string };
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
-  /** The missing days, nearest first; fewer than asked when what is good enough runs out. */
-  rows(tx: Db, days: readonly string[], seedOf?: () => number): Promise<MadeDay[]>;
+  /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. */
+  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number): Promise<MadeDay[]>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
 }

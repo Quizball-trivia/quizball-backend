@@ -3,7 +3,7 @@ import '../setup.js';
 import { COUNTRIES, honoursOf, listsOf, pageOf, text, universe, type Player } from './daily-makers.fixtures.js';
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 
-const { careerOver, countriesOf, mentions, rulesOut, spellsOf, transfersOpen } = await import('../../src/modules/harness/harness.days.careers.js');
+const { careerOver, countriesOf, mayChange, mentions, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
 const { cardAbout, LOOSER, pickCards, revealLine, topicsOf } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { LANGS, seeded } = await import('../../src/modules/harness/harness.days.facts.js');
 const { DF_LIMITS, DF_ORDER } = await import('../../src/modules/room/games/dato-falso/dato-falso.rules.js');
@@ -28,13 +28,13 @@ const careerOf = (p: Player): Career => {
 const all = new Map(u.players.map((p) => [p.id, careerOf(p)]));
 const DAY = '2027-03-01';
 const star = u.players[0]!;
-const card = (career: Career, kind: 'clubs' | 'trophies' = 'clubs', day = DAY, avoid = new Set<string>()) => cardAbout(people[0]!, career, kind, 'easy', day, world, avoid, seeded(5));
+const card = (career: Career, kind: 'clubs' | 'trophies' = 'clubs', day = DAY, avoid = new Set<string>()) => cardAbout(people[0]!, career, kind, 'easy', day, day, world, avoid, seeded(5));
 
 describe('Odd One Out days', () => {
   it('asks four clubs he played for and one his career rules out', () => {
     for (let i = 0; i < 40; i += 1) {
       const p = people[i]!;
-      const made = cardAbout(p, all.get(p.id)!, 'clubs', 'easy', DAY, world, new Set(), seeded(i))!;
+      const made = cardAbout(p, all.get(p.id)!, 'clubs', 'easy', DAY, DAY, world, new Set(), seeded(i))!;
       const his = u.players[i]!.clubs.map((c) => u.clubs.find((x) => x.ref === c)!.name);
       const names = made.card.options.map((o) => o.label.en);
       expect(names.filter((n) => his.includes(n))).toHaveLength(4);
@@ -59,7 +59,7 @@ describe('Odd One Out days', () => {
 
   it('does not offer a trophy of a country he never played in', () => {
     for (let i = 0; i < 80; i += 1) {
-      const made = cardAbout(people[i]!, all.get(people[i]!.id)!, 'trophies', 'easy', DAY, world, new Set(), seeded(i));
+      const made = cardAbout(people[i]!, all.get(people[i]!.id)!, 'trophies', 'easy', DAY, DAY, world, new Set(), seeded(i));
       if (!made) continue;
       const topic = topics.trophies.find((t) => t.key === made.fake)!;
       expect(topic.players.has(people[i]!.id)).toBe(false);
@@ -76,28 +76,30 @@ describe('Odd One Out days', () => {
     expect(card(career, 'clubs', '2027-07-20')).not.toBeNull();
     expect(card(playing, 'trophies', '2027-05-20')).toBeNull();
     expect(card(playing, 'trophies', '2027-07-20')).not.toBeNull();
+    // Made before the window, played after it.
+    expect(cardAbout(people[0]!, playing, 'clubs', 'easy', '2026-12-20', '2027-03-01', world, new Set(), seeded(5))).toBeNull();
   });
 
   it('makes a day along the difficulty curve, with no footballer and no false claim twice', () => {
-    const day = pickCards(DAY, world, all, [], 3)!;
+    const day = pickCards(DAY, DAY, world, all, [], 3)!;
     expect(day.cards.cards.map((c) => c.difficulty)).toEqual([...DF_ORDER]);
     expect(new Set(day.shown.map((s) => s.pid)).size).toBe(10);
     expect(new Set(day.shown.map((s) => s.fake)).size).toBe(10);
     const kinds = day.shown.map((s) => s.kind);
     expect(kinds.some((k, i) => i > 1 && k === kinds[i - 1] && k === kinds[i - 2])).toBe(false);
     for (const c of day.cards.cards) for (const l of LANGS) expect(c.explain[l]!.length).toBeLessThanOrEqual(DF_LIMITS.explain);
-    expect(pickCards(DAY, world, all, [], 3)).toEqual(day);
+    expect(pickCards(DAY, DAY, world, all, [], 3)).toEqual(day);
   });
 
   it('rests a footballer, by his name too, and never repeats what was false about him', () => {
-    const first = pickCards(DAY, world, all, [], 3)!;
-    const soon = pickCards('2027-03-06', world, all, first.shown.map((s) => ({ ...s, pid: `other-${s.pid}` })), 3)!;
+    const first = pickCards(DAY, DAY, world, all, [], 3)!;
+    const soon = pickCards('2027-03-06', '2027-03-06', world, all, first.shown.map((s) => ({ ...s, pid: `other-${s.pid}` })), 3)!;
     const names = new Set(first.shown.map((s) => s.name));
     expect(soon.shown.some((s) => names.has(s.name))).toBe(false);
     let shown = first.shown;
     for (let i = 0; i < 12; i += 1) {
       const day = new Date(Date.parse(`${DAY}T00:00:00Z`) + (i + 1) * 86_400_000).toISOString().slice(0, 10);
-      shown = [...shown, ...(pickCards(day, world, all, shown, i)?.shown ?? [])];
+      shown = [...shown, ...(pickCards(day, day, world, all, shown, i)?.shown ?? [])];
     }
     const seen = new Map<string, string>();
     for (const s of shown) {
@@ -105,7 +107,7 @@ describe('Odd One Out days', () => {
       if (last) expect((Date.parse(s.day) - Date.parse(last)) / 86_400_000).toBeGreaterThanOrEqual(LOOSER.player);
       seen.set(s.name, s.day);
     }
-    expect(pickCards(DAY, { ...world, people: people.slice(0, 9) }, all, [], 1)).toBeNull();
+    expect(pickCards(DAY, DAY, { ...world, people: people.slice(0, 9) }, all, [], 1)).toBeNull();
   });
 
   it('writes the reveal in all twelve languages', () => {
@@ -119,7 +121,7 @@ describe('Odd One Out days', () => {
 describe('career pages', () => {
   it('reads club spells, loans and who still plays', () => {
     const spells = spellsOf({ clubs: ['2018-2019 Zorzor (the club Zorzor FC) (loan) [30 league games]', '2020-now Quib Town [4 league games, about 2 a season]', '2017 Vlem B'] });
-    expect(spells).toEqual([{ name: 'zorzor | zorzor', games: 30, now: false, to: 2019 }, { name: 'quib town', games: 4, now: true, to: 9999 }]);
+    expect(spells).toEqual([{ name: 'zorzor | zorzor', games: 30, now: false, from: 2018, to: 2019 }, { name: 'quib town', games: 4, now: true, from: 2020, to: 9999 }]);
     expect(careerOver({ spells: spells.slice(0, 1) }, '2027-03-01')).toBe(true);
     expect(careerOver({ spells }, '2027-03-01')).toBe(false);
     expect(careerOver({ spells: [] }, '2027-03-01')).toBe(false);
@@ -138,6 +140,10 @@ describe('career pages', () => {
     expect(rulesOut(career, ['club:a'])).toBe(true);
     expect(rulesOut(career, ['club:a', 'club-a'])).toBe(false);
     expect(rulesOut(career, ['club:unknown'])).toBe(false);
-    expect([transfersOpen('2027-01-15'), transfersOpen('2027-03-15'), transfersOpen('2027-08-01')]).toEqual([true, false, true]);
+  });
+
+  it('sees a transfer window between the day a claim is made and the day it is played', () => {
+    const open = (made: string, day: string) => mayChange(made, day, TRANSFERS);
+    expect([open('2027-01-15', '2027-02-14'), open('2027-02-11', '2027-03-13'), open('2027-05-20', '2027-06-19'), open('2026-12-02', '2027-01-01'), open('2026-11-20', '2026-12-20')]).toEqual([true, false, true, true, false]);
   });
 });

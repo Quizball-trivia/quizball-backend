@@ -275,7 +275,8 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
     const whole = normalizeName(name);
     return written.has(withoutArticle(spelled(name))) || (whole !== bare && read.some((clue) => containsWholeWord(clue.text, whole)));
   };
-  if (inClues(input)) return false;
+  // A short one is judged by the listed names alone: typed small, the code "aus" looks like the word in the clue.
+  if (bareName(input).length > 3 && inClues(input)) return false;
   const seen = [...new Set(accepted.filter(inClues).map(bareName))];
   // Another listed spelling of a name that was said ("Heronn") goes with it.
   const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);

@@ -83,6 +83,8 @@ describe('a nickname the open clues already say', () => {
   });
   it('reads a short one as it is written: a code is not a small word', () => {
     expect(right('ZEL', 'Ich kam zel aus dem Tal.')).toBe(true);
+    expect(right('zel', 'Ich kam zel aus dem Tal.')).toBe(true);
+    expect(right('p9', 'I am the original P9.')).toBe(false);
     expect(right('P9', 'I am the original P9.')).toBe(false);
   });
   it('knows a short one with its article, however it is typed', () => {

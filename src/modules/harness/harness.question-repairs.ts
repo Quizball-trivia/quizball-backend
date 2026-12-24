@@ -17,7 +17,7 @@ export type Text = Record<string, string>;
 export type BankOption = { text?: Text; is_correct?: boolean };
 /** A closed question as the checkers and the hash read it. */
 export type Closed = { prompt: Text; options: Text[]; correctIndex: number; category: { id: string } };
-type Wording = { prompt: Text; options: Text[]; correctIndex: number };
+export type Wording = { prompt: Text; options: Text[]; correctIndex: number };
 
 const GAME = 'bank_repair';
 const REPAIRER = 'question-repairer';
@@ -170,22 +170,46 @@ export async function proposedRepairs(tx: Db, salt: string): Promise<Array<{ id:
 }
 
 /**
- * Puts a question's text as it is now on its Kick Off copies and plays them again. Returns the copies that took it: a number
- * question, or one the game cannot read in every language, stays off. What was said of the old text goes: a pool file from
- * before could load that text again on it.
+ * Pure: the languages that still say what the English no longer says. HQ corrects the English and the Georgian only, so a
+ * corrected question can go on saying the old thing in ten languages. (One that reads as the new English does is a name.)
  */
-export async function renewCopies(tx: Db, itemIds: string[], now: Wording, note: (itemId: string, hash: string) => Promise<unknown>): Promise<string[]> {
-  if (languageGaps({ sentences: [now.prompt], options: now.options }).length > 0) return [];
+export function oldLanguages(before: Pick<Wording, 'prompt' | 'options'>, now: Pick<Wording, 'prompt' | 'options'>): string[] {
+  const old = [before.prompt, ...before.options];
+  const corrected = [now.prompt, ...now.options].filter((t) => !old.some((o) => plain(o.en) === plain(t.en)));
+  return ROOM_LOCALES.filter((l) => l !== 'en' && corrected.some((t) => plain(t[l]) !== '' && plain(t[l]) !== plain(t.en) && old.some((o) => plain(o[l]) === plain(t[l]))));
+}
+
+/**
+ * Pure: a question's new text for its Kick Off copy. The copies' translations were read apart from the question's and are
+ * often the better ones: a copy that read as the question did in English keeps its own wherever the question's did not change.
+ */
+export function onCopy(copy: { prompt?: Text; options?: Text[] }, before: Pick<Wording, 'prompt' | 'options'>, now: Pick<Wording, 'prompt' | 'options'>): { prompt: Text; options: Text[] } {
+  const own = [copy.prompt, ...(copy.options ?? [])];
+  const old = [before.prompt, ...before.options];
+  const next = [now.prompt, ...now.options];
+  if (own.length !== next.length || old.length !== next.length || own.some((t, i) => plain(t?.en) !== plain(old[i]!.en))) return { prompt: now.prompt, options: now.options };
+  const [prompt, ...options] = next.map((t, i) => (plain(t.en) !== plain(old[i]!.en) ? t : { ...t, ...Object.fromEntries(ROOM_LOCALES.flatMap((l) => (own[i]![l]?.trim() && t[l] === old[i]![l] ? [[l, own[i]![l]!]] : []))) }));
+  return { prompt: prompt!, options };
+}
+
+/**
+ * Puts a question's new text on its Kick Off copies and plays them again. Returns the copies that are played: a number
+ * question, one the game cannot read in every language, or one whose words another live question has (the database switches
+ * it off again without a word) stays off. What was said of the old text goes: a pool file from before could load that text
+ * again on it.
+ */
+export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wording, 'prompt' | 'options'>, now: Wording, note: (itemId: string, hash: string) => Promise<unknown>): Promise<string[]> {
   const back: string[] = [];
   const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${itemIds}::text[]) FOR UPDATE`;
   for (const c of copies) {
-    const payload = { ...c.payload, prompt: now.prompt, options: now.options, correctIndex: now.correctIndex };
-    if (!zoneMcqPoolItemSchema.safeParse(payload).success) continue;
+    const text = onCopy(c.payload, before, now);
+    const payload = { ...c.payload, ...text, correctIndex: now.correctIndex };
+    if (languageGaps({ sentences: [text.prompt], options: text.options }).length > 0 || !zoneMcqPoolItemSchema.safeParse(payload).success) continue;
     const hash = contentHash(payload);
-    await tx`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
+    const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
     await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
     await note(c.item_id, hash);
-    back.push(c.item_id);
+    if (row!.enabled) back.push(c.item_id);
   }
   return back;
 }
@@ -216,7 +240,7 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
   await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = NULL, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
   await tx`UPDATE question_payloads SET payload = ${sql.json({ ...r.payload, options } as never)}, updated_at = now() WHERE question_id = ${r.question_id}::uuid`;
   // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks loadable).
-  const back = await renewCopies(tx, r.off_with.pool, r.after, async (itemId, hash) => {
+  const back = await renewCopies(tx, r.off_with.pool, r.before, r.after, async (itemId, hash) => {
     for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
       SELECT 'zone_match', ${itemId}, ${j.checker}, ${j.model}, ${hash}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
              to_char(cr.created_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"') || '-d' || replace(cr.id::text, '-', '')

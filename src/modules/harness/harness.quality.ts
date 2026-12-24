@@ -48,6 +48,8 @@ const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
   goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
 };
 const KEPT_IN_TABLES = Object.keys(IN_GAME);
+/** Lists of many right answers, which grow and change order by themselves: only another question is a correction there. */
+const LONG_LISTS: readonly ShelfKey[] = ['sky', 'spins'];
 const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
@@ -158,16 +160,20 @@ export const qualityReader = {
    */
   async dropOld(): Promise<number> {
     let dropped = 0;
-    const rows = await sql<Array<{ game: string; shelf: ShelfKey; item_id: string; title: string; lines: ShelfItem['lines'] }>>`
-      SELECT game, shelf, item_id, title, lines FROM harness.quality_readings WHERE NOT gone AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
+    const rows = await sql<Array<{ game: string; shelf: ShelfKey; item_id: string; title: string; lines: ShelfItem['lines']; read_at: string }>>`
+      SELECT game, shelf, item_id, title, lines, read_at::text AS read_at FROM harness.quality_readings WHERE NOT gone AND shelf = ANY(${KEPT_IN_TABLES}::text[]) AND (verdict <> 'good' OR doubt <> '') ORDER BY game, shelf, item_id`;
     for (let i = 0; i < rows.length;) {
       const { game, shelf } = rows[i]!;
       const part = rows.slice(i, i + SHELF_PAGE).filter((r) => r.game === game && r.shelf === shelf);
       i += part.length;
       const def: ShelfDef = SHELVES[shelf];
-      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, readWords(x)]));
-      const old = part.filter((r) => now.has(r.item_id) && now.get(r.item_id) !== readWords(r)).map((r) => r.item_id);
-      if (old.length) dropped += (await sql`DELETE FROM harness.quality_readings WHERE game = ${game} AND shelf = ${shelf} AND item_id = ANY(${old}::text[])`).count;
+      const words = (x: Pick<ShelfItem, 'title' | 'lines'>) => (LONG_LISTS.includes(shelf) ? titleOf(x.title) : readWords(x));
+      const now = new Map((await def.items(game, { page: 0, ids: part.map((r) => r.item_id) })).items.map((x) => [x.id, words(x)]));
+      const old = part.filter((r) => now.has(r.item_id) && now.get(r.item_id) !== words(r));
+      // One read again in the meantime stays.
+      if (old.length) dropped += (await sql`
+        DELETE FROM harness.quality_readings q USING unnest(${old.map((r) => r.item_id)}::text[], ${old.map((r) => r.read_at)}::text[]) AS o(item_id, read_at)
+         WHERE q.game = ${game} AND q.shelf = ${shelf} AND q.item_id = o.item_id AND q.read_at = o.read_at::timestamptz`).count;
     }
     return dropped;
   },

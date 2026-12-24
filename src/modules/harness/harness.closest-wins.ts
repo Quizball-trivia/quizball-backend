@@ -14,8 +14,8 @@ const TAG = 'kick-off';
 const LEFT = 'left';
 /** Below this most people type the exact number, and the closest wins nothing. */
 const LEAST = 8;
-/** Kick Off's numbers change slowly, and every round reads all of them. */
-const REST_MS = 6 * 3_600_000;
+/** Kinds of number nobody can come close to by thinking, or that are nobody's business: there is no "nearly" in a shirt number or a minute. */
+const NOT_HERE = new Set(['shirt_number', 'goal_minute', 'age', 'transfer_age', 'birth_year']);
 
 type Kind = AproximadoItem['kind'];
 type Words = Record<string, string>;
@@ -26,11 +26,10 @@ export interface ClosestRow { item_id: string; difficulty: string; fingerprint: 
 export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['payload']): Kind | null {
   const asked = prompt.en ?? '';
   const measure = unit.en ?? '';
-  // Numbers nobody can come close to by thinking: there is no "nearly" in a shirt number or a minute.
-  if (kind === 'shirt_number' || kind === 'goal_minute' || /\b(shirt|squad|jersey) number\b|\b(which|what) minute\b|\bhow old\b|\b(born|birth)\b/i.test(asked)) return null;
+  if (NOT_HERE.has(kind) || /\b(shirt|squad|jersey) number\b|\b(which|what) minute\b|\bhow old\b|\b(which|what) age\b|\b(born|birth)\b/i.test(asked)) return null;
   if (value <= 0) return null;
   // The game says "Transfer fee" or "Market value" over it: what a stadium cost is neither.
-  if (measure === '€M') return kind === 'peak_value' || /\bmarket value\b/i.test(asked) ? 'value' : kind === 'transfer_fee' || /\b(transfer|join|sign|move)(s|ed|ing)?\b/i.test(asked) ? 'fee' : null;
+  if (measure === '€M') return kind === 'peak_value' || /\bmarket value\b/i.test(asked) ? 'value' : kind === 'transfer_fee' || /\b(transfer(red)?|fee|join(ed)?|sign(ed)?)\b/i.test(asked) ? 'fee' : null;
   if (measure === 'cm') return 'height';
   if (value < LEAST) return null;
   if (measure === 'goals') return 'goals';
@@ -38,7 +37,9 @@ export function closestKind({ kind = '', prompt, unit, value }: KickOffNumber['p
   if (measure === 'matches') return kind.startsWith('stadium_') ? 'count' : 'apps';
   if (measure === 'points') return 'points';
   if (measure !== '') return null;
-  const asksYear = /\b(year|when|world cup|tournament|season|edition)\b/i.test(asked) && !/\bhow (many|much)\b|\b(attendance|crowd|capacity|spectators|people|fans)\b/i.test(asked);
+  // "In which year did a crowd of 90,000 come?" asks for a year; "how big was the crowd at the World Cup final?" does not.
+  const asksYear = /\b(which|what) year\b/i.test(asked)
+    || (/\b(year|when|world cup|tournament|season|edition)\b/i.test(asked) && !/\bhow (many|much)\b|\b(attendance|crowd|capacity|spectators|people|fans)\b/i.test(asked));
   return asksYear && Number.isInteger(value) && value >= 1850 && value <= 2100 ? 'year' : 'count';
 }
 
@@ -58,9 +59,11 @@ export function closestRow(q: KickOffNumber): ClosestRow | null {
 }
 
 const names = (prompt: string): string[] => [...prompt.matchAll(/(?<![\p{L}\p{N}])\p{Lu}[\p{L}'’-]{2,}/gu)].filter((m) => m.index > 0).map((m) => m[0].toLowerCase());
+/** The loaded questions call a crowd an attendance; one of Kick Off's is a count here. */
+const sameKind = (kind: Kind): Kind => (kind === 'attendance' ? 'count' : kind);
 /** Pure: whether a loaded question already asks this: the same number of the same kind, about the same names. */
 export function asksTheSame(loaded: Pick<AproximadoItem, 'kind' | 'value' | 'prompt'>, q: Pick<AproximadoItem, 'kind' | 'value' | 'prompt'>): boolean {
-  if (loaded.kind !== q.kind || loaded.value !== q.value) return false;
+  if (sameKind(loaded.kind) !== sameKind(q.kind) || loaded.value !== q.value) return false;
   const here = new Set(names(q.prompt.en));
   const about = names(loaded.prompt.en).filter((w) => w !== 'transfermarkt');
   return about.length > 0 && about.every((w) => here.has(w));
@@ -82,7 +85,8 @@ export function wordOn(q: Original, copy: ClosestRow, bad: readonly Marked[]): '
   return q.verdict === 'good' && q.doubt === '' ? 'good' : 'no';
 }
 
-let last = 0;
+/** What the last round here started from: the same again would change nothing. */
+let last = '';
 export interface Taken { added: number; changed: number; back: number; left: number; kept: number }
 
 export const closestWins = {
@@ -97,20 +101,24 @@ export const closestWins = {
           JOIN categories c ON c.id::text = p.payload -> 'category' ->> 'id' AND NOT c.market_only
           LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = p.item_id
          WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] ORDER BY p.item_id`;
-      const bad = await tx<Marked[]>`SELECT game, item_id, title, lines FROM harness.content_marks WHERE mark = 'bad' AND (game = 'zone-match' OR (game = 'aproximado' AND item_id LIKE 'aproximado:cw-%'))`;
+      const bad = await tx<Marked[]>`SELECT game, item_id, title, lines FROM harness.content_marks WHERE mark = 'bad' AND NOT (settled_at IS NOT NULL AND reasons = ARRAY['language']) AND (game = 'zone-match' OR (game = 'aproximado' AND item_id LIKE 'aproximado:cw-%'))`;
       // One a person switched off counts too: it must not come back in Kick Off's words.
       const loaded = await tx<Array<{ payload: AproximadoItem }>>`SELECT payload FROM room_pool WHERE game = 'aproximado' AND NOT tags @> ARRAY[${TAG}]`;
       const live = new Map((await tx<Array<{ item_id: string; difficulty: string; payload: AproximadoItem }>>`
         SELECT item_id, difficulty, payload FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`).map((r) => [r.item_id, r]));
       const rows: ClosestRow[] = [];
+      const read = new Set<string>();
       const stays = new Set<string>();
       for (const q of source) {
         const row = closestRow(q);
         if (!row || loaded.some((l) => asksTheSame(l.payload, row.payload))) continue;
         const word = wordOn(q, row, bad);
         const now = live.get(row.item_id);
-        if (word === 'good') rows.push(row);
-        if (word === 'good' || (word === 'unsaid' && now && readWords(asItem({ ...row, ...now })) === readWords(asItem(row)))) stays.add(row.item_id);
+        // Nobody read it, but it says the same in English as the one that is in: its other languages and its level may still be put right.
+        if (word !== 'good' && !(word === 'unsaid' && now && readWords(asItem({ ...row, ...now })) === readWords(asItem(row)))) continue;
+        rows.push(row);
+        stays.add(row.item_id);
+        if (word === 'good') read.add(row.item_id);
       }
       const leaving = [...live.keys()].filter((id) => !stays.has(id));
       const out: Taken = { added: 0, changed: 0, back: 0, left: 0, kept: live.size - leaving.length };
@@ -122,11 +130,11 @@ export const closestWins = {
           put AS (
             INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) SELECT 'aproximado', item_id, difficulty, fingerprint, payload, ARRAY[${TAG}] FROM s
             ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, payload = excluded.payload, tags = excluded.tags, enabled = true, updated_at = now()
-             WHERE (room_pool.enabled AND (room_pool.payload, room_pool.difficulty) IS DISTINCT FROM (excluded.payload, excluded.difficulty)) OR (NOT room_pool.enabled AND room_pool.tags @> ARRAY[${LEFT}])
+             WHERE (room_pool.enabled AND (room_pool.payload, room_pool.difficulty, room_pool.tags) IS DISTINCT FROM (excluded.payload, excluded.difficulty, excluded.tags)) OR (NOT room_pool.enabled AND room_pool.tags @> ARRAY[${LEFT}])
             RETURNING item_id)
           SELECT put.item_id, CASE WHEN had.item_id IS NULL THEN 'new' WHEN had.enabled THEN 'on' ELSE 'off' END AS was FROM put LEFT JOIN had USING (item_id)`;
         for (const d of done) out[d.was === 'new' ? 'added' : d.was === 'on' ? 'changed' : 'back'] += 1;
-        await keepWord(tx, part.filter((r) => done.some((d) => d.item_id === r.item_id)));
+        await keepWord(tx, part.filter((r) => read.has(r.item_id) && done.some((d) => d.item_id === r.item_id)));
       }
       out.left = await takeOut(tx, leaving);
       return out;
@@ -143,22 +151,33 @@ export const closestWins = {
     }) as Promise<number>;
   },
 
-  /** The loop's round. */
-  async runDue(now = Date.now()): Promise<Taken | null> {
+  /** The loop's round. It reads all the questions only when something it goes by has changed: here, in Kick Off, or in what was said of them. */
+  async runDue(): Promise<Taken | null> {
     const [rules] = await sql<Array<{ on: boolean }>>`SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'closest_wins.kick_off'), false) AS on`;
     if (!rules?.on) {
-      last = 0;
+      last = '';
       const left = await closestWins.allOut();
       if (left > 0) logger.info({ left }, 'Closest Wins gave Kick Off’s number questions back');
       return null;
     }
-    if (now - last < REST_MS) return null;
+    const now = await state();
+    if (now === last) return null;
     const taken = await closestWins.sync();
     if (taken) last = now;
     if (taken && taken.added + taken.changed + taken.back + taken.left > 0) logger.info(taken, 'Closest Wins took Kick Off’s number questions');
     return taken;
   },
 };
+
+async function state(): Promise<string> {
+  const [row] = await sql<Array<{ state: string }>>`
+    SELECT concat_ws(' ',
+      (SELECT sum(hashtext(concat(game, item_id, enabled, difficulty, tags::text, payload::text))::bigint) FROM room_pool WHERE game = 'aproximado' OR (game = 'zone_match' AND tags @> ARRAY['stat'])),
+      (SELECT sum(hashtext(concat(item_id, title, lines::text, verdict, doubt))::bigint) FROM harness.quality_readings WHERE game = 'zone-match' AND shelf = 'kickoff'),
+      (SELECT sum(hashtext(concat(id, mark, title, lines::text, reasons::text, settled_at IS NULL))::bigint) FROM harness.content_marks WHERE game IN ('zone-match', 'aproximado')),
+      (SELECT sum(hashtext(concat(id, market_only))::bigint) FROM categories)) AS state`;
+  return row!.state;
+}
 
 async function alone(tx: typeof sql): Promise<boolean> {
   const [lock] = await tx<Array<{ mine: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness_closest_wins')) AS mine`;

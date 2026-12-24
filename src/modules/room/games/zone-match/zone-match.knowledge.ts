@@ -135,7 +135,7 @@ function senseOf({ value, step, prompt, unit }: NumberQuestion, thisYear: number
   const asked = prompt?.en ?? '';
   const measure = unit?.en ?? '';
   const within = (least: number, most: number, error: number, round: number): Sense => ({ least: Math.min(least, value), most: Math.max(most, value), error, round });
-  if (!measure && Number.isInteger(value) && value >= 1850 && value <= thisYear + 30 && !/\bhow (many|much)\b/i.test(asked)) {
+  if (!measure && Number.isInteger(value) && value >= 1850 && value <= thisYear + 30 && (/\b(which|what) year\b/i.test(asked) || !/\bhow (many|much)\b|\battendance\b/i.test(asked))) {
     // People miss a year by more the longer ago it was: 2–3 years on average for a recent one, 10 for the sixties (production, 2026-12-23).
     const typical = Math.min(11, 1 + 0.09 * Math.abs(thisYear - value));
     const cups = /\bworld cup\b/i.test(asked) && !/\b(born|club world cup)\b/i.test(asked) && WORLD_CUPS.includes(value);

@@ -186,6 +186,20 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect((await db.sql`SELECT item_id FROM harness.quality_readings ORDER BY 1`).map((r) => r.item_id)).toEqual(['aproximado:gone', 'aproximado:pell']);
   });
 
+  it('keeps a doubt about a list that only grew: another right answer is no correction', async () => {
+    const sky = (question: string, names: string[]) => db.sql.json({ kind: 'people', question: { en: question }, rule: { en: 'Any moon' }, open: false, answers: names.map((n) => ({ id: n, name: { en: n } })) } as never);
+    await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
+    await db.sql`INSERT INTO sky_shot_questions (id, status, source, content) VALUES ('moon-a', 'ready', 'owner', ${sky('Name a moon', ['Vexor', 'Pell'])}), ('moon-b', 'ready', 'owner', ${sky('Name a green moon', ['Vexor'])})`;
+    const { items } = await SHELVES.sky.items('sky-shot', { page: 0, ids: ['moon-a', 'moon-b'] });
+    for (const i of items) await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, doubt, model) VALUES ('sky-shot', 'sky', ${i.id}, ${i.title}, ${db.sql.json(i.lines)}, 'good', 'Pell is no moon', 'm')`;
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a moon', ['Vexor', 'Pell', 'Dru'])} WHERE id = 'moon-a'`;
+    await db.sql`UPDATE sky_shot_questions SET content = ${sky('Name a blue moon', ['Vexor'])} WHERE id = 'moon-b'`;
+    expect(items).toHaveLength(2);
+    expect(await qualityReader.dropOld()).toBe(1);
+    expect(await db.sql`SELECT item_id FROM harness.quality_readings`).toEqual([{ item_id: 'moon-a' }]);
+    await db.sql`DELETE FROM sky_shot_questions WHERE id IN ('moon-a', 'moon-b')`;
+  });
+
   it('asks every list kept in a table for some of its questions by name', async () => {
     const id = '00000000-0000-4000-8000-00000000000f';
     for (const [shelf, game] of [['bank', 'ranked'], ['types', 'daily-challenges'], ['partner', 'partner-games'], ['kickoff', 'zone-match'], ['room', 'tenable'], ['duel', 'duels'], ['duel', 'pistas'], ['sky', 'sky-shot'], ['cards', 'auction'], ['spins', 'squad-spin'], ['goals', 'guess-the-goal']] as const) {

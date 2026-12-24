@@ -122,6 +122,7 @@ describe('what a computer player knows', () => {
       ['matches at one tournament', 6, 'How many matches did an invented striker play at the 2031 Invented Cup?', 'matches', 1, 8],
       ['matches at every World Cup', 19, 'How many World Cup matches did an invented striker play in a whole career?', 'matches', 5, 30],
       ['a record crowd', 150_000, 'What was the attendance of an invented final?', '', 15_000, 200_000],
+      ['a crowd that looks like a year', 2031, 'What was the attendance of an invented final?', '', 2_031, 110_000],
       ['a fee', 180, 'For how much did an invented striker move?', '€M', 70, 225],
       ['a crowd', 60_000, 'How many fans does an invented stadium hold?', 'fans', 15_000, 110_000],
       ['goals', 40, 'How many goals did an invented striker score?', 'goals', 14, 82],

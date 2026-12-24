@@ -41,6 +41,12 @@ describe('which number questions suit the game', () => {
     expect(kind('In which year was Vexor Dru born?', '', 1987)).toBeNull();
     expect(kind('What was the attendance at the first Moon World Cup final?', '', 1950)).toBe('count');
     expect(kind('Which Moon World Cup did Vexor Dru win?', '', 2014)).toBe('year');
+    expect(kind('In which year did a crowd of 90,000 watch the Moon Cup final?', '', 1994)).toBe('year');
+    // However it is worded.
+    expect(kind('At what age did Vexor Dru first play?', '', 17)).toBeNull();
+    expect(kind('Vexor Dru first played at…', '', 17, 'age')).toBeNull();
+    expect(kind('How much did the move to the Crater Dome cost?', '€M', 340)).toBeNull();
+    expect(kind('For how much was Vexor Dru transferred to Moon Rovers?', '€M', 70)).toBe('fee');
   });
 
   it('makes a round the game accepts, a year without a unit too; a question too long for the card stays out', () => {
@@ -56,6 +62,8 @@ describe('which number questions suit the game', () => {
     expect(asksTheSame(loaded('Height: Vexor Pell?', 184), q('How tall is Vexor Dru?', 184))).toBe(false);
     expect(asksTheSame(loaded('Height: Vexor Dru?', 183), q('How tall is Vexor Dru?', 184))).toBe(false);
     expect(asksTheSame(loaded('Transfer fee: Dru → Moon Rovers, 31/32?', 70, 'fee'), q('For how much did Dru join Moon Rovers in 2031/32, according to Transfermarkt?', 70, 'fee'))).toBe(true);
+    // A crowd has another name there.
+    expect(asksTheSame(loaded('Attendance: Moon Cup final, Crater Dome?', 61_000, 'attendance'), q('How many people saw the Moon Cup final in the Crater Dome?', 61_000, 'count'))).toBe(true);
   });
 });
 
@@ -161,6 +169,37 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await closestWins.sync()).toMatchObject({ back: 1 });
   });
 
+  it('lets a question come back when only its translation was bad and somebody dealt with it', async () => {
+    const q = number('01', 'How tall is Vexor Dru?', 'cm', 184);
+    await kickOff(q);
+    await markBad('zone-match', 'zs-01', q);
+    await db.sql`UPDATE harness.content_marks SET reasons = ARRAY['language']`;
+    expect(await closestWins.sync()).toMatchObject({ added: 0 });
+    await db.sql`UPDATE harness.content_marks SET settled_at = now(), settled_by = 'Tess'`;
+    expect(await closestWins.sync()).toMatchObject({ added: 1 });
+  });
+
+  it('puts the other languages and the level right without a new reading, and does not call that good', async () => {
+    await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
+    await closestWins.sync();
+    await db.sql`DELETE FROM harness.quality_readings`;
+    await db.sql`UPDATE room_pool SET difficulty = 'hard', payload = jsonb_set(payload, '{prompt,ka}', '"new words"') WHERE item_id = 'zs-01'`;
+    expect(await closestWins.sync()).toMatchObject({ changed: 1, kept: 1 });
+    expect(await db.sql`SELECT difficulty, payload #>> '{prompt,ka}' AS ka FROM room_pool WHERE item_id = 'cw-01'`).toEqual([{ difficulty: 'hard', ka: 'new words' }]);
+    expect(await db.sql`SELECT 1 FROM harness.quality_readings`).toHaveLength(0);
+  });
+
+  it('leaves off for good what a person switched off after putting it back', async () => {
+    await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
+    await closestWins.sync();
+    await closestWins.allOut();
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = 'cw-01'`;
+    await closestWins.sync();
+    await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = 'cw-01'`;
+    expect(await closestWins.sync()).toMatchObject({ back: 0 });
+    expect(await live()).toEqual([]);
+  });
+
   it('loses nothing when the words of the judge are gone, and lets go however many are wrong', async () => {
     const all = Array.from({ length: 30 }, (_, i) => number(String(100 + i), `How tall is Vexor${'abcdefghijklmnopqrstuvwxyzABCD'[i]} Dru?`, 'cm', 170 + i));
     for (const q of all) await kickOff(q);
@@ -171,22 +210,30 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await closestWins.sync()).toMatchObject({ left: 25, kept: 5 });
   });
 
-  it('works only with its switch on, and rests between rounds', async () => {
+  it('works only with its switch on, and only when something changed', async () => {
     await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
     await rule(false);
-    const now = Date.parse('2027-01-10T00:00:00Z');
-    expect(await closestWins.runDue(now)).toBeNull();
+    expect(await closestWins.runDue()).toBeNull();
     expect(await live()).toEqual([]);
     await rule(true);
-    expect(await closestWins.runDue(now)).toMatchObject({ added: 1 });
-    expect(await closestWins.runDue(now + 3_600_000)).toBeNull();
-    expect(await closestWins.runDue(now + 7 * 3_600_000)).toMatchObject({ added: 0, kept: 1 });
+    expect(await closestWins.runDue()).toMatchObject({ added: 1 });
+    // Its own work is a change too: one more look, and then it is quiet.
+    expect(await closestWins.runDue()).toMatchObject({ added: 0, kept: 1 });
+    expect(await closestWins.runDue()).toBeNull();
+    const other = number('02', 'How tall is Ool Pell?', 'cm', 181);
+    await kickOff(other);
+    expect(await closestWins.runDue()).toMatchObject({ added: 1 });
+    await closestWins.runDue();
+    await markBad('zone-match', 'zs-02', other);
+    expect(await closestWins.runDue()).toMatchObject({ left: 1 });
+    await closestWins.runDue();
+    expect(await closestWins.runDue()).toBeNull();
     // Off: they leave the game at once, what a person loaded stays, and on again they are back.
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('aproximado', 'ap-1', 'easy', 'f1', ${db.sql.json({ ...payload('Height: Bex Korr?', 'cm', 189), kind: 'height' } as never)})`;
     await rule(false);
-    expect(await closestWins.runDue(now + 8 * 3_600_000)).toBeNull();
+    expect(await closestWins.runDue()).toBeNull();
     expect(await live()).toEqual(['ap-1']);
     await rule(true);
-    expect(await closestWins.runDue(now + 8 * 3_600_000)).toMatchObject({ back: 1 });
+    expect(await closestWins.runDue()).toMatchObject({ back: 1 });
   });
 });

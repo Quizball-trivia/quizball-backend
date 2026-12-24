@@ -130,12 +130,25 @@ describe('app telemetry queue', () => {
     store.error = (batches: { seq: number }[]) => (batches.some((b) => b.seq === 1) ? late : null);
     for (let i = 0; i < 4; i += 1) enqueueBatch(row(i));
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    // Twice together, then everybody alone; the one in trouble five times in all.
-    expect(seqs()).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [1], [1], [2], [3]]);
+    // Twice together, then everybody alone and the one in trouble last; five times in all.
+    expect(seqs()).toEqual([[0, 1, 2, 3], [0, 1, 2, 3], [0], [1], [2], [3], [1], [1]]);
     expect([__test.size(), __test.bytes()]).toEqual([0, 0]);
     enqueueBatch(row(5));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(seqs().at(-1)).toEqual([5]);
+  });
+
+  it('loses nothing while the whole database is slow for minutes', async () => {
+    store.error = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    for (let i = 0; i < 300; i += 1) {
+      enqueueBatch(row(i));
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(__test.size()).toBe(300);
+    store.error = null;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(__test.size()).toBe(0);
+    expect(new Set(seqs().flat()).size).toBe(300);
   });
 
   it('empties itself at shutdown, also during a pause, and takes nothing after', async () => {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { __test, MAX_BYTES_PER_DAY, MAX_DISK_BYTES, noteDiskUse, MAX_BYTES_PER_IP_PER_DAY as IP_DAY, MAX_BYTES_PER_IP_PER_MINUTE as PER_IP, refundBudget, spendBudget } from '../../src/modules/app-telemetry/app-telemetry.budget.js';
+import { __test, MAX_BYTES_PER_DAY, maxDiskBytes, noteDiskUse, MAX_BYTES_PER_IP_PER_DAY as IP_DAY, MAX_BYTES_PER_IP_PER_MINUTE as PER_IP, refundBudget, spendBudget } from '../../src/modules/app-telemetry/app-telemetry.budget.js';
 
 const NOON = Date.UTC(2031, 0, 2, 12);
 
@@ -22,11 +22,11 @@ describe('telemetry budget', () => {
 
   it('takes only crashes when the tables are too big, and in the end nothing', () => {
     const taken = () => [false, true].map((fatal) => spendBudget('a', 1, fatal, NOON));
-    noteDiskUse(MAX_DISK_BYTES);
+    noteDiskUse(maxDiskBytes());
     expect(taken()).toEqual([true, true]);
-    noteDiskUse(MAX_DISK_BYTES + 1);
+    noteDiskUse(maxDiskBytes() + 1);
     expect(taken()).toEqual([false, true]);
-    noteDiskUse(MAX_DISK_BYTES * 2);
+    noteDiskUse(maxDiskBytes() * 2);
     expect(taken()).toEqual([false, false]);
     noteDiskUse(0);
     expect(taken()).toEqual([true, true]);

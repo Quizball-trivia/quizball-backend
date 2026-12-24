@@ -82,8 +82,11 @@ async function sync(force = false): Promise<void> {
     ON CONFLICT (source, source_ref) DO UPDATE
       -- New words or new stars: either way it is news to the next recap (new words also reset the translation,
       -- which the table's own trigger does).
-      SET message = EXCLUDED.message, rating = EXCLUDED.rating, platform = EXCLUDED.platform, received_at = EXCLUDED.received_at, arrived_at = clock_timestamp(), updated_at = now()
-    WHERE f.message IS DISTINCT FROM EXCLUDED.message OR f.rating IS DISTINCT FROM EXCLUDED.rating`;
+      -- The same words from another app only change the label.
+      SET message = EXCLUDED.message, rating = EXCLUDED.rating, platform = EXCLUDED.platform, updated_at = now(),
+          received_at = CASE WHEN (f.message, f.rating) IS DISTINCT FROM (EXCLUDED.message, EXCLUDED.rating) THEN EXCLUDED.received_at ELSE f.received_at END,
+          arrived_at = CASE WHEN (f.message, f.rating) IS DISTINCT FROM (EXCLUDED.message, EXCLUDED.rating) THEN clock_timestamp() ELSE f.arrived_at END
+    WHERE (f.message, f.rating, f.platform) IS DISTINCT FROM (EXCLUDED.message, EXCLUDED.rating, EXCLUDED.platform)`;
   // A player who sends their rating again without a comment took the comment back: it goes from here too
   // (so does the comment of an account that was deleted).
   const withdrawn = await sql<Array<{ since: Date }>>`

@@ -55,7 +55,7 @@ export function windowOf(range: OverviewQuery['range'], now = new Date()): { fro
 
 /** Rounded down: 99.96% must not read as "no crashes". */
 function shareWithout(bad: number, all: number): number | null {
-  return all === 0 ? null : Math.floor((1 - bad / all) * 1000) / 10;
+  return all === 0 ? null : Math.floor(((all - bad) * 1000) / all) / 10;
 }
 
 /** What a player feels most comes first; a screen with one crash outranks one with a few taps beside a button. */
@@ -129,7 +129,9 @@ export const appHealthService = {
     return getOrLoadJson(key, cacheSeconds(q.range), () => read(async (tx) => {
       const rows = await appHealthRepo.groups(tx, from, q);
       const facets = rows.length ? await appHealthRepo.facets(tx, rows.map((r) => r.fingerprint), from, q) : [];
-      return { total: rows[0]?.total ?? 0, groups: rows.map((r) => toGroup(r, facets)) };
+      // A page past the end has no row to tell the total.
+      const total = rows[0]?.total ?? (q.offset > 0 ? (await appHealthRepo.groups(tx, from, { ...q, limit: 1, offset: 0 }))[0]?.total : 0) ?? 0;
+      return { total, groups: rows.map((r) => toGroup(r, facets)) };
     }));
   },
 

@@ -14,6 +14,15 @@ describe('safeText', () => {
     ['GET /api/v1/zorbs?mail=zed%40moon.test', 'GET /api/v1/zorbs'],
     ['https://zed:zorb@moon.test/x#frag', 'https://moon.test/x'],
     ['password=zorb1, access_token: "abc"', 'password=<token>, access_token: "<token>"'],
+    ['password=my zorb  moon, room 4', 'password=<token>, room 4'],
+    ['{"password":"my zorb, moon","room":4}', '{"password":"<token>","room":4}'],
+    [String.raw`{\"passwd\":\"my \\" zorb\",\"room\":4}`, String.raw`{\"passwd\":\"<token>\",\"room\":4}`],
+    [String.raw`secret: "my \" zorb" left`, 'secret: "<token>" left'],
+    [`password: "it's my zorb" left`, 'password: "<token>" left'],
+    ["client_secret='my zorb", "client_secret='<token>'"],
+    ['Authorization: Basic em9yYjpvbmU=\nnext', 'Authorization: <token>\nnext'],
+    ['authorization: Bearer abc.def; api key = a b&x=1', 'authorization: <token>; api key = <token>&x=1'],
+    ['refresh-token: zorb,moon;one)', 'refresh-token: <token>)'],
     [`key ${MIXED} rest`, 'key <token> rest'],
     [`hash ${'0a'.repeat(20)}`, 'hash <token>'],
     ['host 192.168.1.40:8081 or 10.0.0.7.', 'host <ip>:8081 or <ip>.'],
@@ -23,7 +32,7 @@ describe('safeText', () => {
     expect(safeText(dirty, 200)).toBe(clean);
   });
 
-  it.each(['0.52,0.81', '6100 ms', '503', 'Buy 500', 'Answer 2 of 10', 'Is it on/off?', '2026-12-22 07:31:46', '7b7e5a4c-1111-4222-8333-444455556666', 'Round 3: 2-1', 'version 1.2.3', 'abc::Add at 12:34:56'])('leaves %j', (value) => {
+  it.each(['0.52,0.81', '6100 ms', '503', 'Buy 500', 'Answer 2 of 10', 'Is it on/off?', '2026-12-22 07:31:46', '7b7e5a4c-1111-4222-8333-444455556666', 'Round 3: 2-1', 'version 1.2.3', 'abc::Add at 12:34:56', 'token expired', 'Wrong password or name', 'secretary: Zorb'])('leaves %j', (value) => {
     expect(safeText(value, 200)).toBe(value);
   });
 
@@ -52,7 +61,7 @@ describe('safeStack', () => {
     const lines = safeStack(`${'y'.repeat(2000)}\n`.repeat(6) + 'z\n'.repeat(500), 12_000).split('\n');
     expect([lines[0]!.length, lines.length <= 120]).toEqual([300, true]);
     const started = performance.now();
-    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000)]) {
+    for (const evil of ['a.'.repeat(6000), '@'.repeat(12_000), '/'.repeat(12_000), '5 5'.repeat(4000), 'token'.repeat(2400), '+1 '.repeat(4000), '-1a'.repeat(4000), 'token="'.repeat(2000), 'secret=a '.repeat(1500), `password="${'\\\\'.repeat(6000)}`, `token=${' ,'.repeat(6000)}`]) {
       safeStack(evil, 12_000);
       safeText(evil, 1000);
     }

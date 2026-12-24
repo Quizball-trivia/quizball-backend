@@ -2,6 +2,8 @@
  * How much telemetry this server takes. The request limits alone would let one address send over 100 MB a minute, and
  * the steps are kept for weeks. Beyond a budget the answer is 429: the phone keeps the batch and sends it later.
  */
+import { config } from '../../core/config.js';
+
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** A batch is a few KB: this is hundreds of phones behind one mobile address. */
@@ -14,7 +16,9 @@ export const MAX_BYTES_PER_DAY = 100 * 1024 * 1024;
  * What the tables may take of the disk, whoever sends: beyond it only crashes are kept. The steps of 45 usual days are far
  * below. The sweeper looks every hour; what it deletes is used again by the tables, never given back to the disk.
  */
-export const MAX_DISK_BYTES = 5 * 1024 * 1024 * 1024;
+export const maxDiskBytes = () => config.APP_TELEMETRY_MAX_DISK_GB * 1024 ** 3;
+/** On top of its text: a problem also takes a row and its place in four indexes, a session and a group. */
+export const PROBLEM_COST = 1024;
 /** Crashes still get in once the day's steps are used up. */
 const FATAL_RESERVE = 1.25;
 const MAX_ADDRESSES = 50_000;
@@ -48,7 +52,7 @@ export function spendBudget(ip: string, bytes: number, fatal: boolean, now = Dat
   }
   if ((perMinute.get(ip) ?? 0) + bytes > MAX_BYTES_PER_IP_PER_MINUTE) return false;
   const more = fatal ? FATAL_RESERVE : 1;
-  if (diskBytes > MAX_DISK_BYTES * more) return false;
+  if (diskBytes > maxDiskBytes() * more) return false;
   if ((perDay.get(ip) ?? 0) + bytes > MAX_BYTES_PER_IP_PER_DAY * more || total + bytes > MAX_BYTES_PER_DAY * more) return false;
   book(perMinute, ip, bytes);
   book(perDay, ip, bytes);

@@ -4,8 +4,8 @@
  * front, together with what is waiting of the same session, and its sender waits (briefly) until it is stored.
  *
  * Best effort: a failed write goes back into the queue and is tried again after a growing pause; the queue is lost
- * with the process. A batch that keeps running out of time is tried alone and then given up, so that it cannot stop the
- * others for good. When there is no room the phone keeps the batch and sends it again.
+ * with the process. A batch that keeps running out of time goes alone and last, and is given up in the end, so that it cannot
+ * stop the others. When there is no room the phone keeps the batch and sends it again.
  */
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
@@ -199,7 +199,7 @@ async function runFlush(): Promise<void> {
         release(given);
         stay = stay.filter((q) => !given.includes(q));
       }
-      queue = [...stay, ...queue];
+      queue = stay.length === 1 && goesAlone(stay[0]!) ? [...queue, ...stay] : [...stay, ...queue];
     }
   }
 }

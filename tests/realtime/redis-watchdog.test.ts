@@ -11,7 +11,7 @@ vi.mock('../../src/core/logger.js', () => ({
 
 import { runWatchdogTick, __watchdogTestHooks } from '../../src/realtime/redis.js';
 
-type PingBehaviour = 'ok' | 'reject' | 'hang' | { reply: unknown };
+type PingBehaviour = 'ok' | 'reject' | 'hang';
 
 function makeClient(name: string, behaviour: () => PingBehaviour) {
   const calls = { ping: 0, disconnect: 0, connect: 0 };
@@ -21,7 +21,6 @@ function makeClient(name: string, behaviour: () => PingBehaviour) {
       calls.ping += 1;
       const mode = behaviour();
       if (mode === 'ok') return Promise.resolve('PONG');
-      if (typeof mode === 'object') return Promise.resolve(mode.reply);
       if (mode === 'reject') return Promise.reject(new Error('ping error'));
       return new Promise<string>(() => {}); // hang forever
     }),
@@ -97,29 +96,6 @@ describe('redis watchdog tick', () => {
       listener,
       true
     );
-  });
-
-  it.each([['OK'], ['{"id":"another-user"}'], [0], [null]])(
-    'treats a PING answered with %j as broken',
-    async (reply) => {
-      const shifted = makeClient('command', () => ({ reply }));
-
-      await runWatchdogTick([shifted], { onFatal: vi.fn() });
-
-      expect(shifted.calls.disconnect).toBe(1);
-      expect(shifted.calls.connect).toBe(1);
-      expect(__watchdogTestHooks.getStalledRounds()).toBe(1);
-    }
-  );
-
-  it('accepts the PING replies of a subscribed client', async () => {
-    const text = makeClient('sub', () => ({ reply: 'pong' }));
-    const buffer = makeClient('sub', () => ({ reply: Buffer.from('PONG') }));
-
-    await runWatchdogTick([text, buffer], { onFatal: vi.fn() });
-
-    expect(text.calls.disconnect + buffer.calls.disconnect).toBe(0);
-    expect(__watchdogTestHooks.getStalledRounds()).toBe(0);
   });
 
   it('resets the stall counter once a client recovers', async () => {

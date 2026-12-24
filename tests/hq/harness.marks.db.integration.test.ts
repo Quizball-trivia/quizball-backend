@@ -84,6 +84,9 @@ describe.skipIf(!url)('marks, stored', () => {
     again.items[0]!.title = 'Another question';
     expect((await contentMarks.onPage('orshabatoba', 'show', again)).items[0]!.marks).toEqual([]);
     expect((await contentMarks.onPage('orshabatoba', 'show', page('day:1:0'))).items[0]!.marks).toHaveLength(1);
+    member.mockResolvedValue({ kind: 'human', status: 'active', id: 'm2', name: 'Second' });
+    const said = await contentMarks.set('orshabatoba', 'show', body({ itemId: 'day:1:0', title: 'Another question' }), 'u');
+    expect(said.marks.map((m) => m.by)).toEqual(['Second']);
   });
 
   it('keeps a mark on a duel round with the game it belongs to, and with the person after a new name', async () => {

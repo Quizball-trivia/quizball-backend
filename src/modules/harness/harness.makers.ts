@@ -178,8 +178,8 @@ export const makersService = {
       return info;
     };
     // One wrong line in a machine's list must not silence the others.
-    const asked = body.ask.flatMap((id) => { const info = makerInfo(id); return info?.host === host ? [info] : []; });
-    if (asked.length < body.ask.length) logger.warn({ host, asked: body.ask.filter((id) => makerInfo(id)?.host !== host) }, 'A machine asks about makers that do not live there');
+    const asked = [...new Set(body.ask)].flatMap((id) => { const info = makerInfo(id); return info?.host === host ? [info] : []; });
+    if (asked.length < new Set(body.ask).size) logger.warn({ host, asked: body.ask.filter((id) => makerInfo(id)?.host !== host) }, 'A machine asks about makers that do not live there');
     const reports = body.reports.map((r): { info: MakerInfo; r: MakerReport } => ({ info: mine(r.id), r }));
     for (const { info, r } of reports) await reportMaker(info.id, r, now);
     if (!asked.length) return { makers: [] };

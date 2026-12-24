@@ -63,6 +63,9 @@ router.get('/friendly-options', async (_req, res, next) => {
     const listed = new Set(packs.map(({ pack }) => pack.slug));
     // The bundle is offered only while every pack it promises can be played (checkout sells it on the same rule).
     const bundleWhole = catalogue.bundle !== null && catalogue.bundle.packs.length > 1 && catalogue.bundle.packs.every((slug) => listed.has(slug));
+    // The same for everyone, and now asked before every ranked match too (the pack draw's reel): a minute in the
+    // browser spares a repeat per match. Only a real list: an empty one must not outlive whatever emptied it.
+    if (packs.length > 0) res.set('Cache-Control', 'public, max-age=60');
     res.json({
       enabled: true,
       packs: packs.map(({ pack, counts, maxSeats, cover }) => {

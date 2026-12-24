@@ -65,7 +65,7 @@ export const GAMES: readonly GameDef[] = [
 
   // ── daily games (most can also be played with friends) ──
   daily('buscaminas', 'Minesweeper', '16 players, 12 fit the clue and 4 are mines. Five rounds a day.', '/buscaminas', { preview: { kind: 'playground', game: 'buscaminas' } }),
-  daily('pistas', 'Football Clues', 'Guess the footballer from clues revealed one at a time.', '/pistas', { preview: { kind: 'playground', game: 'pistas' } }),
+  daily('pistas', 'Who Am I?', 'Guess the footballer from clues revealed one at a time.', '/pistas', { preview: { kind: 'playground', game: 'pistas' } }),
   daily('tenable', 'Football Tenable', 'Name the entries of a top list. Three wrong and you are out.', '/football-tenable', { preview: { kind: 'playground', game: 'tenable' }, room: 'tenable' }),
   daily('minuto', 'What Minute?', 'See a famous goal and guess the minute it was scored.', '/minuto'),
   daily('darts501', 'Football Darts 501', 'Count down from 501 using footballers’ real career numbers.', '/football-darts-501', { preview: { kind: 'playground', game: 'football501' }, room: 'darts501' }),
@@ -84,7 +84,7 @@ export const GAMES: readonly GameDef[] = [
   // ── party games (rooms of 2 to 6) ──
   { key: 'aproximado', name: 'Closest Wins', group: 'party', what: 'Everyone guesses a number about a footballer; the closest guess wins the round.', route: null, preview: { kind: 'playground', game: 'aproximado' }, modes: ['room_aproximado'], state: () => flag(!roomOff('aproximado')) },
   { key: 'party-quiz', name: 'Party quiz', group: 'party', what: 'A quiz for a group of friends in one room.', route: '/play/friend', preview: null, modes: ['party_quiz'], state: on },
-  { key: 'duels', name: 'Friend duels', group: 'party', what: 'A daily game played head to head against a friend (Minesweeper, What Minute?, Football Clues, Last Answer Standing).', route: null, preview: null, modes: ['duel'], state: () => flag((config.DUEL_GAMES_ENABLED ?? []).length > 0) },
+  { key: 'duels', name: 'Friend duels', group: 'party', what: 'A daily game played head to head against a friend (Minesweeper, What Minute?, Who Am I?, Last Answer Standing).', route: null, preview: null, modes: ['duel'], state: () => flag((config.DUEL_GAMES_ENABLED ?? []).length > 0) },
 
   // ── solo coin games ──
   // Road to Goal and Trivia Mines were cut from the Play page (chance outweighed knowledge): still reachable by link

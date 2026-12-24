@@ -39,7 +39,12 @@ describe('telemetry budget', () => {
     const later = NOON + 3_600_000;
     expect(spendBudget('a', PER_IP, false, later)).toBe(false);
     expect(spendBudget('b', PER_IP, false, later)).toBe(true);
-    refundBudget('a', PER_IP);
+    refundBudget('a', PER_IP, later);
     expect(spendBudget('a', PER_IP, false, later)).toBe(true);
+    // What was spent yesterday is not given back today.
+    const next = later + 86_400_000;
+    for (let m = 0; spendBudget('a', PER_IP, false, next + m * 60_000); m += 1);
+    refundBudget('a', PER_IP, later);
+    expect(spendBudget('a', PER_IP, false, next + 3_600_000)).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -25,6 +25,16 @@ describe('each game', () => {
   it('has a list to open for every game that is drawn', () => {
     expect(Object.keys(ROUTES).filter((g) => !GAME_SHELVES[g]?.length)).toEqual([]);
     for (const keys of Object.values(GAME_SHELVES)) for (const k of keys) expect(SHELVES[k]).toBeDefined();
+  });
+
+  it('shows the answers of a round whose names are written per language', () => {
+    const row = { game: 'ultimo', item_id: 'u-1', difficulty: 'easy', enabled: true, created_at: now, payload: { title: { en: 'Moons of Vexor' }, hint: { en: 'Any size' }, answers: [{ id: 'a', display: { en: 'Pell' } }, { id: 'b', display: { en: 'Dru' } }] } };
+    expect(poolItem(row as never, null).lines).toEqual([{ text: 'Any size', mark: null }, { text: 'Pell, Dru', mark: 'right' }]);
+  });
+
+  it('lists an ordering question from its first place, whichever way the values run', () => {
+    const items = [['Dust United', 2], ['Crater City', 1], ['Orbit Town', 3]].map(([en, sort_value]) => ({ label: { en }, sort_value }));
+    for (const direction of ['asc', 'desc']) expect(questionLines('put_in_order', { direction, items }).map((l) => l.text)).toEqual(['1. Crater City', '2. Dust United', '3. Orbit Town']);
   });
 
   it('says why work waits, and nothing when it only waits its turn', () => {
@@ -134,6 +144,16 @@ describe('snapshotCache', () => {
     await cache.get('k', async () => at(t, 2));
     await settle();
     expect((await cache.get('k', down)).v).toBe(2);
+  });
+
+  it('leaves it alone too when there has never been an answer', async () => {
+    let t = 1_000;
+    const cache = snapshotCache<{ at: string; v: number }>('x', 100, () => null, () => t);
+    const down = vi.fn(async () => { throw new Error('db down'); });
+    for (t of [1_000, 2_000, 30_000]) await expect(cache.get('k', down)).rejects.toThrow('db down');
+    expect(down).toHaveBeenCalledTimes(1);
+    t = 31_001;
+    expect((await cache.get('k', async () => at(t, 2))).v).toBe(2);
   });
 
   it('takes the newer answer another server kept instead of asking the database again', async () => {

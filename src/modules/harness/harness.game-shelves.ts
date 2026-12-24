@@ -71,10 +71,9 @@ export function questionLines(type: string, payload: unknown): ShelfItem['lines'
         return [plain(arr(p.clubs).map(en).join(' → ')), right(en(p.display_answer))];
       case 'football_logic':
         return [right(en(p.display_answer))];
-      case 'put_in_order': {
-        const down = p.direction === 'desc' ? -1 : 1;
-        return arr(p.items).map(obj).sort((a, b) => down * (Number(a.sort_value) - Number(b.sort_value))).map((x, i) => right(`${i + 1}. ${en(x.label)}`));
-      }
+      // sort_value is the place in the right order, whichever way the values run (matches.service).
+      case 'put_in_order':
+        return arr(p.items).map(obj).sort((a, b) => Number(a.sort_value) - Number(b.sort_value)).map((x, i) => right(`${i + 1}. ${en(x.label)}`));
       case 'high_low':
         return arr(p.matchups).map(obj).map((m) => plain(`${en(m.left_name)} ${str(m.left_value)}, ${en(m.right_name)} ${str(m.right_value)}`));
       case 'stat_sniper':
@@ -306,16 +305,17 @@ function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
 /** A page of stored sets. The names of all of them are read at once, one read per directory. */
 async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   const readings = rows.map(readingOf);
+  const placeOf = (payload: J) => { const from = directoryOf(payload); return `${from.kind}|${from.release}`; };
   const wanted = new Map<string, { kind: string; release: string; ids: string[] }>();
   for (const x of readings) {
     if (!x?.reader.entities) continue;
-    const from = directoryOf(x.payload);
-    const key = `${from.kind}|${from.release}`;
-    wanted.set(key, { ...from, ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
+    const key = placeOf(x.payload);
+    wanted.set(key, { ...directoryOf(x.payload), ids: [...(wanted.get(key)?.ids ?? []), ...x.reader.entities(x.payload)] });
   }
-  const names = new Map<string, string>();
-  for (const { ids, ...from } of wanted.values()) for (const [id, name] of await entityNames(from, ids)) names.set(id, name);
-  return rows.map((r, i) => poolItem(r, readings[i]!, names));
+  // Kept apart: one id can be another man in another release.
+  const names = new Map<string, Map<string, string>>();
+  for (const [key, { ids, ...from }] of wanted) names.set(key, await entityNames(from, ids));
+  return rows.map((r, i) => { const x = readings[i] ?? null; return poolItem(r, x, x ? names.get(placeOf(x.payload)) : undefined); });
 }
 
 /** Pure: one stored set, read by the reader of the same game's days. */
@@ -324,7 +324,7 @@ export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string
   const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : 'Switched off' };
   if (r.game === 'aproximado') return { ...base, title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
-  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => str(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
+  if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };
   const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
   const [first, ...rest] = sections;
@@ -361,7 +361,7 @@ const room: ShelfDef = {
   },
 };
 
-const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Football Clues', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
+const DUEL_NAMES: Readonly<Record<string, string>> = { buscaminas: 'Minesweeper', pistas: 'Who Am I?', minuto: 'What Minute?', ultimo: 'Last Answer Standing' };
 const duel: ShelfDef = {
   title: 'Rounds for friend duels', group: ['game', 'games'], item: ['round', 'rounds'],
   groups: async (game) => {

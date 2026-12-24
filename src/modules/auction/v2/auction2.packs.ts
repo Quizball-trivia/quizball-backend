@@ -311,14 +311,26 @@ export const AUCTION2_DECK_CARD_SHARE = 1 / 3;
 /** How a card is written down in a player's memory of recent deals: short, so a match's state stays small. */
 export const dealKeyOf = (footballPlayerId: string): string => footballPlayerId.slice(0, 8);
 
+/**
+ * How a match's deck is dealt. A match keeps the rule it was made under to its end, because its pool is rebuilt
+ * between lots: 1 = every band dealt in full (matches made before 2026-12-24), 2 = the share and the table's memory.
+ */
+export const AUCTION2_DECK_RULE = 2;
+export type Auction2DeckRule = 1 | 2;
+
 export interface Auction2DeckOptions {
   /** Cards the people at this table were dealt lately (`dealKeyOf`): they go to the back of their band's draw. */
   avoid?: ReadonlySet<string>;
+  /** The rule the match was made under. Absent: the current one. */
+  rule?: Auction2DeckRule;
 }
 
-/** How many of a band's `count` cards one match may deal: the share, with the fraction decided by the match's own draw. */
-function bandCap(count: number, seed: string): number {
-  const exact = count * AUCTION2_DECK_CARD_SHARE;
+/**
+ * How many of a band's `count` cards one match may deal: the share (for a table of four; a bigger table is dealt in
+ * proportion), with the fraction decided by the match's own draw.
+ */
+function bandCap(count: number, seed: string, seatCount: number): number {
+  const exact = Math.min(count, count * AUCTION2_DECK_CARD_SHARE * Math.max(1, seatCount / AUCTION2_DECK_SEATS));
   const whole = Math.floor(exact);
   return whole + (seededHash(seed) / 4294967296 < exact - whole ? 1 : 0);
 }
@@ -341,7 +353,8 @@ export function buildMatchDeck(
 ): Auction2CardPool {
   const deck: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
   const reserve: Record<PositionGroup, AuctionFootballer[]> = { GK: [], DEF: [], MID: [], FWD: [] };
-  const seenLately = (card: AuctionFootballer) => options.avoid?.has(dealKeyOf(card.id)) ?? false;
+  const shared = (options.rule ?? AUCTION2_DECK_RULE) >= 2;
+  const seenLately = (card: AuctionFootballer) => (shared && options.avoid?.has(dealKeyOf(card.id))) ?? false;
   for (const position of POSITION_GROUPS) {
     // A draw per card for this match; ids break a tie so the order never depends on how the pool was listed.
     const drawn = [...(pool[position] ?? [])]
@@ -358,16 +371,25 @@ export function buildMatchDeck(
     for (const { band } of AUCTION2_DECK_BANDS) {
       const inBand = cards.filter((card) => deckBandOf(card.rating) === band);
       const want = quota[band] + owed;
-      const taken = inBand.slice(0, Math.min(want, bandCap(inBand.length, `${matchId}|cap|${position}|${band}`)));
+      const most = shared ? bandCap(inBand.length, `${matchId}|cap|${position}|${band}`, seatCount) : inBand.length;
+      const taken = inBand.slice(0, Math.min(want, most));
       for (const card of taken) dealt.add(card);
       owed = want - taken.length;
     }
-    // Still short: the pack is too small here for the share to hold. The lowest band fills up first, in the match's
-    // order, so a thin pack costs variety among its squad players before it puts its few stars up every time.
-    for (const { band } of [...AUCTION2_DECK_BANDS].reverse()) {
+    if (shared) {
+      // Still short: the pack is too small here for the share to hold. The lowest band fills up first, in the match's
+      // order, so a thin pack costs variety among its squad players before it puts its few stars up every time.
+      for (const { band } of [...AUCTION2_DECK_BANDS].reverse()) {
+        for (const card of cards) {
+          if (dealt.size >= size) break;
+          if (deckBandOf(card.rating) === band) dealt.add(card);
+        }
+      }
+    } else {
+      // The rule before: the best of what is left would tilt the match, so it is the draw that decides.
       for (const card of cards) {
         if (dealt.size >= size) break;
-        if (deckBandOf(card.rating) === band) dealt.add(card);
+        dealt.add(card);
       }
     }
     deck[position] = drawn.filter((card) => dealt.has(card));
@@ -381,8 +403,8 @@ export function buildMatchDeck(
 }
 
 /**
- * One match's deal, for an editor to look at: the deck the match with this id
- * is dealt (the same functions the match itself uses), each line in an order
+ * One match's deal, for an editor to look at: the deck a table with no recent
+ * matches behind it is dealt for this id (the same functions the match itself uses), each line in an order
  * its cards could come up in. In a match the order inside a line is a fresh
  * draw every lot, and how many of a line are put up depends on the bidding;
  * the deck, and which of a player's two cards is in it, are exactly the match's.

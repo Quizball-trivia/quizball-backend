@@ -1,5 +1,5 @@
 import { botFormation, botOpeningTactic, botTalkTactic } from './auction2.bot.js';
-import { deckBandOf } from './auction2.packs.js';
+import { AUCTION2_DECK_RULE, deckBandOf } from './auction2.packs.js';
 import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -171,6 +171,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     origin: input.origin ?? 'queue',
     ...(input.sourceLobbyId ? { sourceLobbyId: input.sourceLobbyId } : {}),
     ...(input.avoidCardKeys?.length ? { avoidCardKeys: [...input.avoidCardKeys] } : {}),
+    deckRule: AUCTION2_DECK_RULE,
     category: input.category ?? null,
     ...(input.bidClockMs ? { bidClockMs: input.bidClockMs } : {}),
     ...(input.raiseClockMs ? { raiseClockMs: input.raiseClockMs } : {}),

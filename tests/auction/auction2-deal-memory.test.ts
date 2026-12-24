@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const lists = new Map<string, string[]>();
-const redis = vi.hoisted(() => ({ isOpen: true, lRange: vi.fn(), lPush: vi.fn(), lTrim: vi.fn(), expire: vi.fn() }));
+const expiries = new Map<string, number>();
+const redis = vi.hoisted(() => ({ isOpen: true, lRange: vi.fn(), multi: vi.fn(), exec: vi.fn() }));
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 
 import { AUCTION2_DEAL_MEMORY_MATCHES, AUCTION2_DEAL_MEMORY_MAX_KEYS, recentAuction2Deals, rememberAuction2Deal } from '../../src/realtime/services/auction2-deal-memory.js';
@@ -16,9 +17,19 @@ describe('auction 2.0: what a player was dealt lately', () => {
     lists.clear();
     redis.isOpen = true;
     redis.lRange.mockReset().mockImplementation(async (key: string, from: number, to: number) => (lists.get(key) ?? []).slice(from, to + 1));
-    redis.lPush.mockReset().mockImplementation(async (key: string, value: string) => { lists.set(key, [value, ...(lists.get(key) ?? [])]); });
-    redis.lTrim.mockReset().mockImplementation(async (key: string, from: number, to: number) => { lists.set(key, (lists.get(key) ?? []).slice(from, to + 1)); });
-    redis.expire.mockReset().mockResolvedValue(true);
+    expiries.clear();
+    redis.exec.mockReset().mockResolvedValue([]);
+    // One transaction per player: the write, the trim and the expiry go together or not at all.
+    redis.multi.mockReset().mockImplementation(() => {
+      const steps: (() => void)[] = [];
+      const chain = {
+        lPush: (key: string, value: string) => { steps.push(() => { lists.set(key, [value, ...(lists.get(key) ?? [])]); }); return chain; },
+        lTrim: (key: string, from: number, to: number) => { steps.push(() => { lists.set(key, (lists.get(key) ?? []).slice(from, to + 1)); }); return chain; },
+        expire: (key: string, seconds: number) => { steps.push(() => { expiries.set(key, seconds); }); return chain; },
+        exec: async () => { await redis.exec(); for (const step of steps) step(); return []; },
+      };
+      return chain;
+    });
   });
 
   it('remembers the last matches of each player: their cards, and the pack played last', async () => {
@@ -52,8 +63,11 @@ describe('auction 2.0: what a player was dealt lately', () => {
     await rememberAuction2Deal(['u1'], 'pack-a', poolOf('aaaaaaaa-1'));
     redis.lRange.mockRejectedValueOnce(new Error('redis down'));
     expect(await recentAuction2Deals(['u1'])).toEqual({ avoidCardKeys: [], lastPackIds: [] });
-    redis.lPush.mockRejectedValueOnce(new Error('redis down'));
+    redis.exec.mockRejectedValueOnce(new Error('redis down'));
     await expect(rememberAuction2Deal(['u1'], 'pack-b', poolOf('bbbbbbbb-1'))).resolves.toBeUndefined();
+    // Nothing of the failed write stayed behind, and what is kept always carries its expiry.
+    expect(lists.get('auction2:dealt:u1')).toHaveLength(1);
+    expect(expiries.get('auction2:dealt:u1')).toBe(14 * 24 * 60 * 60);
     redis.isOpen = false;
     expect(await recentAuction2Deals(['u1'])).toEqual({ avoidCardKeys: [], lastPackIds: [] });
     lists.set('auction2:dealt:u9', ['not json', JSON.stringify({ pack: 7 })]);

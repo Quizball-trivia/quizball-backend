@@ -9,7 +9,7 @@ import {
   type ResolvedAuctionEngineContext,
 } from '../../modules/auction/auction-context.js';
 import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
-import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
+import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2MatchDeal, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
   auction2StateStore,
@@ -414,7 +414,8 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
-  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length, peek.avoidCardKeys);
+  // A match from before the deck rules were numbered carries none: it keeps the deal it began with (rule 1).
+  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length, dealOf(peek));
 
   const result = await auction2StateStore.mutate<
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null
@@ -507,13 +508,17 @@ export interface Auction2FriendlyTable {
   lobbyLockToken?: string;
 }
 
+/** How a match's deck is dealt, from its own state: the same answer at every rebuild of its pool. */
+const dealOf = (match: Pick<Auction2MatchState, 'deckRule' | 'avoidCardKeys'>): Auction2MatchDeal => ({ rule: match.deckRule ?? 1, avoid: match.avoidCardKeys });
+
 /** Writes a new table's deal down for its players' next tables. It can fail; it can never fail the table. */
 async function writeDownDeal(match: Auction2MatchState, humanUserIds: readonly string[], now: Date): Promise<void> {
   try {
     const packId = match.category?.id;
     if (!packId) return;
-    const pool = await auction2ContentService.getPlayerPoolByCategoryId(packId, now, match.matchId, match.seats.length, match.avoidCardKeys);
-    await rememberAuction2Deal(humanUserIds, packId, pool);
+    const pool = await auction2ContentService.getPlayerPoolByCategoryId(packId, now, match.matchId, match.seats.length, dealOf(match));
+    // Only a pack deals a deck (it comes with a reserve). A legacy category puts up its whole pool: nothing to write down.
+    if (pool.reserve) await rememberAuction2Deal(humanUserIds, packId, pool);
   } catch (error) {
     logger.warn({ err: error, matchId: match.matchId }, 'Auction 2.0: the deal of a new table was not written down');
   }

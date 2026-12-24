@@ -75,9 +75,8 @@ export async function rememberAuction2Deal(userIds: readonly string[], packId: s
   try {
     await Promise.all([...new Set(userIds)].map(async (userId) => {
       const key = dealMemoryKey(userId);
-      await redis.lPush(key, entry);
-      await redis.lTrim(key, 0, AUCTION2_DEAL_MEMORY_MATCHES - 1);
-      await redis.expire(key, DEAL_MEMORY_TTL_SECONDS);
+      // One transaction: a list written without its expiry would outlive the two weeks.
+      await redis.multi().lPush(key, entry).lTrim(key, 0, AUCTION2_DEAL_MEMORY_MATCHES - 1).expire(key, DEAL_MEMORY_TTL_SECONDS).exec();
     }));
   } catch (error) {
     logger.warn({ err: error }, 'Auction 2.0: could not write down what a table was dealt');

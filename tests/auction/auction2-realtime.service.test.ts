@@ -254,20 +254,45 @@ describe('auction 2.0 realtime', () => {
     // Not the pack he has just played; and the match carries the cards to deal around, for every rebuild of its pool.
     expect(vi.mocked(content.pickRankedPool).mock.calls[0][3]).toEqual(['pack-last']);
     expect(started.avoidCardKeys).toEqual(['aaaaaaaa', 'bbbbbbbb']);
-    await vi.waitFor(() => expect(dealMemory.rememberAuction2Deal).toHaveBeenCalledWith(['u1'], 'cat-1', pool.value));
+    // The test pool is a legacy category's (no reserve): its whole pool is not a deal, and is not written down.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(dealMemory.rememberAuction2Deal).not.toHaveBeenCalled();
+    vi.mocked(content.getPlayerPoolByCategoryId).mockResolvedValueOnce({ ...pool.value, reserve: {} } as never);
+    const second = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u2'), locale: 'en' });
+    await vi.waitFor(() => expect(dealMemory.rememberAuction2Deal).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(dealMemory.rememberAuction2Deal).mock.calls[0].slice(0, 2)).toEqual([['u2'], 'cat-1']);
+    expect(second.deckRule).toBe(2);
 
     connected.get('u1')![0].data.matchId = started.matchId;
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
     await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
-    const rebuilds = vi.mocked(content.getPoolByCategoryId).mock.calls;
+    const rebuilds = vi.mocked(content.getPoolByCategoryId).mock.calls.filter((call) => call[2] === started.matchId);
     expect(rebuilds.length).toBeGreaterThan(0);
-    for (const call of rebuilds) expect(call[4]).toEqual(['aaaaaaaa', 'bbbbbbbb']);
+    for (const call of rebuilds) expect(call[4]).toEqual({ rule: 2, avoid: ['aaaaaaaa', 'bbbbbbbb'] });
   });
 
   it('a table whose players have no past is dealt as before: nothing to deal around is written into the match', async () => {
     const { io } = makeIo(new Map());
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     expect(started.avoidCardKeys).toBeUndefined();
+    expect(started.deckRule).toBe(2);
+  });
+
+  it('a match in play when the deck rule changed keeps the deal it began with', async () => {
+    const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+    const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
+    const { io } = makeIo(connected);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    connected.get('u1')![0].data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    // As a match made by the server before this change was: no rule written into its state.
+    const { deckRule: _rule, ...before } = store.states.get(started.matchId) as Auction2MatchState;
+    store.states.set(started.matchId, before as Auction2MatchState);
+    vi.mocked(content.getPoolByCategoryId).mockClear();
+    await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
+    const rebuilds = vi.mocked(content.getPoolByCategoryId).mock.calls;
+    expect(rebuilds.length).toBeGreaterThan(0);
+    for (const call of rebuilds) expect(call[4]).toEqual({ rule: 1, avoid: undefined });
   });
 
   it('begins closing a friendly table before slow reward writes can block Play Again', async () => {

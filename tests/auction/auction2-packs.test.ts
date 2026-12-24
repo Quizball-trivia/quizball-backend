@@ -216,6 +216,30 @@ describe('auction 2.0 packs', () => {
       }
     });
 
+    it('deals a bigger friendly table its share in proportion, so its deck keeps the shape', () => {
+      // 15 superstars among 400 defenders: a table of four may be dealt 5 of them, a table of ten 12.5; its quota is 5.
+      const rows = Array.from({ length: 400 }, (_, i) => row(`DEF-${i}`, 'DEF', i < 15 ? 95 : i < 60 ? 90 : i < 160 ? 86 : 78));
+      const pool = buildPackPool(rows, 'prime');
+      for (const matchId of ['match-a', 'match-b', 'match-c']) {
+        const deck = buildMatchDeck(pool, matchId, 10);
+        expect(deck.DEF).toHaveLength(50);
+        expect(bands(deck.DEF!)).toEqual(deckQuota(50));
+      }
+    });
+
+    it('keeps a match made before the share on the deal it began with', () => {
+      const rows = [row('gk-star', 'GK', 95), ...Array.from({ length: 30 }, (_, i) => row(`gk-${i}`, 'GK', 70 + (i % 20)))];
+      const pool = buildPackPool(rows, 'prime');
+      const sawLately = new Set([dealKeyOf('gk-star')]);
+      // Rule 1: the lone superstar is in every deck, and nothing is dealt around.
+      for (let i = 0; i < 30; i++) {
+        const old = buildMatchDeck(pool, `match-${i}`, undefined, { rule: 1, avoid: sawLately });
+        expect(old.GK!.some((card) => card.id === 'gk-star')).toBe(true);
+        expect(old.GK!.map((card) => card.id)).toEqual(buildMatchDeck(pool, `match-${i}`, undefined, { rule: 1 }).GK!.map((card) => card.id));
+      }
+      expect(Array.from({ length: 30 }, (_, i) => buildMatchDeck(pool, `match-${i}`).GK!.some((card) => card.id === 'gk-star')).filter(Boolean).length).toBeLessThan(20);
+    });
+
     it('still deals a full deck when the table has seen the whole pack', () => {
       const pool = buildPackPool(fullPack(), 'prime');
       const everything = new Set(fullPack().map((card) => dealKeyOf(card.footballPlayerId)));

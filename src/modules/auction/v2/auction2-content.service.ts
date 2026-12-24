@@ -10,7 +10,7 @@ import {
   type Auction2Category,
   type Auction2PoolCounts,
 } from './auction2.categories.js';
-import { buildMatchDeck, buildPackPool, isPackOpenTo, isPackPlayable, packSeatLimit, primeCardPicker, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
+import { buildMatchDeck, buildPackPool, isPackOpenTo, isPackPlayable, packSeatLimit, primeCardPicker, type Auction2AudienceMember, type Auction2DeckRule, type Auction2Pack, type Auction2PackCardRow } from './auction2.packs.js';
 import type { Auction2CardPool } from './auction2.types.js';
 import type { AuctionFootballer } from '../auction.types.js';
 
@@ -54,9 +54,15 @@ async function loadPackPool(pack: Auction2Pack): Promise<PackContent> {
 }
 
 /** The pack as one match plays it: a player with two cards shows the one this match drew, and the match is dealt its own deck from them. */
-function poolForMatch(content: PackContent, matchId: string | null | undefined, seatCount?: number, avoid?: readonly string[] | null) {
+/** How one match's deck is dealt: the rule it was made under, and the cards its table saw lately. Both are the match's own, from its state. */
+export interface Auction2MatchDeal {
+  rule?: Auction2DeckRule;
+  avoid?: readonly string[] | null;
+}
+
+function poolForMatch(content: PackContent, matchId: string | null | undefined, seatCount?: number, deal: Auction2MatchDeal = {}) {
   if (!matchId) return content.pool;
-  const options = avoid?.length ? { avoid: new Set(avoid) } : {};
+  const options = { ...(deal.rule ? { rule: deal.rule } : {}), ...(deal.avoid?.length ? { avoid: new Set(deal.avoid) } : {}) };
   return buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount, options);
 }
 
@@ -217,10 +223,10 @@ export const auction2ContentService = {
     now: Date = new Date(),
     matchId?: string | null,
     seatCount?: number,
-    /** The match's `avoidCardKeys`: its deck is dealt around them, the same on every call. */
-    avoid?: readonly string[] | null
+    /** The match's own deal (its `deckRule` and `avoidCardKeys`): the same deck on every call. */
+    deal?: Auction2MatchDeal
   ): Promise<Auction2CardPool> {
-    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId, seatCount, avoid), this.listManagers(categoryId, now)]);
+    const [players, managers] = await Promise.all([this.getPlayerPoolByCategoryId(categoryId, now, matchId, seatCount, deal), this.listManagers(categoryId, now)]);
     return { ...players, managers };
   },
 
@@ -263,13 +269,13 @@ export const auction2ContentService = {
     now: Date = new Date(),
     matchId?: string | null,
     seatCount?: number,
-    avoid?: readonly string[] | null
+    deal?: Auction2MatchDeal
   ): Promise<Auction2CardPool> {
     if (!categoryId) return {};
     const packHit = packCache.get(categoryId);
-    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId, seatCount, avoid);
+    if (packHit && now.getTime() - packHit.at < POOL_TTL_MS) return poolForMatch(await packHit.value, matchId, seatCount, deal);
     const pack = await auction2ContentRepo.getPack(categoryId);
-    if (pack) return poolForMatch(await getPackPool(pack, now), matchId, seatCount, avoid);
+    if (pack) return poolForMatch(await getPackPool(pack, now), matchId, seatCount, deal);
     const hit = cache.get(categoryId);
     if (hit && now.getTime() - hit.at < POOL_TTL_MS) return (await hit.value).pool;
     const category = await auction2ContentRepo.getCategory(categoryId);

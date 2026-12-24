@@ -3,6 +3,7 @@ import { logger } from '../../core/logger.js';
 import { indexDay, isReservedDay } from '../grid-daily/grid-daily.content.js';
 import { releaseDay } from '../grid-daily/grid-daily.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { DEALS_CHECKED_BOARDS_ONLY } from './football-grid-dealing.js';
 import { footballGridJudge } from './football-grid-judge.service.js';
 import { footballGridHqRepo, type HqGridBoardRow, type HqGridCriterion } from './football-grid-hq.repo.js';
@@ -30,13 +31,25 @@ interface Loaded {
 
 const REFUSAL_DAYS = 3;
 const NIGHTS_SHOWN = 30;
+const RUNS_SHOWN = 40;
+const LIVE_CHECK_DAYS = 7;
 const UNNAMED_SHOWN = 500;
 /** The nightly update runs every morning: past this it did not run. */
 const NIGHT_LATE_MS = 36 * 60 * 60_000;
 const contentCache = ttlCache<string, Loaded>(60_000);
 const activityCache = ttlCache<string, unknown>(15 * 60_000);
 /** A version never changes once sealed, so its own disagreements are worked out once. */
+const makeupCache = ttlCache<string, Awaited<ReturnType<typeof footballGridHqRepo.makeup>>>(24 * 60 * 60_000);
 const disagreementCache = ttlCache<string, Awaited<ReturnType<typeof footballGridHqRepo.disagreements>>>(24 * 60 * 60_000);
+
+/** What a night read, as HQ may show it: a date and two counts, nothing else. */
+function nightSourcesShown(value: Record<string, unknown> | null): { footballDb?: string; typedNights?: number; freshPlayers?: number } | null {
+  if (!value) return null;
+  const out: { footballDb?: string; typedNights?: number; freshPlayers?: number } = {};
+  if (typeof value.footballDb === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.footballDb)) out.footballDb = value.footballDb;
+  for (const key of ['typedNights', 'freshPlayers'] as const) if (Number.isSafeInteger(value[key]) && (value[key] as number) >= 0) out[key] = value[key] as number;
+  return Object.keys(out).length > 0 ? out : null;
+}
 
 export function boardState(board: Pick<HqGridBoardRow, 'status' | 'metrics'> & { daily?: boolean }, off: boolean): HqBoardState {
   if (off) return 'off';
@@ -244,18 +257,38 @@ export const footballGridHqService = {
     };
   },
 
-  /** How the answers grow: every update with what it added to the one before, and the last nights of the nightly check. */
+  /**
+   * How the answers grow: the set in use (with the run that compared and switched it on, if one did), every run of an
+   * update, every set with what it added to the one before, and the last nights of the nightly check.
+   */
   async updates(now = Date.now()) {
-    const [rows, nights] = await Promise.all([footballGridHqRepo.updates(13), footballGridHqRepo.nights(NIGHTS_SHOWN)]);
+    const [rows, nightRows, runRows, inUse, lastNightly] = await boundedAll([
+      () => footballGridHqRepo.updates(13), () => footballGridHqRepo.nights(NIGHTS_SHOWN), () => footballGridHqRepo.runs(RUNS_SHOWN),
+      () => footballGridHqRepo.inUse(), () => footballGridHqRepo.lastNightly(),
+    ]);
+    // Counts only leave this page: what a night read is kept to its known keys, and why a run broke is not shown.
+    const nights = nightRows.map((night) => ({ ...night, note: night.status === 'failed' ? null : night.note, sources: nightSourcesShown(night.sources) }));
+    const runs = runRows.map((run) => ({ ...run, note: run.status === 'failed' ? null : run.note }));
     const versions = rows.map((row, i) => {
       const older = rows[i + 1];
       const change = (key: 'players' | 'facts' | 'names') => (row[key] !== null && older?.[key] != null ? row[key] - older[key] : null);
       return { ...row, added: older ? { players: change('players'), facts: change('facts'), names: change('names') } : null };
     });
+    const [switchedOnBy, makeup, liveChecks] = inUse
+      ? await boundedAll([
+        () => footballGridHqRepo.switchedOnBy(inUse.label),
+        () => activity(`makeup:${inUse.id}`, () => makeupCache.get(inUse.id, () => footballGridHqRepo.makeup(inUse.id))),
+        () => activity(`live:${LIVE_CHECK_DAYS}`, () => footballGridHqRepo.liveChecks(LIVE_CHECK_DAYS)),
+      ])
+      : [null, null, await activity(`live:${LIVE_CHECK_DAYS}`, () => footballGridHqRepo.liveChecks(LIVE_CHECK_DAYS))];
     return {
+      inUse: inUse && { ...inUse, check: switchedOnBy, makeup },
+      runs, liveChecks,
       versions: versions.slice(0, 12), nights,
-      // No night at all is not late: the nightly update has not started here.
-      late: nights.length > 0 && now - Date.parse(nights[0].ranAt) > NIGHT_LATE_MS,
+      // Freshness is the nightly update's own: a big update the same day does not make a missed morning look on time.
+      // No nightly run at all is not late: the nightly update does not run here (yet).
+      nightly: lastNightly !== null, lastNightlyAt: lastNightly,
+      late: lastNightly !== null && now - Date.parse(lastNightly) > NIGHT_LATE_MS,
     };
   },
 

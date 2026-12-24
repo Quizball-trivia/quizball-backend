@@ -237,6 +237,7 @@ const RESULT_SAMPLES_PER_CELL = 5;
 // already been used, so a lower-ranked candidate cannot beat every one of
 // the first 45 distinct candidates in a cell.
 const RESULT_CANDIDATES_PER_CELL = 9 * RESULT_SAMPLES_PER_CELL;
+const RESULT_PORTRAIT_WAIT_MS = 500;
 
 /**
  * Select result examples across the whole board instead of independently per
@@ -244,6 +245,13 @@ const RESULT_CANDIDATES_PER_CELL = 9 * RESULT_SAMPLES_PER_CELL;
  * shown once while distinct alternatives exist, which makes the result screen
  * demonstrate the breadth of accepted answers instead of repeating one star.
  */
+/** The best known answers of each cell of a judged board, as result-sample candidates. */
+export function judgedSampleCandidates(board: Pick<FootballGridJudgedBoard, 'boardPlayers'>): FootballGridCuratedSampleCandidate[] {
+  return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => players
+    .slice(0, RESULT_CANDIDATES_PER_CELL)
+    .map((player) => ({ cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl })));
+}
+
 export function selectDiverseFootballGridSamples(
   candidates: FootballGridCuratedSampleCandidate[],
   maxPerCell = RESULT_SAMPLES_PER_CELL,
@@ -3409,6 +3417,33 @@ ${challengeAdmission}           WHEN $5 <> 'forfeit' AND (
     cellIndex: number;
     players: Array<{ playerId: string; name: string; imageUrl: string | null; imageAssetKey: string | null }>;
   }>> {
+    // A match judged by a shared version shows that version's answers: the board may have no frozen list at all.
+    const [pin] = await sql<Array<{ board_id: string; judge_version_id: string | null }>>`
+      SELECT board_id, judge_version_id FROM football_grid_matches WHERE match_id = ${matchId}`;
+    const judged = pin?.judge_version_id ? await footballGridJudge.getBoardAnswers(pin.board_id, pin.judge_version_id) : null;
+    if (judged) {
+      const samples = selectDiverseFootballGridSamples(judgedSampleCandidates({ boardPlayers: judged }));
+      // A portrait may be stored only with a board's own answer rows: the shown footballers keep it.
+      const ids = [...new Set(samples.flatMap((cell) => cell.players.filter((player) => !player.imageUrl).map((player) => player.playerId)))];
+      if (ids.length === 0) return samples;
+      // This board's own rows only, and never at the cost of the result: without it a footballer shows no portrait.
+      const read = sql<Array<{ id: string; key: string }>>`
+        SELECT DISTINCT ON (football_player_id) football_player_id::text AS id, image_asset_key AS key
+          FROM football_grid_board_answers
+         WHERE board_id = ${pin.board_id} AND football_player_id = ANY(${ids}::uuid[])
+           AND image_asset_key IS NOT NULL AND image_asset_key <> 'players/unknown.webp'
+         ORDER BY football_player_id, image_asset_key`.catch((error: unknown) => {
+        logger.warn({ err: error, matchId }, 'Football Grid result portraits not read');
+        return [];
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const rows = await Promise.race([
+        read,
+        new Promise<[]>((resolve) => { timer = setTimeout(() => resolve([]), RESULT_PORTRAIT_WAIT_MS); }),
+      ]).finally(() => clearTimeout(timer));
+      const assets = new Map(rows.map((row) => [row.id, row.key]));
+      return samples.map((cell) => ({ ...cell, players: cell.players.map((player) => ({ ...player, imageAssetKey: player.imageAssetKey ?? assets.get(player.playerId) ?? null })) }));
+    }
     const rows = await sql<Array<{
       cell_index: number;
       football_player_id: string;

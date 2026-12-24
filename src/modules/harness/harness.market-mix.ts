@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AuthorizationError, ValidationError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { sql } from '../../db/index.js';
 import { hqService } from '../hq/index.js';
@@ -68,8 +69,9 @@ export const marketMix = {
   async view(): Promise<MarketMixView> {
     const [catalog, definitions, rows, homes, players] = await Promise.all([
       zoneCategoryCatalog.get(), marketsService.list(), marketMixRepo.list(GAME), harnessRepo.categoryMarkets(),
-      playersByCountry().catch(() => {
+      playersByCountry().catch((err: unknown) => {
         countFailedAt = Date.now();
+        logger.warn({ err }, 'Players per country could not be counted; shown as 0 for a while');
         return new Map<string, number>();
       }),
     ]);

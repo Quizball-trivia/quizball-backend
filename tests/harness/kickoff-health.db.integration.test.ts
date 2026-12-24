@@ -1,0 +1,183 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import '../setup.js';
+
+/**
+ * What the question agents are told is missing (20261224210000), on real Postgres. Invented questions only.
+ *   CONTENT_CARE_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_care
+ */
+const url = process.env.CONTENT_CARE_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+const sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 2, onnotice: () => undefined });
+
+const CATS = ['a', 'b', 'c', 'd'].map((x) => `77777777-7777-4777-8777-77777777${x.repeat(4)}`);
+const [FULL, THIN, EMPTY, LATER] = CATS as [string, string, string, string];
+const poolId = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+
+describe.skipIf(!url)('what the question agents are told is missing', () => {
+  beforeAll(async () => {
+    // The old rule reads two tables this small database does not have.
+    await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
+    await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
+    await sql.begin((tx) => tx.unsafe(readFileSync(new URL('../../supabase/migrations/20261224210000_health_follows_kick_off.sql', import.meta.url), 'utf8')));
+  });
+  afterAll(async () => { await sql.end(); });
+  beforeEach(async () => {
+    await sql`DELETE FROM harness.items`; await sql`DELETE FROM harness.briefs`; await sql`DELETE FROM content_checks`; await sql`DELETE FROM content_quality`;
+    await sql`DELETE FROM room_pool WHERE game = 'zone_match'`; await sql`DELETE FROM questions WHERE category_id = ANY(${CATS}::uuid[])`;
+    await sql`INSERT INTO categories (id, slug, name, is_active) SELECT id::uuid, 'health-' || right(id, 4), '{"en": "Moon"}', true FROM unnest(${CATS}::text[]) id ON CONFLICT DO NOTHING`;
+    await sql`INSERT INTO harness.contracts (mode, version, active, body) VALUES ('classic', 901, false, '{"bar": 1}'), ('classic', 900, false, '{}') ON CONFLICT DO NOTHING`;
+    await rules(901);
+    await sql`DELETE FROM harness.steering`; await sql`DELETE FROM content_pending`;
+    await pool(FULL, 6); await pool(THIN, 4); await pool(EMPTY, 1);
+    await follow({});
+  });
+  const follow = (v: Record<string, unknown>) => sql`INSERT INTO harness.policies (key, value)
+    SELECT 'classic.kick_off.' || key, value FROM jsonb_each(${sql.json({ on: true, target: 5, per_day: 60, next: [], ...v } as never)}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  const pool = (cat: string, n: number) => sql`
+    INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags)
+    SELECT 'zone_match', 'h-' || ${cat}::text || g, 'easy', 'h-' || ${cat}::text || g, jsonb_build_object('category', jsonb_build_object('id', ${cat}::text), 'prompt', jsonb_build_object('en', 'Moon ' || g || ${cat}::text)), ARRAY['mcq'] FROM generate_series(1, ${n}::int) g`;
+  const rules = async (version: number) => {
+    await sql`UPDATE harness.contracts SET active = false WHERE mode = 'classic'`;
+    await sql`UPDATE harness.contracts SET active = true WHERE mode = 'classic' AND version = ${version}`;
+  };
+  const practice = (id: string) => /^[0-3]/.test(createHash('md5').update(id).digest('hex'));
+  const newId = (forPractice = false): string => { let id = randomUUID(); while (practice(id) !== forPractice) id = randomUUID(); return id; };
+  async function bank(cat: string, o: { id?: string; eligible?: boolean; payload?: object } = {}): Promise<string> {
+    const id = o.id ?? newId();
+    await sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt, ranked_eligible) VALUES (${id}::uuid, ${cat}::uuid, 'mcq_single', 'hard', 'published', '{"en": "Which moon?"}', ${o.eligible ?? true})`;
+    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${sql.json((o.payload ?? {}) as never)})`;
+    return id;
+  }
+  const judge = (id: string, verdict: string) => sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${poolId(id)}, repeat('a', 32), ${verdict}, ARRAY['m'])`;
+  const check = (id: string, checker: string, verdict: string) => sql`
+    INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${poolId(id)}, ${checker}, 'm', repeat('a', 32), ${verdict}, 'known')`;
+  const brief = (cat: string, count: number) => sql`INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason) VALUES ('classic', 901, ${cat}::uuid, 'easy', ${count}, 'short')`;
+  const short = async () => Object.fromEntries([...(await health())].filter(([, r]) => r.short > 0).map(([id, r]) => [id, r.short]));
+  const item = (cat: string, o: { version?: number; stage?: string; question?: string | null; ago?: string }) => sql`
+    INSERT INTO harness.items (mode, contract_version, category_id, difficulty, stage, payload, question_id, created_at)
+    VALUES ('classic', ${o.version ?? 901}, ${cat}::uuid, 'medium', ${o.stage ?? 'draft'}, '{}', ${o.question ?? null}, now() - ${o.ago ?? '3 days'}::interval)`;
+  const health = async () => new Map((await sql<Array<{ category_id: string; pool: string; in_pipeline: string; needed: string; shortage: string; pool_hard: string }>>`SELECT * FROM harness.classic_health(100)`)
+    .map((r) => [r.category_id, { pool: Number(r.pool), pipe: Number(r.in_pipeline), needed: Number(r.needed), short: Number(r.shortage), hard: Number(r.pool_hard) }]));
+
+  it('off, or never set, answers by the old game as before', async () => {
+    await follow({ on: false });
+    expect((await health()).size).toBe(0);
+    await sql`DELETE FROM harness.policies WHERE key LIKE 'classic.kick%'`;
+    expect((await health()).size).toBe(0);
+  });
+
+  it('counts what Kick Off has, what is good and waits, and what is being made', async () => {
+    const [judged, made, refused, old] = [await bank(THIN), await bank(EMPTY), await bank(EMPTY), await bank(EMPTY)];
+    await judge(judged!, 'good');
+    await item(EMPTY, { stage: 'live', question: made! });
+    // Made well, then turned down by a checker; and one made before the editors' rules.
+    await item(EMPTY, { stage: 'live', question: refused! });
+    await check(refused!, 'neon', 'ambiguous');
+    await item(EMPTY, { version: 900, stage: 'live', question: old! });
+    await item(EMPTY, {});
+    const h = await health();
+    expect(h.get(FULL)).toMatchObject({ pool: 6, needed: 5, short: 0 });
+    expect(h.get(THIN)).toMatchObject({ pool: 5, short: 0, hard: 1 });
+    expect(h.get(EMPTY)).toMatchObject({ pool: 2, pipe: 1, short: 2 });
+    expect(h.has(LATER)).toBe(false);
+  });
+
+  it('fills a category that should get into Kick Off up to 60, twenty at a time', async () => {
+    await follow({ target: 120, per_day: 200, next: ['health-dddd', 'no-such'] });
+    const h = await health();
+    expect(h.get(LATER)).toMatchObject({ pool: 0, needed: 60, short: 20 });
+    expect(h.get(FULL)).toMatchObject({ needed: 120 });
+  });
+
+  it('a policy of the wrong kind counts as not set', async () => {
+    await follow({ target: 'many', per_day: null, next: 'health-dddd' });
+    const h = await health();
+    expect(h.get(FULL)).toMatchObject({ needed: 120 });
+    expect(h.has(LATER)).toBe(false);
+  });
+
+  it('does not count what can never get in', async () => {
+    const made = async (id: string) => { await item(EMPTY, { stage: 'live', question: id }); return id; };
+    await made(await bank(EMPTY, { id: newId(true) }));
+    await made(await bank(EMPTY, { eligible: false }));
+    await made(await bank(EMPTY, { payload: { image: 'x' } }));
+    await judge(await made(await bank(EMPTY)), 'medium');
+    await check(await made(await bank(EMPTY)), 'codex', 'unsure');
+    expect((await health()).get(EMPTY)).toMatchObject({ pool: 1 });
+    // An outside checker's doubt does not: the daily check asks it again. Nor is one it still has to answer for forgotten.
+    await check(await made(await bank(EMPTY)), 'neon', 'unsure');
+    await sql`UPDATE room_pool SET enabled = false WHERE item_id = ${`h-${THIN}1`}`;
+    await sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${`h-${THIN}1`}, 'x')`;
+    const h = await health();
+    expect(h.get(EMPTY)).toMatchObject({ pool: 2 });
+    expect(h.get(THIN)).toMatchObject({ pool: 4 });
+  });
+
+  it('shares out exactly the number of the day, the emptiest first', async () => {
+    await follow({ target: 50, per_day: 30 });
+    expect(await short()).toEqual({ [EMPTY]: 20, [THIN]: 10 });
+    // Ordered already: added back for the worker, which takes it off again. The rest goes to the next one.
+    await brief(EMPTY, 10); await brief(EMPTY, 10);
+    expect(await short()).toEqual({ [THIN]: 10 });
+    await brief(THIN, 5);
+    expect(await short()).toEqual({ [FULL]: 5 });
+    for (let i = 0; i < 5; i += 1) await item(FULL, { stage: 'rejected', ago: '0 seconds' });
+    expect(await short()).toEqual({});
+  });
+
+  it('follows the team: a boosted category first, a held one not at all', async () => {
+    await follow({ target: 50, per_day: 20 });
+    await sql`INSERT INTO harness.steering (category_id, priority) VALUES (${EMPTY}::uuid, 'hold')`;
+    expect(await short()).toEqual({ [THIN]: 20 });
+    await sql`INSERT INTO harness.steering (category_id, priority) VALUES (${FULL}::uuid, 'boost')`;
+    expect(await short()).toEqual({ [FULL]: 20 });
+  });
+
+  it('lets others go first when the questions of a category keep failing', async () => {
+    await follow({ target: 50, per_day: 20 });
+    for (let i = 0; i < 4; i += 1) await item(EMPTY, { stage: 'rejected', ago: '2 days' });
+    expect(await short()).toEqual({ [THIN]: 20 });
+  });
+
+  it('counts an order given up as failed, and one that a person called off not', async () => {
+    await follow({ target: 50, per_day: 20 });
+    await brief(EMPTY, 10);
+    await sql`UPDATE harness.briefs SET status = 'cancelled', source = 'request'`;
+    expect(await short()).toEqual({ [EMPTY]: 20 });
+    await sql`UPDATE harness.briefs SET source = 'health'`;
+    expect(await short()).toEqual({ [THIN]: 20 });
+  });
+
+  it('puts a category last for a week when most of what it is asked for fails, boosted or not', async () => {
+    await follow({ target: 50, per_day: 10 });
+    await sql`INSERT INTO harness.steering (category_id, priority) VALUES (${EMPTY}::uuid, 'boost')`;
+    for (let i = 0; i < 9; i += 1) await item(EMPTY, { stage: 'rejected' });
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+    await item(EMPTY, { stage: 'rejected' });
+    expect(await short()).toEqual({ [THIN]: 10 });
+    // Most of them went well after all.
+    for (let i = 0; i < 12; i += 1) await item(EMPTY, { stage: 'live' });
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+    await sql`UPDATE harness.items SET created_at = now() - interval '8 days'`;
+    expect(await short()).toEqual({ [EMPTY]: 10 });
+  });
+
+  it('orders nothing while the rules in use would not let a question in', async () => {
+    await rules(900);
+    await follow({ target: 50 });
+    expect(await short()).toEqual({});
+    expect((await health()).get(EMPTY)).toMatchObject({ needed: 50, pool: 1 });
+  });
+
+  it('gives a new question an id a ranked game may ask, only while it writes for Kick Off', async () => {
+    for (let i = 0; i < 60; i += 1) await item(THIN, {});
+    const ids = async () => (await sql<Array<{ id: string }>>`SELECT id::text AS id FROM harness.items`).map((r) => r.id);
+    expect((await ids()).some(practice)).toBe(false);
+    await follow({ on: false });
+    for (let i = 0; i < 100; i += 1) await item(THIN, {});
+    expect((await ids()).some(practice)).toBe(true);
+  });
+});

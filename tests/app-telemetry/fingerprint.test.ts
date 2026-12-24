@@ -29,6 +29,8 @@ describe('usefulFrame', () => {
     expect(usefulFrame('at com.moon.zorb.Spinner.spin(Spinner.java:120)')).toBe('com.moon.zorb.Spinner.spin Spinner.java');
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 __pthread_kill + 8\n1   Moon  0x0000000104a2 spinZorb + 128')).toBe('spinZorb Moon');
     expect(usefulFrame('0   libsystem_kernel.dylib  0x00000001 libsystem_kernel.dylib + 8\n1   Moon  0x0000000104a2 Moon + 4128')).toBe('Moon(+4128)');
+    // Without a symbol the address stands there, another one at every start.
+    expect(usefulFrame('0   Moon  0x0000000104a2 0x104a00000 + 4128')).toBe('Moon(+4128)');
     expect(usefulFrame('/lib/libmoon.so\nmoon::zorb::Spinner::spin(int)')).toBe('moon::zorb::Spinner::spin');
     expect(usefulFrame('0   libswiftCore.dylib  0x01 libswiftCore.dylib + 300\n1   Moon  0x0104a2 Moon + 4128')).toBe('Moon(+4128)');
     expect(usefulFrame('#00 pc 000000000001a2b4  libmoon.so')).toBe('libmoon.so(+1a2b4)');

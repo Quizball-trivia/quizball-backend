@@ -6,7 +6,9 @@
 
 const JWT = /\beyJ[\w-]{4,}(?:\.[\w-]*){0,2}/g;
 const BEARER = /\b(bearer|authorization\s+basic)\s+[\w.~+/-]+=*/gi;
-const BASIC = /\b(basic\s+)(?=[a-z+/]*[\d=])[\w+/]{8,}={0,2}/gi;
+const BASIC = /\b(basic\s+)([\w+/]{8,}={0,2})/gi;
+/** An encoded login mixes the cases or has other signs; "Basic Authentication" does not. */
+const ENCODED = /[\d=+/]|[a-z][A-Z]|[A-Z]{2}[A-Z]*[a-z]/;
 /** Keys that say themselves what they are. */
 const KNOWN_KEY = /\b(?:A[KS]IA[A-Z0-9]{16}|[srp]k_(?:live|test)_\w+|gh[oprsu]_\w{20,}|AIza[\w-]{30,}|4\/0[A-Za-z][\w-]{10,})/g;
 const CODE_WORD = '(?:t?otp|pin|passcode|(?:verification|confirmation|sms|login|one[ -]?time|security|auth\\w{0,10}|access|reset)[ _-]?code)';
@@ -72,7 +74,7 @@ function scrubForms(line: string, place: (link: string) => string = noPlace): st
     .replace(JWT, '<token>')
     .replace(KNOWN_KEY, '<token>')
     .replace(BEARER, '$1 <token>')
-    .replace(BASIC, '$1<token>')
+    .replace(BASIC, (match, basic: string, word: string) => (ENCODED.test(word) ? `${basic}<token>` : match))
     .replace(EMAIL, (match) => (SOURCE_FILE.test(match) ? match : '<email>'))
     .replace(HALF_EMAIL, '<email>')
     .replace(HEX_SECRET, '<token>')

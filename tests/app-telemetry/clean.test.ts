@@ -37,6 +37,8 @@ describe('safeText', () => {
     ['postgres://zed:zorb@moon.test:5432/db', 'postgres://moon.test:5432/db'],
     ['key AKIAIOSFODNN7ZORBLAX rest', 'key <token> rest'],
     ['header Basic em9yYjptb29uc3Rhcg== refused', 'header Basic <token> refused'],
+    ['header Basic emVkOnpvcmJt refused', 'header Basic <token> refused'],
+    ['Basic Authentication failed, basic connection lost', 'Basic Authentication failed, basic connection lost'],
     ['+1.555.123.4567 or +33.6.12.34.56.78 or 06.12.34.56.78 or 599.12.34.56', '<phone> or <phone> or <phone> or <phone>'],
     ['06 12 34 56 78 or (11) 91234-5678 or 55 1234 5678', '<phone> or <phone> or <phone>'],
     ['host 192.168.1.40:8081 or 10.0.0.7.', 'host <ip>:8081 or <ip>.'],

@@ -1,0 +1,106 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+const { list, forPlayers } = vi.hoisted(() => ({ list: vi.fn(), forPlayers: vi.fn() }));
+vi.mock('../../src/db/index.js', () => ({ sql: (...args: unknown[]) => list(...args) }));
+vi.mock('../../src/modules/markets/markets.service.js', () => ({ marketsService: { forPlayers } }));
+
+const { chancesOf, weightedOrder, weightsFor } = await import('../../src/modules/markets/market-mix.logic.js');
+const { marketMixService } = await import('../../src/modules/markets/market-mix.service.js');
+
+const row = (market: string, key: string, level: string, scope = 'category') => ({ market, scope, key, level });
+/** A small repeatable random source (mulberry32). */
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+describe('weights of a match', () => {
+  const rows = [row('ar', 'pampas', 'most'), row('ge', 'pampas', 'never'), row('other', 'islands', 'less'), row('ar', 'pampas', 'never', 'tag')];
+
+  it('is even until something is set, and for nobody known', () => {
+    expect(weightsFor([], 'category', ['ar'])('pampas')).toBe(1);
+    expect(weightsFor(rows, 'category', [])('pampas')).toBe(1);
+    expect(weightsFor(rows, 'category', ['ar', 'tr'])('unset')).toBe(1);
+  });
+
+  it('counts both players the same, whichever seat they have', () => {
+    expect(weightsFor(rows, 'category', ['ar'])('pampas')).toBe(8);
+    expect(weightsFor(rows, 'category', ['ar', 'tr'])('pampas')).toBe(4.5);
+    expect(weightsFor(rows, 'category', ['tr', 'ar'])('pampas')).toBe(4.5);
+    expect(weightsFor(rows, 'category', ['ge', 'ge'])('pampas')).toBe(0);
+    expect(weightsFor(rows, 'category', ['ar', 'ge'])('pampas')).toBe(4);
+  });
+
+  it('gives players of no market the settings for everywhere else, and keeps tags apart from categories', () => {
+    expect(weightsFor(rows, 'category', [null])('islands')).toBeCloseTo(1 / 3);
+    expect(weightsFor(rows, 'tag', ['ar'])('pampas')).toBe(0);
+  });
+
+  it('ignores a level it does not know', () => {
+    expect(weightsFor([row('ar', 'pampas', 'huge')], 'category', ['ar'])('pampas')).toBe(1);
+  });
+});
+
+describe('the order things are offered in', () => {
+  const ids = Array.from({ length: 36 }, (_, i) => `c${i}`);
+  const share = (weightOf: (id: string) => number, take: number, id: string) => {
+    const random = seeded(7);
+    let n = 0;
+    for (let i = 0; i < 4000; i += 1) if (weightedOrder(ids, weightOf, random).slice(0, take).includes(id)) n += 1;
+    return n / 4000;
+  };
+
+  it('keeps every item once, and uses one set to never only when nothing else is left', () => {
+    const weightOf = (id: string) => (id === 'c3' || id === 'c4' ? 0 : 1);
+    for (let i = 0; i < 50; i += 1) {
+      const order = weightedOrder(ids, weightOf, Math.random);
+      expect([...order].sort()).toEqual([...ids].sort());
+      expect(order.slice(-2).sort()).toEqual(['c3', 'c4']);
+    }
+  });
+
+  it('offers what is turned up more often, about as often as HQ says beforehand', () => {
+    const weightOf = (id: string) => ({ c0: 8, c1: 3, c2: 1 / 3 })[id] ?? 1;
+    const said = chancesOf(ids.map(weightOf), 13);
+    for (const i of [0, 1, 2, 10]) expect(Math.abs(share(weightOf, 13, ids[i]) - said[i])).toBeLessThan(0.05);
+    expect(said[0]).toBeGreaterThan(said[1]);
+    expect(said[1]).toBeGreaterThan(said[10]);
+    expect(said[10]).toBeGreaterThan(said[2]);
+    expect(said.reduce((a, b) => a + b, 0)).toBeCloseTo(13, 3);
+  });
+
+  it('says how far the ones set to never are needed after all', () => {
+    expect(chancesOf([1, 1, 0, 0], 3)).toEqual([1, 1, 0.5, 0.5]);
+    expect(chancesOf([1, 1], 5)).toEqual([1, 1]);
+    expect(chancesOf([0, 1, 1, 1], 2)[0]).toBe(0);
+    expect(chancesOf([], 3)).toEqual([]);
+  });
+});
+
+describe('the settings of a match', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    marketMixService.forget();
+    forPlayers.mockResolvedValue(['ar']);
+  });
+
+  it('asks nothing about the players while nothing is set', async () => {
+    list.mockResolvedValue([]);
+    expect((await marketMixService.forMatch('zone_match', ['a', 'b'])).category('pampas')).toBe(1);
+    expect(forPlayers).not.toHaveBeenCalled();
+  });
+
+  it('reads them once for many matches', async () => {
+    list.mockResolvedValue([row('ar', 'pampas', 'more')]);
+    for (let i = 0; i < 3; i += 1) expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(3);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('never fails a match: unreadable settings change nothing', async () => {
+    list.mockRejectedValue(new Error('down'));
+    expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(1);
+  });
+});

@@ -10,3 +10,5 @@ export {
   type MarketScope,
 } from './markets.logic.js';
 export { marketViewerOf, type MarketViewer } from './markets.viewer.js';
+export { marketMixRepo, marketMixService, type StoredMixRow } from './market-mix.service.js';
+export { EVEN, MIX_LEVELS, MIX_WEIGHTS, OTHER_MARKET, chancesOf, weightedOrder, weightsFor, type MixLevel, type WeightOf } from './market-mix.logic.js';

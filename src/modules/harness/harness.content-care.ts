@@ -220,20 +220,32 @@ const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
   for (const w of x) if (y.has(w)) both += 1;
   return both / Math.max(1, x.size + y.size - both) >= 0.6;
 };
-/** Pure: the same question in other words. */
-export const sameQuestion = (a: string, b: string): boolean => sameWords(words(a), words(b));
+interface Wording { en: string; value?: unknown }
+interface AskedList { has(q: Wording): boolean; add(q: Wording): void }
+const YEARS = /\b(?:18|19|20)\d\d\b/g;
+/** The same question in other words: many asked before, each split into words once. Two that name different years are not the same. */
+export function askedBefore(questions: readonly Wording[]): AskedList {
+  const read = ({ en }: Wording) => ({ words: words(en), years: [...(en.match(YEARS) ?? [])] as string[] });
+  const asked = questions.map(read);
+  return {
+    has: (q) => { const its = read(q); return asked.some((a) => (!a.years.length || !its.years.length || a.years.some((y) => its.years.includes(y))) && sameWords(a.words, its.words)); },
+    add: (q) => void asked.push(read(q)),
+  };
+}
 const NAMES = /\p{Lu}[\p{L}\p{M}'’.-]*|\d+(?:[/–-]\d+)?/gu;
+interface ReadNumber { words: Set<string>; names: Set<string>; value: unknown }
+const readNumber = ({ en, value }: Wording): ReadNumber =>
+  // (The first word has a capital because it is first.)
+  ({ words: words(en), names: new Set(en.replace(/^\P{L}*\p{L}+/u, '').normalize('NFC').match(NAMES) ?? []), value });
 /**
  * Pure: the same number question. Those of one kind share most of their words ("How many times did … play for …?"), so
  * it is the same only when the number is too, or when no name and no year tells them apart.
  */
-export function sameNumberQuestion(a: { en: string; value?: unknown }, b: { en: string; value?: unknown }): boolean {
-  if (!sameQuestion(a.en, b.en)) return false;
-  if (a.value !== undefined && a.value !== null && Number(a.value) === Number(b.value)) return true;
-  // (The first word has a capital because it is first.)
-  const names = (s: string) => new Set(s.replace(/^\P{L}*\p{L}+/u, '').normalize('NFC').match(NAMES) ?? []);
-  const x = names(a.en), y = names(b.en);
-  return x.size === y.size && [...x].every((n) => y.has(n));
+const sameFigure = (a: ReadNumber, b: ReadNumber): boolean => sameWords(a.words, b.words) &&
+  ((a.value !== undefined && a.value !== null && Number(a.value) === Number(b.value)) || (a.names.size === b.names.size && [...a.names].every((n) => b.names.has(n))));
+export function numbersBefore(questions: readonly Wording[]): AskedList {
+  const asked = questions.map(readNumber);
+  return { has: (q) => { const its = readNumber(q); return asked.some((a) => sameFigure(a, its)); }, add: (q) => void asked.push(readNumber(q)) };
 }
 
 export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[] }

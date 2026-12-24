@@ -83,6 +83,10 @@ describe.skipIf(!url)('makers outside HQ on real Postgres', () => {
     await start('c', later(10)); await start('d', later(30));
     await end('c', later(31), { result: 'failed', secondsAgo: 600 });
     expect((await one('career-store', later(31))).state).toBe('running');
+    // The same when it does not say how long ago it ended.
+    await start('e', later(31)); await end('d', later(31));
+    expect((await one('career-store', later(31))).state).toBe('running');
+    await start('d', later(31));
     await end('d', later(32));
     const m = await one('career-store', later(32));
     expect(m.state).toBe('ok');

@@ -27,7 +27,7 @@ const games = {
   generatedAt: '2026-11-27T06:00:00Z',
   games: [
     { key: 'ranked', name: 'Kickoff', group: 'match', what: '', state: 'on', route: null, preview: null, stats: { started: null, finished: null, played: { now: 9450, before: 10800 } } },
-    { key: 'pistas', name: 'Football Clues', group: 'daily', what: '', state: 'on', route: null, preview: null, stats: { started: { now: 956, before: 1103 }, finished: { now: 278, before: 295 }, played: null } },
+    { key: 'pistas', name: 'Who Am I?', group: 'daily', what: '', state: 'on', route: null, preview: null, stats: { started: { now: 956, before: 1103 }, finished: { now: 278, before: 295 }, played: null } },
     { key: 'old', name: 'Road to Goal', group: 'solo', what: '', state: 'retired', route: null, preview: null, stats: { started: null, finished: null, played: { now: 0, before: 3 } } },
   ],
 } as never;
@@ -62,7 +62,7 @@ describe('reports', () => {
       ['comedian', 'home', 'day'],
     ]);
     const comedian = { stageName: 'ავთო', ownersNotes: 'Do not name anyone on the team.', voice: 'Tells it as a story, slowly.', playerFeedback: { countsByKind: [{ kind: 'bug', last7Days: 2, last30Days: 5 }], newest: [{ day: '2026-11-26', kind: 'bug', words: 'The timer froze.' }] }, updatesYesterday: [{ gameKey: 'no-such-game', title: 'Faster rematch', state: 'approved, merged into staging, not yet with players' as const }], earlierSets: [{ day: '2026-11-26', lines: ['ძველი ხუმრობა.'], laughed: 3, crickets: 1 }], agentsYesterday: { runs: 120, failed: 4, newQuestionsLive: 60, byAgent: [{ agent: 'Question Maker', runs: 80, failed: 3 }] } };
-    const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Football Clues', title: 'More players should finish the day' }], comedian };
+    const s = { today: '2026-11-27', profile: 'QuizBall is a football trivia game.', analytics: analytics(), games, openChanges: [{ game: 'Who Am I?', title: 'More players should finish the day' }], comedian };
     const growth = REPORT_AGENTS[0]!.input(s) as Record<string, any>;
     expect(growth.company).toBe('QuizBall is a football trivia game.');
     expect(growth.daily).toHaveLength(30);
@@ -71,7 +71,7 @@ describe('reports', () => {
     // Only games players can play; a daily game by players, the others by games played.
     expect(growth.games).toEqual([
       { name: 'Kickoff', kind: 'match', played: { now: 9450, before: 10800 } },
-      { name: 'Football Clues', kind: 'daily', playersStarted: { now: 956, before: 1103 }, playersFinished: { now: 278, before: 295 } },
+      { name: 'Who Am I?', kind: 'daily', playersStarted: { now: 956, before: 1103 }, playersFinished: { now: 278, before: 295 } },
     ]);
     expect(growth.shareOfGamesByMode[0]).toEqual({ mode: 'Kickoff', share: 0.4 });
     expect(REPORT_AGENTS[0]!.title('2026-11-27')).toBe('Growth read, week to 2026-11-27');
@@ -82,10 +82,10 @@ describe('reports', () => {
     const scout = REPORT_AGENTS[3]!.input(s) as Record<string, any>;
     // The Game Scout sees every playable game with what it is, the ones switched off, and what was already asked for.
     const gameScout = REPORT_AGENTS[1]!.input(s) as Record<string, any>;
-    expect(gameScout.games.map((g: any) => g.name)).toEqual(['Kickoff', 'Football Clues']);
+    expect(gameScout.games.map((g: any) => g.name)).toEqual(['Kickoff', 'Who Am I?']);
     expect(gameScout.games[1]).toMatchObject({ kind: 'daily', whatItIs: '', playersStarted: { now: 956, before: 1103 } });
     expect(gameScout.switchedOff).toEqual([{ name: 'Road to Goal', state: 'retired' }]);
-    expect(gameScout.changesAlreadyAskedFor).toEqual([{ game: 'Football Clues', title: 'More players should finish the day' }]);
+    expect(gameScout.changesAlreadyAskedFor).toEqual([{ game: 'Who Am I?', title: 'More players should finish the day' }]);
     expect(REPORT_AGENTS[1]!.title('2026-11-27')).toBe('Games read, week to 2026-11-27');
     // The comedian gets yesterday as a whole day (today is not over), what the agents did, his name, the owners' notes and his earlier sets.
     const standUp = REPORT_AGENTS[4]!.input(s) as Record<string, any>;

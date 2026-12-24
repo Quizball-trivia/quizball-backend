@@ -83,6 +83,9 @@ async function mixFor(game: string, userIds: string[]): Promise<MatchMix> {
 }
 
 export const marketMixService = {
+  /** Read once at the start, so the first match does not wait for it. */
+  warm(game: string): void { void read(game); },
+
   forget(): void {
     generation += 1;
     cache.clear();

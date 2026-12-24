@@ -50,7 +50,7 @@ export interface SnapshotStore { read(key: string): Promise<string | null>; writ
 export function snapshotCache<V extends { at: string }>(name: string, freshMs: number, store: () => SnapshotStore | null, now: () => number = Date.now) {
   const values = new Map<string, V>();
   const inflight = new Map<string, Promise<V>>();
-  const failed = new Map<string, number>();
+  const failed = new Map<string, { at: number; error: unknown }>();
   let generation = 0;
   const place = (key: string) => `hq:snapshot:${name}:${key}`;
   const refresh = (key: string, compute: () => Promise<V>): Promise<V> => {
@@ -66,7 +66,7 @@ export function snapshotCache<V extends { at: string }>(name: string, freshMs: n
         }
         return value;
       }, (error: unknown) => {
-        failed.set(key, now());
+        failed.set(key, { at: now(), error });
         throw error;
       })
       .finally(() => { if (inflight.get(key) === p) inflight.delete(key); });
@@ -94,9 +94,14 @@ export function snapshotCache<V extends { at: string }>(name: string, freshMs: n
   return {
     async get(key: string, compute: () => Promise<V>): Promise<V> {
       const value = await newest(key);
-      if (!value) return refresh(key, compute);
+      const last = failed.get(key);
+      const resting = last !== undefined && now() - last.at < RETRY_AFTER_MS;
+      if (!value) {
+        if (resting && !inflight.has(key)) throw last.error;
+        return refresh(key, compute);
+      }
       // A failed refresh keeps the old answer: its own "at" shows how old it is.
-      if (isOld(value) && now() - (failed.get(key) ?? -Infinity) >= RETRY_AFTER_MS) refresh(key, compute).catch(() => undefined);
+      if (isOld(value) && !resting) refresh(key, compute).catch(() => undefined);
       return value;
     },
     /** For work done behind a page: waits for a new answer when the known one is old. */

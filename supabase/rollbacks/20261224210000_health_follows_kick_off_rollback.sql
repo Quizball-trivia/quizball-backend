@@ -1,4 +1,5 @@
 -- Undo of 20261224210000_health_follows_kick_off: the question agents look at the old ranked game again.
+BEGIN;
 SET LOCAL lock_timeout = '5s';
 CREATE OR REPLACE FUNCTION harness.classic_health(p_cap integer DEFAULT 100)
 RETURNS TABLE (
@@ -62,3 +63,4 @@ DO $$ BEGIN
     DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261224210000';
   END IF;
 END $$;
+COMMIT;

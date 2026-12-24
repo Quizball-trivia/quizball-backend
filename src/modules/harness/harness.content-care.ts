@@ -210,6 +210,19 @@ const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
 };
 /** Pure: the same question in other words. */
 export const sameQuestion = (a: string, b: string): boolean => sameWords(words(a), words(b));
+const NAMES = /\p{Lu}[\p{L}\p{M}'’.-]*|\d+(?:[/–-]\d+)?/gu;
+/**
+ * Pure: the same number question. Those of one kind share most of their words ("How many times did … play for …?"), so
+ * it is the same only when the number is too, or when no name and no year tells them apart.
+ */
+export function sameNumberQuestion(a: { en: string; value?: unknown }, b: { en: string; value?: unknown }): boolean {
+  if (!sameQuestion(a.en, b.en)) return false;
+  if (a.value !== undefined && a.value !== null && Number(a.value) === Number(b.value)) return true;
+  // (The first word has a capital because it is first.)
+  const names = (s: string) => new Set(s.replace(/^\P{L}*\p{L}+/u, '').normalize('NFC').match(NAMES) ?? []);
+  const x = names(a.en), y = names(b.en);
+  return x.size === y.size && [...x].every((n) => y.has(n));
+}
 
 export interface BankRow { id: string; category_id: string; difficulty: string; prompt: Text; payload: { options?: Array<{ text?: Text; is_correct?: boolean }>; image?: unknown }; checked?: string[] }
 /** Pure: a bank question as Kick Off stores it, or null when it cannot be one. */
@@ -246,6 +259,9 @@ export function writtenFault(tag: 'mcq' | 'stat', payload: Record<string, unknow
     return gaps.length ? gaps.join('. ') : null;
   }
   if (!zoneStatPoolItemSchema.safeParse(payload).success) return 'Not a valid number question';
+  if (PICTURE.test(prompt.en ?? '')) return 'Needs a picture';
+  // "As of 2026" says when it was true, so it stays true.
+  if (LIVE.test((prompt.en ?? '').replace(/\bas of (the end of )?(19|20)\d\d\b/gi, ''))) return 'Its answer can change';
   const gaps = languageGaps({ sentences: [prompt], options: [], optional: [(payload.unit ?? {}) as Text] });
   return gaps.length ? gaps.join('. ') : null;
 }

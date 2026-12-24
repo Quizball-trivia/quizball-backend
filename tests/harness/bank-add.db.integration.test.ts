@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.CONTENT_CARE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { addFromBank, takeBack } = await import('../../src/modules/harness/harness.bank-add.js');
+const { addFromBank, addNumbers, takeBack } = await import('../../src/modules/harness/harness.bank-add.js');
 const { contentHash, englishHash } = await import('../../src/modules/room/content-checks.js');
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -103,5 +103,39 @@ describe.skipIf(!url)('bank questions put into Kick Off in bulk', () => {
     expect(await db.sql.begin((tx) => takeBack(tx as never, RUN))).toBe(1);
     expect(await live()).toEqual([kept]);
     expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = 'live-0'`)[0]).toEqual({ enabled: true });
+  });
+
+  it('adds number questions written outside by the same tests, and takes them back', async () => {
+    const make = async (n: number, prompt: string, value: number, { checkers = ['claude-number', 'gemini-number'], cat = CAT, unit = 'caps' }: { checkers?: string[]; cat?: string; unit?: string } = {}) => {
+      const item_id = `zs-${String(n).padStart(16, '0')}`;
+      const payload = { id: item_id, kind: 'caps', unit: L(unit), value, precision: 0, prompt: L(prompt), source: 'Invented', category: { id: cat } };
+      await db.sql`INSERT INTO content_quality (game, item_id, text_hash, verdict, models) VALUES ('zone_match', ${item_id}, ${englishHash(payload)}, 'good', ARRAY['a', 'b'])`;
+      for (const checker of checkers) await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${item_id}, ${checker}, 'm', ${contentHash(payload)}, 'ok', 'known')`;
+      return { item_id, difficulty: 'medium' as const, fingerprint: `number-${n}-of-the-moon`, payload };
+    };
+    const items = [
+      await make(1, 'How many times did Orbo Tarn play for the Moon?', 86),
+      // The same words but for the man, and another number: another question.
+      await make(2, 'How many times did Vesk Tarn play for the Moon?', 71),
+      // The same number too: the same question in other words.
+      await make(3, 'How many times did Vesk Tarn play for the whole Moon?', 71),
+      await make(4, 'How many moons did Orbo Tarn score on?', 9, { checkers: ['claude-number'] }),
+      await make(5, 'How many craters did Orbo Tarn fall in?', 4, { checkers: ['claude-number', 'fable'] }),
+      await make(6, 'How many rings did Saturn Rovers win?', 3, { cat: OTHER }),
+      // Neither names nor years tell it from number 1, so another number does not make it another question.
+      await make(7, 'How many times did Orbo Tarn play for the whole Moon?', 87),
+      await make(8, 'How many trophies has Orbo Tarn currently won?', 5),
+      await make(9, 'How many comets did Orbo Tarn catch?', 12),
+    ];
+    // Somebody switched the same question off before, under another id.
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', 'zs-old', 'easy', 'fp-old-number', ${db.sql.json({ ...items[8]!.payload, id: 'zs-old' })}, ARRAY['stat'], false)`;
+    await db.sql`UPDATE content_quality SET verdict = 'bad' WHERE item_id = ${items[3]!.item_id}`;
+    const put = () => db.sql.begin((tx) => addNumbers(tx as never, { run: RUN, items }));
+    expect(await put()).toEqual({ categories: [{ category: 'Moon League', before: 0, added: 2, left: { asksTheSame: 3, notChecked: 1, notJudgedGood: 1, cannotBeAsked: 1 } }], notThere: 1, hadAlready: 0 });
+    expect(await live()).toEqual([items[0]!.item_id, items[1]!.item_id]);
+    expect((await db.sql`SELECT tags, difficulty FROM room_pool WHERE item_id = ${items[0]!.item_id}`)[0]).toEqual({ tags: ['stat'], difficulty: 'medium' });
+    expect(await put()).toMatchObject({ categories: [{ before: 2, added: 0 }], hadAlready: 2 });
+    expect(await db.sql.begin((tx) => takeBack(tx as never, RUN))).toBe(2);
+    expect(await live()).toEqual([]);
   });
 });

@@ -1,12 +1,12 @@
 import { sql } from '../../db/index.js';
 import { contentHash, englishHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { rankedBankSql } from '../room/room.repo.js';
-import { type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameQuestion } from './harness.content-care.js';
+import { type BankRow, ENOUGH, fromBank, judgements, letsIn, poolIdOf, sameNumberQuestion, sameQuestion, writtenFault } from './harness.content-care.js';
 
-// Bank questions that are already judged good and already checked, put into Kick Off in bulk (scripts/kickoff-bank-add.ts).
-// The daily check finds such questions by itself but takes a few a day; this is for a load of hundreds. The same tests
-// decide: the quality judge calls this very wording good, two checkers of different makers agree with it as it reads now
-// in every language, no show or league holds it, and no live question asks the same.
+// Questions that are already judged good and already checked, put into Kick Off in bulk (scripts/kickoff-bank-add.ts):
+// four-option ones the bank has, and number questions written outside. The daily check takes a few a day; this is for a
+// load of hundreds. The same tests decide: the quality judge calls this very wording good, two checkers of different
+// makers agree with it as it reads now in every language, no show or league holds it, and no live question asks the same.
 
 type Db = typeof sql;
 type Check = { item_id: string; checker: string; content_hash: string; verdict: string; review_run: string | null; checked_at: Date };
@@ -14,13 +14,69 @@ const GAME = 'zone_match';
 export const BANK_ADD_ACTOR = 'bank add';
 /** Names one load in the change log, so it can be taken back whole. */
 export const BANK_ADD_RUN = /^[0-9]{8}-[a-z0-9-]{1,40}$/;
-const reasonOfRun = (run: string) => `Judged good and checked before, loaded from the bank in run ${run}`;
+const reasonOfRun = (run: string, from: 'the bank' | 'a file' = 'the bank') => `Judged good and checked before, loaded from ${from} in run ${run}`;
 
 /** Why a question judged good stays out, counted. */
-export type LeftOut = 'notAllowed' | 'cannotBeAsked' | 'rewordedSince' | 'notChecked' | 'heldElsewhere' | 'asksTheSame' | 'categoryFull';
+export type LeftOut = 'notAllowed' | 'notJudgedGood' | 'cannotBeAsked' | 'rewordedSince' | 'notChecked' | 'heldElsewhere' | 'asksTheSame' | 'categoryFull';
 export interface CategoryAdd { category: string; before: number; added: number; left: Partial<Record<LeftOut, number>> }
 
 const words = (v: unknown) => String((v as { en?: unknown } | null | undefined)?.en ?? '');
+
+interface Ready { itemId: string; categoryId: string; difficulty: string; fingerprint: string; payload: Record<string, unknown> }
+interface Tally extends CategoryAdd { asked: Array<{ en: string; value?: unknown }> }
+const plain = (done: ReadonlyMap<string, Tally>): CategoryAdd[] =>
+  [...done.values()].map(({ asked: _asked, ...c }) => c).sort((a, b) => a.before - b.before || a.category.localeCompare(b.category));
+const leave = (at: CategoryAdd, why: LeftOut) => { at.left[why] = (at.left[why] ?? 0) + 1; };
+
+/** Every Kick Off publisher's locks, in every publisher's order: the shows, the Weekend League, then publishing. */
+async function takeLocks(tx: Db): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext('harness_show_pack_build'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext('wl_content_allocation'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+}
+
+async function checksOf(tx: Db, itemIds: readonly string[]): Promise<Map<string, Check[]>> {
+  const checks = new Map<string, Check[]>();
+  for (const c of await tx<Check[]>`SELECT item_id, checker, content_hash, verdict, review_run, checked_at FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${itemIds as string[]}::text[])`) {
+    checks.set(c.item_id, [...(checks.get(c.item_id) ?? []), c]);
+  }
+  return checks;
+}
+
+/** Puts in, in the order given, those nobody holds and nothing live asks already, at most `max` to a category; the rest are counted. */
+async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, Tally>, { tag, max, reason }: { tag: 'mcq' | 'stat'; max: number; reason: string }): Promise<void> {
+  const taken = await heldElsewhere(tx as never, ready.map((c) => ({ item_id: c.itemId, prompt: c.payload.prompt })));
+  // The same words anywhere in Kick Off, whatever the category: the database would store the second copy switched off.
+  // A number question somebody switched off does not come back under another id either.
+  const keyed = ready.length ? await tx<Array<{ item_id: string; key: string; live: boolean }>>`
+    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM room_pool o WHERE o.game = ${GAME} AND (o.enabled OR o.payload->>'value' = f.value) AND zone_prompt_key(o.payload->'prompt'->>'en') = zone_prompt_key(f.en)) AS live
+      FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[], ${ready.map((c) => (tag === 'stat' ? String(c.payload.value) : null))}::text[]) AS f(item_id, en, value)` : [];
+  const keyOf = new Map(keyed.map((k) => [k.item_id, k.key]));
+  const said = new Set(keyed.filter((k) => k.live).map((k) => k.key));
+  const put: Ready[] = [];
+  for (const c of ready) {
+    const at = done.get(c.categoryId)!;
+    const en = words(c.payload.prompt);
+    const asks = (p: Tally['asked'][number]) => (tag === 'mcq' ? sameQuestion(p.en, en) : sameNumberQuestion(p, { en, value: c.payload.value }));
+    if (taken.has(c.itemId)) leave(at, 'heldElsewhere');
+    else if (said.has(keyOf.get(c.itemId)!) || at.asked.some(asks)) leave(at, 'asksTheSame');
+    else if (at.before + at.added >= ENOUGH || at.added >= max) leave(at, 'categoryFull');
+    else { put.push(c); at.added += 1; at.asked.push({ en, value: c.payload.value }); said.add(keyOf.get(c.itemId)!); }
+  }
+
+  await tx`SELECT set_config('quizball.content_actor', ${BANK_ADD_ACTOR}, true), set_config('quizball.content_reason', ${reason}, true)`;
+  for (let i = 0; i < put.length; i += 200) {
+    const part = put.slice(i, i + 200);
+    const added = await tx<Array<{ enabled: boolean }>>`
+      INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags)
+      SELECT ${GAME}, x.item_id, x.difficulty, x.fingerprint, x.payload, true, ARRAY[${tag}]::text[]
+        FROM jsonb_to_recordset(${tx.json(part.map((c) => ({ item_id: c.itemId, difficulty: c.difficulty, fingerprint: c.fingerprint, payload: c.payload })) as never)}::jsonb)
+          AS x(item_id text, difficulty text, fingerprint text, payload jsonb)
+      RETURNING enabled`;
+    // Tested above under the same lock, so the database has no reason to refuse one: if it did, nothing is kept.
+    if (added.length !== part.length || added.some((r) => !r.enabled)) throw new Error('A question was stored switched off; nothing was added');
+  }
+}
 
 /**
  * Adds every such question inside the caller's transaction, at most `max` to a category. The long texts are read first
@@ -43,10 +99,7 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
        -- Held until they are in the pool: an edit of one waits, then is a new version.
        FOR SHARE OF q, qp` : [];
 
-  // Every Kick Off publisher's order: the shows, the Weekend League, then publishing.
-  await tx`SELECT pg_advisory_xact_lock(hashtext('harness_show_pack_build'))`;
-  await tx`SELECT pg_advisory_xact_lock(hashtext('wl_content_allocation'))`;
-  await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+  await takeLocks(tx);
   const pool = new Map((await tx<Array<{ id: string; category: Record<string, unknown>; prompts: string[] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category' ORDER BY item_id))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts FROM room_pool
      WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$' GROUP BY 1`).map((c) => [c.id, c]));
@@ -56,17 +109,14 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
   // Loaded by somebody else while the texts were read.
   const already = new Set((await tx<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${itemIds}::text[])`).map((r) => r.item_id));
   const judged = await judgements(tx, itemIds);
-  const checks = new Map<string, Check[]>();
-  for (const c of await tx<Check[]>`SELECT item_id, checker, content_hash, verdict, review_run, checked_at FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${itemIds}::text[])`) {
-    checks.set(c.item_id, [...(checks.get(c.item_id) ?? []), c]);
-  }
+  const checks = await checksOf(tx, itemIds);
 
-  const done = new Map<string, CategoryAdd & { asked: string[] }>();
-  for (const q of ours) if (!done.has(q.category_id)) done.set(q.category_id, { category: words(pool.get(q.category_id)!.category.name) || q.category_id, before: pool.get(q.category_id)!.prompts.length, added: 0, left: {}, asked: [...pool.get(q.category_id)!.prompts] });
-  const out = (categoryId: string, why: LeftOut) => { const { left } = done.get(categoryId)!; left[why] = (left[why] ?? 0) + 1; };
+  const done = new Map<string, Tally>();
+  for (const q of ours) if (!done.has(q.category_id)) done.set(q.category_id, { category: words(pool.get(q.category_id)!.category.name) || q.category_id, before: pool.get(q.category_id)!.prompts.length, added: 0, left: {}, asked: pool.get(q.category_id)!.prompts.map((en) => ({ en })) });
+  const out = (categoryId: string, why: LeftOut) => leave(done.get(categoryId)!, why);
   const allowed = new Set(rows.map((r) => r.id));
   for (const q of ours) if (!good.get(poolIdOf(q.id))) out(q.category_id, 'notChecked'); else if (!allowed.has(q.id)) out(q.category_id, 'notAllowed');
-  const ready: Array<NonNullable<ReturnType<typeof fromBank>> & { itemId: string; categoryId: string }> = [];
+  const ready: Ready[] = [];
   for (const row of rows) {
     const c = fromBank(row, pool.get(row.category_id)!.category);
     const itemId = poolIdOf(row.id);
@@ -77,39 +127,49 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
     else ready.push({ ...c, itemId, categoryId: row.category_id });
   }
 
-  const taken = await heldElsewhere(tx as never, ready.map((c) => ({ item_id: c.itemId, prompt: c.payload.prompt })));
-  // The same words anywhere in Kick Off, whatever the category: the database would store the second copy switched off.
-  const keyed = ready.length ? await tx<Array<{ item_id: string; key: string; live: boolean }>>`
-    SELECT f.item_id, zone_prompt_key(f.en) AS key, EXISTS (SELECT 1 FROM room_pool o WHERE o.game = ${GAME} AND o.enabled AND zone_prompt_key(o.payload->'prompt'->>'en') = zone_prompt_key(f.en)) AS live
-      FROM unnest(${ready.map((c) => c.itemId)}::text[], ${ready.map((c) => words(c.payload.prompt))}::text[]) AS f(item_id, en)` : [];
-  const keyOf = new Map(keyed.map((k) => [k.item_id, k.key]));
-  const said = new Set(keyed.filter((k) => k.live).map((k) => k.key));
-  const put: typeof ready = [];
-  for (const c of ready) {
-    const at = done.get(c.categoryId)!;
-    const en = words(c.payload.prompt);
-    if (taken.has(c.itemId)) out(c.categoryId, 'heldElsewhere');
-    else if (said.has(keyOf.get(c.itemId)!) || at.asked.some((p) => sameQuestion(p, en))) out(c.categoryId, 'asksTheSame');
-    else if (at.before + at.added >= ENOUGH || at.added >= max) out(c.categoryId, 'categoryFull');
-    else { put.push(c); at.added += 1; at.asked.push(en); said.add(keyOf.get(c.itemId)!); }
-  }
+  await putIn(tx, ready, done, { tag: 'mcq', max, reason: reasonOfRun(run) });
+  return { categories: plain(done), notThere: waiting.length - ours.length };
+}
 
-  await tx`SELECT set_config('quizball.content_actor', ${BANK_ADD_ACTOR}, true), set_config('quizball.content_reason', ${reasonOfRun(run)}, true)`;
-  for (let i = 0; i < put.length; i += 200) {
-    const part = put.slice(i, i + 200);
-    const added = await tx<Array<{ enabled: boolean }>>`
-      INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags)
-      SELECT ${GAME}, x.item_id, x.difficulty, x.fingerprint, x.payload, true, ARRAY['mcq']::text[]
-        FROM jsonb_to_recordset(${tx.json(part.map((c) => ({ item_id: c.itemId, difficulty: c.difficulty, fingerprint: c.fingerprint, payload: c.payload })) as never)}::jsonb)
-          AS x(item_id text, difficulty text, fingerprint text, payload jsonb)
-      RETURNING enabled`;
-    // Tested above under the same lock, so the database has no reason to refuse one: if it did, nothing is kept.
-    if (added.length !== part.length || added.some((r) => !r.enabled)) throw new Error('A question was stored switched off; nothing was added');
+/** A number question written outside, as Kick Off stores it. */
+export interface WrittenNumber { item_id: string; difficulty: 'easy' | 'medium' | 'hard'; fingerprint: string; payload: Record<string, unknown> }
+
+/**
+ * Adds number questions written outside, inside the caller's transaction, in the order given. One the pool has already,
+ * live or switched off, is passed over. `notThere`: in a category Kick Off does not have.
+ */
+export async function addNumbers(tx: Db, { run, items, max = ENOUGH }: { run: string; items: readonly WrittenNumber[]; max?: number }): Promise<{ categories: CategoryAdd[]; notThere: number; hadAlready: number }> {
+  if (!BANK_ADD_RUN.test(run)) throw new Error('A run is named like 20261224-first');
+  await takeLocks(tx);
+  // Its four-option questions are read too: one that asks the same shows the number among its options.
+  const pool = new Map((await tx<Array<{ id: string; name: { en?: string }; numbers: number; asked: Tally['asked'] }>>`
+    SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'->'name') FILTER (WHERE tags @> ARRAY['mcq']::text[]))[1] AS name,
+           count(*) FILTER (WHERE tags @> ARRAY['stat']::text[])::int AS numbers,
+           jsonb_agg(jsonb_build_object('en', payload->'prompt'->>'en', 'value', payload->'value')) AS asked
+      FROM room_pool WHERE game = ${GAME} AND enabled GROUP BY 1 HAVING bool_or(tags @> ARRAY['mcq']::text[])`).map((c) => [c.id, c]));
+  const ids = items.map((i) => i.item_id);
+  const had = new Set((await tx<Array<{ item_id: string; fingerprint: string }>>`
+    SELECT item_id, fingerprint FROM room_pool WHERE game = ${GAME} AND (item_id = ANY(${ids}::text[]) OR fingerprint = ANY(${items.map((i) => i.fingerprint)}::text[]))`).flatMap((r) => [r.item_id, r.fingerprint]));
+  const fresh = items.filter((i) => !had.has(i.item_id) && !had.has(i.fingerprint));
+  const judged = await judgements(tx, ids);
+  const checks = await checksOf(tx, ids);
+  const done = new Map<string, Tally>();
+  const ready: Ready[] = [];
+  let notThere = 0;
+  for (const item of fresh) {
+    const categoryId = String((item.payload.category as { id?: unknown } | undefined)?.id ?? '');
+    const category = pool.get(categoryId);
+    if (!category) { notThere += 1; continue; }
+    if (!done.has(categoryId)) done.set(categoryId, { category: words(category.name) || categoryId, before: category.numbers, added: 0, left: {}, asked: [...category.asked] });
+    const at = done.get(categoryId)!;
+    if (item.payload.id !== item.item_id || writtenFault('stat', item.payload)) leave(at, 'cannotBeAsked');
+    else if (judged.get(item.item_id)?.verdict !== 'good') leave(at, 'notJudgedGood');
+    else if (!letsIn(englishHash(item.payload), judged.get(item.item_id), [])) leave(at, 'rewordedSince');
+    else if (!loadable(checks.get(item.item_id) ?? [], contentHash(item.payload), 'stat')) leave(at, 'notChecked');
+    else ready.push({ itemId: item.item_id, categoryId, difficulty: item.difficulty, fingerprint: item.fingerprint, payload: item.payload });
   }
-  return {
-    categories: [...done.values()].map(({ asked: _asked, ...c }) => c).sort((a, b) => a.before - b.before || a.category.localeCompare(b.category)),
-    notThere: waiting.length - ours.length,
-  };
+  await putIn(tx, ready, done, { tag: 'stat', max, reason: reasonOfRun(run, 'a file') });
+  return { categories: plain(done), notThere, hadAlready: items.length - fresh.length };
 }
 
 /**
@@ -122,6 +182,6 @@ export async function takeBack(tx: Db, run: string): Promise<number> {
   return (await tx`
     UPDATE room_pool p SET enabled = false, updated_at = now()
      WHERE p.game = ${GAME} AND p.enabled AND p.item_id IN (
-       SELECT item_id FROM content_changes WHERE game = ${GAME} AND action = 'added' AND actor = ${BANK_ADD_ACTOR} AND reason = ${reasonOfRun(run)})
+       SELECT item_id FROM content_changes WHERE game = ${GAME} AND action = 'added' AND actor = ${BANK_ADD_ACTOR} AND reason = ANY(${[reasonOfRun(run), reasonOfRun(run, 'a file')]}::text[]))
        AND NOT EXISTS (SELECT 1 FROM content_checks c WHERE c.game = p.game AND c.item_id = p.item_id AND c.checker = 'person' AND c.verdict = 'ok')`).count;
 }

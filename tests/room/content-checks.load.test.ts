@@ -23,6 +23,14 @@ describe('loadable: may a Kick Off question load switched on', () => {
     expect(loadable([c('fable'), c('neon', 'ok'), c('gpt-pages')], 'now', 'mcq')).toBe(true);
     expect(loadable([c('fable'), c('neon', 'unsure'), c('gpt-pages')], 'now', 'mcq')).toBe(false);
   });
+  it('takes a number two makers worked out without seeing ours', () => {
+    expect(loadable([c('claude-number'), c('gemini-number')], 'now', 'stat')).toBe(true);
+    expect(loadable([c('claude-number'), c('gpt-number')], 'now', 'stat')).toBe(true);
+    expect(loadable([c('claude-number'), c('neon')], 'now', 'stat')).toBe(false);
+    expect(loadable([c('claude-number'), c('gemini-number', 'other_answer')], 'now', 'stat')).toBe(false);
+    // They say nothing about a four-option question.
+    expect(loadable([c('fable'), c('gemini-number')], 'now', 'mcq')).toBe(false);
+  });
   it('never counts an unknown or imported "reviewer"', () => {
     expect(loadable([c('fable'), c('someone')], 'now', 'mcq')).toBe(false);
     expect(loadable([c('neon'), c('constructor'), c('toString')], 'now', 'mcq')).toBe(false);

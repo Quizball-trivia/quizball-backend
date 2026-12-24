@@ -72,6 +72,8 @@ export const auction2BidSchema = z.object({
   matchId: z.string().min(1).max(64),
   lotId: z.string().min(1).max(64),
   amount: z.number().int().positive().max(1_000_000_000),
+  /** Said by a screen that shows the silent auction. */
+  sealed: z.literal(true).optional(),
 });
 
 export const auction2LotActionSchema = z.object({
@@ -114,3 +116,22 @@ export const auction2TransferSchema = z.object({
 export const auction2SyncSchema = z.object({
   matchId: z.string().min(1).max(64).optional(),
 }).optional().transform((payload) => ({ matchId: payload?.matchId }));
+
+/** "Guess the price": one of the bands on offer for the open lot, [min, max) in whole millions, `max` null for "or more". */
+export const auction2GuessSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  lotId: z.string().min(1).max(64),
+  min: z.number().int().nonnegative().max(1_000_000_000),
+  max: z.number().int().positive().max(1_000_000_000).nullable(),
+});
+
+export const auction2ReactSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  kind: z.enum(['applause', 'laugh', 'shock', 'overpaid', 'steal']),
+});
+
+/** A friendly table's host: how fast the league plays. */
+export const auction2SpeedSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  speed: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+});

@@ -804,6 +804,8 @@ export interface RankResultPayload {
   /** A guest: the coins signing up would pay (held from its ranked matches, capped). */
   guestCoins?: number;
   bands?: Array<{ tier: string; minRp: number }>;
+  /** Everybody's Elo after a table of more than two (Auction), best place first. `rp` once their placement games are played. */
+  table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
 }
 
 /** Zone match (Ranked 2.0 beta) queue: searching → matched (the match itself arrives as room:found). */
@@ -1270,6 +1272,13 @@ export type Auction2StateEvent =
   | { type: 'out'; seatId: string }
   | { type: 'lot_settled'; resolution: 'sold' | 'assigned' | 'unsold' }
   | { type: 'forfeit'; seatId: string }
+  /** A manager's connection dropped (his seat folds for him meanwhile), and he is back. */
+  | { type: 'away'; seatId: string }
+  | { type: 'back'; seatId: string }
+  /** The silent auction: a manager has written his number (never what it is). */
+  | { type: 'sealed'; seatId: string }
+  /** A friendly table's host set how fast the league plays. */
+  | { type: 'speed'; speed: number }
   | { type: 'tournament_started' }
   | { type: 'finished' };
 
@@ -1280,7 +1289,33 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** His "guess the price" on the open lot. */ guess?: { lotId: string; min: number; max: number | null }; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
+}
+
+/** A reaction sent to the room, shown at the sender's seat. */
+export interface Auction2ReactionPayload {
+  matchId: string;
+  seatId: string;
+  kind: import('../modules/auction/v2/auction2.constants.js').Auction2Reaction;
+  at: string;
+}
+
+export interface Auction2GuessPayload {
+  matchId: string;
+  lotId: string;
+  /** The band chosen: [min, max), `max` null for "or more". */
+  min: number;
+  max: number | null;
+}
+
+export interface Auction2ReactPayload {
+  matchId: string;
+  kind: string;
+}
+
+export interface Auction2SpeedPayload {
+  matchId: string;
+  speed: 1 | 2 | 3;
 }
 
 export interface Auction2FinishedPayload {
@@ -1292,12 +1327,16 @@ export interface Auction2FinishedPayload {
   auctionPoints: number | null;
   /** What it paid is not known yet (the result could not be saved so far): sent again once it is. */
   payoutPending?: boolean;
+  /** Why it paid no coins, when that is known: a guest, a friendly room, he quit, or today's ranked coins are used up. */
+  coinsReason?: 'guest' | 'friendly' | 'left' | 'daily_limit';
 }
 
 export interface Auction2BidPayload {
   matchId: string;
   lotId: string;
   amount: number;
+  /** Said by a screen that shows the silent auction: there the amount is his one number, not a raise. */
+  sealed?: true;
 }
 
 export interface Auction2LotActionPayload {
@@ -1678,6 +1717,9 @@ export interface ClientToServerEvents {
   'auction2:lineup': (data: Auction2LineupPayload) => void;
   'auction2:sync': (data?: { matchId?: string }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
+  'auction2:guess': (data: Auction2GuessPayload) => void;
+  'auction2:react': (data: Auction2ReactPayload) => void;
+  'auction2:speed': (data: Auction2SpeedPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;
   'auction:solo_pick_select': (data: AuctionSoloPickSelectPayload) => void;
   'auction:ui_ready': (data: AuctionUiReadyPayload) => void;
@@ -1954,6 +1996,7 @@ export interface ServerToClientEvents {
   'auction:error': (data: AuctionErrorPayload) => void;
   'auction2:state': (data: Auction2StatePayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
+  'auction2:reaction': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;

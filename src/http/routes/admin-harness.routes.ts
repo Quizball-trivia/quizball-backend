@@ -45,6 +45,7 @@ import {
   itemParamSchema,
   policyKeyParamSchema,
   setDirectionBodySchema,
+  setMarketMixBodySchema,
   setPolicyBodySchema,
   seatParamSchema,
   setSeatEmailBodySchema,
@@ -79,6 +80,8 @@ router.get('/football', harnessController.football);
 router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
+router.get('/market-mix', harnessController.marketMix);
+router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
 router.get('/makers', harnessController.makers);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);

@@ -17,6 +17,12 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
+  // bank categories that should get in (harness.classic_health reads these).
+  'classic.kick_off.on': z.boolean(),
+  'classic.kick_off.target': z.number().int().min(1).max(300),
+  'classic.kick_off.per_day': z.number().int().min(0).max(500),
+  'classic.kick_off.next': z.array(z.string().trim().regex(/^[a-z0-9-]{1,80}$/)).max(50),
   // What the desk agents are told about the company.
   'company.profile': z.string().trim().min(20).max(4000),
   // The Day Builder: how many days ahead Football Clues should be stored, and whether finished rounds become days.

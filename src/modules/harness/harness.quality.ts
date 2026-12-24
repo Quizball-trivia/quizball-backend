@@ -1,7 +1,8 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
-import { kickoffItem, SHELVES, type QualityWord, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, SHELVES, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -31,6 +32,8 @@ const REST_HOURS = 20;
 const TITLE = 600;
 const homeOf = (game: string) => SAME_AS[game] ?? game;
 const titleOf = (s: string) => s.trim().slice(0, TITLE);
+/** Pure: all that was read of an item. With other clues, options or another right answer it is a new thing to read. */
+export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, 40).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
 const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
@@ -54,6 +57,8 @@ export function asOne(items: readonly ShelfItem[]): ShelfItem[] {
   if (!first) return [];
   return [{ ...first, lines: [...first.lines, ...rest.flatMap((i) => [{ text: [i.title, i.lines.map((l) => l.text).join(', ')].filter(Boolean).join(': '), mark: null }])] }];
 }
+
+const dayOf = (id: string) => id.slice(0, id.lastIndexOf(':'));
 
 /** Pure: an item as the reader gets it. Without marks where only one answer is listed anyway. */
 export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, level = ''): string {
@@ -81,10 +86,10 @@ async function unread(place: ReadPlace): Promise<ShelfItem[]> {
     const { items } = await def.items(place.game, { group, page });
     const live = (place.whole ? asOne(items) : items).filter((i) => i.live && i.title);
     if (live.length === 0) continue;
-    const known = new Map((await sql<Array<{ item_id: string; title: string }>>`
-      SELECT item_id, title FROM harness.quality_readings
-       WHERE game = ${homeOf(place.game)} AND shelf = ${place.shelf} AND item_id = ANY(${live.map((i) => i.id)}::text[]) AND read_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => [r.item_id, r.title]));
-    for (const i of live) if (out.size < AT_ONCE && known.get(i.id) !== titleOf(i.title)) out.set(i.id, i);
+    const known = new Map((await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines'] }>>`
+      SELECT item_id, title, lines FROM harness.quality_readings
+       WHERE game = ${homeOf(place.game)} AND shelf = ${place.shelf} AND item_id = ANY(${live.map((i) => i.id)}::text[]) AND read_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => [r.item_id, readWords(r)]));
+    for (const i of live) if (out.size < AT_ONCE && known.get(i.id) !== readWords(i)) out.set(i.id, i);
   }
   return [...out.values()];
 }
@@ -93,41 +98,73 @@ export const qualityReader = {
   /** Per game (games that ask the same questions share theirs): what was said of what was read. */
   async byGame(): Promise<Map<string, GameQuality>> {
     const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>>`
-      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings GROUP BY 1, 2, 3`;
+      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings WHERE NOT gone GROUP BY 1, 2, 3`;
     return qualityOf(rows);
   },
 
   /** Kick Off has a judge of its own, before a question gets in (content_quality). His word is kept with the others', so every page of HQ shows it the same way. */
   async copyKickOff(): Promise<number> {
-    const rows = await sql<Array<Parameters<typeof kickoffItem>[0] & { verdict: ReadVerdict; reasons: string[]; models: string[]; judged_at: Date }>>`
-      SELECT p.item_id, p.difficulty, p.enabled, p.payload, p.created_at, q.verdict, q.reasons, q.models, q.judged_at
-        FROM content_quality q JOIN room_pool p ON p.game = q.game AND p.item_id = q.item_id AND p.enabled
-        LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = q.item_id
-       WHERE q.game = 'zone_match' AND (r.item_id IS NULL OR r.read_at < date_trunc('milliseconds', q.judged_at)) ORDER BY q.judged_at LIMIT 300`;
-    if (rows.length === 0) return 0;
-    const said = rows.map((r) => {
-      const item = kickoffItem(r);
-      return { item_id: item.id, item_group: item.tags[item.tags.length - 1] ?? '', title: titleOf(item.title), lines: item.lines, tags: item.tags, made_by: item.madeBy.slice(0, 160), verdict: r.verdict, reasons: r.reasons, model: r.models.join(', ').slice(0, 80), read_at: r.judged_at };
-    });
-    await sql`
-      INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, model, read_at)
-      SELECT 'zone-match', 'kickoff', s.* FROM jsonb_to_recordset(${sql.json(said as never)}::jsonb) AS s(item_id text, item_group text, title text, lines jsonb, tags text[], made_by text, verdict text, reasons text[], model text, read_at timestamptz)
-      ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
-        verdict = excluded.verdict, reasons = excluded.reasons, right_share = NULL, doubt = '', why = '', model = excluded.model, read_at = excluded.read_at`;
-    return said.length;
+    let copied = 0;
+    for (let after = ''; ;) {
+      const rows = await sql<Array<Parameters<typeof kickoffItem>[0] & { text_hash: string; verdict: ReadVerdict; reasons: string[]; models: string[]; judged_at: Date }>>`
+        SELECT p.item_id, p.difficulty, p.enabled, p.payload, p.created_at, q.text_hash, q.verdict, q.reasons, q.models, q.judged_at
+          FROM content_quality q JOIN room_pool p ON p.game = q.game AND p.item_id = q.item_id AND p.enabled
+          LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = q.item_id
+         WHERE q.game = 'zone_match' AND q.item_id > ${after} AND (r.item_id IS NULL OR r.read_at < date_trunc('milliseconds', q.judged_at)) ORDER BY q.item_id LIMIT 300`;
+      // His word is about one wording: a question reworded since counts as not judged.
+      const said = rows.filter((r) => englishHash(r.payload as Record<string, unknown>) === r.text_hash).map((r) => {
+        const item = kickoffItem(r);
+        return { item_id: item.id, item_group: item.tags[item.tags.length - 1] ?? '', title: titleOf(item.title), lines: item.lines, tags: item.tags, made_by: item.madeBy.slice(0, 160), verdict: r.verdict, reasons: r.reasons, model: r.models.join(', ').slice(0, 80), read_at: r.judged_at };
+      });
+      if (said.length) await sql`
+        INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, model, read_at)
+        SELECT 'zone-match', 'kickoff', s.* FROM jsonb_to_recordset(${sql.json(said as never)}::jsonb) AS s(item_id text, item_group text, title text, lines jsonb, tags text[], made_by text, verdict text, reasons text[], model text, read_at timestamptz)
+        ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
+          verdict = excluded.verdict, reasons = excluded.reasons, right_share = NULL, doubt = '', why = '', model = excluded.model, read_at = excluded.read_at, gone = false`;
+      copied += said.length;
+      if (rows.length < 300) return copied;
+      after = rows[rows.length - 1]!.item_id;
+    }
+  },
+
+  /** What left a game is not counted there any more, and is again if it comes back. Days are left alone: a played day was asked. */
+  async markGone(): Promise<number> {
+    // Fixed pieces of SQL, one per list that is kept in a table.
+    const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
+      kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
+      room: `SELECT game || ':' || item_id FROM room_pool WHERE game <> 'zone_match' AND enabled`,
+      duel: `SELECT game || ':' || item_id FROM duel_pool WHERE enabled`,
+      bank: `SELECT id::text FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+      types: `SELECT id::text FROM questions WHERE type <> 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+      partner: `SELECT question_id::text FROM partner_content_pool WHERE active`,
+      sky: `SELECT id::text FROM sky_shot_questions WHERE status = 'ready'`,
+      cards: `SELECT id::text FROM player_clue_cards WHERE status = 'published'`,
+      spins: `SELECT id::text FROM squad_spin_combos WHERE active`,
+      goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
+    };
+    let changed = 0;
+    for (const [shelf, live] of Object.entries(IN_GAME)) {
+      changed += (await sql.unsafe(`
+        WITH live AS MATERIALIZED (${live}), now AS (SELECT q.game, q.item_id, q.item_id NOT IN (SELECT * FROM live) AS gone FROM harness.quality_readings q WHERE q.shelf = $1)
+        UPDATE harness.quality_readings q SET gone = n.gone FROM now n WHERE q.shelf = $1 AND q.game = n.game AND q.item_id = n.item_id AND q.gone <> n.gone`, [shelf])).count;
+    }
+    return changed;
   },
 
   /** The page with the reader's word at each item it has read as it is now. Without it the page still opens. */
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P): Promise<P> {
     if (page.items.length === 0 || shelf === 'judged') return page;
     try {
-      const rows = await sql<Array<{ item_id: string; title: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date }>>`
-        SELECT item_id, title, verdict, reasons, right_share, doubt, why, read_at FROM harness.quality_readings
-         WHERE game = ${homeOf(game)} AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
+      const rows = await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines']; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date }>>`
+        SELECT item_id, title, lines, verdict, reasons, right_share, doubt, why, read_at FROM harness.quality_readings
+         WHERE game = ANY(${[...new Set([homeOf(game), ...(shelf === 'duel' ? ['duels'] : [])])]}::text[]) AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
       const by = new Map(rows.map((r) => [r.item_id, r]));
+      const whole = READ_PLACES.some((p) => p.whole && p.game === homeOf(game) && p.shelf === shelf);
       return { ...page, items: page.items.map((i) => {
         const r = by.get(i.id);
-        return r && r.title === titleOf(i.title) ? { ...i, quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() } satisfies QualityWord } : i;
+        // Where a day is one puzzle, all its parts were read as one.
+        const now = r && whole ? asOne(page.items.filter((x) => dayOf(x.id) === dayOf(i.id)))[0]! : i;
+        return r && readWords(r) === readWords(now) ? { ...i, quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() } satisfies QualityWord } : i;
       }) };
     } catch (error) {
       logger.warn({ err: error, game, shelf }, 'Quality readings unavailable');
@@ -138,6 +175,10 @@ export const qualityReader = {
   /** Gives the reader its next twenty, from the part of a game that has waited longest. */
   async runDue(): Promise<string | null> {
     await qualityReader.copyKickOff().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: the word on Kick Off could not be copied'));
+    if (Date.now() - lookedForGone > REST_HOURS * 3_600_000) {
+      lookedForGone = Date.now();
+      await qualityReader.markGone().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: could not see what left the games'));
+    }
     const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
       SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;
     if (!rules?.on) return null;
@@ -156,7 +197,7 @@ export const qualityReader = {
         // Another server may have been first.
         const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.jobs WHERE kind = 'quality_read' AND (status IN ('queued', 'running') OR created_at > now() - interval '5 minutes')) AS yes`;
         if (open!.yes) return null;
-        await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, input) VALUES ('quality_read', ${AGENT}, 6, ${tx.json({
+        await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('quality_read', ${AGENT}, 6, 1, ${tx.json({
           place: placeKey(place), game: homeOf(place.game), shelf: place.shelf, name: place.name, about: place.about,
           items: items.map((i) => ({ id: i.id, group: i.tags[i.tags.length - 1] ?? '', title: titleOf(i.title), lines: i.lines.slice(0, 40), tags: i.tags.slice(0, 20), madeBy: i.madeBy.slice(0, 160), text: readText(i) })),
         } as never)})`;
@@ -169,6 +210,7 @@ export const qualityReader = {
 };
 
 const TRIES = 4;
+let lookedForGone = 0;
 /** Parts that had nothing to read, on this server: looked at again after a rest. */
 const rested = new Map<string, number>();
 

@@ -4,7 +4,7 @@ import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harne
 import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
 import { gameLines } from './harness.game-lines.js';
-import { AuthorizationError } from '../../core/errors.js';
+import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
@@ -129,6 +129,8 @@ export const harnessController = {
   /** Good or bad, and why: one person's word on one item. */
   async setMark(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
+    // That list shows questions of the others: a mark is kept where the question itself is.
+    if (shelf === 'judged') throw new NotFoundError('Mark it in the list it is asked from');
     res.json(await contentMarks.set(game, gameLines.shelf(game, shelf), req.validated.body as SetMarkBody, userId(req)));
   },
   async marks(req: Request, res: Response): Promise<void> {

@@ -77,13 +77,22 @@ export function seeded(seed: number): () => number {
 }
 
 export const daysApart = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
-/** Between days the server answers whoever is waiting. */
-export const breathe = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+/** The server answers whoever is waiting. */
+const breathe = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+/** Long work asks this often and lets the server breathe whenever it has worked for a moment: games run on the same process. */
+export function pacer(ms = 10): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < ms) return;
+    await breathe();
+    since = performance.now();
+  };
+}
 
 export interface Footballer {
   /** His id in the answer set. */
   id: string;
-  /** His id in the footballer release (what a typed name is read as). Not always the same: some stars have two records. */
+  /** His id in the footballer release (what a typed name is read as): the same, `wd:` and his Wikidata id, or another record of his. */
   pid: string;
   name: string;
   fame: number;
@@ -143,17 +152,18 @@ const OTHER_RECORD_FAME = 20;
 
 /** The well-known footballers of a release, best known first, each with the id the answer set knows him by. */
 export async function footballers(tx: Db, version: string, release: string, minFame: number): Promise<Footballer[]> {
-  const rows = await tx<Array<{ pid: string; name: string; fame: number }>>`
-    SELECT pid, name, fame FROM wordgame_players
-     WHERE release_id = ${release} AND fame >= ${minFame} AND pid ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$'`;
+  const rows = await tx<Array<{ pid: string; own: string; name: string; fame: number }>>`
+    SELECT w.pid, coalesce(p.id::text, w.pid) AS own, w.name, w.fame
+      FROM wordgame_players w LEFT JOIN football_players p ON p.wikidata_id = substr(w.pid, 4) AND w.pid LIKE 'wd:%'
+     WHERE w.release_id = ${release} AND w.fame >= ${minFame} AND (p.id IS NOT NULL OR w.pid ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$')`;
   if (rows.length === 0) throw new Error(`The footballer release ${release} is not here`);
   const listed = new Set((await tx<Array<{ id: string }>>`
     SELECT football_player_id::text AS id FROM football_grid_judge_players
-     WHERE judge_version_id = ${version} AND football_player_id = ANY(${tx.array(rows.map((r) => r.pid))}::uuid[])`).map((r) => r.id));
+     WHERE judge_version_id = ${version} AND football_player_id = ANY(${tx.array(rows.map((r) => r.own))}::uuid[])`).map((r) => r.id));
   const folded = new Map((await tx<Array<{ stub: string; id: string }>>`
     SELECT stub_player_id::text AS stub, canonical_player_id::text AS id FROM football_grid_judge_player_identities WHERE judge_version_id = ${version}`).map((r) => [r.stub, r.id]));
   // A star the release holds under one record and the answer set under another: the same name, held by nobody else.
-  const lost = rows.filter((r) => r.fame >= OTHER_RECORD_FAME && !listed.has(r.pid) && !folded.has(r.pid));
+  const lost = rows.filter((r) => r.fame >= OTHER_RECORD_FAME && !listed.has(r.own) && !folded.has(r.own));
   const others = new Map<string, string[]>();
   if (lost.length > 0) {
     const names = [...new Set(lost.flatMap((r) => [r.name, r.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')]))];
@@ -168,7 +178,7 @@ export async function footballers(tx: Db, version: string, release: string, minF
   const out: Footballer[] = [];
   for (const r of [...rows].sort((a, b) => b.fame - a.fame || (a.pid < b.pid ? -1 : 1))) {
     const same = others.get(foldText(r.name)) ?? [];
-    const id = listed.has(r.pid) ? r.pid : folded.get(r.pid) ?? (r.fame >= OTHER_RECORD_FAME && same.length === 1 ? same[0]! : null);
+    const id = listed.has(r.own) ? r.own : folded.get(r.own) ?? (r.fame >= OTHER_RECORD_FAME && same.length === 1 ? same[0]! : null);
     if (id === null || taken.has(id)) continue;
     taken.add(id);
     out.push({ id, pid: r.pid, name: r.name, fame: r.fame });

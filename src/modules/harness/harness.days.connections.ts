@@ -5,10 +5,10 @@ import { dayBoardSchema, type DayBoard } from '../conexiones/conexiones.rules.js
 import { foldName, writeLedger as writeConexionesLedger } from '../conexiones/conexiones.seed.js';
 import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from '../room/games/conexiones/conexiones.rules.js';
 import {
-  careerOver, careers, clubCore, clubNames, countryOf, FINALS, managerSpells, mayChange, mentions, portraitUrl, refName, rulesOut, TRANSFERS, withoutNamesakes, type Career, type Spell,
+  careerOver, careers, clubCore, clubNames, countryOf, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, refName, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell,
 } from './harness.days.careers.js';
 import {
-  answerSet, breathe, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
@@ -65,18 +65,18 @@ const MANAGER_LINES: Record<Lang, (x: string) => string> = {
 };
 const inAll = (make: (lang: Lang) => string): Text12 => Object.fromEntries(LANGS.map((l) => [l, make(l)])) as Text12;
 
-const settled = (kind: 'club' | 'trophy' | 'manager', career: Career, made: string, day: string): Cell =>
-  careerOver(career, made) || (kind !== 'manager' && !mayChange(made, day, kind === 'trophy' ? FINALS : TRANSFERS)) ? 'no' : 'open';
+const settled = (safe: boolean): Cell => (safe ? 'no' : 'open');
 
 export function clubLink(key: string, text: Text12, same: readonly Clue[], fame: ReadonlyMap<string, number>): Link {
   const refs = same.map((c) => c.ref);
   const names = clubNames(same.flatMap((c) => [refName(c.ref).replaceAll('-', ' '), ...(c.label ? [c.label.en] : [])]));
   const players = new Set(same.flatMap((c) => [...c.players]));
+  const country = countryOf(refs[0]!);
   return {
-    key, kind: 'club', text, near: countryOf(refs[0]!), known: standing(players, fame),
+    key, kind: 'club', text, near: country, known: standing(players, fame),
     cell: (id, career, made, day) => {
       if (players.has(id)) return mentions(career, names, true) ? 'yes' : 'maybe';
-      return rulesOut(career, refs) && !mentions(career, names) ? settled('club', career, made, day) : 'maybe';
+      return rulesOut(career, refs) && !mentions(career, names) ? settled(!mayMove(career, made, day, country)) : 'maybe';
     },
   };
 }
@@ -87,8 +87,8 @@ export function trophyLink(key: string, text: Text12, won: Clue, squads: Readonl
     key, kind: 'trophy', text, near: country === null ? 'europe' : 'country', known: 60,
     cell: (id, career, made, day) => {
       const onPage = career.honours.some((h) => page.test(h));
-      if (won.players.has(id)) return onPage ? 'yes' : 'maybe';
-      return rulesOut(career, [won.ref]) && !onPage && !squads.has(id) && career.honours.length > 0 ? settled('trophy', career, made, day) : 'maybe';
+      if (won.players.has(id)) return wonThere(career, page, country) ? 'yes' : 'maybe';
+      return rulesOut(career, [won.ref]) && !onPage && !squads.has(id) && career.honours.length > 0 ? settled(careerOver(career, made) || !mayChange(made, day, FINALS)) : 'maybe';
     },
   };
 }
@@ -118,7 +118,7 @@ export const bornLink = (year: number, text: Text12): Link => ({
   cell: (_, career) => (career.born === null ? 'maybe' : career.born.startsWith(`${year}-`) ? 'yes' : 'no'),
 });
 
-/** `spells`: the teams on the manager's own page. He counts as "played under" when both pages have the two there in the same season. */
+/** `spells`: the teams on the manager's own page. He counts as "played under" when both pages have the two there in the same season, which he did not spend on loan. */
 export function managerLink(clue: Clue, spells: readonly Spell[]): Link | null {
   if (!clue.label || spells.length === 0) return null;
   const label = clue.label;
@@ -127,11 +127,11 @@ export function managerLink(clue: Clue, spells: readonly Spell[]): Link | null {
   return {
     key: clue.ref, kind: 'manager', text: inAll((l) => MANAGER_LINES[l](label[l])), near: 'manager', known: 60,
     cell: (id, career, made, day) => {
-      const met = (least: number, exact: boolean) => teams.some((t) => career.spells.some((s) => years(t, s) >= least
-        && s.name.split(' | ').some((n) => (exact ? s.games > 0 && t.names.includes(n) : t.names.some((x) => ` ${n} `.includes(` ${x} `))))));
-      if (clue.players.has(id)) return met(1, true) ? 'yes' : 'maybe';
+      const together = () => teams.some((t) => career.spells.some((s) => s.games > 0 && s.name.split(' | ').some((n) => t.names.includes(n)) && seasonsAt(s, career.spells).some((y) => t.from <= y && y < t.to)));
+      const met = () => teams.some((t) => career.spells.some((s) => years(t, s) >= 0 && s.name.split(' | ').some((n) => t.names.some((x) => ` ${n} `.includes(` ${x} `)))));
+      if (clue.players.has(id)) return together() ? 'yes' : 'maybe';
       const national = teams.some((t) => career.nations.some((n) => t.names.includes(clubCore(n.name))));
-      return rulesOut(career, [clue.ref]) && !met(0, false) && !national ? settled('manager', career, made, day) : 'maybe';
+      return rulesOut(career, [clue.ref]) && !met() && !national ? settled(careerOver(career, made)) : 'maybe';
     },
   };
 }
@@ -148,9 +148,11 @@ export function standsAnyMove(seats: ReadonlyArray<{ group: number; fits: readon
 }
 
 /** Pure: sixteen footballers for four links, or null when this four does not work out. */
-function seatAll(links: readonly Link[], people: readonly Person[], cellOf: CellOf, excluded: (person: Person, link: Link) => boolean, random: () => number): Seat[] | null {
+async function seatAll(links: readonly Link[], people: readonly Person[], cellOf: CellOf, excluded: (person: Person, link: Link) => boolean, random: () => number): Promise<Seat[] | null> {
+  const turn = pacer();
   const could: Array<{ person: Person; fits: number[]; open: number[] }> = [];
   for (const person of people) {
+    await turn();
     const cells = links.map((l) => cellOf(l, person));
     const at = (cell: Cell) => cells.flatMap((c, i) => (c === cell ? [i] : []));
     const fits = at('yes');
@@ -159,6 +161,7 @@ function seatAll(links: readonly Link[], people: readonly Person[], cellOf: Cell
   if (links.some((_, g) => could.filter((c) => c.fits.includes(g)).length < 4)) return null;
   const draw = <T extends { person: Person }>(from: readonly T[], n: number) => from.map((x) => ({ x, at: x.person.p.fame ** FAME_PULL * random() })).sort((a, b) => b.at - a.at).slice(0, n).map((o) => o.x);
   for (let round = 0; round < 12; round += 1) {
+    await turn();
     const seats: Array<Seat & { fits: number[]; open: number[] }> = [];
     const taken = new Set<string>();
     let wanted = TRAPS[Math.floor(random() * TRAPS.length)]!;
@@ -186,7 +189,7 @@ function seatAll(links: readonly Link[], people: readonly Person[], cellOf: Cell
 const whos = (person: Person): string[] => [`id:${person.p.id}`, `id:${person.p.pid}`, `name:${person.name}`];
 
 /** Pure: the board of a day, or null when no good one is left. */
-export function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number): DayBoard | null {
+export async function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number): Promise<DayBoard | null> {
   const cells = new Map<Link, Map<Person, Cell>>(links.map((l) => [l, new Map()]));
   const cellOf: CellOf = (link, person) => {
     const known = cells.get(link)!;
@@ -195,14 +198,15 @@ export function connectionsBoard(made: string, day: string, links: readonly Link
     return cell;
   };
   for (const rests of RESTS) {
-    const board = boardWith(rests, day, links, people, cellOf, shown, rooms, seed);
+    const board = await boardWith(rests, day, links, people, cellOf, shown, rooms, seed);
     if (board) return board;
   }
   return null;
 }
 
-function boardWith(rests: Rests, day: string, links: readonly Link[], people: readonly Person[], cellOf: CellOf, shown: readonly Shown[], rooms: readonly Shown[], seed: number): DayBoard | null {
+async function boardWith(rests: Rests, day: string, links: readonly Link[], people: readonly Person[], cellOf: CellOf, shown: readonly Shown[], rooms: readonly Shown[], seed: number): Promise<DayBoard | null> {
   const random = seeded(seed);
+  const turn = pacer();
   const nearest = new Map<string, number>();
   const seen = (key: string, gap: number) => nearest.set(key, Math.min(nearest.get(key) ?? Infinity, gap));
   for (const s of shown) {
@@ -226,11 +230,12 @@ function boardWith(rests: Rests, day: string, links: readonly Link[], people: re
     return from.find((x) => (left -= weight(x)) <= 0) ?? from.at(-1);
   };
   for (let i = 0; i < TRIES; i += 1) {
+    await turn();
     const mix = oneOf(MIXES, (m) => m[0])![1];
     const four: Link[] = [];
     for (const kind of mix) { const l = oneOf(open.filter((x) => x.kind === kind && !four.includes(x)), chance); if (l) four.push(l); }
     if (four.length < 4) continue;
-    const seats = seatAll(four, free, cellOf, excluded, random);
+    const seats = await seatAll(four, free, cellOf, excluded, random);
     if (!seats) continue;
     if ([0, 1, 2, 3].some((g) => [...roomGroups.values()].some((room) => seats.filter((s) => s.group === g && whos(s.person).some((w) => room.has(w))).length >= 3))) continue;
     const board = asBoard(day, four, seats, links, cellOf, random);
@@ -241,7 +246,7 @@ function boardWith(rests: Rests, day: string, links: readonly Link[], people: re
 
 function asBoard(day: string, four: readonly Link[], seats: readonly Seat[], links: readonly Link[], cellOf: CellOf, random: () => number): DayBoard | null {
   const shuffled = <T>(list: readonly T[]) => list.map((x) => ({ x, at: random() })).sort((a, b) => a.at - b.at).map((o) => o.x);
-  const id = `cx-${createHash('sha256').update([day, ...seats.map((s) => s.person.p.id)].join('|')).digest('hex').slice(0, 12)}`;
+  const id = `cx-${createHash('sha256').update([day, ...seats.map((s) => s.person.p.id).sort()].join('|')).digest('hex').slice(0, 12)}`;
   const tileOf = (person: Person) => createHash('sha256').update(`${id}|${person.p.id}`).digest('hex').slice(0, 8);
   const members = (g: number) => seats.filter((s) => s.group === g).map((s) => s.person);
   const tiers = four.map((l, g) => ({ g, at: EASE[l.kind] - members(g).reduce((s, x) => s + x.p.fame, 0) / 240 - (l.kind === 'club' ? l.known / 100 : 0) })).sort((a, b) => a.at - b.at).map((x) => x.g);
@@ -328,14 +333,13 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
   });
   const out: MadeDay[] = [];
   for (const day of days) {
-    const made = connectionsBoard(today, day, links, people, shown, rooms, seedOf());
-    if (!made) break;
+    const made = await connectionsBoard(today, day, links, people, shown, rooms, seedOf());
+    if (!made) continue;
     const { board } = made;
     const tiles = new Map(board.tiles.map((t) => [t.id, t]));
     for (const g of board.groups) for (const m of g.members) shown.push({ day, board: board.id, group: g.id, link: g.key, pid: tiles.get(m)!.player, name: foldName(tiles.get(m)!.name.en) });
     const contentVersion = (parseInt(createHash('sha256').update(JSON.stringify(made)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;
     out.push({ day, number: conexionesCalendar.dayNumber(day), contentVersion, content: made });
-    await breathe();
   }
   return out;
 }

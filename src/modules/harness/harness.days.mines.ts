@@ -6,10 +6,10 @@ import { answerHash, BUSCAMINAS_CONTENT_LOCK, parseDayFile, roundKey, toDayRow, 
 import type { BuscaminasDifficulty } from '../buscaminas/buscaminas.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import {
-  careerOver, careers, clubNames, countryOf, countryOfName, FINALS, LEAGUES, managerSpells, mayChange, mentions, refName, rulesOut, TRANSFERS, withoutNamesakes, type Career,
+  careerOver, careers, clubNames, countryOf, countryOfName, FINALS, LATE_TRANSFERS, LEAGUES, managerSpells, mayChange, mayMove, mentions, refName, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career,
 } from './harness.days.careers.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
-import { answerSet, breathe, clues, daysApart, foldText, mergeClubs, newestRelease, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type MadeDay, type Text12 } from './harness.days.facts.js';
+import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type MadeDay, type Text12 } from './harness.days.facts.js';
 
 // Minesweeper days, made by HQ. A round is a claim and sixteen cards: twelve footballers it is true of, four it is not.
 //
@@ -19,6 +19,9 @@ import { answerSet, breathe, clues, daysApart, foldText, mergeClubs, newestRelea
 //   - the checked Tic Tac Toe answers and the career pages, exactly as Connections reads them, for what can still
 //     change (a club, team-mates) and for new claims (trophies, national teams, managers). A mine is a footballer
 //     both of them rule out, also on the day the round is played.
+//
+// A mine has to tempt: it is picked for what it has in common with the twelve (clubs, leagues, country, age), so that
+// nobody finds it by looking for the odd one out.
 //
 // The footballers are those the web has a picture card of. The first five rounds are the ranked run.
 
@@ -62,14 +65,55 @@ export function kindOf(en: string): Kind | null {
 const REST_DAYS: Record<Kind, number> = { club: 8, season: 30, league: 14, cup: 14, final: 18, mates: 9, year: 8, born: 10, body: 12, nation: 10, trophy: 8, manager: 20 };
 const LONGEST_REST = 60;
 type Slot = readonly Kind[];
-const RANKED: readonly Slot[] = [['club'], ['club'], ['nation', 'born'], ['trophy', 'season'], ['season', 'year', 'body', 'cup']];
-const EASY: readonly Slot[] = [['club'], ['nation', 'born', 'trophy'], ['season'], ['year'], ['season', 'league', 'cup']];
-const MEDIUM: readonly Slot[] = [['season'], ['season'], ['league'], ['league', 'season'], ['final'], ['cup'], ['mates'], ['manager'], ['nation', 'born', 'trophy'], ['club', 'manager']];
+const RANKED: readonly Slot[] = [['club'], ['club'], ['trophy'], ['season'], ['season', 'cup', 'born']];
+const EASY: readonly Slot[] = [['club'], ['club', 'trophy'], ['season'], ['cup', 'season'], ['season', 'league']];
+const MEDIUM: readonly Slot[] = [['season'], ['season'], ['league'], ['league', 'season'], ['final'], ['cup'], ['mates'], ['manager'], ['mates', 'born', 'trophy'], ['club', 'manager']];
+/** Only when nothing else is left: everybody knows who plays for which country, and nobody enjoys birth years and heights. */
+const DULL: ReadonlySet<Kind> = new Set(['nation', 'year', 'body']);
 const SLOTS: ReadonlyArray<{ difficulty: BuscaminasDifficulty; slots: readonly Slot[] }> = [{ difficulty: 'easy', slots: RANKED }, { difficulty: 'easy', slots: EASY }, { difficulty: 'medium', slots: MEDIUM }];
 /** How often one footballer may be dealt in a day; in the ranked run once. */
 const DEALS_A_DAY = 3;
 /** The fame of a footballer the release does not know. */
 const UNKNOWN_FAME = 15;
+/** Mines are drawn from this many of the most tempting ones. */
+const TEMPTING = 24;
+
+/** Countries whose footballers a fan takes for one another. */
+const NEIGHBOURS = [
+  'Croatia, Serbia, Bosnia and Herzegovina, Slovenia, Montenegro, North Macedonia, Kosovo, Albania, Yugoslavia, Serbia and Montenegro', 'Spain, Catalonia, Basque Country, Galicia, Andorra', 'Portugal, Brazil, Angola, Cape Verde',
+  'Argentina, Uruguay, Paraguay, Chile', 'Colombia, Ecuador, Venezuela, Peru, Bolivia', 'Mexico, United States, Costa Rica, Honduras, Panama, Canada', 'France, Senegal, Ivory Coast, Mali, Cameroon, Guinea, DR Congo, Burkina Faso, Gabon, Togo, Benin',
+  'Morocco, Algeria, Tunisia, Egypt', 'Nigeria, Ghana, Cameroon, Ivory Coast, Senegal, Togo', 'England, Scotland, Wales, Republic of Ireland, Northern Ireland, Jamaica', 'Germany, Austria, Switzerland, Turkey, West Germany', 'Netherlands, Belgium, Suriname, Curacao, Luxembourg',
+  'Denmark, Sweden, Norway, Iceland, Finland', 'Russia, Ukraine, Belarus, Georgia, Armenia, Soviet Union, Kazakhstan', 'Poland, Czech Republic, Slovakia, Hungary, Romania, Bulgaria', 'Japan, South Korea, China, Australia', 'Italy, Argentina, Albania', 'Greece, Cyprus, Turkey, Albania',
+].map((names) => new Set(names.split(', ')));
+
+/** Pure: what a fan sees a footballer has in common with others. */
+export function traitsOf(career: Pick<Career, 'spells' | 'nations' | 'born'>): string[] {
+  const out = new Set<string>();
+  for (const s of career.spells) {
+    if (s.games === 0) continue;
+    const club = s.name.split(' | ')[0]!;
+    const country = countryOfName(s.name);
+    out.add(`club ${club}`);
+    if (country) out.add(`league ${country}`);
+    for (let at = Math.floor(s.from / 4); at <= Math.floor(Math.min(s.to, s.from + 20) / 4); at += 1) { out.add(`club ${club} ${at}`); if (country) out.add(`league ${country} ${at}`); }
+  }
+  for (const n of career.nations) {
+    if (n.caps === 0) continue;
+    out.add(`nation ${n.name}`);
+    NEIGHBOURS.forEach((g, i) => { if (g.has(n.name)) out.add(`region ${i}`); });
+  }
+  // Two rows of four-year steps: men born a year apart always share one.
+  if (career.born) { const year = Number(career.born.slice(0, 4)); out.add(`born ${Math.floor(year / 4)}`); out.add(`born+ ${Math.floor((year + 2) / 4)}`); }
+  return [...out];
+}
+
+/** Pure: how much a footballer looks like the others of a round. `common`: how many have a trait at all; a rare one that many here share says most. */
+export function likeness(right: ReadonlyArray<readonly string[]>, common: ReadonlyMap<string, number>, everyone: number): (traits: readonly string[]) => number {
+  const share = new Map<string, number>();
+  for (const traits of right) for (const t of traits) share.set(t, (share.get(t) ?? 0) + 1 / right.length);
+  const weight = new Map([...share].filter(([, s]) => s >= 0.25).map(([t, s]) => [t, s * Math.log(everyone / Math.max(1, common.get(t) ?? 1))]));
+  return (traits) => traits.reduce((sum, t) => sum + (weight.get(t) ?? 0), 0);
+}
 
 const listed = (cards: readonly Card[], test: (c: Card) => boolean): string[] => cards.filter(test).map((c) => c.id);
 
@@ -77,7 +121,8 @@ const listed = (cards: readonly Card[], test: (c: Card) => boolean): string[] =>
 const inSeason = (s: { from: number; to: number }, year: number): boolean => s.from <= year + 1 && s.to >= year;
 
 /** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. */
-export function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[]): Claim[] {
+export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[]): Promise<Claim[]> {
+  const turn = pacer();
   const byPid = new Map(cards.flatMap((c) => (c.pid ? [[c.pid, c] as const] : [])));
   const fame = new Map([...byPid].map(([pid, c]) => [pid, c.fame]));
   const out: Claim[] = [];
@@ -113,12 +158,14 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
     add('club', text, [name], [...known, ...yes], no, land);
   };
   for (const a of of('club')) {
+    await turn();
     const club = listOf(a, [...left]);
     if (!club) continue;
     left.delete(club);
     dealClub(a.text, club, a.yes);
   }
   for (const link of links.filter((l) => l.kind === 'club')) {
+    await turn();
     const club = [...left].find((c) => c.same.some((x) => link.key === `club:${refName(x.ref)}`));
     if (club) dealClub(link.text, club, []);
   }
@@ -132,6 +179,7 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
     add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], kind === 'final' ? [...a.no, ...others] : [...others, ...club.land.filter((id) => club.never.includes(id))]);
   };
   for (const a of of('season')) {
+    await turn();
     const [, club, year] = /^Played for (.+) in (\d{4})/.exec(a.text.en)!;
     seasonal('season', a, club!, Number(year), [foldText(club!)]);
   }
@@ -140,6 +188,7 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
     if (team && year) seasonal('final', a, team, Number(year) - 1, [foldText(team), 'final']);
   }
   for (const a of of('league')) {
+    await turn();
     const [, year, league] = /^Played in the (\d{4})\/\d\d (.+)$/.exec(a.text.en)!;
     const name = foldText(league!).replaceAll(' ', '');
     const country = [...LEAGUES].find(([ref]) => ref.replace(/^league:|-/g, '') === name)?.[1];
@@ -147,8 +196,10 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
     add('league', a.text, [name], a.yes, [...a.no, ...elsewhere.map((c) => c.id)], elsewhere.filter((c) => c.countries.has(country!)).map((c) => c.id));
   }
   for (const a of of('cup')) {
-    const team = /^Played for (.+?) (at|in) the /.exec(a.text.en)?.[1];
-    add('cup', a.text, [foldText(team ?? a.text.en)], a.yes, a.no);
+    const [, team, year] = /^Played for (.+?) (?:at|in) the (\d{4})/.exec(a.text.en) ?? [];
+    // Another generation of the same country: his years with its national team do not touch that summer.
+    const before = team && year ? listed(cards, (c) => !!c.career && c.career.nations.some((n) => n.caps > 0 && n.name === team) && c.career.nations.every((n) => n.name !== team || n.to < Number(year) || n.from > Number(year))) : [];
+    add('cup', a.text, [foldText(team ?? a.text.en)], a.yes, [...a.no, ...before], before);
   }
   for (const a of of('body')) add('body', a.text, ['body'], a.yes, a.no);
   for (const a of of('born')) add('born', a.text, [foldText(a.text.en.replace(/^Born in /, ''))], a.yes, a.no);
@@ -166,17 +217,21 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
     const list = listOf(a, stars);
     const star = list && byPid.get(list.ref.slice('teammate:'.length));
     if (!list || !star?.career) continue;
-    const his = star.career.spells.map((s) => ({ ...s, names: s.name.split(' | ') }));
-    const met = (c: Career, least: number) => c.spells.some((s) => his.some((h) => Math.min(h.to, s.to) - Math.max(h.from, s.from) >= least && mentions({ spells: [s] }, h.names)));
-    const fixed = careerOver(star.career, made) || !mayChange(made, day, TRANSFERS);
+    await turn();
+    const his = star.career.spells.map((s) => ({ ...s, names: s.name.split(' | '), seasons: seasonsAt(s, star.career!.spells) }));
+    const met = (c: Career) => c.spells.some((s) => his.some((h) => Math.min(h.to, s.to) >= Math.max(h.from, s.from) && mentions({ spells: [s] }, h.names)));
+    // A season both were there, neither of them out on loan.
+    const played = (c: Career) => c.spells.some((s) => s.games > 0 && his.some((h) => h.games > 0 && mentions({ spells: [s] }, h.names) && seasonsAt(s, c.spells).some((y) => h.seasons.includes(y))));
+    const fixed = !mayMove(star.career, made, day);
     const others = cards.filter((c) => c.id !== star.id && c.career);
-    const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!, 0) && (fixed || careerOver(c.career!, made)));
-    add('mates', a.text, ['mates', star.id], [...a.yes, ...others.filter((c) => list.players.has(c.pid!) && met(c.career!, 1)).map((c) => c.id)].filter((id) => id !== star.id), no.map((c) => c.id),
+    const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!) && (careerOver(c.career!, made) || (fixed && !mayMove(c.career!, made, day))));
+    add('mates', a.text, [star.id], [...a.yes, ...others.filter((c) => list.players.has(c.pid!) && played(c.career!)).map((c) => c.id)].filter((id) => id !== star.id), no.map((c) => c.id),
       no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id));
   }
 
   const leagueOf = new Map([...LEAGUES].map(([ref, code]) => [ref.replace('league:', ''), code]));
   for (const link of links) {
+    await turn();
     const name = link.key.slice(link.key.indexOf(':') + 1);
     if (link.kind === 'trophy') {
       const { yes, no } = cellsOf(link);
@@ -191,9 +246,13 @@ export function claimsOf(made: string, day: string, cards: readonly Card[], aske
 }
 
 /** Pure: the twenty rounds of a day, or null when the claims do not reach. */
-export function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number): SeedDay | null {
+export async function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number): Promise<SeedDay | null> {
   const random = seeded(seed);
+  const turn = pacer();
   const card = new Map(cards.map((c) => [c.id, c]));
+  const traits = new Map(cards.map((c) => [c.id, c.career ? traitsOf(c.career) : []]));
+  const common = new Map<string, number>();
+  for (const list of traits.values()) for (const t of list) common.set(t, (common.get(t) ?? 0) + 1);
   const shuffled = <T>(list: readonly T[]) => list.map((x) => ({ x, at: random() })).sort((a, b) => a.at - b.at).map((o) => o.x);
   const last = new Map<string, { gap: number; cards: ReadonlySet<string> }>();
   for (const s of shown) {
@@ -214,10 +273,10 @@ export function minesweeperDay(day: string, claims: readonly Claim[], cards: rea
     const before = last.get(claim.key)?.cards;
     const names = new Set<string>();
     const pull = difficulty === 'easy' ? 1.4 : 0.6;
-    const draw = (from: Iterable<string>, n: number): Card[] => {
+    const free = (from: Iterable<string>) => [...from].map((id) => card.get(id)!).filter((c) => (dealt.get(c.id) ?? 0) < (ranked ? 1 : DEALS_A_DAY));
+    const draw = (from: readonly Card[], n: number, weight: (c: Card) => number = (c) => c.fame ** pull): Card[] => {
       const picked: Card[] = [];
-      const free = [...from].map((id) => card.get(id)!).filter((c) => (dealt.get(c.id) ?? 0) < (ranked ? 1 : DEALS_A_DAY));
-      const drawn = free.map((c) => ({ c, at: c.fame ** pull * random() ** 1.5 * (before?.has(c.id) ? 0.4 : 1) * 0.4 ** (dealt.get(c.id) ?? 0) * 0.85 ** (lately.get(c.id) ?? 0) })).sort((a, b) => b.at - a.at);
+      const drawn = from.map((c) => ({ c, at: weight(c) * random() ** 1.5 * (before?.has(c.id) ? 0.4 : 1) * 0.4 ** (dealt.get(c.id) ?? 0) * 0.85 ** (lately.get(c.id) ?? 0) })).sort((a, b) => b.at - a.at);
       for (const { c } of drawn) {
         if (picked.length === n) break;
         const name = foldText(c.name);
@@ -227,15 +286,21 @@ export function minesweeperDay(day: string, claims: readonly Claim[], cards: rea
       }
       return picked;
     };
-    const wrong = CARDS_PER_ROUND - TARGETS_PER_ROUND;
-    const near = draw(claim.near, difficulty === 'easy' ? 1 : 2 + Math.floor(random() * 2));
-    const mines = [...near, ...draw(claim.no, wrong - near.length)];
-    // Four mines who all stopped playing among eleven who still play would be easy to tell.
-    const old = mines.every((c) => c.over) ? 3 + Math.floor(random() * 3) : 0;
-    const retired = draw([...claim.yes].filter((id) => card.get(id)!.over), old);
-    if (retired.length < Math.min(old, 3)) return null;
-    const right = [...retired, ...draw(claim.yes, TARGETS_PER_ROUND - retired.length)];
-    if (right.length + mines.length < CARDS_PER_ROUND) return null;
+    const right = draw(free(claim.yes), TARGETS_PER_ROUND);
+    if (right.length < TARGETS_PER_ROUND) return null;
+    // The mines come from those most like the twelve, and about as well known.
+    const like = likeness(right.map((c) => traits.get(c.id)!), common, cards.length);
+    const fame = right.map((c) => c.fame).sort((a, b) => a - b)[TARGETS_PER_ROUND / 2]!;
+    const wrong = free(claim.no).map((c) => ({ c, like: like(traits.get(c.id)!) }));
+    const most = Math.max(...wrong.map((w) => w.like), 1);
+    const tempting = new Map(wrong.map((w) => [w.c, (w.like / most + (claim.near.has(w.c.id) ? 0.5 : 0)) * Math.min(1, w.c.fame / fame) ** 0.5]));
+    const pool = [...tempting].sort((a, b) => b[1] - a[1]).slice(0, TEMPTING).map(([c]) => c);
+    const count = CARDS_PER_ROUND - TARGETS_PER_ROUND;
+    const mines = draw(pool, count, (c) => tempting.get(c)! ** 2);
+    // Four who all stopped playing among twelve who still play would be easy to tell, and the other way round.
+    const odd = (over: boolean) => mines.every((c) => c.over === over) && right.filter((c) => c.over === over).length < 3;
+    for (const over of [true, false]) if (odd(over)) { const other = draw(pool.filter((c) => c.over !== over), 1, (c) => tempting.get(c)! ** 2); if (other.length === 0) return null; mines.splice(-1, 1, ...other); }
+    if (mines.length < count) return null;
     return {
       id: `${day}-${String(rounds.length + 1).padStart(2, '0')}`, difficulty, prompt: claim.text,
       cards: shuffled([...right.map((c) => ({ c, ok: true })), ...mines.map((c) => ({ c, ok: false }))]).map(({ c, ok }) => ({ id: c.id, name: c.name, img: c.img, ok })),
@@ -247,10 +312,11 @@ export function minesweeperDay(day: string, claims: readonly Claim[], cards: rea
       const kind = shuffled(kinds);
       let made: SeedDay['rounds'][number] | null = null;
       // The kind drawn first, then the slot's others, then any kind at all.
-      for (const among of [kind.slice(0, 1), kind, null]) {
-        const free = claims.filter((c) => (!among || among.includes(c.kind)) && gapOf(c) >= REST_DAYS[c.kind] && !c.about.some((x) => about.has(x)));
+      for (const among of [kind.slice(0, 1), kind, null, 'dull'] as const) {
+        const free = claims.filter((c) => (among === 'dull' || (among ? among.includes(c.kind) : !DULL.has(c.kind))) && gapOf(c) >= REST_DAYS[c.kind] && !c.about.some((x) => about.has(x)));
         const order = free.map((c) => ({ c, at: (known.get(c)! / 100) ** (difficulty === 'easy' ? 2 : 0.5) * Math.min(gapOf(c), LONGEST_REST) * random() })).sort((a, b) => b.at - a.at).map((o) => o.c);
         for (const claim of order) {
+          await turn();
           made = deal(claim, difficulty);
           if (made) { for (const x of claim.about) about.add(x); break; }
         }
@@ -265,14 +331,14 @@ export function minesweeperDay(day: string, claims: readonly Claim[], cards: rea
   return rounds.length === ROUNDS_PER_DAY ? parseDayFile(day, row) : null;
 }
 
-/** The days a person loaded are the first ones; claims are taken from these. */
-const LOADED_DAYS = 200;
+/** The last day a person loaded: claims and cards are taken from the days up to it, never from the days made here. */
+const LAST_LOADED = '2027-02-22';
 
 export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const rounds = await tx<Array<{ prompt: unknown; yes: string[] | null; no: string[] | null }>>`
     WITH loaded AS MATERIALIZED (
       SELECT x.r->'prompt' AS prompt, x.r->'cards' AS cards, d.answers->(x.r->>'id') AS answers
-        FROM (SELECT board, answers FROM buscaminas_days ORDER BY day LIMIT ${LOADED_DAYS}) d, jsonb_array_elements(d.board->'rounds') AS x(r)),
+        FROM (SELECT board, answers FROM buscaminas_days WHERE day <= ${LAST_LOADED}::date) d, jsonb_array_elements(d.board->'rounds') AS x(r)),
     texts AS (
       SELECT DISTINCT ON (prompt->>'en') prompt->>'en' AS key, prompt FROM loaded
        ORDER BY prompt->>'en', (SELECT count(*) FROM jsonb_object_keys(prompt)) DESC),
@@ -290,7 +356,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   const known = await tx<Array<{ id: string; name: string; img: string; pid: string | null; fame: number | null }>>`
     WITH dealt AS (
       SELECT DISTINCT ON (c->>'id') c->>'id' AS id, c->>'name' AS name, c->>'img' AS img
-        FROM (SELECT day, board FROM buscaminas_days ORDER BY day LIMIT ${LOADED_DAYS}) d, jsonb_array_elements(d.board->'rounds') r, jsonb_array_elements(r->'cards') c
+        FROM (SELECT day, board FROM buscaminas_days WHERE day <= ${LAST_LOADED}::date) d, jsonb_array_elements(d.board->'rounds') r, jsonb_array_elements(r->'cards') c
        ORDER BY c->>'id', d.day DESC)
     SELECT dealt.id, dealt.name, dealt.img, p.id::text AS pid, w.fame FROM dealt
       LEFT JOIN football_players p ON p.transfermarkt_id::text = dealt.id
@@ -311,16 +377,14 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   const out: MadeDay[] = [];
   for (const day of days) {
     // What can change until the day decides which claims are certain; most days share the answer.
-    const window = `${mayChange(today, day, TRANSFERS)}|${mayChange(today, day, FINALS)}`;
-    const claims = certain.get(window) ?? claimsOf(today, day, cards, asked, lists, links).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
+    const window = [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
+    const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
-    await breathe();
-    const made = minesweeperDay(day, claims, cards, shown, seedOf());
-    if (!made) break;
+    const made = await minesweeperDay(day, claims, cards, shown, seedOf());
+    if (!made) continue;
     shown.push(...made.rounds.map((r) => ({ day, key: r.prompt.en, cards: r.cards.map((c) => c.id) })));
     const { number, contentVersion, board, answers } = toDayRow(made);
     out.push({ day, number, contentVersion, content: board, apart: { answers } });
-    await breathe();
   }
   return out;
 }

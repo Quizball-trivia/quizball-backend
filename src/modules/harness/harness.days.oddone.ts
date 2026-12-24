@@ -1,4 +1,4 @@
-import { createHash, randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { datoFalsoCalendar } from '../dato-falso/dato-falso.days.js';
 import { dayCardsSchema, type DayCards } from '../dato-falso/dato-falso.rules.js';
@@ -6,16 +6,16 @@ import {
   DATO_FALSO_CONTENT_LOCK, DF_ORDER, dfCardSchema, dfPlayerKeys, type DfArt, type DfCard, type DfCategory, type DfDifficulty,
 } from '../room/games/dato-falso/dato-falso.rules.js';
 import {
-  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mentions, portraitUrl, rulesOut, TRANSFERS, type Career, withoutNamesakes,
+  careerOver, careers, clubCore, clubNames, countriesOf, countryOf, FINALS, LEAGUES, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes,
 } from './harness.days.careers.js';
 import {
-  answerSet, breathe, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
 // league he played in, or trophies): four true, one false.
 //
-//   true   the answer set lists it and his career page agrees;
+//   true   the answer set lists it and his career page agrees; a trophy only when he was still there at the end;
 //   false  his career rules it out, his page does not mention it either, and it is likely enough to make one think:
 //          a club of the footballers he played with, a trophy of a country he played in.
 //
@@ -103,7 +103,7 @@ export interface Universe {
 const BIG_COUNTRIES = new Set(LEAGUES.values());
 /** Pure: whether "never" is still true on the day it is played, when the card is made on `made`. */
 export const settledFor = (kind: Kind, career: Career, made: string, day: string): boolean =>
-  careerOver(career, made) || !mayChange(made, day, kind === 'trophies' ? FINALS : TRANSFERS);
+  (kind === 'trophies' ? careerOver(career, made) || !mayChange(made, day, FINALS) : !mayMove(career, made, day));
 
 /** Pure: a card about him, or null when no good one can be made. */
 export function cardAbout(person: Footballer, career: Career, kind: Kind, difficulty: DfDifficulty, made: string, day: string, u: Universe, avoid: ReadonlySet<string>, random: () => number): { card: DfCard; fake: string } | null {
@@ -121,7 +121,7 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
     for (const t of others) {
       // River Plate gives itself away beside four European clubs.
       if (t.country !== null && !BIG_COUNTRIES.has(t.country) && !at.has(t.country)) continue;
-      if (t.standing < FAKE_STANDING || avoid.has(t.key) || !rulesOut(career, t.refs) || mentions(career, t.names)) continue;
+      if (t.standing < FAKE_STANDING || avoid.has(t.key) || !rulesOut(career, t.refs) || mentions(career, t.names) || mayMove(career, made, day, t.country)) continue;
       const known = [...t.players].filter((p) => generation.has(p));
       if (known.length < FAKE_PEERS) continue;
       const together = known.filter((p) => agreed.some((a) => a.players.has(p))).length;
@@ -140,7 +140,7 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
   } else {
     if (career.honours.length === 0) return null;
     const page = (t: Topic) => career.honours.some((h) => TROPHIES[t.key]!.page.test(h));
-    agreed = his.filter(page);
+    agreed = his.filter((t) => wonThere(career, TROPHIES[t.key]!.page, TROPHIES[t.key]!.country));
     fakes = others.filter((t) => (t.country === null || at.has(t.country)) && !avoid.has(t.key) && rulesOut(career, t.refs) && !page(t) && !u.squads.get(t.key)?.has(person.id))
       .map((topic) => ({ topic, weight: 1 }));
   }
@@ -157,9 +157,9 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
   let left = random() * fakes.reduce((s, f) => s + f.weight, 0);
   const fake = fakes.find((f) => (left -= f.weight) <= 0)?.topic ?? fakes[0]!.topic;
   const options = [...four, fake].map((topic) => ({ topic, at: random() })).sort((a, b) => a.at - b.at).map((x) => x.topic);
-  const id = createHash('sha256').update([day, person.pid, kind, ...options.map((t) => t.key), fake.key].join('|')).digest('hex').slice(0, 16);
   const card = dfCardSchema.safeParse({
-    id: `df-${id}`, category: kind, difficulty, player: { id: person.id, name: career.name, portrait: portraitUrl(person.id) },
+    // Players see the id before they answer, and this code is public: nothing about the card may be worked out from it.
+    id: `df-${randomBytes(8).toString('hex')}`, category: kind, difficulty, player: { id: person.id, name: career.name, portrait: portraitUrl(person.id) },
     options: options.map((t) => t.option), fake: options.indexOf(fake),
     explain: revealLine(kind, options.filter((t) => t !== fake).map((t) => t.option.label), fake.option.label),
   });
@@ -168,18 +168,19 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
 }
 
 /** Pure: the ten cards of a day, or null when too few good ones are left. */
-export const pickCards = (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number): Picked | null =>
-  attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT)) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER));
+export const pickCards = async (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number): Promise<Picked | null> =>
+  (await attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT))) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER));
 
 /** An unlucky order of kinds can leave no card for the last places; another order may do. */
-function attempts<T>(most: number, make: (i: number) => T | null): T | null {
-  for (let i = 0; i < most; i += 1) { const made = make(i); if (made) return made; }
+async function attempts<T>(most: number, make: (i: number) => Promise<T | null>): Promise<T | null> {
+  for (let i = 0; i < most; i += 1) { const made = await make(i); if (made) return made; }
   return null;
 }
 
 interface Picked { cards: DayCards; shown: Shown[] }
-function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness): Picked | null {
+async function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness): Promise<Picked | null> {
   const random = seeded(seed);
+  const turn = pacer();
   const resting = new Map<string, number>();
   const nearest = (key: string, gap: number) => resting.set(key, Math.min(resting.get(key) ?? Infinity, gap));
   const before = new Set<string>();
@@ -212,6 +213,7 @@ function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<str
         const whos = [`id:${p.id}`, `id:${p.pid}`, `name:${name}`];
         if (taken.has(name) || !whos.every((w) => rested(w, rule.player) && rested(`${w}|${kind}`, rule.kind))) continue;
         const again = new Set(u.topics[kind].filter((t) => whos.some((w) => before.has(`${w}|${kind}|${t.key}`))).map((t) => t.key));
+        await turn();
         const c = cardAbout(p, career, kind, difficulty, today, day, u, new Set([...fakes, ...again]), random);
         if (c) { made = { ...c, pid: p.id, name }; break; }
       }
@@ -301,13 +303,14 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
   const some = free.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1)).map((x) => x.p.id);
   const careerOf = withoutNamesakes(await careers(tx, version, some), people, lists);
   const out: MadeDay[] = [];
+  const turn = pacer();
   for (const day of days) {
-    const made = pickCards(today, day, u, careerOf, shown, seedOf());
-    if (!made) break;
+    await turn();
+    const made = await pickCards(today, day, u, careerOf, shown, seedOf());
+    if (!made) continue;
     shown.push(...made.shown);
-    const contentVersion = (parseInt(createHash('sha256').update(JSON.stringify(made.cards)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;
-    out.push({ day, number: datoFalsoCalendar.dayNumber(day), contentVersion, content: made.cards });
-    await breathe();
+    // Players see the version too, so it is no hash of the answers.
+    out.push({ day, number: datoFalsoCalendar.dayNumber(day), contentVersion: randomInt(1, 0xffff_ffff), content: made.cards });
   }
   return out;
 }

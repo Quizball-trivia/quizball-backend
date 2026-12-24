@@ -3,7 +3,8 @@ import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
-import { answerSet, breathe, clues, daysApart, foldText, footballers, mergeClubs, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Text12 } from './harness.days.facts.js';
+import { clubNames, clubPages, mentions, type Spell } from './harness.days.careers.js';
+import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
 // for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
@@ -11,26 +12,31 @@ import { answerSet, breathe, clues, daysApart, foldText, footballers, mergeClubs
 //
 //   - only clubs the game already has a reviewed list for: at a club new to the game the answer set misses many
 //     footballers, and a right answer would be refused;
-//   - a pair needs four footballers people know, the best known of them well known. Only the answer set counts here:
-//     a reviewed list may hold someone who was at a club without playing for it;
+//   - a pair needs four footballers people know, the best known of them well known. Here a footballer counts only when
+//     his own career page has games for him at both clubs too: the answer set alone can hold a wrong one, and a reviewed
+//     list someone who was at a club without playing for it;
+//   - a pair is left out when a footballer people know is in the answer set at a club his page does not have: he would
+//     be typed, and we cannot tell what is right;
 //   - a pair that is (or ever was) a room pair is never a daily: a room reveal would hand out its answers;
 //   - a daily pair rests PAIR_REST_DAYS before it may come back, and new pairs go first;
 //   - in one day no club and none of the best answers comes twice; a club rests a day, a best answer a few.
 
 type Db = typeof sql;
 
-export const PAIR_REST_DAYS = 60;
+export const PAIR_REST_DAYS = 180;
 
 /** Footballers below this fame are accepted when typed but never make a pair good. */
 const KNOWN_FAME = 12;
+/** From this fame up a footballer on whom our two sources disagree spoils a pair. */
+const DISPUTED_FAME = 18;
 /** The fame the best known, the second and the third footballer of a pair need, all three together, and how many known ones. */
 const NEEDS = { first: 25, second: 18, third: 12, together: 65, known: 4 } as const;
 const CLUB_REST_DAYS = 2;
 const STAR_REST_DAYS = 5;
 const EXAMPLES = 6;
 
-/** `players`: the well-known footballers of the club, by their id in the footballer release. */
-export interface PairClub { key: string; label: Text12; crest: string; refs: string[]; players: Set<string> }
+/** `players`: the well-known footballers of the club, by their id in the footballer release. `disputed`: those his own page does not have there. */
+export interface PairClub { key: string; label: Text12; crest: string; refs: string[]; names: string[]; players: Set<string>; disputed: Set<string> }
 export interface StoredClub { key: string; label: unknown; crest: string }
 export interface PairOption { a: PairClub; b: PairClub; key: string; best: string[]; ease: number }
 export interface ShownPair { day: string; a: string; b: string; stars: string[] }
@@ -54,11 +60,27 @@ export function pairClubs(lists: readonly Clue[], stored: readonly StoredClub[])
   for (const same of mergeClubs(lists)) {
     const club = same.map((c) => known.get(foldText(refName(c.ref))) ?? known.get(foldText(c.label?.en ?? '-'))).find((c) => c !== undefined);
     if (!club) continue;
-    const at = out.get(club.key) ?? { key: club.key, label: text12(club.label)!, crest: club.crest, refs: [], players: new Set<string>() };
+    const at = out.get(club.key) ?? { key: club.key, label: text12(club.label)!, crest: club.crest, refs: [], names: [], players: new Set<string>(), disputed: new Set<string>() };
     for (const c of same) { at.refs.push(c.ref); for (const p of c.players) at.players.add(p); }
+    at.names = clubNames([at.label.en, ...at.refs.map((r) => refName(r).replaceAll('-', ' ')), ...same.flatMap((c) => (c.label ? [c.label.en] : [])), ...at.names]);
     out.set(club.key, at);
   }
   return [...out.values()].sort((x, y) => (x.key < y.key ? -1 : 1));
+}
+
+/** Pure: the clubs with only the footballers whose own page has games for them there. `pages`: their stays, by the same ids. */
+export function onTheirPages(clubs: readonly PairClub[], pages: ReadonlyMap<string, readonly Spell[]>, fame: ReadonlyMap<string, number>): PairClub[] {
+  return clubs.map((club) => {
+    const players = new Set<string>();
+    const disputed = new Set<string>();
+    for (const p of club.players) {
+      const spells = pages.get(p);
+      if (!spells) continue;
+      if (mentions({ spells: [...spells] }, club.names, true)) players.add(p);
+      else if ((fame.get(p) ?? 0) >= DISPUTED_FAME && !mentions({ spells: [...spells] }, club.names)) disputed.add(p);
+    }
+    return { ...club, players, disputed };
+  });
 }
 
 /** Pure: every pair good enough for a day, easiest first. `fame`: of the footballers in the clubs' lists. */
@@ -69,6 +91,7 @@ export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string
     if (both < NEEDS.known) continue;
     const [i, j] = at.split('|').map(Number) as [number, number];
     const [a, b] = [clubs[i]!, clubs[j]!];
+    if ([...a.disputed].some((p) => b.players.has(p) || b.disputed.has(p)) || [...b.disputed].some((p) => a.players.has(p))) continue;
     const best = [...a.players].filter((p) => b.players.has(p)).sort((x, y) => (fame.get(y) ?? 0) - (fame.get(x) ?? 0) || (x < y ? -1 : 1));
     const [f1, f2, f3] = best.slice(0, 3).map((p) => fame.get(p) ?? 0) as [number, number, number];
     if (f1 < NEEDS.first || f2 < NEEDS.second || f3 < NEEDS.third || f1 + f2 + f3 < NEEDS.together) continue;
@@ -190,16 +213,22 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   const pidOf = new Map(people.map((p) => [p.id, p.pid]));
   const idOf = new Map(people.map((p) => [p.pid, p.id]));
   const fame = new Map(people.map((p) => [p.pid, p.fame]));
-  const clubs = pairClubs((await clues(tx, version, ['club'], people)).map((c) => ({ ...c, players: new Set([...c.players].map((id) => pidOf.get(id)!)) })), stored);
+  const listed = pairClubs((await clues(tx, version, ['club'], people)).map((c) => ({ ...c, players: new Set([...c.players].map((id) => pidOf.get(id)!)) })), stored);
+  const clubsOf = new Map<string, number>();
+  for (const c of listed) for (const p of c.players) clubsOf.set(p, (clubsOf.get(p) ?? 0) + 1);
+  const pages = await clubPages(tx, [...clubsOf].flatMap(([pid, n]) => (n >= 2 ? [idOf.get(pid)!] : [])));
+  const clubs = onTheirPages(listed, new Map([...pages].map(([id, spells]) => [pidOf.get(id)!, spells])), fame);
+  const turn = pacer();
+  await turn();
   const options = pairOptions(clubs, fame).filter((o) => !avoid.has(o.key));
   const chosen: Array<{ day: string; picked: PairOption[]; seed: number }> = [];
   for (const day of days) {
     const seed = seedOf();
     const picked = pickPairs(day, options, shown, rooms, seed);
-    if (!picked) break;
+    await turn();
+    if (!picked) continue;
     chosen.push({ day, picked, seed });
     for (const o of picked) shown.push({ day, a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2) });
-    await breathe();
   }
   if (chosen.length === 0) return [];
 
@@ -208,16 +237,25 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   const inPlay = [...new Map(chosen.flatMap((c) => c.picked).flatMap((o) => [o.a, o.b]).map((c) => [c.key, c])).values()];
   const keyOf = new Map(inPlay.flatMap((c) => c.refs.map((ref) => [ref, c.key] as const)));
   const at = new Map(inPlay.map((c) => [c.key, new Set(c.players)]));
+  // A typed name is read as a record of the release, and that is most often `wd:` and his Wikidata id.
   for (const r of await tx<Array<{ ref: string; players: string[] }>>`
-    SELECT d.entity_ref AS ref, array_agg(cp.football_player_id::text) AS players
-      FROM football_grid_criterion_definitions d JOIN football_grid_criterion_players cp ON cp.definition_id = d.id AND cp.judge_version_id = ${version}
-     WHERE d.family = 'club' AND d.entity_ref = ANY(${tx.array([...keyOf.keys()])}::text[]) GROUP BY 1`) {
+    WITH there AS MATERIALIZED (
+      SELECT d.entity_ref AS ref, cp.football_player_id AS id
+        FROM football_grid_criterion_definitions d JOIN football_grid_criterion_players cp ON cp.definition_id = d.id AND cp.judge_version_id = ${version}
+       WHERE d.family = 'club' AND d.entity_ref = ANY(${tx.array([...keyOf.keys()])}::text[]))
+    SELECT there.ref, array_agg(coalesce(w.pid, there.id::text)) AS players
+      FROM there LEFT JOIN football_players p ON p.id = there.id AND p.wikidata_id IS NOT NULL
+      LEFT JOIN wordgame_players w ON w.release_id = ${release} AND w.pid = 'wd:' || p.wikidata_id GROUP BY 1`) {
     for (const id of r.players) at.get(keyOf.get(r.ref)!)!.add(pidOf.get(id) ?? id);
   }
   const lists = await reviewed(tx, release, [...at.keys()]);
   const also = inPlay.flatMap((club) => (lists.get(club.key) ?? []).filter((pid) => !at.get(club.key)!.has(pid)).map((pid) => ({ club, pid, id: idOf.get(pid) ?? pid })));
   const never = await ruledOutLinks(tx, also.flatMap(({ club, id }) => club.refs.map((ref) => ({ id, ref }))));
-  for (const { club, pid, id } of also) if (!club.refs.some((ref) => never.has(`${id}|${ref}`))) at.get(club.key)!.add(pid);
+  const careersOf = await clubPages(tx, [...new Set(also.map((x) => x.id))].filter((id) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id)));
+  for (const { club, pid, id } of also) {
+    const spells = careersOf.get(id);
+    if (!club.refs.some((ref) => never.has(`${id}|${ref}`)) && (!spells || mentions({ spells }, club.names))) at.get(club.key)!.add(pid);
+  }
 
   const both = new Map(chosen.flatMap((c) => c.picked).map((o) => [o.key, [...at.get(o.a.key)!].filter((p) => at.get(o.b.key)!.has(p))]));
   const typed = new Map((await tx<Array<{ pid: string; fame: number }>>`

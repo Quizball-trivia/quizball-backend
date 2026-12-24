@@ -3172,7 +3172,8 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     `).rejects.toThrow(/append-only/);
   });
 
-  it('lets every background poll of open matches use an index instead of reading the whole table', async () => {
+  it('lets every background poll of open matches use an index instead of reading the whole table', async (context) => {
+    if (!hasRuntimeDb(context)) return;
     const polls: Array<[string, string]> = [
       ['football_grid_matches_open_deadline_idx', `SELECT match_id FROM football_grid_matches
         WHERE phase <> 'terminal' AND phase_deadline_at <= clock_timestamp() ORDER BY phase_deadline_at, match_id LIMIT 100`],

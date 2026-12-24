@@ -199,7 +199,8 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
 
     it('knows which puzzle of a stored day the team called bad', async () => {
       await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES
-        ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1'), ('shared-player', 'days', '2027-03-02:3', 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1')`;
+        ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', ${`${u.clubs[4]!.name} and ${u.clubs[5]!.name}`}, '[]', '{}', '', 'Tester', 'm1'), ('shared-player', 'days', '2027-03-02:3', 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1'),
+        ('shared-player', 'days', '2027-03-02:5', 'bad', '{}', '', 'Two clubs that stood there before', '[]', '{}', '', 'Tester', 'm1')`;
       const { make, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
       expect([...make!.avoid]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
       expect(store).toEqual([]);

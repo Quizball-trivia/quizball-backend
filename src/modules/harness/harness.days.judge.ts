@@ -88,6 +88,12 @@ async function openReading(tx: Db, game: string): Promise<Reading | null> {
   return row ?? null;
 }
 
+/** Pure: whether a puzzle's text is the one HQ showed under this title: all its words are there. */
+export function isAbout(title: string, text: string): boolean {
+  const words = title.replace(/ \((easy|medium|hard)\)$/, '').split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && w !== 'and');
+  return words.every((w) => text.includes(w));
+}
+
 /** What was turned down lately: by the judge, and by the team (Bad on a stored day in HQ), which counts for as long as the mark stands. */
 export async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise<Set<string>> {
   const rows = await tx<Array<{ key: string; doubt: string; reasons: string[]; fresh: boolean }>>`
@@ -98,18 +104,19 @@ export async function turnedDown(tx: Db, game: string, maker: DayMaker): Promise
   const onlyDealt = (reasons: string[]) => reasons.length > 0 && reasons.every((x) => maker.dealt?.includes(x));
   const weak = (r: { reasons: string[] }) => r.reasons.length > 0 && !onlyDealt(r.reasons);
   const out = new Set(rows.filter((r) => (!r.doubt ? !onlyDealt(r.reasons) : r.doubt !== NOT_READ && (r.fresh || weak(r)))).map((r) => r.key));
-  const marked = await tx<Array<{ id: string }>>`
-    SELECT DISTINCT item_id AS id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND mark = 'bad' AND item_id ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]+$' ORDER BY 1 DESC LIMIT 500`;
+  const marked = await tx<Array<{ id: string; title: string }>>`
+    SELECT DISTINCT item_id AS id, title FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND mark = 'bad' AND item_id ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]+$' ORDER BY 1 DESC LIMIT 500`;
   if (marked.length === 0) return out;
   const days = [...new Set(marked.map((m) => m.id.slice(0, 10)))];
   const stored = await tx.unsafe<Array<{ day: string; content: object; apart: Record<string, object> | null }>>(
     `SELECT day::text AS day, ${maker.column} AS content, ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart FROM public.${maker.table} WHERE day = ANY($1::date[])`, [days]);
   const items = await maker.items(tx, stored.map((s) => ({ day: s.day, content: s.content, ...(s.apart ? { apart: s.apart } : {}) })));
   const at = new Map(stored.map((s, i) => [s.day, items[i]!]));
-  for (const { id } of marked) {
+  for (const { id, title } of marked) {
     const day = at.get(id.slice(0, 10));
     const item = day?.[day.length === 1 ? 0 : Number(id.slice(11))];
-    if (item) out.add(item.key);
+    // Another puzzle may stand there since: what the person read has to be this one.
+    if (item && isAbout(title, item.text)) out.add(item.key);
   }
   return out;
 }

@@ -7,8 +7,8 @@
 INSERT INTO harness.policies (key, value, note) VALUES
   ('classic.kick_off.on', 'false', 'The question agents write what Kick Off is short of, instead of what the old ranked game showed most.'),
   ('classic.kick_off.target', '120', 'Kick Off: four-option questions every category should have.'),
-  ('classic.kick_off.per_day', '60', 'Kick Off: new questions the agents may write in one day (Georgian days). Past it nothing is short until tomorrow.'),
-  ('classic.kick_off.next', '[]', 'Kick Off: slugs of bank categories that should get in. They are filled to 60, the number a category needs to open.')
+  ('classic.kick_off.per_day', '60', 'Kick Off: new questions the agents may write in one day (Georgian days).'),
+  ('classic.kick_off.next', '[]', 'Kick Off: slugs of bank categories to prepare. They are filled to 60; a person then loads them into the game.')
 ON CONFLICT (key) DO NOTHING;
 
 -- The old rule, word for word as it was (20261125160000).
@@ -65,6 +65,8 @@ AS $$
 $$;
 
 -- Kick Off's own shelves: what players can get there now, what is good enough and waits to get in, what is being made.
+-- `shortage` is what may be ordered now, not the whole gap (that is needed - pool - in_pipeline): the day's number is
+-- shared out, boosted categories first, then the emptiest.
 CREATE OR REPLACE FUNCTION harness.kick_off_health(p_target integer, p_per_day integer, p_next text[])
 RETURNS TABLE (
   category_id uuid, slug text, views_30d bigint, pool bigint, in_pipeline bigint, needed bigint, shortage bigint,
@@ -74,38 +76,47 @@ LANGUAGE sql
 STABLE
 SET search_path = public, harness, pg_temp
 AS $$
-  WITH live AS (
-    SELECT (rp.payload->'category'->>'id')::uuid AS category_id, rp.difficulty
+  WITH shelf AS (
+    -- Not live yet: one the daily check is still to answer for (content_pending).
+    SELECT (rp.payload->'category'->>'id')::uuid AS category_id, rp.difficulty, rp.enabled AS live
       FROM public.room_pool rp
-     WHERE rp.game = 'zone_match' AND rp.enabled AND rp.tags @> ARRAY['mcq']::text[]
+     WHERE rp.game = 'zone_match' AND rp.tags @> ARRAY['mcq']::text[]
+       AND (rp.enabled OR EXISTS (SELECT 1 FROM public.content_pending w WHERE w.game = rp.game AND w.item_id = rp.item_id))
        AND rp.payload->'category'->>'id' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
   ), wanted AS (
-    SELECT DISTINCT l.category_id, p_target AS n FROM live l
+    SELECT DISTINCT s.category_id, p_target AS n FROM shelf s WHERE s.live
     UNION ALL
-    -- Being prepared: 60 is what Kick Off needs to open a category.
     SELECT c.id, least(p_target, 60) FROM public.categories c
-     WHERE c.slug = ANY(p_next) AND NOT EXISTS (SELECT 1 FROM live l WHERE l.category_id = c.id)
-  ), made AS (
-    -- Written by the agents under the editors' rules, or called good by the quality judge.
-    SELECT q.id, q.category_id, q.difficulty
-      FROM public.questions q
-     WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.category_id IN (SELECT w.category_id FROM wanted w)
-       AND (EXISTS (SELECT 1 FROM harness.items i JOIN harness.contracts k ON k.mode = i.mode AND k.version = i.contract_version AND k.body @> '{"bar": 1}'::jsonb
-                     WHERE i.question_id = q.id AND i.stage = 'live')
-         OR EXISTS (SELECT 1 FROM public.content_quality j WHERE j.game = 'zone_match' AND j.verdict = 'good'
-                     AND j.item_id = 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16)))
+     WHERE c.slug = ANY(p_next) AND NOT EXISTS (SELECT 1 FROM shelf s WHERE s.live AND s.category_id = c.id)
+  ), bank AS (
+    -- What a ranked game may ask at all (rankedBankSql in room.repo.ts).
+    SELECT q.id, q.category_id, q.difficulty, 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16) AS item_id
+      FROM public.questions q JOIN public.question_payloads qp ON qp.question_id = q.id
+     WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible
+       AND NOT (qp.payload ? 'image') AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
+       AND q.category_id IN (SELECT w.category_id FROM wanted w)
+  ), ruled AS MATERIALIZED (
+    SELECT DISTINCT i.question_id FROM harness.items i
+      JOIN harness.contracts k ON k.mode = i.mode AND k.version = i.contract_version AND k.body @> '{"bar": 1}'::jsonb
+     WHERE i.stage = 'live' AND i.question_id IS NOT NULL
+  ), judged AS MATERIALIZED (
+    SELECT j.item_id, j.verdict FROM public.content_quality j WHERE j.game = 'zone_match'
+  ), out_of_it AS MATERIALIZED (
+    -- In the game already; or turned down by a checker, or asked by the daily check before: it will not get in.
+    SELECT rp.item_id FROM public.room_pool rp WHERE rp.game = 'zone_match'
+    UNION
+    SELECT k.item_id FROM public.content_checks k WHERE k.game = 'zone_match' AND (k.checker IN ('codex', 'claude') OR k.verdict NOT IN ('ok', 'unsure'))
   ), waiting AS (
-    SELECT m.category_id, m.difficulty FROM made m
-     WHERE NOT EXISTS (SELECT 1 FROM public.room_pool rp WHERE rp.game = 'zone_match' AND rp.item_id = 'zq-' || left(encode(sha256(convert_to(m.id::text, 'UTF8')), 'hex'), 16))
-       -- Turned down by a checker: it will not get in.
-       AND NOT EXISTS (SELECT 1 FROM public.content_checks k WHERE k.game = 'zone_match' AND k.verdict NOT IN ('ok', 'unsure')
-                        AND k.item_id = 'zq-' || left(encode(sha256(convert_to(m.id::text, 'UTF8')), 'hex'), 16))
+    -- Called good by the quality judge, or written under the editors' rules and not judged otherwise.
+    SELECT b.category_id, b.difficulty FROM bank b
+      LEFT JOIN judged j ON j.item_id = b.item_id LEFT JOIN ruled r ON r.question_id = b.id LEFT JOIN out_of_it x ON x.item_id = b.item_id
+     WHERE x.item_id IS NULL AND coalesce(j.verdict = 'good', r.question_id IS NOT NULL)
   ), pool AS (
     SELECT s.category_id, count(*) AS n,
            count(*) FILTER (WHERE s.difficulty = 'easy') AS e,
            count(*) FILTER (WHERE s.difficulty = 'medium') AS m,
            count(*) FILTER (WHERE s.difficulty = 'hard') AS h
-      FROM (SELECT * FROM live UNION ALL SELECT * FROM waiting) s GROUP BY 1
+      FROM (SELECT f.category_id, f.difficulty FROM shelf f UNION ALL SELECT * FROM waiting) s GROUP BY 1
   ), pipe AS (
     SELECT i.category_id, count(*) AS n,
            count(*) FILTER (WHERE i.difficulty = 'easy') AS e,
@@ -119,31 +130,64 @@ AS $$
        AND NOT (i.released_at IS NOT NULL AND i.question_id IS NULL)
      GROUP BY 1
   ), ordered AS (
-    SELECT b.category_id, sum(b.count) AS n FROM harness.briefs b WHERE b.mode = 'classic' AND b.status = 'open' GROUP BY 1
-  ), today AS (
-    -- Ordered and not written yet counts too, or one check could order far past the day's number.
-    SELECT p_per_day - (SELECT count(*) FROM harness.items i WHERE i.mode = 'classic'
-               AND i.created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi')
-         - (SELECT coalesce(sum(o.n), 0) FROM ordered o) AS remaining
+    SELECT b.category_id, sum(b.count) AS n, count(*) AS briefs FROM harness.briefs b WHERE b.mode = 'classic' AND b.status = 'open' GROUP BY 1
+  ), failed AS (
+    -- A category whose questions keep failing steps back, or it would take every day's number for nothing.
+    SELECT i.category_id, count(*) AS n FROM harness.items i
+     WHERE i.mode = 'classic' AND i.stage IN ('rejected', 'escalated') AND i.created_at > now() - interval '7 days' GROUP BY 1
+  ), orders AS (
+    SELECT greatest(1, coalesce((SELECT (p.value #>> '{}')::int FROM harness.policies p WHERE p.key = 'classic.brief_size' AND jsonb_typeof(p.value) = 'number'), 10)) AS size,
+           greatest(1, coalesce((SELECT (p.value #>> '{}')::int FROM harness.policies p WHERE p.key = 'classic.max_open_briefs_per_category' AND jsonb_typeof(p.value) = 'number'), 2)) AS briefs,
+           -- Without the editors' rules in the active contract nothing they write could get in: order nothing.
+           CASE WHEN EXISTS (SELECT 1 FROM harness.contracts k WHERE k.mode = 'classic' AND k.active AND k.body @> '{"bar": 1}'::jsonb)
+             -- Ordered and not written yet counts too.
+             THEN p_per_day - (SELECT count(*) FROM harness.items i WHERE i.mode = 'classic'
+                    AND i.created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi')
+                  - (SELECT coalesce(sum(o.n), 0) FROM ordered o)
+             ELSE 0 END AS remaining
   ), rows AS (
-    SELECT c.id, c.slug, w.n AS needed, coalesce(p.n, 0) AS pool, coalesce(x.n, 0) AS pipe,
-           greatest(w.n - coalesce(p.n, 0) - coalesce(x.n, 0), 0) AS short,
-           -- The emptiest first. What is ordered already counts as filled here, so the turn goes on to the next one.
-           row_number() OVER (ORDER BY w.n - coalesce(p.n, 0) - coalesce(x.n, 0) - coalesce(o.n, 0) DESC, md5(c.id::text || current_date::text)) AS turn,
+    SELECT c.id, c.slug, w.n AS needed, coalesce(p.n, 0) AS pool, coalesce(x.n, 0) AS pipe, coalesce(o.n, 0) AS ordered,
+           w.n - coalesce(p.n, 0) - coalesce(x.n, 0) - coalesce(o.n, 0) AS gap,
+           CASE WHEN coalesce(o.briefs, 0) >= (SELECT r.briefs FROM orders r) THEN 0 ELSE (SELECT r.size * r.briefs FROM orders r) - coalesce(o.n, 0) END AS room,
+           coalesce(t.priority, 'normal') AS priority, coalesce(f.n, 0) AS failed,
            coalesce(p.e, 0) AS pe, coalesce(p.m, 0) AS pm, coalesce(p.h, 0) AS ph, coalesce(x.e, 0) AS xe, coalesce(x.m, 0) AS xm, coalesce(x.h, 0) AS xh
       FROM wanted w
       JOIN public.categories c ON c.id = w.category_id AND c.is_active
       LEFT JOIN pool p ON p.category_id = w.category_id
       LEFT JOIN pipe x ON x.category_id = w.category_id
       LEFT JOIN ordered o ON o.category_id = w.category_id
+      LEFT JOIN failed f ON f.category_id = w.category_id
+      LEFT JOIN harness.steering t ON t.category_id = w.category_id
+  ), wants AS (
+    SELECT r.*, CASE WHEN r.priority = 'hold' THEN 0 ELSE greatest(0, least(r.gap, r.room)) END AS want,
+           row_number() OVER (ORDER BY (r.priority = 'boost') DESC, r.gap - r.failed DESC, md5(r.id::text || (now() AT TIME ZONE 'Asia/Tbilisi')::date::text)) AS turn
+      FROM rows r
+  ), shared AS (
+    SELECT v.*, greatest(0, least(v.want, (SELECT r.remaining FROM orders r) - coalesce(sum(v.want) OVER (ORDER BY v.turn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))) AS share FROM wants v
   )
-  SELECT r.id, r.slug, 0::bigint, r.pool, r.pipe, r.needed::bigint,
-         -- A category gets two orders of ten at a time: only as many are short as the rest of the day can fill.
-         CASE WHEN r.turn <= ceil((SELECT t.remaining FROM today t) / 20.0) THEN r.short ELSE 0 END::bigint,
-         r.pe, r.pm, r.ph, r.xe, r.xm, r.xh
-    FROM rows r
-   ORDER BY 7 DESC, r.turn;
+  -- The worker takes what is ordered off again, so that is added back.
+  SELECT s.id, s.slug, 0::bigint, s.pool, s.pipe, s.needed::bigint, CASE WHEN s.share > 0 THEN s.ordered + s.share ELSE 0 END::bigint,
+         s.pe, s.pm, s.ph, s.xe, s.xm, s.xh
+    FROM shared s
+   ORDER BY 7 DESC, s.turn;
 $$;
+
+-- An item's id becomes its question's id, and a quarter of all ids (md5 from 0 to 3) belongs to the practice games:
+-- those questions never enter a ranked one (rankedBankSql). While the agents write for Kick Off they draw only the others.
+CREATE OR REPLACE FUNCTION harness.new_item_id() RETURNS uuid
+LANGUAGE plpgsql VOLATILE
+SET search_path = harness, pg_temp
+AS $$
+DECLARE
+  v uuid := gen_random_uuid();
+BEGIN
+  IF EXISTS (SELECT 1 FROM harness.policies p WHERE p.key = 'classic.kick_off.on' AND p.value = 'true'::jsonb) THEN
+    WHILE left(md5(v::text), 1) IN ('0', '1', '2', '3') LOOP v := gen_random_uuid(); END LOOP;
+  END IF;
+  RETURN v;
+END;
+$$;
+ALTER TABLE harness.items ALTER COLUMN id SET DEFAULT harness.new_item_id();
 
 CREATE OR REPLACE FUNCTION harness.classic_health(p_cap integer DEFAULT 100)
 RETURNS TABLE (
@@ -169,10 +213,10 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id() FROM PUBLIC;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer) TO service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.ranked_health(integer), harness.kick_off_health(integer, integer, text[]), harness.classic_health(integer), harness.new_item_id() TO service_role';
   END IF;
 END $$;

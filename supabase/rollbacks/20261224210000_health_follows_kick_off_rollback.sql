@@ -51,6 +51,8 @@ AS $$
     LEFT JOIN pipe x ON x.category_id = v.category_id
    ORDER BY 7 DESC, 3 DESC;
 $$;
+ALTER TABLE harness.items ALTER COLUMN id SET DEFAULT gen_random_uuid();
+DROP FUNCTION IF EXISTS harness.new_item_id();
 DROP FUNCTION IF EXISTS harness.kick_off_health(integer, integer, text[]);
 DROP FUNCTION IF EXISTS harness.ranked_health(integer);
 DELETE FROM harness.policies WHERE key IN ('classic.kick_off.on', 'classic.kick_off.target', 'classic.kick_off.per_day', 'classic.kick_off.next');

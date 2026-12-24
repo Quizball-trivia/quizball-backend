@@ -20,6 +20,9 @@ export interface HarnessSettingsRow {
   updated_at: Date | string;
 }
 
+/** Pure: how many questions a category lacks. The health row's own shortage is what may be ordered now. */
+export const missing = (h: { needed: unknown; pool: unknown; in_pipeline: unknown }): number => Math.max(0, Number(h.needed) - Number(h.pool) - Number(h.in_pipeline));
+
 export const harnessRepo = {
   async settings(): Promise<HarnessSettingsRow> {
     const [row] = await sql<HarnessSettingsRow[]>`SELECT paused, paused_reason, max_concurrent_runs, daily_run_limit, updated_at FROM harness.settings WHERE id`;
@@ -91,6 +94,12 @@ export const harnessRepo = {
     const [row] = await sql<Array<{ cap: number | null }>>`
       SELECT (body -> 'ranked' ->> 'view_cap_30d')::integer AS cap FROM harness.contracts WHERE mode = 'classic' AND active`;
     return row?.cap ?? 100;
+  },
+
+  /** Whether questions are written under the editors' rules now: only those may enter Kick Off unjudged. */
+  async classicBar(): Promise<boolean> {
+    const [row] = await sql<Array<{ bar: boolean }>>`SELECT body @> '{"bar": 1}'::jsonb AS bar FROM harness.contracts WHERE mode = 'classic' AND active`;
+    return row?.bar ?? false;
   },
 
   async stageCounts() {

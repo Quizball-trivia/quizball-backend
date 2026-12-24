@@ -42,6 +42,8 @@ describe('Tic Tac Toe name search', () => {
     const rows = (...names: string[]) => names.map((nameEn, i) => ({ id: `${nameEn}${i}`, nameEn }));
     const names = (list: Array<{ nameEn: string }>) => list.map((row) => row.nameEn);
     expect(names(fillSuggestions(rows('Ivo Quill'), rows('Ívo Quill', 'Ivor Marsh')))).toEqual(['Ivo Quill', 'Ivor Marsh']);
+    // The same footballer under another name.
+    expect(fillSuggestions([{ id: '1', nameEn: 'Ivo Quill' }], [{ id: '1', nameEn: 'Ivo Anders Quill' }])).toEqual([{ id: '1', nameEn: 'Ivo Quill' }]);
     expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E'), rows('F', 'G')))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
     expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E', 'F'), rows('G')))).toHaveLength(6);
   });

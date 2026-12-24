@@ -28,7 +28,7 @@ let building: { releaseKey: string; index: Promise<GridSuggestIndex> } | null = 
 
 /** The little-known footballers of the answers in use. An answer list never changes, so each is read once per process. */
 const LITTLE_KNOWN_PAGE = 5_000;
-let littleKnown: { versionId: string; index: GridSuggestIndex } | null = null;
+let littleKnown: { versionId: string | null; index: GridSuggestIndex } | null = null;
 let littleKnownLoading: Promise<void> | null = null;
 
 // One payload per release, refreshed before expiry: the roster only changes when a
@@ -182,9 +182,9 @@ function refreshLittleKnown(): Promise<void> {
   if (littleKnownLoading) return littleKnownLoading;
   littleKnownLoading = (async () => {
     const versionId = await footballGridEligibilityRepo.getActiveVersion();
-    if (!versionId || littleKnown?.versionId === versionId) return;
+    if (littleKnown?.versionId === versionId) return;
     const players: FootballGridTypeaheadPlayer[] = [];
-    for (let after: string | null = null; ;) {
+    for (let after: string | null = null; versionId !== null;) {
       const page = await footballGridEligibilityRepo.getLittleKnownPage(versionId, after, LITTLE_KNOWN_PAGE);
       for (const player of page) players.push(player);
       if (page.length < LITTLE_KNOWN_PAGE) break;
@@ -253,8 +253,9 @@ export const footballGridTypeaheadController = {
     if (!names) throw new AppError('Suggestions are unavailable right now', 503);
     const known = names.index.search(q, locale);
     const short = known.length < GRID_SUGGEST_LIMIT;
-    // An answer given before the little-known names are there is not the last word: no cache may keep it.
-    res.setHeader('Cache-Control', names.current && (!short || littleKnown) ? 'public, max-age=600' : 'no-store');
-    res.json({ items: short && littleKnown ? fillSuggestions(known, littleKnown.index.search(q, locale)) : known });
+    // An answer given while the little-known names are read is not the last word: no cache may keep it.
+    res.setHeader('Cache-Control', names.current && (!short || (littleKnown && !littleKnownLoading)) ? 'public, max-age=600' : 'no-store');
+    // Twice as many are asked for: some of them may be shown already.
+    res.json({ items: short && littleKnown ? fillSuggestions(known, littleKnown.index.search(q, locale, 2 * GRID_SUGGEST_LIMIT)) : known });
   },
 };

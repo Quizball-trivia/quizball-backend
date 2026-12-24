@@ -8,6 +8,7 @@ export const NEW_FOR = '48 hours';
 const MAX_SESSION_BATCHES = 1_000;
 const MAX_SESSION_STEPS = 5_000;
 export const MAX_SESSION_PROBLEMS = 200;
+export const MAX_ALERT_CRASHES = 50;
 
 type Filters = Pick<OverviewQuery, 'platform' | 'version' | 'includeTest'>;
 
@@ -265,6 +266,6 @@ export const appHealthRepo = {
           SELECT kind, name, message, screen, app_version FROM analytics.app_problems
            WHERE fingerprint = r.fingerprint AND fatal AND NOT test ORDER BY happened_at DESC LIMIT 1) p
        WHERE r.n = 3 AND r.at >= now() - interval '24 hours'
-       ORDER BY r.players DESC LIMIT 20`;
+       ORDER BY r.players DESC LIMIT ${MAX_ALERT_CRASHES}`;
   },
 };

@@ -55,6 +55,8 @@ export interface RankResult {
   provisional?: boolean;
   guestCoins?: number;
   bands?: Array<{ tier: string; minRp: number }>;
+  /** Everybody's change at a table of more than two (Auction), best place first. */
+  table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
 }
 
 /**
@@ -143,6 +145,12 @@ export const rankService = {
     const live = receiptPlaced ? null : await placementNow(userId, change, matchId).catch(() => undefined);
     if (live === undefined) return { ...base, state: 'pending' };
     const placed = receiptPlaced || live?.placed === true;
+    // A table of more than two (Auction): what it did to everybody, as each of them reads it. A computer player's receipt
+    // is like anybody's; a rank still hidden behind placement games stays hidden, only the change is told.
+    const table = change.place ? (await rankRepo.tableChanges(source, matchId).catch(() => [])).map((row) => {
+      const shown = row.placement_game_no === null || row.placement_game_no >= PLACEMENT_GAMES;
+      return { userId: row.seat_user_id, place: row.place ?? 0, deltaRp: row.delta_rp, ...(shown ? { rp: row.new_rp, tier: tierOf(change.game_key, row.new_rp) } : {}) };
+    }) : [];
     const rp = live?.placed ? live.rp : change.new_rp;
     return {
       ...base, state: 'settled', result: change.result, forfeit: change.forfeit, placed, ...(change.place ? { place: change.place } : {}),
@@ -151,6 +159,7 @@ export const rankService = {
       ...(placed ? { rp, tier: tierOf(change.game_key, rp), bands: tierBands(change.game_key) } : {}),
       // The change is shown after every rated match, as it was before it; the tier before only once there was one.
       deltaRp: change.delta_rp,
+      ...(table.length > 0 ? { table } : {}),
       ...(wasPlaced ? { previousTier: tierOf(change.game_key, change.old_rp) } : {}),
       coins: change.coins,
       // Why no coins when there are none: the day's limit (rank still counts), too little of the match played, a walk-out.

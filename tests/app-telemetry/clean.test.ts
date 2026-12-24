@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { safeField, safeStack, safeText, screenName, scrubSecrets } from '../../src/modules/app-telemetry/app-telemetry.clean.js';
+import { safeField, safeStack, safeText, screenName } from '../../src/modules/app-telemetry/app-telemetry.clean.js';
 import { telemetrySchema } from '../../src/modules/app-telemetry/app-telemetry.schemas.js';
 import { batch, phone, problem } from './fixtures.js';
 
@@ -18,6 +18,18 @@ describe('safeText', () => {
     [`key ${MIXED} rest`, 'key <token> rest'],
     [`hash ${'0a'.repeat(20)}`, 'hash <token>'],
     ['{"code":"482913","x":1}', '{"code":"<token>","x":1}'],
+    ['Invalid OTP 482913', 'Invalid OTP <token>'],
+    ['Your verification code is 482913', 'Your verification code is <token>'],
+    ['Wrong PIN 4821', 'Wrong PIN <token>'],
+    ['["otp","482913"]', '["otp","<token>"]'],
+    ['{"name":"code","value":"482913"}', '{"name":"code","value":"<token>"}'],
+    ['482913 is your code', '<token> is your code'],
+    ['код: 482913', 'код: <token>'],
+    ['postgres://zed:zorb@moon.test:5432/db', 'postgres://moon.test:5432/db'],
+    ['key AKIAIOSFODNN7ZORBLAX rest', 'key <token> rest'],
+    ['header Basic em9yYjptb29uc3Rhcg== refused', 'header Basic <token> refused'],
+    ['+1.555.123.4567 or +33.6.12.34.56.78 or 06.12.34.56.78 or 599.12.34.56', '<phone> or <phone> or <phone> or <phone>'],
+    ['06 12 34 56 78 or (11) 91234-5678 or 55 1234 5678', '<phone> or <phone> or <phone>'],
     ['host 192.168.1.40:8081 or 10.0.0.7.', 'host <ip>:8081 or <ip>.'],
     ['from 2001:db8::8a2e:370:7334, ::1 and fe80:0:0:0:1:2:3:4', 'from <ip>, <ip> and <ip>'],
     ['from ab:cd:ef:ab:cd:ef:ab:cd', 'from <ip>'],
@@ -42,17 +54,24 @@ describe('safeText', () => {
     'contraseña: zorb', 'contrase%C3%B1a=zorb', 'senha: zorb', 'пароль: zorb', 'Passwort: zorb', 'mot de passe : zorb', 'şifre: zorb', 'parola: zorb', 'kata sandi: zorb', 'პაროლი: zorb', 'κωδικός: zorb', 'كلمة المرور: zorb',
     '{"set-cookie":["a=zorb; Path=/","b=zorb; Path=/"]}', '{"access_token":["zorb","zorb"]}', '[["password","zorb"]]', '{"name":"apikey","value":"zorb"}',
     '[{"code":"invalid_type","received":"zorb","path":["password"],"message":"Bad"}]', '[{\n  "received": "zorb",\n  "path": ["password"]\n}]', '"zorb99" is a bad password', 'zorb99 is a bad password',
+    '"zorb" is not a valid password', "The value 'zorb' provided for password is invalid", '“zorb” is not a valid password', 'c0rrect!zorb is not a valid password', '"zorb moon" is not a token',
+    'Invalid session id zorb', 'Session ID: zorb', 'session=zorb', 'PHPSESSID=zorb', 'pass phrase: zorb moon', 'api.key=zorb', 'auth: zorb', 'refresh=zorb', 'ŞİFRE: zorb', 'InvalidPasswordException: zorb', 'io.moon.credentials.BadCredentialException: zorb',
+    `[{"received":"zorb","code":"${'x'.repeat(400)}","path":["password"]}]`,
     'password%3Dzorb%26email%3Dzed%40moon.test', String.raw`{\u0022password\u0022:\u0022zorb\u0022}`, '{&quot;password&quot;:&quot;zorb&quot;}',
   ])('hides the secret in %j', (dirty) => {
-    const [text, stack] = [safeText(dirty, 200), safeStack(`${dirty}\n    at moon (index.bundle:1:2)`, 2000)];
+    const [text, stack] = [safeText(dirty, 1000), safeStack(`${dirty}\n    at moon (index.bundle:1:2)`, 2000)];
     expect([text, stack]).toEqual([expect.not.stringContaining('zorb'), expect.not.stringContaining('zorb')]);
     expect(stack.endsWith('\n    at moon (index.bundle:1:2)')).toBe(true);
+    // The phone has cleaned it already when the server does.
+    expect([safeText(text, 1000), safeStack(stack, 2000)]).toEqual([text, stack]);
   });
 
   it.each(['0.52,0.81', '6100 ms', '503', 'Buy 500', 'Answer 2 of 10', 'Is it on/off?', '2026-12-22 07:31:46', '7b7e5a4c-1111-4222-8333-444455556666', 'Round 3: 2-1', 'version 1.2.3', 'abc::Add at 12:34:56',
     'token expired', 'token: null, id: undefined'.slice(0, 11), 'Invalid Refresh Token: Already Used', 'Invalid Refresh Token: Refresh Token Not Found', 'JSON Parse error: Unexpected token: < at line 3', 'Unexpected token u in JSON at position 0',
     'JSON Parse error: Unexpected token: }', "Property 'token' doesn't exist", "Cannot read property 'token' of undefined", "undefined is not an object (evaluating 'session.access_token')", 'Forgot password?', 'POST /auth/social-login-token 500',
     '{"token":null}', 'Wrong password or name', 'secretary: Zorb', 'Pass the ball', 'Failed to allocate 123456789 bytes', 'react@19.1.0', 'TokenExpiredError: jwt expired', 'https://moon.test:8081',
+    'io.moon.credentials.exceptions.NoCredentialException: No credentials available', '{"side":"home","room":4,"reason":"goal"}', 'ping: timeout after 30', 'passes: 12, shots: 4', 'pinned: true', 'status code 4001',
+    'Error Domain=NSCocoaErrorDomain Code=3840', 'target footprint 536870912', 'BuildId: 0a1b2c3d4e5f0a1b2c3d4e5f0a1b2c3d', 'Token for <email> expired', '<token> is your code',
   ])('leaves %j', (value) => {
     expect(safeText(value, 200)).toBe(value);
   });
@@ -90,6 +109,11 @@ describe('safeStack', () => {
 
   it('hides a secret that runs over lines, and leaves the frames', () => {
     const frames = '\n    at getAccessToken (index.bundle:1:2)\n#00 pc 0000  /lib/libmoon.so (Token::parse(int)+1)\n3   Moon  0x0000000104a2 -[Cookie setCookie:forURL:] + 128\nrefreshToken@main.jsbundle:1:2';
+    for (const frame of ['at io.moon.push.Registrar.start(Unknown Source:12)', 'at android.webkit.CookieManager.nativeFlush(Native Method)', 'at get current (address at index.android.bundle:1:2)', 'at [object Object].foo (native)',
+      '3   Moon  0x0000000104a2b3c4 $s15ZorbModulesCore9AppContextC6createyyF + 128', '3   Moon  0x0000000104a2b3c4 _ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv + 128', '#01 pc 0000000000123456  /lib/libmoon.so (_ZN8moonbook5react20ZorbingCoordinator15pullTransactionEv+12)',
+      '3   Moon  0x0000000104a2b3c4 AuthService.login(email: String, password: String) -> () + 128', '    at async Promise.all (index 0)']) {
+      expect(safeStack(`Error: Invalid token\n${frame}\n${frame}`, 12_000)).toBe(`Error: Invalid token\n${frame}\n${frame}`);
+    }
     for (const secret of ['{"password":"zorb\nmoon\nstar","room":4}', "password: 'zorb\nmoon\nstar", `private_key="-----BEGIN\n${'zorbmoon\n'.repeat(100)}-----"`]) {
       const clean = safeStack(`Error: ${secret}${frames}\nCaused by: x`, 12_000);
       expect(clean).not.toMatch(/zorb|star/);
@@ -104,6 +128,7 @@ describe('safeStack', () => {
       const pad = `${'x '.repeat(before)}`.slice(0, before - 1);
       expect(safeStack(`${pad} ${jwt} ${jwt} ${jwt} ${jwt}`, 12_000)).not.toMatch(/eyJ|zorb/);
       expect(safeText(`${pad} ${jwt} ${jwt} ${jwt} ${jwt}`, 300)).not.toMatch(/eyJ|zorb/);
+      expect(safeText(JSON.stringify([jwt, pad, 'zed.zorb@moon.test', 'zed.zorb@moon.test', 'zed.zorb@moon.test']), 300)).not.toMatch(/eyJ|zorb/);
       expect(safeStack(`${'moon\n'.repeat(60)}${pad} ${jwt} ${jwt} ${jwt} ${jwt}`, 600)).not.toMatch(/eyJ|zorb/);
     }
   });
@@ -137,5 +162,5 @@ it('cleans every field of a batch', () => {
     })],
   }));
   expect(JSON.stringify(parsed)).not.toMatch(/zed|moon\.test|Dear|Zorblax/);
-  expect(scrubSecrets(secret)).toBe('<email>');
+  expect(safeField(secret, 40)).toBe('<email>');
 });

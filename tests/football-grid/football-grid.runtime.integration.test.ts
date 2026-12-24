@@ -1194,8 +1194,12 @@ describe('Football Grid authoritative runtime + settlement', { timeout: 15_000 }
     expect(await footballGridRepo.claimPendingResultDeliveries({ matchId: match.matchId, userId: randomUUID() })).toEqual([]);
     expect(await footballGridRepo.claimPendingResultDeliveries(mine)).toMatchObject([{ match_id: match.matchId, user_id: match.playerA }]);
     expect(await footballGridRepo.claimPendingResultDeliveries(mine)).toEqual([]);
-    const [first, second] = await Promise.all([footballGridRepo.claimPendingResultDeliveries(), footballGridRepo.claimPendingResultDeliveries()]);
-    expect([...first, ...second].filter((row) => row.match_id === match.matchId).map((row) => row.user_id)).toEqual([match.playerB]);
+    const theirs = { matchId: match.matchId, userId: match.playerB };
+    await db.begin(async (otherServer) => {
+      await otherServer`SELECT 1 FROM football_grid_result_deliveries WHERE match_id = ${theirs.matchId} AND user_id = ${theirs.userId} FOR UPDATE`;
+      expect(await footballGridRepo.claimPendingResultDeliveries(theirs)).toEqual([]);
+    });
+    expect(await footballGridRepo.claimPendingResultDeliveries(theirs)).toMatchObject([{ user_id: match.playerB }]);
     await db`UPDATE football_grid_result_deliveries SET processing_lease_until = now() - interval '1 second'
       WHERE match_id = ${match.matchId} AND user_id = ${match.playerA}`;
     expect(await footballGridRepo.claimPendingResultDeliveries({ matchId: match.matchId })).toMatchObject([{ user_id: match.playerA, attempt_count: 2 }]);

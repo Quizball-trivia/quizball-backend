@@ -237,6 +237,8 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(result).toMatchObject({ added: 0, turnedDown: 2 });
     // Judged good again later: it was never checked as far as anyone knows, so it gets its turn.
     await judgeIt(id, prompt);
+    await contentCare.switchOn(false, 'a test');
+    await contentCare.switchOn(true, 'a test');
     await contentCare.runDue();
     const [{ asked: next }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
     expect(next.filter((a) => a.candidate).map((a) => a.id)).toEqual([poolId(id)]);

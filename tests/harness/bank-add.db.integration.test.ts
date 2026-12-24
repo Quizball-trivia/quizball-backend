@@ -78,8 +78,11 @@ describe.skipIf(!url)('bank questions put into Kick Off in bulk', () => {
     await add('In the Basalt Final, which amber goalkeeper stopped five shots?');
     await add('Which tiny forward scored for Pebble Rovers in the Granite Cup?');
     await add('Which tiny forward scored in the Granite Cup for Pebble Rovers?', { cat: OTHER });
+    // The same words about another year are another question.
+    await add('Which tall captain lifted the 2031 Moss Shield for Slate United?');
+    await add('Which tall captain lifted the 2032 Moss Shield for Slate United?');
     const { categories: done } = await load();
-    expect(done.reduce((n, d) => n + d.added, 0)).toBe(1);
+    expect(done.reduce((n, d) => n + d.added, 0)).toBe(3);
     expect(done.reduce((n, d) => n + (d.left.asksTheSame ?? 0), 0)).toBe(2);
   });
 

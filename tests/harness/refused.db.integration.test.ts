@@ -79,6 +79,9 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     // A new doubt about it does not leave an accepted answer that is not right.
     await send(day('2030-01-06', [answer(1, { verdict: 'unsure', state: 'held' })]));
     expect(await only(1)).toMatchObject({ state: 'added', verdict: 'right' });
+    // Found wrong, it says so: the game accepts it, and somebody has to take it out.
+    await send(day('2030-01-07', [answer(1, { verdict: 'wrong', state: 'rejected' })]));
+    expect(await only(1)).toMatchObject({ state: 'added', verdict: 'wrong' });
   });
 
   it('refuses a decision on an answer that is wrong, already added, or not there', async () => {

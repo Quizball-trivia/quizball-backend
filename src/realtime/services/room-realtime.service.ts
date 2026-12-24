@@ -8,6 +8,7 @@ import { anyRoomGameEnabled } from '../../modules/room/room.config.js';
 import { rankSettleService } from '../../modules/rank/rank.settle.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
 import { roomService, type RoomEffects } from '../../modules/room/room.service.js';
+import { waitingAnswers } from '../../modules/room/room.waiting-answers.js';
 import type { PresenceFence } from '../../modules/room/room.repo.js';
 import { asRoomLocale, RoomError, type RoomGameId, type RoomLocale } from '../../modules/room/room.types.js';
 import { wordgameReportsService } from '../../modules/wordgame-reports/wordgame-reports.service.js';
@@ -185,6 +186,8 @@ async function deliver(io: QuizballServer, effects: RoomEffects | null, { detach
       kind: 'room_phase', matchId: effects.matchId, phaseToken: effects.timer.token,
     }), TIMER_ARM_TIMEOUT_MS).catch((error) => logger.warn({ error, matchId: effects.matchId }, 'Room timer arm failed; the recovery poll covers it'));
   }
+  // Nobody to tell: a delivery to no one would take the place of this match's one still waiting its turn.
+  if (effects.userIds.length === 0) return;
   const broadcast = broadcastState(io, effects);
   // A rated table that just ended is settled now (nothing to do for any other match; the reconciler is the safety net).
   if (effects.finished) void rankSettleService.settle('room', effects.matchId);
@@ -279,7 +282,11 @@ export const roomRealtimeService = {
 
   async handleCommand(io: QuizballServer, socket: QuizballSocket, data: { matchId: string; commandId: string; command: unknown }, receivedAt?: number): Promise<void> {
     // The slot covers the commit only: the broadcast below waits for its own budget without holding a gameplay slot.
-    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt));
+    const type = (data.command as { type?: unknown } | null)?.type;
+    const answers = type === 'answer' || type === 'guess';
+    if (answers) waitingAnswers.add(data.matchId, data.commandId);
+    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt))
+      .finally(() => { if (answers) waitingAnswers.done(data.matchId, data.commandId); });
     socket.emit('room:command_result', { matchId: data.matchId, commandId: data.commandId, ...result });
     if (effects) await deliver(io, effects);
     else if (!result.ok) await emitSnapshot(io, data.matchId, socket.data.user.id);

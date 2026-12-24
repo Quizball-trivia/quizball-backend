@@ -85,4 +85,17 @@ describe('a nickname the open clues already say', () => {
     expect(right('ZEL', 'Ich kam zel aus dem Tal.')).toBe(true);
     expect(right('P9', 'I am the original P9.')).toBe(false);
   });
+  it('knows a short one with its article, however it is typed', () => {
+    const owl = (typed: string, clue: string) => matchesUnseenName(typed, ['Pavo Zelko', 'The Owl', 'Owl'], 'Pavo Zelko', [clue], { names: null });
+    expect(['The Owl', 'the owl', 'Owl', 'owl'].map((typed) => owl(typed, 'Fans called me The Owl.'))).toEqual([false, false, false, false]);
+    expect(owl('The Owl', 'An owl sat on the bar.')).toBe(true);
+  });
+  it('knows one with a Georgian ending, and no longer word that only starts like it', () => {
+    expect(right('ჰერონ', 'გულშემატკივრები ჰერონს მეძახდნენ.')).toBe(false);
+    expect(right('Heron', 'გულშემატკივრები ჰერონს მეძახდნენ.')).toBe(false);
+    expect(right('ჰერონ', 'ჰერონიმუსის ქუჩაზე დავიბადე.')).toBe(true);
+  });
+  it('is no nickname when it is his own name one letter off', () => {
+    expect(matchesUnseenName('zelka', ['Pavo Zelko', 'Zelka'], 'Pavo Zelko', ['I am a Zelka fan.'], { names: null })).toBe(true);
+  });
 });

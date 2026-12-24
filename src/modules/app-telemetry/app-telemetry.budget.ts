@@ -7,7 +7,7 @@ const DAY_MS = 24 * 60 * MINUTE_MS;
 /** A batch is a few KB: this is a thousand phones behind one mobile address. */
 export const MAX_BYTES_PER_IP_PER_MINUTE = 8 * 1024 * 1024;
 /** So that no single address can use up everybody's day. */
-export const MAX_BYTES_PER_IP_PER_DAY = 150 * 1024 * 1024;
+export const MAX_BYTES_PER_IP_PER_DAY = 300 * 1024 * 1024;
 export const MAX_BYTES_PER_DAY = 1024 * 1024 * 1024;
 /** Crashes still get in once the day's steps are used up. */
 const FATAL_RESERVE = 1.25;

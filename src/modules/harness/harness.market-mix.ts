@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AuthorizationError, ValidationError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { sql } from '../../db/index.js';
 import { hqService } from '../hq/index.js';
@@ -33,9 +34,13 @@ export interface MarketMixView {
 }
 
 const playersCache = ttlCache<string, Map<string, number>>(3_600_000);
+/** The count reads a week of matches: after one that failed, a while without. */
+const COUNT_AGAIN_MS = 5 * 60_000;
+let countFailedAt = 0;
 
 /** People (not computer players) in Kick Off in the last seven days, per country. */
 async function playersByCountry(): Promise<Map<string, number>> {
+  if (Date.now() - countFailedAt < COUNT_AGAIN_MS) return new Map();
   return playersCache.get(GAME, async () => {
     const rows = await sql<Array<{ country: string | null; n: number }>>`
       SELECT upper(u.country) AS country, count(DISTINCT s.user_id)::int AS n
@@ -64,7 +69,11 @@ export const marketMix = {
   async view(): Promise<MarketMixView> {
     const [catalog, definitions, rows, homes, players] = await Promise.all([
       zoneCategoryCatalog.get(), marketsService.list(), marketMixRepo.list(GAME), harnessRepo.categoryMarkets(),
-      playersByCountry().catch(() => new Map<string, number>()),
+      playersByCountry().catch((err: unknown) => {
+        countFailedAt = Date.now();
+        logger.warn({ err }, 'Players per country could not be counted; shown as 0 for a while');
+        return new Map<string, number>();
+      }),
     ]);
     const home = new Map(homes.map((h) => [h.category_id, h.market]));
     const categories = catalog.categories.map((c) => ({

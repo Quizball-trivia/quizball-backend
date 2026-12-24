@@ -71,7 +71,7 @@ export const SHORT_DAYS = { machine: 7, hand: 14 } as const;
 const FULL_DAYS = 60;
 
 /** Games that play the same questions: opened once, named by the other. */
-const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };
+export const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };
 
 // ── what is waiting and why ──
 
@@ -326,11 +326,16 @@ export const gameLines = {
     return oneCache.get(key, () => readOne(key, new Date()));
   },
 
-  /** What is in one group of a shelf, thirty at a time, the newest first. */
-  async items(key: string, shelf: string, query: ShelfQuery): Promise<ShelfPage> {
+  /** The list by this name of this game, or a "not found". */
+  shelf(key: string, shelf: string): ShelfKey {
     const found = shelvesOf(key).find((s) => s === shelf);
     if (!found || !(listedGames().some((g) => g.key === key) || GAMES.some((g) => g.key === key && g.state() === 'retired'))) throw new NotFoundError('No such list');
-    const def: ShelfDef = SHELVES[found];
+    return found;
+  },
+
+  /** What is in one group of a shelf, thirty at a time, the newest first. */
+  async items(key: string, shelf: string, query: ShelfQuery): Promise<ShelfPage> {
+    const def: ShelfDef = SHELVES[gameLines.shelf(key, shelf)];
     if (query.group && def.groupIs && !def.groupIs.test(query.group)) throw new NotFoundError('No such group');
     return def.items(key, def.search ? query : { ...query, q: undefined });
   },

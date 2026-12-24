@@ -46,6 +46,8 @@ export interface ShelfItem {
   sources: string[];
   /** Why it is not in the game, or what somebody said about it. */
   note: string;
+  /** What the team said about it (harness.marks.ts), once read. */
+  marks?: Array<{ mark: 'good' | 'bad'; reasons: string[]; note: string; by: string; at: string; mine: boolean }>;
 }
 export interface ShelfPage { total: number; items: ShelfItem[] }
 export interface ShelfQuery { group?: string; q?: string; page: number }

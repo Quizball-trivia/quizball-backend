@@ -534,10 +534,16 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
   return nowMs === undefined ? resumed : afterOutage(resumed, nowMs);
 }
 
+/** Answers and guesses, unless the open question started (or started again, after an outage) while they waited. */
+export function judgedByArrival(s: ZoneMatchState, cmd: ZoneMatchCommand, arrivedMs: number): boolean {
+  const question = cmd.type === 'answer' ? s.match.mcq : cmd.type === 'guess' ? s.match.numeric : null;
+  return !!question && arrivedMs >= question.startedAt;
+}
+
 export type ZoneMatchCommandError = 'not_open' | 'withdrawn' | 'stale' | 'rejected';
 
 export function applyCommand(
-  s: ZoneMatchState, content: ZoneMatchContent, seat: number, cmd: ZoneMatchCommand, nowMs: number, rules: ZoneMatchStartRules = 'match',
+  s: ZoneMatchState, content: ZoneMatchContent, seat: number, cmd: ZoneMatchCommand, nowMs: number, rules: ZoneMatchStartRules = 'match', arrivedMs = nowMs,
 ): { state: ZoneMatchState; error?: ZoneMatchCommandError } {
   s = withoutRetiredHands(s);
   if (ended(s)) return { state: s, error: 'not_open' };
@@ -584,11 +590,11 @@ export function applyCommand(
       break;
     case 'answer':
       if (!m.mcq || cmd.key !== m.mcq.key) return { state: s, error: 'stale' };
-      action = { type: 'ANSWER', side, index: cmd.index, questionId: m.mcq.question.id, now: nowMs };
+      action = { type: 'ANSWER', side, index: cmd.index, questionId: m.mcq.question.id, now: nowMs, at: arrivedMs };
       break;
     case 'guess':
       if (!m.numeric || cmd.key !== m.numeric.key) return { state: s, error: 'stale' };
-      action = { type: 'GUESS', side, value: cmd.value, now: nowMs };
+      action = { type: 'GUESS', side, value: cmd.value, now: nowMs, at: arrivedMs };
       break;
   }
   // Stored matches can still carry old hands. Only the original loadout mode plays cards.

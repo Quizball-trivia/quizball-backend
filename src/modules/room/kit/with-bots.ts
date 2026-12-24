@@ -119,6 +119,8 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
   return {
     ...engine,
     hydrate: engine.hydrate ? (content, state, tx) => engine.hydrate!(content, state?.game ?? null, tx) : undefined,
+    // The plans of the computer seats run on the clock `apply` gets: these games are judged as they are handled.
+    judgedByArrival: undefined,
 
     start(seats: number, content: Content, nowMs: number, context?: RoomStartContext): WithBotsState<S, C> {
       const game = engine.start(seats, content, nowMs, context);

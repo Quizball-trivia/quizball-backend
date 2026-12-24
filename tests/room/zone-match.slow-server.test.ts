@@ -4,6 +4,7 @@ import '../setup.js';
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
+const { roomEngineFor } = await import('../../src/modules/room/room.registry.js');
 const { LATE_ANSWER_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
 type ZoneMatchState = import('../../src/modules/room/games/zone-match/zone-match.engine.js').ZoneMatchState;
 
@@ -18,6 +19,7 @@ const content = zoneMatchPackSchema.parse({
   rules: { counters: false, downsides: false, attackerWinsTies: false, energy: false, hiddenLoadouts: false, bicycle: 'comeback' },
 });
 
+const ANSWER = { type: 'answer', key: 1, index: mcqs[0]!.correctIndex };
 const START = 1_000_000;
 const CLOSES = 9_000;
 
@@ -58,15 +60,25 @@ function room(matchId: string, open: 'mcq' | 'numeric' = 'mcq') {
     return row as never;
   });
   let n = 0;
+  const send = async (user: 'a' | 'b', receivedAt: number | undefined, command: object) => {
+    n += 1;
+    const { result } = await roomService.command(matchId, user, `00000000-0000-4000-8000-0000000000${10 + n}`, command, receivedAt);
+    return result;
+  };
   return {
+    /** Milliseconds from now until the room moves on by itself. */
+    untilNext: () => (row.phase_deadline_at as Date).getTime() - clock.db,
+    now: () => clock.db - START,
+    pass, send,
+    received: () => clock.process,
+    /** The scheduler, `lateMs` after it was due. */
+    async wake(lateMs: number) { pass((row.phase_deadline_at as Date).getTime() + lateMs - clock.db); await roomService.expire(matchId, row.phase_token as number); },
     state: () => row.state as ZoneMatchState,
     /** `at` (after START) the command reaches the server, which then takes `slowMs` to get the match. */
-    async send(user: 'a' | 'b', at: number, slowMs: number, command: object = { type: 'answer', key: 1, index: q.correctIndex }) {
+    async sendAt(user: 'a' | 'b', at: number, slowMs: number, command: object = ANSWER) {
       pass(START + at - clock.db);
-      const receivedAt = clock.process;
       clock.lockWaitMs = slowMs;
-      n += 1;
-      const { result } = await roomService.command(matchId, user, `00000000-0000-4000-8000-0000000000${10 + n}`, command, receivedAt);
+      const result = await send(user, clock.process, command);
       clock.lockWaitMs = 0;
       return result;
     },
@@ -82,31 +94,80 @@ describe('an answer that reached the server in time while the server was slow', 
 
   it.each([100, 700, 1_500, 4_000])('counts when the match took %i ms to get', async (slowMs) => {
     const r = room(nextId());
-    expect(await r.send('a', CLOSES + 200, slowMs)).toEqual({ ok: true });
+    expect(await r.sendAt('a', CLOSES + 200, slowMs)).toEqual({ ok: true });
   });
 
   it('the question still closes at once when its time has passed meanwhile', async () => {
     const r = room(nextId());
-    await r.send('a', CLOSES + 200, 1_500);
+    await r.sendAt('a', CLOSES + 200, 1_500);
     expect(r.state().match.battleStep).toBe('mcqReveal');
     expect(r.state().match.mcq!.answers).toEqual({ player: mcqs[0]!.correctIndex, opponent: null });
   });
 
   it('is still refused when it reached the server too late', async () => {
     const r = room(nextId());
-    expect(await r.send('a', CLOSES + LATE_ANSWER_MS + 50, 300)).toMatchObject({ ok: false });
+    expect(await r.sendAt('a', CLOSES + LATE_ANSWER_MS + 50, 300)).toMatchObject({ ok: false });
   });
 
   it("keeps its real time against the rival's (the faster one wins ties)", async () => {
     const r = room(nextId());
-    await r.send('a', 5_000, 900);
+    await r.sendAt('a', 5_000, 900);
     expect(r.state().match.mcq!.answeredAt.player).toBe(START + 5_000);
   });
 
   it('a number locked in before the end counts too', async () => {
     const r = room(nextId(), 'numeric');
-    expect(await r.send('a', CLOSES - 100, 600, { type: 'guess', key: 1, value: 12 })).toEqual({ ok: true });
+    expect(await r.sendAt('a', CLOSES - 100, 600, { type: 'guess', key: 1, value: 12 })).toEqual({ ok: true });
     expect(r.state().match.numeric!.guesses.player).toEqual({ value: 12, lockedAtMs: START + CLOSES - 100 });
     expect(r.state().match.battleStep).toBe('numericReveal');
   });
+
+  it.each(['mcq', 'numeric'] as const)('the last one in still gets the full pause before the result (%s)', async (open) => {
+    const r = room(nextId(), open);
+    const command = open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 };
+    await r.sendAt('b', 5_000, 0, command);
+    await r.sendAt('a', 6_000, 2_500, command);
+    expect(r.state().match.battleStep).toBe(open);
+    expect(r.untilNext()).toBe(600);
+  });
+
+  it('two answers handled in the wrong order each keep their own time', async () => {
+    const r = room(nextId());
+    r.pass(5_000);
+    const first = r.received();
+    r.pass(400);
+    await r.send('b', r.received(), ANSWER);
+    r.pass(300);
+    await r.send('a', first, ANSWER);
+    expect(r.state().match.mcq!.answeredAt).toEqual({ player: START + 5_000, opponent: START + 5_400 });
+    expect(r.untilNext()).toBe(600);
+  });
+
+  it.each(['mcq', 'numeric'] as const)('waiting while the server was down, it counts in the question that starts again (%s)', async (open) => {
+    const r = room(nextId(), open);
+    r.pass(12_000);
+    const waiting = r.received();
+    await r.wake(5_500);
+    r.pass(3_000);
+    expect(await r.send('a', waiting, open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 })).toEqual({ ok: true });
+    const { match } = r.state();
+    expect(open === 'mcq' ? match.mcq!.answeredAt.player : match.numeric!.guesses.player.lockedAtMs).toBe(START + r.now());
+  });
+
+  it('any other move is judged when the server gets to it', async () => {
+    const r = room(nextId());
+    r.pass(3_000);
+    const receivedAt = r.received();
+    r.pass(2_000);
+    await r.send('a', receivedAt, { type: 'card', duel: 1, card: null });
+    expect(r.state().lastMoveAt?.[0] ?? START).not.toBe(START + 3_000);
+  });
+});
+
+it('only Kick Off is judged by arrival, in every version', () => {
+  const judged = (game: string) => Array.from({ length: 12 }, (_, i) => roomEngineFor(game, i + 1)).filter((e) => e !== null).map((e) => e!.judgedByArrival !== undefined);
+  expect(new Set(judged('zone_match'))).toEqual(new Set([true]));
+  for (const game of ['shared_player', 'name_chain', 'tenable', 'football_race', 'codenames', 'dato_falso', 'conexiones', 'darts501', 'draft']) {
+    expect(new Set(judged(game)), game).toEqual(new Set([false]));
+  }
 });

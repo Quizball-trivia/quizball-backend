@@ -627,21 +627,22 @@ export const roomService = {
       if (!me.admitted) return { result: await record({ ok: false, code: 'excluded' }), effects: carried };
       const parsed = l.engine.commandSchema.safeParse(raw);
       const nowMs = l.row.now.getTime();
+      const arrivedMs = arrivalMs(l, receivedAt);
       // Not once the clocks have moved for a server that was down or a player who was away: that time is past.
-      const byArrival = parsed.success && !carried && !wasDown(l) && l.engine.timedByArrival?.(parsed.data);
-      const atMs = byArrival ? arrivalMs(l, receivedAt) : nowMs;
+      const byArrival = parsed.success && !carried && !wasDown(l) && l.engine.judgedByArrival?.(l.row.state as EngineState, parsed.data, arrivedMs);
+      const atMs = byArrival ? arrivedMs : nowMs;
       const advanced = await advance(tx, l, atMs);
       let state = advanced.state;
       let result: RoomCommandResult = { ok: true };
       if (!parsed.success) result = { ok: false, code: 'invalid_command' };
       else {
-        const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, atMs);
+        const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs, atMs);
         if (applied.error) result = { ok: false, code: applied.error };
         else {
           seen.gaps = gapsOf(l.engine, state, applied.state, l.content, me.seat!, parsed.data);
           seen.locale = me.locale;
           seen.game = l.row.game;
-          state = l.engine.tick(applied.state, l.content, atMs); // early close when everyone is in
+          state = l.engine.tick(applied.state, l.content, nowMs); // early close when everyone is in
         }
       }
       if (atMs < nowMs) state = await settleTo(tx, l, state, nowMs);

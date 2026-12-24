@@ -35,7 +35,7 @@ interface ContentFacts {
 const BANK = 'the question bank';
 export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   ranked: { content: 'Multiple-choice questions by category', madeIn: 'hq', how: 'Content Planner, Question Maker, Fact Checker and Quality Judge, Localizer, Locale Checker', shares: ['Friendly Kickoff', 'Daily challenges', 'Monday show', 'Partner games'], ranked: true, pool: 'Drawn from the question bank' },
-  friendly: { content: 'The same questions as Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
+  friendly: { content: 'The same questions as Old Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hand', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
   'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers are updated by a nightly check that adds only what our records prove', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Player clue cards', madeIn: 'hand', how: 'Cards generated and loaded by a person', shares: [], pool: 'A pool of cards' },
@@ -55,14 +55,14 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about footballers', madeIn: 'hand', how: 'Not described yet', shares: [], pool: 'A pool of questions' },
-  'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
+  'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   duels: { content: 'The daily games’ rounds, kept apart from the daily calendar', madeIn: 'hand', how: 'A pool per game', shares: ['Minesweeper', 'What Minute?', 'Football Clues'], pool: 'A pool per game' },
-  'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
+  'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   'squad-spin': { content: 'A file of squads', madeIn: 'hand', how: 'One content file loaded by a person', shares: [], pool: 'Fixed content' },
   'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hand', how: 'Loaded by a person', shares: [], pool: 'Fixed content' },
   orshabatoba: { content: 'A pack of questions for each show', madeIn: 'hq', how: 'Built from the question bank, Show Checker, then a person approves', shares: [BANK] },
   'weekend-league': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: [BANK], pool: 'Drawn from the question bank' },
-  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Kickoff'], pool: 'Drawn from the question bank' },
+  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
 };
 
 /** Games that play questions out of the question bank. */
@@ -233,7 +233,7 @@ const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en));
 const langs = (v: unknown): string[] => Object.keys(obj(v)).filter((k) => /^[a-z]{2}$/.test(k)).sort();
 const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 400));
 
-interface DayReader {
+export interface DayReader {
   /** The day's payload column. */
   column: string;
   /** Entity ids whose names the reader needs. They are read from the directory the day itself names (its kind and release). */
@@ -401,6 +401,17 @@ export function directoryOf(payload: Record<string, unknown>): { kind: string; r
   return { kind: typeof payload.kind === 'string' ? payload.kind : 'player', release: typeof payload.release === 'string' ? payload.release : '' };
 }
 
+/** The names ids of one directory stand for. */
+export async function entityNames({ kind, release }: { kind: string; release: string }, ids: readonly string[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(ids)].filter(Boolean).slice(0, 1000);
+  if (wanted.length === 0) return new Map();
+  // Footballers from the footballer release; clubs, nations and managers from the entities of their kind.
+  const found = kind === 'player'
+    ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
+    : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
+  return new Map(found.map((f) => [f.id, f.name]));
+}
+
 export interface ContentDay {
   game: string;
   name: string;
@@ -452,18 +463,9 @@ export const contentMap = {
          FROM public.${daily.table} WHERE day = $1::date${notPlayable(gameKey)}`,
       [day],
     );
-    const names = new Map<string, string>();
     const shaped = row ? (Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload)) : {};
-    const wanted = row && reader.entities ? [...new Set(reader.entities(shaped))].filter(Boolean).slice(0, 200) : [];
-    if (wanted.length > 0) {
-      // The game judges a day against the release the day names, so its names are read from that one: footballers
-      // from the footballer release, clubs, nations and managers from the entities of their kind.
-      const { kind, release } = directoryOf(shaped);
-      const found = kind === 'player'
-        ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
-        : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
-      for (const f of found) names.set(f.id, f.name);
-    }
+    // The game judges a day against the release the day names, so its names are read from that one.
+    const names = await entityNames(directoryOf(shaped), row && reader.entities ? reader.entities(shaped).slice(0, 200) : []);
     return dayView(game, day, row, names);
   },
 

@@ -69,6 +69,13 @@ async function liveCheckOf(db: Db): Promise<LiveCheck> {
 
 const present = async (db: Db, table: string) => (await db<Array<{ ok: boolean }>>`SELECT to_regclass(${`public.${table}`}) IS NOT NULL AS ok`)[0]?.ok === true;
 
+/** What the builder last said about itself; null when it never did. `running`: it was heard from lately. */
+export async function builderStatus(db: Db = sql, now: Date = new Date()): Promise<BuilderView['status']> {
+  if (!(await present(db, 'sky_shot_builder_status'))) return null;
+  const [status] = await db<Array<{ seen_at: Date; doing: string; detail: Record<string, unknown> }>>`SELECT seen_at, doing, detail FROM sky_shot_builder_status WHERE id = 1`;
+  return status ? { seenAt: status.seen_at.toISOString(), running: now.getTime() - status.seen_at.getTime() < SILENT_MS, doing: status.doing, detail: status.detail } : null;
+}
+
 export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
   const unusedRows = await db<LibraryQuestion[]>`
     SELECT q.id, q.content FROM sky_shot_questions q WHERE q.status = 'ready'
@@ -77,8 +84,7 @@ export async function builderView(db: Db = sql, now: Date = new Date()): Promise
   const [{ drafts }] = await db<Array<{ drafts: number }>>`SELECT count(*)::int AS drafts FROM sky_shot_questions WHERE status = 'draft'`;
   const view: BuilderView = { unused, daysInLibrary: Math.floor(unused / KICKS_PER_DAY), drafts, status: null, request: null, liveCheck: await liveCheckOf(db) };
   if (!(await present(db, 'sky_shot_build_requests'))) return view;
-  const [status] = await db<Array<{ seen_at: Date; doing: string; detail: Record<string, unknown> }>>`SELECT seen_at, doing, detail FROM sky_shot_builder_status WHERE id = 1`;
-  if (status) view.status = { seenAt: status.seen_at.toISOString(), running: now.getTime() - status.seen_at.getTime() < SILENT_MS, doing: status.doing, detail: status.detail };
+  view.status = await builderStatus(db, now);
   const [request] = await db<Array<{ id: string; questions: number; state: string; asked_at: Date; finished_at: Date | null; made: number; note: string }>>`
     SELECT id, questions, state, asked_at, finished_at, made, note FROM sky_shot_build_requests ORDER BY asked_at DESC LIMIT 1`;
   if (request) view.request = { id: Number(request.id), questions: request.questions, state: request.state, askedAt: request.asked_at.toISOString(), finishedAt: request.finished_at?.toISOString() ?? null, made: request.made, note: request.note };

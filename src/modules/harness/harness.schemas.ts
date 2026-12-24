@@ -258,3 +258,12 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 /** The content map: how many days to show, and one day of one game. */
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
+
+/** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
+export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });
+export const gameItemsQuerySchema = z.object({
+  group: z.string().regex(/^[\w-]{1,64}$/).optional(),
+  q: z.string().trim().min(3).max(80).optional(),
+  page: z.coerce.number().int().min(0).max(2000).default(0),
+});
+export type GameItemsQuery = z.infer<typeof gameItemsQuerySchema>;

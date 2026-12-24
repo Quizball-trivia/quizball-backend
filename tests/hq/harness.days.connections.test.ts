@@ -19,7 +19,7 @@ const refs = lists.map((c) => c.ref);
 const fame = new Map(u.players.map((p) => [p.id, p.fame]));
 const careerOf = (p: Player): Career => {
   const page = pageOf(p, u, honours);
-  return { spells: spellsOf(page), born: bornOf(p), nations: nationsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
+  return { spells: spellsOf(page), whole: true, born: bornOf(p), nations: nationsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
 };
 const people = u.players.filter((p) => p.fame >= 20).map((p) => ({ p: { id: p.id, pid: p.id, name: p.name, fame: p.fame }, career: careerOf(p), name: p.name.toLowerCase() }));
 const links = linksOf(linkTexts(u), lists, new Map(managers.map((m) => [m.ref, managedOf(m.managed)])), fame);
@@ -147,6 +147,20 @@ describe('Connections boards', () => {
         expect(g.members.some((m) => under.has(room.tiles.find((t) => t.id === m)!.player))).toBe(false);
       }
     }
+  });
+
+  it('never puts a footballer back under the link he was turned down with, but may under another', async () => {
+    const seats = (made: NonNullable<Awaited<ReturnType<typeof board>>>) => made.board.groups.flatMap((g) => g.members.map((m) => `${g.key}|${made.board.tiles.find((t) => t.id === m)!.player}`));
+    const avoid = new Set<string>();
+    const who = new Set<string>();
+    let elsewhere = 0;
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const next = seats((await connectionsBoard(DAY, DAY, links, people, [], [], 5, avoid))!);
+      expect(next.filter((s) => avoid.has(s))).toEqual([]);
+      elsewhere += next.filter((s) => who.has(s.split('|')[1]!)).length;
+      for (const s of next) { avoid.add(s); who.add(s.split('|')[1]!); }
+    }
+    expect(elsewhere).toBeGreaterThan(0);
   });
 
   it('gives no board rather than a poor one', async () => {

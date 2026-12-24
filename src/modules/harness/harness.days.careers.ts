@@ -13,6 +13,8 @@ type Db = typeof sql;
 export interface Spell { name: string; games: number; now: boolean; from: number; to: number; loan: boolean }
 export interface Career {
   spells: Spell[];
+  /** Every line of his page about clubs and national teams could be read: only then does "not on his page" mean anything. */
+  whole: boolean;
   /** His date of birth, the same on his page and in his record. */
   born: string | null;
   /** The national teams on his page, with his caps and his years. */
@@ -46,6 +48,10 @@ export function nationsOf(sheet: Record<string, unknown>): Career['nations'] {
     return found ? [{ name: found[3]!, caps: Number(found[4] ?? 0), from: Number(found[1]), to: Number(found[2] === 'now' ? 9999 : found[2] ?? found[1]) }] : [];
   });
 }
+
+/** Pure: whether every line about clubs and national teams was read. */
+export const readWhole = (sheet: Record<string, unknown>): boolean =>
+  spellsOf(sheet).length === (Array.isArray(sheet.clubs) ? sheet.clubs.length : 0) && nationsOf(sheet).length === (Array.isArray(sheet['national teams']) ? sheet['national teams'].length : 0);
 
 /** Pure: whether a career mentions a club; `played`: with at least one league game there. */
 export const mentions = (career: Pick<Career, 'spells'>, names: readonly string[], played = false): boolean =>
@@ -162,6 +168,7 @@ export async function careers(tx: Db, version: string, ids: readonly string[]): 
     const { en, ka, ru, el, ar } = r;
     out.set(r.id, {
       spells: spellsOf(r.sheet),
+      whole: readWhole(r.sheet),
       born: r.sheet.born === r.dob ? r.dob : null,
       nations: nationsOf(r.sheet),
       honours: Array.isArray(r.sheet.honours) ? r.sheet.honours.filter((h): h is string => typeof h === 'string') : [],

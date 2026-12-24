@@ -62,11 +62,23 @@ describe('Played for Both days', () => {
     expect(pickPairs('2027-08-28', few, used, new Set(), 3)).not.toBeNull();
   });
 
+  it('keeps the pairs a day has already, and fills the other places around them', () => {
+    const first = pickPairs('2027-03-01', options, [], new Set(), 11)!;
+    const kept = first.filter((_, i) => i !== 0 && i !== 6);
+    const out = new Set(first.filter((o) => !kept.includes(o)).map((o) => o.key));
+    const next = pickPairs('2027-03-01', options.filter((o) => !out.has(o.key)), kept.map((o) => ({ day: '2027-03-01', a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2) })), new Set(), 12, kept)!;
+    expect(next).toHaveLength(10);
+    expect(kept.every((o) => next.includes(o))).toBe(true);
+    expect(next.some((o) => out.has(o.key))).toBe(false);
+    expect(new Set(next.flatMap((o) => [o.a.key, o.b.key])).size).toBe(20);
+    expect(next.map((o) => o.ease)).toEqual(next.map((o) => o.ease).sort((x, y) => y - x));
+  });
+
   it('stores what the game reads: the best known first as the examples, everyone else after them', () => {
     const picked = pickPairs('2027-03-01', options, [], new Set(), 5)!;
     const extra = 'q99';
     const counts = new Map(picked.map((o) => [o.key, new Map([...o.best.map((p) => [p, fame.get(p)!] as const), [extra, 99] as const])]));
-    const row = pairsDay('2027-03-01', RELEASE, picked, counts, 5);
+    const row = pairsDay('2027-03-01', RELEASE, picked, counts);
     expect(sharedPlayerPackSchema.safeParse(row.content).success).toBe(true);
     expect(row.contentVersion).toBeGreaterThan(0);
     for (const [i, p] of row.content.pairs.entries()) {
@@ -74,5 +86,9 @@ describe('Played for Both days', () => {
       expect(p.accepted).toContain(extra);
       expect(p.accepted.indexOf(extra)).toBeGreaterThanOrEqual(p.examples);
     }
+    // Both clubs get the left side, and a pair keeps its side when the day is made again.
+    expect(new Set(row.content.pairs.map((p, i) => p.a.key === picked[i]!.a.key)).size).toBe(2);
+    const [first] = pairsDay('2027-03-01', RELEASE, [...picked.slice(3, 4), ...picked.filter((_, i) => i !== 3)], counts).content.pairs;
+    expect(first).toEqual(row.content.pairs[3]);
   });
 });

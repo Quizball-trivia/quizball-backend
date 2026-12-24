@@ -16,8 +16,12 @@ export interface MadeDay {
   apart?: Record<string, object>;
 }
 
-/** One puzzle of a day. `key`: what identifies it when a later day is made. */
+/** One puzzle of a day. `key`: what identifies it when a later day is made; one line for each part that can be wrong by itself. */
 export interface JudgedItem { key: string; text: string }
+
+/** A day that was turned down for some of its puzzles: the others (`keys`) stay in it when it is made again. */
+export interface KeptDay { row: MadeDay; keys: ReadonlySet<string> }
+export type Kept = ReadonlyMap<string, KeptDay>;
 
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
@@ -30,9 +34,11 @@ export interface DayMaker {
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
   /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. */
-  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number, avoid?: ReadonlySet<string>): Promise<MadeDay[]>;
+  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number, avoid?: ReadonlySet<string>, kept?: Kept): Promise<MadeDay[]>;
   /** Each day puzzle by puzzle, as the Day Judge reads it (harness.days.judge.ts). */
   items(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>): Promise<JudgedItem[][]>;
+  /** Where the friend and online rooms of the game get theirs: a day never asks what a room asks. */
+  rooms: { table: 'room_pool' | 'duel_pool'; game: string };
   /** The column its answers are kept in, when that is not `column`. */
   apart?: string;
   /** Faults of one dealing, which say nothing against the puzzle itself: it may come back with other footballers. */

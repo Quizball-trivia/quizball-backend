@@ -4,7 +4,7 @@ import { inventedPlaces, COUNTRIES, honoursOf, listsOf, pageOf, text, universe, 
 import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 
 vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
-const { careerOver, countriesOf, mayChange, mentions, nationsOf, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
+const { careerOver, countriesOf, mayChange, mentions, nationsOf, readWhole, rulesOut, spellsOf, TRANSFERS } = await import('../../src/modules/harness/harness.days.careers.js');
 const { cardAbout, LOOSER, pickCards, revealLine, topicsOf } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { LANGS, seeded } = await import('../../src/modules/harness/harness.days.facts.js');
 const { DF_LIMITS, DF_ORDER } = await import('../../src/modules/room/games/dato-falso/dato-falso.rules.js');
@@ -24,7 +24,7 @@ const world = { people, topics, squads: new Map(), decades: [new Set(u.players.m
 const refs = lists.map((c) => c.ref);
 const careerOf = (p: Player): Career => {
   const page = pageOf(p, u, honours);
-  return { spells: spellsOf(page), born: page.born as string, nations: nationsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
+  return { spells: spellsOf(page), whole: true, born: page.born as string, nations: nationsOf(page), honours: page.honours as string[], never: new Set(lists.filter((c) => !c.players.has(p.id)).map((c) => c.ref)), asked: new Set(refs), portrait: true, name: text(p.name) };
 };
 const all = new Map(u.players.map((p) => [p.id, careerOf(p)]));
 const DAY = '2027-03-01';
@@ -114,6 +114,20 @@ describe('Odd One Out days', () => {
     expect(await pickCards(DAY, DAY, { ...world, people: people.slice(0, 9) }, all, [], 1)).toBeNull();
   });
 
+  it('leaves the cards that stay in their places, and makes the others about somebody else', async () => {
+    const first = (await pickCards(DAY, DAY, world, all, [], 3))!;
+    const kept = new Map([...first.cards.cards.entries()].filter(([slot]) => slot !== 2 && slot !== 7));
+    const again = [2, 7].map((slot) => first.cards.cards[slot]!);
+    const avoid = new Set(again.map((c) => `${c.player.id}|${c.category}`));
+    for (let seed = 1; seed <= 5; seed += 1) {
+      const next = (await pickCards(DAY, DAY, { ...world, avoid }, all, first.shown.filter((_, slot) => kept.has(slot)), seed, kept))!.cards.cards;
+      for (const [slot, c] of kept) expect(next[slot]).toEqual(c);
+      expect(next.some((c) => avoid.has(`${c.player.id}|${c.category}`))).toBe(false);
+      expect(new Set(next.map((c) => c.player.id)).size).toBe(10);
+      expect(next.map((c) => c.difficulty)).toEqual([...DF_ORDER]);
+    }
+  });
+
   it('writes the reveal in all twelve languages', () => {
     const line = revealLine('clubs', [text('A'), text('B'), text('C'), text('D')], text('X'));
     expect(Object.keys(line).sort()).toEqual([...LANGS].sort());
@@ -129,6 +143,15 @@ describe('career pages', () => {
     expect(careerOver({ spells: spells.slice(0, 1) }, '2027-03-01')).toBe(true);
     expect(careerOver({ spells }, '2027-03-01')).toBe(false);
     expect(careerOver({ spells: [] }, '2027-03-01')).toBe(false);
+  });
+
+  it('knows when a page has a line it cannot read', () => {
+    const page = { clubs: ['2018-2019 Zorzor [30 league games]'], 'national teams': ['2010-2014 Zorland [20 caps]'] };
+    expect(readWhole(page)).toBe(true);
+    expect(readWhole({})).toBe(true);
+    expect(readWhole({ ...page, clubs: [...page.clubs, 'around 2020 Quib Town'] })).toBe(false);
+    expect(readWhole({ ...page, clubs: [...page.clubs, 7] })).toBe(false);
+    expect(readWhole({ ...page, 'national teams': ['Zorland, 20 caps'] })).toBe(false);
   });
 
   it('knows a club by its own words only, and no country for a club it cannot place', () => {

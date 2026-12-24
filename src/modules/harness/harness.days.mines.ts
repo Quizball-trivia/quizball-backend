@@ -8,7 +8,7 @@ import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { careerOver, careers, FINALS, LATE_TRANSFERS, managerSpells, mayChange, mayMove, mentions, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career } from './harness.days.careers.js';
 import { clubNames, countryOf, countryOfName, LEAGUES, refName } from './harness.days.places.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
-import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type MadeDay, type Text12 } from './harness.days.facts.js';
+import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Kept, type MadeDay, type Text12 } from './harness.days.facts.js';
 
 // Minesweeper days, made by HQ. A round is a claim and sixteen cards: twelve footballers it is true of, four it is not.
 //
@@ -119,6 +119,13 @@ const listed = (cards: readonly Card[], test: (c: Card) => boolean): string[] =>
 /** Pure: whether a club stay on a career page touches the season that began in `year`. The page has whole years, so the years next to it count as well. */
 const inSeason = (s: { from: number; to: number }, year: number): boolean => s.from <= year + 1 && s.to >= year;
 
+/** Pure: whether what a claim is about is over. While a season or a tournament runs, someone can still come to fit it. */
+export function isOver(text: string, made: string): boolean {
+  if (!['season', 'league', 'final', 'cup'].includes(kindOf(text) ?? '')) return true;
+  const [, year, season] = /(\d{4})(\/\d\d)?/.exec(text)!;
+  return made >= `${Number(year) + 1}-${season ? '07' : '01'}-01`;
+}
+
 /** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. */
 export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[]): Promise<Claim[]> {
   const turn = pacer();
@@ -135,7 +142,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     for (const c of cards) if (c.pid && c.career) at[link.cell(c.pid, c.career, made, day)]!.push(c.id);
     return at as Record<'yes' | 'no' | 'open' | 'maybe', string[]>;
   };
-  const of = (kind: Kind) => asked.filter((a) => kindOf(a.text.en) === kind);
+  const of = (kind: Kind) => asked.filter((a) => kindOf(a.text.en) === kind && isOver(a.text.en, made));
   /** The list that holds most of a claim's cards is the list of that claim. */
   const listOf = <T extends { players: ReadonlySet<string> }>(a: Asked, from: readonly T[]): T | null => {
     const pids = cards.flatMap((c) => (c.pid && a.yes.includes(c.id) ? [c.pid] : []));
@@ -173,7 +180,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   const seasonal = (kind: 'season' | 'final', a: Asked, clubName: string, year: number, about: readonly string[]) => {
     const club = clubAt.get(foldText(clubName));
     if (!club) { add(kind, a.text, about, a.yes, a.no); return; }
-    const others = listed(cards, (c) => club.yes.includes(c.id) && !!c.career && mentions(c.career, club.names)
+    const others = listed(cards, (c) => club.yes.includes(c.id) && !!c.career?.whole && mentions(c.career, club.names)
       && !c.career.spells.some((s) => inSeason(s, year) && mentions({ spells: [s] }, club.names)));
     add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], kind === 'final' ? [...a.no, ...others] : [...others, ...club.land.filter((id) => club.never.includes(id))]);
   };
@@ -191,13 +198,13 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const [, year, league] = /^Played in the (\d{4})\/\d\d (.+)$/.exec(a.text.en)!;
     const name = foldText(league!).replaceAll(' ', '');
     const country = [...LEAGUES].find(([ref]) => ref.replace(/^league:|-/g, '') === name)?.[1];
-    const elsewhere = country ? cards.filter((c) => c.career?.spells.length && c.career.spells.every((s) => { const at = countryOfName(s.name); return at !== null && (at !== country || !inSeason(s, Number(year))); })) : [];
+    const elsewhere = country ? cards.filter((c) => c.career?.spells.length && c.career.whole && c.career.spells.every((s) => { const at = countryOfName(s.name); return at !== null && (at !== country || !inSeason(s, Number(year))); })) : [];
     add('league', a.text, [name], a.yes, [...a.no, ...elsewhere.map((c) => c.id)], elsewhere.filter((c) => c.countries.has(country!)).map((c) => c.id));
   }
   for (const a of of('cup')) {
     const [, team, year] = /^Played for (.+?) (?:at|in) the (\d{4})/.exec(a.text.en) ?? [];
     // Another generation of the same country: his years with its national team do not touch that summer.
-    const before = team && year ? listed(cards, (c) => !!c.career && c.career.nations.some((n) => n.caps > 0 && n.name === team) && c.career.nations.every((n) => n.name !== team || n.to < Number(year) || n.from > Number(year))) : [];
+    const before = team && year ? listed(cards, (c) => !!c.career?.whole && c.career.nations.some((n) => n.caps > 0 && n.name === team) && c.career.nations.every((n) => n.name !== team || n.to < Number(year) || n.from > Number(year))) : [];
     add('cup', a.text, [foldText(team ?? a.text.en)], a.yes, [...a.no, ...before], before);
   }
   for (const a of of('body')) add('body', a.text, ['body'], a.yes, a.no);
@@ -221,9 +228,10 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const met = (c: Career) => c.spells.some((s) => his.some((h) => Math.min(h.to, s.to) >= Math.max(h.from, s.from) && mentions({ spells: [s] }, h.names)));
     // A season both were there, neither of them out on loan.
     const played = (c: Career) => c.spells.some((s) => s.games > 0 && his.some((h) => h.games > 0 && mentions({ spells: [s] }, h.names) && seasonsAt(s, c.spells).some((y) => h.seasons.includes(y))));
-    const fixed = !mayMove(star.career, made, day);
+    // The window of any country counts: he may join him anywhere.
+    const fixed = !mayMove(star.career, made, day, null);
     const others = cards.filter((c) => c.id !== star.id && c.career);
-    const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!) && (careerOver(c.career!, made) || (fixed && !mayMove(c.career!, made, day))));
+    const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!) && (careerOver(c.career!, made) || (fixed && !mayMove(c.career!, made, day, null))));
     add('mates', a.text, [star.id], [...a.yes, ...others.filter((c) => list.players.has(c.pid!) && played(c.career!)).map((c) => c.id)].filter((id) => id !== star.id), no.map((c) => c.id),
       no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id));
   }
@@ -244,8 +252,10 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   return out;
 }
 
+/** Rounds a day has already, by their place in it. */
+export type KeptRounds = ReadonlyMap<number, SeedDay['rounds'][number]>;
 /** Pure: the twenty rounds of a day, or null when the claims do not reach. */
-export async function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number): Promise<SeedDay | null> {
+export async function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number, kept: KeptRounds = new Map()): Promise<SeedDay | null> {
   const random = seeded(seed);
   const turn = pacer();
   const card = new Map(cards.map((c) => [c.id, c]));
@@ -306,9 +316,18 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
     };
   };
 
+  const spent = (r: SeedDay['rounds'][number]) => { for (const c of r.cards) dealt.set(c.id, (dealt.get(c.id) ?? 0) + 1); };
+  for (const r of kept.values()) { spent(r); for (const x of claims.find((c) => c.text.en === r.prompt.en)?.about ?? []) about.add(x); }
   for (const { difficulty, slots } of SLOTS) {
-    for (const kinds of shuffled(slots)) {
-      const kind = shuffled(kinds);
+    // Each kept round takes the place of one of its kind.
+    const open = shuffled(slots);
+    for (let at = rounds.length; at < rounds.length + slots.length; at += 1) {
+      const kind = kept.has(at) ? kindOf(kept.get(at)!.prompt.en) : null;
+      if (kept.has(at)) open.splice(Math.max(0, open.findIndex((s) => kind !== null && s.includes(kind))), 1);
+    }
+    for (const end = rounds.length + slots.length; rounds.length < end;) {
+      if (kept.has(rounds.length)) { rounds.push(kept.get(rounds.length)!); continue; }
+      const kind = shuffled(open.shift()!);
       let made: SeedDay['rounds'][number] | null = null;
       // The kind drawn first, then the slot's others, then any kind at all.
       for (const among of [kind.slice(0, 1), kind, null, 'dull'] as const) {
@@ -322,7 +341,7 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
         if (made) break;
       }
       if (!made) return null;
-      for (const c of made.cards) dealt.set(c.id, (dealt.get(c.id) ?? 0) + 1);
+      spent(made);
       rounds.push(made);
     }
   }
@@ -333,7 +352,7 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
 /** The last day a person loaded: claims and cards are taken from the days up to it, never from the days made here. */
 const LAST_LOADED = '2027-02-22';
 
-export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
+export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
   const rounds = await tx<Array<{ prompt: unknown; yes: string[] | null; no: string[] | null }>>`
     WITH loaded AS MATERIALIZED (
       SELECT x.r->'prompt' AS prompt, x.r->'cards' AS cards, d.answers->(x.r->>'id') AS answers
@@ -372,6 +391,16 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     return { id: c.id, name: c.name, img: c.img, fame: c.fame ?? UNKNOWN_FAME, pid: c.pid, career, over: !!career && careerOver(career, today), countries: new Set((career?.spells ?? []).flatMap((s) => { const at = s.games > 0 ? countryOfName(s.name) : null; return at ? [at] : []; })) };
   });
 
+  // Rounds that stay in their day. Known before any day is made: another day must not ask them.
+  const before = [...shown];
+  const stay = new Map(days.map((day) => {
+    const k = kept.get(day);
+    const near = new Set(before.filter((s) => Math.abs(daysApart(s.day, day)) < REST_DAYS[kindOf(s.key) ?? 'club']).map((s) => s.key));
+    return [day, new Map(k ? [...roundsOf(k.row).entries()].filter(([, r]) => k.keys.has(r.prompt.en) && !duels.has(roundKey(r.prompt)) && !near.has(r.prompt.en)) : [])] as const;
+  }));
+  const show = (day: string, r: SeedDay['rounds'][number]) => shown.push({ day, key: r.prompt.en, cards: r.cards.map((c) => c.id) });
+  for (const [day, all] of stay) for (const r of all.values()) show(day, r);
+
   const certain = new Map<string, Claim[]>();
   const out: MadeDay[] = [];
   for (const day of days) {
@@ -379,15 +408,18 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     const window = [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
     const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
-    const made = await minesweeperDay(day, claims, cards, shown, seedOf());
+    const made = await minesweeperDay(day, claims, cards, shown, seedOf(), stay.get(day));
     if (!made) continue;
-    shown.push(...made.rounds.map((r) => ({ day, key: r.prompt.en, cards: r.cards.map((c) => c.id) })));
+    for (const [at, r] of made.rounds.entries()) if (!stay.get(day)!.has(at)) show(day, r);
     const { number, contentVersion, board, answers } = toDayRow(made);
     out.push({ day, number, contentVersion, content: board, apart: { answers } });
   }
   return out;
 }
 
+/** A made day's rounds with the answers back in them. */
+const roundsOf = ({ content, apart }: Pick<MadeDay, 'content' | 'apart'>): SeedDay['rounds'] => (content as { rounds: SeedDay['rounds'] }).rounds
+  .map((r) => ({ ...r, cards: r.cards.map((c) => ({ ...c, ok: (apart!.answers as Record<string, string[]>)[r.id]!.includes(c.id) })) }));
 interface StoredRound { id: string; difficulty: string; prompt: Text12; cards: Array<{ id: string; name: string }> }
 const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?: Record<string, object> }>): Promise<JudgedItem[][]> => rows.map((r) => (r.content as { rounds: StoredRound[] }).rounds.map((x) => {
   const fits = new Set((r.apart?.answers as Record<string, string[]> | undefined)?.[x.id] ?? []);
@@ -396,5 +428,5 @@ const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?
 }));
 
 export const BUSCAMINAS: DayMaker = {
-  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rows: buscaminasRows, items: roundItems, apart: 'answers', dealt: ['mines stand out'],
+  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rooms: { table: 'duel_pool', game: 'buscaminas' }, rows: buscaminasRows, items: roundItems, apart: 'answers', dealt: ['mines stand out'],
 };

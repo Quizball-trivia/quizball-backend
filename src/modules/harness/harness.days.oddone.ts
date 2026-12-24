@@ -8,7 +8,7 @@ import {
 import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
@@ -166,9 +166,11 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
   return card.success ? { card: card.data, fake: fake.key } : null;
 }
 
+/** Cards a day has already, by their place in it. */
+export type KeptCards = ReadonlyMap<number, DfCard>;
 /** Pure: the ten cards of a day, or null when too few good ones are left. */
-export const pickCards = async (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number): Promise<Picked | null> =>
-  (await attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT))) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER));
+export const pickCards = async (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, kept: KeptCards = new Map()): Promise<Picked | null> =>
+  (await attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT, kept))) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER, kept));
 
 /** An unlucky order of kinds can leave no card for the last places; another order may do. */
 async function attempts<T>(most: number, make: (i: number) => Promise<T | null>): Promise<T | null> {
@@ -177,7 +179,7 @@ async function attempts<T>(most: number, make: (i: number) => Promise<T | null>)
 }
 
 interface Picked { cards: DayCards; shown: Shown[] }
-async function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness): Promise<Picked | null> {
+async function pick(today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, rule: Strictness, kept: KeptCards): Promise<Picked | null> {
   const random = seeded(seed);
   const turn = pacer();
   const resting = new Map<string, number>();
@@ -197,7 +199,11 @@ async function pick(today: string, day: string, u: Universe, careerOf: ReadonlyM
   const taken = new Set<string>();
   const fakes = new Set([...resting.keys()].filter((k) => k.startsWith('fake:')).map((k) => k.slice(5)));
   const out: Array<{ card: DfCard; fake: string; pid: string; name: string }> = [];
+  const take = (o: (typeof out)[number]) => { used.add(o.pid); taken.add(o.name); fakes.add(o.fake); left[o.card.category as Kind] -= 1; };
+  const stay = new Map([...kept].map(([slot, card]) => { const s = shownOf(day, card); return [slot, { card, fake: s.fake, pid: s.pid, name: s.name }] as const; }));
+  for (const o of stay.values()) take(o);
   for (const [slot, difficulty] of DF_ORDER.entries()) {
+    if (stay.has(slot)) { out[slot] = stay.get(slot)!; continue; }
     const [low, high] = rule.fame[difficulty];
     const last = out.slice(-2).map((o) => o.card.category);
     let made: (typeof out)[number] | null = null;
@@ -220,12 +226,18 @@ async function pick(today: string, day: string, u: Universe, careerOf: ReadonlyM
     }
     if (!made) return null;
     out[slot] = made;
-    used.add(made.pid); taken.add(made.name); fakes.add(made.fake);
-    left[made.card.category as Kind] -= 1;
+    take(made);
   }
   return { cards: dayCardsSchema.parse({ cards: out.map((o) => o.card) }), shown: out.map((o) => ({ day, kind: o.card.category, pid: o.pid, name: o.name, fake: o.fake })) };
 }
 
+/** Pure: what a card has shown, as the rests count it. */
+function shownOf(day: string, card: Pick<DfCard, 'category' | 'player' | 'options' | 'fake'>): Shown {
+  const { id, name } = dfPlayerKeys(card as never);
+  const { label: { en }, art } = card.options[card.fake]!;
+  const fake = card.category === 'clubs' ? clubCore(en) : card.category === 'leagues' ? flagOf(art) ?? en : Object.entries(TROPHIES).find(([, t]) => t.name === en)?.[0] ?? en;
+  return { day, kind: card.category, pid: id, name, fake };
+}
 const flagOf = (art: DfArt): string | null => (art.kind === 'flag' ? /\/flags\/([a-z-]+)\.svg$/.exec(art.src)?.[1] ?? null : null);
 /** Clubs the stored cards name differently from the answer set. */
 const CARD_NAMES: Record<string, string> = { 'bologna 1909': 'bologna', bologna: 'bologna', 'girondins bordeaux': 'bordeaux' };
@@ -269,13 +281,12 @@ export function topicsOf(lists: readonly Clue[], known: ReadonlyArray<{ kind: st
 const READ_FIRST = 260;
 const READ_MORE = 60;
 
-export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
-  const shown = (await tx<Array<{ day: string; kind: string; id: string; name: unknown; fake: string; art: DfArt }>>`
+export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const shown = (await tx<Array<{ day: string; kind: DfCard['category']; id: string; name: DfCard['player']['name']; fake: string; art: DfArt }>>`
     SELECT d.day::text AS day, c->>'category' AS kind, c->'player'->>'id' AS id, c->'player'->'name' AS name,
            c->'options'->(c->>'fake')::int->'label'->>'en' AS fake, c->'options'->(c->>'fake')::int->'art' AS art
       FROM dato_falso_days d CROSS JOIN LATERAL jsonb_array_elements(d.cards->'cards') AS c`)
-    .map((r) => ({ day: r.day, kind: r.kind, ...(({ id, name }) => ({ pid: id, name }))(dfPlayerKeys({ player: { id: r.id, name: r.name, portrait: null } } as never)),
-      fake: r.kind === 'clubs' ? clubCore(r.fake) : r.kind === 'leagues' ? flagOf(r.art) ?? r.fake : Object.entries(TROPHIES).find(([, t]) => t.name === r.fake)?.[0] ?? r.fake }));
+    .map((r) => shownOf(r.day, { category: r.kind, player: { id: r.id, name: r.name, portrait: null }, options: [{ label: { en: r.fake }, art: r.art }], fake: 0 } as never));
   const rooms = await tx<Array<{ id: string; name: string }>>`SELECT DISTINCT player_id AS id, player_name AS name FROM dato_falso_ledger WHERE side = 'room'`;
   const inRooms = new Set(rooms.flatMap((r) => [`id:${r.id}`, `name:${r.name}`]));
   // Every claim the cards have a wording and a picture for, the one in most languages first.
@@ -301,13 +312,22 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
   const random = seeded(seedOf());
   const some = free.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1)).map((x) => x.p.id);
   const careerOf = withoutNamesakes(await careers(tx, version, some), people, lists);
+  // Cards that stay in their day. Known before any day is made: another day must not take their footballers.
+  const before = [...shown];
+  const stay = new Map(days.map((day) => {
+    const k = kept.get(day);
+    const cards = k ? dayCardsSchema.parse(k.row.content).cards : [];
+    const near = new Set(before.filter((s) => Math.abs(daysApart(s.day, day)) < LOOSER.player).flatMap((s) => [`id:${s.pid}`, `name:${s.name}`]));
+    return [day, new Map([...cards.entries()].filter(([, c]) => { const s = shownOf(day, c); return k!.keys.has(cardKey(c.player.id, c.category)) && [`id:${s.pid}`, `name:${s.name}`].every((w) => !inRooms.has(w) && !near.has(w)); }))] as const;
+  }));
+  for (const [day, cards] of stay) for (const c of cards.values()) shown.push(shownOf(day, c));
   const out: MadeDay[] = [];
   const turn = pacer();
   for (const day of days) {
     await turn();
-    const made = await pickCards(today, day, u, careerOf, shown, seedOf());
+    const made = await pickCards(today, day, u, careerOf, shown, seedOf(), stay.get(day));
     if (!made) continue;
-    shown.push(...made.shown);
+    shown.push(...made.shown.filter((_, slot) => !stay.get(day)!.has(slot)));
     // Players see the version too, so it is no hash of the answers.
     out.push({ day, number: datoFalsoCalendar.dayNumber(day), contentVersion: randomInt(1, 0xffff_ffff), content: made.cards });
   }
@@ -331,5 +351,5 @@ const cardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pro
 })));
 
 export const DATO_FALSO: DayMaker = {
-  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rows: datoFalsoRows, items: cardItems, stored: writeLedger,
+  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, stored: writeLedger,
 };

@@ -186,13 +186,16 @@ async function seatAll(links: readonly Link[], people: readonly Person[], cellOf
 /** Pure: whether two rows are about one man: by id, or by name (he can come from two sources). */
 const whos = (person: Person): string[] => [`id:${person.p.id}`, `id:${person.p.pid}`, `name:${person.name}`];
 
-/** Pure: the board of a day, or null when no good one is left. */
-export async function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number): Promise<DayBoard | null> {
+/** A footballer under a link. */
+const seatKey = (link: string, player: string) => `${link}|${player}`;
+
+/** Pure: the board of a day, or null when no good one is left. `avoid`: footballers under a link that were turned down. */
+export async function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number, avoid: ReadonlySet<string> = new Set()): Promise<DayBoard | null> {
   const cells = new Map<Link, Map<Person, Cell>>(links.map((l) => [l, new Map()]));
   const cellOf: CellOf = (link, person) => {
     const known = cells.get(link)!;
     let cell = known.get(person);
-    if (!cell) known.set(person, (cell = link.cell(person.p.id, person.career, made, day)));
+    if (!cell) known.set(person, (cell = avoid.has(seatKey(link.key, person.p.id)) ? 'maybe' : link.cell(person.p.id, person.career, made, day)));
     return cell;
   };
   for (const rests of RESTS) {
@@ -310,7 +313,7 @@ export const storedTexts = (tx: Db): Promise<Array<{ key: string; text: unknown 
 const READ_FIRST = 900;
 const READ_MORE = 60;
 
-export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<MadeDay[]> {
+export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const ledger = await tx<Array<{ side: string; day: string | null; board: string; group: string; link: string; pid: string; name: string }>>`
     SELECT side, day::text AS day, board_id AS board, group_id AS group, link_key AS link, player_id AS pid, player_name AS name FROM conexiones_ledger`;
   const shown: Shown[] = ledger.filter((r) => r.side === 'daily');
@@ -330,8 +333,9 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
     return career && name && career.portrait && [name.en, name.ka, name.ru, name.ar].every((n) => n.length <= CX_LIMITS.name) ? [{ p, career, name: foldName(name.en) }] : [];
   });
   const out: MadeDay[] = [];
+  const never = new Set([...avoid].flatMap((key) => key.split('\n')));
   for (const day of days) {
-    const made = await connectionsBoard(today, day, links, people, shown, rooms, seedOf());
+    const made = await connectionsBoard(today, day, links, people, shown, rooms, seedOf(), never);
     if (!made) continue;
     const { board } = made;
     const tiles = new Map(board.tiles.map((t) => [t.id, t]));
@@ -342,14 +346,15 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
   return out;
 }
 
-/** A board is one puzzle: its groups are only good or bad together. */
+/** A board is one puzzle: its groups are only good or bad together. Turned down, none of its sixteen comes back under the same link. */
 const boardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<JudgedItem[][]> => rows.map((r) => {
   const { board } = dayBoardSchema.parse(r.content);
   const names = new Map(board.tiles.map((t) => [t.id, t.name.en]));
-  return [{ key: board.id, text: board.groups.map((g) => `${g.link.en}: ${g.members.map((m) => names.get(m)).join(', ')}`).join(' || ') }];
+  const player = new Map(board.tiles.map((t) => [t.id, t.player]));
+  return [{ key: board.groups.flatMap((g) => g.members.map((m) => seatKey(g.key, player.get(m)!))).join('\n'), text: board.groups.map((g) => `${g.link.en}: ${g.members.map((m) => names.get(m)).join(', ')}`).join(' || ') }];
 });
 
 export const CONEXIONES: DayMaker = {
-  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rows: conexionesRows, items: boardItems,
+  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
 };

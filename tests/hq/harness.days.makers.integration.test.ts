@@ -15,6 +15,9 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { daysBeingRead, judgedDay, judgeSays, nextStep } = await import('../../src/modules/harness/harness.days.judge.js');
+const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
+const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
+const { BUSCAMINAS } = await import('../../src/modules/harness/harness.days.mines.js');
 const { SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
 const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
@@ -26,14 +29,20 @@ const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.pol
 
 describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () => {
   const u = universe(40, 900);
+  let switches: Array<{ key: string; value: unknown }> = [];
   beforeAll(async () => {
     db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+    switches = await db.sql`SELECT key, value FROM harness.policies WHERE key LIKE 'days.%'`;
     await storeUniverse(db.sql, u);
     await storeCareers(db.sql, u, []);
     // What the judge does is tried on its own below.
     for (const game of ['shared-player', 'dato-falso', 'conexiones', 'buscaminas']) await switchTo(`days.${game}.judge`, false);
   });
-  afterAll(async () => { if (db.sql) await db.sql.end(); });
+  afterAll(async () => {
+    if (!db.sql) return;
+    for (const s of switches) await switchTo(s.key, s.value);
+    await db.sql.end();
+  });
 
   describe('Played for Both', () => {
     // Every club has been shown once, in one stored day and the rooms; a reviewed list knows one footballer the answer set does not.
@@ -108,7 +117,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     interface Job { id: string; status: string; input: { reading: string; game: string; today: string; items: Array<{ id: string; text: string }> } }
     const stored = async () => (await db.sql<Array<{ day: string }>>`SELECT day::text AS day FROM shared_player_days ORDER BY day`).map((r) => r.day);
     const jobs = () => db.sql<Job[]>`SELECT id, status, input FROM harness.jobs WHERE kind = 'day_judge' ORDER BY created_at, id`;
-    const reading = async () => (await db.sql<Array<{ id: string; status: string; error: string | null; result: { stored: string[]; again: Array<{ key: string }> } | null; made: Array<{ day: string; row?: object; items: Array<{ key: string }> }> }>>`
+    const reading = async () => (await db.sql<Array<{ id: string; status: string; error: string | null; result: { stored: string[]; changed?: true; again: Array<{ key: string }> } | null; made: Array<{ day: string; row?: object; items: Array<{ key: string; said?: object }> }> }>>`
       SELECT id, status, error, result, made FROM harness.day_readings ORDER BY number DESC LIMIT 1`)[0]!;
     /** The judge's answer as the worker saves it: good, but for the items named. */
     const answer = async (weak: Record<string, object> = {}) => {
@@ -157,14 +166,18 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await build()).toEqual([]);
       expect(await jobs()).toHaveLength(1);
       // HQ shows what was said beside each pair.
-      const said = await judgedDay('shared-player', '2027-03-03');
+      const said = await judgedDay('shared-player', '2027-03-03', 'shared_player_days');
       expect(said.size).toBe(10);
       expect(judgeSays(said.get(4)!)).toBe('Day Judge: good, about 60 of 100 would get it right.');
-      expect((await judgedDay('shared-player', '2027-03-02')).size).toBe(0);
+      expect((await judgedDay('shared-player', '2027-03-02', 'shared_player_days')).size).toBe(0);
+      // A day corrected since is no longer the one that was read.
+      await db.sql`UPDATE shared_player_days SET content_version = content_version + 1 WHERE day = '2027-03-03'`;
+      expect((await judgedDay('shared-player', '2027-03-03', 'shared_player_days')).size).toBe(0);
     });
 
-    it('makes a day with a weak puzzle again without that puzzle', async () => {
+    it('makes a day with a weak puzzle again without that puzzle, and reads only what is new in it', async () => {
       await build();
+      const before = new Map((await reading()).made.map((m) => [m.day, m.items.map((i) => i.key)]));
       await answer({ '2027-03-03:4': { verdict: 'weak', reasons: ['boring'], why: 'Nobody cares' }, '2027-03-04:0': { doubt: 'He never played there' } });
       expect(await build()).toEqual(['2027-03-01']);
       const out = (await reading()).result!.again.map((a) => a.key);
@@ -173,23 +186,37 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const next = await reading();
       expect(next).toMatchObject({ status: 'reading', made: [{ day: '2027-03-03' }, { day: '2027-03-04' }] });
       expect(next.made.flatMap((m) => m.items.map((i) => i.key)).filter((k) => out.includes(k))).toEqual([]);
-      await answer();
+      for (const m of next.made) {
+        const stayed = before.get(m.day)!.filter((k) => !out.includes(k));
+        expect(stayed).toHaveLength(9);
+        expect(m.items.filter((i) => i.said).map((i) => i.key).sort()).toEqual(stayed.sort());
+      }
+      const job = await answer();
+      expect(job.input.items).toHaveLength(2);
       expect(await build()).toEqual(['2027-03-03', '2027-03-04']);
+      expect((await judgedDay('shared-player', '2027-03-03', 'shared_player_days')).size).toBe(10);
     });
 
     it('knows which puzzle of a stored day the team called bad', async () => {
       await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES
         ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1'), ('shared-player', 'days', '2027-03-02:3', 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1')`;
-      const { avoid, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
-      expect([...avoid!]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
+      const { make, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
+      expect([...make!.avoid]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
       expect(store).toEqual([]);
     });
 
-    it('gives a reading up when the job failed, and makes the days again', async () => {
+    it('gives a reading up when the job failed, and makes the days again three hours later', async () => {
       await build();
-      await db.sql`UPDATE harness.jobs SET status = 'failed', error = 'no seat left', finished_at = now() WHERE kind = 'day_judge'`;
+      await db.sql`UPDATE harness.jobs SET status = 'failed', error = 'not JSON: Zorquib + Vlemquib', finished_at = now() WHERE kind = 'day_judge'`;
       expect(await build()).toEqual([]);
-      expect(await reading()).toMatchObject({ status: 'failed', error: 'no seat left' });
+      expect(await reading()).toMatchObject({ status: 'failed', error: 'not JSON: Zorquib + Vlemquib' });
+      // The error can quote the puzzles: the log everybody in HQ reads does not repeat it.
+      const [last] = await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_judge' ORDER BY id DESC LIMIT 1`;
+      expect(last!.message).toContain('came to nothing');
+      expect(last!.message).not.toContain('Zorquib');
+      expect(await build()).toEqual([]);
+      expect(await jobs()).toHaveLength(1);
+      await db.sql`UPDATE harness.day_readings SET finished_at = now() - interval '3 hours 1 minute'`;
       expect(await build()).toEqual([]);
       expect(await reading()).toMatchObject({ status: 'reading' });
       expect((await jobs()).map((j) => j.status)).toEqual(['failed', 'queued']);
@@ -199,11 +226,74 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect((await jobs()).map((j) => j.status)).toEqual(['failed', 'cancelled']);
     });
 
-    it('leaves a day alone that a person loaded while the judge was reading', async () => {
+    it('never stores an answer that waited too long', async () => {
+      await build();
+      await answer();
+      await db.sql`UPDATE harness.day_readings SET created_at = now() - interval '25 hours'`;
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'failed', error: expect.stringContaining('its answer waited') });
+      expect(await stored()).toEqual(['2027-03-02']);
+    });
+
+    it('asks the judge at most eight times a day', async () => {
+      const add = (n: number, status: string, hours: number) => db.sql`
+        INSERT INTO harness.day_readings (game, status, made, created_at, finished_at) SELECT 'shared-player', ${status}, '[]', now() - make_interval(hours => ${hours}), now() - make_interval(hours => ${hours}) FROM generate_series(1, ${n})`;
+      await add(8, 'failed', 30);
+      await add(8, 'done', 5);
+      expect(await build()).toEqual([]);
+      expect(await jobs()).toEqual([]);
+      await db.sql`UPDATE harness.day_readings SET created_at = now() - interval '25 hours' WHERE id = (SELECT id FROM harness.day_readings WHERE status = 'done' LIMIT 1)`;
+      expect(await build()).toEqual([]);
+      expect(await jobs()).toHaveLength(1);
+    });
+
+    it('forgets what the judge has and what stayed once HQ stops storing the game', async () => {
+      await build();
+      await switchTo('days.shared-player.store', false);
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'failed', error: 'HQ stopped storing this game' });
+      expect((await jobs()).map((j) => j.status)).toEqual(['cancelled']);
+      // Switched on again it starts anew at once: nothing went wrong, so nothing rests.
+      await switchTo('days.shared-player.store', true);
+      await build();
+      await answer({ '2027-03-03:4': { verdict: 'weak', reasons: ['boring'] } });
+      expect(await build()).toEqual(['2027-03-01', '2027-03-04']);
+      expect((await reading()).made.filter((m) => m.row).map((m) => m.day)).toEqual(['2027-03-03']);
+      await switchTo('days.shared-player.store', false);
+      await build();
+      expect((await reading()).made.some((m) => m.row)).toBe(false);
+      await switchTo('days.shared-player.store', true);
+      await build();
+      expect((await jobs()).at(-1)!.input.items).toHaveLength(10);
+    });
+
+    it('puts the days together again when the rooms got one of their pairs meanwhile, and reads only the new pair', async () => {
+      await build();
+      const made = (await reading()).made[0]!;
+      const [a, b] = made.items[3]!.key.split('|');
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', 'late', 'easy', 'fp-late', ${db.sql.json({ a: { key: a! }, b: { key: b! } })})`;
+      await answer();
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'done', result: { stored: [], changed: true, again: [] } });
+      expect(await build()).toEqual([]);
+      const job = await answer();
+      expect(job.input.items).toHaveLength(1);
+      const next = (await reading()).made;
+      expect(next.flatMap((m) => m.items.map((i) => i.key))).not.toContain(made.items[3]!.key);
+      expect(next[0]!.items.filter((i) => made.items.some((x) => x.key === i.key))).toHaveLength(9);
+      expect(await build()).toEqual(['2027-03-01', '2027-03-03', '2027-03-04']);
+    });
+
+    it('leaves a day alone that a person loaded while the judge was reading, and looks at the others again', async () => {
       await build();
       await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) SELECT '2027-03-03', 149, 7, pairs FROM shared_player_days WHERE day = '2027-03-02'`;
       await answer();
+      expect(await build()).toEqual([]);
+      expect(await reading()).toMatchObject({ status: 'done', result: { stored: [], changed: true } });
+      // Nothing in them is new to the judge, so he is not asked again.
       expect(await build()).toEqual(['2027-03-01', '2027-03-04']);
+      expect(await jobs()).toHaveLength(1);
+      expect((await judgedDay('shared-player', '2027-03-04', 'shared_player_days')).size).toBe(10);
       expect(await db.sql`SELECT content_version::int AS v FROM shared_player_days WHERE day = '2027-03-03'`).toMatchObject([{ v: 7 }]);
     });
 
@@ -255,6 +345,22 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const ledger = await db.sql<Array<{ day: string; id: string }>>`SELECT day::text AS day, player_id AS id FROM dato_falso_ledger WHERE side = 'daily'`;
       expect(ledger.map((r) => `${r.day}|${r.id}`).sort()).toEqual(cards.map((c) => `${c.day}|${c.card.player.id}`).sort());
     });
+
+    it('keeps the good cards of a day, but not one about a footballer the rooms or another day got meanwhile', async () => {
+      const [row] = await DATO_FALSO.rows(db.sql as never, ['2027-03-01'], '2027-03-01');
+      const before = dayCardsSchema.parse(row!.content).cards;
+      const [items] = await DATO_FALSO.items(db.sql as never, [row!]);
+      const kept = new Map([['2027-03-01', { row: row!, keys: new Set(items!.filter((_, i) => i !== 0).map((i) => i.key)) }]]);
+      const [room, other] = [before[4]!.player, before[8]!.player];
+      await db.sql`INSERT INTO dato_falso_ledger (side, card_id, player_id, player_name) VALUES ('room', 'late', ${room.id}, ${room.name.en!.toLowerCase()})`;
+      const moved = { cards: before.map((c, i) => (i === 0 ? before[8]! : { ...c, player: { ...c.player, id: `00000000-0000-4000-8000-00000098000${i}`, name: text(`Somebody Else ${i}`) } })) };
+      await db.sql`INSERT INTO dato_falso_days (day, number, content_version, cards) VALUES ('2027-03-03', 1, 1, ${db.sql.json(moved as never)})`;
+      const [again] = await DATO_FALSO.rows(db.sql as never, ['2027-03-01'], '2027-03-01', undefined, new Set([items![0]!.key]), kept);
+      const after = dayCardsSchema.parse(again!.content).cards;
+      expect(after.flatMap((c, i) => (JSON.stringify(c) === JSON.stringify(before[i]) ? [i] : []))).toEqual([1, 2, 3, 5, 6, 7, 9]);
+      expect(after.some((c) => c.player.id === room.id || c.player.id === other.id)).toBe(false);
+      expect(after[0]!.player.id === before[0]!.player.id && after[0]!.category === before[0]!.category).toBe(false);
+    });
   });
 
   describe('Connections', () => {
@@ -292,6 +398,17 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(new Set(people).size).toBe(48);
       const ledger = await db.sql<Array<{ id: string }>>`SELECT board_id || group_id || player_id AS id FROM conexiones_ledger WHERE side = 'daily'`;
       expect(ledger.map((r) => r.id).sort()).toEqual(boards.flatMap(ledgerRows).map((r) => `${r.board_id}${r.group_id}${r.player_id}`).sort());
+    });
+
+    it('makes a board that was turned down again with nobody under the same link', async () => {
+      const make = (avoid?: Set<string>) => { let seed = 5; return CONEXIONES.rows(db.sql as never, ['2027-03-01'], '2027-03-01', () => (seed += 1), avoid); };
+      const seats = async (rows: Awaited<ReturnType<typeof make>>) => (await CONEXIONES.items(db.sql as never, rows))[0]![0]!.key;
+      const first = await seats(await make());
+      expect(await seats(await make())).toBe(first);
+      expect(first.split('\n')).toHaveLength(16);
+      const again = (await seats(await make(new Set([first])))).split('\n');
+      expect(again).toHaveLength(16);
+      expect(again.filter((s) => first.split('\n').includes(s))).toEqual([]);
     });
   });
 
@@ -348,6 +465,22 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       // No claim on both days, and none from the duels.
       expect(asks.size).toBe(40);
       expect(duel.filter((r) => asks.has(r.prompt.en))).toEqual([]);
+    });
+
+    it('keeps the good rounds of a day, but not one the duels or another day ask meanwhile', async () => {
+      const [row] = await BUSCAMINAS.rows(db.sql as never, ['2027-03-01'], '2027-03-01');
+      const [items] = await BUSCAMINAS.items(db.sql as never, [row!]);
+      const roundsOf = (r: typeof row) => (r!.content as { rounds: Array<{ prompt: { en: string } }> }).rounds;
+      const before = roundsOf(row);
+      const kept = new Map([['2027-03-01', { row: row!, keys: new Set(items!.filter((_, i) => i !== 0).map((i) => i.key)) }]]);
+      await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('buscaminas', 'late', 'easy', 'late', ${db.sql.json({ prompt: before[4]!.prompt } as never)})`;
+      await db.sql`INSERT INTO buscaminas_days (day, number, content_version, board, answers) VALUES ('2027-03-03', 1, 1, ${db.sql.json({ rounds: [{ ...before[9]!, id: 'x' }] } as never)}, '{"x": []}')`;
+      const [again] = await BUSCAMINAS.rows(db.sql as never, ['2027-03-01'], '2027-03-01', undefined, new Set([items![0]!.key]), kept);
+      const after = roundsOf(again);
+      expect(after.flatMap((r, i) => (JSON.stringify(r) === JSON.stringify(before[i]) ? [] : [i]))).toEqual([0, 4, 9]);
+      expect(after.map((r) => r.prompt.en).filter((en) => [0, 4, 9].some((i) => before[i]!.prompt.en === en))).toEqual([]);
+      const said = (await BUSCAMINAS.items(db.sql as never, [again!]))[0]!.map((i) => i.text);
+      expect(said.filter((t, i) => t === items![i]!.text)).toHaveLength(17);
     });
 
     it('never deals a claim that lacks a language', async () => {

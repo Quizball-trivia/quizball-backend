@@ -9,12 +9,15 @@ CREATE TABLE harness.day_readings (
   game        text NOT NULL,
   -- reading: the judge is at work · done · failed: no answer came, the days are made again
   status      text NOT NULL DEFAULT 'reading' CHECK (status IN ('reading', 'done', 'failed')),
-  -- [{day, row?, items: [{key, text}]}]; the row itself (what would be stored) is taken out once the reading is done
+  -- [{day, row?, version?, items: [{key, text, said?}]}]; the row itself (what would be stored) stays only for a day that
+  -- is made again and keeps its good puzzles
   made        jsonb NOT NULL CHECK (jsonb_typeof(made) = 'array'),
+  -- the stored days and room questions the days were made against, as one hash: another one when the answer comes means look again
+  seen        text NOT NULL DEFAULT '',
   -- [{id, verdict, reasons, right, doubt, why}]
   answer      jsonb CHECK (jsonb_typeof(answer) = 'array'),
   model       text,
-  -- {stored: [day], again: [{day, key, text, reasons, doubt, why}]}
+  -- {stored: [day], kept: [], changed?, again: [{day, key, text, reasons, doubt, why}]}
   result      jsonb,
   error       text,
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -74,6 +77,9 @@ SELECT 'day-judge', 'Day Judge', 'foundation',
        'claude', 'claude-opus-5-6', NULL, primary_account, fallback_accounts, 4, 540000
   FROM harness.agents WHERE slug = 'answer-checker-claude'
 ON CONFLICT (slug) DO UPDATE SET status = 'active';   -- paused by this migration's rollback
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM harness.agents WHERE slug = 'day-judge') THEN RAISE EXCEPTION 'answer-checker-claude is not here, so the Day Judge has no accounts to start from'; END IF;
+END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('days.shared-player.judge', 'true'::jsonb, 'Played for Both: the Day Judge reads every day before it is stored. Off = days are stored as the script made them.'),
@@ -89,3 +95,5 @@ BEGIN
     GRANT EXECUTE ON FUNCTION harness.day_judge_done(uuid, uuid, uuid, jsonb) TO service_role;
   END IF;
 END $$;
+
+NOTIFY pgrst, 'reload schema';

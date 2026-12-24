@@ -403,7 +403,8 @@ const days: ShelfDef = {
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
-    const said = await judgedDay(game, day.day);
+    const daily = DAILY_GAMES.find((d) => d.key === game);
+    const said = daily ? await judgedDay(game, day.day, daily.table) : new Map();
     // A board is judged as a whole; its word stands at the first group.
     return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
   },

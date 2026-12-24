@@ -9,7 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
-import { handToJudge, nextStep } from './harness.days.judge.js';
+import { abandon, handToJudge, nextStep, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
@@ -161,18 +161,19 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
   const plan = await sql.begin(async (t) => {
     const tx = t as unknown as Db;
     const missing = await missingNow(tx, game, now);
+    if (missing === null) await abandon(tx, game);
     if (!missing?.length) return { added: [] as string[], make: null };
-    if (!(await judging(tx))) return { added: [], make: { days: missing, avoid: new Set<string>() } };
+    if (!(await judging(tx))) return { added: [], make: { days: missing, avoid: new Set(), kept: new Map(), seen: '' } };
     const next = await nextStep(tx, game, maker, missing);
-    return { added: await store(tx, game, maker.column, next.store, by), make: next.avoid && { days: missing, avoid: next.avoid } };
-  }) as { added: string[]; make: { days: string[]; avoid: Set<string> } | null };
+    return { added: await store(tx, game, maker.column, next.store, by), make: next.make && { days: missing, ...next.make } };
+  }) as { added: string[]; make: ({ days: string[] } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
 
   const today = releaseDay(now);
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
-    const rows = await maker.rows(sql, round, today, undefined, plan.make.avoid);
+    const rows = await maker.rows(sql, round, today, undefined, plan.make.avoid, plan.make.kept);
     if (rows.length < round.length) {
       restsUntil.set(game, Date.parse(`${addDays(today, 1)}T00:00:00Z`));
       logger.warn({ game, made: rows.length, wanted: round.length }, 'Not enough good content left to make every missing day');
@@ -185,8 +186,7 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
       // Somebody stored days meanwhile: these were made without knowing them, so they could ask the same. The next round makes new ones.
       if (rows.some((r) => !missing.has(r.day))) return [];
       if (!(await judging(tx))) return store(tx, game, maker.column, rows, by);
-      await handToJudge(tx, game, today, rows, items);
-      return [];
+      return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, plan.make!), by);
     }) as string[];
   } catch (err) {
     restsUntil.set(game, now.getTime() + 3 * HOUR_MS);

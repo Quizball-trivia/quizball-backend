@@ -86,6 +86,7 @@ import {
 import { admitAuctionTable, AuctionRankedAdmissionError, auctionPlaysOn, withdrawAuctionTable, auctionRankedOn, finishAuctionRank, withAuctionRank } from '../../modules/auction/v2/auction2.rank.js';
 import { loadAuction2Payout, persistFinishedAuction2Match, type Auction2MatchRewards } from './auction2-persistence.service.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
+import { recentAuction2Deals, rememberAuction2Deal } from './auction2-deal-memory.js';
 import { roomRepo } from '../../modules/room/room.repo.js';
 import { teardownFinishedLobbyAuction } from './auction-lobby-teardown.service.js';
 
@@ -413,7 +414,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
-  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length);
+  const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length, peek.avoidCardKeys);
 
   const result = await auction2StateStore.mutate<
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null
@@ -506,6 +507,18 @@ export interface Auction2FriendlyTable {
   lobbyLockToken?: string;
 }
 
+/** Writes a new table's deal down for its players' next tables. It can fail; it can never fail the table. */
+async function writeDownDeal(match: Auction2MatchState, humanUserIds: readonly string[], now: Date): Promise<void> {
+  try {
+    const packId = match.category?.id;
+    if (!packId) return;
+    const pool = await auction2ContentService.getPlayerPoolByCategoryId(packId, now, match.matchId, match.seats.length, match.avoidCardKeys);
+    await rememberAuction2Deal(humanUserIds, packId, pool);
+  } catch (error) {
+    logger.warn({ err: error, matchId: match.matchId }, 'Auction 2.0: the deal of a new table was not written down');
+  }
+}
+
 export async function startAuction2MatchForHumans(
   io: QuizballServer,
   input: StartAuctionMatchForHumansInput & { friendly?: Auction2FriendlyTable },
@@ -523,13 +536,17 @@ export async function startAuction2MatchForHumans(
   // Throws when no category can fill four squads: the caller reports "content unavailable".
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
   let category: Auction2ResolvedPool['category'];
+  // What these players were dealt in their last matches: the table is dealt another pack, and its deck around those
+  // cards. A friendly table plays what its host chose, as it is.
+  const humanUserIds = input.humanPlayers.map((player) => player.userId);
+  const recent = friendly ? null : await recentAuction2Deals(humanUserIds);
   if (friendly) {
     const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now(), friendly.usablePacks);
     if (!chosen) throw new Auction2NoPlayableCategoryError();
     category = chosen.category;
   } else {
-    const members = await auction2ContentService.listAudienceMembers(input.humanPlayers.map((player) => player.userId));
-    category = (await auction2ContentService.pickRankedPool(context.random, context.now(), members)).category;
+    const members = await auction2ContentService.listAudienceMembers(humanUserIds);
+    category = (await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds)).category;
   }
   const matchId = context.createId('match');
   const botCount = seatCount - input.humanPlayers.length;
@@ -575,6 +592,7 @@ export async function startAuction2MatchForHumans(
       locale: input.locale,
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
+      avoidCardKeys: recent?.avoidCardKeys,
       category: { id: category.id, slug: category.slug, title: category.title },
       // Managers are auctioned only when the pack has one for every seat.
       managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
@@ -613,6 +631,8 @@ export async function startAuction2MatchForHumans(
   }
 
   await countRatedBots();
+  // The table is on: its deal is written down for its players, for their next tables. Nothing waits on it.
+  if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
   }

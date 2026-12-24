@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PositionGroup } from '../../src/modules/auction/auction.types.js';
 import {
-  AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, audienceCodes, buildMatchDeck, isPackForEveryone, isPackOpenTo, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers, simulatePackDeal, dealOrder,
+  AUCTION2_DECK_CARD_SHARE, AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, audienceCodes, buildMatchDeck, dealKeyOf, isPackForEveryone, isPackOpenTo, buildPackPool, deckBandOf, deckQuota, packCardProblems, isPackPlayable, packRatingOf, primeCardPicker, packShortfall, packTiers, simulatePackDeal, dealOrder,
   type Auction2PackCardRow,
 } from '../../src/modules/auction/v2/auction2.packs.js';
 
@@ -173,10 +173,57 @@ describe('auction 2.0 packs', () => {
     });
 
     it('makes up a band the pack is short of from the band below, never by adding stars', () => {
-      // No superstar and one star among the forwards: the deck plays lower, not higher.
-      const rows = [row('star', 'FWD', 90), ...Array.from({ length: 30 }, (_, i) => row(`good-${i}`, 'FWD', 85)), ...Array.from({ length: 30 }, (_, i) => row(`squad-${i}`, 'FWD', 78))];
+      // No superstar and three stars among the forwards: one of them is dealt, and the deck plays lower, not higher.
+      const rows = [...Array.from({ length: 3 }, (_, i) => row(`star-${i}`, 'FWD', 90)), ...Array.from({ length: 30 }, (_, i) => row(`good-${i}`, 'FWD', 85)), ...Array.from({ length: 30 }, (_, i) => row(`squad-${i}`, 'FWD', 78))];
       const deck = buildMatchDeck(buildPackPool(rows, 'prime'), 'match-a');
       expect(bands(deck.FWD!)).toEqual({ superstar: 0, star: 1, good: 8, squad: 6 });
+    });
+
+    it('puts a card up in about a third of the matches of its pack, however few its band holds', () => {
+      // One superstar keeper, two superstar defenders: before the share they came up in every match.
+      const rows = [
+        row('gk-star', 'GK', 95), ...Array.from({ length: 30 }, (_, i) => row(`gk-${i}`, 'GK', 70 + (i % 20))),
+        row('def-star-a', 'DEF', 96), row('def-star-b', 'DEF', 94), ...Array.from({ length: 120 }, (_, i) => row(`def-${i}`, 'DEF', 70 + (i % 22))),
+      ];
+      const pool = buildPackPool(rows, 'prime');
+      const matches = 600;
+      const seen = new Map<string, number>();
+      for (let i = 0; i < matches; i++) {
+        const deck = buildMatchDeck(pool, `match-${i}`);
+        expect(deck.GK).toHaveLength(AUCTION2_DECK_SIZE.GK);
+        expect(deck.DEF).toHaveLength(AUCTION2_DECK_SIZE.DEF);
+        for (const card of [...deck.GK!, ...deck.DEF!]) seen.set(card.id, (seen.get(card.id) ?? 0) + 1);
+      }
+      for (const id of ['gk-star', 'def-star-a', 'def-star-b']) {
+        expect(seen.get(id)! / matches).toBeGreaterThan(AUCTION2_DECK_CARD_SHARE - 0.08);
+        expect(seen.get(id)! / matches).toBeLessThan(AUCTION2_DECK_CARD_SHARE + 0.08);
+      }
+      // Nobody in a band deep enough for its share is dealt more often than that either.
+      expect(Math.max(...seen.values()) / matches).toBeLessThan(AUCTION2_DECK_CARD_SHARE + 0.08);
+    });
+
+    it('deals around the cards a table saw lately, the same way every time, and keeps the shape', () => {
+      const pool = deepPool();
+      const first = buildMatchDeck(pool, 'match-a');
+      const sawLately = new Set((['GK', 'DEF', 'MID', 'FWD'] as const).flatMap((position) => first[position]!.map((card) => dealKeyOf(card.id))));
+      const again = buildMatchDeck(pool, 'match-a', undefined, { avoid: sawLately });
+      for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+        expect(again[position]!.some((card) => sawLately.has(dealKeyOf(card.id)))).toBe(false);
+        expect(bands(again[position]!)).toEqual(deckQuota(AUCTION2_DECK_SIZE[position]));
+        expect(buildMatchDeck(pool, 'match-a', undefined, { avoid: sawLately })[position]!.map((card) => card.id)).toEqual(again[position]!.map((card) => card.id));
+        const dealt = new Set(again[position]!.map((card) => card.id));
+        expect(again.reserve![position]!.length + dealt.size).toBe(pool[position]!.length);
+      }
+    });
+
+    it('still deals a full deck when the table has seen the whole pack', () => {
+      const pool = buildPackPool(fullPack(), 'prime');
+      const everything = new Set(fullPack().map((card) => dealKeyOf(card.footballPlayerId)));
+      const plain = buildMatchDeck(pool, 'match-a');
+      const around = buildMatchDeck(pool, 'match-a', undefined, { avoid: everything });
+      for (const position of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+        expect(around[position]!.map((card) => card.id)).toEqual(plain[position]!.map((card) => card.id));
+      }
     });
 
     it('fills the deck from above only when nothing lower is left, and deals a thin position whole', () => {

@@ -100,10 +100,16 @@ vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
       counts: {},
     })),
     getPoolByCategoryId: vi.fn(async () => pool.value),
+    getPlayerPoolByCategoryId: vi.fn(async () => pool.value),
     listManagers: vi.fn(async () => pool.value.managers ?? []),
     listAudienceMembers: vi.fn(async (ids: readonly string[]) => ids.map(() => ({ country: null, language: null }))),
   },
 }));
+const dealMemory = vi.hoisted(() => ({
+  recentAuction2Deals: vi.fn(async (): Promise<{ avoidCardKeys: string[]; lastPackIds: string[] }> => ({ avoidCardKeys: [], lastPackIds: [] })),
+  rememberAuction2Deal: vi.fn(async () => undefined),
+}));
+vi.mock('../../src/realtime/services/auction2-deal-memory.js', () => dealMemory);
 vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   AuctionPracticeStartAbandonedError: class extends Error {},
   anonymizeAuctionBots: (_matchId: string, bots: unknown[]) => bots,
@@ -234,6 +240,36 @@ afterEach(() => {
 });
 
 describe('auction 2.0 realtime', () => {
+  it('deals a ranked table around what its players were dealt lately, and writes the new deal down', async () => {
+    const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+    dealMemory.recentAuction2Deals.mockResolvedValueOnce({ avoidCardKeys: ['aaaaaaaa', 'bbbbbbbb'], lastPackIds: ['pack-last'] });
+    dealMemory.rememberAuction2Deal.mockClear();
+    vi.mocked(content.pickRankedPool).mockClear();
+    vi.mocked(content.getPoolByCategoryId).mockClear();
+    const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
+    const { io } = makeIo(connected);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+
+    expect(dealMemory.recentAuction2Deals).toHaveBeenLastCalledWith(['u1']);
+    // Not the pack he has just played; and the match carries the cards to deal around, for every rebuild of its pool.
+    expect(vi.mocked(content.pickRankedPool).mock.calls[0][3]).toEqual(['pack-last']);
+    expect(started.avoidCardKeys).toEqual(['aaaaaaaa', 'bbbbbbbb']);
+    await vi.waitFor(() => expect(dealMemory.rememberAuction2Deal).toHaveBeenCalledWith(['u1'], 'cat-1', pool.value));
+
+    connected.get('u1')![0].data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
+    const rebuilds = vi.mocked(content.getPoolByCategoryId).mock.calls;
+    expect(rebuilds.length).toBeGreaterThan(0);
+    for (const call of rebuilds) expect(call[4]).toEqual(['aaaaaaaa', 'bbbbbbbb']);
+  });
+
+  it('a table whose players have no past is dealt as before: nothing to deal around is written into the match', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    expect(started.avoidCardKeys).toBeUndefined();
+  });
+
   it('begins closing a friendly table before slow reward writes can block Play Again', async () => {
     const { io } = makeIo(new Map());
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });

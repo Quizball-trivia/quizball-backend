@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FootballGridSharedSpellings, boundedTypoDistance, footballGridNameUniverse, normalizeFootballGridAnswer, resolveFootballGridAnswer,
+  FootballGridSharedSpellings, boundedTypoDistance, footballGridNameIndex, footballGridNameUniverse, normalizeFootballGridAnswer, resolveFootballGridAnswer,
   type FootballGridPlayerNameRecord,
 } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
 import type { FootballGridAliasRecord } from '../../src/modules/football-grid/football-grid.types.js';
@@ -17,15 +17,22 @@ describe('a square of a list that holds everybody', () => {
     person('whole', 'Jarvo Strelnik'), person('twin', 'Jorvo Strelnik'), person('near', 'Dorn Scharkner'), person('far', 'Walto Schachkner'),
     person('second', 'Omar Yıldrez'), person('unknown', 'Dario Fabrellin'), person('same', 'Fabio Fabrellan'),
     person('heard', 'Vino Kombany'), person('sound', 'Biello Combany'), person('other', 'Biello Rombany'),
+    person('wirk', 'Leon van Wirk'), person('kick', 'Dorvo Luiz'), person('brief', 'Dorvo Ruiz'),
   ];
   const lists = new Map(people.map((one): [string, FootballGridAliasRecord[]] => [one.playerId, [alias(one.playerId, one.nameEn), alias(one.playerId, one.nameEn.split(' ').at(-1)!)]]));
   lists.get('first')!.push(alias('first', 'Henvri'));
-  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, near: 40, heard: 40, second: 20, minor: 8, first: 6, small: 5, mono: 4, twin: 3, far: 2 };
+  lists.set('wirk', [alias('wirk', 'Leon van Wirk'), alias('wirk', 'van Wirk')]);
+  lists.set('birk', [alias('birk', 'Virgo van Birk'), alias('birk', 'van Birk')]);
+  people.push(person('birk', 'Virgo van Birk'));
+  lists.get('brief')!.push(alias('brief', 'Dorvo Ruiz Santa'));
+  // The names footballers go by, as a version lists them (football_grid_judge_namesakes).
+  const namesakes = footballGridNameIndex(people.map((one) => ({ playerId: one.playerId, normalized: normalizeFootballGridAnswer(one.nameEn) })));
+  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, near: 40, heard: 40, second: 20, minor: 8, first: 6, small: 5, mono: 4, twin: 3, far: 2, birk: 40, wirk: 3, kick: 40, brief: 3 };
   const read = (text: string, valid: string[], options: { board?: string[]; used?: string[]; renown?: Record<string, number> } = {}) => {
     const board = options.board ?? people.map((one) => one.playerId).filter((id) => id !== 'second' || valid.includes(id));
     return resolveFootballGridAnswer({
       submittedText: text, aliases: board.flatMap((id) => lists.get(id)!), validPlayerIds: valid, boardPlayerIds: board, usedPlayerIds: options.used ?? [],
-      boardPlayerNames: people.filter((one) => board.includes(one.playerId)), universe: footballGridNameUniverse([lists]),
+      boardPlayerNames: people.filter((one) => board.includes(one.playerId)), universe: footballGridNameUniverse([lists], { holders: (key) => namesakes.get(key) ?? [] }),
       renown: new Map(Object.entries({ ...renown, ...options.renown })),
     });
   };
@@ -57,6 +64,16 @@ describe('a square of a list that holds everybody', () => {
     expect(read('Schaxkner', ['near'])).toMatchObject({ outcome: 'correct', playerId: 'near' });
     expect(read('Combany', ['heard'])).toMatchObject({ outcome: 'correct', playerId: 'heard' });
     expect(read('Rombany', ['heard']).outcome).toBe('wrong');
+    expect(read('van Wirk', ['birk']).outcome).toBe('wrong');
+    expect(read('van Virk', ['birk']).outcome).toBe('correct');
+  });
+
+  it('the name he goes by is a whole name, also when a longer one of his is listed', () => {
+    for (const board of [undefined, ['kick']]) {
+      expect(read('Dorvo Ruiz', ['kick'], { board }).outcome).toBe('wrong');
+      expect(read('Dorvo Ruiz', ['kick'], { board, renown: { kick: 15, brief: 8 } }).outcome).toBe('wrong');
+    }
+    expect(read('Dorvo Ruiz', ['brief'])).toMatchObject({ outcome: 'correct', playerId: 'brief' });
   });
 
   it('he is credited where he is right himself, and only a used name asks for more', () => {
@@ -80,8 +97,8 @@ describe('a square of a list that holds everybody', () => {
   });
 
   it('reads the same whether the namesake is on the board or only on the list', () => {
-    for (const text of ['Yildrec', 'van Dorck', 'Vandorck', 'Henvri', 'Leon van Dorck', 'Combany', 'Verrinha']) {
-      for (const right of ['star', 'tall', 'late', 'heard', 'named']) {
+    for (const text of ['Yildrec', 'van Dorck', 'Vandorck', 'Henvri', 'Leon van Dorck', 'Combany', 'Verrinha', 'van Wirk', 'Dorvo Ruiz']) {
+      for (const right of ['star', 'tall', 'late', 'heard', 'named', 'birk', 'kick']) {
         expect(read(text, [right], { board: [right] }).outcome, `${text} for ${right}`).toBe(read(text, [right]).outcome);
       }
     }

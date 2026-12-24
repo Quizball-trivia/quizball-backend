@@ -172,6 +172,8 @@ export interface FootballGridNameUniverse {
   holders(matchKey: string): readonly FootballGridNamesake[];
   /** Everything a footballer of the releases is called. */
   spellingsOf?(playerId: string): readonly FootballGridAliasRecord[];
+  /** Whether it is the name he goes by, whole. */
+  isWholeName?(playerId: string, matchKey: string): boolean;
   /** True while footballers beyond the board are still loading: a typo cannot be told from their names, so none is forgiven. */
   pending?(): boolean;
 }
@@ -258,6 +260,7 @@ export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse)
       return holders;
     },
     spellingsOf: (playerId) => universe.spellingsOf?.(playerId) ?? [],
+    isWholeName: (playerId, matchKey) => universe.isWholeName?.(playerId, matchKey) ?? false,
     pending: () => pending,
   };
 }
@@ -278,6 +281,7 @@ export function footballGridNameUniverse(
       return more ? [...found, ...more.holders(matchKey)] : found;
     },
     spellingsOf: (playerId) => lists.flatMap((aliases) => aliases.get(playerId) ?? []),
+    isWholeName: (playerId, matchKey) => (more?.holders(matchKey) ?? []).some((holder) => holder.playerId === playerId),
     pending: () => more?.pending?.() ?? false,
   };
 }
@@ -525,8 +529,13 @@ function slipDistance(text: string, name: string): number {
 
 /** First letters people write for one another when they only heard the name. */
 const SOUND_ALIKE = ['ckq', 'ijy', 'gj', 'vw', 'szx', 'ქკყ', 'თტ', 'ფპ', 'ცძწ', 'ჩჭ', 'ჟჯ', 'ვუ', 'ხჰ', 'еэ', 'ий', 'ву', 'гх'];
-const startsAlike = (text: string, name: string): boolean =>
-  text[0] === name[0] || SOUND_ALIKE.some((letters) => letters.includes(text[0]) && letters.includes(name[0]));
+const soundsAlike = (a: string, b: string): boolean =>
+  a[0] === b[0] || SOUND_ALIKE.some((letters) => letters.includes(a[0]) && letters.includes(b[0]));
+/** Every word of it, where both have as many ("van Dorck"). */
+const startsAlike = (text: string, name: string): boolean => {
+  const [typed, listed] = [text.split(' '), name.split(' ')];
+  return typed.length === listed.length ? typed.every((word, i) => soundsAlike(word, listed[i])) : soundsAlike(text, name);
+};
 
 interface FootballGridAnswerInput {
   submittedText: string;
@@ -596,9 +605,15 @@ function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnow
   ];
   const players = input.boardPlayerNames ?? input.validPlayerNames ?? [];
   const isLittleKnown = (alias: FootballGridAliasRecord): boolean => (input.renown?.get(alias.playerId) ?? 0) <= LITTLE_KNOWN;
-  /** Part of a longer name of his: a surname, a first name. With no longer one known it is his whole name. */
+  /**
+   * Part of a longer name of his: a surname, a first name. With no longer one known it is his whole name, and so is the
+   * name he goes by, however long the one in his passport; one word of a longer name never is.
+   */
   const isPartOfName = (alias: FootballGridAliasRecord): boolean => {
-    const key = ` ${footballGridMatchKey(alias.normalizedAlias)} `;
+    const own = footballGridMatchKey(alias.normalizedAlias);
+    if (own.includes(' ') && (input.universe?.isWholeName?.(alias.playerId, own)
+      || players.some((player) => player.playerId === alias.playerId && ownNames(player).includes(own)))) return false;
+    const key = ` ${own} `;
     const longer = (name: string): boolean => name.length + 2 > key.length && ` ${name} `.includes(key);
     return (input.universe?.spellingsOf?.(alias.playerId) ?? []).some((other) => longer(footballGridMatchKey(other.normalizedAlias)))
       || players.some((player) => player.playerId === alias.playerId && ownNames(player).some(longer));

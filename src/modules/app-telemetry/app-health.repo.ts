@@ -184,11 +184,19 @@ export const appHealthRepo = {
        ORDER BY p.happened_at DESC`;
   },
 
-  /** By players, in runs we know: neither a build only our test phones have nor a guess of the system's may hide that the problem is back. */
+  /**
+   * By players, in runs we know: neither a build only our test phones have nor a guess of the system's may hide that the
+   * problem is back. Versions apart from updates, which are many; what most phones have comes first, so that the bound
+   * drops only what a single phone made up.
+   */
   async seenIn(tx: Tx, fingerprint: string): Promise<VersionOf[]> {
-    return tx<VersionOf[]>`
-      SELECT DISTINCT platform, app_version, build, update_id FROM analytics.app_problems
-       WHERE fingerprint = ${fingerprint} AND NOT test AND info->'unmatched' IS DISTINCT FROM 'true'::jsonb LIMIT 2000`;
+    const from = tx`FROM analytics.app_problems WHERE fingerprint = ${fingerprint} AND NOT test AND info->'unmatched' IS DISTINCT FROM 'true'::jsonb`;
+    const versions = await tx<VersionOf[]>`
+      SELECT platform, app_version, build, NULL::text AS update_id ${from} GROUP BY 1, 2, 3 ORDER BY count(DISTINCT install) DESC LIMIT 5000`;
+    const updates = await tx<VersionOf[]>`
+      SELECT platform, app_version, NULL::text AS build, update_id ${from} AND update_id IS NOT NULL
+       GROUP BY 1, 2, 4 ORDER BY count(DISTINCT install) DESC LIMIT 5000`;
+    return [...versions, ...updates];
   },
 
   /** False when no such problem was ever reported. */

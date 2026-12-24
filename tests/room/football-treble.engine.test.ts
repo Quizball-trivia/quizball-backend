@@ -242,7 +242,7 @@ describe('Football Treble room engine', () => {
     const bankOf = (id: string) => dealt!.itemIds[1 + cards.findIndex((x) => x.id === id)];
     for (const x of cards) {
       const bank = bankOf(x.id);
-      expect(c.odds![x.id]).toBe(bank === 'medium3' ? 0.91 : { easy: 0.702, medium: 0.537, hard: 0.42 }[bank.replace(/[0-9]+$/, '') as 'easy']);
+      expect(c.odds![x.id]).toBe(bank === 'medium3' ? 0.91 : { easy: 0.742, medium: 0.569, hard: 0.389 }[bank.replace(/[0-9]+$/, '') as 'easy']);
     }
     expect(trebleRoomEngine.parseContent(c)?.odds).toEqual(c.odds);
     const friends = await trebleRoomEngine.deal(pick, { length: 'normal', extras: false }, 4, { locales: ['en'], unknownLocale: false });

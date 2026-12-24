@@ -540,7 +540,7 @@ export async function startAuction2MatchForHumans(
   const context = engineContext(options.context);
   // Throws when no category can fill four squads: the caller reports "content unavailable".
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
-  let category: Auction2ResolvedPool['category'];
+  let category: Auction2ResolvedPool['category'] & { drawnFrom?: string[] };
   // What these players were dealt in their last matches: the table is dealt another pack, and its deck around those
   // cards. A friendly table plays what its host chose, as it is.
   const humanUserIds = input.humanPlayers.map((player) => player.userId);
@@ -551,7 +551,8 @@ export async function startAuction2MatchForHumans(
     category = chosen.category;
   } else {
     const members = await auction2ContentService.listAudienceMembers(humanUserIds);
-    category = (await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds)).category;
+    const drawn = await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds);
+    category = { ...drawn.category, ...(drawn.drawnFrom?.length ? { drawnFrom: drawn.drawnFrom } : {}) };
   }
   const matchId = context.createId('match');
   const botCount = seatCount - input.humanPlayers.length;
@@ -598,7 +599,7 @@ export async function startAuction2MatchForHumans(
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
       avoidCardKeys: recent?.avoidCardKeys,
-      category: { id: category.id, slug: category.slug, title: category.title },
+      category: { id: category.id, slug: category.slug, title: category.title, ...(category.drawnFrom ? { drawnFrom: category.drawnFrom } : {}) },
       // Managers are auctioned only when the pack has one for every seat.
       managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
       seatCount,

@@ -278,6 +278,12 @@ export interface Auction2MatchCategory {
   slug: string;
   /** Display name per locale; "en" is the fallback. */
   title: Record<string, string>;
+  /**
+   * A drawn pack (ranked, practice): the slugs of every pack the draw was made from, this one included. The reel on
+   * the client spins through these, so it never shows a pack this table could not have been dealt. Absent on a
+   * friendly table (the host chose) and on matches made before 2026-12-24.
+   */
+  drawnFrom?: string[];
 }
 
 export interface Auction2MatchState {

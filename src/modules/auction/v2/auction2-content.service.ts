@@ -26,6 +26,8 @@ export interface Auction2ResolvedPool {
   category: Pick<Auction2Category, 'id' | 'slug' | 'title'>;
   pool: Auction2CardPool;
   counts: Auction2PoolCounts;
+  /** From `pickRankedPool`: the slugs of everything this table's draw was made from, the one drawn included. */
+  drawnFrom?: string[];
 }
 
 const cache = new Map<string, { at: number; value: Promise<Auction2ResolvedPool> }>();
@@ -142,12 +144,15 @@ export const auction2ContentService = {
     // Not the pack a player at this table has just played, while there is another to deal.
     const fresh = drawable.filter((entry) => !lastPackIds.includes(entry.pack.id));
     const packPools = fresh.length > 0 ? fresh : drawable;
-    if (packPools.length > 0) return packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))];
+    // What the draw was made from goes with the answer: the reel a player watches shows these and no others.
+    if (packPools.length > 0) {
+      return { ...packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))], drawnFrom: packPools.map((entry) => entry.pack.slug) };
+    }
     const categories = await auction2ContentRepo.listRankedCategories();
     const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));
     const playable = resolved.filter((entry) => isPoolPlayable(entry.pool));
     if (playable.length === 0) throw new Auction2NoPlayableCategoryError();
-    return playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))];
+    return { ...playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))], drawnFrom: playable.map((entry) => entry.category.slug) };
   },
 
   /** What ranked deals from, as `pickRankedPool` chooses: the ranked packs while any can be played, else the ranked categories. */

@@ -138,7 +138,9 @@ export function loadable(checks: ReadonlyArray<Check>, hash: string, kind: 'mcq'
   // after that, never one daily checker with an earlier reviewer.
   if (now.some((c) => DAILY_CHECKERS.has(c.checker) && c.verdict !== 'ok')) return dailyPair(-Infinity);
   // Daily records count only as a whole pair of one round, never one of them beside an earlier reviewer.
-  const counted = now.filter((c) => !DAILY_CHECKERS.has(c.checker) && Object.hasOwn(CHECKER_FAMILY, c.checker) && (kind === 'mcq' || BLIND_NUMBERS.has(c.checker)));
+  // `gpt-pages` knew our answer: it is a second word, never the one that outvotes a checker who was not sure.
+  const doubted = now.some((c) => c.verdict === 'unsure');
+  const counted = now.filter((c) => !DAILY_CHECKERS.has(c.checker) && Object.hasOwn(CHECKER_FAMILY, c.checker) && (kind === 'mcq' || BLIND_NUMBERS.has(c.checker)) && !(doubted && c.checker === 'gpt-pages'));
   return families(counted) >= 2 || dailyPair(-Infinity);
 }
 

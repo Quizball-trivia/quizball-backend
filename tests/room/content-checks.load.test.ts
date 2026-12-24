@@ -19,6 +19,9 @@ describe('loadable: may a Kick Off question load switched on', () => {
     expect(loadable([c('fable'), c('gpt-pages')], 'now', 'mcq')).toBe(true);
     expect(loadable([c('fable'), c('gpt-pages', 'ok', 'older')], 'now', 'mcq')).toBe(false);
     expect(loadable([c('fable'), c('gpt-pages')], 'now', 'stat')).toBe(false);
+    // It never outvotes a checker who was not sure.
+    expect(loadable([c('fable'), c('neon', 'ok'), c('gpt-pages')], 'now', 'mcq')).toBe(true);
+    expect(loadable([c('fable'), c('neon', 'unsure'), c('gpt-pages')], 'now', 'mcq')).toBe(false);
   });
   it('never counts an unknown or imported "reviewer"', () => {
     expect(loadable([c('fable'), c('someone')], 'now', 'mcq')).toBe(false);

@@ -93,13 +93,15 @@ describe.skipIf(!url)('bank questions put into Kick Off in bulk', () => {
     } finally { await db.sql`DELETE FROM wl_show_packs WHERE event_date = '2026-12-28'`; }
   });
 
-  it('takes a run back whole and leaves everything else', async () => {
+  it('takes a run back whole and leaves everything else, one a person kept since included', async () => {
     await add('Which quartz keeper saved the invented Nebula Shield?');
+    const kept = await add('Who lifted the zephyr trophy after beating Nova Rangers?');
     await load();
-    expect(await live()).toHaveLength(1);
+    expect(await live()).toHaveLength(2);
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${kept}, 'person', NULL, 'x', 'ok', 'known')`;
     expect(await db.sql.begin((tx) => takeBack(tx as never, '20261224-another'))).toBe(0);
     expect(await db.sql.begin((tx) => takeBack(tx as never, RUN))).toBe(1);
-    expect(await live()).toEqual([]);
+    expect(await live()).toEqual([kept]);
     expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = 'live-0'`)[0]).toEqual({ enabled: true });
   });
 });

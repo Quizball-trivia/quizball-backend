@@ -112,12 +112,16 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
   };
 }
 
-/** Switches off what a run put in and is still on; what it says since does not matter. Returns how many. */
+/**
+ * Switches off what a run put in and is still on, but for what a person has looked at in HQ since and kept. For good: a
+ * question that is in the pool switched off is not added again by a later run or by the daily check, only by hand in HQ.
+ */
 export async function takeBack(tx: Db, run: string): Promise<number> {
   await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
   await tx`SELECT set_config('quizball.content_actor', ${BANK_ADD_ACTOR}, true), set_config('quizball.content_reason', ${`Run ${run} taken back`}, true)`;
   return (await tx`
-    UPDATE room_pool SET enabled = false, updated_at = now()
-     WHERE game = ${GAME} AND enabled AND item_id IN (
-       SELECT item_id FROM content_changes WHERE game = ${GAME} AND action = 'added' AND actor = ${BANK_ADD_ACTOR} AND reason = ${reasonOfRun(run)})`).count;
+    UPDATE room_pool p SET enabled = false, updated_at = now()
+     WHERE p.game = ${GAME} AND p.enabled AND p.item_id IN (
+       SELECT item_id FROM content_changes WHERE game = ${GAME} AND action = 'added' AND actor = ${BANK_ADD_ACTOR} AND reason = ${reasonOfRun(run)})
+       AND NOT EXISTS (SELECT 1 FROM content_checks c WHERE c.game = p.game AND c.item_id = p.item_id AND c.checker = 'person' AND c.verdict = 'ok')`).count;
 }

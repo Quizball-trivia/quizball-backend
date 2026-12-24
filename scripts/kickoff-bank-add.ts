@@ -6,9 +6,11 @@
  *   npx tsx scripts/kickoff-bank-add.ts --target … --run 20261224-first --undo [--write]
  *
  * --max: at most so many in one category. All in one transaction, so it is there whole or not at all. Prints category
- * names and counts, never a question.
+ * names and counts, never a question. A dry run takes the same locks: edits in HQ, a show or a league save wait those
+ * seconds, so not while a show is on. --undo is for good: what it switches off comes back only by hand in HQ.
  */
 import 'dotenv/config';
+import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -19,7 +21,7 @@ const target = resolvePistasSeedTarget(process.env.DATABASE_URL, wanted);
 const max = arg('max') === undefined ? 300 : Number(arg('max'));
 if (!Number.isInteger(max) || max < 1) throw new Error('--max must be a whole number above 0');
 
-const { sql } = await import('../src/db/index.js');
+const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
 const { addFromBank, BANK_ADD_RUN, takeBack } = await import('../src/modules/harness/harness.bank-add.js');
 const run = arg('run') ?? '';
 if (!BANK_ADD_RUN.test(run)) throw new Error('--run must look like 20261224-first');
@@ -31,6 +33,7 @@ async function inTx<T>(work: (tx: typeof sql) => Promise<T>): Promise<T> {
   await sql.begin(async (t) => {
     const tx = t as unknown as typeof sql;
     await tx`SET LOCAL statement_timeout = '60s'`;
+    await tx`SET LOCAL idle_in_transaction_session_timeout = '120s'`;
     await tx`SET LOCAL lock_timeout = '10s'`;
     out = await work(tx);
     if (!write) throw new DryRun();

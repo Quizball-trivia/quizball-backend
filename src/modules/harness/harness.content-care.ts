@@ -200,7 +200,7 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 
 const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
 /** Wording that stops being true by itself. */
-const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only(?! goal(s|scorers?)?\b)|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
+const LIVE = /\b(current|currently|still|to date|so far|as of|holds the record|all-time|most successful|youngest ever|oldest ever|the only(?! goal\b(?!.*\b(history|ever|career)\b))|is the (youngest|oldest|most|fastest|last)|has (won|scored|played|made) the most)\b/i;
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa'.split(' '));
 const words = (s: string) => new Set(s.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter((w) => w && !STOP.has(w)));
 const sameWords = (x: ReadonlySet<string>, y: ReadonlySet<string>): boolean => {
@@ -383,7 +383,9 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
     SELECT item_id FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`).map((r) => r.item_id));
   const checked = new Map<string, Set<string>>();
   for (const k of await db<Array<{ item_id: string; content_hash: string }>>`
-    SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])`) {
+    SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${hopeful.map((q) => poolIdOf(q.id))}::text[])
+       -- Asked here before, or turned down by anybody. An approval from outside that let nothing in is no reason to skip it.
+       AND (checker = ANY(${DAILY}::text[]) OR verdict NOT IN ('ok', 'unsure'))`) {
     checked.set(k.item_id, (checked.get(k.item_id) ?? new Set()).add(k.content_hash));
   }
   const byCategory = new Map<string, string[]>();

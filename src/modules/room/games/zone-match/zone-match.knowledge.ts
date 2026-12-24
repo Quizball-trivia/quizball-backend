@@ -113,17 +113,76 @@ export function beatTheClock(at: number, deadline: number, random: () => number 
 /** Some players are quick and some take their time, the same ones every match: a factor on the thinking time. */
 export const tempoOf = (userId: string): number => Math.exp(0.45 * habit(userId, 'tempo'));
 
-/** A typed guess: off by as much as people are on this question (times `miss`), mostly a round number. */
-export function guessNumber(q: { value: number; step: number }, guess: QuestionCrowd['guess'], miss: number, random: () => number = Math.random): number {
-  const { error, bias } = guess ?? DEFAULT_GUESS;
-  // (A normal's typical miss is 0.67 of its deviation.)
-  const off = bias * Math.min(1, miss) + (error / 0.67) * miss * normal(random);
-  const raw = q.value * (1 + clamp(off, -0.8, 2));
-  const size = Math.abs(raw);
-  // Where people are nearly right to the unit (heights), they type units; elsewhere they type 45, 120, 80,000.
-  const round = error >= 0.05 && size >= 20 && random() < 0.75 ? 10 ** (Math.floor(Math.log10(size)) - 1) * 5 : q.step;
-  const grid = Math.max(q.step, round);
-  return Number((Math.max(1, Math.round(raw / grid)) * grid).toFixed(3));
+/** Men's World Cup finals: a question about one is answered with one, never with a year in between. */
+const WORLD_CUPS = [1930, 1934, 1938, ...Array.from({ length: 40 }, (_, i) => 1950 + 4 * i)];
+
+export interface NumberQuestion { value: number; step: number; prompt?: Readonly<Record<string, string>>; unit?: Readonly<Record<string, string>> }
+/** What anybody knows before knowing the answer: the numbers it can be at all. */
+interface Sense {
+  least: number;
+  most: number;
+  /** The typical miss is never above this share of the value: junk people type ("1" for a year) counts in what is learned. */
+  error: number;
+  /** Which way people lean, where what they type can't tell (one "1" for a year outweighs every honest answer). */
+  lean?: number;
+  /** How often a round number is typed. */
+  round: number;
+  /** The only answers that make sense. */
+  among?: readonly number[];
+}
+
+function senseOf({ value, step, prompt, unit }: NumberQuestion, thisYear: number): Sense {
+  const asked = prompt?.en ?? '';
+  const measure = unit?.en ?? '';
+  const within = (least: number, most: number, error: number, round: number): Sense => ({ least: Math.min(least, value), most: Math.max(most, value), error, round });
+  if (!measure && Number.isInteger(value) && value >= 1850 && value <= thisYear && !/\bhow (many|much)\b/i.test(asked)) {
+    // People miss a year by more the longer ago it was: 2–3 years on average for a recent one, 10 for the sixties (production, 2026-12-23).
+    const typical = Math.min(11, 1 + 0.09 * (thisYear - value));
+    const cups = /\bworld cup\b/i.test(asked) && !/\b(born|club world cup)\b/i.test(asked) && WORLD_CUPS.includes(value);
+    return {
+      least: value - 3 * typical, most: Math.min(thisYear, value + 3 * typical), error: typical / value, lean: 0, round: 0,
+      ...(cups ? { among: WORLD_CUPS.filter((year) => year <= thisYear) } : {}),
+    };
+  }
+  if (measure === 'cm') return within(160, 205, 0.025, 0);
+  if (/\bhow old\b/i.test(asked)) return within(16, 42, 0.12, 0);
+  if (/\bwhich minute\b/i.test(asked)) return within(1, value <= 90 ? 90 : 120, 2, 0.2);
+  if (/\b(shirt|squad|jersey) number\b/i.test(asked)) return within(1, value <= 26 ? 26 : 99, 0.5, 0);
+  if (/\bpoints\b/i.test(asked) && value >= 40) return within(40, 105, 0.12, 0.75);
+  if (measure === 'fans' || /\battendance\b/i.test(asked)) return within(15_000, value <= 110_000 ? 110_000 : 200_000, 0.35, 0.75);
+  // More matches than a player can have at one tournament or at all his World Cups, or more than anybody ever cost, makes no sense.
+  const most = measure === 'matches' && /\bplay\b.*\bthe \d{4}\b/.test(asked) ? 8
+    : measure === 'matches' && /\bworld cup matches\b/i.test(asked) ? 30
+      : measure === '€M' ? 225 : Infinity;
+  return within(Math.max(step, 0.4 * value - 2), Math.min(most, 2 * value + 2), 0.5, 0.75);
+}
+
+/** A typed guess: off by as much as people are on this question (times `miss`), mostly a round number, always one that makes sense. */
+export function guessNumber(q: NumberQuestion, guess: QuestionCrowd['guess'], miss: number, random: () => number = Math.random, thisYear = new Date().getUTCFullYear()): number {
+  const sense = senseOf(q, thisYear);
+  const crowd = guess ?? DEFAULT_GUESS;
+  const error = Math.min(crowd.error, sense.error);
+  const bias = sense.lean ?? clamp(crowd.bias, -error, error);
+  // Nobody answers with a number the question itself names (the 32 of a season 2031/32 is not one).
+  const named = new Set((q.prompt?.en?.match(/(?<![\d/–-])\d+/g) ?? []).map(Number).filter((n) => n !== q.value));
+  // A number that makes no sense is thought over again.
+  for (let tries = 0; tries < 60; tries += 1) {
+    // (A normal's typical miss is 0.67 of its deviation.)
+    const raw = q.value * (1 + bias * Math.min(1, miss) + (error / 0.67) * miss * normal(random));
+    let typed: number;
+    if (sense.among) {
+      typed = sense.among.reduce((best, x) => (Math.abs(x - raw) < Math.abs(best - raw) ? x : best));
+    } else {
+      const size = Math.abs(raw);
+      const digit = 10 ** Math.floor(Math.log10(Math.max(1, size)));
+      // Where people are nearly right to the unit, they type units; elsewhere they type 45, 120, 80,000.
+      const round = error >= 0.05 && size >= 20 && random() < sense.round ? (digit / 10) * (size >= 100 && size < 3 * digit ? 1 : 5) : q.step;
+      const grid = Math.max(q.step, round);
+      typed = Number((Math.round(raw / grid) * grid).toFixed(3));
+    }
+    if (typed >= sense.least && typed <= sense.most && !named.has(typed)) return typed;
+  }
+  return q.value;
 }
 
 /** Categories a player of that country follows more than most. */

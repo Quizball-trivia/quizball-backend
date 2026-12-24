@@ -1,7 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { SAME_AS } from './harness.games.js';
-import { SHELVES, type QualityWord, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, SHELVES, type QualityWord, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -90,14 +90,31 @@ async function unread(place: ReadPlace): Promise<ShelfItem[]> {
 }
 
 export const qualityReader = {
-  /** Per game (games that ask the same questions share theirs): what was said of what was read. Kick Off has a judge of its own. */
+  /** Per game (games that ask the same questions share theirs): what was said of what was read. */
   async byGame(): Promise<Map<string, GameQuality>> {
     const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>>`
-      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings GROUP BY 1, 2, 3
-      UNION ALL
-      SELECT 'zone-match', q.verdict, q.reasons, 0, count(*)::int, max(q.judged_at) FROM content_quality q JOIN room_pool p ON p.game = q.game AND p.item_id = q.item_id AND p.enabled
-       WHERE q.game = 'zone_match' GROUP BY 1, 2, 3`;
+      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings GROUP BY 1, 2, 3`;
     return qualityOf(rows);
+  },
+
+  /** Kick Off has a judge of its own, before a question gets in (content_quality). His word is kept with the others', so every page of HQ shows it the same way. */
+  async copyKickOff(): Promise<number> {
+    const rows = await sql<Array<Parameters<typeof kickoffItem>[0] & { verdict: ReadVerdict; reasons: string[]; models: string[]; judged_at: Date }>>`
+      SELECT p.item_id, p.difficulty, p.enabled, p.payload, p.created_at, q.verdict, q.reasons, q.models, q.judged_at
+        FROM content_quality q JOIN room_pool p ON p.game = q.game AND p.item_id = q.item_id AND p.enabled
+        LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = q.item_id
+       WHERE q.game = 'zone_match' AND (r.item_id IS NULL OR r.read_at < date_trunc('milliseconds', q.judged_at)) ORDER BY q.judged_at LIMIT 300`;
+    if (rows.length === 0) return 0;
+    const said = rows.map((r) => {
+      const item = kickoffItem(r);
+      return { item_id: item.id, item_group: item.tags[item.tags.length - 1] ?? '', title: titleOf(item.title), lines: item.lines, tags: item.tags, made_by: item.madeBy.slice(0, 160), verdict: r.verdict, reasons: r.reasons, model: r.models.join(', ').slice(0, 80), read_at: r.judged_at };
+    });
+    await sql`
+      INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, model, read_at)
+      SELECT 'zone-match', 'kickoff', s.* FROM jsonb_to_recordset(${sql.json(said as never)}::jsonb) AS s(item_id text, item_group text, title text, lines jsonb, tags text[], made_by text, verdict text, reasons text[], model text, read_at timestamptz)
+      ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
+        verdict = excluded.verdict, reasons = excluded.reasons, right_share = NULL, doubt = '', why = '', model = excluded.model, read_at = excluded.read_at`;
+    return said.length;
   },
 
   /** The page with the reader's word at each item it has read as it is now. Without it the page still opens. */
@@ -120,6 +137,7 @@ export const qualityReader = {
 
   /** Gives the reader its next twenty, from the part of a game that has waited longest. */
   async runDue(): Promise<string | null> {
+    await qualityReader.copyKickOff().catch((error: unknown) => logger.warn({ err: error }, 'Quality Reader: the word on Kick Off could not be copied'));
     const [rules] = await sql<Array<{ on: boolean; perDay: number }>>`
       SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'quality.on'), false) AS on, coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'quality.per_day'), 0) AS "perDay"`;
     if (!rules?.on) return null;

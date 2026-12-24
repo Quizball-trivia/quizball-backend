@@ -114,6 +114,27 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect((await qualityReader.byGame()).get('aproximado')).toMatchObject({ read: 2, good: 1, bad: 1, doubts: 1, why: [{ reason: 'boring fact', n: 1 }] });
   });
 
+  it('keeps what the judge of Kick Off said with the rest, once, and again when he read it again', async () => {
+    await db.sql`DELETE FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'moon-%'`;
+    const put = (id: string, verdict: string, enabled = true) => db.sql`
+      WITH p AS (INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('zone_match', ${id}, 'easy', ${`fp-${id}`}, ${db.sql.json({ prompt: { en: `Who scored on ${id}?` }, options: [{ en: 'Vexor' }, { en: 'Pell' }], correctIndex: 1, category: { name: { en: 'Moons' } } })}, ${enabled}) RETURNING 1)
+      INSERT INTO content_quality (game, item_id, text_hash, verdict, reasons, models) VALUES ('zone_match', ${id}, ${'0'.repeat(32)}, ${verdict}, '{}', '{one,two}') ON CONFLICT (game, item_id) DO UPDATE SET verdict = excluded.verdict, judged_at = now()`;
+    await rule('quality.on', false);
+    await put('moon-a', 'good');
+    await put('moon-b', 'medium');
+    await put('moon-c', 'good', false);
+    await qualityReader.runDue();
+    expect((await qualityReader.byGame()).get('zone-match')).toMatchObject({ read: 2, good: 1, medium: 1 });
+    expect(await qualityReader.copyKickOff()).toBe(0);
+    const { items } = await SHELVES.judged.items('zone-match', { group: 'medium', page: 0 });
+    expect(items).toMatchObject([{ id: 'moon-b', shelf: 'kickoff', title: 'Who scored on moon-b?', tags: ['Moons', 'easy'], quality: { verdict: 'medium', right: null } }]);
+    await db.sql`UPDATE content_quality SET verdict = 'bad', judged_at = now() + interval '1 second' WHERE item_id = 'moon-b'`;
+    expect(await qualityReader.copyKickOff()).toBe(1);
+    expect((await qualityReader.byGame()).get('zone-match')).toMatchObject({ read: 2, bad: 1 });
+    await db.sql`DELETE FROM content_quality WHERE item_id LIKE 'moon-%'`;
+    await db.sql`DELETE FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'moon-%'`;
+  });
+
   it('reads one again when its text changed, and not before', async () => {
     await card('vexor');
     const read = (title: string) => db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, verdict, model) VALUES ('aproximado', 'room', 'aproximado:vexor', ${title}, 'good', 'm')`;

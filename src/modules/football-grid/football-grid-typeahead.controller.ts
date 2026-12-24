@@ -5,7 +5,7 @@ import { sql } from '../../db/index.js';
 import { AppError } from '../../core/errors.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { setFootballGridRosterNames } from './football-grid-roster-names.js';
-import { GridSuggestIndex } from './football-grid-suggest.js';
+import { fillSuggestions, GRID_SUGGEST_LIMIT, GridSuggestIndex } from './football-grid-suggest.js';
 
 export interface FootballGridTypeaheadPlayer {
   id: string;
@@ -25,6 +25,11 @@ interface TypeaheadPayload {
 /** The search index of the roster in use. The one before it answers until the new one is built. */
 let search: { releaseKey: string; index: GridSuggestIndex } | null = null;
 let building: { releaseKey: string; index: Promise<GridSuggestIndex> } | null = null;
+
+/** The little-known footballers of the answers in use. An answer list never changes, so each is read once per process. */
+const LITTLE_KNOWN_PAGE = 5_000;
+let littleKnown: { versionId: string | null; index: GridSuggestIndex } | null = null;
+let littleKnownLoading: Promise<void> | null = null;
 
 // One payload per release, refreshed before expiry: the roster only changes when a
 // new content release is published, so a short in-process TTL just bounds how
@@ -151,6 +156,7 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
         void refreshRoster().catch((err: unknown) => logger.warn({ err }, 'Grid roster refresh failed'));
       }, CACHE_TTL_MS - 30_000 - Math.random() * 15_000);
       refreshTimer.unref();
+      void refreshLittleKnown();
     }
     return payload;
   }).finally(() => {
@@ -169,6 +175,27 @@ function buildSearch(payload: TypeaheadPayload): Promise<GridSuggestIndex> {
   void own.index.then((index) => { if (building === own) search = { releaseKey: own.releaseKey, index }; }, () => undefined)
     .finally(() => { if (building === own) building = null; });
   return own.index;
+}
+
+/** Follows the answers in use; the index before the newest list keeps answering, and a failed read is tried at the next refresh. */
+function refreshLittleKnown(): Promise<void> {
+  if (littleKnownLoading) return littleKnownLoading;
+  littleKnownLoading = (async () => {
+    const versionId = await footballGridEligibilityRepo.getActiveVersion();
+    if (littleKnown?.versionId === versionId) return;
+    const players: FootballGridTypeaheadPlayer[] = [];
+    for (let after: string | null = null; versionId !== null;) {
+      const page = await footballGridEligibilityRepo.getLittleKnownPage(versionId, after, LITTLE_KNOWN_PAGE);
+      for (const player of page) players.push(player);
+      if (page.length < LITTLE_KNOWN_PAGE) break;
+      after = page[page.length - 1].id;
+    }
+    players.sort((a, b) => (a.nameEn < b.nameEn ? -1 : a.nameEn > b.nameEn ? 1 : 0));
+    littleKnown = { versionId, index: await GridSuggestIndex.build(players) };
+    logger.info({ versionId, players: players.length }, 'Football Grid little-known names ready');
+  })().catch((err: unknown) => { logger.warn({ err }, 'Football Grid little-known names could not be loaded'); })
+    .finally(() => { littleKnownLoading = null; });
+  return littleKnownLoading;
 }
 
 /** `current` is false while the index before the newest roster still answers. */
@@ -224,7 +251,11 @@ export const footballGridTypeaheadController = {
     const { q, locale } = req.validated.query as { q: string; locale: string };
     const names = await gridSearch();
     if (!names) throw new AppError('Suggestions are unavailable right now', 503);
-    res.setHeader('Cache-Control', names.current ? 'public, max-age=600' : 'no-store');
-    res.json({ items: names.index.search(q, locale) });
+    const known = names.index.search(q, locale);
+    const short = known.length < GRID_SUGGEST_LIMIT;
+    // An answer given while the little-known names are read is not the last word: no cache may keep it.
+    res.setHeader('Cache-Control', names.current && (!short || (littleKnown && !littleKnownLoading)) ? 'public, max-age=600' : 'no-store');
+    // Twice as many are asked for: some of them may be shown already.
+    res.json({ items: short && littleKnown ? fillSuggestions(known, littleKnown.index.search(q, locale, 2 * GRID_SUGGEST_LIMIT)) : known });
   },
 };

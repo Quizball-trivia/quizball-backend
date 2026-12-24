@@ -29,7 +29,7 @@ let checks = 0;
  */
 async function loginOf(token: string | null): Promise<Login | null> {
   // Ours always say when they end: what does not, or is over, never costs one of the few checks.
-  if (!token || expiryOf(token) <= Date.now()) return null;
+  if (!token || !(expiryOf(token) > Date.now())) return null;
   const key = createHash('sha256').update(token).digest('hex');
   const known = logins.get(key);
   if (known && known.until > Date.now()) return known.login;

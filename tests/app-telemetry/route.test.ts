@@ -24,6 +24,8 @@ import { createApp } from '../../src/app.js';
 import { config } from '../../src/core/config.js';
 import { MAX_PER_INSTALL_PER_MINUTE } from '../../src/http/routes/app-telemetry.routes.js';
 import { __test, flushAppTelemetry } from '../../src/modules/app-telemetry/app-telemetry.queue.js';
+import { __test as budget, MAX_BYTES_PER_IP_PER_MINUTE, spendBudget } from '../../src/modules/app-telemetry/app-telemetry.budget.js';
+import { bucketIp } from '../../src/core/ip-bucket.js';
 import { batch, phone, problem } from './fixtures.js';
 
 let app: Server;
@@ -33,6 +35,7 @@ const post = (body: unknown, headers: Record<string, string> = {}) => request(ap
 beforeAll(() => new Promise<void>((resolve) => { app = createServer(createApp()).listen(0, '127.0.0.1', resolve); }));
 afterAll(() => { app.close(); });
 beforeEach(() => {
+  budget.reset();
   __test.reset();
   store.calls.length = 0;
   store.error = null;
@@ -89,8 +92,15 @@ describe('POST /api/v1/app/telemetry', () => {
     auth.verify.mockClear();
     const { stopAppTelemetry } = await import('../../src/modules/app-telemetry/app-telemetry.queue.js');
     await stopAppTelemetry();
-    expect((await post(batch(), { authorization: 'Bearer another' })).status).toBe(503);
+    expect((await post(batch(), { authorization: `Bearer ${jwt(3600)}` })).status).toBe(503);
     expect(auth.verify).not.toHaveBeenCalled();
+  });
+
+  it('refuses an address that has used up its budget, before the batch is read', async () => {
+    for (const ip of ['127.0.0.1', '::ffff:127.0.0.1', '::1']) spendBudget(bucketIp(ip), MAX_BYTES_PER_IP_PER_MINUTE, false);
+    expect((await post(batch())).status).toBe(429);
+    expect((await post({ v: 1, junk: true })).status).toBe(429);
+    expect(__test.size()).toBe(0);
   });
 
   it('ignores a session that started more than 40 days ago', async () => {

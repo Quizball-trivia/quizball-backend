@@ -775,6 +775,8 @@ export const footballGridRepo = {
     limit?: number;
   } = {}): Promise<FootballGridResultDeliveryRow[]> {
     const limit = input.limit ?? 100;
+    // statement_timestamp(), not clock_timestamp(): an index cannot be searched by a volatile function, so every poll
+    // read all the results still waiting for a player who is away.
     return this.runInTransaction(async (tx) => tx.unsafe<FootballGridResultDeliveryRow[]>(
       `WITH candidates AS (
          SELECT d.match_id, d.user_id
@@ -782,9 +784,9 @@ export const footballGridRepo = {
           WHERE ($1::uuid IS NULL OR d.match_id = $1::uuid)
             AND ($3::uuid IS NULL OR d.user_id = $3::uuid)
             AND (
-              (d.status = 'pending' AND d.next_attempt_at <= clock_timestamp())
-              OR (d.status = 'awaiting_ack' AND d.next_attempt_at <= clock_timestamp())
-              OR (d.status = 'processing' AND d.processing_lease_until < clock_timestamp())
+              (d.status = 'pending' AND d.next_attempt_at <= statement_timestamp())
+              OR (d.status = 'awaiting_ack' AND d.next_attempt_at <= statement_timestamp())
+              OR (d.status = 'processing' AND d.processing_lease_until < statement_timestamp())
             )
           ORDER BY d.next_attempt_at, d.match_id, d.user_id
           FOR UPDATE SKIP LOCKED

@@ -6,8 +6,8 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
-import { judgedDay, judgeSays } from './harness.days.judge.js';
-import { releasesInUse, standingOf, usedLists, type TopList } from './harness.days.top10.js';
+import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
@@ -716,7 +716,7 @@ const LIST_KINDS: Readonly<Record<string, string>> = {
   veterans: 'Goals after 35', against: 'Goals against one club', 'clean-sheets': 'Clean sheets', knockout: 'Goals in knockout rounds', table: 'Final tables', 'clubs-window': 'Clubs over the years', coaches: 'Coaches',
 };
 /** Why a waiting list can no longer be given to a day. */
-const NOT_FREE = { 'taken out': 'Taken out', bad: 'The team called it bad', used: 'Used already', 'in a room': 'Shares four or more names with a room list, which would give the day away', 'like a day': 'Nearly the same ten as another day' } as const;
+const NOT_FREE = { 'taken out': 'Taken out', bad: 'The team called it bad', 'turned down': 'The Day Judge turned it down', used: 'Used already', 'in a room': 'Shares four or more names with a room list, which would give the day away', 'like a day': 'Nearly the same ten as another day' } as const;
 interface WaitingRow { id: string; family: string; tier: string; created_at: Date; state: keyof typeof NOT_FREE | 'free' }
 /** Every list and where it stands, the free ones first. */
 async function waitingRows(): Promise<WaitingRow[]> {
@@ -725,16 +725,22 @@ async function waitingRows(): Promise<WaitingRow[]> {
            EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
       FROM harness.top_lists l ORDER BY l.topic_key`;
   const stands = standingOf(await usedLists(sql));
-  const out = rows.map(({ off, bad, eids, ...r }): WaitingRow => { const at = stands(r.id, eids); return { ...r, state: at === 'used' ? at : off ? 'taken out' : bad ? 'bad' : at }; });
+  const down = await turnedDown(sql, 'tenable', TOP_TEN);
+  const out = rows.map(({ off, bad, eids, ...r }): WaitingRow => { const at = stands(r.id, eids); return { ...r, state: at === 'used' ? at : off ? 'taken out' : bad ? 'bad' : down.has(r.id) ? 'turned down' : at }; });
   return [...out.filter((r) => r.state === 'free'), ...out.filter((r) => r.state !== 'free')];
 }
 const waiting: ShelfDef = {
   title: 'Lists waiting for a day', group: ['kind', 'kinds'], item: ['list', 'lists'],
   groups: async () => {
     const fortnight = Date.now() - 14 * 86_400_000;
-    return groupsOf((await waitingRows()).map((r) => ({
-      key: r.family, name: LIST_KINDS[r.family] ?? r.family, split: r.tier, live: r.state === 'free' ? 1 : 0, off: r.state === 'free' ? 0 : 1, fresh: r.created_at.getTime() > fortnight ? 1 : 0, last: r.created_at,
-    }))).sort(byStock);
+    const counts = new Map<string, CountRow>();
+    for (const r of await waitingRows()) {
+      const at = `${r.family}|${r.tier}`;
+      const c = counts.get(at) ?? { key: r.family, name: LIST_KINDS[r.family] ?? r.family, split: r.tier, live: 0, off: 0, fresh: 0, last: r.created_at };
+      const free = r.state === 'free' ? 1 : 0;
+      counts.set(at, { ...c, live: c.live + free, off: c.off + 1 - free, fresh: c.fresh + (r.created_at.getTime() > fortnight ? 1 : 0), last: c.last && c.last > r.created_at ? c.last : r.created_at });
+    }
+    return groupsOf([...counts.values()]).sort(byStock);
   },
   items: async (_game, { group, page, ids }) => {
     const all = (await waitingRows()).filter((r) => (!group || r.family === group) && (!ids || ids.includes(r.id)));

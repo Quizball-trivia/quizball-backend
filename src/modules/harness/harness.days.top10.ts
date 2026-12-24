@@ -157,6 +157,8 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
   // A list the judge liked, on a day that was put together again for another reason, stays on its day and is not read twice.
   const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key)); return o ? [[day, o] as const] : []; }));
   const held = new Set(liked.values());
+  // The days before it are chosen with it in view.
+  for (const [day, o] of liked) around.push(nearOf(day, o));
   for (const day of days) {
     while (free.length) {
       const mine = liked.get(day);
@@ -169,7 +171,7 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
       // A name the game cannot read makes the list unplayable: the next best takes the day.
       if (!row || !everyAlphabet(row.content as TenableList, await tenableDirectories.get(o.list.kind, by))) { unreadable.push(o.key); continue; }
       out.push(row);
-      around.push(nearOf(day, o));
+      if (o !== mine) around.push(nearOf(day, o));
       // Two days made in one round must not be nearly the same list either.
       const alike = mostShared([eidsOf(o.list)]);
       free = free.filter((f) => alike(eidsOf(f.list)) < SAME_LIST);

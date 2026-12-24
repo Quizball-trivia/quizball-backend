@@ -572,6 +572,10 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await enter('day', 'a-1', eidsAt(120));
       const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
       expect((await SHELVES.waiting.groups('tenable')).map((g) => [g.key, g.live, g.off]).sort()).toEqual([['a', 0, 1], ['b', 1, 0], ['c', 0, 1], ['d', 1, 0], ['e', 1, 0]]);
+      // Every level once, however many lists it has.
+      await db.sql`UPDATE harness.top_lists SET family = 'e' WHERE topic_key = 'd-1'`;
+      expect((await SHELVES.waiting.groups('tenable')).find((g) => g.key === 'e')).toMatchObject({ live: 2, split: [{ name: 'medium', n: 2 }] });
+      await db.sql`UPDATE harness.top_lists SET family = 'd' WHERE topic_key = 'd-1'`;
       const page = await SHELVES.waiting.items('tenable', { page: 0 });
       expect(page.items.map((i) => [i.id, i.live])).toEqual([['b-1', true], ['d-1', true], ['e-1', true], ['a-1', false], ['c-1', false]]);
       expect(page.items[0]!.lines[0]!.text).toBe(`1. ${men[30]!.name} 40`);

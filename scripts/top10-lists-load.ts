@@ -51,7 +51,7 @@ try {
   if (unreadable.size) console.log('Left out, a name in them cannot be typed or picked in every alphabet:', [...unreadable]);
   lists = lists.filter((l) => !unreadable.has(l.key));
   // Lists that share too many names with a room or another day are loaded too, but never given to a day.
-  console.log({ toLoad: lists.length, stand: by((l) => stands(l.key, l.list.slots.map((s) => s.eid))) });
+  console.log({ toLoad: lists.length, besideWhatWasGivenOut: by((l) => stands(l.key, l.list.slots.map((s) => s.eid))) });
   if (!process.argv.includes('--write')) console.log(`Dry run: add --write to ${undo ? 'take them out' : 'load them'}.`);
   else {
     const changed = await sql.begin(async (t) => {

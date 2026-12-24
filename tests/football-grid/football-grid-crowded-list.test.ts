@@ -14,11 +14,12 @@ describe('a square of a list that holds everybody', () => {
   const people = [
     person('star', 'Kennat Yıldrez'), person('minor', 'Berko Yildrez'), person('late', 'Tarry Henvry'), person('first', 'Henvri Marvino'),
     person('tall', 'Virgo van Dorck'), person('small', 'Leon van Dorck'), person('named', 'Paolo Verrinho'), person('mono', 'Verrinha'),
-    person('whole', 'Jarvo Strelnik'), person('twin', 'Jorvo Strelnik'),
+    person('whole', 'Jarvo Strelnik'), person('twin', 'Jorvo Strelnik'), person('near', 'Dorn Scharkner'), person('far', 'Walto Schachkner'),
+    person('heard', 'Vino Kombany'), person('sound', 'Biello Combany'), person('other', 'Biello Rombany'),
   ];
   const lists = new Map(people.map((one): [string, FootballGridAliasRecord[]] => [one.playerId, [alias(one.playerId, one.nameEn.split(' ').at(-1)!)]]));
   lists.get('first')!.push(alias('first', 'Henvri'));
-  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, minor: 8, first: 6, small: 5, mono: 4, twin: 3 };
+  const renown = { star: 40, late: 50, tall: 60, named: 30, whole: 40, near: 40, heard: 40, minor: 8, first: 6, small: 5, mono: 4, twin: 3, far: 2 };
   const read = (text: string, valid: string[], options: { board?: string[]; used?: string[]; renown?: Record<string, number> } = {}) => {
     const board = options.board ?? people.map((one) => one.playerId);
     return resolveFootballGridAnswer({
@@ -40,6 +41,21 @@ describe('a square of a list that holds everybody', () => {
     expect(read('Vandorck', ['tall'], { renown: { small: 11 } }).outcome).toBe('ambiguous');
     expect(read('Berko Yildrez', ['star'])).toMatchObject({ outcome: 'wrong', diagnostics: { reason: 'recognized_not_in_cell', candidatePlayerIds: ['minor'] } });
     expect(read('Leon van Dorck', ['tall']).outcome).toBe('wrong');
+  });
+
+  it('a text as near to his whole name as to the right answer is the right answer', () => {
+    expect(read('Jirvo Strelnik', ['whole'])).toMatchObject({ outcome: 'correct', playerId: 'whole' });
+    expect(read('Jirvo Strelnik', ['whole'], { renown: { twin: 11 } }).outcome).toBe('ambiguous');
+    // Nearer to him than to the right answer: his.
+    expect(read('Jorvo Strelnek', ['whole']).outcome).toBe('wrong');
+  });
+
+  it('his surname as he spells it is a slip of one letter at most, the first one only where it sounds the same', () => {
+    expect(boundedTypoDistance('schachkner', 'scharkner', 2)).toBe(2);
+    expect(read('Schachkner', ['near']).outcome).toBe('wrong');
+    expect(read('Schaxkner', ['near'])).toMatchObject({ outcome: 'correct', playerId: 'near' });
+    expect(read('Combany', ['heard'])).toMatchObject({ outcome: 'correct', playerId: 'heard' });
+    expect(read('Rombany', ['heard']).outcome).toBe('wrong');
   });
 
   it('he is credited where he is right himself, and only a used name asks for more', () => {

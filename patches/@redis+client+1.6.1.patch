@@ -1,0 +1,117 @@
+diff --git a/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js b/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
+index 4be78e1..46f6b8c 100644
+--- a/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
++++ b/node_modules/@redis/client/dist/lib/client/RESP2/composers/string.js
+@@ -26,6 +26,8 @@ class StringComposer {
+     }
+     reset() {
+         this.string = '';
++        // Half of a multi-byte letter from before the drop.
++        this.decoder = new string_decoder_1.StringDecoder();
+     }
+ }
+ exports.default = StringComposer;
+diff --git a/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js b/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js
+index 0f62fc8..066a05e 100644
+--- a/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js
++++ b/node_modules/@redis/client/dist/lib/client/RESP2/decoder.js
+@@ -101,6 +101,12 @@ class RESP2Decoder {
+         this.bufferComposer.reset();
+         this.stringComposer.reset();
+         this.currentStringComposer = this.stringComposer;
++        this.integer = 0;
++        this.isNegativeInteger = undefined;
++        this.bulkStringRemainingLength = undefined;
++        this.arraysInProcess = [];
++        this.initializeArray = false;
++        this.arrayItemType = undefined;
+     }
+     write(chunk) {
+         while (this.cursor < chunk.length) {
+diff --git a/node_modules/@redis/client/dist/lib/client/socket.js b/node_modules/@redis/client/dist/lib/client/socket.js
+index 3baa08b..6f3a38e 100644
+--- a/node_modules/@redis/client/dist/lib/client/socket.js
++++ b/node_modules/@redis/client/dist/lib/client/socket.js
+@@ -40,6 +40,9 @@ class RedisSocket extends events_1.EventEmitter {
+         _RedisSocket_writableNeedDrain.set(this, false);
+         _RedisSocket_isSocketUnrefed.set(this, false);
+         _RedisSocket_isCorked.set(this, false);
++        // Bumped by disconnect() so a reconnect loop started before it can never
++        // attach a second socket to the shared command queue.
++        this._connectionEpoch = 0;
+         __classPrivateFieldSet(this, _RedisSocket_initiator, initiator, "f");
+         __classPrivateFieldSet(this, _RedisSocket_options, __classPrivateFieldGet(_a, _a, "m", _RedisSocket_initiateOptions).call(_a, options), "f");
+     }
+@@ -141,30 +144,48 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+     }
+     return retryIn;
+ }, _RedisSocket_connect = async function _RedisSocket_connect() {
++    const epoch = this._connectionEpoch;
+     let retries = 0;
+     do {
+         try {
+-            __classPrivateFieldSet(this, _RedisSocket_socket, await __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_createSocket).call(this), "f");
++            const socket = await __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_createSocket).call(this);
++            if (epoch !== this._connectionEpoch) {
++                socket.destroy();
++                throw new errors_1.DisconnectsClientError();
++            }
++            __classPrivateFieldSet(this, _RedisSocket_socket, socket, "f");
+             __classPrivateFieldSet(this, _RedisSocket_writableNeedDrain, false, "f");
+             this.emit('connect');
+             try {
+                 await __classPrivateFieldGet(this, _RedisSocket_initiator, "f").call(this);
+             }
+             catch (err) {
+-                __classPrivateFieldGet(this, _RedisSocket_socket, "f").destroy();
+-                __classPrivateFieldSet(this, _RedisSocket_socket, undefined, "f");
++                socket.destroy();
++                if (epoch === this._connectionEpoch) {
++                    __classPrivateFieldSet(this, _RedisSocket_socket, undefined, "f");
++                }
+                 throw err;
+             }
++            if (epoch !== this._connectionEpoch) {
++                throw new errors_1.DisconnectsClientError();
++            }
+             __classPrivateFieldSet(this, _RedisSocket_isReady, true, "f");
+             this.emit('ready');
+         }
+         catch (err) {
++            // Superseded: stay silent, an 'error' here would flush the new socket's in-flight commands.
++            if (epoch !== this._connectionEpoch) {
++                throw new errors_1.DisconnectsClientError();
++            }
+             const retryIn = __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_shouldReconnect).call(this, retries++, err);
+             if (typeof retryIn !== 'number') {
+                 throw retryIn;
+             }
+             this.emit('error', err);
+             await (0, utils_1.promiseTimeout)(retryIn);
++            if (epoch !== this._connectionEpoch) {
++                throw new errors_1.DisconnectsClientError();
++            }
+             this.emit('reconnecting');
+         }
+     } while (__classPrivateFieldGet(this, _RedisSocket_isOpen, "f") && !__classPrivateFieldGet(this, _RedisSocket_isReady, "f"));
+@@ -198,7 +219,11 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+                 __classPrivateFieldSet(this, _RedisSocket_writableNeedDrain, false, "f");
+                 this.emit('drain');
+             })
+-                .on('data', data => this.emit('data', data));
++                .on('data', data => {
++                if (__classPrivateFieldGet(this, _RedisSocket_socket, "f") === socket) {
++                    this.emit('data', data);
++                }
++            });
+             resolve(socket);
+         });
+     });
+@@ -223,6 +248,7 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+         // the error was already emitted, silently ignore it
+     });
+ }, _RedisSocket_disconnect = function _RedisSocket_disconnect() {
++    this._connectionEpoch++;
+     __classPrivateFieldSet(this, _RedisSocket_isReady, false, "f");
+     if (__classPrivateFieldGet(this, _RedisSocket_socket, "f")) {
+         __classPrivateFieldGet(this, _RedisSocket_socket, "f").destroy();

@@ -73,11 +73,10 @@ describe('POST /api/v1/app/telemetry', () => {
     const token = jwt(1);
     await post(batch(), { authorization: `Bearer ${token}` });
     await new Promise((resolve) => setTimeout(resolve, 1_100));
-    auth.verify.mockRejectedValueOnce(new Error('expired'));
     await post(batch(), { authorization: `Bearer ${token}` });
     await flushAppTelemetry();
     expect(store.calls[0]).toMatchObject([{ login: { subject: 'zorb' } }, { login: null }]);
-    expect(auth.verify).toHaveBeenCalledTimes(2);
+    expect(auth.verify).toHaveBeenCalledTimes(1);
   });
 
   it('counts what it holds in bytes', async () => {

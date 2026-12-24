@@ -11,7 +11,7 @@ const CHECK_MS = 2_000;
 const LOGIN_KEPT_MS = 5 * 60_000;
 const MAX_LOGINS = 5_000;
 
-/** A token that does not say when it ends is checked every time. */
+/** 0 for what is no token at all. */
 function expiryOf(token: string): number {
   try {
     return (decodeJwt(token).exp ?? 0) * 1000;
@@ -28,7 +28,8 @@ let checks = 0;
  * fails, takes long or finds others under way leaves the batch without a player; a later batch of the session brings one.
  */
 async function loginOf(token: string | null): Promise<Login | null> {
-  if (!token) return null;
+  // Ours always say when they end: what does not, or is over, never costs one of the few checks.
+  if (!token || expiryOf(token) <= Date.now()) return null;
   const key = createHash('sha256').update(token).digest('hex');
   const known = logins.get(key);
   if (known && known.until > Date.now()) return known.login;

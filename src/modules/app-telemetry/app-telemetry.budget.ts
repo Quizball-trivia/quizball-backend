@@ -6,31 +6,49 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** A batch is a few KB: this is a thousand phones behind one mobile address. */
 export const MAX_BYTES_PER_IP_PER_MINUTE = 8 * 1024 * 1024;
+/** So that no single address can use up everybody's day. */
+export const MAX_BYTES_PER_IP_PER_DAY = 150 * 1024 * 1024;
 export const MAX_BYTES_PER_DAY = 1024 * 1024 * 1024;
 /** Crashes still get in once the day's steps are used up. */
 const FATAL_RESERVE = 1.25;
+const MAX_ADDRESSES = 50_000;
 
 let minute = 0;
-let perIp = new Map<string, number>();
+let perMinute = new Map<string, number>();
 let day = 0;
-let today = 0;
+let perDay = new Map<string, number>();
+let total = 0;
+
+function book(spent: Map<string, number>, ip: string, bytes: number): void {
+  if (!spent.has(ip) && spent.size >= MAX_ADDRESSES) spent.delete(spent.keys().next().value!);
+  spent.set(ip, Math.max(0, (spent.get(ip) ?? 0) + bytes));
+}
 
 /** Books the bytes, or answers false when there is no budget left for them. */
 export function spendBudget(ip: string, bytes: number, fatal: boolean, now = Date.now()): boolean {
   if (Math.floor(now / MINUTE_MS) !== minute) {
     minute = Math.floor(now / MINUTE_MS);
-    perIp = new Map();
+    perMinute = new Map();
   }
   if (Math.floor(now / DAY_MS) !== day) {
     day = Math.floor(now / DAY_MS);
-    today = 0;
+    perDay = new Map();
+    total = 0;
   }
-  const spent = (perIp.get(ip) ?? 0) + bytes;
-  if (spent > MAX_BYTES_PER_IP_PER_MINUTE || today + bytes > MAX_BYTES_PER_DAY * (fatal ? FATAL_RESERVE : 1)) return false;
-  perIp.set(ip, spent);
-  today += bytes;
+  if ((perMinute.get(ip) ?? 0) + bytes > MAX_BYTES_PER_IP_PER_MINUTE) return false;
+  const more = fatal ? FATAL_RESERVE : 1;
+  if ((perDay.get(ip) ?? 0) + bytes > MAX_BYTES_PER_IP_PER_DAY * more || total + bytes > MAX_BYTES_PER_DAY * more) return false;
+  book(perMinute, ip, bytes);
+  book(perDay, ip, bytes);
+  total += bytes;
   return true;
 }
 
+/** For a batch that was not kept after all: its phone sends it again. The minute stays spent, as it cost work. */
+export function refundBudget(ip: string, bytes: number): void {
+  if (perDay.has(ip)) book(perDay, ip, -bytes);
+  total = Math.max(0, total - bytes);
+}
+
 /** Tests only. */
-export const __test = { reset: () => { minute = 0; perIp = new Map(); day = 0; today = 0; } };
+export const __test = { reset: () => { minute = 0; perMinute = new Map(); day = 0; perDay = new Map(); total = 0; } };

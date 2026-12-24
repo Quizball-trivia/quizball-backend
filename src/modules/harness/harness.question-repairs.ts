@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash } from '../room/content-checks.js';
 import { zoneMcqPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
@@ -9,13 +10,14 @@ import { needsPicture, optionOrder, reasonOf, type Asked, type Judged } from './
 // smallest change (job content_repair, a round of its own, game 'bank_repair'); the new text is asked blind in the
 // checker's next rounds; both agree → it is written and comes back where it was played; anything else → it stays off,
 // for a person. One question is repaired twice at most: one that keeps failing is not worth a third try.
+// It comes back without its explanation: nobody checks that text, and one game shows it before the answer.
 
 type Db = typeof sql;
 export type Text = Record<string, string>;
 export type BankOption = { text?: Text; is_correct?: boolean };
 /** A closed question as the checkers and the hash read it. */
 export type Closed = { prompt: Text; options: Text[]; correctIndex: number; category: { id: string } };
-type Wording = { prompt: Text; options: Text[]; correctIndex: number; explanation: Text | null };
+type Wording = { prompt: Text; options: Text[]; correctIndex: number };
 
 const GAME = 'bank_repair';
 const REPAIRER = 'question-repairer';
@@ -28,6 +30,9 @@ const TIMES = 2;
 /** Repair rounds one night starts at most: an agent that keeps failing is not asked all night. */
 const ROUNDS_PER_NIGHT = 8;
 const GIVE_UP_HOURS = 3;
+/** Rounds that came to nothing after which a question waits for a person. */
+const FAILED_ROUNDS = 2;
+const SWITCHED_OFF = 'the check was switched off';
 
 /** Pure: a bank question as the checkers and the hash read it, or null when it is no closed question with one right option. */
 export function closedQuestion(row: { category_id: string; prompt: Text; options: BankOption[] }): Closed | null {
@@ -38,28 +43,34 @@ export function closedQuestion(row: { category_id: string; prompt: Text; options
   return { prompt: row.prompt, options, correctIndex: right[0]!, category: { id: row.category_id } };
 }
 
-export interface Handed { id: string; action: 'fixed' | 'leave_off'; note?: string; source?: string | null; question?: Text; options?: Text[]; answer?: string; explanation?: Text | null }
+export interface Handed { id: string; action: 'fixed' | 'leave_off'; note?: string; source?: string | null; question?: Text; options?: Text[]; answer?: string }
+const plain = (s: string | undefined) => (s ?? '').trim().toLowerCase();
 /** Pure: the wording a repairer handed in, or why it cannot be used. Tested again here: nothing an agent sends is trusted. */
 export function proposal(before: Wording, r: Handed): Wording | string {
-  if (r.action !== 'fixed') return r.note?.trim() || 'It cannot be repaired with a small change';
+  if (r.action !== 'fixed') return (typeof r.note === 'string' && r.note.trim()) || 'It cannot be repaired with a small change';
   const { question: prompt, options, answer } = r;
-  const correctIndex = LETTERS.indexOf(answer ?? '-');
-  if (!prompt || !Array.isArray(options) || options.length !== before.options.length || correctIndex < 0 || correctIndex >= options.length) return 'The repair is not complete';
+  const at = LETTERS.indexOf(answer ?? '-');
+  if (!prompt || !Array.isArray(options) || options.length !== before.options.length || at < 0 || at >= options.length) return 'The repair is not complete';
   if ([prompt, ...options].some((t) => !t || typeof t !== 'object' || Object.values(t).some((v) => typeof v !== 'string'))) return 'The repair cannot be read';
   if (Object.values(prompt).some((v) => v.length > 400) || options.some((o) => Object.values(o).some((v) => v.length > 120))) return 'The repair is too long';
   if (needsPicture(prompt.en ?? '')) return 'The repair needs a picture';
-  const explanation = before.explanation ? r.explanation ?? null : null;
-  // True and false are two words in every language: no option of theirs is a sentence to test.
-  const gaps = languageGaps({ sentences: [prompt, ...(before.explanation ? [explanation ?? {}] : [])], options });
+  // True stands left and False right wherever it is played: a statement keeps its two options as they are, and only which of them is right may change.
+  const two = before.options.length === 2;
+  const correctIndex = two ? before.options.findIndex((o) => plain(o.en) === plain(options[at]!.en)) : at;
+  if (correctIndex < 0) return 'The repair changes what the two options say';
+  const gaps = languageGaps({ sentences: [prompt], options: two ? [] : options });
   if (gaps.length > 0) return `The repair is not right in every language. ${gaps.join('. ')}`;
   const keep = (t: Text): Text => Object.fromEntries(ROOM_LOCALES.map((l) => [l, t[l]!.trim()]));
-  const after = { prompt: keep(prompt), options: options.map(keep), correctIndex, explanation: explanation ? keep(explanation) : null };
+  const after = { prompt: keep(prompt), options: two ? before.options : options.map(keep), correctIndex };
   return contentHash(after) === contentHash(before) ? 'Nothing was changed' : after;
 }
 
-interface Off { id: string; category_id: string; category: string | null; prompt: Text; explanation: Text | null; options: BankOption[]; reason: string | null }
+interface Off { id: string; category_id: string; category: string | null; prompt: Text; options: BankOption[]; reason: string | null; failed: number }
 
-/** Orders the next repair round: questions the checker took off, the newest first, that have no repair yet. */
+/**
+ * Orders the next repair round: questions the checker took off that have no repair yet, those no round failed on first,
+ * then the newest. One a person has touched since (edited, or published and archived again) is theirs.
+ */
 export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
   const [state] = await tx<Array<{ open: boolean; tonight: number }>>`
     SELECT coalesce(bool_or(status = 'checking'), false) AS open, count(*) FILTER (WHERE created_at >= ${since})::int AS tonight
@@ -68,23 +79,25 @@ export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
   const [agent] = await tx<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = ${REPAIRER} AND status = 'active'`;
   if (!agent) return false;
   const rows = await tx<Off[]>`
-    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, q.explanation, p.payload->'options' AS options, w.off_reason AS reason
+    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, p.payload->'options' AS options, w.off_reason AS reason, f.rounds AS failed
       FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
-     WHERE w.off_at IS NOT NULL AND q.status = 'archived'
-       AND NOT EXISTS (SELECT 1 FROM harness.question_repairs r WHERE r.question_id = q.id AND r.created_at >= w.off_at)
+     CROSS JOIN LATERAL (SELECT count(*)::int AS rounds FROM harness.content_rounds x WHERE x.game = ${GAME} AND x.status = 'failed' AND x.created_at >= w.off_at
+                            AND x.error IS DISTINCT FROM ${SWITCHED_OFF} AND x.asked @> jsonb_build_array(jsonb_build_object('id', q.id))) f
+     WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND q.updated_at <= w.off_at
+       AND NOT EXISTS (SELECT 1 FROM harness.question_repairs r WHERE r.question_id = q.id AND (r.created_at >= w.off_at OR r.state IN ('writing', 'proposed')))
        AND (SELECT count(*) FROM harness.question_repairs r WHERE r.question_id = q.id) < ${TIMES}
-     ORDER BY w.off_at DESC LIMIT ${PER_ROUND}`;
-  const given = rows.flatMap((r) => { const q = closedQuestion(r); return q ? [{ r, q }] : []; });
-  // One that is no longer a closed question is for a person.
+     ORDER BY f.rounds, w.off_at DESC LIMIT ${PER_ROUND}`;
+  const given = rows.flatMap((r) => { const q = r.failed < FAILED_ROUNDS ? closedQuestion(r) : null; return q ? [{ r, q }] : []; });
+  // One that is no longer a closed question, or that the repairer never finishes, is for a person.
   for (const r of rows.filter((x) => !given.some((g) => g.r === x))) await tx`INSERT INTO harness.question_repairs (question_id, state, before, objections, note, decided_at)
-    VALUES (${r.id}::uuid, 'failed', ${sql.json({ prompt: r.prompt } as never)}, ${r.reason}, 'It is not a question with one right option', now())`;
+    VALUES (${r.id}::uuid, 'failed', ${sql.json({ prompt: r.prompt } as never)}, ${r.reason}, ${r.failed < FAILED_ROUNDS ? 'It is not a question with one right option' : `The repairer did not finish it ${r.failed} times`}, now())`;
   if (given.length === 0) return false;
   const [round] = await tx<Array<{ id: string }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(given.map(({ r }) => ({ id: r.id })) as never)}) RETURNING id`;
   for (const { r, q } of given) await tx`INSERT INTO harness.question_repairs (question_id, round_id, before, objections)
-    VALUES (${r.id}::uuid, ${round!.id}, ${sql.json({ prompt: q.prompt, options: q.options, correctIndex: q.correctIndex, explanation: r.explanation } as never)}, ${r.reason})`;
+    VALUES (${r.id}::uuid, ${round!.id}, ${sql.json({ prompt: q.prompt, options: q.options, correctIndex: q.correctIndex } as never)}, ${r.reason})`;
   const questions = given.map(({ r, q }) => ({
     id: r.id, category: r.category ?? '', question: q.prompt, options: Object.fromEntries(q.options.map((o, i) => [LETTERS[i], o])), answer: LETTERS[q.correctIndex],
-    explanation: r.explanation, objections: r.reason ?? '',
+    objections: r.reason ?? '',
   }));
   await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)
     VALUES ('content_repair', ${REPAIRER}, ${round!.id}, 5, ${sql.json({ line: 'bank', today: new Date(Date.now() + 4 * 3_600_000).toISOString().slice(0, 10), languages: ROOM_LOCALES, questions } as never)})`;
@@ -93,15 +106,26 @@ export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
 
 /** Takes in what the repairer handed in; a round nobody answered in time is dropped, and its questions wait for the next. */
 export async function settleRepairs(): Promise<void> {
-  const open = await sql<Array<{ id: string }>>`SELECT id FROM harness.content_rounds WHERE game = ${GAME} AND status = 'checking'`;
-  for (const { id } of open) await sql.begin(async (t) => {
+  const open = await sql<Array<{ id: string; old: boolean }>>`SELECT id, created_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS old FROM harness.content_rounds WHERE game = ${GAME} AND status = 'checking'`;
+  for (const { id, old } of open) {
+    try { await settleOne(id, old); } catch (err) {
+      logger.warn({ err, round: id }, 'Question repair round not settled');
+      // One that can never be settled must not block every later round.
+      if (old) await sql.begin(async (t) => { if (await stillOpen(t as unknown as Db, id)) await dropRepairs(t as unknown as Db, id, 'it could not be settled'); })
+        .catch((e: unknown) => logger.warn({ err: e, round: id }, 'Question repair round not given up'));
+    }
+  }
+}
+const stillOpen = async (tx: Db, id: string): Promise<boolean> => (await tx`SELECT 1 FROM harness.content_rounds WHERE id = ${id} AND status = 'checking' FOR UPDATE`).length > 0;
+
+async function settleOne(id: string, old: boolean): Promise<void> {
+  await sql.begin(async (t) => {
     const tx = t as unknown as Db;
-    const [round] = await tx<Array<{ old: boolean }>>`SELECT created_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS old FROM harness.content_rounds WHERE id = ${id} AND status = 'checking' FOR UPDATE`;
-    if (!round) return;
+    if (!(await stillOpen(tx, id))) return;
     const [answer] = await tx<Array<{ items: Handed[] }>>`SELECT items FROM harness.content_round_answers WHERE round_id = ${id}`;
     if (!answer) {
       const [dead] = await tx<Array<{ error: string | null }>>`SELECT error FROM harness.jobs WHERE content_round_id = ${id} AND status IN ('failed', 'cancelled') LIMIT 1`;
-      if (dead || round.old) await dropRepairs(tx, id, dead?.error ?? `no answer after ${GIVE_UP_HOURS} hours`);
+      if (dead || old) await dropRepairs(tx, id, dead?.error ?? `no answer after ${GIVE_UP_HOURS} hours`);
       return;
     }
     const rows = await tx<Array<{ id: string; question_id: string; before: Wording }>>`SELECT id, question_id, before FROM harness.question_repairs WHERE round_id = ${id} AND state = 'writing' FOR UPDATE`;
@@ -127,6 +151,9 @@ export async function dropRepairs(tx: Db, roundId: string, why: string): Promise
   await tx`DELETE FROM harness.question_repairs WHERE round_id = ${roundId} AND state = 'writing'`;
   await tx`UPDATE harness.content_rounds SET status = 'failed', error = ${why.slice(0, 500)}, finished_at = now() WHERE id = ${roundId}`;
 }
+/** Closes a question's open repair: a person decided about it, or it went off once more and gets a new one. */
+export const closeRepair = async (tx: Db, questionId: string, note: string): Promise<unknown> =>
+  tx`UPDATE harness.question_repairs SET state = 'failed', note = ${note.slice(0, 500)}, decided_at = now() WHERE question_id = ${questionId}::uuid AND state IN ('writing', 'proposed')`;
 export const openRepairs = async (tx: Db): Promise<string[]> =>
   (await tx<Array<{ id: string }>>`SELECT id FROM harness.content_rounds WHERE game = ${GAME} AND status = 'checking' FOR UPDATE`).map((r) => r.id);
 
@@ -146,9 +173,9 @@ type Said = Array<{ checker: string; model: string | null } & Judged>;
  * What both checkers said about a proposed text. Both agree → it is written and played again wherever it was; one of
  * them objects or cannot confirm it → it stays off. A question somebody touched since is left as it is.
  */
-export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said): Promise<'back' | 'failed' | 'gone'> {
-  const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: { pool: string[]; partner: Array<[string, string]> } | null; category_id: string; prompt: Text; explanation: Text | null; payload: { options: BankOption[] } }>>`
-    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.explanation, p.payload
+export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said, roundId: string): Promise<'back' | 'failed' | 'gone'> {
+  const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: { pool: string[]; partner: Array<[string, string]> } | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
+    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at AS touched, p.payload
       FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id AND w.off_at IS NOT NULL
      WHERE r.id = ${repairId}::uuid AND r.state = 'proposed' AND q.status = 'archived' FOR NO KEY UPDATE OF r, q, p`;
   if (!r) return 'gone';
@@ -158,24 +185,32 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
     await tx`UPDATE harness.question_repairs SET state = 'failed', note = ${note.slice(0, 500)}, decided_at = now() WHERE id = ${repairId}::uuid`;
     return 'failed' as const;
   };
-  if (!r.off_with || !now || contentHash(now) !== contentHash({ ...r.before, category })) return fail('Somebody changed the question meanwhile');
+  if (!r.off_with || r.touched || !now || contentHash(now) !== contentHash({ ...r.before, category })) return fail('Somebody changed the question meanwhile');
   if (contentHash({ ...r.after, category }) !== hash) return 'gone';
   if (said.length < 2 || said.some((j) => j.verdict !== 'ok')) return fail(`The checkers did not both agree with the repair. ${reasonOf(said)}`);
 
   const options = r.payload.options.map((o, i) => ({ ...o, text: r.after.options[i]!, is_correct: i === r.after.correctIndex }));
   await tx`SELECT set_config('quizball.content_actor', 'Question Checker', true), set_config('quizball.content_reason', 'Repaired, and both checkers agree', true)`;
-  await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = ${r.after.explanation ? sql.json(r.after.explanation) : null}, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
+  await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = NULL, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
   await tx`UPDATE question_payloads SET payload = ${sql.json({ ...r.payload, options } as never)}, updated_at = now() WHERE question_id = ${r.question_id}::uuid`;
-  // Kick Off's copy gets the new text too, with what both checkers said of it: that is what it plays by.
+  // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks
+  // loadable). What was said of the old text goes: a pool file from before the repair could load that text again on it.
+  const back: string[] = [];
   const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${r.off_with.pool}::text[]) FOR UPDATE`;
   for (const c of copies) {
     const payload = { ...c.payload, prompt: r.after.prompt, options: r.after.options, correctIndex: r.after.correctIndex };
     if (!zoneMcqPoolItemSchema.safeParse(payload).success) continue;
     await tx`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
-    for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url)
-      VALUES ('zone_match', ${c.item_id}, ${j.checker}, ${j.model}, ${contentHash(payload)}, 'ok', ${j.how}, ${j.note}, ${j.url})
-      ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = 'ok', how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = now(), review_run = NULL`;
+    await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${contentHash(payload)}`;
+    for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
+      SELECT 'zone_match', ${c.item_id}, ${j.checker}, ${j.model}, ${contentHash(payload)}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
+             to_char(cr.created_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"') || '-d' || replace(cr.id::text, '-', '')
+        FROM harness.content_rounds cr WHERE cr.id = ${roundId}
+      ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = 'ok', how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = EXCLUDED.checked_at, review_run = EXCLUDED.review_run`;
+    back.push(c.item_id);
   }
+  const left = r.off_with.pool.filter((id) => !back.includes(id));
+  if (left.length > 0) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Question ${r.question_id} was repaired and is back, but its Kick Off copy stays off (${left.join(', ')}): look at it by hand`})`;
   for (const [partner, game] of r.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${r.question_id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
   await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0, asked_at = now(), seen_at = now() WHERE question_id = ${r.question_id}::uuid`;
   await tx`UPDATE harness.question_repairs SET state = 'back', decided_at = now() WHERE id = ${repairId}::uuid`;

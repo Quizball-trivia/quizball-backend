@@ -5,7 +5,7 @@ import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
-import { closedQuestion, decideRepair, dropRepairs, openRepairs, proposedRepairs, settleRepairs, startRepairs } from './harness.question-repairs.js';
+import { closeRepair, closedQuestion, decideRepair, dropRepairs, openRepairs, proposedRepairs, settleRepairs, startRepairs } from './harness.question-repairs.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -209,6 +209,8 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
   const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()] };
+  // A repair still open from then is about the text before it: this time it gets a new one.
+  await closeRepair(tx, id, 'The question was published by hand meanwhile, and both checkers turned it down again');
   await tx`UPDATE harness.question_watch SET off_at = now(), off_reason = ${reason.slice(0, 500)}, off_with = ${sql.json(offWith as never)} WHERE question_id = ${id}::uuid`;
   return 'off';
 }
@@ -272,7 +274,8 @@ async function settle(round: Round): Promise<void> {
     if (blind) return hold(`one checker (${blind.checker}) noticed only ${sum(blind.checker)} of the last ${sum('planted')} questions known to be wrong`);
 
     const { since } = nightOf(new Date());
-    const [{ n: offTonight }] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.question_watch WHERE off_at >= ${since}`;
+    // (Counted from the rounds: one that was repaired and is back was taken off tonight all the same.)
+    const [{ n: offTonight }] = await tx<Array<{ n: number }>>`SELECT coalesce(sum((result->>'switchedOff')::int), 0)::int AS n FROM harness.content_rounds WHERE game = ${GAME} AND status = 'done' AND finished_at >= ${since}`;
     let left = Math.max(0, BANK_OFF_PER_NIGHT - offTonight);
     let pages = 0;
     const keep = async (a: Given, said: ReturnType<typeof judged>) => {
@@ -308,7 +311,11 @@ async function settle(round: Round): Promise<void> {
     for (const a of round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
       const j = judged(a);
       let now: Awaited<ReturnType<typeof decideRepair>> = 'gone';
-      try { now = await t.savepoint((s) => decideRepair(s as unknown as Db, a.repair!, a.hash, j)); } catch (err) { logger.warn({ err, question: a.id }, 'A repaired question could not be put back'); }
+      try { now = await t.savepoint((s) => decideRepair(s as unknown as Db, a.repair!, a.hash, j, round.id)); } catch (err) {
+        logger.warn({ err, question: a.id }, 'A repaired question could not be put back');
+        // Refused for good, or only for a moment (a lock somebody held): then it is asked again.
+        if (!['40P01', '55P03', '40001'].includes((err as { code?: string }).code ?? '')) { await closeRepair(tx, a.id, 'The database refused the new text'); now = 'failed'; }
+      }
       if (now === 'back') { repaired += 1; await keep(a, j); } else if (now === 'failed') stayOff += 1;
     }
     const result = { ...tally(), pages, repaired, stayOff };
@@ -369,7 +376,7 @@ export const questionChecker = {
       const [w] = await tx<Array<{ off_with: { pool: string[]; partner: Array<[string, string]> } }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid AND off_at IS NOT NULL FOR UPDATE`;
       if (!w) throw new NotFoundError('The Question Checker did not take this question off');
       const [row] = await tx<Row[]>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, q.updated_at, 0 AS doubts
-        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q`;
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR NO KEY UPDATE OF q`;
       const q = row ? closedQuestion(row) : null;
       if (!q) throw new NotFoundError('The question is no longer there');
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid AND status = 'archived'`;
@@ -379,7 +386,7 @@ export const questionChecker = {
       await tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${GAME}, ${id}, 'person', ${contentHash(q)}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
         ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok', note = EXCLUDED.note, checked_at = now()`;
       await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`;
-      await tx`UPDATE harness.question_repairs SET state = 'failed', note = ${`${by} put the question back as it was`.slice(0, 500)}, decided_at = now() WHERE question_id = ${id}::uuid AND state IN ('writing', 'proposed')`;
+      await closeRepair(tx, id, `${by} put the question back as it was`);
     });
     return { id };
   },
@@ -397,7 +404,7 @@ export const questionChecker = {
       sql<Array<{ id: string; prompt: string; category: string | null; reason: string | null; at: Date; repair: string | null; note: string | null }>>`
         SELECT q.id, ${text}, w.off_reason AS reason, w.off_at AS at, r.state AS repair, r.note FROM harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id
           LEFT JOIN LATERAL (SELECT state, note FROM harness.question_repairs x WHERE x.question_id = q.id AND x.created_at >= w.off_at ORDER BY created_at DESC LIMIT 1) r ON true
-         WHERE w.off_at IS NOT NULL ORDER BY w.off_at DESC LIMIT 200`,
+         WHERE w.off_at IS NOT NULL AND q.status = 'archived' ORDER BY w.off_at DESC LIMIT 200`,
       sql<Array<{ id: string; prompt: string; category: string | null; reason: string | null; at: Date }>>`
         SELECT q.id, ${text}, (SELECT string_agg(k.checker || ': ' || k.verdict || coalesce(' (' || k.note || ')', ''), ' · ') FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = q.id::text AND k.verdict NOT IN ('ok', 'unsure')) AS reason, w.asked_at AS at
           FROM harness.question_watch w JOIN questions q ON q.id = w.question_id LEFT JOIN categories c ON c.id = q.category_id

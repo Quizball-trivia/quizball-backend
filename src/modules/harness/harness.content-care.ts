@@ -208,7 +208,7 @@ export const reasonOf = (judged: ReadonlyArray<{ checker: string; model?: string
 
 // ── new questions from the bank ────────────────────────────────────────────
 
-const PICTURE = /\b(pictured?|image|photo(graph)?|shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
+const PICTURE = /\b(pictured?|image|photo(graph)?|(?<!\bcards? (?:(?:was|were|are|is|been|being) )?)shown(?! (a|an|the|his|her|their|two|three|only|no|just|any|more|straight)\b)|look at|logo above|seen here)\b/i;
 /** Pure: whether a question only makes sense with a picture. */
 export const needsPicture = (prompt: string) => PICTURE.test(prompt);
 /** Wording that stops being true by itself. */

@@ -98,7 +98,7 @@ export const telemetrySchema = z.object({
     build: optionalField(40),
     update: optionalField(80),
     locale: optionalField(20),
-    graphics: optionalField(10),
+    graphics: optionalField(60),
     test: z.boolean().default(false),
   }),
   seq: z.number().int().min(0).max(1_000_000),

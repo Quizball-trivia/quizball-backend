@@ -915,7 +915,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   for (const player of newPlayers) if (!known.has(player.player_id)) { known.add(player.player_id); joining.push(player); }
   if (!args.allowRetract && facts.some((fact) => fact.op === 'retract')) throw new Error('facts.jsonl takes facts away: that needs allowRetract, which no automatic update sets');
   if (!args.allowRetract && wrongNames.length > 0) throw new Error('wrong-names.jsonl takes names away: that needs allowRetract, which no automatic update sets');
-  for (const wrong of wrongNames) wrong.player_id = canonical(wrong.player_id);
+  for (const wrong of wrongNames) wrong.player_id = canonical(recordOf.get(wrong.player_id) ?? wrong.player_id);
   const { aliasIds: wrongAliasIds, gone: removedNames, lastWords } = await checkWrongNames(sql, base.id, wrongNames);
   const takenBackNames = new Set(base.source.takenBackNames ?? []);
   const nameEntries = (playerId: string, name: string) => nameKeys(name).map((key) => `${key}|${canonical(playerId)}`);

@@ -12,6 +12,7 @@ import { qualityReader, type GameQuality } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { gameRecipe, STEP_WORDS, type GameRecipe } from './harness.recipes.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
+import { repeatsSay, seenBefore, tooMany, type Repeats } from './harness.seen-before.js';
 
 // HQ → Content → Live map → Each game: for every game, who makes what it asks, whether that is running or stuck and
 // why, how much was made lately, and everything there is, by category or kind, with the right answers.
@@ -57,6 +58,8 @@ export interface GameLine {
   quality: GameQuality | null;
   /** The Quality Reader reads this game. */
   qualityRead: boolean;
+  /** How often its players get something they already had. Null: not counted, or too few players. */
+  repeats: Repeats | null;
 }
 export interface GameLines { at: string; paused: boolean; games: GameLine[] }
 
@@ -115,6 +118,7 @@ export interface StatusInput {
   now: Date;
   /** Its days have no place in this database: the game's new version is not released. */
   missing?: boolean;
+  repeats?: Repeats | null;
 }
 
 const agoText = (at: string | null, now: Date): string => {
@@ -125,7 +129,7 @@ const agoText = (at: string | null, now: Date): string => {
 const count = (n: number, [one, more]: [string, string]) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
 
 /** Pure: how a game's line is doing, the worst thing first. */
-export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false }: StatusInput): LineStatus {
+export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false, repeats = null }: StatusInput): LineStatus {
   const steps = makers.flatMap((m) => m.steps);
   const running = steps.filter((s) => s.running > 0);
   const machines = makers.filter((m) => m.run !== 'person');
@@ -140,6 +144,7 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
   const stuck = steps.find((s) => s.stuck);
   if (daysLeft !== null && daysLeft < SHORT_DAYS.machine) return { tone: 'short', label: 'Runs out soon', says: `${daysLeft === 0 ? 'No day is stored after today' : `${count(daysLeft, ['day', 'days'])} left`}${stuck ? `, and ${stuck.name.toLowerCase()} is stuck` : byHand ? ', and only a person can add more' : ''}` };
   if (stuck) return { tone: 'stuck', label: 'Stuck', says: `${stuck.name}: ${stuck.stuck}` };
+  if (repeats && tooMany(repeats)) return { tone: 'short', label: 'Players see repeats', says: repeatsSay(repeats) };
   if (running.length || makers.some((m) => m.doing)) return { tone: 'working', label: 'Working now', says: running.length ? [...new Set(running.map((s) => `${s.agentName}: ${s.name.toLowerCase()}`))].join('. ') : makers.find((m) => m.doing)!.doing! };
   if (byHand) {
     if (daysLeft !== null && daysLeft < SHORT_DAYS.hand) return { tone: 'short', label: 'Runs out soon', says: `${count(daysLeft, ['day', 'days'])} left, and only a person can add more` };
@@ -204,11 +209,12 @@ async function counts(): Promise<Map<string, Counted>> {
 }
 // The counts read every question and board: about a second and a half of work for the database, so not more often.
 const countsCache = ttlCache<'counts', Map<string, Counted>>(10 * 60_000);
+const repeatsCache = ttlCache<'repeats', Map<string, Repeats>>(10 * 60_000);
 const qualityCache = ttlCache<'quality', Map<string, GameQuality>>(10 * 60_000);
 const shelfCache = ttlCache<string, LineShelf>(10 * 60_000);
 const recipeCache = ttlCache<string, GameRecipe>(10 * 60_000);
 
-interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality> }
+interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats> }
 const readNotStored = async (): Promise<Set<string>> => new Set((await sql<Array<{ game: string }>>`
   SELECT split_part(key, '.', 2) AS game FROM harness.policies WHERE key LIKE 'days.%.store' AND value = 'false'::jsonb`).map((r) => r.game));
 const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
@@ -252,12 +258,13 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   const calendar = game.group === 'live' ? null : game.calendar;
   const [first] = shelvesOf(game.key);
   const words = first ? shelfWords(game.key, first) : null;
+  const repeats = found.repeats.get(game.key) ?? null;
   const unit: [string, string] = countKey(game.key).startsWith('days:') ? ['day', 'days'] : game.key === 'orshabatoba' ? ['show', 'shows'] : (words?.item ?? ['item', 'items']);
   return {
-    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
+    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
-    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)),
-    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:') }),
+    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
+    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats }),
   };
 }
 
@@ -266,7 +273,7 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }) };
+  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
@@ -280,7 +287,7 @@ const redisStore = (): SnapshotStore | null => {
   return redis?.isReady ? { read: (key) => redis.get(key), write: (key, value) => redis.set(key, value, { EX: KEEP_SECONDS }) } : null;
 };
 /** Part of the key: raise it when the shape of these answers changes, so a new server never serves an old shape. */
-const SHAPE = 2;
+const SHAPE = 3;
 const linesCache = snapshotCache<GameLines>(`games.v${SHAPE}`, 10_000, redisStore);
 const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisStore);
 

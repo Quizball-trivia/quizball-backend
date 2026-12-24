@@ -4,7 +4,8 @@ import '../setup.js';
 const { firstGroup, gameMakers, lastDays, lineStatus, seatFreeAt, stuckBecause } = await import('../../src/modules/harness/harness.game-lines.js');
 const { kickoffMix, STEP_WORDS } = await import('../../src/modules/harness/harness.recipes.js');
 const { MAKERS, ROUTES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
-const { GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { fewestSets, GAME_SHELVES, poolItem, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { repeatsOf, repeatsSay, tooMany } = await import('../../src/modules/harness/harness.seen-before.js');
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -57,6 +58,34 @@ describe('each game', () => {
     expect(status({ daysLeft: 90 }).label).toBe('Full');
     expect(status({ missing: true }).label).toBe('Not live yet');
     expect(status({}).tone).toBe('quiet');
+  });
+
+  it('counts what players had had before per game and language, and says so when it is a lot', () => {
+    const all = repeatsOf([
+      { game: 'dato_falso', lang: 'en', shown: 300, again: 30 }, { game: 'dato_falso', lang: 'en', shown: 100, again: 10 },
+      { game: 'dato_falso', lang: 'it', shown: 100, again: 60 }, { game: 'dato_falso', lang: 'el', shown: 10, again: 9 },
+      { game: 'dato_falso', lang: '', shown: 90, again: 90 }, { game: 'minuto', lang: 'en', shown: 99, again: 99 },
+    ]);
+    // Too few to tell: no line for the game, and no word about the language. A seat without a language counts for the game.
+    expect([...all.keys()]).toEqual(['dato-falso']);
+    const r = all.get('dato-falso')!;
+    expect(r).toEqual({ share: 33, shown: 600, langs: [{ lang: 'it', share: 60, shown: 100 }, { lang: 'en', share: 10, shown: 400 }] });
+    expect(repeatsSay(r)).toBe('Of 100 things players were dealt this week, 33 they had had before (in Italian 60)');
+    expect(repeatsSay({ ...r, langs: [] })).toBe('Of 100 things players were dealt this week, 33 they had had before');
+    expect(tooMany(r)).toBe(true);
+    expect(tooMany({ share: 10, shown: 500, langs: [{ lang: 'it', share: 50, shown: 80 }] })).toBe(true);
+    expect(tooMany({ share: 24, shown: 500, langs: [{ lang: 'it', share: 49, shown: 80 }] })).toBe(false);
+    expect(status({ daysLeft: 90, repeats: r })).toMatchObject({ tone: 'short', label: 'Players see repeats' });
+    // What stops a game today comes before it.
+    expect(status({ makers: [maker({}, [{ stuck: 'no seat' }])], repeats: r }).tone).toBe('stuck');
+    expect(status({ daysLeft: 90, repeats: { ...r, share: 5, langs: [] } }).label).toBe('Full');
+  });
+
+  it('names the languages with the fewest sets, only when they differ', () => {
+    expect(fewestSets(new Map([['en', 5], ['it', 5]]))).toBe('');
+    expect(fewestSets(new Map())).toBe('');
+    expect(fewestSets(new Map([['en', 9], ['it', 2], ['el', 2]]))).toBe('Only 2 of them for Greek, Italian: a set made for one country is dealt only there');
+    expect(fewestSets(new Map([['ka', 9], ...['en', 'it', 'el', 'fr', 'id'].map((l): [string, number] => [l, 2])]))).toContain('Only 2 of them for English, French, Greek and 2 more languages');
   });
 
   it('counts a day in Georgia, oldest first', () => {

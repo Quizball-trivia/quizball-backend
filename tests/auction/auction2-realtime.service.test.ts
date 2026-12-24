@@ -1120,6 +1120,30 @@ describe('auction 2.0 realtime', () => {
     expect(stranger.sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_not_in_match' } });
   });
 
+  it('holds the silent auction live: numbers kept from the table, an old page told to reload, opened together', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const { socket, raw, sent } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    const open = await runUntil(io, started.matchId, (state) => Boolean(state?.phase === 'bidding' && state.currentLot!.silentFrom));
+    const lot = open!.currentLot!;
+    expect(lot.footballer.rating).toBeGreaterThanOrEqual(84);
+    if (!lot.eligibleSeatIds.includes('seat-human-1')) return;
+    await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 3_000_000 });
+    expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_bid_failed' } });
+    await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 7_000_000, sealed: true });
+    const told = emitted.filter((entry) => (entry.payload as any)?.event?.type === 'sealed').at(-1);
+    if (told) expect(JSON.stringify((told.payload as any).state.currentLot)).not.toMatch(/\b7000000\b/);
+    if ((store.states.get(started.matchId) as Auction2MatchState).phase === 'bidding') expect(sent.at(-1)!.payload.own.sealed).toEqual({ lotId: lot.lotId, amount: 7_000_000 });
+    const done = await runUntil(io, started.matchId, (state) => state?.phase === 'lot_result');
+    // Every computer manager wrote or passed; nobody was left out, nothing was raised.
+    expect(Object.keys(done!.currentLot!.sealed ?? {}).sort()).toEqual([...lot.eligibleSeatIds].sort());
+    expect(done!.currentLot!.winningBid).toBe(Math.max(...Object.values(done!.currentLot!.sealed!).map((entry) => entry.amount)));
+  });
+
   it('refuses a league speed in ranked, and never says a word emote for someone who has not bought it', async () => {
     const connected = new Map<string, any[]>();
     const { io, emitted } = makeIo(connected);

@@ -1308,6 +1308,8 @@ export interface Auction2BidPayload {
   matchId: string;
   lotId: string;
   amount: number;
+  /** Said by a screen that shows the silent auction: there the amount is his one number, not a raise. */
+  sealed?: true;
 }
 
 export interface Auction2LotActionPayload {

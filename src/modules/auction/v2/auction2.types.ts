@@ -351,8 +351,8 @@ export interface Auction2MatchState {
    * are not shown.
    */
   market?: Auction2Market;
-  /** One silent auction in this match (ranked always, a friendly table if its host wants one). `after`: how many outfield signings come first; `lotId`: it has been. */
-  silent?: { after: number; lotId?: string };
+  /** One silent auction in this match (ranked always, a friendly table if its host wants one). `share`: how much of the outfield signings comes first; `lotId`: it has been. */
+  silent?: { share: number; lotId?: string };
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

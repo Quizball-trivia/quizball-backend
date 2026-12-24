@@ -72,6 +72,8 @@ export const auction2BidSchema = z.object({
   matchId: z.string().min(1).max(64),
   lotId: z.string().min(1).max(64),
   amount: z.number().int().positive().max(1_000_000_000),
+  /** Said by a screen that shows the silent auction. */
+  sealed: z.literal(true).optional(),
 });
 
 export const auction2LotActionSchema = z.object({

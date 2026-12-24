@@ -250,7 +250,7 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   // A manager whose connection is gone does not make the table wait the clock out: his seat folds for him, a
   // moment after the lot opens (or after he dropped). The leader cannot fold; his bid stands.
   await Promise.all(state.seats.filter((seat) => awayFolds(state, seat)).map(async (seat) => {
-    const since = Math.max(Date.parse(lot.silentFrom ?? lot.startedAt), Date.parse(seat.awaySince ?? lot.startedAt));
+    const since = Math.max(Date.parse(lot.startedAt), Date.parse(seat.awaySince ?? lot.startedAt));
     const dueAt = Math.max(now.getTime() + 20, (Number.isFinite(since) ? since : now.getTime()) + AWAY_FOLD_MS);
     await scheduleRealtimeTimer('auction2_bot', `${state.matchId}:${seat.seatId}`, new Date(dueAt), {
       kind: 'auction2_bot', matchId: state.matchId, lotId: lot.lotId, seatId: seat.seatId, stateVersion: state.version,
@@ -261,7 +261,9 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
 /** A person's seat that is to fold by itself on the open lot: he is away, still in the lot, and not leading it. */
 function awayFolds(state: Auction2MatchState, seat: AuctionPlayer): boolean {
   const lot = state.currentLot;
-  return Boolean(lot && state.phase === 'bidding' && !seat.isBot && seat.awaySince && isLiveBidder(seat, lot) && lot.highestBidderSeatId !== seat.seatId && !lot.sealed?.[seat.seatId]);
+  return Boolean(lot && state.phase === 'bidding' && !seat.isBot && seat.awaySince && isLiveBidder(seat, lot) && lot.highestBidderSeatId !== seat.seatId
+    // The silent auction holds nobody up for long, and there a fold is for good: a short drop must not cost him his number.
+    && !lot.silentFrom);
 }
 
 async function armBidClock(matchId: string, lotId: string, clockEndsAt: string): Promise<void> {
@@ -804,6 +806,8 @@ export async function handleAuction2Bid(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
+      // A page from before the silent auction shows it as any lot: its opening bid must not become his one number.
+      if (current.currentLot?.silentFrom && !input.sealed) throw new Auction2ActionError('auction2_bid_failed', 'Reload the page to take part in the silent auction');
       refuseBidWithReason(current, seat, input.amount);
       return saveAuction2(applyBid(back(current, seat, context), seat.seatId, input.amount, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,

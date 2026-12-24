@@ -26,7 +26,8 @@ export interface Auction2Record {
   } | null;
 }
 
-const TTL_SEC = 24 * 60 * 60;
+/** Short: another replica may have read the record just before a match was saved, and kept it. */
+const TTL_SEC = 10 * 60;
 const keyOf = (userId: string) => `auction2:record:v1:${userId}`;
 
 interface TotalsRow { played: number; wins: number; finals: number; average: string | number | null; best_id: string | null; best_rating: string | number | null; best_place: number | null }

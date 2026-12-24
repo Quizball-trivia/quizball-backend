@@ -198,7 +198,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     ...(input.format ? { format: input.format } : {}),
     ...(input.hostUserId ? { hostUserId: input.hostUserId } : {}),
     // Drawn now, so when it comes is this match's own secret from the start (a share of the outfield signings; see silentDue).
-    ...(input.silentAuction ? { silent: { after: Math.round(outfieldSlots(seats) * (AUCTION2_SILENT.from + (AUCTION2_SILENT.to - AUCTION2_SILENT.from) * context.random())) } } : {}),
+    ...(input.silentAuction ? { silent: { share: AUCTION2_SILENT.from + (AUCTION2_SILENT.to - AUCTION2_SILENT.from) * context.random() } } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -226,7 +226,7 @@ function silentDue(state: Auction2MatchState, position: PositionGroup, needers: 
   const table = state.seats.filter((seat) => !seat.forfeited);
   const total = outfieldSlots(table);
   const signed = table.reduce((sum, seat) => sum + OUTFIELD.reduce((n, line) => n + seat.team.slots[line].length, 0), 0);
-  if (signed < Math.max(1, state.silent.after) || total - signed <= AUCTION2_SILENT.lotsAfter) return false;
+  if (signed < Math.max(1, Math.round(total * state.silent.share)) || total - signed <= AUCTION2_SILENT.lotsAfter) return false;
   // Three rivals are better than two, but it must not wait for them for ever.
   return needers.length >= (signed > total * 0.8 ? 2 : Math.min(3, table.length));
 }

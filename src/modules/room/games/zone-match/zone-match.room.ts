@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { logger } from '../../../../core/logger.js';
-import { EVEN, marketMixService, weightedOrder, type WeightOf } from '../../../markets/index.js';
+import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '../../../markets/index.js';
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
@@ -80,15 +80,12 @@ const shuffled = <T>(xs: readonly T[]): T[] => {
 /** Categories in random order, those the players' markets are to see more of tending to come first (even: a shuffle). */
 const offered = (ids: readonly string[], weightOf: WeightOf): string[] => weightedOrder(ids, weightOf, () => randomInt(0, 2 ** 32) / 2 ** 32);
 
-/** What the markets of the people in this match see more or less of (HQ's settings); even when it can't be known. */
-async function mixOf(ctx: RoomDealContext | undefined): Promise<WeightOf> {
-  try {
-    return (await marketMixService.forMatch('zone_match', (ctx?.players ?? []).flatMap((p) => (p.isBot ? [] : [p.userId])))).category;
-  } catch (error) {
-    logger.warn({ err: error }, 'Zone match market mix unavailable: every category as likely as another');
-    return EVEN;
-  }
-}
+/** The World Cup card is always offered to a player whose market does not see less of it. */
+export const alwaysOffered = (weight: number): boolean => weight >= 1;
+
+/** What the markets of the people in this match see more or less of (HQ's settings). */
+const mixOf = (ctx: RoomDealContext | undefined): Promise<MatchMix> =>
+  marketMixService.forMatch('zone_match', (ctx?.players ?? []).flatMap((p) => (p.isBot ? [] : [p.userId])));
 
 /**
  * Groups pool rows by their embedded category; each row checked on its own (a bad one is left out, not the deal).
@@ -181,15 +178,18 @@ async function dealStats(pick: RoomPoolPick, categories: string[], merged: Merge
 type Dealt = Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'numerics' | 'draft'>;
 
 /** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
-async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, mix: WeightOf, apart = false): Promise<Dealt | null> {
+async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, mix: MatchMix, apart = false): Promise<Dealt | null> {
   const { ids, merged: joined } = await draftable();
   const merged = apart ? null : joined;
-  // The World Cup is always offered, once (unless a market sees less of it): every other category competes for the rest.
-  const cup = merged && mix(merged.into) >= 1 ? merged.into : null;
+  // The World Cup is always offered, once, and every other category competes for the rest of the cards. Only a market that
+  // sees less of it makes it compete too: one player, drawn at random, decides that for the match, so each counts half.
+  const cupWeight = merged ? mix.oneCategory(merged.into) : 1;
+  const cup = merged && alwaysOffered(cupWeight) ? merged.into : null;
+  const weightOf: WeightOf = (id) => (id === merged?.into ? cupWeight : mix.category(id));
   const competing = ids.filter((id) => (id === merged?.into ? cup === null : !merged?.ids.includes(id)));
-  const candidates = [...(cup ? [cup] : []), ...offered(competing, mix)].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
+  const candidates = [...(cup ? [cup] : []), ...offered(competing, weightOf)].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
   if (candidates.length < ZONE_DRAFT_MIN) return null;
-  const parts = merged && candidates.includes(merged.into) ? offered(merged.ids.filter((id) => id !== merged.into), mix).slice(0, MERGED_PARTS - 1) : [];
+  const parts = merged && candidates.includes(merged.into) ? offered(merged.ids.filter((id) => id !== merged.into), mix.category).slice(0, MERGED_PARTS - 1) : [];
   const { byCategory, seenAt, add } = collector(merged);
   const drawn = await pick(ZONE_PICKED_WANTED, 'mcq', { categories: [...candidates, ...parts] });
   const ofPart = (item: RoomPoolItem) => parts.includes(String((item.payload as { category?: { id?: unknown } } | null)?.category?.id));
@@ -238,9 +238,9 @@ async function dealableIds(apart: boolean): Promise<string[]> {
  * categories cannot. Only without the catalogue (the database unreadable a moment ago) is that sample tried.
  * `apart`: the last resort, with joined categories each on their own again, when the others alone could not fill a match.
  */
-async function dealRandom(pick: RoomPoolPick, mix: WeightOf, apart = false): Promise<Dealt | null> {
+async function dealRandom(pick: RoomPoolPick, mix: MatchMix, apart = false): Promise<Dealt | null> {
   const ids = await dealableIds(apart);
-  const candidates = offered(ids, mix).slice(0, CATEGORIES + DRAFT_SPARES);
+  const candidates = offered(ids, mix.category).slice(0, CATEGORIES + DRAFT_SPARES);
   const { byCategory, add } = collector();
   if (candidates.length >= CATEGORIES) for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
   else for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) add(item);

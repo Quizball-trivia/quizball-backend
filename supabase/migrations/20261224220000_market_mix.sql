@@ -38,3 +38,22 @@ FROM (VALUES
   ('id',    'Indonesia',               ARRAY['ID'])
 ) AS v(code, name, countries)
 WHERE NOT EXISTS (SELECT 1 FROM public.markets m WHERE m.code = v.code OR m.countries && v.countries);
+
+-- The question agents fill what a country sees more of before the rest, as they do what the team boosted.
+CREATE OR REPLACE FUNCTION harness.kick_off_first() RETURNS SETOF uuid
+LANGUAGE sql STABLE
+SET search_path = public, harness, pg_temp
+AS $$
+  SELECT s.category_id FROM harness.steering s WHERE s.priority = 'boost'
+  UNION
+  SELECT c.id FROM public.market_mix m JOIN public.categories c ON c.id::text = m.key
+   WHERE m.game = 'zone_match' AND m.scope = 'category' AND m.level IN ('more', 'most')
+$$;
+REVOKE ALL ON FUNCTION harness.kick_off_first() FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.kick_off_first() TO service_role';
+    EXECUTE 'GRANT SELECT ON public.market_mix TO service_role';
+  END IF;
+END $$;

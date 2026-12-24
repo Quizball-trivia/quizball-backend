@@ -6,7 +6,7 @@ import { hqService } from '../hq/index.js';
 import { MIX_LEVELS, MIX_WEIGHTS, OTHER_MARKET, chancesOf, marketMixRepo, marketMixService, marketsService, weightsFor, type MixLevel } from '../markets/index.js';
 import { ZONE_DRAFT_POOL } from '../room/games/zone-match/zone-match.engine.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { MERGED_PARTS } from '../room/games/zone-match/zone-match.room.js';
+import { alwaysOffered, MERGED_PARTS } from '../room/games/zone-match/zone-match.room.js';
 import { harnessRepo } from './harness.repo.js';
 
 // HQ: what each country is shown more or less of in Kick Off, and what that does to a match before anybody plays it.
@@ -50,7 +50,7 @@ async function playersByCountry(): Promise<Map<string, number>> {
 export function chancesFor(categories: ReadonlyArray<Pick<MarketMixView['categories'][number], 'id' | 'worldCup'>>, weightOf: (id: string) => number, offered = ZONE_DRAFT_POOL): Record<string, number> {
   const card = categories.find((c) => c.worldCup === 'card');
   // As dealt: the World Cup card is always there unless the market sees less of it, and brings some of its parts.
-  const always = card && weightOf(card.id) >= 1 ? 1 : 0;
+  const always = card && alwaysOffered(weightOf(card.id)) ? 1 : 0;
   const competing = categories.filter((c) => c.worldCup === null || (c === card && !always));
   const parts = categories.filter((c) => c.worldCup === 'part');
   const result: Record<string, number> = {};

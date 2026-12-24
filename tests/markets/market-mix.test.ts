@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const { list, forPlayers } = vi.hoisted(() => ({ list: vi.fn(), forPlayers: vi.fn() }));
+const { list, playerMarkets } = vi.hoisted(() => ({ list: vi.fn(), playerMarkets: vi.fn() }));
 vi.mock('../../src/db/index.js', () => ({ sql: (...args: unknown[]) => list(...args) }));
-vi.mock('../../src/modules/markets/markets.service.js', () => ({ marketsService: { forPlayers } }));
+vi.mock('../../src/modules/markets/markets.service.js', () => ({ playerMarkets }));
 
 const { chancesOf, weightedOrder, weightsFor } = await import('../../src/modules/markets/market-mix.logic.js');
 const { marketMixService } = await import('../../src/modules/markets/market-mix.service.js');
@@ -84,13 +84,13 @@ describe('the settings of a match', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     marketMixService.forget();
-    forPlayers.mockResolvedValue(['ar']);
+    playerMarkets.mockReset().mockResolvedValue(['ar']);
   });
 
   it('asks nothing about the players while nothing is set', async () => {
     list.mockResolvedValue([]);
     expect((await marketMixService.forMatch('zone_match', ['a', 'b'])).category('pampas')).toBe(1);
-    expect(forPlayers).not.toHaveBeenCalled();
+    expect(playerMarkets).not.toHaveBeenCalled();
   });
 
   it('reads them once for many matches', async () => {
@@ -99,8 +99,51 @@ describe('the settings of a match', () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
+  it('shares one read between matches that start together', async () => {
+    list.mockResolvedValue([row('ar', 'pampas', 'more')]);
+    await Promise.all([1, 2, 3, 4].map(() => marketMixService.forMatch('zone_match', ['a'])));
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('never fails a match: unreadable settings change nothing', async () => {
     list.mockRejectedValue(new Error('down'));
     expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(1);
+  });
+
+  it('deals evenly when the countries cannot be read, not as if the players were from everywhere else', async () => {
+    list.mockResolvedValue([row('other', 'pampas', 'never')]);
+    playerMarkets.mockRejectedValue(new Error('down'));
+    expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(1);
+    playerMarkets.mockResolvedValue([null]);
+    expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(0);
+  });
+
+  it('lets one player decide what an average cannot', async () => {
+    list.mockResolvedValue([row('ar', 'cup', 'less')]);
+    playerMarkets.mockResolvedValue(['ar', 'tr']);
+    const seen = new Set<number>();
+    for (let i = 0; i < 60; i += 1) seen.add((await marketMixService.forMatch('zone_match', ['a', 'b'])).oneCategory('cup'));
+    expect([...seen].sort()).toEqual([1 / 3, 1]);
+  });
+
+  describe('when the database is slow', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('does not hold up a match: the first is dealt evenly after a moment', async () => {
+      list.mockReturnValue(new Promise(() => undefined));
+      const mix = marketMixService.forMatch('zone_match', ['a']);
+      await vi.advanceTimersByTimeAsync(900);
+      expect((await mix).category('pampas')).toBe(1);
+    });
+
+    it('uses what is known while it is read again', async () => {
+      list.mockResolvedValueOnce([row('ar', 'pampas', 'more')]);
+      await marketMixService.forMatch('zone_match', ['a']);
+      await vi.advanceTimersByTimeAsync(61_000);
+      list.mockReturnValue(new Promise(() => undefined));
+      expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(3);
+      expect(list).toHaveBeenCalledTimes(2);
+    });
   });
 });

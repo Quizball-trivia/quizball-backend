@@ -1,11 +1,16 @@
+import { randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import { EVEN, weightsFor, type MixLevel, type MixRow, type WeightOf } from './market-mix.logic.js';
-import { marketsService } from './markets.service.js';
+import { playerMarkets } from './markets.service.js';
 
 // HQ changes reach every replica within this time.
 const TTL_MS = 60_000;
+/** Longest a match start waits here in all; after it the match is dealt evenly. */
+const WAIT_MS = 800;
 const cache = new Map<string, { at: number; rows: MixRow[] }>();
+const reading = new Map<string, Promise<MixRow[]>>();
+let generation = 0;
 
 export interface StoredMixRow extends MixRow { set_by: string | null; updated_at: Date }
 
@@ -29,34 +34,82 @@ export const marketMixRepo = {
   },
 };
 
-async function rowsOf(game: string): Promise<MixRow[]> {
-  const known = cache.get(game);
-  if (known && Date.now() - known.at < TTL_MS) return known.rows;
-  try {
-    const rows = await marketMixRepo.list(game);
-    cache.set(game, { at: Date.now(), rows });
+/** One read for everybody who needs it; a failed one is tried again after a full TTL, not on every match of an outage. */
+function read(game: string): Promise<MixRow[]> {
+  const running = reading.get(game);
+  if (running) return running;
+  const started = generation;
+  const keep = (rows: MixRow[]) => {
+    if (started === generation) cache.set(game, { at: Date.now(), rows });
     return rows;
-  } catch (error) {
-    logger.warn({ err: error, game }, 'Market mix unavailable: the last one read (or none) is used');
-    // Tried again after a full TTL, not on every match of an outage.
-    cache.set(game, { at: Date.now(), rows: known?.rows ?? [] });
-    return known?.rows ?? [];
-  }
+  };
+  const run: Promise<MixRow[]> = marketMixRepo.list(game)
+    .then(keep, (error: unknown) => {
+      logger.warn({ err: error, game }, 'Market mix unavailable: the last one read (or none) is used');
+      return keep(cache.get(game)?.rows ?? []);
+    })
+    .finally(() => {
+      if (reading.get(game) === run) reading.delete(game);
+    });
+  reading.set(game, run);
+  return run;
+}
+
+/** What is known is used at once and renewed behind the match. */
+function rowsOf(game: string): MixRow[] | Promise<MixRow[]> {
+  const known = cache.get(game);
+  if (!known) return read(game);
+  if (Date.now() - known.at >= TTL_MS) void read(game);
+  return known.rows;
+}
+
+/** The settings for one match. */
+export interface MatchMix {
+  /** Everybody's levels averaged. */
+  category: WeightOf;
+  tag: WeightOf;
+  /** One player's own levels, that player drawn at random: for an all-or-nothing rule that averages cannot decide. */
+  oneCategory: WeightOf;
+}
+const EVEN_MIX: MatchMix = { category: EVEN, tag: EVEN, oneCategory: EVEN };
+
+async function mixFor(game: string, userIds: string[]): Promise<MatchMix> {
+  const rows = await rowsOf(game);
+  if (rows.length === 0) return EVEN_MIX;
+  const players = await playerMarkets([...new Set(userIds)]);
+  if (players.length === 0) return EVEN_MIX;
+  const one = players[randomInt(0, players.length)];
+  return { category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players), oneCategory: weightsFor(rows, 'category', [one]) };
 }
 
 export const marketMixService = {
   forget(): void {
+    generation += 1;
     cache.clear();
+    reading.clear();
   },
 
   /**
    * How likely each category and question tag of the game should be for the people in this match (computer players are
-   * nobody's audience). Never fails: without the settings or the players' countries everything is as likely as before.
+   * nobody's audience). Never fails and never waits long: without the settings or the players' countries everything is
+   * as likely as before.
    */
-  async forMatch(game: string, userIds: string[]): Promise<{ category: WeightOf; tag: WeightOf }> {
-    const rows = await rowsOf(game);
-    if (rows.length === 0 || userIds.length === 0) return { category: EVEN, tag: EVEN };
-    const players = await marketsService.forPlayers(userIds);
-    return { category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players) };
+  async forMatch(game: string, userIds: string[]): Promise<MatchMix> {
+    if (userIds.length === 0) return EVEN_MIX;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<MatchMix>((resolve) => {
+      timer = setTimeout(() => {
+        logger.warn({ game }, 'Market mix took too long: this match is dealt evenly');
+        resolve(EVEN_MIX);
+      }, WAIT_MS);
+    });
+    try {
+      return await Promise.race([mixFor(game, userIds), late]);
+    } catch (error) {
+      logger.warn({ err: error, game }, "Market mix unavailable for these players: this match is dealt evenly");
+      return EVEN_MIX;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 };

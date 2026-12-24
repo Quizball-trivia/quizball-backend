@@ -21,6 +21,7 @@ export interface EndpointSpec {
   body?: ZodTypeAny;
   query?: RouteParameter;
   pathParams?: RouteParameter;
+  headers?: AnyZodObject;
   responses: Record<number, EndpointResponse>;
 }
 
@@ -45,6 +46,7 @@ export function registerEndpoint(
   }
   if (spec.query) request.query = spec.query;
   if (spec.pathParams) request.params = spec.pathParams;
+  if (spec.headers) request.headers = spec.headers;
 
   const responses: RouteConfig['responses'] = {};
   for (const [code, { description, schema, mediaType }] of Object.entries(spec.responses)) {

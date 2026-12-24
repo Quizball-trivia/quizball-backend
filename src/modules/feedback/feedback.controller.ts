@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { CLIENT_PLATFORM_HEADER, knownPlatform } from '../../core/client-platform.js';
 import { feedbackService } from './feedback.service.js';
 import type { SubmitFeedbackBody } from './feedback.schemas.js';
 
@@ -13,6 +14,7 @@ export const feedbackController = {
       userId: req.user?.id ?? null,
       username: req.user?.nickname ?? null,
       email: req.user?.email ?? null,
+      platform: knownPlatform(req.headers[CLIENT_PLATFORM_HEADER]),
     });
     res.json({ ok: true });
   },

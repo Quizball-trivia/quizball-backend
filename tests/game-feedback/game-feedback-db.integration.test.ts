@@ -46,6 +46,7 @@ describe.skipIf(!url)('game feedback on real Postgres', () => {
     await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATION, 'utf8')));
     // Safe to re-run.
     await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATION, 'utf8')));
+    await db.sql.unsafe('ALTER TABLE game_feedback ADD COLUMN platform text');
   });
   afterAll(async () => { await db.sql?.end(); });
 
@@ -53,13 +54,13 @@ describe.skipIf(!url)('game feedback on real Postgres', () => {
     const { gameFeedbackRepo } = await import('../../src/modules/game-feedback/game-feedback.repo.js');
     const [{ id: userId }] = await db.sql`INSERT INTO users (nickname) VALUES ('a') RETURNING id`;
     const [{ id: guestId }] = await db.sql`INSERT INTO guest_sessions (token_hash) VALUES (${randomUUID()}) RETURNING id`;
-    await gameFeedbackRepo.save('tenable', { kind: 'member', userId }, body({ comment: 'fun' }));
-    await gameFeedbackRepo.save('tenable', { kind: 'member', userId }, body({ mode: 'room', rating: 2, wantsOnline: false }));
-    await gameFeedbackRepo.save('tenable', { kind: 'guest', guestId }, body({ wantsOnline: null, locale: 'ka' }));
-    const rows = await db.sql`SELECT user_id, guest_id, mode, rating, wants_online, comment, locale FROM game_feedback ORDER BY locale`;
+    await gameFeedbackRepo.save('tenable', { kind: 'member', userId }, body({ comment: 'fun' }), 'web');
+    await gameFeedbackRepo.save('tenable', { kind: 'member', userId }, body({ mode: 'room', rating: 2, wantsOnline: false }), 'android');
+    await gameFeedbackRepo.save('tenable', { kind: 'guest', guestId }, body({ wantsOnline: null, locale: 'ka' }), null);
+    const rows = await db.sql`SELECT user_id, guest_id, mode, rating, wants_online, comment, locale, platform FROM game_feedback ORDER BY locale`;
     expect(rows).toEqual([
-      { user_id: userId, guest_id: null, mode: 'room', rating: 2, wants_online: false, comment: null, locale: 'en' },
-      { user_id: null, guest_id: guestId, mode: 'solo', rating: 4, wants_online: null, comment: null, locale: 'ka' },
+      { user_id: userId, guest_id: null, mode: 'room', rating: 2, wants_online: false, comment: null, locale: 'en', platform: 'android' },
+      { user_id: null, guest_id: guestId, mode: 'solo', rating: 4, wants_online: null, comment: null, locale: 'ka', platform: null },
     ]);
   });
 

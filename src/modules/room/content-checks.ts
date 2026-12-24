@@ -41,10 +41,12 @@ export function englishHash(payload: Record<string, unknown>): string {
 
 /**
  * The AI reviewers whose word lets a question load, by model family: the first review (four-option answers blind), the
- * daily check, and the blind re-check. `person` is HQ's own and never imported.
+ * daily check, the blind re-check, and `gpt-pages`: the question line's fact checker, which proved a bank question on web
+ * pages before it went live there (it saw our answer, so it stands only beside one that did not). `person` is HQ's own
+ * and never imported.
  */
 export const CHECKER_FAMILY: Readonly<Record<string, string>> = {
-  fable: 'claude', neon: 'gemini', codex: 'openai', claude: 'claude', 'astra-blind': 'openai', 'opus-blind': 'claude',
+  fable: 'claude', neon: 'gemini', codex: 'openai', claude: 'claude', 'astra-blind': 'openai', 'opus-blind': 'claude', 'gpt-pages': 'openai',
 };
 /** Taken by every Kick Off publisher before any pool row, and by the one-live-copy trigger (migration 20261221150000). */
 export const ZONE_PUBLISH_LOCK = 'zone_match:publish';
@@ -136,7 +138,9 @@ export function loadable(checks: ReadonlyArray<Check>, hash: string, kind: 'mcq'
   // after that, never one daily checker with an earlier reviewer.
   if (now.some((c) => DAILY_CHECKERS.has(c.checker) && c.verdict !== 'ok')) return dailyPair(-Infinity);
   // Daily records count only as a whole pair of one round, never one of them beside an earlier reviewer.
-  const counted = now.filter((c) => !DAILY_CHECKERS.has(c.checker) && Object.hasOwn(CHECKER_FAMILY, c.checker) && (kind === 'mcq' || BLIND_NUMBERS.has(c.checker)));
+  // `gpt-pages` knew our answer: it is a second word, never the one that outvotes a checker who was not sure.
+  const doubted = now.some((c) => c.verdict === 'unsure');
+  const counted = now.filter((c) => !DAILY_CHECKERS.has(c.checker) && Object.hasOwn(CHECKER_FAMILY, c.checker) && (kind === 'mcq' || BLIND_NUMBERS.has(c.checker)) && !(doubted && c.checker === 'gpt-pages'));
   return families(counted) >= 2 || dailyPair(-Infinity);
 }
 

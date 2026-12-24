@@ -355,9 +355,13 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L('Who lifted the nebula plate after beating Lyra Athletic?'))})`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
     await judgeIt(id, 'Who lifted the nebula plate after beating Lyra Athletic?');
+    // One approval from outside lets nothing in by itself, so it is still asked here.
+    const hash = contentHash({ prompt: L('Who lifted the nebula plate after beating Lyra Athletic?'), options: OPTIONS.map(L), correctIndex: 2, category: { id: CAT } });
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${`zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`}, 'gpt-pages', 'gpt-6.3-astra', ${hash}, 'ok', 'web')`;
     await contentCare.runDue();
     const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; hash: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
     const fresh = asked.find((a) => a.candidate)!;
+    expect(fresh.hash).toBe(hash);
     await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${fresh.id}, 'neon', 'gemini', ${fresh.hash}, 'wrong', 'known')`;
     await answer(() => undefined);
     await contentCare.runDue();

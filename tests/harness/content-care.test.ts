@@ -184,6 +184,11 @@ describe('the daily check of questions', () => {
     expect(fromBank(bank({}, 'Which club is shown here?'), category)).toBeNull();
     // A card is shown to a player, not a picture to us.
     expect(fromBank(bank({}, 'Which striker was shown a red card in the invented Ring Final?'), category)).not.toBeNull();
+    // "The only goal" of a match stays true; "the only club to…" may not.
+    expect(fromBank(bank({}, 'Who scored the only goal in the invented Ring Final?'), category)).not.toBeNull();
+    expect(fromBank(bank({}, 'Which is the only club to win the invented Ring Cup twice?'), category)).toBeNull();
+    expect(fromBank(bank({}, 'Who scored the only goal in the history of the invented Ring Cup?'), category)).toBeNull();
+    expect(fromBank(bank({}, 'Who is the only goalscorer of the invented Ring Cup?'), category)).toBeNull();
     expect(fromBank(bank({ image: { url: 'x' } }), category)).toBeNull();
     // A row of another shape is passed over, not thrown on: one bad bank row must not lose the round.
     expect(fromBank(bank({ options: { a: 1 } } as never), category)).toBeNull();

@@ -76,6 +76,9 @@ export const EDITABLE_POLICIES = {
   'types.on': z.boolean(),
   'types.per_day': z.number().int().min(0).max(200),
   'types.partner': z.boolean(),
+  // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
+  'goals.on': z.boolean(),
+  'goals.per_day': z.number().int().min(0).max(20),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

@@ -111,7 +111,7 @@ async function work(now: Date): Promise<AgentsWork> {
 const SHOWN = 10;
 const JOBS = 12;
 /** What these did is told by what they were given, which is long and read only for the jobs that are shown. */
-const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt', 'types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read'];
+const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt', 'types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read', 'goal_draw', 'goal_check', 'goal_facts'];
 
 async function doneJobs(agent: string): Promise<DoneJob[]> {
   const rows = await sql<Array<Omit<DoneJob, 'input'>>>`
@@ -160,6 +160,9 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
     async () => { const h = of('answer_hunt').map((j) => text(j, 'hunt')); found.hunts = await read(h, () => sql<Found['hunts']>`SELECT id, answers, refused, checked FROM harness.answer_hunts WHERE id::text = ANY(${h}::text[])`); },
     async () => { const d = jobs.filter((j) => j.kind.startsWith('types_')).flatMap((j) => ((j.input as { items?: Array<{ id: string }> } | null)?.items ?? []).map((i) => i.id)).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.drafts = await read(d, () => sql<Found['drafts']>`
       SELECT id, question_id, kind, state, before, after, said, reason, undone_by, job_id FROM harness.type_drafts WHERE id = ANY(${d}::uuid[])`); },
+    async () => { const g = jobs.filter((j) => j.kind.startsWith('goal_')).map((j) => text(j, 'board')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.goals = await read(g, () => sql<Found['goals']>`
+      SELECT b.id, b.goal_id, b.state, b.said, b.reason, b.rounds, b.decided_by, b.updated_at, b.job_id, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options
+        FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ANY(${g}::uuid[])`); },
     async () => { const r = of('day_judge').map((j) => text(j, 'reading')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.readings = await read(r, () => sql<Found['readings']>`SELECT id, answer FROM harness.day_readings WHERE id = ANY(${r}::uuid[])`); },
     async () => {
       for (const j of of('quality_read')) {

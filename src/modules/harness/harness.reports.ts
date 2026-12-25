@@ -367,8 +367,27 @@ export const reports = {
 // ── background loop ────────────────────────────────────────────────────────
 
 const TICK_MS = 30 * 60_000;
+/** Makers with several steps move on this often: five steps at the half-hour round would take a question all day. */
+const MOVE_ON_MS = 3 * 60_000;
 let timer: ReturnType<typeof setInterval> | undefined;
+let mover: ReturnType<typeof setInterval> | undefined;
 let running = false;
+let moving = false;
+
+async function moveOn(): Promise<void> {
+  if (moving) return;
+  moving = true;
+  try {
+    const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
+    if (!settings || settings.paused) return;
+    await (await import('./harness.daily-types.js')).dailyTypes.moveOn().catch((err: unknown) => logger.warn({ err }, 'Daily questions did not move on'));
+    await (await import('./harness.goal-boards.js')).goalBoards.moveOn().catch((err: unknown) => logger.warn({ err }, 'Goals did not move on'));
+  } catch (err) {
+    logger.warn({ err }, 'Makers did not move on');
+  } finally {
+    moving = false;
+  }
+}
 
 async function tick(): Promise<void> {
   if (running) return;
@@ -379,6 +398,7 @@ async function tick(): Promise<void> {
     await (await import('./harness.duel-days.js')).duelDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Friend duels did not take rounds of past days'));
     await (await import('./harness.room-days.js')).roomDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Darts 501 rooms did not take boards of past days'));
     await (await import('./harness.daily-types.js')).dailyTypes.tidy().catch((err: unknown) => logger.warn({ err }, 'Daily Challenges: bad questions not taken out, or new ones not shared'));
+    await (await import('./harness.goal-boards.js')).goalBoards.tidy().catch((err: unknown) => logger.warn({ err }, 'Guess the Goal: bad goals not taken out'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
@@ -398,6 +418,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.question-checker.js')).questionChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Question Checker round not started'));
     // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
     await (await import('./harness.daily-types.js')).dailyTypes.runDue().catch((err: unknown) => logger.warn({ err }, 'Daily questions maker not started'));
+    // The Goal maker: a few goals of Guess the Goal a day, drawn from their clips; a person puts them in the game.
+    await (await import('./harness.goal-boards.js')).goalBoards.runDue().catch((err: unknown) => logger.warn({ err }, 'Goal maker not started'));
     // The Quality Reader: a part of what every game asks, read by an editor.
     await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
     // How often players get what they already had, once a morning.
@@ -423,11 +445,14 @@ export function startReportsLoop(): void {
   if (timer || config.NODE_ENV !== 'prod') return;
   timer = setInterval(() => void tick(), TICK_MS);
   timer.unref();
+  mover = setInterval(() => void moveOn(), MOVE_ON_MS);
+  mover.unref();
   // Not at once: a restart should not race the first requests for the same heavy numbers.
   setTimeout(() => void tick(), 5 * 60_000).unref();
 }
 
 export function stopReportsLoop(): void {
   if (timer) clearInterval(timer);
-  timer = undefined;
+  if (mover) clearInterval(mover);
+  timer = mover = undefined;
 }

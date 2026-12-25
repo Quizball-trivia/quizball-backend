@@ -26,6 +26,11 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     Translate: 'Puts the question into the other 11 languages. A text that breaks a rule is written again.',
     'Check languages': 'Reads all twelve languages against the English and corrects what is wrong. Another model reads the corrections. Then it goes live.',
   },
+  goals: {
+    'Draw from the clip': 'Watches the clip frame by frame and draws who stood where, every pass, run and shot. A goal the clip does not show is not drawn.',
+    'Compare with the clip': 'Puts the drawing next to the clip and says where they differ. What does not match is drawn again, at most three times.',
+    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out. Then a person decides.',
+  },
   show: { 'Check the pack': 'Checks every question of the show on the web before a person approves the pack.' },
   days: {
     Plan: 'Chooses what the next days are about, and nothing that was used before.',

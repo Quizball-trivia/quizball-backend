@@ -494,10 +494,11 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return lobby;
     }),
 
-    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean) => {
+    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean, newInviteCode: string | null = null) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby) return;
       lobby.is_public = isPublic;
+      if (newInviteCode) lobby.invite_code = newInviteCode;
       lobby.updated_at = nowIso();
     }),
 
@@ -1024,6 +1025,44 @@ describe('lobby realtime socket integration', () => {
     );
     expect(notInLobbyError).toBeUndefined();
     expect(store.lobbies.get(currentLobby.id)?.is_public).toBe(true);
+  });
+
+  it('a public room that goes private takes a new code: the old one lets nobody in, members stay', async () => {
+    const host = createSocket('private-host');
+    const guest = createSocket('private-guest');
+    const stranger = createSocket('private-stranger');
+    const friend = createSocket('private-friend');
+    const created = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: true });
+    const oldCode = (await created).inviteCode;
+    await guest.trigger('lobby:join_by_code', { inviteCode: oldCode });
+    const lobby = [...store.lobbies.values()][0]!;
+
+    await host.trigger('lobby:update_settings', { gameMode: 'friendly_possession', isPublic: false });
+
+    const newCode = lobby.invite_code!;
+    expect(newCode).not.toBe(oldCode);
+    const guestState = guest.emitted.filter((entry) => entry.event === 'lobby:state').at(-1)!.payload;
+    expect(guestState).toMatchObject({ lobbyId: lobby.id, inviteCode: newCode, isPublic: false });
+
+    await stranger.trigger('lobby:join_by_code', { inviteCode: oldCode });
+    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['private-host', 'private-guest']);
+
+    await friend.trigger('lobby:join_by_code', { inviteCode: newCode });
+    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['private-host', 'private-guest', 'private-friend']);
+  });
+
+  it('keeps the code when a room becomes public or a private room changes something else', async () => {
+    const host = createSocket('same-code-host');
+    const created = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const code = (await created).inviteCode;
+    const lobby = [...store.lobbies.values()][0]!;
+
+    await host.trigger('lobby:update_settings', { gameMode: 'ranked_sim', isPublic: false });
+    expect(lobby).toMatchObject({ game_mode: 'ranked_sim', invite_code: code });
+    await host.trigger('lobby:update_settings', { gameMode: 'ranked_sim', isPublic: true });
+    expect(lobby).toMatchObject({ is_public: true, invite_code: code });
   });
 
   it('allows friendly lobbies to fill to 6 players and rejects the 7th join', async () => {

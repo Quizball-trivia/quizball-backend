@@ -126,7 +126,7 @@ export interface CreateAuction2MatchInput {
   raiseClockMs?: number;
   /** The clock once only two managers are left in a lot (ranked: shorter still). Absent: the raise clock. */
   duelClockMs?: number;
-  /** One silent auction in the match (ranked: always; a friendly table: its host's choice). */
+  /** Silent auctions in the match (ranked: always; a friendly table: its host's choice). */
   silentAuction?: boolean;
   /** A friendly table's host. */
   hostUserId?: string;
@@ -199,8 +199,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     ...(input.duelClockMs ? { duelClockMs: input.duelClockMs } : {}),
     ...(input.format ? { format: input.format } : {}),
     ...(input.hostUserId ? { hostUserId: input.hostUserId } : {}),
-    // Drawn now, so when it comes is this match's own secret from the start (a share of the outfield signings; see silentDue).
-    ...(input.silentAuction ? { silent: { share: AUCTION2_SILENT.from + (AUCTION2_SILENT.to - AUCTION2_SILENT.from) * context.random() } } : {}),
+    ...(input.silentAuction ? { silent: planSilent(context) } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -216,21 +215,46 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
   };
 }
 
-const OUTFIELD = POSITION_GROUPS.filter((line) => line !== 'GK');
-const outfieldSlots = (seats: readonly AuctionPlayer[]): number => seats.reduce((sum, seat) => sum + OUTFIELD.reduce((n, line) => n + seat.team.formation.required[line], 0), 0);
+type SilentLine = keyof typeof AUCTION2_SILENT.lines;
+const SILENT_LINES = Object.keys(AUCTION2_SILENT.lines) as SilentLine[];
+
+/** Two of the three lines, and a moment in each: drawn when the match is made, so when they come is its own secret from the start. */
+function planSilent(context: ResolvedAuctionEngineContext): NonNullable<Auction2MatchState['silent']> {
+  const lines = [...SILENT_LINES];
+  while (lines.length > AUCTION2_SILENT.perMatch) lines.splice(Math.floor(context.random() * lines.length), 1);
+  return { held: [], plan: lines.map((line) => {
+    const { from, to } = AUCTION2_SILENT.lines[line];
+    return { line, at: from + (to - from) * context.random() };
+  }) };
+}
 
 /**
- * Is this the lot for the silent auction? Its moment has come (enough outfield signings), it has not been held yet,
- * signings are still to come after it, and enough managers need the player for the numbers to mean something.
+ * Is this the lot for a silent auction? Its moment in this line has come, the line has not had one, the last one is far
+ * enough back, and enough managers need the player and have the money for their numbers to mean something. A line that
+ * passed without the one it was drawn for (nobody good came up, or nobody could pay) leaves it to a later line.
  */
 function silentDue(state: Auction2MatchState, position: PositionGroup, needers: readonly AuctionPlayer[]): boolean {
-  if (!state.silent || state.silent.lotId || position === 'GK') return false;
+  const { plan, held } = state.silent ?? {};
+  // (A match made before there were two a match has neither.)
+  if (!plan || !held || held.length >= plan.length || held.some((one) => one.line === position)) return false;
+  const line = SILENT_LINES.find((entry) => entry === position);
+  if (!line) return false;
+  const later = SILENT_LINES.slice(SILENT_LINES.indexOf(line) + 1);
+  const owed = plan.length - held.length - plan.filter((one) => later.includes(one.line as SilentLine)).length;
+  const at = plan.find((one) => one.line === line)?.at ?? (owed > 0 ? AUCTION2_SILENT.lines[line].from : null);
+  if (at === null) return false;
   const table = state.seats.filter((seat) => !isVacant(seat));
-  const total = outfieldSlots(table);
-  const signed = table.reduce((sum, seat) => sum + OUTFIELD.reduce((n, line) => n + seat.team.slots[line].length, 0), 0);
-  if (signed < Math.max(1, Math.round(total * state.silent.share)) || total - signed <= AUCTION2_SILENT.lotsAfter) return false;
-  // Three rivals are better than two, but it must not wait for them for ever.
-  return needers.length >= (signed > total * 0.8 ? 2 : Math.min(3, table.length));
+  const slots = table.reduce((sum, seat) => sum + seat.team.formation.required[line], 0);
+  const signed = table.reduce((sum, seat) => sum + seat.team.slots[line].length, 0);
+  if (signed < Math.round(slots * at) || (line === 'FWD' && signed >= slots * AUCTION2_SILENT.forwardsUntil)) return false;
+  // The very first outfield lot is never one.
+  if (line === 'DEF' && signed === 0) return false;
+  const last = held[held.length - 1];
+  if (last && state.completedLots.length + 1 - last.lotIndex <= AUCTION2_SILENT.apart) return false;
+  const able = needers.filter((seat) => maxBidFor(seat) >= (seat.startingBudget ?? AUCTION2_STARTING_BUDGET) * AUCTION2_SILENT.rivalMoney);
+  // The line is running out: two who can fight for him are better than a match without its silent auction.
+  const rivals = signed >= slots * AUCTION2_SILENT.lastCall[line] ? 2 : AUCTION2_SILENT.rivals;
+  return able.length >= Math.min(rivals, table.length);
 }
 
 /** Seats still building a squad. A manager who quit stops buying; the rest never run out of money. */
@@ -343,7 +367,7 @@ export function openNextLotOrFinish(
   // Only one manager still needs this position: nobody to bid against, so the
   // player is his for the minimum price, whoever comes up. His reserve always covers it.
   const lone = needers.length === 1 ? needers[0] : null;
-  // The silent auction is held over a good player: once it is due, the draw is made among those still in the pack.
+  // A silent auction is held over a good player: once one is due, the draw is made among those still in the pack.
   const worthy = !lone && silentDue(next, position, needers) ? options.filter((card) => (card.rating ?? 0) >= AUCTION2_SILENT.minRating) : [];
   const draw = worthy.length > 0 ? worthy : options;
   const footballer = draw[Math.floor(context.random() * draw.length)];
@@ -365,7 +389,7 @@ export function openNextLotOrFinish(
     return touch({
       ...opened,
       phase: 'bidding',
-      silent: { ...opened.silent!, lotId: lot.lotId },
+      silent: { ...opened.silent!, held: [...opened.silent!.held, { line: position, lotIndex: lot.lotIndex }] },
       currentLot: {
         ...lot, silentFrom: addMs(context.now(), AUCTION2_SILENT.introMs), sealed: {},
         clockEndsAt: addMs(context.now(), AUCTION2_SILENT.introMs + writeMs), clockMs: writeMs,

@@ -16,6 +16,8 @@ const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 /** A board is 1392 × 240; twice that is plenty for any placement. */
 const MAX_SIDE = 2784;
+const MAX_INPUT_PIXELS = 16_000_000;
+const DECODED_FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp']);
 
 export function parseCreativeDataUrl(dataUrl: string): Buffer {
   const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]*)$/.exec(dataUrl);
@@ -29,7 +31,12 @@ export function parseCreativeDataUrl(dataUrl: string): Buffer {
 /** Decode and re-encode: strips metadata and anything that is not a picture. Transparency is kept (logos). */
 export async function reencodeCreative(input: Buffer): Promise<{ data: Buffer; width: number; height: number }> {
   try {
-    const { data, info } = await sharp(input, { failOn: 'error', limitInputPixels: 40_000_000 })
+    // The declared type is only a claim: what the bytes decode as decides. 16 megapixels is four times a board at
+    // double size, and keeps a crafted huge image from tying up a core.
+    const source = sharp(input, { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS });
+    const { format } = await source.metadata();
+    if (!format || !DECODED_FORMATS.has(format)) throw new Error('unsupported format');
+    const { data, info } = await source
       .rotate()
       .resize(MAX_SIDE, MAX_SIDE, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 88, effort: 4 })

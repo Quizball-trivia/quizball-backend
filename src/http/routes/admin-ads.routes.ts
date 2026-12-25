@@ -19,6 +19,7 @@ router.get('/advertisers', adsController.adminAdvertisers);
 router.post('/advertisers/:aid/verify', validate({ params: s.aidParamSchema }), adsController.adminVerify);
 router.post('/advertisers/:aid/credit', validate({ params: s.aidParamSchema, body: s.creditBodySchema }), adsController.adminCredit);
 router.post('/advertisers/:aid/block', validate({ params: s.aidParamSchema }), adsController.adminBlock);
+router.post('/advertisers/:aid/unblock', validate({ params: s.aidParamSchema }), adsController.adminUnblock);
 
 router.get('/invites', adsController.adminInvites);
 router.post('/invites', validate({ body: s.createInviteBodySchema }), adsController.adminCreateInvite);

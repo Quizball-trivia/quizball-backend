@@ -31,6 +31,7 @@ const campaign = z.object({
   markets: z.array(z.string()), weeks: z.array(day), startsOn: day.nullable(), endsOn: day.nullable(),
   priceCents: cents, creditCents: cents, cashCents: cents, promiseImpressions: z.number().int(), estimate: z.unknown().nullable(),
   reviewNote: z.string().nullable(), reviewedAt: z.string().nullable(), submittedAt: z.string().nullable(), settledAt: z.string().nullable(),
+  pausedAt: z.string().nullable(), pausedSeconds: z.number().int(),
   createdAt: z.string(), updatedAt: z.string(),
 });
 const campaignDetail = z.object({ campaign, lines: z.array(line), creative: creative.nullable(), estimate: z.unknown().nullable() });
@@ -63,6 +64,7 @@ const serve = z.object({
   market: z.string().nullable(), loop: z.object({ slots: z.number().int(), seconds: z.number() }),
   boards: z.array(slot.nullable()), queue: servedCard.nullable(), result: servedCard.nullable(), home: servedCard.nullable(),
   daily: servedCard.nullable(), tifo: slot.nullable(),
+  token: z.string().describe('Send back as `token` in POST /events. Signed, good for 6 hours, tied to `market`. Empty when nothing can be reported.'),
 });
 const keyed = z.array(z.object({ key: z.string(), impressions: z.number().int() }));
 const report = z.object({
@@ -124,7 +126,7 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     description: 'Country from the request. `?country=XX` is honoured outside production only.', query: s.serveQuerySchema,
     responses: { 200: { description: 'What to show; null where nothing is sold', schema: Serve } } });
   add({ method: 'post', path: '/api/v1/ads/events', summary: 'Report viewable impressions, shows, time in view, clicks and code copies',
-    description: 'No auth, rate-limited per IP, body up to 16 kB. Always answers 204; anything invalid or unknown is ignored.', body: s.eventsBodySchema,
+    description: 'No auth, rate-limited per IP, body up to 16 kB. Needs the `token` of the GET /serve answer the events follow. Always answers 204; anything invalid, unknown, expired, for another market or over the caps is ignored.', body: s.eventsBodySchema,
     responses: { 204: { description: 'Accepted (or ignored)' } } });
 
   // ── advertiser ──
@@ -155,7 +157,7 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     pathParams: s.cidParamSchema, body: s.submitCampaignBodySchema,
     responses: { 200: { description: 'Campaign in review', schema: CampaignDetail }, ...errors(409, 422) } });
   for (const action of ['pause', 'resume', 'cancel'] as const) {
-    member({ method: 'post', path: `/api/v1/ads/campaigns/{cid}/${action}`, summary: `${action[0].toUpperCase()}${action.slice(1)} a campaign${action === 'cancel' ? ' (only before its first day; the held money comes back)' : ''}`,
+    member({ method: 'post', path: `/api/v1/ads/campaigns/{cid}/${action}`, summary: `${action[0].toUpperCase()}${action.slice(1)} a campaign${action === 'cancel' ? ' (in review: at any time; approved: only before its first day; the held money comes back)' : ''}`,
       pathParams: s.cidParamSchema, responses: { 200: { description: 'Campaign', schema: CampaignDetail }, ...errors(409) } });
   }
   member({ method: 'get', path: '/api/v1/ads/campaigns/{cid}/report', summary: 'Delivery report (`?format=csv` for the daily rows)', pathParams: s.cidParamSchema, query: s.reportQuerySchema,
@@ -164,6 +166,8 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     responses: { 200: { description: 'Billing', schema: z.object({ wallet: Wallet, ledger: z.array(z.object({ id: z.string().uuid(), kind: z.string(), cashCents: cents, creditCents: cents, note: z.string(), campaignId: z.string().uuid().nullable(), createdAt: z.string() })), topups: z.array(Topup) }) } } });
   member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/topups', summary: 'Start a top-up by card (Stripe Checkout) or bank transfer', pathParams: s.aidParamSchema, body: s.topupBodySchema,
     responses: { 201: { description: 'Top-up; `checkoutUrl` for card', schema: z.object({ topup: Topup, checkoutUrl: z.string().optional() }) }, ...errors(409, 422, 503) } });
+  member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/topups/{tid}/cancel', summary: 'Cancel a top-up that has not been paid', pathParams: s.topupParamSchema,
+    responses: { 200: { description: 'Top-up (cancelled)', schema: z.object({ topup: Topup }) }, ...errors(409) } });
   member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/members', summary: 'Members (and, for owners, open invitations)', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Members', schema: z.object({ members: z.array(z.object({ userId: z.string().uuid(), email: z.string().nullable(), name: z.string().nullable(), role: z.enum(MEMBER_ROLES), createdAt: z.string() })), invites: z.array(z.object({ id: z.string().uuid(), email: z.string(), role: z.enum(MEMBER_ROLES), expiresAt: z.string() })) }) } } });
   member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/members/invite', summary: 'Invite a member by email (owner)', pathParams: s.aidParamSchema, body: s.memberInviteBodySchema,
@@ -197,8 +201,10 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
   staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/verify', summary: 'Pass the business check: active, pilot credit released once', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(404) } });
   staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/credit', summary: 'Grant goodwill credit', pathParams: s.aidParamSchema, body: s.creditBodySchema,
-    responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(404, 422) } });
+    responses: { 200: { description: 'Advertiser; `credited` is false when this `key` was already used', schema: advertiser.extend({ credited: z.boolean() }) }, ...errors(404, 422) } });
   staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/block', summary: 'Block an advertiser', pathParams: s.aidParamSchema,
+    responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(404) } });
+  staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/unblock', summary: 'Lift a block (back to active if verified before, else pending)', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(404) } });
   staff({ method: 'get', path: '/api/v1/admin/ads/invites', summary: 'Invite links', responses: { 200: { description: 'Invites', schema: z.object({ invites: z.array(anyObject) }) } } });
   staff({ method: 'post', path: '/api/v1/admin/ads/invites', summary: 'Make an invite link', body: s.createInviteBodySchema,

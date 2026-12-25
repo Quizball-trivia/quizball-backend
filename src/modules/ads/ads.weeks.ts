@@ -91,3 +91,23 @@ export function availability(input: {
     return out;
   });
 }
+
+const WEEK_SECONDS = 7 * 86_400;
+
+/** Seconds of the interval [from, to) that fall inside the booked weeks. */
+export function secondsInsideWeeks(weeks: string[], from: Date, to: Date): number {
+  let total = 0;
+  for (const week of new Set(weeks)) {
+    const start = Date.parse(`${week}T00:00:00Z`);
+    const overlap = Math.min(to.getTime(), start + WEEK_SECONDS * 1000) - Math.max(from.getTime(), start);
+    if (overlap > 0) total += overlap / 1000;
+  }
+  return Math.floor(total);
+}
+
+/** The part of a campaign's booked time it was not paused: 1 when never paused, 0 when paused throughout. */
+export function activeShare(weeks: string[], pausedSeconds: number): number {
+  const booked = new Set(weeks).size * WEEK_SECONDS;
+  if (booked <= 0) return 0;
+  return Math.min(1, Math.max(0, 1 - pausedSeconds / booked));
+}

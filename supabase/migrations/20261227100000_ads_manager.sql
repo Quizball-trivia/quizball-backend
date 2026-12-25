@@ -147,6 +147,9 @@ CREATE TABLE IF NOT EXISTS ads.campaigns (
   reviewed_at          timestamptz,
   submitted_at         timestamptz,
   settled_at           timestamptz,
+  brand                text,                          -- the advertiser's name as approved: a later rename is not shown
+  paused_at            timestamptz,                   -- set while the advertiser has it paused
+  paused_seconds       integer NOT NULL DEFAULT 0 CHECK (paused_seconds >= 0),  -- time inside its booked weeks spent paused
   created_by           uuid REFERENCES public.users(id) ON DELETE SET NULL,
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now(),
@@ -176,16 +179,19 @@ CREATE TABLE IF NOT EXISTS ads.bookings (
 );
 CREATE INDEX IF NOT EXISTS ads_bookings_slot_idx ON ads.bookings (placement_id, market, week_start);
 CREATE INDEX IF NOT EXISTS ads_bookings_campaign_idx ON ads.bookings (campaign_id);
+-- Availability reads every booking of a set of weeks.
+CREATE INDEX IF NOT EXISTS ads_bookings_week_idx ON ads.bookings (week_start, placement_id, market);
 
 -- ── money ──────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS ads.topups (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  advertiser_id      uuid NOT NULL REFERENCES ads.advertisers(id) ON DELETE CASCADE,
+  advertiser_id      uuid NOT NULL REFERENCES ads.advertisers(id) ON DELETE RESTRICT,  -- money records never cascade away
   amount_cents       integer NOT NULL CHECK (amount_cents > 0),
   method             text NOT NULL CHECK (method IN ('card', 'bank')),
   status             text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'cancelled')),
   reference          text NOT NULL UNIQUE,        -- shown on bank transfers, e.g. QBA-7F3K2M
   stripe_session_id  text UNIQUE,
+  stripe_payment_intent_id text UNIQUE,           -- how a later refund or dispute finds its top-up
   created_by         uuid REFERENCES public.users(id) ON DELETE SET NULL,
   created_at         timestamptz NOT NULL DEFAULT now(),
   paid_at            timestamptz
@@ -195,13 +201,14 @@ CREATE INDEX IF NOT EXISTS ads_topups_status_idx ON ads.topups (status, created_
 
 CREATE TABLE IF NOT EXISTS ads.ledger (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  advertiser_id  uuid NOT NULL REFERENCES ads.advertisers(id) ON DELETE CASCADE,
+  advertiser_id  uuid NOT NULL REFERENCES ads.advertisers(id) ON DELETE RESTRICT,  -- money records never cascade away
   kind           text NOT NULL CHECK (kind IN ('topup', 'pilot_credit', 'match_credit', 'goodwill_credit',
                                                'shortfall_credit', 'hold', 'release', 'refund', 'credit_expiry')),
   cash_cents     integer NOT NULL DEFAULT 0,      -- signed
   credit_cents   integer NOT NULL DEFAULT 0,      -- signed
   campaign_id    uuid REFERENCES ads.campaigns(id) ON DELETE SET NULL,
-  topup_id       uuid REFERENCES ads.topups(id) ON DELETE SET NULL,
+  topup_id       uuid REFERENCES ads.topups(id) ON DELETE RESTRICT,
+  ref            text,                            -- a caller's idempotency key (goodwill credit)
   note           text NOT NULL DEFAULT '',
   created_by     uuid REFERENCES public.users(id) ON DELETE SET NULL,
   created_at     timestamptz NOT NULL DEFAULT now()
@@ -213,6 +220,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ads_ledger_one_topup_uidx ON ads.ledger (topup
 CREATE UNIQUE INDEX IF NOT EXISTS ads_ledger_one_match_uidx ON ads.ledger (advertiser_id) WHERE kind = 'match_credit';
 CREATE UNIQUE INDEX IF NOT EXISTS ads_ledger_one_pilot_uidx ON ads.ledger (advertiser_id) WHERE kind = 'pilot_credit';
 CREATE UNIQUE INDEX IF NOT EXISTS ads_ledger_one_shortfall_uidx ON ads.ledger (campaign_id) WHERE kind = 'shortfall_credit';
+CREATE UNIQUE INDEX IF NOT EXISTS ads_ledger_ref_uidx ON ads.ledger (advertiser_id, kind, ref) WHERE ref IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ads_ledger_topup_idx ON ads.ledger (topup_id) WHERE topup_id IS NOT NULL;
 
 -- ── delivery ───────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS ads.delivery (
@@ -232,14 +241,24 @@ CREATE TABLE IF NOT EXISTS ads.delivery (
 );
 CREATE INDEX IF NOT EXISTS ads_delivery_campaign_idx ON ads.delivery (campaign_id, day);
 
--- One viewable impression per line per game session.
+-- One viewable impression per line per game session. The row also carries what that session has reported so far, so
+-- one session can never report more shows, seconds or taps than a real one could, and who minted it (a hashed address
+-- and the serve token), so one client cannot mint impressions without end.
 CREATE TABLE IF NOT EXISTS ads.impression_keys (
   line_id      uuid NOT NULL REFERENCES ads.campaign_lines(id) ON DELETE CASCADE,
   session_key  text NOT NULL,
   day          date NOT NULL,
+  ip_hash      text NOT NULL DEFAULT '',
+  token_id     text NOT NULL DEFAULT '',
+  shows        integer NOT NULL DEFAULT 0,
+  seconds      integer NOT NULL DEFAULT 0,
+  clicks       integer NOT NULL DEFAULT 0,
+  codes        integer NOT NULL DEFAULT 0,
   PRIMARY KEY (line_id, session_key)
 );
 CREATE INDEX IF NOT EXISTS ads_impression_keys_day_idx ON ads.impression_keys (day);
+CREATE INDEX IF NOT EXISTS ads_impression_keys_ip_idx ON ads.impression_keys (line_id, day, ip_hash);
+CREATE INDEX IF NOT EXISTS ads_impression_keys_token_idx ON ads.impression_keys (token_id, line_id);
 
 -- Unique people reached by a campaign. The viewer id is stored only as a salted hash.
 CREATE TABLE IF NOT EXISTS ads.viewers (
@@ -291,13 +310,14 @@ INSERT INTO ads.markets (code, iso, name, tier, sort) VALUES
   ('row', NULL, 'Every other country', 2, 100)
 ON CONFLICT (code) DO NOTHING;
 
-INSERT INTO ads.placements (id, name, kind, mode, capacity, base, coverage, rates, freq, sort) VALUES
-  ('boards', 'Stadium boards',     'board',  'self',   8, 'board',   1,    '{3200,2400,1400}', 2.9, 10),
-  ('queue',  'Matchmaking screen', 'card',   'self',   1, 'queue',   1,    '{1400,1000,600}',  2.6, 20),
-  ('result', 'Full-time card',     'card',   'self',   2, 'result',  0.5,  '{1200,900,500}',   3.2, 30),
-  ('daily',  'Daily game partner', 'card',   'self',   3, 'daily',   0.34, '{2200,1600,900}',  3.4, 40),
-  ('home',   'Home billboard',     'card',   'self',   4, 'home',    0.25, '{1000,700,400}',   4.5, 50),
-  ('tifo',   'Kick-off tifo',      'custom', 'assist', 1, 'kickoff', 1,    '{4400,3200,1800}', 2.4, 60)
+-- `daily` is seeded off sale: the game does not show it yet. Staff switch it on in the rate card when it does.
+INSERT INTO ads.placements (id, name, kind, mode, capacity, base, coverage, rates, freq, sort, enabled) VALUES
+  ('boards', 'Stadium boards',     'board',  'self',   8, 'board',   1,    '{3200,2400,1400}', 2.9, 10, true),
+  ('queue',  'Matchmaking screen', 'card',   'self',   1, 'queue',   1,    '{1400,1000,600}',  2.6, 20, true),
+  ('result', 'Full-time card',     'card',   'self',   2, 'result',  0.5,  '{1200,900,500}',   3.2, 30, true),
+  ('daily',  'Daily game partner', 'card',   'self',   3, 'daily',   0.34, '{2200,1600,900}',  3.4, 40, false),
+  ('home',   'Home billboard',     'card',   'self',   4, 'home',    0.25, '{1000,700,400}',   4.5, 50, true),
+  ('tifo',   'Kick-off tifo',      'custom', 'assist', 1, 'kickoff', 1,    '{4400,3200,1800}', 2.4, 60, true)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO ads.settings (key, value) VALUES

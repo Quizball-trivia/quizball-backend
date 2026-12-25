@@ -15,6 +15,7 @@ import '../setup.js';
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 const mail = vi.hoisted(() => ({
   campaignApproved: vi.fn(), campaignRejected: vi.fn(), advertiserVerified: vi.fn(), memberInvite: vi.fn(), staffNewOrder: vi.fn(), staffNewLead: vi.fn(), staffBankTopup: vi.fn(),
+  campaignNotReviewed: vi.fn(), staffTopupReversed: vi.fn(), staffTopupMismatch: vi.fn(),
 }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/ads/ads.emails.js', () => ({ adsEmails: mail, usd: (c: number) => `$${c / 100}` }));
@@ -27,10 +28,11 @@ const { adsAdmin } = await import('../../src/modules/ads/ads.admin.js');
 const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
 const { adsCampaigns } = await import('../../src/modules/ads/ads.campaigns.js');
 const { adsCatalogue } = await import('../../src/modules/ads/ads.catalogue.js');
-const { adsServe, clearServeCache } = await import('../../src/modules/ads/ads.serve.js');
+const { adsServe, clearServeCache, CAPS, MAX_EVENTS_IN_FLIGHT } = await import('../../src/modules/ads/ads.serve.js');
+const { addressHash, readServeToken, signServeToken, SERVE_TOKEN_TTL_MS } = await import('../../src/modules/ads/ads.config.js');
 const { runAdsSettlement } = await import('../../src/modules/ads/ads.settlement.js');
 const { clearRateCardCache, refreshInventory } = await import('../../src/modules/ads/ads.rate-card.js');
-const { balanceOf } = await import('../../src/modules/ads/ads.money.js');
+const { balanceOf, RETURNED_CREDIT_GRACE_DAYS } = await import('../../src/modules/ads/ads.money.js');
 const { addDays, adsToday, upcomingWeeks } = await import('../../src/modules/ads/ads.weeks.js');
 
 const MIGRATION = join(__dirname, '../../supabase/migrations/20261227100000_ads_manager.sql');
@@ -247,7 +249,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const takeover = { lines: [{ placementId: 'boards', slots: 8 }], markets: ['ge'], weeks: [W1] };
       const [ca, cb] = [await draft(a, takeover), await draft(b, takeover)];
       const results = await Promise.all([code(adsCampaigns.submit(a.owner.id, ca.id)), code(adsCampaigns.submit(b.owner.id, cb.id))]);
-      expect(results.sort()).toEqual(['409:WEEK_UNAVAILABLE', 'ok']);
+      expect([...results].sort()).toEqual(['409:WEEK_UNAVAILABLE', 'ok']);
       const [{ sold }] = await db.sql`SELECT coalesce(sum(units), 0)::int AS sold FROM ads.bookings WHERE placement_id = 'boards' AND market = 'ge' AND week_start = ${W1}::date`;
       expect(sold).toBe(8);
       // The loser paid nothing.
@@ -292,77 +294,193 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const lineId = (placement: string) => detail.lines.find((l) => l.placementId === placement)!.id;
       return { a, c, detail, lineId };
     }
-    const report = (lineId: string, events: Array<{ type: 'impression' | 'show' | 'time' | 'click' | 'code'; value?: number }>, over: { session?: string; viewer?: string } = {}) => ({
-      viewer: over.viewer ?? 'viewer-000001', session: over.session ?? 'session-000001', game: 'kickoff', device: 'phone' as const,
+    type Kind = 'impression' | 'show' | 'time' | 'click' | 'code';
+    const report = (lineId: string, events: Array<{ type: Kind; value?: number }>, over: { session?: string; viewer?: string; token?: string; game?: string } = {}, now = during(W1)) => ({
+      token: over.token ?? signServeToken('tr', now),
+      viewer: over.viewer ?? 'viewer-000001', session: over.session ?? 'session-000001', game: over.game ?? 'kickoff', device: 'phone' as const,
       events: events.map((e) => ({ lineId, ...e })),
     });
+    const HOME = '203.0.113.7';
+    const delivered = (campaignId: string) => db.sql<Array<{ placement_id: string; game: string; impressions: number; shows: number; seconds_in_view: number; clicks: number; code_copies: number }>>`
+      SELECT placement_id, game, impressions, shows, seconds_in_view, clicks, code_copies FROM ads.delivery WHERE campaign_id = ${campaignId} ORDER BY placement_id, game`;
 
-    it('serves a running campaign in its market only: board slots in order, cards by share', async () => {
+    it('serves a running campaign in its market only: board slots in order, cards by share, and a token to report with', async () => {
       const { detail, lineId } = await running();
       expect(detail.campaign.status).toBe('running');
-      const tr = await adsServe.serve('TR', during(W1), () => 0);
+      const now = during(W1);
+      const tr = await adsServe.serve('TR', now, () => 0);
       expect(tr.market).toBe('tr');
       expect(tr.boards.map((b) => b?.lineId ?? null)).toEqual([lineId('boards'), lineId('boards'), null, null, null, null, null, null]);
       expect(tr.boards[0]).toMatchObject({ text: 'ACME', line: 'Since 1900', bg: '#000000', fg: '#FFFFFF', imageUrl: null });
       expect(tr.queue).toMatchObject({ lineId: lineId('queue'), headline: 'Hello' });
       expect(tr.result?.lineId).toBe(lineId('result'));
+      expect(readServeToken(tr.token, now)).toMatchObject({ market: 'tr' });
       // One of the two full-time card shares is unsold: the other half of the requests get nothing.
-      expect((await adsServe.serve('TR', during(W1), () => 0.99)).result).toBeNull();
+      expect((await adsServe.serve('TR', now, () => 0.99)).result).toBeNull();
       expect([tr.home, tr.daily, tr.tifo]).toEqual([null, null, null]);
-      const ge = await adsServe.serve('GE', during(W1), () => 0);
+      const ge = await adsServe.serve('GE', now, () => 0);
       expect([ge.market, ge.boards.filter(Boolean).length, ge.queue]).toEqual(['ge', 0, null]);
+      expect(readServeToken(ge.token, now)?.market).toBe('ge');
       // A country without its own market is "every other country".
-      expect((await adsServe.serve('JP', during(W1))).market).toBe('row');
+      expect((await adsServe.serve('JP', now)).market).toBe('row');
       // Outside its weeks nothing is served.
       clearServeCache();
       expect((await adsServe.serve('TR', during(W2), () => 0)).boards.filter(Boolean)).toHaveLength(0);
+    });
+
+    it('shows the brand name as it was approved, whatever the company is renamed to later', async () => {
+      const { a } = await running();
+      const before = (await adsServe.serve('TR', during(W1), () => 0)).boards[0]!.brand;
+      await adsAccounts.patch(a.owner.id, a.id, { name: 'Totally Different Co' });
+      clearServeCache();
+      expect((await adsServe.serve('TR', during(W1), () => 0)).boards[0]!.brand).toBe(before);
     });
 
     it('counts one viewable impression per line per game session, and one person per campaign', async () => {
       const { a, c, lineId } = await running();
       const now = during(W1);
       const boards = lineId('boards');
-      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'impression' }, { type: 'show' }, { type: 'show' }, { type: 'time', value: 42.4 }]), 'TR', now)).toBe(1);
-      // The same session again (a retry, a second tab, a replay): no second impression.
-      await Promise.all(Array.from({ length: 5 }, () => adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'show' }]), 'TR', now)));
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'impression' }, { type: 'show' }, { type: 'show' }, { type: 'time', value: 42.4 }]), HOME, now)).toBe(1);
+      // The same session again (a retry, a second tab, a replay): no second impression; its shows still count, once each.
+      // (Three at once, the most that run together; then two more.)
+      await Promise.all(Array.from({ length: 3 }, () => adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'show' }]), HOME, now)));
+      for (let i = 0; i < 2; i += 1) await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'show' }]), HOME, now);
       // Another session of the same person, then another person.
-      await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'session-000002' }), 'TR', now);
-      await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'session-000003', viewer: 'viewer-000002' }), 'TR', now);
-      await adsServe.recordEvents(report(lineId('result'), [{ type: 'impression' }, { type: 'click' }, { type: 'code' }], { session: 'session-000003', viewer: 'viewer-000002' }), 'TR', now);
+      await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'session-000002' }), HOME, now);
+      await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'session-000003', viewer: 'viewer-000002' }), HOME, now);
+      await adsServe.recordEvents(report(lineId('result'), [{ type: 'impression' }, { type: 'click' }, { type: 'code' }], { session: 'session-000003', viewer: 'viewer-000002', game: 'full-time' }), HOME, now);
       const r = await adsCampaigns.report(a.owner.id, c.id, now);
       expect(r.totals).toEqual({ people: 2, impressions: 4, shows: 7, secondsInView: 42, clicks: 1, codeCopies: 1 });
       expect(r.byPlacement).toEqual([{ key: 'boards', impressions: 3 }, { key: 'result', impressions: 1 }]);
+      expect(r.byGame).toEqual([{ key: 'kickoff', impressions: 3 }, { key: 'full-time', impressions: 1 }]);
       expect(r.byMarket).toEqual([{ key: 'tr', impressions: 4 }]);
       expect(r.byDevice).toEqual([{ key: 'phone', impressions: 4 }]);
       expect(r.daily).toEqual([{ day: addDays(W1, 1), impressions: 4, shows: 7, secondsInView: 42, clicks: 1 }]);
       expect([r.daysElapsed, r.daysTotal]).toEqual([2, 7]);
-      // Viewer ids are stored hashed.
+      // Viewer ids and addresses are stored hashed.
       const viewers = await db.sql<Array<{ viewer_hash: string }>>`SELECT viewer_hash FROM ads.viewers WHERE campaign_id = ${c.id}`;
       expect(viewers.every((v) => /^[0-9a-f]{40}$/.test(v.viewer_hash))).toBe(true);
+      const keys = await db.sql<Array<{ ip_hash: string }>>`SELECT DISTINCT ip_hash FROM ads.impression_keys WHERE line_id = ${boards}`;
+      expect(keys).toEqual([{ ip_hash: expect.stringMatching(/^[0-9a-f]{32}$/) }]);
     });
 
-    it('ignores unknown lines, other markets, campaigns that are not running, and clamps what it is told', async () => {
+    it('counts nothing without a token that serve signed, for this market, in the last six hours', async () => {
+      const { c, lineId } = await running();
+      const now = during(W1);
+      const boards = lineId('boards');
+      const good = signServeToken('tr', now);
+      const tampered = `${good.slice(0, -2)}${good.endsWith('AA') ? 'BB' : 'AA'}`;
+      const refused = [
+        '', 'not-a-token-at-all-not-a-token', tampered,
+        good.replace('.tr.', '.ge.'),                                   // the market rewritten: the signature no longer fits
+        signServeToken('ge', now),                                      // a real token, for another market
+        signServeToken('tr', new Date(now.getTime() - SERVE_TOKEN_TTL_MS - 60_000)),   // older than six hours
+        signServeToken('tr', new Date(now.getTime() + 3_600_000)),      // from the future
+      ];
+      for (const token of refused) {
+        expect([token, await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'show' }], { token }), HOME, now)]).toEqual([token, 0]);
+      }
+      expect(await delivered(c.id)).toEqual([]);
+      expect((await db.sql`SELECT 1 FROM ads.impression_keys`).length).toBe(0);
+      // Still good one minute before it runs out.
+      const old = signServeToken('tr', new Date(now.getTime() - SERVE_TOKEN_TTL_MS + 60_000));
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { token: old }), HOME, now)).toBe(1);
+    });
+
+    it('does not let one client mint impressions: caps per address and per token, and one bucket for unknown games', async () => {
+      const { c, lineId } = await running();
+      const now = during(W1);
+      const boards = lineId('boards');
+      // A script behind one token: a fresh session id every request.
+      const token = signServeToken('tr', now);
+      for (let i = 0; i < CAPS.sessionsPerTokenPerLine + 15; i += 1) {
+        await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { token, session: `scripted-${String(i).padStart(4, '0')}`, game: `game-${i}` }), HOME, now);
+      }
+      expect(await delivered(c.id)).toEqual([expect.objectContaining({ game: 'other', impressions: CAPS.sessionsPerTokenPerLine })]);
+      // The same script fetching a fresh token for every request: stopped by the cap per address per line per day.
+      await db.sql`
+        INSERT INTO ads.impression_keys (line_id, session_key, day, ip_hash, token_id)
+        SELECT ${boards}, 'filler-' || g, ${addDays(W1, 1)}::date, ${addressHash(HOME, addDays(W1, 1))}, 'filler-' || g
+          FROM generate_series(1, ${CAPS.impressionsPerAddressPerLinePerDay - CAPS.sessionsPerTokenPerLine - 3}) g`;
+      const counted: number[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        counted.push(await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { token: signServeToken('tr', now), session: `fresh-token-${i}` }), HOME, now));
+      }
+      expect(counted).toEqual([1, 1, 1, 0, 0, 0, 0, 0]);
+      const [{ keys }] = await db.sql`SELECT count(*)::int AS keys FROM ads.impression_keys WHERE line_id = ${boards}`;
+      expect(keys).toBe(CAPS.impressionsPerAddressPerLinePerDay);
+      // Another address is not affected, and neither is another line from the capped address.
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'someone-else-1' }), '198.51.100.9', now)).toBe(1);
+      expect(await adsServe.recordEvents(report(lineId('queue'), [{ type: 'impression' }], { session: 'fresh-token-99', game: 'search' }), HOME, now)).toBe(1);
+      // However many names were sent, the table has one row per real game plus "other".
+      expect((await delivered(c.id)).map((d) => d.game).sort()).toEqual(['kickoff', 'other', 'search']);
+    });
+
+    it('counts shows, seconds and taps only for a session that has its impression, up to what one session can hold', async () => {
       const { a, c, lineId } = await running();
       const now = during(W1);
       const boards = lineId('boards');
-      expect(await adsServe.recordEvents(report(randomUUID(), [{ type: 'impression' }]), 'TR', now)).toBe(0);
-      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), 'GE', now)).toBe(0);
-      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), null, now)).toBe(0);
-      // 40 × "an hour in view" is one screen's worth at most; an odd game name is filed under "other".
-      await adsServe.recordEvents({ ...report(boards, Array.from({ length: 40 }, () => ({ type: 'time' as const, value: 3600 }))), game: 'DROP TABLE; --' }, 'TR', now);
-      await adsServe.recordEvents(report(boards, [{ type: 'time', value: -50 }, { type: 'time', value: Number.NaN }]), 'TR', now);
-      const rows = await db.sql`SELECT game, impressions, seconds_in_view FROM ads.delivery WHERE campaign_id = ${c.id}`;
-      expect(rows).toEqual([{ game: 'other', impressions: 0, seconds_in_view: 600 }]);
-      await adsCampaigns.pause(a.owner.id, c.id);
+      const result = lineId('result');
+      // No impression yet: nothing counts, however much is sent.
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'show' }, { type: 'time', value: 500 }, { type: 'click' }]), HOME, now)).toBe(0);
+      expect(await delivered(c.id)).toEqual([]);
+      // With its impression, a session is hammered with "an hour in view" and a thousand taps.
+      await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), HOME, now);
+      await adsServe.recordEvents(report(result, [{ type: 'impression' }], { game: 'full-time' }), HOME, now);
+      for (let i = 0; i < 30; i += 1) {
+        await adsServe.recordEvents(report(boards, Array.from({ length: 40 }, (_, n) => (n % 2 ? { type: 'time' as const, value: 3600 } : { type: 'show' as const }))), HOME, now);
+      }
+      await Promise.all(Array.from({ length: 25 }, () => adsServe.recordEvents(report(result, Array.from({ length: 40 }, (_, n) => ({ type: n % 2 ? 'click' as const : 'code' as const })), { game: 'full-time' }), HOME, now)));
+      // Odd values count for nothing.
+      await adsServe.recordEvents(report(boards, [{ type: 'time', value: -50 }, { type: 'time', value: Number.NaN }], { session: 'session-000002' }), HOME, now);
+      expect(await delivered(c.id)).toEqual([
+        { placement_id: 'boards', game: 'kickoff', impressions: 1, shows: CAPS.showsPerSession, seconds_in_view: CAPS.secondsPerSession, clicks: 0, code_copies: 0 },
+        { placement_id: 'result', game: 'full-time', impressions: 1, shows: 0, seconds_in_view: 0, clicks: CAPS.clicksPerSession, code_copies: CAPS.codesPerSession },
+      ]);
+      // A delivery row is never pushed past a billion, whatever arrives...
+      await db.sql`UPDATE ads.delivery SET impressions = 1000000000, seconds_in_view = 1000000000 WHERE campaign_id = ${c.id}`;
+      await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'time', value: 600 }], { session: 'session-000003' }), HOME, now);
+      expect((await delivered(c.id))[0]).toMatchObject({ impressions: 1_000_000_000, seconds_in_view: 1_000_000_000 });
+      // ...and rows that add up to more than an integer holds break neither the report nor settlement.
+      await db.sql`UPDATE ads.delivery SET impressions = 2000000000, seconds_in_view = 2000000000 WHERE campaign_id = ${c.id}`;
+      const r = await adsCampaigns.report(a.owner.id, c.id, now);
+      expect(r.totals.impressions).toBe(4_000_000_000);
+      expect(r.totals.secondsInView).toBe(4_000_000_000);
+      expect((await adsCampaigns.list(a.owner.id, a.id)).campaigns[0].deliveredImpressions).toBe(4_000_000_000);
+      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 0 });
+    });
+
+    it('drops reports instead of queueing them when the database is busy', async () => {
+      const { c, lineId } = await running();
+      const now = during(W1);
+      const boards = lineId('boards');
+      // Many reports at once, each for a session of its own: only a few may be in flight, the rest are dropped.
+      const results = await Promise.all(Array.from({ length: 40 }, (_, i) => adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: `burst-${String(i).padStart(4, '0')}` }), `198.51.100.${i}`, now)));
+      const counted = results.filter((n) => n === 1).length;
+      expect(counted).toBeGreaterThanOrEqual(1);
+      expect(counted).toBeLessThanOrEqual(MAX_EVENTS_IN_FLIGHT);
+      expect((await delivered(c.id))[0].impressions).toBe(counted);
+      // Once they are through, reporting works again.
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: 'after-the-burst' }), HOME, now)).toBe(1);
+    });
+
+    it('ignores unknown lines, campaigns that are not running, and blocked advertisers', async () => {
+      const { a, c, lineId } = await running();
+      const now = during(W1);
+      const boards = lineId('boards');
+      expect(await adsServe.recordEvents(report(randomUUID(), [{ type: 'impression' }]), HOME, now)).toBe(0);
+      await adsCampaigns.pause(a.owner.id, c.id, now);
       clearServeCache();
-      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), 'TR', now)).toBe(0);
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), HOME, now)).toBe(0);
       expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(0);
       await adsCampaigns.resume(a.owner.id, c.id, now);
       clearServeCache();
-      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), 'TR', now)).toBe(1);
-      // A blocked advertiser is not served.
+      expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }]), HOME, now)).toBe(1);
+      // A blocked advertiser is not served; unblocked, it is again.
       await adsAdmin.block(a.id);
       expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(0);
+      expect((await adsAdmin.unblock(a.id)).status).toBe('active');
+      expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(2);
     });
   });
 
@@ -490,13 +608,17 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const params = create.mock.calls[0][0] as { metadata: Record<string, string>; line_items: Array<{ price_data: { unit_amount: number; currency: string } }> };
       expect(params.metadata).toEqual({ kind: 'ads_topup', topupId: topup.id, advertiserId: a.id });
       expect(params.line_items[0].price_data).toMatchObject({ unit_amount: 7500, currency: 'usd' });
-      const session = (over: object = {}) => ({ id: 'cs_test_1', metadata: params.metadata, payment_status: 'paid', amount_total: 7500, currency: 'usd', ...over }) as never;
+      expect((create.mock.calls[0][0] as { adaptive_pricing?: unknown }).adaptive_pricing).toEqual({ enabled: false });
+      const session = (over: object = {}) => ({ id: 'cs_test_1', metadata: params.metadata, payment_status: 'paid', amount_total: 7500, currency: 'usd', payment_intent: `pi_${topup.id}`, ...over }) as never;
       const completed = { id: 'evt_1', type: 'checkout.session.completed' } as const;
       // Unpaid, or not the amount we asked for: nothing.
       await adsBilling.handleStripeEvent(completed, session({ payment_status: 'unpaid' }));
       await adsBilling.handleStripeEvent(completed, session({ amount_total: 100 }));
       await adsBilling.handleStripeEvent(completed, session({ currency: 'eur' }));
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      // Paid, but not what we asked for: not credited, and staff are told (not only a log line).
+      expect(mail.staffTopupMismatch).toHaveBeenCalledTimes(2);
+      expect(mail.staffTopupMismatch).toHaveBeenCalledWith(expect.objectContaining({ topupId: topup.id, expectedCents: 7500, paidAmount: 100 }));
       await Promise.all([1, 2, 3, 4].map(() => adsBilling.handleStripeEvent(completed, session())));
       await adsBilling.handleStripeEvent({ id: 'evt_2', type: 'checkout.session.async_payment_succeeded' }, session());
       // A late "expired" never un-pays it.
@@ -545,6 +667,252 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect((await adsAdmin.leads()).leads.find((l) => l.id === lead.id)!.stage).toBe('won');
       const big = await adsAdmin.createProposal(staffId, { advertiserId: a.id, title: 'Too big', items: ['Everything'], priceCents: 9000000 });
       expect(await code(adsBilling.acceptProposal(a.owner.id, big.id))).toBe('409:INSUFFICIENT_FUNDS');
+    });
+  });
+
+  describe('what the review found', () => {
+    it('does not sell the daily game placement until it is switched on', async () => {
+      const [daily] = await db.sql`SELECT enabled FROM ads.placements WHERE id = 'daily'`;
+      expect(daily.enabled).toBe(false);
+      expect((await adsCatalogue.get()).placements.map((p) => p.id)).toEqual(['boards', 'queue', 'result', 'home', 'tifo']);
+      const a = await advertiser({ cashCents: 100000 });
+      expect(await code(adsCampaigns.quote(a.owner.id, a.id, { lines: [{ placementId: 'daily', slots: 1 }], markets: ['tr'], weeks: [W1] }))).toBe('422:VALIDATION_ERROR');
+      expect(await code(draft(a, { lines: [{ placementId: 'daily', slots: 1 }] }))).toBe('422:VALIDATION_ERROR');
+      // A draft made while it was on sale cannot be sent once it is off.
+      const c = await draft(a);
+      await db.sql`UPDATE ads.campaign_lines SET placement_id = 'daily' WHERE campaign_id = ${c.id}`;
+      expect(await code(adsCampaigns.submit(a.owner.id, c.id))).toBe('422:VALIDATION_ERROR');
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
+    });
+
+    it('shrinks the promise and the price at stake by the time the advertiser kept the campaign paused', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const c = await draft(a); // $240, one week
+      await adsCampaigns.submit(a.owner.id, c.id);
+      await adsCampaigns.approve(staffId, c.id);
+      await runAdsSettlement(during(W1, 0));
+      // Paused at noon on day 2, resumed at noon on the last day: five of the seven days.
+      await adsCampaigns.pause(a.owner.id, c.id, during(W1, 1));
+      const resumed = await adsCampaigns.resume(a.owner.id, c.id, during(W1, 6));
+      expect(resumed.campaign).toMatchObject({ status: 'running', pausedAt: null, pausedSeconds: 5 * 86400 });
+      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 1 });
+      // Nothing was delivered. Without the pause that would be the whole $240 back; it is two sevenths of it.
+      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'shortfall_credit')).toEqual([
+        { kind: 'shortfall_credit', cash_cents: 0, credit_cents: Math.round(24000 * (2 / 7)), campaign_id: c.id },
+      ]);
+    });
+
+    it('owes nothing when the two unpaused days delivered their share, and counts a pause before the first day as nothing', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const c = await draft(a);
+      await adsCampaigns.submit(a.owner.id, c.id);
+      await adsCampaigns.approve(staffId, c.id);
+      // Paused and resumed before the flight: no paused time inside the booked week.
+      await adsCampaigns.pause(a.owner.id, c.id, during(W1, -5));
+      expect((await adsCampaigns.resume(a.owner.id, c.id, during(W1, -4))).campaign).toMatchObject({ status: 'scheduled', pausedSeconds: 0 });
+      await runAdsSettlement(during(W1, 0));
+      await adsCampaigns.pause(a.owner.id, c.id, during(W1, 1));
+      await adsCampaigns.resume(a.owner.id, c.id, during(W1, 6));
+      const detail = await adsCampaigns.get(a.owner.id, c.id);
+      await db.sql`
+        INSERT INTO ads.delivery (campaign_id, line_id, placement_id, market, day, game, device, impressions)
+        VALUES (${c.id}, ${detail.lines[0].id}, 'boards', 'tr', ${W1}::date, 'kickoff', 'phone', ${Math.ceil(detail.campaign.promiseImpressions * (2 / 7))})`;
+      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 0 });
+    });
+
+    it('lets the advertiser cancel an order still in review at any date, and releases one nobody reviewed by its first day', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const [one, two] = [await draft(a, { weeks: [W1] }), await draft(a, { weeks: [W1], markets: ['ge'] })];
+      await adsCampaigns.submit(a.owner.id, one.id);
+      await adsCampaigns.submit(a.owner.id, two.id);
+      const held = await balanceOf(db.sql, a.id);
+      expect(held.cashCents + held.creditCents).toBe(135000 - 24000 - 7000);
+      // By hand, after the first day has come and gone.
+      expect((await adsCampaigns.cancel(a.owner.id, one.id, during(W1, 3))).campaign.status).toBe('cancelled');
+      // By settlement, on the first day.
+      expect(await runAdsSettlement(during(W1, -1))).toMatchObject({ unreviewed: 0 });
+      const runs = await Promise.all([runAdsSettlement(during(W1, 0)), runAdsSettlement(during(W1, 0))]);
+      expect(runs.reduce((n, r) => n + r.unreviewed, 0)).toBe(1);
+      expect(await runAdsSettlement(during(W1, 0))).toMatchObject({ unreviewed: 0, started: 0 });
+      const [row] = await db.sql`SELECT status, review_note FROM ads.campaigns WHERE id = ${two.id}`;
+      expect(row).toEqual({ status: 'cancelled', review_note: 'Not reviewed in time' });
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
+      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'release')).toHaveLength(2);
+      expect((await db.sql`SELECT 1 FROM ads.bookings WHERE campaign_id IN (${one.id}, ${two.id})`).length).toBe(0);
+      expect(mail.campaignNotReviewed).toHaveBeenCalledTimes(1);
+      expect(mail.campaignNotReviewed).toHaveBeenCalledWith(expect.objectContaining({ id: two.id, priceCents: 7000 }));
+      // It can no longer be approved.
+      expect(await code(adsCampaigns.approve(staffId, two.id))).toBe('409:CONFLICT');
+    });
+
+    it('never spends credit past its end date, and returned credit keeps its date or gets a week, not a new term', async () => {
+      const expire = (id: string, day: string) => db.sql`UPDATE ads.advertisers SET credit_expires_on = ${day}::date WHERE id = ${id}`;
+      const expiry = async (id: string) => (await db.sql`SELECT credit_expires_on::text AS d FROM ads.advertisers WHERE id = ${id}`)[0].d as string | null;
+      // 1. Expired, not yet swept by settlement: the order is paid in cash and the credit is taken back.
+      const a = await advertiser({ cashCents: 50000 }); // + $350 credit
+      await expire(a.id, addDays(TODAY, -1));
+      const first = await adsCampaigns.submit(a.owner.id, (await draft(a)).id);
+      expect(first.campaign).toMatchObject({ creditCents: 0, cashCents: 24000 });
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 26000, creditCents: 0 });
+      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'credit_expiry')).toEqual([{ kind: 'credit_expiry', cash_cents: 0, credit_cents: -35000, campaign_id: null }]);
+      // The same for a proposal.
+      const b = await advertiser({ cashCents: 50000 });
+      await expire(b.id, addDays(TODAY, -1));
+      const p = await adsAdmin.createProposal(staffId, { advertiserId: b.id, title: 'Cup', items: ['Cup'], priceCents: 40000 });
+      await adsBilling.acceptProposal(b.owner.id, p.id);
+      expect(await balanceOf(db.sql, b.id)).toEqual({ cashCents: 10000, creditCents: 0 });
+
+      // 2. Credit held by an order comes back with the date it had.
+      const c = await advertiser(); // $100 credit, 30 days
+      const date = await expiry(c.id);
+      const order = await draft(c, { markets: ['ge'] }); // $70, all from credit
+      await adsCampaigns.submit(c.owner.id, order.id);
+      await adsCampaigns.reject(staffId, order.id, 'no');
+      expect([await expiry(c.id), await balanceOf(db.sql, c.id)]).toEqual([date, { cashCents: 0, creditCents: 10000 }]);
+
+      // 3. ...and if that date passed while it was held, it gets a week: the credit left outside the hold is gone.
+      await adsCampaigns.patch(c.owner.id, order.id, { name: 'Again' });
+      await adsCampaigns.submit(c.owner.id, order.id);
+      await expire(c.id, addDays(TODAY, -1));
+      await adsCampaigns.reject(staffId, order.id, 'no again');
+      expect(await expiry(c.id)).toBe(addDays(TODAY, RETURNED_CREDIT_GRACE_DAYS));
+      expect(await balanceOf(db.sql, c.id)).toEqual({ cashCents: 0, creditCents: 7000 });
+      // A new grant cannot bring expired credit back to life either.
+      await expire(c.id, addDays(TODAY, -1));
+      await adsAdmin.credit(staffId, c.id, 500, 'small thing');
+      expect(await balanceOf(db.sql, c.id)).toEqual({ cashCents: 0, creditCents: 500 });
+    });
+
+    it('cancels a top-up nobody paid, by hand and when it has waited too long', async () => {
+      const [a, b] = [await advertiser(), await advertiser()];
+      const { topup } = await adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'bank' }, null);
+      expect(await code(adsBilling.cancelTopup(b.owner.id, b.id, topup.id, null))).toBe('404:NOT_FOUND');
+      expect(await code(adsBilling.cancelTopup(b.owner.id, a.id, topup.id, null))).toBe('404:NOT_FOUND');
+      expect((await adsBilling.cancelTopup(a.owner.id, a.id, topup.id, null)).topup.status).toBe('cancelled');
+      expect((await adsBilling.cancelTopup(a.owner.id, a.id, topup.id, null)).topup.status).toBe('cancelled');
+      expect(await code(adsAdmin.markTopupPaid(staffId, topup.id))).toBe('409:CONFLICT');
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      // A paid one cannot be cancelled.
+      const paid = await adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'bank' }, null);
+      await adsAdmin.markTopupPaid(staffId, paid.topup.id);
+      expect(await code(adsBilling.cancelTopup(a.owner.id, a.id, paid.topup.id, null))).toBe('409:CONFLICT');
+      // A card one closes its payment page too.
+      const expireSession = vi.fn(async () => ({}));
+      const stripe = { checkout: { sessions: { create: vi.fn(async () => ({ id: 'cs_cancel_me', url: 'https://checkout.stripe.test/pay' })), expire: expireSession } } } as never;
+      const card = await adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'card' }, stripe);
+      await adsBilling.cancelTopup(a.owner.id, a.id, card.topup.id, stripe);
+      expect(expireSession).toHaveBeenCalledWith('cs_cancel_me');
+      // Ten open ones no longer lock a company out for good: old ones are closed by settlement.
+      const open = [];
+      for (let i = 0; i < 10; i += 1) open.push((await adsBilling.createTopup(b.owner, b.id, { amountCents: 5000, method: 'bank' }, null)).topup.id);
+      expect(await code(adsBilling.createTopup(b.owner, b.id, { amountCents: 5000, method: 'bank' }, null))).toBe('409:CONFLICT');
+      await adsBilling.cancelTopup(b.owner.id, b.id, open[0], null);
+      expect(await code(adsBilling.createTopup(b.owner, b.id, { amountCents: 5000, method: 'bank' }, null))).toBe('ok');
+      await db.sql`UPDATE ads.topups SET created_at = now() - interval '31 days' WHERE id = ${open[1]}`;
+      await db.sql`UPDATE ads.topups SET created_at = now() - interval '29 days' WHERE id = ${open[2]}`;
+      await db.sql`UPDATE ads.topups SET method = 'card', created_at = now() - interval '3 days' WHERE id = ${open[3]}`;
+      await db.sql`UPDATE ads.topups SET method = 'card', created_at = now() - interval '1 day' WHERE id = ${open[4]}`;
+      expect((await runAdsSettlement()).topupsClosed).toBe(2);
+      const states = await db.sql<Array<{ id: string; status: string }>>`SELECT id, status FROM ads.topups WHERE id IN ${db.sql(open.slice(1, 5))}`;
+      expect(open.slice(1, 5).map((id) => states.find((t) => t.id === id)!.status)).toEqual(['cancelled', 'pending', 'cancelled', 'pending']);
+    });
+
+    it('takes a refunded or disputed card payment back out of the balance, once, and puts a won dispute back', async () => {
+      const a = await advertiser(); // $100 pilot credit
+      const stripe = { checkout: { sessions: { create: vi.fn(async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.stripe.test/pay' })) } } } as never;
+      const { topup } = await adsBilling.createTopup(a.owner, a.id, { amountCents: 20000, method: 'card' }, stripe);
+      const pi = `pi_${randomUUID()}`;
+      expect(await adsBilling.ownsPayment(pi)).toBe(false);
+      await adsBilling.handleStripeEvent({ id: 'evt_paid', type: 'checkout.session.completed' }, {
+        id: 'cs_x', metadata: { kind: 'ads_topup', topupId: topup.id }, payment_status: 'paid', amount_total: 20000, currency: 'usd', payment_intent: pi,
+      } as never);
+      expect(await adsBilling.ownsPayment(pi)).toBe(true);
+      expect(await adsBilling.ownsPayment('pi_some_player_purchase')).toBe(false);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 30000 }); // $200 cash, $100 pilot + $200 match
+      const state = { refunded: 0, disputes: [] as Array<{ status: string; amount: number }> };
+      const client = {
+        charges: { list: vi.fn(async () => ({ data: [{ status: 'succeeded', amount_refunded: state.refunded }, { status: 'failed', amount_refunded: 99999 }] })) },
+        disputes: { list: vi.fn(async () => ({ data: state.disputes })) },
+      };
+      const event = (type: string) => ({ id: `evt_${randomUUID()}`, type }) as never;
+      const refunds = async () => (await ledgerOf(a.id)).filter((l) => l.kind === 'refund').map((l) => [l.cash_cents, l.credit_cents]);
+
+      // Nothing returned yet: nothing written.
+      await adsBilling.handleStripeReversal(event('refund.created'), pi, client);
+      expect(await refunds()).toEqual([]);
+      // A quarter refunded: a quarter of the cash and of the match credit it earned, however often Stripe says so.
+      state.refunded = 5000;
+      await Promise.all([1, 2, 3].map(() => adsBilling.handleStripeReversal(event('charge.refunded'), pi, client)));
+      await adsBilling.handleStripeReversal(event('refund.updated'), pi, client);
+      expect(await refunds()).toEqual([[-5000, -5000]]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 15000, creditCents: 25000 });
+      expect(mail.staffTopupReversed).toHaveBeenCalledTimes(1);
+      expect(mail.staffTopupReversed).toHaveBeenCalledWith(expect.objectContaining({ topupId: topup.id, cashCents: -5000, creditCents: -5000, totalReversedCents: 5000, cashBalanceCents: 15000 }));
+      // The rest is disputed: an inquiry takes nothing, an open dispute takes the money.
+      state.disputes = [{ status: 'warning_needs_response', amount: 15000 }];
+      await adsBilling.handleStripeReversal(event('charge.dispute.created'), pi, client);
+      expect(await refunds()).toEqual([[-5000, -5000]]);
+      state.disputes = [{ status: 'needs_response', amount: 15000 }];
+      await adsBilling.handleStripeReversal(event('charge.dispute.funds_withdrawn'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.updated'), pi, client);
+      expect(await refunds()).toEqual([[-5000, -5000], [-15000, -15000]]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      // Never more than the top-up, whatever Stripe adds up to.
+      state.disputes = [{ status: 'lost', amount: 999999 }];
+      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), pi, client);
+      expect(await refunds()).toHaveLength(2);
+      // The dispute is won: the money, and the match credit, come back.
+      state.disputes = [{ status: 'won', amount: 15000 }];
+      await adsBilling.handleStripeReversal(event('charge.dispute.funds_reinstated'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), pi, client);
+      expect(await refunds()).toEqual([[-5000, -5000], [-15000, -15000], [15000, 15000]]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 15000, creditCents: 25000 });
+    });
+
+    it('takes cash below zero when a refunded top-up was already spent, but never credit', async () => {
+      const a = await advertiser();
+      const stripe = { checkout: { sessions: { create: vi.fn(async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.stripe.test/pay' })) } } } as never;
+      const { topup } = await adsBilling.createTopup(a.owner, a.id, { amountCents: 20000, method: 'card' }, stripe);
+      const pi = `pi_${randomUUID()}`;
+      await adsBilling.handleStripeEvent({ id: 'evt_paid', type: 'checkout.session.completed' }, {
+        id: 'cs_y', metadata: { kind: 'ads_topup', topupId: topup.id }, payment_status: 'paid', amount_total: 20000, currency: 'usd', payment_intent: pi,
+      } as never);
+      // Spend all of it: $300 credit and $155 of the $200 cash on a takeover.
+      const c = await draft(a, { lines: [{ placementId: 'boards', slots: 2 }], markets: ['tr'], weeks: [W1] });
+      await adsCampaigns.submit(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000 - 15500, creditCents: 0 });
+      const client = { charges: { list: async () => ({ data: [{ status: 'succeeded', amount_refunded: 20000 }] }) }, disputes: { list: async () => ({ data: [] }) } };
+      await adsBilling.handleStripeReversal({ id: 'evt_r', type: 'charge.refunded' }, pi, client);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: -15500, creditCents: 0 });
+      expect(mail.staffTopupReversed).toHaveBeenCalledWith(expect.objectContaining({ cashCents: -20000, creditCents: -0, cashBalanceCents: -15500 }));
+      // In debt, nothing more can be ordered, with or without credit.
+      await adsAdmin.credit(staffId, a.id, 1000, 'test');
+      const next = await draft(a, { markets: ['ge'], weeks: [W2] });
+      expect(await code(adsCampaigns.submit(a.owner.id, next.id))).toBe('409:INSUFFICIENT_FUNDS');
+      // A payment that is not an ads top-up changes nothing.
+      await adsBilling.handleStripeReversal({ id: 'evt_o', type: 'charge.refunded' }, 'pi_unknown', client);
+      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'refund')).toHaveLength(1);
+    });
+
+    it('grants goodwill credit once per key, and keeps money records when an advertiser row is deleted', async () => {
+      const a = await advertiser();
+      const key = `ticket-${randomUUID()}`;
+      const results = await Promise.all([adsAdmin.credit(staffId, a.id, 2500, 'Late approval', new Date(), key), adsAdmin.credit(staffId, a.id, 2500, 'Late approval', new Date(), key)]);
+      expect(results.map((r) => r.credited).sort()).toEqual([false, true]);
+      expect((await adsAdmin.credit(staffId, a.id, 2500, 'Late approval', new Date(), key)).credited).toBe(false);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12500 });
+      // Another key, or none, is a new grant; the same key for another company is its own.
+      expect((await adsAdmin.credit(staffId, a.id, 100, 'again', new Date(), `${key}-2`)).credited).toBe(true);
+      expect((await adsAdmin.credit(staffId, a.id, 100, 'no key')).credited).toBe(true);
+      expect((await adsAdmin.credit(staffId, (await advertiser()).id, 100, 'other company', new Date(), key)).credited).toBe(true);
+      await expect(db.sql`DELETE FROM ads.advertisers WHERE id = ${a.id}`).rejects.toThrow(/foreign key/);
+      // A company that has not passed the business check cannot send invitation emails.
+      const pending = await advertiser({ verify: false });
+      expect(await code(adsAccounts.inviteMember(pending.owner.id, pending.id, { email: 'someone@example.com', role: 'viewer' }))).toBe('409:ADVERTISER_NOT_VERIFIED');
+      expect(mail.memberInvite).not.toHaveBeenCalled();
+      // Unblocking a company that was never verified puts it back to pending, not active.
+      await adsAdmin.block(pending.id);
+      expect((await adsAdmin.unblock(pending.id)).status).toBe('pending');
     });
   });
 

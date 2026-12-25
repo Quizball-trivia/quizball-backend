@@ -10,13 +10,13 @@ import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
 import { assertNotBlocked, assertVerified, requireCampaignMember, requireMember } from './ads.access.js';
 import { adsEmails } from './ads.emails.js';
-import { balanceOf, lockAdvertiser, releaseHold, writeLedger } from './ads.money.js';
+import { balanceOf, lockAdvertiser, releaseHold, sweepExpiredCredit, writeLedger } from './ads.money.js';
 import { bookingRows, quote, QuoteInputError, splitPayment, type Quote } from './ads.pricing.js';
 import { getRateCard, inTx, loadRateCard, refreshInventorySoon, type Db } from './ads.rate-card.js';
 import type { CreateCampaignBody, PatchCampaignBody, QuoteBody } from './ads.schemas.js';
 import { creativeImageUrl } from './ads.storage.js';
 import { BOOKED_STATUSES, type CampaignCard, type CampaignStatus, type CreativeSpec, type LineInput, type RateCard } from './ads.types.js';
-import { addDays, adsToday, availability, daysBetween, slotKey, upcomingWeeks, weekOpen, type Need, type WeekAvailability } from './ads.weeks.js';
+import { addDays, adsToday, availability, daysBetween, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, type Need, type WeekAvailability } from './ads.weeks.js';
 
 // ── rows and wire shapes ───────────────────────────────────────────────────
 interface CampaignRow {
@@ -40,6 +40,8 @@ interface CampaignRow {
   reviewed_at: Date | null;
   submitted_at: Date | null;
   settled_at: Date | null;
+  paused_at: Date | null;
+  paused_seconds: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -48,7 +50,7 @@ const campaignColumns = (db: Db) => db`
   c.id, c.advertiser_id, c.name, c.goal, c.status, c.creative_id, c.card, c.markets,
   c.weeks::text[] AS weeks, c.starts_on::text AS starts_on, c.ends_on::text AS ends_on,
   c.price_cents, c.credit_cents, c.cash_cents, c.promise_impressions, c.estimate, c.review_note,
-  c.reviewed_at, c.submitted_at, c.settled_at, c.created_at, c.updated_at`;
+  c.reviewed_at, c.submitted_at, c.settled_at, c.paused_at, c.paused_seconds, c.created_at, c.updated_at`;
 
 export function campaignView(c: CampaignRow) {
   return {
@@ -72,6 +74,9 @@ export function campaignView(c: CampaignRow) {
     reviewedAt: c.reviewed_at,
     submittedAt: c.submitted_at,
     settledAt: c.settled_at,
+    pausedAt: c.paused_at,
+    /** Time inside its booked weeks the advertiser kept it paused; the delivery promise shrinks by that share. */
+    pausedSeconds: c.paused_seconds,
     createdAt: c.created_at,
     updatedAt: c.updated_at,
   };
@@ -218,6 +223,9 @@ async function detail(db: Db, campaign: CampaignRow) {
 }
 
 const MAX_OPEN_DRAFTS = 200;
+/** A report lists at most this many days (a campaign is 8 weeks at most) and this many keys per breakdown. */
+const REPORT_DAYS = 120;
+const REPORT_KEYS = 25;
 
 export const adsCampaigns = {
   async quote(userId: string, advertiserId: string, body: QuoteBody) {
@@ -232,7 +240,7 @@ export const adsCampaigns = {
     await requireMember(sql, userId, advertiserId);
     const rows = await sql<Array<CampaignRow & { delivered: number }>>`
       SELECT ${campaignColumns(sql)},
-             coalesce((SELECT sum(d.impressions) FROM ads.delivery d WHERE d.campaign_id = c.id), 0)::int AS delivered
+             coalesce((SELECT sum(d.impressions) FROM ads.delivery d WHERE d.campaign_id = c.id), 0)::float8 AS delivered
         FROM ads.campaigns c WHERE c.advertiser_id = ${advertiserId}
        ORDER BY c.created_at DESC LIMIT 500`;
     const lines = await linesOf(sql, rows.map((r) => r.id));
@@ -364,6 +372,8 @@ export const adsCampaigns = {
         }
       }
 
+      // Credit past its end date is taken back first: it cannot pay for an order.
+      await sweepExpiredCredit(tx, advertiser.id, today);
       const pay = splitPayment(q.totalCents, await balanceOf(tx, advertiser.id));
       if (pay.shortCents > 0) {
         throw new AppError('Your balance does not cover this order', 409, ErrorCode.ADS_INSUFFICIENT_FUNDS, { shortCents: pay.shortCents });
@@ -388,7 +398,8 @@ export const adsCampaigns = {
           status = 'review', price_cents = ${q.totalCents}, credit_cents = ${pay.creditCents}, cash_cents = ${pay.cashCents},
           promise_impressions = ${q.promiseImpressions}, estimate = ${tx.json(estimateJson(q))},
           starts_on = ${startsOn}::date, ends_on = ${endsOn}::date,
-          submitted_at = ${now}, review_note = NULL, reviewed_at = NULL, reviewed_by = NULL, settled_at = NULL, updated_at = now()
+          submitted_at = ${now}, review_note = NULL, reviewed_at = NULL, reviewed_by = NULL, settled_at = NULL,
+          brand = NULL, paused_at = NULL, paused_seconds = 0, updated_at = now()
         WHERE c.id = ${campaignId}
         RETURNING ${campaignColumns(tx)}`;
       await tx`UPDATE ads.creatives SET status = 'review', review_note = NULL WHERE id = ${creative.id} AND status IN ('draft', 'rejected')`;
@@ -401,7 +412,10 @@ export const adsCampaigns = {
     return result.view;
   },
 
-  /** Cancel before the first day: the held money comes back exactly as it was taken and the weeks are freed. */
+  /**
+   * Cancel: the held money comes back exactly as it was taken and the weeks are freed. An order still waiting for
+   * review can be cancelled at any time (it was never shown); an approved one only before its first day.
+   */
   async cancel(userId: string, campaignId: string, now: Date = new Date()) {
     await requireCampaignMember(sql, userId, campaignId, 'campaigns');
     const today = adsToday(now);
@@ -413,16 +427,16 @@ export const adsCampaigns = {
           UPDATE ads.campaigns AS c SET status = 'cancelled', updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
         return detail(tx, row);
       }
-      const held = campaign.status === 'review' || campaign.status === 'scheduled' || campaign.status === 'paused';
-      if (!held || !campaign.starts_on || campaign.starts_on <= today) {
+      const approved = campaign.status === 'scheduled' || campaign.status === 'paused';
+      const notStarted = campaign.starts_on !== null && campaign.starts_on > today;
+      if (campaign.status !== 'review' && !(approved && notStarted)) {
         throw new ConflictError('A campaign can only be cancelled before its first day');
       }
       const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
-      const card = await loadRateCard(tx);
       await releaseHold(tx, advertiser, {
         campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
         note: `Cancelled: ${campaign.name}`, createdBy: userId,
-      }, today, card.settings.credits.validDays);
+      }, today);
       await tx`DELETE FROM ads.bookings WHERE campaign_id = ${campaignId}`;
       const [row] = await tx<CampaignRow[]>`
         UPDATE ads.campaigns AS c SET status = 'cancelled', updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
@@ -430,7 +444,8 @@ export const adsCampaigns = {
     });
   },
 
-  async pause(userId: string, campaignId: string) {
+  /** Pause: nothing is shown and the clock of paused time starts. The promise shrinks by the time spent paused. */
+  async pause(userId: string, campaignId: string, now: Date = new Date()) {
     const { advertiser } = await requireCampaignMember(sql, userId, campaignId, 'campaigns');
     assertNotBlocked(advertiser);
     return inTx(async (tx) => {
@@ -438,7 +453,7 @@ export const adsCampaigns = {
       if (campaign.status === 'paused') return detail(tx, campaign);
       if (campaign.status !== 'scheduled' && campaign.status !== 'running') throw new ConflictError('Only a scheduled or running campaign can be paused');
       const [row] = await tx<CampaignRow[]>`
-        UPDATE ads.campaigns AS c SET status = 'paused', updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
+        UPDATE ads.campaigns AS c SET status = 'paused', paused_at = ${now}, updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
       return detail(tx, row);
     });
   },
@@ -452,8 +467,11 @@ export const adsCampaigns = {
       if (campaign.status === 'scheduled' || campaign.status === 'running') return detail(tx, campaign);
       if (campaign.status !== 'paused') throw new ConflictError('Only a paused campaign can be resumed');
       const next: CampaignStatus = campaign.starts_on && campaign.starts_on <= today ? 'running' : 'scheduled';
+      // Only time inside the booked weeks counts: pausing before the first day costs nothing.
+      const paused = campaign.paused_seconds + (campaign.paused_at ? secondsInsideWeeks(campaign.weeks, campaign.paused_at, now) : 0);
       const [row] = await tx<CampaignRow[]>`
-        UPDATE ads.campaigns AS c SET status = ${next}, updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
+        UPDATE ads.campaigns AS c SET status = ${next}, paused_at = NULL, paused_seconds = ${Math.min(paused, 2_000_000_000)}, updated_at = now()
+         WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
       return detail(tx, row);
     });
   },
@@ -463,13 +481,14 @@ export const adsCampaigns = {
     const [campaign] = await sql<CampaignRow[]>`SELECT ${campaignColumns(sql)} FROM ads.campaigns c WHERE c.id = ${campaignId}`;
     if (!campaign) throw new NotFoundError('Campaign not found');
     const daily = await sql<Array<{ day: string; impressions: number; shows: number; seconds: number; clicks: number; codes: number }>>`
-      SELECT day::text AS day, sum(impressions)::int AS impressions, sum(shows)::int AS shows,
-             sum(seconds_in_view)::int AS seconds, sum(clicks)::int AS clicks, sum(code_copies)::int AS codes
-        FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY day ORDER BY day`;
+      SELECT day::text AS day, sum(impressions)::float8 AS impressions, sum(shows)::float8 AS shows,
+             sum(seconds_in_view)::float8 AS seconds, sum(clicks)::float8 AS clicks, sum(code_copies)::float8 AS codes
+        FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY day ORDER BY day DESC LIMIT ${REPORT_DAYS}`;
+    daily.reverse();
     const by = async (column: 'game' | 'device' | 'market' | 'placement_id') => {
       const rows = await sql<Array<{ key: string; impressions: number }>>`
-        SELECT ${sql(column)} AS key, sum(impressions)::int AS impressions
-          FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY 1 ORDER BY 2 DESC, 1`;
+        SELECT ${sql(column)} AS key, sum(impressions)::float8 AS impressions
+          FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${REPORT_KEYS}`;
       return rows.map((r) => ({ key: r.key, impressions: r.impressions }));
     };
     const [{ people }] = await sql<Array<{ people: number }>>`SELECT count(*)::int AS people FROM ads.viewers WHERE campaign_id = ${campaignId}`;
@@ -523,7 +542,10 @@ export const adsCampaigns = {
     };
   },
 
-  /** review → scheduled (or running when its first day has come). The hold stays; the creative is approved. */
+  /**
+   * review → scheduled (or running when its first day has come). The hold stays; the creative is approved, and the
+   * brand name shown with it is fixed as it is now: renaming the company later does not change what is on screen.
+   */
   async approve(staffId: string, campaignId: string, now: Date = new Date()) {
     const today = adsToday(now);
     const result = await inTx(async (tx) => {
@@ -531,11 +553,12 @@ export const adsCampaigns = {
       // A second click or a retry finds it already approved.
       if (campaign.status === 'scheduled' || campaign.status === 'running') return { row: campaign, changed: false };
       if (campaign.status !== 'review') throw new ConflictError('Only a campaign in review can be approved');
-      const [advertiser] = await tx<Array<{ status: string }>>`SELECT status FROM ads.advertisers WHERE id = ${campaign.advertiser_id}`;
+      const [advertiser] = await tx<Array<{ status: string; name: string }>>`SELECT status, name FROM ads.advertisers WHERE id = ${campaign.advertiser_id}`;
       if (advertiser?.status !== 'active') throw new ConflictError('Verify the advertiser before approving its campaign');
       const next: CampaignStatus = campaign.starts_on && campaign.starts_on <= today ? 'running' : 'scheduled';
       const [row] = await tx<CampaignRow[]>`
-        UPDATE ads.campaigns AS c SET status = ${next}, reviewed_by = ${staffId}, reviewed_at = ${now}, review_note = NULL, updated_at = now()
+        UPDATE ads.campaigns AS c SET status = ${next}, reviewed_by = ${staffId}, reviewed_at = ${now}, review_note = NULL,
+               brand = ${advertiser.name}, updated_at = now()
          WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
       if (campaign.creative_id) await tx`UPDATE ads.creatives SET status = 'approved', review_note = NULL WHERE id = ${campaign.creative_id}`;
       return { row, changed: true };
@@ -561,11 +584,10 @@ export const adsCampaigns = {
       const notStarted = campaign.status === 'scheduled' && campaign.starts_on !== null && campaign.starts_on > today;
       if (campaign.status !== 'review' && !notStarted) throw new ConflictError('Only a campaign that has not started can be rejected');
       const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
-      const card = await loadRateCard(tx);
       await releaseHold(tx, advertiser, {
         campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
         note: `Not approved: ${campaign.name}`, createdBy: staffId,
-      }, today, card.settings.credits.validDays);
+      }, today);
       await tx`DELETE FROM ads.bookings WHERE campaign_id = ${campaignId}`;
       const [row] = await tx<CampaignRow[]>`
         UPDATE ads.campaigns AS c SET status = 'rejected', review_note = ${reason}, reviewed_by = ${staffId}, reviewed_at = ${now}, updated_at = now()
@@ -581,6 +603,33 @@ export const adsCampaigns = {
     return detail(sql, result.row);
   },
 };
+
+/**
+ * An order nobody reviewed before its first day: it cannot run as booked, so it is cancelled and the held money goes
+ * back, instead of sitting locked until someone notices. Returns false when it was reviewed or cancelled meanwhile.
+ */
+export async function releaseUnreviewed(campaignId: string, now: Date = new Date()): Promise<boolean> {
+  const today = adsToday(now);
+  const released = await inTx(async (tx) => {
+    const campaign = await lockCampaign(tx, campaignId);
+    if (campaign.status !== 'review' || !campaign.starts_on || campaign.starts_on > today) return null;
+    const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+    await releaseHold(tx, advertiser, {
+      campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
+      note: `Not reviewed in time: ${campaign.name}`, createdBy: null,
+    }, today);
+    await tx`DELETE FROM ads.bookings WHERE campaign_id = ${campaignId}`;
+    await tx`
+      UPDATE ads.campaigns SET status = 'cancelled', review_note = 'Not reviewed in time', updated_at = now() WHERE id = ${campaignId}`;
+    return { campaign, advertiserName: advertiser.name };
+  });
+  if (!released) return false;
+  adsEmails.campaignNotReviewed({
+    id: campaignId, advertiserId: released.campaign.advertiser_id, name: released.campaign.name,
+    advertiserName: released.advertiserName, priceCents: released.campaign.price_cents,
+  });
+  return true;
+}
 
 /** CSV of a report's daily rows. */
 export function reportCsv(daily: Array<{ day: string; impressions: number; shows: number; secondsInView: number; clicks: number }>): string {

@@ -102,4 +102,35 @@ export const adsEmails = {
       ...(l.notes ? [`Notes: ${esc(l.notes)}`] : []),
     ]), `ads-lead:${l.id}`);
   },
+
+  /** Nobody reviewed an order before its first day: it was cancelled and the money returned. Both sides hear about it. */
+  campaignNotReviewed(c: { id: string; advertiserId: string; name: string; advertiserName: string; priceCents: number }): void {
+    void toOwners(c.advertiserId, `Cancelled and refunded: ${c.name}`, layout('We did not review your campaign in time', [
+      `We are sorry: <strong>${esc(c.name)}</strong> reached its first day before we had reviewed it, so it could not run as booked.`,
+      `Nothing was charged: the full ${usd(c.priceCents)} is back in your balance. Please set it up again with new weeks and we will review it first.`,
+    ], { label: 'Open the campaign', url: `${adsSiteUrl()}/app/campaigns/${c.id}` }), `ads-not-reviewed:${c.id}`);
+    send(adsNotifyEmail(), `Ads order NOT reviewed in time: ${c.advertiserName}`, layout('An order was cancelled because nobody reviewed it', [
+      `<strong>${esc(c.name)}</strong> from <strong>${esc(c.advertiserName)}</strong> (${usd(c.priceCents)}) reached its first day still in review.`,
+      'It was cancelled and the money returned to their balance. They were told. Get in touch with them.',
+    ]), `ads-not-reviewed-staff:${c.id}`);
+  },
+
+  /** A card payment for a top-up was refunded or disputed: the balance was corrected. */
+  staffTopupReversed(t: { topupId: string; advertiserName: string; reference: string; cashCents: number; creditCents: number; totalReversedCents: number; cashBalanceCents: number }): void {
+    send(adsNotifyEmail(), `Ads top-up refunded or disputed: ${t.advertiserName}`, layout('A card top-up was refunded or disputed', [
+      `Top-up <strong>${esc(t.reference)}</strong> of <strong>${esc(t.advertiserName)}</strong>: the payment provider now reports ${usd(t.totalReversedCents)} returned to the card.`,
+      `Balance correction just made: cash ${t.cashCents <= 0 ? '−' : '+'}${usd(Math.abs(t.cashCents))}, credit ${t.creditCents <= 0 ? '−' : '+'}${usd(Math.abs(t.creditCents))}.`,
+      t.cashBalanceCents < 0
+        ? `<strong>Their cash balance is now ${usd(Math.abs(t.cashBalanceCents))} below zero</strong>: the money was already spent on orders. Decide what happens to those campaigns.`
+        : 'Their cash balance is still at or above zero.',
+    ]), `ads-topup-reversed:${t.topupId}:${t.totalReversedCents}`);
+  },
+
+  /** Stripe says a top-up session was paid, but not the amount or currency we asked for: nothing was credited. */
+  staffTopupMismatch(t: { topupId: string; sessionId: string; expectedCents: number; paidAmount: number | null; currency: string | null }): void {
+    send(adsNotifyEmail(), 'Ads top-up paid but NOT credited: amount does not match', layout('A paid top-up was not credited', [
+      `Checkout session <strong>${esc(t.sessionId)}</strong> for top-up ${esc(t.topupId)} was paid, but with ${esc(String(t.paidAmount))} ${esc(String(t.currency))} instead of ${usd(t.expectedCents)} USD.`,
+      'Nothing was added to the balance. Look at the payment in Stripe, then either refund it or credit the advertiser by hand.',
+    ]), `ads-topup-mismatch:${t.topupId}`);
+  },
 };

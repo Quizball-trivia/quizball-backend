@@ -1,6 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AuthenticationError, AuthorizationError } from '../../core/errors.js';
-import { detectCountryFromRequest } from '../../core/geo.js';
+import { bucketIp } from '../../core/ip-bucket.js';
+import { localCountry } from '../../core/local-country.js';
+import { resolveTrustedClientIp } from '../../http/client-ip.js';
 import { isGuestUser } from '../users/capabilities.js';
 import { adsAccounts } from './ads.accounts.js';
 import { adsAdmin } from './ads.admin.js';
@@ -23,11 +25,22 @@ const me = (req: Request) => ({ id: req.user!.id, email: req.user!.email ?? null
 const params = <T extends z.ZodTypeAny>(req: Request, _schema: T) => req.validated.params as z.infer<T>;
 const body = <T extends z.ZodTypeAny>(req: Request, _schema: T) => req.validated.body as z.infer<T>;
 
-/** The caller's country. `?country=XX` overrides it outside production only, for testing. */
-async function countryOf(req: Request): Promise<string | null> {
+/** The caller's address, for rate limits and the per-address delivery caps (an IPv6 address counts as its /64). */
+export function adsClientAddress(req: Request): string {
+  return bucketIp(resolveTrustedClientIp(req) ?? req.ip);
+}
+
+/**
+ * The caller's country, from memory only: the edge's country header, else the bundled country table. Never an
+ * outbound lookup, because every match asks. Unknown is fine: it is served as "every other country".
+ * `?country=XX` overrides it outside production only, for testing.
+ */
+function countryOf(req: Request): string | null {
   const asked = typeof req.query.country === 'string' && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
   if (asked && !isProduction()) return asked;
-  return detectCountryFromRequest(req);
+  const edge = req.headers['cf-ipcountry'];
+  if (typeof edge === 'string' && /^[A-Za-z]{2}$/.test(edge) && edge.toUpperCase() !== 'XX') return edge.toUpperCase();
+  return localCountry(resolveTrustedClientIp(req));
 }
 
 /** HTTP ↔ service for QuizBall Ads. No business logic. */
@@ -47,12 +60,12 @@ export const adsController = {
   // ── serving ──
   async serve(req: Request, res: Response): Promise<void> {
     res.set('Cache-Control', 'private, no-store');
-    res.json(await adsServe.serve(await countryOf(req)));
+    res.json(await adsServe.serve(countryOf(req)));
   },
   /** Always 204: a malformed or unknown report is dropped without a word. */
   async events(req: Request, res: Response): Promise<void> {
     const parsed = s.eventsBodySchema.safeParse(req.body);
-    if (parsed.success) await adsServe.recordEvents(parsed.data, await countryOf(req).catch(() => null));
+    if (parsed.success) await adsServe.recordEvents(parsed.data, adsClientAddress(req));
     res.status(204).end();
   },
 
@@ -117,6 +130,10 @@ export const adsController = {
   async billing(req: Request, res: Response): Promise<void> {
     res.json(await adsBilling.view(req.user!.id, params(req, s.aidParamSchema).aid));
   },
+  async cancelTopup(req: Request, res: Response): Promise<void> {
+    const { aid, tid } = params(req, s.topupParamSchema);
+    res.json(await adsBilling.cancelTopup(req.user!.id, aid, tid));
+  },
   async createTopup(req: Request, res: Response): Promise<void> {
     res.status(201).json(await adsBilling.createTopup(me(req), params(req, s.aidParamSchema).aid, body(req, s.topupBodySchema)));
   },
@@ -170,8 +187,11 @@ export const adsController = {
     res.json(await adsAdmin.verify(req.user!.id, params(req, s.aidParamSchema).aid));
   },
   async adminCredit(req: Request, res: Response): Promise<void> {
-    const { amountCents, note } = body(req, s.creditBodySchema);
-    res.json(await adsAdmin.credit(req.user!.id, params(req, s.aidParamSchema).aid, amountCents, note));
+    const { amountCents, note, key } = body(req, s.creditBodySchema);
+    res.json(await adsAdmin.credit(req.user!.id, params(req, s.aidParamSchema).aid, amountCents, note, new Date(), key));
+  },
+  async adminUnblock(req: Request, res: Response): Promise<void> {
+    res.json(await adsAdmin.unblock(params(req, s.aidParamSchema).aid));
   },
   async adminBlock(req: Request, res: Response): Promise<void> {
     res.json(await adsAdmin.block(params(req, s.aidParamSchema).aid));

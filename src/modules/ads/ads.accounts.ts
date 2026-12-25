@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { AppError, AuthorizationError, ConflictError, ErrorCode, NotFoundError, ValidationError } from '../../core/errors.js';
 import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
-import { advertiserColumns, requireMember, assertNotBlocked, type AdvertiserRow } from './ads.access.js';
+import { advertiserColumns, requireMember, assertNotBlocked, assertVerified, type AdvertiserRow } from './ads.access.js';
 import { creativeView, type CreativeRow } from './ads.campaigns.js';
 import { adsEmails } from './ads.emails.js';
 import { pilotCreditCents, walletOf } from './ads.money.js';
@@ -141,7 +141,8 @@ export const adsAccounts = {
 
   async inviteMember(userId: string, advertiserId: string, body: { email: string; role: MemberRole }) {
     const { advertiser } = await requireMember(sql, userId, advertiserId, 'account');
-    assertNotBlocked(advertiser);
+    // Invitations are emails we send in the company's name: only for a company that passed the business check.
+    assertVerified(advertiser);
     const token = randomBytes(32).toString('base64url');
     const invite = await inTx(async (tx) => {
       const [{ open }] = await tx<Array<{ open: number }>>`

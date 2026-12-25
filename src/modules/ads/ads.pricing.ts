@@ -177,8 +177,16 @@ export function splitPayment(priceCents: number, balance: { cashCents: number; c
   return { creditCents, cashCents, shortCents: rest - cashCents };
 }
 
-/** Credit owed when a finished campaign delivered fewer viewable impressions than promised. */
-export function shortfallCreditCents(priceCents: number, promised: number, delivered: number): number {
-  if (promised <= 0 || delivered >= promised) return 0;
-  return Math.round(priceCents * (1 - Math.max(0, delivered) / promised));
+/**
+ * Credit owed when a finished campaign delivered fewer viewable impressions than promised.
+ *
+ * `activeShare` is the part of the booked time the campaign was not paused by its advertiser (1 = never paused).
+ * Both the promise and the price at stake shrink with it: a campaign paused for 90% of its flight was promised 10% of
+ * the impressions and can get back at most 10% of the price; one paused throughout gets nothing.
+ */
+export function shortfallCreditCents(priceCents: number, promised: number, delivered: number, activeShare = 1): number {
+  const share = Math.min(1, Math.max(0, activeShare));
+  const due = promised * share;
+  if (due <= 0 || delivered >= due) return 0;
+  return Math.round(priceCents * share * (1 - Math.max(0, delivered) / due));
 }

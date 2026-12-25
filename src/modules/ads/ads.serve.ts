@@ -1,24 +1,63 @@
 /**
  * What the game shows and what it reports back.
  *
- * `serve` answers from memory: one snapshot of every line running today (all markets), re-read at most once a minute.
- * `recordEvents` is public and unauthenticated, so it trusts nothing: ids must be lines running today in the caller's
- * market, counts are clamped, a viewable impression counts once per line per game session, and it never reports an
- * error back.
+ * `serve` answers from memory: one snapshot of every line running today (all markets), re-read at most once a minute,
+ * plus a signed token the game must send back with its reports.
+ *
+ * `recordEvents` is public and unauthenticated, so it trusts nothing:
+ *   - a report counts only with a token `serve` signed in the last six hours, and only for lines running today in the
+ *     token's market;
+ *   - a viewable impression counts once per line per game session, and one address or one token can only start so
+ *     many sessions a day;
+ *   - shows, seconds and taps count only for a session that has its impression, up to what one real session can hold;
+ *   - the game name is one of a fixed list, so nobody can grow the delivery table;
+ *   - it is ONE statement (no transaction held open across round trips) and only a few run at once: when the database
+ *     is busy a report is dropped, because reporting must never crowd out gameplay.
+ * It never reports an error back.
  */
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { viewerHash } from './ads.config.js';
-import { getRateCard, inTx } from './ads.rate-card.js';
+import { addressHash, readServeToken, signServeToken, viewerHash } from './ads.config.js';
+import { getRateCard } from './ads.rate-card.js';
 import type { EventsBody } from './ads.schemas.js';
 import { creativeImageUrl } from './ads.storage.js';
 import type { CampaignCard, CreativeSpec, Market } from './ads.types.js';
 import { adsToday, weekStartOf } from './ads.weeks.js';
 
 const SNAPSHOT_MS = 60_000;
-const MAX_SECONDS_PER_EVENT = 600;
 /** One request reports one screen or one match: more of the same event than this is noise. */
 const MAX_PER_TYPE = 40;
+const MAX_SECONDS_PER_EVENT = 600;
+
+/** The names the game sends. Anything else is filed under `other`, one bucket, so the name cannot be used to grow the table. */
+export const KNOWN_GAMES: ReadonlySet<string> = new Set(['kickoff', 'stage', 'tic-tac-toe', 'sky-shot', 'search', 'full-time', 'play']);
+
+/**
+ * Caps that stop one client from minting delivery. They are deliberately loose for honest traffic and tight for a script.
+ *   - impressions per address per line per day: whole towns share one mobile address (carrier NAT) and an office or a
+ *     school plays from one, so this is hundreds, not tens. A script on one address still cannot add more than this to
+ *     a line in a day, which is a few percent of a week's promise in the smallest market.
+ *   - sessions per token per line: a token is one page load; even a long sitting is a few dozen matches.
+ *   - per session: a match shows a board slot every 48 seconds and lasts minutes; a card is tapped once or twice.
+ */
+export const CAPS = {
+  impressionsPerAddressPerLinePerDay: 300,
+  sessionsPerTokenPerLine: 40,
+  showsPerSession: 300,
+  secondsPerSession: 3600,
+  clicksPerSession: 5,
+  codesPerSession: 5,
+} as const;
+/** No delivery row is ever pushed near the integer limit, whatever is sent. */
+const MAX_ROW = 1_000_000_000;
+
+/**
+ * Reports being written at once on this replica. The pool has about a dozen connections and gameplay needs them: a
+ * report that arrives while this many are in flight is dropped (the caller still gets its 204).
+ */
+export const MAX_EVENTS_IN_FLIGHT = 3;
+let eventsInFlight = 0;
+let eventsDropped = 0;
 
 interface ActiveLine {
   lineId: string;
@@ -51,7 +90,7 @@ async function loadSnapshot(day: string): Promise<Snapshot> {
     brand: string; spec: CreativeSpec | null; image_path: string | null; card: CampaignCard | null;
   }>>`
     SELECT b.line_id, b.campaign_id, b.placement_id, p.kind, b.market, b.units::int AS units,
-           a.name AS brand, cr.spec, cr.image_path, c.card
+           coalesce(c.brand, a.name) AS brand, cr.spec, cr.image_path, c.card
       FROM ads.bookings b
       JOIN ads.campaigns c ON c.id = b.campaign_id
       JOIN ads.advertisers a ON a.id = c.advertiser_id
@@ -153,13 +192,16 @@ export interface Served {
   home: ServedCard | null;
   daily: ServedCard | null;
   tifo: ServedSlot | null;
+  /** Send this back as `token` in POST /events. Empty when nothing can be reported. */
+  token: string;
 }
 
 async function serveMarket(country: string | null, now: Date, random: () => number): Promise<Served> {
   const card = await getRateCard();
   const market = marketFor(country, card.markets);
   const loop = { slots: card.settings.loop.slots, seconds: card.settings.loop.seconds };
-  const empty = { market, loop, boards: Array.from({ length: loop.slots }, () => null as ServedSlot | null), queue: null, result: null, home: null, daily: null, tifo: null };
+  const token = market ? signServeToken(market, now) : '';
+  const empty = { market, loop, boards: Array.from({ length: loop.slots }, () => null as ServedSlot | null), queue: null, result: null, home: null, daily: null, tifo: null, token };
   if (!market) return empty;
   const placements = (await activeLines(now)).byMarket.get(market);
   if (!placements) return empty;
@@ -180,6 +222,7 @@ async function serveMarket(country: string | null, now: Date, random: () => numb
     daily: pick('daily'),
     // Not in the first game build: present so a tifo that staff set up can be shown and counted later.
     tifo: tifo ? slot(tifo) : null,
+    token,
   };
 }
 
@@ -193,7 +236,7 @@ export const adsServe = {
       return await serveMarket(country, now, random);
     } catch (error) {
       logger.warn({ err: error }, 'Ads serve failed; answering with nothing sold');
-      return { market: null, loop: { slots: 8, seconds: 6 }, boards: Array.from({ length: 8 }, () => null), queue: null, result: null, home: null, daily: null, tifo: null };
+      return { market: null, loop: { slots: 8, seconds: 6 }, boards: Array.from({ length: 8 }, () => null), queue: null, result: null, home: null, daily: null, tifo: null, token: '' };
     }
   },
 
@@ -201,14 +244,14 @@ export const adsServe = {
    * Count what a game session saw. Never throws and never says what it ignored.
    * Returns the number of lines it counted something for (for tests and logs).
    */
-  async recordEvents(body: EventsBody, country: string | null, now: Date = new Date()): Promise<number> {
+  async recordEvents(body: EventsBody, address: string | null, now: Date = new Date()): Promise<number> {
     try {
-      const card = await getRateCard();
-      const market = marketFor(country, card.markets);
-      if (!market) return 0;
+      const token = readServeToken(body.token, now);
+      if (!token) return 0;
+      const market = token.market;
       const active = await activeLines(now);
       const day = active.day;
-      const game = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(body.game.toLowerCase()) ? body.game.toLowerCase() : 'other';
+      const game = KNOWN_GAMES.has(body.game.toLowerCase()) ? body.game.toLowerCase() : 'other';
 
       interface Tally { line: ActiveLine; impression: boolean; shows: number; seconds: number; clicks: number; codes: number }
       const tallies = new Map<string, Tally>();
@@ -228,38 +271,89 @@ export const adsServe = {
         }
       }
       if (tallies.size === 0) return 0;
-      const hash = viewerHash(body.viewer);
 
-      await inTx(async (tx) => {
-        // Sorted, so two requests touching the same rows always lock them in the same order.
-        for (const t of [...tallies.values()].sort((a, b) => a.line.lineId.localeCompare(b.line.lineId))) {
-          let impressions = 0;
-          if (t.impression) {
-            const fresh = await tx`
-              INSERT INTO ads.impression_keys (line_id, session_key, day) VALUES (${t.line.lineId}, ${body.session}, ${day}::date)
-              ON CONFLICT DO NOTHING RETURNING 1`;
-            impressions = fresh.length;
-            if (impressions > 0 && hash) {
-              await tx`
-                INSERT INTO ads.viewers (campaign_id, viewer_hash, first_day) VALUES (${t.line.campaignId}, ${hash}, ${day}::date)
-                ON CONFLICT DO NOTHING`;
-            }
-          }
-          if (impressions + t.shows + t.seconds + t.clicks + t.codes === 0) continue;
-          await tx`
-            INSERT INTO ads.delivery AS d (campaign_id, line_id, placement_id, market, day, game, device,
-                                           impressions, shows, seconds_in_view, clicks, code_copies)
-            VALUES (${t.line.campaignId}, ${t.line.lineId}, ${t.line.placementId}, ${market}, ${day}::date, ${game}, ${body.device},
-                    ${impressions}, ${t.shows}, ${t.seconds}, ${t.clicks}, ${t.codes})
-            ON CONFLICT (line_id, market, day, game, device) DO UPDATE SET
-              impressions = d.impressions + EXCLUDED.impressions,
-              shows = d.shows + EXCLUDED.shows,
-              seconds_in_view = d.seconds_in_view + EXCLUDED.seconds_in_view,
-              clicks = d.clicks + EXCLUDED.clicks,
-              code_copies = d.code_copies + EXCLUDED.code_copies`;
-        }
-      });
-      return tallies.size;
+      if (eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
+        eventsDropped += 1;
+        if (eventsDropped % 100 === 1) logger.warn({ dropped: eventsDropped }, 'Ads events dropped: the database is busy');
+        return 0;
+      }
+      // Sorted, so two reports touching the same rows always lock them in the same order.
+      const rows = [...tallies.values()].sort((a, b) => a.line.lineId.localeCompare(b.line.lineId));
+      const ipHash = addressHash(address ?? 'unknown', day);
+      const person = viewerHash(body.viewer) ?? '';
+      eventsInFlight += 1;
+      try {
+        const counted = await sql<Array<{ line_id: string }>>`
+          WITH input AS (
+            SELECT * FROM unnest(
+              ${rows.map((r) => r.line.lineId)}::uuid[], ${rows.map((r) => r.line.campaignId)}::uuid[], ${rows.map((r) => r.line.placementId)}::text[],
+              ${rows.map((r) => (r.impression ? 1 : 0))}::int[], ${rows.map((r) => r.shows)}::int[], ${rows.map((r) => r.seconds)}::int[],
+              ${rows.map((r) => r.clicks)}::int[], ${rows.map((r) => r.codes)}::int[]
+            ) AS t(line_id, campaign_id, placement_id, imp, shows, seconds, clicks, codes)
+          ),
+          -- A session's first impression of a line: refused once this address or this token has started its share.
+          -- The row keeps the running totals the session has reported (uncapped); what counts is capped below.
+          fresh AS (
+            INSERT INTO ads.impression_keys (line_id, session_key, day, ip_hash, token_id, shows, seconds, clicks, codes)
+            SELECT i.line_id, ${body.session}, ${day}::date, ${ipHash}, ${token.id}, i.shows, i.seconds, i.clicks, i.codes
+              FROM input i
+             WHERE i.imp = 1
+               AND (SELECT count(*) FROM ads.impression_keys k
+                     WHERE k.line_id = i.line_id AND k.day = ${day}::date AND k.ip_hash = ${ipHash}) < ${CAPS.impressionsPerAddressPerLinePerDay}
+               AND (SELECT count(*) FROM ads.impression_keys k
+                     WHERE k.token_id = ${token.id} AND k.line_id = i.line_id) < ${CAPS.sessionsPerTokenPerLine}
+            ON CONFLICT (line_id, session_key) DO NOTHING
+            RETURNING line_id, least(${CAPS.showsPerSession}, shows) AS shows, least(${CAPS.secondsPerSession}, seconds) AS seconds,
+                      least(${CAPS.clicksPerSession}, clicks) AS clicks, least(${CAPS.codesPerSession}, codes) AS codes
+          ),
+          -- A session that already has its impression: more shows, seconds and taps, up to what one session can hold.
+          -- What is counted is worked out from the row as written (its total before this report = new total − this
+          -- report), so two reports of one session arriving together can never count the same room twice.
+          known AS (
+            UPDATE ads.impression_keys k SET
+                   shows = least(${MAX_ROW}, k.shows + i.shows), seconds = least(${MAX_ROW}, k.seconds + i.seconds),
+                   clicks = least(${MAX_ROW}, k.clicks + i.clicks), codes = least(${MAX_ROW}, k.codes + i.codes)
+              FROM input i
+             WHERE k.line_id = i.line_id AND k.session_key = ${body.session}
+               AND i.shows + i.seconds + i.clicks + i.codes > 0
+            RETURNING k.line_id,
+                      greatest(0, least(i.shows, ${CAPS.showsPerSession} - (k.shows - i.shows))) AS shows,
+                      greatest(0, least(i.seconds, ${CAPS.secondsPerSession} - (k.seconds - i.seconds))) AS seconds,
+                      greatest(0, least(i.clicks, ${CAPS.clicksPerSession} - (k.clicks - i.clicks))) AS clicks,
+                      greatest(0, least(i.codes, ${CAPS.codesPerSession} - (k.codes - i.codes))) AS codes
+          ),
+          people AS (
+            INSERT INTO ads.viewers (campaign_id, viewer_hash, first_day)
+            SELECT DISTINCT i.campaign_id, ${person}, ${day}::date
+              FROM fresh f JOIN input i USING (line_id)
+             WHERE ${person} <> ''
+            ON CONFLICT DO NOTHING
+          ),
+          delta AS (
+            SELECT i.line_id, i.campaign_id, i.placement_id, 1 AS impressions, f.shows, f.seconds, f.clicks, f.codes
+              FROM fresh f JOIN input i USING (line_id)
+            UNION ALL
+            SELECT i.line_id, i.campaign_id, i.placement_id, 0, k.shows, k.seconds, k.clicks, k.codes
+              FROM known k JOIN input i USING (line_id)
+          )
+          INSERT INTO ads.delivery AS d (campaign_id, line_id, placement_id, market, day, game, device,
+                                         impressions, shows, seconds_in_view, clicks, code_copies)
+          SELECT campaign_id, line_id, placement_id, ${market}, ${day}::date, ${game}, ${body.device},
+                 impressions, shows, seconds, clicks, codes
+            FROM delta
+           WHERE impressions + shows + seconds + clicks + codes > 0
+           ORDER BY line_id
+          ON CONFLICT (line_id, market, day, game, device) DO UPDATE SET
+            impressions = least(${MAX_ROW}, d.impressions + EXCLUDED.impressions),
+            shows = least(${MAX_ROW}, d.shows + EXCLUDED.shows),
+            seconds_in_view = least(${MAX_ROW}, d.seconds_in_view + EXCLUDED.seconds_in_view),
+            clicks = least(${MAX_ROW}, d.clicks + EXCLUDED.clicks),
+            code_copies = least(${MAX_ROW}, d.code_copies + EXCLUDED.code_copies)
+          RETURNING d.line_id`;
+        return counted.length;
+      } finally {
+        eventsInFlight -= 1;
+      }
     } catch (error) {
       logger.warn({ err: error }, 'Ads events could not be recorded');
       return 0;

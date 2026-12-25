@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { validate } from '../middleware/validate.js';
-import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
+import { authMiddleware } from '../middleware/auth.js';
 import { adsController, requireAdsAccount, adsSchemas as s } from '../../modules/ads/index.js';
 
 /**
- * QuizBall Ads at /api/v1/ads: the public catalogue, what the game shows and reports, and the advertiser API.
+ * QuizBall Ads at /api/v1/ads: the public catalogue and the advertiser API.
  * Staff routes are in admin-ads.routes.ts.
  */
 const router = Router();
@@ -18,23 +18,23 @@ const limited = (windowMs: number, max: number, message: string) => rateLimit({
   message: { code: 'RATE_LIMIT_EXCEEDED', message, details: null, request_id: null },
 });
 
+/** Creative uploads per signed-in account per hour, successful or not. */
+const creativeUploads = rateLimit({
+  windowMs: 60 * 60_000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? req.ip ?? 'unknown',
+  message: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many uploads, please try again later', details: null, request_id: null },
+});
+
 // ── public, no auth ──
 router.get('/public/catalogue', adsController.catalogue);
 router.get('/public/invites/:slug', limited(60_000, 60, 'Too many requests, please try again later'), validate({ params: s.slugParamSchema }), adsController.invite);
 // Relays to email: a handful per 10 minutes per IP is plenty.
 router.post('/public/leads', limited(10 * 60_000, 5, 'Too many requests, please try again later'), validate({ body: s.leadBodySchema }), adsController.lead);
 
-// ── serving ──
-router.get('/serve', optionalAuthMiddleware, validate({ query: s.serveQuerySchema }), adsController.serve);
-// Public and unauthenticated: per-IP limit, body ≤ 16 kB (route-body-parsers.ts), and never an error detail.
-// A caller over the limit gets the same 204 as everyone else; its report is dropped.
-router.post('/events', rateLimit({
-  windowMs: 60_000,
-  max: 240,
-  standardHeaders: false,
-  legacyHeaders: false,
-  handler: (_req, res) => { res.status(204).end(); },
-}), adsController.events);
+// GET /serve and POST /events are in ads-delivery.routes.ts: mounted ahead of the global rate limiter, with their own.
 
 // ── advertiser: a signed-in, non-guest account; access to a company is an ads.members row ──
 router.use(authMiddleware, requireAdsAccount);
@@ -45,7 +45,8 @@ router.get('/advertisers/:aid', validate({ params: s.aidParamSchema }), adsContr
 router.patch('/advertisers/:aid', validate({ params: s.aidParamSchema, body: s.patchAdvertiserBodySchema }), adsController.patchAdvertiser);
 
 router.get('/advertisers/:aid/creatives', validate({ params: s.aidParamSchema }), adsController.listCreatives);
-router.post('/advertisers/:aid/creatives', validate({ params: s.aidParamSchema, body: s.createCreativeBodySchema }), adsController.createCreative);
+// Each upload is decoded and re-encoded: kept slow per account, and a file that fails to decode counts like any other.
+router.post('/advertisers/:aid/creatives', creativeUploads, validate({ params: s.aidParamSchema, body: s.createCreativeBodySchema }), adsController.createCreative);
 
 router.post('/advertisers/:aid/quote', validate({ params: s.aidParamSchema, body: s.quoteBodySchema }), adsController.quote);
 router.get('/advertisers/:aid/campaigns', validate({ params: s.aidParamSchema }), adsController.listCampaigns);
@@ -61,6 +62,7 @@ router.get('/campaigns/:cid/report', validate({ params: s.cidParamSchema, query:
 
 router.get('/advertisers/:aid/billing', validate({ params: s.aidParamSchema }), adsController.billing);
 router.post('/advertisers/:aid/topups', limited(60 * 60_000, 30, 'Too many top-up requests, please try again later'), validate({ params: s.aidParamSchema, body: s.topupBodySchema }), adsController.createTopup);
+router.post('/advertisers/:aid/topups/:tid/cancel', validate({ params: s.topupParamSchema }), adsController.cancelTopup);
 
 router.get('/advertisers/:aid/members', validate({ params: s.aidParamSchema }), adsController.listMembers);
 // Sends an email to an address the caller chooses: kept slow.

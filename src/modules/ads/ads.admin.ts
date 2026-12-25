@@ -123,12 +123,22 @@ export const adsAdmin = {
   },
 
   /** Goodwill credit, granted by hand. */
-  async credit(staffId: string, advertiserId: string, amountCents: number, note: string, now: Date = new Date()) {
-    await inTx(async (tx) => {
+  async credit(staffId: string, advertiserId: string, amountCents: number, note: string, now: Date = new Date(), key?: string) {
+    const credited = await inTx(async (tx) => {
       await lockAdvertiser(tx, advertiserId);
       const card = await loadRateCard(tx);
-      await grantCredit(tx, { advertiserId, kind: 'goodwill_credit', amountCents, note, createdBy: staffId }, adsToday(now), card.settings.credits.validDays);
+      // With a key, a retried request finds its row already there and credits nothing.
+      return grantCredit(tx, { advertiserId, kind: 'goodwill_credit', amountCents, note, createdBy: staffId, ref: key ?? null }, adsToday(now), card.settings.credits.validDays);
     });
+    return { ...(await adsAdmin.advertiser(advertiserId)), credited };
+  },
+
+  /** Lift a block: back to `active` when the business check was passed before, else to `pending`. */
+  async unblock(advertiserId: string) {
+    const rows = await sql`
+      UPDATE ads.advertisers SET status = CASE WHEN verified_at IS NULL THEN 'pending' ELSE 'active' END
+       WHERE id = ${advertiserId} AND status = 'blocked' RETURNING id`;
+    if (rows.length > 0) clearServeCache();
     return adsAdmin.advertiser(advertiserId);
   },
 

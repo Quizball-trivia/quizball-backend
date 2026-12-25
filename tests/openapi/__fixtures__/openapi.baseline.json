@@ -17970,6 +17970,13 @@
                 "type": "string",
                 "nullable": true
               },
+              "pausedAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "pausedSeconds": {
+                "type": "integer"
+              },
               "createdAt": {
                 "type": "string"
               },
@@ -17997,6 +18004,8 @@
               "reviewedAt",
               "submittedAt",
               "settledAt",
+              "pausedAt",
+              "pausedSeconds",
               "createdAt",
               "updatedAt"
             ]
@@ -18685,6 +18694,10 @@
               "fg",
               "imageUrl"
             ]
+          },
+          "token": {
+            "type": "string",
+            "description": "Send back as `token` in POST /events. Signed, good for 6 hours, tied to `market`. Empty when nothing can be reported."
           }
         },
         "required": [
@@ -18695,7 +18708,8 @@
           "result",
           "home",
           "daily",
-          "tifo"
+          "tifo",
+          "token"
         ]
       },
       "AdsReport": {
@@ -54278,7 +54292,7 @@
     "/api/v1/ads/events": {
       "post": {
         "summary": "Report viewable impressions, shows, time in view, clicks and code copies",
-        "description": "No auth, rate-limited per IP, body up to 16 kB. Always answers 204; anything invalid or unknown is ignored.",
+        "description": "No auth, rate-limited per IP, body up to 16 kB. Needs the `token` of the GET /serve answer the events follow. Always answers 204; anything invalid, unknown, expired, for another market or over the caps is ignored.",
         "tags": [
           "Ads"
         ],
@@ -54289,6 +54303,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "token": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 160
+                  },
                   "viewer": {
                     "type": "string",
                     "minLength": 8,
@@ -54346,6 +54365,7 @@
                   }
                 },
                 "required": [
+                  "token",
                   "viewer",
                   "session",
                   "game",
@@ -55253,6 +55273,13 @@
                             "type": "string",
                             "nullable": true
                           },
+                          "pausedAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "pausedSeconds": {
+                            "type": "integer"
+                          },
                           "createdAt": {
                             "type": "string"
                           },
@@ -55306,6 +55333,8 @@
                           "reviewedAt",
                           "submittedAt",
                           "settledAt",
+                          "pausedAt",
+                          "pausedSeconds",
                           "createdAt",
                           "updatedAt",
                           "deliveredImpressions",
@@ -56068,7 +56097,7 @@
     },
     "/api/v1/ads/campaigns/{cid}/cancel": {
       "post": {
-        "summary": "Cancel a campaign (only before its first day; the held money comes back)",
+        "summary": "Cancel a campaign (in review: at any time; approved: only before its first day; the held money comes back)",
         "tags": [
           "Ads"
         ],
@@ -57593,6 +57622,13 @@
                                 "type": "string",
                                 "nullable": true
                               },
+                              "pausedAt": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "pausedSeconds": {
+                                "type": "integer"
+                              },
                               "createdAt": {
                                 "type": "string"
                               },
@@ -57620,6 +57656,8 @@
                               "reviewedAt",
                               "submittedAt",
                               "settledAt",
+                              "pausedAt",
+                              "pausedSeconds",
                               "createdAt",
                               "updatedAt"
                             ]
@@ -58259,6 +58297,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 300
+                  },
+                  "key": {
+                    "type": "string",
+                    "pattern": "^[\\w.:-]{8,80}$"
                   }
                 },
                 "required": [
@@ -58272,11 +58314,71 @@
         },
         "responses": {
           "200": {
-            "description": "Advertiser",
+            "description": "Advertiser; `credited` is false when this `key` was already used",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AdsAdvertiser"
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "country": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "industry": {
+                      "type": "string"
+                    },
+                    "website": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "taxId": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "active",
+                        "blocked"
+                      ]
+                    },
+                    "creditExpiresOn": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "YYYY-MM-DD"
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    },
+                    "verifiedAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "credited": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "country",
+                    "industry",
+                    "website",
+                    "taxId",
+                    "status",
+                    "creditExpiresOn",
+                    "createdAt",
+                    "verifiedAt",
+                    "credited"
+                  ]
                 }
               }
             }
@@ -59428,6 +59530,165 @@
           },
           "422": {
             "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ads/advertisers/{aid}/topups/{tid}/cancel": {
+      "post": {
+        "summary": "Cancel a top-up that has not been paid",
+        "tags": [
+          "Ads"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "aid",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "tid",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Top-up (cancelled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "topup": {
+                      "$ref": "#/components/schemas/AdsTopup"
+                    }
+                  },
+                  "required": [
+                    "topup"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads/advertisers/{aid}/unblock": {
+      "post": {
+        "summary": "Lift a block (back to active if verified before, else pending)",
+        "tags": [
+          "Ads (staff)"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "aid",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Advertiser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdsAdvertiser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {

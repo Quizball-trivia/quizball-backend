@@ -9,10 +9,13 @@ import { fillBoards, marketFor, pickShare } from '../../src/modules/ads/ads.serv
 import { parseCreativeDataUrl, reencodeCreative } from '../../src/modules/ads/ads.storage.js';
 import { inviteSlug } from '../../src/modules/ads/ads.admin.js';
 import { newReference } from '../../src/modules/ads/ads.billing.js';
-import { viewerHash } from '../../src/modules/ads/ads.config.js';
+import { addressHash, readServeToken, SERVE_TOKEN_TTL_MS, signServeToken, viewerHash } from '../../src/modules/ads/ads.config.js';
+import { cardGate } from '../../src/modules/ads/ads.billing.js';
+import { shortfallCreditCents } from '../../src/modules/ads/ads.pricing.js';
 import { createCampaignBodySchema, eventsBodySchema, putRateCardBodySchema, topupBodySchema } from '../../src/modules/ads/ads.schemas.js';
 import { MEMBER_ROLES } from '../../src/modules/ads/ads.types.js';
-import { addDays, adsToday, availability, isMonday, slotKey, upcomingWeeks, weekOpen, weekStartOf } from '../../src/modules/ads/ads.weeks.js';
+import { activeShare, addDays, adsToday, availability, isMonday, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, weekStartOf } from '../../src/modules/ads/ads.weeks.js';
+import { KNOWN_GAMES } from '../../src/modules/ads/ads.serve.js';
 import { classifyMigration } from '../../scripts/migration-safety.mjs';
 import { MARKETS, rateCard } from './ads.fixtures.js';
 
@@ -55,6 +58,98 @@ describe('ads weeks and availability', () => {
     expect(availability({ today, needs: [], markets: [], sold, capacity })[1]).toEqual({ weekStart: w2, bookable: true });
     // An unknown placement has no capacity at all.
     expect(availability({ today, needs: [{ placementId: 'nope', market: 'tr', units: 1 }], markets: ['tr'], sold, capacity })[3].reason).toBe('SOLD_OUT');
+  });
+});
+
+describe('ads paused time and the shortfall credit', () => {
+  const at = (iso: string) => new Date(iso);
+
+  it('counts only the paused time that falls inside the booked weeks', () => {
+    const weeks = ['2027-01-04', '2027-01-18']; // two weeks with a gap between them
+    expect(secondsInsideWeeks(weeks, at('2027-01-05T00:00:00Z'), at('2027-01-06T00:00:00Z'))).toBe(86400);
+    expect(secondsInsideWeeks(weeks, at('2026-12-20T00:00:00Z'), at('2027-01-04T00:00:00Z'))).toBe(0);           // before the flight
+    expect(secondsInsideWeeks(weeks, at('2027-01-10T12:00:00Z'), at('2027-01-18T12:00:00Z'))).toBe(86400);      // half a day at each end of the gap
+    expect(secondsInsideWeeks(weeks, at('2026-01-01T00:00:00Z'), at('2028-01-01T00:00:00Z'))).toBe(14 * 86400); // never more than was booked
+    expect(secondsInsideWeeks(weeks, at('2027-01-06T00:00:00Z'), at('2027-01-05T00:00:00Z'))).toBe(0);
+    expect(secondsInsideWeeks(['2027-01-04', '2027-01-04'], at('2027-01-04T00:00:00Z'), at('2027-01-11T00:00:00Z'))).toBe(7 * 86400);
+  });
+
+  it('turns paused time into the share of the flight that was live', () => {
+    expect(activeShare(['2027-01-04'], 0)).toBe(1);
+    expect(activeShare(['2027-01-04'], 5 * 86400)).toBeCloseTo(2 / 7, 12);
+    expect(activeShare(['2027-01-04', '2027-01-11'], 7 * 86400)).toBe(0.5);
+    expect(activeShare(['2027-01-04'], 99 * 86400)).toBe(0);
+    expect(activeShare([], 0)).toBe(0);
+  });
+
+  it('cannot be gamed by pausing: the promise and the price at stake shrink together', () => {
+    // Never paused: the contract's formula.
+    expect(shortfallCreditCents(24000, 1000, 250)).toBe(18000);
+    // Paused day 1, resumed on the last day, nothing delivered: the old rule gave the whole price back.
+    expect(shortfallCreditCents(24000, 1000, 0, 2 / 7)).toBe(Math.round(24000 * (2 / 7)));
+    expect(shortfallCreditCents(24000, 1000, 0, 1 / 7 / 24)).toBe(143);   // live for one hour: $1.43
+    expect(shortfallCreditCents(24000, 1000, 0, 0)).toBe(0);              // paused throughout
+    // Delivered what the live time promised: nothing owed. Half of it: half of the live share of the price.
+    expect(shortfallCreditCents(24000, 1000, 500, 0.5)).toBe(0);
+    expect(shortfallCreditCents(24000, 1000, 250, 0.5)).toBe(6000);
+    // The credit is never more than the price and never negative, whatever the share claims.
+    for (const share of [-1, 0, 0.3, 1, 7]) {
+      const credit = shortfallCreditCents(24000, 1000, 0, share);
+      expect(credit).toBeGreaterThanOrEqual(0);
+      expect(credit).toBeLessThanOrEqual(24000);
+    }
+  });
+});
+
+describe('the serve token', () => {
+  const now = new Date('2027-01-05T12:00:00Z');
+
+  it('is accepted for six hours, for the market it was signed for, and not otherwise', () => {
+    const token = signServeToken('tr', now);
+    expect(token).toMatch(/^v1\.tr\.[0-9a-z]+\.[\w-]{12}\.[\w-]{43}$/);
+    expect(token.length).toBeLessThanOrEqual(160);
+    expect(readServeToken(token, now)).toEqual({ market: 'tr', id: token.split('.')[3], issuedAt: now.getTime() });
+    expect(readServeToken(token, new Date(now.getTime() + SERVE_TOKEN_TTL_MS))).not.toBeNull();
+    expect(readServeToken(token, new Date(now.getTime() + SERVE_TOKEN_TTL_MS + 1000))).toBeNull();
+    expect(readServeToken(token, new Date(now.getTime() - 5 * 60_000))).toBeNull();   // issued "in the future"
+    // Every token is its own: the id is what the per-token cap counts.
+    expect(signServeToken('tr', now)).not.toBe(token);
+  });
+
+  it('cannot be forged or edited', () => {
+    const token = signServeToken('tr', now);
+    const [v, market, issued, id, sig] = token.split('.');
+    const later = (Math.floor(now.getTime() / 1000) + 3600).toString(36);
+    for (const forged of [
+      [v, 'ge', issued, id, sig], [v, market, later, id, sig], [v, market, issued, 'BBBBBBBBBBBB', sig], ['v2', market, issued, id, sig],
+      [v, market, issued, id, sig.slice(0, -1)], [v, market, issued, id, ''], [v, market, issued, id], [v, market, issued, id, sig, 'x'],
+    ]) expect(readServeToken(forged.join('.'), now)).toBeNull();
+    for (const junk of [undefined, null, 42, {}, '', 'v1.tr', 'x'.repeat(161), token.toUpperCase()]) expect(readServeToken(junk, now)).toBeNull();
+    // Signed with another key (another environment's token).
+    expect(readServeToken(signServeToken('tr', now, { ADS_VIEWER_SALT: 'another-environment-secret-0001' }), now)).toBeNull();
+  });
+
+  it('hashes an address differently every day, and knows the games it counts', () => {
+    const one = addressHash('203.0.113.7', '2027-01-05');
+    expect(one).toMatch(/^[0-9a-f]{32}$/);
+    expect(addressHash('203.0.113.7', '2027-01-05')).toBe(one);
+    expect(addressHash('203.0.113.7', '2027-01-06')).not.toBe(one);
+    expect(addressHash('203.0.113.8', '2027-01-05')).not.toBe(one);
+    expect([...KNOWN_GAMES].sort()).toEqual(['full-time', 'kickoff', 'play', 'search', 'sky-shot', 'stage', 'tic-tac-toe']);
+  });
+
+  it('keeps card top-ups off whenever a payment could not be reported back', () => {
+    const ok = { hasClient: true, webhookSecret: 'whsec_abc', nodeEnv: 'prod', checkoutOk: true };
+    expect(cardGate(ok)).toBe(true);
+    // No webhook secret, or one the app would not mount the webhook with: a card would be charged and never credited.
+    expect(cardGate({ ...ok, webhookSecret: undefined })).toBe(false);
+    expect(cardGate({ ...ok, webhookSecret: '' })).toBe(false);
+    expect(cardGate({ ...ok, webhookSecret: 'placeholder' })).toBe(false);
+    expect(cardGate({ ...ok, nodeEnv: 'staging', webhookSecret: 'placeholder' })).toBe(false);
+    expect(cardGate({ ...ok, nodeEnv: 'local', webhookSecret: 'placeholder' })).toBe(true);
+    // No client, or the store's own checkout check fails (wrong key for the environment, no account id).
+    expect(cardGate({ ...ok, hasClient: false })).toBe(false);
+    expect(cardGate({ ...ok, checkoutOk: false })).toBe(false);
   });
 });
 
@@ -113,9 +208,9 @@ describe('ads serving rules', () => {
 
 describe('ads inputs', () => {
   it('validates a delivery report strictly', () => {
-    const ok = { viewer: 'viewer-1', session: 'session-1', game: 'kickoff', device: 'computer', events: [{ lineId: '5f0c8b1e-6f0a-4c1e-9f43-0d0f6f1f2a11', type: 'time', value: 12 }] };
+    const ok = { token: signServeToken('tr'), viewer: 'viewer-1', session: 'session-1', game: 'kickoff', device: 'computer', events: [{ lineId: '5f0c8b1e-6f0a-4c1e-9f43-0d0f6f1f2a11', type: 'time', value: 12 }] };
     expect(eventsBodySchema.safeParse(ok).success).toBe(true);
-    for (const bad of [{ ...ok, viewer: 'x y z 1 2 3' }, { ...ok, session: '' }, { ...ok, device: 'tv' }, { ...ok, events: [{ ...ok.events[0], value: Infinity }] }, { ...ok, events: [{ ...ok.events[0], lineId: 1 }] }]) {
+    for (const bad of [{ ...ok, token: undefined }, { ...ok, token: 'short' }, { ...ok, viewer: 'x y z 1 2 3' }, { ...ok, session: '' }, { ...ok, device: 'tv' }, { ...ok, events: [{ ...ok.events[0], value: Infinity }] }, { ...ok, events: [{ ...ok.events[0], lineId: 1 }] }]) {
       expect(eventsBodySchema.safeParse(bad).success).toBe(false);
     }
   });
@@ -141,6 +236,9 @@ describe('ads inputs', () => {
     expect(() => parseCreativeDataUrl(`data:image/png;base64,${Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64')}`)).toThrow(/2 MB/);
     const out = await reencodeCreative(png);
     expect([out.width, out.height, out.data.subarray(8, 12).toString()]).toEqual([1, 1, 'WEBP']);
+    // A real picture in a format we do not take (the declared type is only a claim): refused on what it decodes as.
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    await expect(reencodeCreative(gif)).rejects.toThrow(/could not be read/);
     // Says it is a PNG, is not a picture.
     await expect(reencodeCreative(Buffer.from('<script>alert(1)</script>'))).rejects.toThrow(/could not be read/);
   });

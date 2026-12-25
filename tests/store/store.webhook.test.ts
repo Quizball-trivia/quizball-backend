@@ -208,7 +208,7 @@ describe('Store Webhook', () => {
 
 vi.mock('../../src/modules/ads/ads.billing.js', () => ({
   ADS_TOPUP_KIND: 'ads_topup',
-  adsBilling: { handleStripeEvent: vi.fn() },
+  adsBilling: { handleStripeEvent: vi.fn(), ownsPayment: vi.fn(async () => false), handleStripeReversal: vi.fn() },
 }));
 
 describe('Store Webhook: QuizBall Ads top-ups share the endpoint', () => {
@@ -231,7 +231,9 @@ describe('Store Webhook: QuizBall Ads top-ups share the endpoint', () => {
     expect(adsBilling.handleStripeEvent).toHaveBeenCalledTimes(4);
     expect(adsBilling.handleStripeEvent).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt_checkout.session.completed' }), adsSession);
     expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
-    expect(storeService.logWebhookReceived).not.toHaveBeenCalled();
+    // Logged like every other event on this endpoint.
+    expect(storeService.logWebhookReceived).toHaveBeenCalledTimes(4);
+    expect(storeService.logWebhookReceived).toHaveBeenCalledWith({ stripeCheckoutId: 'cs_ads_1', eventId: 'evt_checkout.session.completed', eventType: 'checkout.session.completed' });
     expect(realMoneyService.closeUnpaidCheckout).not.toHaveBeenCalled();
     expect(realMoneyService.settleReducedTier).not.toHaveBeenCalled();
   });
@@ -252,8 +254,63 @@ describe('Store Webhook: QuizBall Ads top-ups share the endpoint', () => {
     // A refund carries no Checkout session: never the ads branch, even with ads-looking metadata.
     expect((await send({ id: 'evt_refund', type: 'charge.refunded', data: { object: { object: 'charge', payment_intent: 'pi_1', captured: true, metadata: { kind: 'ads_topup' } } } })).status).toBe(200);
     expect(adsBilling.handleStripeEvent).not.toHaveBeenCalled();
+    expect(adsBilling.handleStripeReversal).not.toHaveBeenCalled();
     expect(storeService.fulfillCheckout).toHaveBeenCalledTimes(2);
     expect(storeService.logWebhookReceived).toHaveBeenCalledTimes(3);
     expect(realMoneyService.reconcileReversals).toHaveBeenCalledTimes(1);
+    // The refund's payment was looked up, found not to be an ads top-up, and reconciled as a player purchase.
+    expect(adsBilling.ownsPayment).toHaveBeenCalledTimes(1);
+    expect(adsBilling.ownsPayment).toHaveBeenCalledWith('pi_1');
+  });
+
+  const reversals: Array<[string, object]> = [
+    ['charge.refunded', { object: 'charge', payment_intent: 'pi_ads', captured: true }],
+    ['refund.created', { object: 'refund', payment_intent: 'pi_ads' }],
+    ['refund.updated', { object: 'refund', payment_intent: { id: 'pi_ads' } }],
+    ['refund.failed', { object: 'refund', payment_intent: 'pi_ads' }],
+    ['charge.refund.updated', { object: 'refund', payment_intent: 'pi_ads' }],
+    ['charge.dispute.created', { object: 'dispute', payment_intent: 'pi_ads' }],
+    ['charge.dispute.funds_withdrawn', { object: 'dispute', payment_intent: 'pi_ads' }],
+    ['charge.dispute.funds_reinstated', { object: 'dispute', payment_intent: 'pi_ads' }],
+    ['charge.dispute.closed', { object: 'dispute', payment_intent: 'pi_ads' }],
+  ];
+
+  it('routes a refund or dispute on an ads top-up payment to the ads module, not to the store reconciler', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    (adsBilling.ownsPayment as Mock).mockImplementation(async (pi: string) => pi === 'pi_ads');
+    for (const [type, object] of reversals) {
+      const response = await send({ id: `evt_${type}`, type, data: { object } });
+      expect([type, response.status, response.body]).toEqual([type, 200, { received: true }]);
+    }
+    expect(adsBilling.handleStripeReversal).toHaveBeenCalledTimes(reversals.length);
+    expect(adsBilling.handleStripeReversal).toHaveBeenCalledWith(expect.objectContaining({ type: 'charge.refunded' }), 'pi_ads', expect.anything());
+    expect(realMoneyService.reconcileReversals).not.toHaveBeenCalled();
+    expect(storeService.logWebhookReceived).toHaveBeenCalledTimes(reversals.length);
+  });
+
+  it('leaves the same events for a player payment with the store reconciler, exactly as before', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    (adsBilling.ownsPayment as Mock).mockImplementation(async (pi: string) => pi === 'pi_ads');
+    for (const [type, object] of reversals) {
+      const player = JSON.parse(JSON.stringify(object).replaceAll('pi_ads', 'pi_player'));
+      expect((await send({ id: `evt_${type}`, type, data: { object: player } })).status).toBe(200);
+    }
+    expect(adsBilling.handleStripeReversal).not.toHaveBeenCalled();
+    expect(realMoneyService.reconcileReversals).toHaveBeenCalledTimes(reversals.length);
+    expect(realMoneyService.reconcileReversals).toHaveBeenCalledWith(expect.objectContaining({ type: 'charge.dispute.closed' }), 'pi_player');
+    // An event the store never reconciled (no payment on it) is not looked up at all.
+    (adsBilling.ownsPayment as Mock).mockClear();
+    expect((await send({ id: 'evt_other', type: 'payment_intent.succeeded', data: { object: { object: 'payment_intent', id: 'pi_ads' } } })).status).toBe(200);
+    expect((await send({ id: 'evt_nopi', type: 'charge.refunded', data: { object: { object: 'charge', payment_intent: null } } })).status).toBe(200);
+    expect(adsBilling.ownsPayment).not.toHaveBeenCalled();
+  });
+
+  it('asks Stripe to retry when an ads reversal cannot be applied', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    (adsBilling.ownsPayment as Mock).mockResolvedValue(true);
+    (adsBilling.handleStripeReversal as Mock).mockRejectedValueOnce(new Error('stripe down'));
+    const response = await send({ id: 'evt_fail_r', type: 'charge.refunded', data: { object: { object: 'charge', payment_intent: 'pi_ads', captured: true } } });
+    expect([response.status, response.body]).toEqual([500, { code: 'WEBHOOK_PROCESSING_FAILED' }]);
+    expect(realMoneyService.reconcileReversals).not.toHaveBeenCalled();
   });
 });

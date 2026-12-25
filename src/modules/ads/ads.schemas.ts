@@ -16,6 +16,7 @@ export const aidParamSchema = z.object({ aid: uuid });
 export const cidParamSchema = z.object({ cid: uuid });
 export const pidParamSchema = z.object({ pid: uuid });
 export const idParamSchema = z.object({ id: uuid });
+export const topupParamSchema = z.object({ aid: uuid, tid: uuid });
 export const memberParamSchema = z.object({ aid: uuid, userId: uuid });
 export const slugParamSchema = z.object({ slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/) });
 
@@ -33,6 +34,8 @@ export type LeadBody = z.infer<typeof leadBodySchema>;
 export const serveQuerySchema = z.object({ country: z.string().regex(/^[A-Za-z]{2}$/).optional() });
 
 export const eventsBodySchema = z.object({
+  /** The `token` of the GET /serve answer these events follow. */
+  token: z.string().min(20).max(160),
   viewer: z.string().min(8).max(64).regex(/^[\w.:-]+$/),
   session: z.string().min(8).max(64).regex(/^[\w.:-]+$/),
   game: z.string().max(32),
@@ -136,7 +139,12 @@ export const acceptInviteBodySchema = z.object({ token: z.string().min(20).max(2
 // ── staff ──
 export const rejectBodySchema = z.object({ reason: requiredText(1000) }).strict();
 export const inventoryQuerySchema = z.object({ placement: placementId.default('boards') });
-export const creditBodySchema = z.object({ amountCents: z.number().int().min(1).max(10_000_00), note: requiredText(300) }).strict();
+/** `key` (optional): the caller's idempotency key. A second request with the same key for the same advertiser credits nothing. */
+export const creditBodySchema = z.object({
+  amountCents: z.number().int().min(1).max(10_000_00),
+  note: requiredText(300),
+  key: z.string().regex(/^[\w.:-]{8,80}$/).optional(),
+}).strict();
 export const createInviteBodySchema = z.object({
   company: requiredText(120),
   market: marketCode,

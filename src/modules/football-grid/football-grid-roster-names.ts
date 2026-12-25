@@ -2,10 +2,16 @@
 export interface FootballGridLocalNames { nameKa?: string; nameRu?: string; nameEl?: string; nameAr?: string }
 type Nullable = { [K in keyof FootballGridLocalNames]?: string | null };
 
-let names: ReadonlyMap<string, Nullable> = new Map();
+let names: ReadonlyMap<string, Nullable & { nameEn?: string }> = new Map();
 
-export function setFootballGridRosterNames(players: ReadonlyArray<Nullable & { id: string }>): void {
+export function setFootballGridRosterNames(players: ReadonlyArray<Nullable & { id: string; nameEn?: string }>): void {
   names = new Map(players.map((player) => [player.id, player]));
+}
+
+/** A roster footballer's name as it is written, with his other alphabets; null when the roster does not hold him. */
+export function footballGridRosterName(playerId: string): ({ name: string } & FootballGridLocalNames) | null {
+  const name = names.get(playerId)?.nameEn;
+  return name ? { name, ...footballGridLocalNames(playerId) } : null;
 }
 
 /** The roster's name first (it carries the names HQ corrected), then the match's own answer version. */

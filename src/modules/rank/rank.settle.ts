@@ -9,6 +9,8 @@ import { db, lockRankSubject, rankLayerKnown, rankLayerReady } from './rank.db.j
 import { creditRankedCoins, earnRankedCoins } from './rank.payout.js';
 import { grantItemsForRankedWinsInTx } from '../items/items.grants.js';
 import { rankRepo } from './rank.repo.js';
+import { besideTx } from '../../db/beside.js';
+import { karmaService } from '../karma/karma.service.js';
 import type { AdmittedSeat, CoinRule, RatedSide, RatedSource, SubjectKind } from './rank.types.js';
 
 /** What a settlement did, for whoever tells the players. */
@@ -124,6 +126,11 @@ async function settleInTx(tx: TransactionSql, source: RatedSource, matchId: stri
     // A season's ranked-wins item (Corner Flag, 100 wins in S3): accounts only, counted from the saved ratings.
     if (me.owner.kind === 'user' && me.side.result === 'win') await grantItemsForRankedWinsInTx(tx, me.owner.ratedId, admission.season_id);
   }
+  // Beside the rank: karma that cannot be written never holds up a result.
+  const people = table.filter((x) => x.owner.seat.kind !== 'bot' && !x.owner.seat.unrated && !gone.has(x.owner.person)).map((x) => ({ seatUserId: x.side.userId, userId: x.owner.person, forfeit: x.side.forfeit }));
+  await besideTx(tx, (sp) => karmaService.settleTx(sp, { source, matchId, gameKey: admission.game_key, endedAt: at, people }), (error) => {
+    logger.error({ err: error, source, matchId }, 'Karma could not be written; the match settled without it');
+  });
   return done(false);
 }
 

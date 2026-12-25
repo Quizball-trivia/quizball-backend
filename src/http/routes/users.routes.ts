@@ -117,6 +117,16 @@ router.get(
 );
 
 /**
+ * GET /api/v1/users/:userId/karma
+ * A player's karma colour; the score and a wait still running only to the player themselves. `karma` is null while karma is off.
+ */
+router.get(
+  '/:userId/karma',
+  validate({ params: userIdParamSchema }),
+  usersController.getKarma
+);
+
+/**
  * GET /api/v1/users/:userId/badges
  * A player's earned Season 3 badges (no progress, nothing locked) and cabinet tier.
  */

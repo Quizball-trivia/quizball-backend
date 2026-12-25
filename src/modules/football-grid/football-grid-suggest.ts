@@ -1,4 +1,4 @@
-import type { FootballGridTypeaheadPlayer } from './football-grid-typeahead.controller.js';
+import type { FootballGridTypeaheadFacts, FootballGridTypeaheadPlayer } from './football-grid-typeahead.controller.js';
 
 /** Names for the answer box: which footballers start with the typed letters, from the whole roster, never from a square. */
 export const GRID_SUGGEST_LIMIT = 6;
@@ -8,7 +8,26 @@ const LANGUAGE_FIELDS = ['nameEn', 'nameKa', 'nameRu', 'nameEl', 'nameAr'] as co
 type LanguageField = (typeof LANGUAGE_FIELDS)[number];
 const OWN_NAME: Record<string, LanguageField | undefined> = { ka: 'nameKa', ru: 'nameRu', el: 'nameEl', ar: 'nameAr' };
 
-export type GridSuggestion = { id: string; nameEn: string } & Partial<Record<LanguageField, string>>;
+/**
+ * One line of the suggestions. `twin`: another footballer of the very same name is listed beside him, so the line
+ * needs its facts to be told apart, and a tap on it has to say which of them was meant.
+ */
+export type GridSuggestion = { id: string; nameEn: string } & Partial<Record<LanguageField, string>> & FootballGridTypeaheadFacts & { twin?: true };
+
+/** Of several footballers of one name, how many get a line of their own. */
+const NAMESAKE_LINES = 3;
+const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
+
+/**
+ * Two records of one name are two footballers only when their facts say so: a different year of birth, or a
+ * different country. Anything less (one of them has neither) is taken for the same footballer listed twice.
+ */
+function distinctFootballers(a: FootballGridTypeaheadFacts | undefined, b: FootballGridTypeaheadFacts | undefined): boolean {
+  if (!a || !b) return false;
+  if (a.born !== undefined && b.born !== undefined && a.born !== b.born) return true;
+  const country = (facts: FootballGridTypeaheadFacts) => (facts.natCode ?? facts.nat)?.toLowerCase();
+  return country(a) !== undefined && country(b) !== undefined && country(a) !== country(b);
+}
 
 /** The client's own search normalization (web lib/football-grid/typeahead.ts); keep the two in step. */
 export function normalizeGridSearchText(value: string): string {
@@ -41,10 +60,11 @@ export class GridSuggestIndex {
     private readonly postings: Uint32Array[],
     /** Position in the order equally good matches are shown: the shorter English name first, then by alphabet. */
     private readonly order: Uint32Array,
+    private readonly facts: ReadonlyMap<string, FootballGridTypeaheadFacts>,
   ) {}
 
   /** Built in slices, so a roster of tens of thousands never holds up the games on this process. */
-  static async build(players: readonly FootballGridTypeaheadPlayer[]): Promise<GridSuggestIndex> {
+  static async build(players: readonly FootballGridTypeaheadPlayer[], facts: ReadonlyMap<string, FootballGridTypeaheadFacts> = NO_FACTS): Promise<GridSuggestIndex> {
     const pause = () => new Promise<void>((resolve) => { setImmediate(resolve); });
     const names: string[][] = [];
     const holders = new Map<string, number[]>();
@@ -79,7 +99,7 @@ export class GridSuggestIndex {
     const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
-    return new GridSuggestIndex(players, names, words, postings, order);
+    return new GridSuggestIndex(players, names, words, postings, order, facts);
   }
 
   private lowerBound(text: string): number {
@@ -130,17 +150,33 @@ export class GridSuggestIndex {
     }
     found.sort((a, b) => a.place - b.place || this.order[a.player] - this.order[b.player]);
     const field = OWN_NAME[locale];
-    const shown = new Set<string>();
+    /** The lines already given to each name: the same footballer listed twice stays one line. */
+    const shown = new Map<string, GridSuggestion[]>();
     const result: GridSuggestion[] = [];
-    // Two footballers of one name are one line: the text is submitted, and the square decides whom it means.
+    // Two records of one name are one line unless their facts show two footballers: then each has his own (the tap
+    // says which is meant), a few at most so one common name cannot fill the list.
     for (const { player } of found) {
       const { id, nameEn, ...names } = this.players[player];
-      const key = normalizeGridSearchText(nameEn);
-      if (shown.has(key)) continue;
-      shown.add(key);
+      // His English name is the first of his normalized names.
+      const key = this.names[player][0] ?? normalizeGridSearchText(nameEn);
+      const facts = this.facts.get(id);
+      const same = shown.get(key);
+      if (same && (same.length >= NAMESAKE_LINES || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
+      if (result.length >= limit) {
+        // The list is full: only whether a line shown has a namesake left out still matters.
+        if (same) for (const line of same) line.twin = true;
+        continue;
+      }
       const own = field && field !== 'nameEn' ? names[field] : null;
-      result.push({ id, nameEn, ...(field && own ? { [field]: own } : {}) });
-      if (result.length >= limit) break;
+      const line: GridSuggestion = { id, nameEn, ...(field && own ? { [field]: own } : {}), ...facts };
+      if (same) {
+        line.twin = true;
+        for (const other of same) other.twin = true;
+        same.push(line);
+      } else {
+        shown.set(key, [line]);
+      }
+      result.push(line);
     }
     return result;
   }

@@ -6,6 +6,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeRepo } from './store.repo.js';
 import { avatarMetadataSchema, coinPackMetadataSchema } from './store.schemas.js';
+import { OWNED_SHIRTS_PAY_COINS, picksOf, shirtsOf, type FanKitStock } from './fan-kit.js';
 import { parseGameItemMetadata } from './game-items.js';
 import { itemMetaOf } from '../items/items.meta.js';
 import { ROAD_LAUNCH_SLUGS } from '../season-road/road.definitions.js';
@@ -16,8 +17,9 @@ import type { CheckoutLocale } from './checkout-locales.js';
 
 /**
  * Season 3 real-money products (Stripe Checkout), Lineup A (owner 2026-12-01): three coin packs (type coin_pack,
- * metadata.season 3) and two bundles (type chest): the Starter Kit (once per account, a ball picked from 3) and the
- * Season Set (once per season). Cosmetics and coins only, no first-purchase bonus. Every product has a
+ * metadata.season 3) and bundles (type chest). Since 2026-12-25 the one bundle on sale is the Fan Kit, made per player
+ * (fan-kit.ts); the Starter Kit (once per account, a ball picked from 3) and the Season Set (once per season) are off
+ * sale, kept for past receipts, refunds and checkouts still open. Cosmetics and coins only, no first-purchase bonus. Every product has a
  * standard and a reduced USD price (price-tier.ts). Seeded by 20261129120050_store_coin_packs_chests_catalogue.sql.
  * What a checkout will grant is computed once (the quote), stored on the purchase row and hashed into the Stripe
  * session, and the webhook grants exactly that.
@@ -78,13 +80,18 @@ export const chestMetadataSchema = z.object({
   chestId: z.string().min(1).max(48).regex(/^[a-z0-9_-]+$/),
   coins: z.number().int().nonnegative(),
   reducedPriceCents: reducedPriceSchema,
-  /** 'account': one ever; 'season': one per account per season. A refunded one still counts (store_chest_claims). */
-  limit: z.enum(['account', 'season']).optional(),
+  /** 'account': one ever; 'season': one per season; 'club': one per favourite club (Fan Kit). A refunded one still counts (store_chest_claims). */
+  limit: z.enum(['account', 'season', 'club']).optional(),
   contents: z.array(z.object({ slug: slugSchema, quantity: z.literal(1) })).max(10),
   /** The buyer picks exactly one of these at checkout (a choice, never chance). */
   choice: z.object({ options: z.array(slugSchema).min(2).max(6) }).optional(),
   /** The Season Pass (owner 12-03): grants every Season Road item of `season`; no contents, coins or pick of its own. */
   pass: z.literal(true).optional(),
+  /**
+   * The Fan Kit (owner 12-25): what it holds is built per buyer (fan-kit.ts). Its `contents` here are only the example
+   * a signed-out visitor sees; a quote never reads them.
+   */
+  fanKit: z.literal(true).optional(),
 });
 
 export type Season3CoinPackMetadata = z.infer<typeof season3CoinPackMetadataSchema>;
@@ -103,6 +110,12 @@ export function isSeasonPassRow(product: Pick<StoreProductRow, 'type' | 'metadat
   if (product.type !== 'chest') return false;
   const parsed = chestMetadataSchema.safeParse(product.metadata);
   return parsed.success && parsed.data.pass === true;
+}
+
+export function isFanKitRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  if (product.type !== 'chest') return false;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  return parsed.success && parsed.data.fanKit === true;
 }
 
 export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
@@ -177,6 +190,8 @@ export interface RealMoneyQuote {
   totalCoins: number;
   /** Auction packs only: the packs this purchase lets its buyer host. */
   packs?: string[];
+  /** Fan Kit only: whose kit it is, and the once-only claim it uses (the buyer's club may change after the quote). */
+  kit?: { claim: string; club: string | null; country: string | null };
 }
 
 function normalizeQuote(quote: RealMoneyQuote): RealMoneyQuote {
@@ -195,6 +210,7 @@ function normalizeQuote(quote: RealMoneyQuote): RealMoneyQuote {
     totalCoins: quote.totalCoins,
     // Present only on Auction pack quotes, so every other quote (and its hash) is exactly as before.
     ...(quote.kind === 'auction_pack' ? { packs: [...(quote.packs ?? [])] } : {}),
+    ...(quote.kit ? { kit: { claim: quote.kit.claim, club: quote.kit.club, country: quote.kit.country } } : {}),
   };
 }
 
@@ -225,6 +241,7 @@ export const realMoneyQuoteSchema = z.object({
   converted: z.array(z.object({ slug: z.string(), productId: z.string().uuid(), coins: z.number().int().positive() })),
   totalCoins: z.number().int().nonnegative(),
   packs: z.array(packSlugSchema).optional(),
+  kit: z.object({ claim: z.string().regex(/^fan_kit_[a-z0-9_-]{1,56}$/), club: z.string().nullable(), country: z.string().nullable() }).optional(),
   redundantOf: z.string().uuid().optional(),
   redundantAt: z.string().optional(),
 });
@@ -238,7 +255,7 @@ export interface RealMoneyGrantResult {
   totalCoins: number;
   /** A once-only bundle paid again after another purchase was granted it: nothing granted, the charge refunded. */
   duplicateOf?: string;
-  /** Season Pass items the member held by the time the payment landed (earned meanwhile): not granted twice. */
+  /** Items the member held by the time the payment landed, not granted twice: earned meanwhile (Season Pass), or given by another Fan Kit. */
   skipped?: string[];
   /** A Season Pass paid when every item it would grant was already held: nothing granted, the charge refunded. */
   nothingLeft?: boolean;
@@ -283,18 +300,27 @@ export function parseChest(product: StoreProductRow): ChestMetadata {
   if (!parsed.success) throw invalid(product, 'bundle metadata');
   const data = parsed.data;
   if (data.pass && (data.contents.length > 0 || data.choice || data.coins !== 0 || data.limit !== 'season')) throw invalid(product, 'season pass metadata');
+  if ((data.fanKit === true) !== (data.limit === 'club') || (data.fanKit && (data.pass || data.choice))) throw invalid(product, 'fan kit metadata');
   return data;
 }
 
-/** The store_chest_claims key of a limited bundle, or null: the chest id, per season for a once-per-season one. */
+/**
+ * The store_chest_claims key of a limited bundle, or null: the chest id, per season for a once-per-season one. A Fan
+ * Kit's depends on whose it is, so it comes from the quote (`claimKeyFor`), never from the product alone.
+ */
 export function claimKeyOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): string | null {
   if (product.type !== 'chest') return null;
   const parsed = chestMetadataSchema.safeParse(product.metadata);
-  if (!parsed.success || !parsed.data.limit) return null;
+  if (!parsed.success || !parsed.data.limit || parsed.data.limit === 'club') return null;
   return parsed.data.limit === 'season' ? `${parsed.data.chestId}_s${parsed.data.season}` : parsed.data.chestId;
 }
 
-export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'account' | 'season' | null {
+/** The claim a quoted purchase uses. */
+export function claimKeyFor(product: Pick<StoreProductRow, 'type' | 'metadata'> | null, quote: Pick<RealMoneyQuote, 'kit'>): string | null {
+  return quote.kit?.claim ?? (product ? claimKeyOf(product) : null);
+}
+
+export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'account' | 'season' | 'club' | null {
   if (product.type !== 'chest') return null;
   const parsed = chestMetadataSchema.safeParse(product.metadata);
   return parsed.success ? parsed.data.limit ?? null : null;
@@ -375,6 +401,7 @@ export async function buildChestQuoteInTx(
   choice: string | null
 ): Promise<RealMoneyQuote> {
   const metadata = parseChest(product);
+  if (metadata.fanKit) throw invalid(product, 'a Fan Kit is quoted from its stock');
   const quote = baseQuote(product, 'chest', tier, metadata.coins);
   const options = metadata.choice?.options ?? [];
   if (options.length > 0) {
@@ -426,6 +453,44 @@ export async function buildChestQuoteInTx(
     } else {
       quote.items.push({ slug: row.slug, productId: row.id, type: row.type === 'avatar' ? 'avatar' : 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug, value: ownedConversionCoins(row.price_cents) });
     }
+  }
+  quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);
+  return quote;
+}
+
+/**
+ * A Fan Kit's quote: the picked version of every shirt, a celebration, a card animation and the bundle's coins. A shirt
+ * the buyer owns is left out (OWNED_SHIRTS_PAY_COINS); the celebration and the animation are ones they don't own, and
+ * pay coins only for a buyer who has every one there is.
+ */
+export function buildFanKitQuote(product: StoreProductRow, tier: PriceTier, stock: FanKitStock, choice: string | null): RealMoneyQuote {
+  const metadata = parseChest(product);
+  if (!metadata.fanKit) throw invalid(product, 'not a Fan Kit');
+  const quote = baseQuote(product, 'chest', tier, metadata.coins);
+  const { kit, owned } = stock;
+  const slugs = shirtsOf(kit, choice);
+  // The pick of a kit this buyer no longer has (their club or country changed since): the offer is read again.
+  if (!slugs) throw new AppError('What this purchase gives has changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, options: picksOf(kit) });
+  quote.choice = choice;
+  quote.kit = { claim: kit.claim, club: kit.club, country: kit.country };
+
+  const shirts = slugs.map((slug) => ({ slug, row: stock.shirts.get(slug) }));
+  const missing = shirts.filter(({ row }) => !row?.is_active).map(({ slug }) => slug);
+  if (missing.length > 0) throw unavailable(product, missing);
+  const add = (row: StoreProductRow, type: QuoteItemType, from: string, ownedPays: boolean) => {
+    const value = ownedConversionCoins(row.price_cents);
+    if (row.currency !== 'coins' || value <= 0) throw invalid(product, `price ${row.slug}`);
+    if (!owned.has(row.id)) quote.items.push({ slug: row.slug, productId: row.id, type, quantity: 1, from, value });
+    else if (ownedPays) quote.converted.push({ slug: row.slug, productId: row.id, coins: value });
+  };
+  for (const { row } of shirts) {
+    if (!isBundleJersey(row!)) throw invalid(product, `shirt ${row!.slug}`);
+    add(row!, 'avatar', 'shirt', OWNED_SHIRTS_PAY_COINS);
+  }
+  for (const row of [stock.celebration, stock.cardAnimation]) {
+    if (!row) continue;
+    if (!parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `cosmetic ${row.slug}`);
+    add(row, 'cosmetic', 'extra', true);
   }
   quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);
   return quote;

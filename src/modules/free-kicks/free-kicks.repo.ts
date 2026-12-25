@@ -114,7 +114,7 @@ export const freeKicksRepo = {
   /** Recently served question ids for this user (repeat avoidance). */
   /** In the caller's transaction: a second connection there would wait for one the others hold. */
   async getRecentQuestionIds(tx: TransactionSql, userId: string): Promise<string[]> {
-    const rows = await (tx as unknown as typeof sql)<Array<{ question_id: string }>>`
+    const rows = await exec(tx)<Array<{ question_id: string }>>`
       SELECT DISTINCT question_id
       FROM (
         SELECT question_id
@@ -143,7 +143,7 @@ export const freeKicksRepo = {
     const order = levels.length === 0
       ? sql`ORDER BY random()`
       : sql`ORDER BY coalesce(l.weight, 1) <= 0, -ln(1 - random()) / CASE WHEN l.weight > 0 THEN l.weight ELSE 1 END`;
-    return (tx as unknown as typeof sql)<QuestionWithPayload[]>`
+    return exec(tx)<QuestionWithPayload[]>`
       SELECT q.*, qp.payload
       FROM questions q
       JOIN question_payloads qp ON qp.question_id = q.id

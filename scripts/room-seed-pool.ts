@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
 import { languageGaps } from '../src/modules/room/room.languages.js';
-import { contentHash, heldElsewhere, keepsLive, loadable, ZONE_PUBLISH_LOCK } from '../src/modules/room/content-checks.js';
+import { choicesOf, contentHash, heldElsewhere, keepsLive, loadable, ZONE_PUBLISH_LOCK } from '../src/modules/room/content-checks.js';
 import { aproximadoItemSchema, ROOM_GAMES, ROOM_PACK_WANTED, type RoomGameId } from '../src/modules/room/room.types.js';
 import { FACE_TAG, OBJECT_TAG } from '../src/modules/room/games/codenames/codenames.room.js';
 import { BOARD_FACES, BOARD_SIZE, codenamesCardSchema } from '../src/modules/room/games/codenames/codenames.rules.js';
@@ -314,6 +314,8 @@ async function main(): Promise<void> {
             FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND NOT (p.item_id = ANY(${tx.array(rows.map((r) => r.item_id))}::text[]))`;
         const keptByPerson = (o: (typeof others)[number]) => (byItem.get(o.item_id) ?? []).some((c) => c.checker === 'person' && c.verdict === 'ok' && c.content_hash === contentHash(o.payload));
         const retire = others.filter((o) => !o.added_by_check && !keptByPerson(o)).map((o) => o.item_id);
+        const otherChoices = rows.filter((r) => { const was = current.get(r.item_id); return was && choicesOf(was.payload) !== choicesOf(r.payload); }).map((r) => r.item_id);
+        if (otherChoices.length) await tx`DELETE FROM room_item_crowd WHERE game = 'zone_match' AND item_id = ANY(${tx.array(otherChoices)}::text[])`;
         // Who owns a wording is settled before anything changes, with the database's own normalising: two questions of
         // the file going live with one wording, or one taking the wording of a question that stays live, would leave one
         // of them off by the order the rows come in.

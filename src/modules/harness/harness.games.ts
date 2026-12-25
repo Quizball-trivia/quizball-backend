@@ -256,3 +256,5 @@ export const gamesHub = {
 
 /** Games that play the same questions: opened once in HQ, named by the other. */
 export const SAME_AS: Readonly<Record<string, string>> = { friendly: 'ranked', 'party-quiz': 'ranked', 'free-kicks': 'ranked', 'weekend-league': 'ranked' };
+/** The new questions of the bank are written for Kick Off. The first quiz match, whose key the bank carries, only plays them too. */
+export const shownAs = (game: string): string => (game === 'ranked' ? 'zone-match' : game);

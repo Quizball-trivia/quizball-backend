@@ -6,7 +6,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
-import { GAMES, SAME_AS, type GameGroup, type GameState } from './harness.games.js';
+import { GAMES, SAME_AS, shownAs, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { qualityReader, type GameQuality } from './harness.quality.js';
@@ -258,6 +258,9 @@ export function gameMakers(game: string, parts: Pick<FlowParts, 'flow' | 'counts
 /** What the Quality Reader said is the last list of every game that has one. */
 const shelvesOf = (game: string): readonly ShelfKey[] => (GAME_SHELVES[game] ? [...GAME_SHELVES[game], 'judged'] : []);
 
+/** They have no agent of their own: they ask from the bank the agents fill for Kick Off. */
+const asksWithKickOff = (game: string): boolean => (SAME_AS[game] ?? game) === 'ranked';
+
 function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar'] }, parts: FlowParts, found: Read, now: Date): GameLine {
   const c = found.counted.get(countKey(game.key));
   const made = lastDays(c?.byDay ?? new Map(), now);
@@ -271,8 +274,8 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   return {
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
-    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
-    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
+    daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: asksWithKickOff(game.key) ? shownAs('ranked') : null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
+    status: asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
 
@@ -331,7 +334,7 @@ async function readOne(key: string, now: Date): Promise<GameLineDetail> {
   for (const shelf of shelvesOf(key)) {
     const def: ShelfDef = SHELVES[shelf];
     const { title, group, item } = shelfWords(key, shelf);
-    all.push(await shelfCache.get(`${line.sameAs ?? key}:${shelf}`, async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) })));
+    all.push(await shelfCache.get(`${SAME_AS[key] ?? key}:${shelf}`, async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) })));
   }
   const shelves = all.filter((s) => s.groups.length > 0);
   const top = shelves[0];

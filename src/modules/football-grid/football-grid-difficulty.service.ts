@@ -371,13 +371,14 @@ export const footballGridDifficultyService = {
     actor: string;
     boardIds?: readonly string[];
     basis?: 'measured' | 'predicted';
-  }): Promise<{ applied: number }> {
+  }, db: typeof sql = sql): Promise<{ applied: number; changes: Array<{ board_id: string; was: string; now: string; correct: number; answers: number }> }> {
     if (!input.actor.trim()) throw new BadRequestError('An actor is required to apply difficulty labels');
-    const rows = await sql.unsafe<Array<{ board_id: string }>>(
+    const rows = await db.unsafe<Array<{ board_id: string; was: string; now: string; correct: number; answers: number }>>(
       `UPDATE football_grid_board_difficulty d
           SET applied = d.suggested, applied_by = $1, applied_at = now()
          FROM football_grid_boards b
          JOIN football_grid_content_releases r ON r.id = b.release_id
+         JOIN football_grid_board_difficulty before ON before.board_id = b.id
         WHERE b.id = d.board_id
           -- The same boards the admin list shows: a board taken out of play keeps its row but is not relabelled.
           AND ${LIVE_BOARD_SQL}
@@ -385,9 +386,9 @@ export const footballGridDifficultyService = {
           AND d.suggested IS DISTINCT FROM COALESCE(d.applied, b.difficulty)
           AND ($2::uuid[] IS NULL OR d.board_id = ANY($2::uuid[]))
           AND ($3::text IS NULL OR d.basis = $3)
-        RETURNING d.board_id`,
+        RETURNING d.board_id, COALESCE(before.applied, b.difficulty) AS was, d.applied AS now, d.correct, d.answers`,
       [input.actor, input.boardIds ? [...input.boardIds] : null, input.basis ?? null],
     );
-    return { applied: rows.length };
+    return { applied: rows.length, changes: [...rows] };
   },
 };

@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { contentHash } from '../room/content-checks.js';
+import { choicesOf, contentHash } from '../room/content-checks.js';
 import { zoneMcqPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
 import { languageGaps } from '../room/room.languages.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
@@ -226,6 +226,7 @@ export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wordin
     const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
     if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)} WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }
     await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
+    if (choicesOf(c.payload) !== choicesOf(payload)) await tx`DELETE FROM room_item_crowd WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
     await note(c.item_id, hash);
     back.push(c.item_id);
   }

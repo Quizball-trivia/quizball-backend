@@ -256,7 +256,14 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
 
   switch (job.kind) {
     case 'plan':
-      return found.briefs.filter((b) => b.id === job.brief_id).map((b) => out(plainItem(b.id, `${count(b.count, `${b.difficulty} question`)}${b.category ? ` about ${b.category}` : ''}`, arr(obj(b.plan).angles).map(obj).map((a) => str(a.subtopic))), said('Planned', 'plain'), 'ranked'));
+      return found.briefs.filter((b) => b.id === job.brief_id).map((b) => {
+        const plan = obj(b.plan); const [repeats, obvious] = [Number(plan.repeats) || 0, Number(plan.obvious) || 0];
+        // Facts since 25 December 2026, topics before.
+        const lines = arr(plan.facts).length ? arr(plan.facts).map(obj).map((f) => `${str(f.ask)} → ${str(f.answer)}`) : arr(plan.angles).map(obj).map((a) => str(a.subtopic));
+        const left = [repeats && `${repeats} asked already`, obvious && `${obvious} too obvious`].filter(Boolean).join(', ');
+        return out(plainItem(b.id, `${count(b.count, `${b.difficulty} question`)}${b.category ? ` about ${b.category}` : ''}`, lines),
+          { ...(plan.nothing_new === true ? said('Nothing new found, nothing written', 'warn') : said('Planned', 'plain')), why: left && `Dropped before writing: ${left}.` }, 'ranked');
+      });
     case 'make':
       if (job.item_id) return about(said('Fixed and sent back to the checkers', 'plain'));
       return found.items.filter((i) => i.brief_id && i.brief_id === job.brief_id).map((i) => { const q = questionItem(i); return out(q.item, STAGE[i.stage] ?? said('The checkers are on it', 'plain'), 'ranked', q.shelf); });

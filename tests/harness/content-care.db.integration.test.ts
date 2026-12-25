@@ -1080,6 +1080,24 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await isOn('live-1')).toBe(true);
   });
 
+  it('keeps what Codex said against a live question when a second Claude finds it right', async () => {
+    const [{ payload }] = await db.sql<Array<{ payload: Record<string, unknown> }>>`SELECT payload FROM room_pool WHERE item_id = 'live-1'`;
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note) VALUES ('zone_match', 'live-1', 'codex', 'gpt-6.3-astra', ${contentHash(payload)}, 'other_answer', 'web', 'Lyra won it')
+      ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = EXCLUDED.verdict, note = EXCLUDED.note`;
+    const said = () => db.sql`SELECT model, verdict, note FROM content_checks WHERE item_id = 'live-1' AND checker = 'codex'`;
+    await contentCare.runDue();
+    const real = model;
+    model = (checker) => (checker === 'codex' ? 'claude-sonnet-5-6' : 'claude-opus-5-6');
+    try { await answer(() => undefined); await contentCare.runDue(); } finally { model = real; }
+    expect(await last()).toMatchObject({ status: 'done', result: expect.objectContaining({ secondLook: 1 }) });
+    expect(await said()).toMatchObject([{ model: 'gpt-6.3-astra', verdict: 'other_answer', note: 'Lyra won it' }]);
+    // Codex itself may change its mind.
+    await contentCare.runDue();
+    await answer(() => undefined);
+    await contentCare.runDue();
+    expect(await said()).toMatchObject([{ verdict: 'ok' }]);
+  });
+
   it('changes nothing when both checkers ran on one model', async () => {
     await contentCare.runDue();
     const real = model;

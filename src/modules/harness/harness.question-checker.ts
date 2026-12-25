@@ -314,6 +314,10 @@ async function settle(round: Round): Promise<void> {
             how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = now(), review_run = NULL`;
       }
     };
+    // A second Claude in Codex's place takes nothing off, brings nothing back, and does not take back what Codex said.
+    const standing = standsIn(answers);
+    const against = new Set(standing ? (await tx<Array<{ key: string }>>`SELECT item_id || content_hash AS key FROM content_checks
+      WHERE game = ${GAME} AND checker = 'codex' AND verdict NOT IN ('ok', 'unsure') AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key) : []);
     // Too few ordinary questions to tell a checker gone wrong from wrong questions: nothing goes off this round.
     const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
     for (const a of live) {
@@ -321,10 +325,13 @@ async function settle(round: Round): Promise<void> {
       // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same.
       if (!r) { await noteTurn(tx, a.id, a.seen!, null); continue; }
       const { doubts } = (await tx<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${a.id}::uuid`)[0] ?? { doubts: 0 };
-      if (r.outcome === 'switchedOff' && (left === 0 || !enough || standsIn(answers))) r.outcome = 'secondLook';
+      const held = against.has(a.id + a.hash);
+      if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';
       const doubt = r.outcome === 'secondLook' && r.judged.some((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
-      await noteTurn(tx, a.id, a.seen!, doubt ? Math.min(doubts + 1, 100) : 0);
-      await keep(a, r.judged);
+      // Left below the number that hands it to a person: Codex is asked first when it is back.
+      const next = !standing ? (doubt ? Math.min(doubts + 1, 100) : 0) : doubt ? Math.max(doubts, Math.min(doubts + 1, DOUBTS - 1)) : held ? doubts : 0;
+      await noteTurn(tx, a.id, a.seen!, next);
+      await keep(a, held ? r.judged.filter((j) => j.checker !== 'codex') : r.judged);
       if (r.outcome !== 'switchedOff') continue;
       let where: Awaited<ReturnType<typeof takeOff>> | 'refused' = 'refused';
       // One the database will not let go of must not cost the round: a person sees to it.
@@ -334,9 +341,10 @@ async function settle(round: Round): Promise<void> {
       if (where === 'page') pages += 1;
       if (where !== 'gone') await noteTurn(tx, a.id, a.seen!, DOUBTS);
     }
-    // The repaired ones: back when both agree with the new text. One a checker left out is asked again.
+    // The repaired ones: back when both agree with the new text. One a checker left out is asked again, and so is every
+    // one a second Claude answered: a Claude wrote the new text.
     let repaired = 0, stayOff = 0;
-    for (const a of round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
+    for (const a of standing ? [] : round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
       const j = judged(a);
       let now: Awaited<ReturnType<typeof decideRepair>> = 'gone';
       try { now = await t.savepoint((s) => decideRepair(s as unknown as Db, a.repair!, a.hash, j, round.id)); } catch (err) {

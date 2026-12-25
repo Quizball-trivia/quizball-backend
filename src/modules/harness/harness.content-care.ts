@@ -729,7 +729,10 @@ async function settle(round: Round): Promise<void> {
     if (results.filter((r) => !r.asked.candidate && !r.asked.doubted).length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
-    if (standsIn(answers)) for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
+    // A second Claude neither takes a live question off nor takes back what Codex said against it.
+    const standing = standsIn(answers);
+    const heldAgainst = (id: string) => now.get(id)!.some((b) => b.checker === 'codex' && objects(b.verdict));
+    if (standing) for (const r of results) if (r.outcome === 'switchedOff' || (r.outcome === 'confirmed' && heldAgainst(r.asked.id))) r.outcome = 'secondLook';
     // Before anything goes live: every record of this version, read under the publish lock (a blind re-check or an
     // objection loaded while the round was out counts), judged by the one rule the pool load and HQ use.
     const lets = async (asked: Asked) => {
@@ -760,6 +763,7 @@ async function settle(round: Round): Promise<void> {
         // check, so it comes back as a new version.
         // "Could not confirm it" does not take back what the same checker found last time.
         if (j.verdict === 'unsure' && now.get(r.asked.id)!.some((b) => b.checker === j.checker && objects(b.verdict))) continue;
+        if (standing && j.checker === 'codex' && heldAgainst(r.asked.id)) continue;
         await tx`
           INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
           SELECT ${GAME}, ${r.asked.id}, ${j.checker}, ${j.model}, ${r.asked.hash}, ${j.verdict}, ${j.how}, ${j.note}, ${j.url}, cr.created_at,

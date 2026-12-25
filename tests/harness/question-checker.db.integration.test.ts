@@ -169,6 +169,25 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {
+    const watched = async (id: string) => (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]?.doubts;
+    const said = () => db.sql`SELECT model, verdict FROM content_checks WHERE game = 'bank' AND item_id = ${ids[1]!} AND checker = 'codex'`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((checker, q) => (q.id === ids[1] && checker === 'codex' ? { verdict: 'ambiguous', note: 'two clubs fit' } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await watched(ids[1]!)).toBe(1);
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      for (let n = 0; n < 4; n += 1) {
+        await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+        await questionChecker.runDue(MIDNIGHT);
+      }
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect([await watched(ids[0]!), await watched(ids[1]!)]).toEqual([2, 1]);
+    expect(await said()).toMatchObject([{ model: 'gpt-6.3-astra', verdict: 'ambiguous' }]);
+    expect((await questionChecker.status()).doubts).toEqual([]);
+  });
+
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {
     const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[0]!}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
@@ -373,6 +392,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       // Not repaired a second time while it stays off.
       await questionChecker.runDue(MIDNIGHT);
       expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status = 'queued'`).toHaveLength(0);
+    });
+
+    it('waits for Codex with a new text: two Claudes neither bring it back nor turn it down', async () => {
+      await repaired(2, (id) => fix(id));
+      const proposed = { [ids[0]!]: 'proposed', [ids[1]!]: 'proposed' };
+      codexModel = 'claude-sonnet-5-5';
+      try { await answer((_c, q) => (q.id === ids[1] ? { verdict: 'ambiguous', note: 'two clubs' } : undefined)); await questionChecker.runDue(MIDNIGHT); } finally { codexModel = 'gpt-6.3-astra'; }
+      expect(await last()).toMatchObject({ status: 'done', result: { repaired: 0, stayOff: 0 } });
+      expect(await states()).toEqual(proposed);
+      // The next round carries them again.
+      expect((await round())!.asked.filter((a) => 'repair' in a)).toHaveLength(2);
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'back', [ids[1]!]: 'back' });
     });
 
     it('leaves alone what a person put back or changed meanwhile', async () => {

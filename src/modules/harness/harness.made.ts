@@ -26,9 +26,11 @@ export interface MadeView {
   counts: Record<'all' | MadeState, number>;
   /** What is at each step this minute, whatever day it was written. */
   line: Record<StepKey, number>;
-  /** The day's questions that went out, by the checker that threw them out. `rule`: by our own program. */
-  /** `person`: a team member threw it out. `rule`: our own code, a repeat or broken. */
-  out: Array<{ by: 'facts' | 'quality' | 'languages' | 'person' | 'rule'; n: number }>;
+  /**
+   * The day's questions that went out, by the checker that threw them out. `person`: a team member. `rule`: our own
+   * program, a repeat or broken. `nobody`: a step never brought an answer.
+   */
+  out: Array<{ by: 'facts' | 'quality' | 'languages' | 'person' | 'rule' | 'nobody'; n: number }>;
   /** The last two weeks, newest first. */
   days: Array<{ day: string; n: number; live: number; out: number }>;
   games: Array<{ key: string; name: string; n: number; live: number }>;
@@ -247,7 +249,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
              AND item_version = (SELECT max(item_version) FROM harness.verdicts WHERE item_id = i.id)
            ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
        WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1
-      UNION ALL SELECT CASE WHEN state = 'undone' OR said ? 'person' OR reason LIKE '% called it bad' THEN 'person' WHEN said ? 'silent' THEN NULL WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
+      UNION ALL SELECT CASE WHEN state = 'undone' OR said ? 'person' OR reason LIKE '% called it bad' THEN 'person' WHEN said ? 'silent' THEN 'nobody' WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
         FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to} AND state IN ('refused', 'dropped', 'undone') GROUP BY 1`,
     () => sql<MadeView['days']>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (
@@ -259,7 +261,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE state = 'published'), count(*) FILTER (WHERE state IN ('refused', 'dropped', 'undone')) FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${since} GROUP BY 1
       ) d GROUP BY 1 ORDER BY 1 DESC`,
   ], 2);
-  const by = { fact: 'facts', quality: 'quality', locale: 'languages', person: 'person' } as const;
+  const by = { fact: 'facts', quality: 'quality', locale: 'languages', person: 'person', nobody: 'nobody' } as const;
   const threw = new Map<MadeView['out'][number]['by'], number>();
   for (const o of out) { const who = by[o.by as keyof typeof by] ?? 'rule'; threw.set(who, (threw.get(who) ?? 0) + o.n); }
   return { line: lineOf(line), out: [...threw].map(([who, n]) => ({ by: who, n })).sort((a, b) => b.n - a.n), days: [...days] };

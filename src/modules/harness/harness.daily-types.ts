@@ -25,8 +25,8 @@ const FROM_HOUR = 6;
 /** What came to nothing for no fault of its own may be tried again after this, but not for ever: each try is paid for. */
 const REST_DAYS = 7;
 const MOST_DROPS = 2;
-/** A reading no other model was free for in this long is given to any. */
-const NO_READER_HOURS = 12;
+/** A reading no other model was free for in this long is given to any: longer than one maker's models are usually out. */
+const NO_READER_HOURS = 36;
 const LOCK = 'harness_daily_types';
 const OPEN = [...STEPS, 'ready'];
 const ON_THE_LINE = [...OPEN, 'published'];
@@ -94,14 +94,14 @@ async function beforeOf(db: Db, where: ReturnType<Db>): Promise<Before[]> {
 /** Tbilisi's date and hour now. */
 const clock = (now: Date) => ({ day: now.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' }), hour: Number(now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Tbilisi', hour: '2-digit' })) });
 /**
- * A draft that waits and that the line has not said no to as it reads now. One the line has never seen and that somebody
- * touched after it was written, or that players have had, was taken out by a person: it is not the line's to put back.
+ * A draft that waits and that the line has not said no to as it reads now. One that players have had, or that the line
+ * has never seen and somebody touched after it was written, was taken out by a person: it is not the line's to put back.
  * (Of `questions q`, its payload `p` and category `c`.)
  */
 const waits = (db: Db, home: ReadonlyMap<TypeKind, readonly string[]>) => db`
   q.status = 'draft' AND q.visibility = 'public' AND q.ranked_eligible AND (q.type = ANY(${[...home.keys()]}::text[]) OR ${drawn(db)})
   AND (q.updated_at < q.created_at + interval '1 hour' OR EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id))
-  AND NOT EXISTS (SELECT 1 FROM daily_challenge_served_questions s WHERE s.question_id = q.id AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id))
+  AND NOT EXISTS (SELECT 1 FROM daily_challenge_served_questions s WHERE s.question_id = q.id)
   AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id AND (t.state = ANY(${ON_THE_LINE}::text[])
         OR (NOT (t.state = 'dropped' AND t.updated_at < now() - make_interval(days => ${REST_DAYS})
                  AND (SELECT count(*) FROM harness.type_drafts o WHERE o.question_id = q.id AND o.state = 'dropped') < ${MOST_DROPS})
@@ -119,13 +119,19 @@ async function needs(db: Db, home: ReadonlyMap<TypeKind, readonly string[]>): Pr
   return KINDS.map((kind) => ({ kind, plays: plays.get(TYPE_KINDS[kind].daily) ?? 0, live: stock.get(kind) ?? 0, waiting: waiting.get(kind) ?? 0 }));
 }
 
-interface Waiting extends Stored { id: string; earlier: Array<{ state: string; words: string; before: Stored; after: J | null }> | null }
+interface Waiting extends Stored { id: string; earlier: Array<{ state: string; words: string; before: Stored; after: J | null; touched: boolean }> | null }
 /** Pure: whether the line has had its last word on a question as it reads now: it said no to these words, as they came or as they left, or came to nothing with all of it often enough. */
 function known(draft: TypeDraft, rows: Waiting['earlier']): boolean {
   const [words, whole] = [wordsOf(draft), wholeOf(draft)];
   const said = (rows ?? []).filter((e) => e.state !== 'dropped');
   return said.some((e) => e.words === words || (e.after && wordsOf({ kind: draft.kind, prompt: e.after.prompt, payload: e.after.payload }) === words))
     || (rows ?? []).filter((e) => e.state === 'dropped' && wholeOf(e.before) === whole).length >= MOST_DROPS;
+}
+
+/** Pure: it came to nothing, and since then somebody had it in their hands and changed none of it: put in and taken out again, so the line keeps off. */
+function byHand(draft: TypeDraft, rows: Waiting['earlier']): boolean {
+  const whole = wholeOf(draft);
+  return (rows ?? []).some((e) => e.state === 'dropped' && e.touched && wholeOf(e.before) === whole);
 }
 
 async function takeKind(tx: Db, kind: TypeKind, want: number, home: ReadonlyMap<TypeKind, readonly string[]>, before: Before[]): Promise<{ taken: number; stopped: number }> {
@@ -136,7 +142,7 @@ async function takeKind(tx: Db, kind: TypeKind, want: number, home: ReadonlyMap<
   for (let round = 0; taken < want && round < 6; round += 1) {
     const rows = await tx<Waiting[]>`
       SELECT q.id, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload,
-             (SELECT jsonb_agg(jsonb_build_object('state', t.state, 'words', t.words, 'before', t.before, 'after', t.after)) FROM harness.type_drafts t WHERE t.question_id = q.id) AS earlier
+             (SELECT jsonb_agg(jsonb_build_object('state', t.state, 'words', t.words, 'before', t.before, 'after', t.after, 'touched', greatest(q.updated_at, p.updated_at) > t.seen_at)) FROM harness.type_drafts t WHERE t.question_id = q.id) AS earlier
         FROM questions q JOIN question_payloads p ON p.question_id = q.id JOIN categories c ON c.id = q.category_id
        WHERE q.type = ${kind} AND q.id <> ALL(${looked}::uuid[]) AND ${waits(tx, home)} ORDER BY q.created_at DESC, q.id LIMIT ${(want - taken) * 2 + 5}`;
     if (rows.length === 0) break;
@@ -146,6 +152,7 @@ async function takeKind(tx: Db, kind: TypeKind, want: number, home: ReadonlyMap<
       const draft: TypeDraft = { kind, difficulty: stored.difficulty, prompt: stored.prompt, payload: stored.payload };
       // Something else about it changed: it says the same, so the earlier word on it stands.
       if (known(draft, earlier)) { await tx`UPDATE harness.type_drafts SET seen_at = now() WHERE question_id = ${id}`; continue; }
+      if (byHand(draft, earlier)) { await tx`UPDATE harness.type_drafts SET state = 'undone', undone_by = 'by hand', seen_at = now(), updated_at = now() WHERE question_id = ${id} AND state = 'dropped'`; continue; }
       const clean = cleaned(draft);
       const me = asBefore(id, clean);
       const twin = before.find((b) => b.id !== id && sameQuestion(b, me));
@@ -352,10 +359,11 @@ export const dailyTypes = {
   /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. */
   async give(): Promise<number> {
     return (await alone(async (tx) => {
-      // It counts as an answer that did not come, and any model may read it then.
+      // It counts as an answer that did not come, and any model may read it then. (Only one the agents did ask for and
+      // had no account for: one that lay here while they were paused has not waited for a reader.)
       await tx`
         WITH stuck AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`No other model was free to read it within ${NO_READER_HOURS} hours`}
-                        WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
+                        WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
         UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
       const rows = await tx<Array<Row & { waited: boolean }>>`
         SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) ORDER BY created_at, id FOR UPDATE`;

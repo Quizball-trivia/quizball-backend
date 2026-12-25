@@ -319,6 +319,18 @@ describe('twelve languages', () => {
     expect(accepted).toEqual(expect.arrayContaining(['ვექსო ლუნარდი', 'ლუნარდი', p.display_answer.en]));
     expect(accepted.filter((a) => a.includes('მთვარიანი'))).toEqual([]);
   });
+  it('a name put right in one language stays an answer as the others write it', () => {
+    const whole = inEvery(career()); const p = whole.payload as J;
+    const same = { ...whole, ...R.withTexts(whole, { name: { ...p.display_answer, tr: p.display_answer.en } }) };
+    const surname = String(p.display_answer.en).split(' ').pop()!;
+    const { draft } = R.corrected({ ...same, payload: { ...(same.payload as J), accepted_answers: [...(same.payload as J).accepted_answers, surname] } }, [{ key: 'name', lang: 'tr', text: 'Veksi Lunardı' }]);
+    expect((draft.payload as J).accepted_answers).toEqual(expect.arrayContaining([p.display_answer.en, surname, 'Veksi Lunardı']));
+  });
+  it('a correction of what the reader was not shown is read again', () => {
+    const whole = inEvery(statement());
+    expect(R.corrected(whole, [{ key: 'q', lang: 'ru', text: 'Другое' }], [['q', 'ka']])).toMatchObject({ fixed: [], unread: true });
+    expect(R.corrected(whole, [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }], [['q', 'ka']])).toMatchObject({ fixed: [['q', 'ka']], unread: false });
+  });
   it('takes the reader’s corrections, but never of the English or of a text there is not', () => {
     const whole = inEvery(statement());
     const { draft, fixed, unread } = R.corrected(whole, [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }, { key: 'q', lang: 'en', text: 'No' }, { key: 'zz', lang: 'ka', text: 'x' }]);

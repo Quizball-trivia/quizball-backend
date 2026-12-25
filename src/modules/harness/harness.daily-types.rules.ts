@@ -732,33 +732,35 @@ export const allTexts = (d: TypeDraft): Record<string, Text> => Object.fromEntri
 
 /**
  * Pure: the question with the reader's corrections. `unread`: one names a text or a language the question does not have,
- * or brings no words, so what the reader found is not known. One for what he was not asked about is left out.
+ * or brings no words, so what the reader found is not known. One for what he was not shown is left out; were there only
+ * such ones, he read something else than he was asked to.
  */
 export function corrected(d: TypeDraft, fixes: unknown, asked?: Fixed['texts'] | null): { draft: TypeDraft; fixed: Fixed['texts']; unread: boolean } {
   const known = new Map(ownTexts(d).map((s) => [s.key, s]));
   const out: Record<string, Text> = {};
   const fixed = new Map<string, [string, string]>();
-  const wrong: string[] = [];
-  let unread = false;
+  const wrong: Array<{ lang: string; text: string }> = [];
+  let [unread, beside] = [false, false];
   for (const f of arr(fixes).map(obj)) {
     const s = known.get(String(f.key).trim().toLowerCase());
     const lang = String(f.lang).trim().toLowerCase().split(/[-_]/)[0]!;
     const words = typeof f.text === 'string' ? f.text.replace(/\s+/g, ' ').trim() : '';
     if (!s || !OTHERS.includes(lang) || !words) { unread = true; continue; }
-    if (s.text[lang] === words || (asked && !asked.some(([k, l]) => k === s.key && l === lang))) continue;
-    if (s.text[lang]) wrong.push(s.text[lang]!);
+    if (s.text[lang] === words) continue;
+    if (asked && !asked.some(([k, l]) => k === s.key && l === lang)) { beside = true; continue; }
+    if (s.text[lang]) wrong.push({ lang, text: s.text[lang]! });
     out[s.key] = { ...out[s.key], [lang]: words };
     fixed.set(`${s.key} ${lang}`, [s.key, lang]);
   }
-  return { draft: { ...d, ...withTexts(withoutNames(d, wrong), out) }, fixed: [...fixed.values()], unread };
+  return { draft: { ...d, ...withTexts(withoutNames(d, wrong), out) }, fixed: [...fixed.values()], unread: unread || (beside && fixed.size === 0) };
 }
 /** Pure: a name a reader has put right is no answer any more, unless another language writes it just so. */
-function withoutNames(d: TypeDraft, wrong: readonly string[]): TypeDraft {
+function withoutNames(d: TypeDraft, wrong: ReadonlyArray<{ lang: string; text: string }>): TypeDraft {
   if (wrong.length === 0) return d;
   const left = (accepted: unknown, display: unknown): string[] => {
-    const shown = Object.values(textOf(display));
-    const gone = new Set(wrong.flatMap((w) => (shown.includes(w) ? [w, lastWord(w)] : [])).map((w) => w.toLowerCase()));
-    const kept = new Set(shown.filter((x) => !wrong.includes(x!)).flatMap((x) => [x!, lastWord(x!)]).map((x) => x.toLowerCase()));
+    const shown = Object.entries(textOf(display)).map(([lang, text]) => ({ text: text!, out: wrong.some((w) => w.lang === lang && w.text === text) }));
+    const names = (out: boolean) => new Set(shown.filter((x) => x.out === out).flatMap((x) => [x.text, lastWord(x.text)]).map((x) => x.toLowerCase()));
+    const [gone, kept] = [names(true), names(false)];
     return list(accepted).filter((a) => !gone.has(a.trim().toLowerCase()) || kept.has(a.trim().toLowerCase()));
   };
   const p = obj(d.payload);
@@ -843,12 +845,12 @@ export function askFor(q: OnItsWay): J {
 const differsOf = (said: J): Differs => ({ ...NOTHING, ...(obj(said.differs) as Partial<Differs>) });
 
 /** Pure: where a question goes with the answer of its step, or without one. Everything that lets a question on is in here. */
-export function moved(q: OnItsWay, answer: J | null): Move {
+export function moved(q: OnItsWay, answer: J | null, why = 'No answer came'): Move {
   const { draft } = q;
   const stay = { draft, said: q.said, tries: q.tries, lost: q.lost };
   if (!answer) {
     const lost = q.lost + 1;
-    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...q.said, ended: q.step, silent: true }, lost, reason: `No answer came in the step “${q.step}”, ${ASKED.lost} times` };
+    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...q.said, ended: q.step, silent: true }, lost, reason: `${why} in the step “${q.step}”, ${ASKED.lost} times` };
   }
   const { anyone: _, ...before } = q.said;
   const said: J = { ...before, [q.step]: answer };
@@ -890,7 +892,7 @@ export function moved(q: OnItsWay, answer: J | null): Move {
       if (cannot) return no(`It does not work in every language: ${cannot.slice(0, 300)}`);
       const { draft: next, fixed, unread } = corrected(draft, answer.fixes, fixedOf(q.said)?.texts);
       // A correction nobody can place is no "all is well": it is read again.
-      if (unread) return moved(q, null);
+      if (unread) return moved(q, null, 'What the reader put right could not be read');
       const wrote = fixed.length ? { wrote: plus(q.said.wrote, answer.model) } : {};
       if (languageFaults(next).length === 0) {
         if (fixed.length === 0) return on('ready', { fixed: null });

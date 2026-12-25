@@ -229,13 +229,17 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await question(id)).prompt.ka).toBe('მთვარის თასი 2041');
   });
 
-  it('gives a corrected question to any model when no other one was free for half a day', async () => {
+  it('gives a corrected question to any model when no other one was free for a day and a half', async () => {
     const id = await add(statement());
     for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work((step) => (step === 'read' ? { fixes: [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }] } : undefined)); }
     await dailyTypes.runDue(late());
-    const waits = () => s()<J[]>`SELECT id, status, input -> 'wrote' AS wrote FROM harness.jobs WHERE kind = 'types_read' ORDER BY created_at DESC LIMIT 1`;
+    const waits = () => s()<J[]>`SELECT id, status, input -> 'wrote' AS wrote FROM harness.jobs WHERE kind = 'types_read' AND status = 'queued'`;
     expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: ['model-read'] });
-    await s()`UPDATE harness.jobs SET created_at = now() - interval '13 hours' WHERE status = 'queued'`;
+    // The agents were paused all that time: nobody has looked for a reader yet.
+    await s()`UPDATE harness.jobs SET created_at = now() - interval '37 hours' WHERE status = 'queued'`;
+    await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: ['model-read'] });
+    await s()`UPDATE harness.jobs SET error = 'waiting for an account: codex-1: used up' WHERE status = 'queued'`;
     await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
     expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: [] });
     await through();
@@ -249,6 +253,20 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id) VALUES (${u!.id}, ${played})`;
     await through();
     expect([await line(touched), await line(played), (await line(plain)).state]).toEqual([undefined, undefined, 'published']);
+    await s()`DELETE FROM users WHERE id = ${u!.id}`;
+  });
+
+  it('leaves alone what a person put in the game and took out again after the line had let go of it', async () => {
+    const [inPlay, unseen, plain] = [await add(statement(), { age: 5 }), await add(clues(), { age: 5 }), await add(career(), { age: 5, category: HOME })];
+    await through(() => null);
+    const [u] = await s()<J[]>`INSERT INTO users (nickname) VALUES ('Moon player') RETURNING id`;
+    for (const id of [inPlay, unseen]) for (const status of ['published', 'draft']) await s()`UPDATE questions SET status = ${status}, updated_at = now() + interval '1 second' WHERE id = ${id}`;
+    await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id) VALUES (${u!.id}, ${inPlay})`;
+    await s()`UPDATE harness.type_drafts SET updated_at = now() - interval '8 days'`;
+    await through(undefined, late(9));
+    expect([(await line(inPlay)).state, (await line(plain)).state]).toEqual(['dropped', 'published']);
+    expect(await line(unseen)).toMatchObject({ state: 'undone', undone_by: 'by hand' });
+    expect([(await question(inPlay)).status, (await question(unseen)).status]).toEqual(['draft', 'draft']);
     await s()`DELETE FROM users WHERE id = ${u!.id}`;
   });
 

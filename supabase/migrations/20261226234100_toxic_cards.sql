@@ -7,7 +7,7 @@
 -- 3. The Fan Kit costs $2.99 ($1.99) until the end of 7 January 2027 in Tbilisi, then $4.99 ($2.99) as before.
 --
 -- Every item says `"pack":"toxic_cards"`: the Fan Kit never draws one.
--- Rollback: supabase/rollbacks/20261226230100_toxic_cards_rollback.sql
+-- Rollback: supabase/rollbacks/20261226234100_toxic_cards_rollback.sql
 DO $$
 DECLARE
   missing text;

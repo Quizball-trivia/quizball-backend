@@ -3,6 +3,7 @@ import { draftItem, wordOn, type DraftRow, type Step } from './harness.daily-typ
 import { goalItem, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
 import { dayText, issueText, kickoffItem, questionLines, questionTitle, roundItem, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { SAME_AS } from './harness.games.js';
+import { BEAT_NAMES, type Beat } from './harness.transfer-scout.rules.js';
 
 // What an agent's job is in plain words: what it made, how many, what it is on now, and each thing it made as a person
 // reads it (HQ → Content → Agents). Pure; harness.agent-work.ts reads the database.
@@ -53,6 +54,8 @@ export const WORK: Readonly<Record<string, Work>> = {
   goal_draw: { sort: 'write', unit: ['goal drawn', 'goals drawn'], field: 'done' },
   goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
   goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
+  transfer_news: { sort: 'check', unit: ['transfer read', 'transfers read'], field: 'found' },
+  transfer_played: { sort: 'check', unit: ['footballer looked up', 'footballers looked up'], field: 'answered' },
   round_localize: { sort: 'translate', unit: ['puzzle translated', 'puzzles translated'] },
   // Not kinds of their own (`workKind`): a make job for a question that exists fixes it, and the Answer Tester's work has two steps.
   rewrite: { sort: 'write', unit: ['question fixed', 'questions fixed'] },
@@ -114,6 +117,8 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_draw': return 'Drawing a famous goal from its clip';
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
+    case 'transfer_news': return `Reading transfer news${line && BEAT_NAMES[line as Beat] ? `: ${BEAT_NAMES[line as Beat]}` : ''}`;
+    case 'transfer_played': return `Looking whether ${many('footballer')} played for the new club`;
     case 'answer_hunt': return line === 'check' ? 'Checking the answers a game refused' : `Answering ${many('question')} to see which right answers a game refuses`;
     default: return 'Working';
   }
@@ -166,6 +171,7 @@ const DRAWN: Readonly<Record<GoalStep, Record<ReturnType<typeof goalWord>, Said>
   check: { passed: said('Matches the clip', 'good'), out: said('Does not match the clip', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Compared again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
   facts: { passed: said('Passed', 'good'), out: said('Told wrong', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain'), ...NOTHING_YET },
 };
+const PLAYED: Readonly<Record<string, Said>> = { yes: said('Has played for the new club', 'good'), no: said('Has not played yet', 'plain'), unsure: said('Not sure', 'plain') };
 const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
 
 const plainItem = (id: string, title: string, lines: string[] = [], tags: string[] = []): ShelfItem =>
@@ -204,9 +210,11 @@ export interface Found {
   hunts: Array<{ id: string; answers: unknown; refused: unknown; checked: unknown }>;
   drafts: Array<DraftRow & { job_id: string | null }>;
   goals: GoalLine[];
+  /** What a round of the Transfer Scout brought, by its job. */
+  transfers: Array<{ job_id: string; moves: unknown; men: unknown }>;
   read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
 }
-export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], read: [] };
+export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], transfers: [], read: [] };
 
 export function questionItem(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'> {
   const live = r.stage === 'live' && r.question_id !== null;
@@ -256,7 +264,14 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
 
   switch (job.kind) {
     case 'plan':
-      return found.briefs.filter((b) => b.id === job.brief_id).map((b) => out(plainItem(b.id, `${count(b.count, `${b.difficulty} question`)}${b.category ? ` about ${b.category}` : ''}`, arr(obj(b.plan).angles).map(obj).map((a) => str(a.subtopic))), said('Planned', 'plain'), 'ranked'));
+      return found.briefs.filter((b) => b.id === job.brief_id).map((b) => {
+        const plan = obj(b.plan); const [repeats, obvious] = [Number(plan.repeats) || 0, Number(plan.obvious) || 0];
+        // Facts since 25 December 2026, topics before.
+        const lines = arr(plan.facts).length ? arr(plan.facts).map(obj).map((f) => `${str(f.ask)} → ${str(f.answer)}`) : arr(plan.angles).map(obj).map((a) => str(a.subtopic));
+        const left = [repeats && `${repeats} asked already`, obvious && `${obvious} too obvious`].filter(Boolean).join(', ');
+        return out(plainItem(b.id, `${count(b.count, `${b.difficulty} question`)}${b.category ? ` about ${b.category}` : ''}`, lines),
+          { ...(plan.nothing_new === true ? said('Nothing new found, nothing written', 'warn') : said('Planned', 'plain')), why: left && `Dropped before writing: ${left}.` }, 'ranked');
+      });
     case 'make':
       if (job.item_id) return about(said('Fixed and sent back to the checkers', 'plain'));
       return found.items.filter((i) => i.brief_id && i.brief_id === job.brief_id).map((i) => { const q = questionItem(i); return out(q.item, STAGE[i.stage] ?? said('The checkers are on it', 'plain'), 'ranked', q.shelf); });
@@ -344,6 +359,12 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
         return out(goalItem(g), { ...DRAWN[step][word], why: ['out', 'clip', 'none'].includes(word) ? g.reason : why }, 'guess-the-goal', 'goals');
       });
     }
+    case 'transfer_news':
+      return arr(found.transfers.find((t) => t.job_id === job.id)?.moves).map(obj).map((m, i) =>
+        out({ ...plainItem(String(i), `${str(m.name)}: ${str(m.from) || '?'} → ${str(m.to)}`, [arr(m.sites).map(str).join(', ')]), sources: arr(m.pages).map(str) }, m.confirmed === true ? said('Confirmed', 'good') : said('One site so far', 'warn'), null));
+    case 'transfer_played':
+      return arr(found.transfers.find((t) => t.job_id === job.id)?.men).map(obj).map((m, i) =>
+        out({ ...plainItem(String(i), `${str(m.name)}: has he played for ${str(m.to)}?`, [str(m.match)]), sources: str(m.url) ? [str(m.url)] : [] }, PLAYED[str(m.played)] ?? said('Not sure', 'plain'), null));
     case 'answer_hunt': {
       const hunt = found.hunts.find((h) => h.id === str(input.hunt));
       const refused = arr(hunt?.refused).map(obj);

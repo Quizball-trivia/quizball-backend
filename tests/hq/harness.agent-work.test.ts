@@ -70,6 +70,12 @@ describe('its latest work, readable', () => {
     expect(o).toMatchObject({ game: 'ranked', shelf: null, verdict: 'Thrown out', tone: 'bad', why: 'No page says so', item: { title: 'Which moon is green?', tags: ['hard', 'Moons'], lines: [{ text: 'Zorb', mark: 'right' }, { text: 'Blip', mark: 'wrong' }] } });
   });
 
+  it('shows the planned facts, and what was dropped before anybody wrote it', () => {
+    const plan = (p: object) => outputsOf(job({ kind: 'plan', brief_id: 'b1' }), { ...NOTHING, briefs: [{ id: 'b1', difficulty: 'easy', count: 2, plan: p, category: 'Moon League' }] })[0]!;
+    expect(plan({ facts: [{ ask: 'Who won cup 9?', answer: 'Dust United', why: '' }], repeats: 3, obvious: 1 })).toMatchObject({ verdict: 'Planned', why: 'Dropped before writing: 3 asked already, 1 too obvious.', item: { title: '2 easy questions about Moon League', lines: [{ text: 'Who won cup 9? → Dust United' }] } });
+    expect(plan({ facts: [], nothing_new: true, repeats: 4, obvious: 0 })).toMatchObject({ verdict: 'Nothing new found, nothing written', tone: 'warn', why: 'Dropped before writing: 4 asked already.' });
+    expect(plan({ angles: [{ subtopic: 'Cup finals', count: 2 }] })).toMatchObject({ verdict: 'Planned', why: '', item: { lines: [{ text: 'Cup finals' }] } });
+  });
   it('puts a question that is in the game on the list where it is marked', () => {
     const [live, out] = outputsOf(job({ kind: 'make', brief_id: 'b1' }), found({ items: [moon({ stage: 'live', question_id: 'q9' }), moon({ id: 'i2', stage: 'rejected' }), moon({ id: 'i3', brief_id: 'b2' })] }));
     expect(live).toMatchObject({ shelf: 'bank', verdict: 'In the game now', item: { id: 'q9' } });

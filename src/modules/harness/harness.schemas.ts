@@ -79,6 +79,9 @@ export const EDITABLE_POLICIES = {
   // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
   'goals.on': z.boolean(),
   'goals.per_day': z.number().int().min(0).max(20),
+  // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
+  'transfers.on': z.boolean(),
+  'transfers.per_day': z.number().int().min(0).max(8),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

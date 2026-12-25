@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { LANGS } from '../../src/modules/harness/harness.days.facts.js';
 import { inEveryLanguage, KnownRounds, pastRounds, roundsOfDay } from '../../src/modules/harness/harness.duel-days.js';
+import { letIn, whoIsAsked, type Came } from '../../src/modules/harness/harness.past-days.js';
 import { parsePoolFile } from '../../src/modules/duel/duel.seed.js';
 
 // Invented footballers only: this repository is public.
@@ -22,26 +23,18 @@ describe('rounds of past days for friend duels', () => {
     expect(roundsOfDay('pistas', '2026-10-03', null, null)).toEqual([]);
   });
 
-  it('says where each round comes from and what holds it back', async () => {
+  it('says where each round comes from, which others ask the same, and whether a language is missing', async () => {
     const noGreek = who('Dorvo Lent', { clues: who('x').clues.map((c, i) => (i === 4 ? { ...c, text: { ...c.text, el: '' } } : c)) });
     const { el: _, ...eleven } = all('clue 4');
     const rounds = await pastRounds('pistas', [
       day('2026-10-04', [who('Berko Tarn'), who('Kelvo Umbrio')]),
       day('2026-10-03', [who('Berko Tarn'), noGreek, who('Dorvo Lent', { clues: who('x').clues.map((c, i) => (i === 4 ? { ...c, text: eleven } : c)) }), { broken: true }]),
     ], parsePoolFile('pistas', { game: 'pistas', items: [who('Kelvo Umbrio', { id: 'pool-1' })] }));
-    expect(rounds.map((r) => [r.itemId, r.dayPart, r.held])).toEqual([
-      ['d20261004-1', '2026-10-04:0', null], ['d20261004-2', '2026-10-04:1', 'repeat'],
+    expect(rounds.map((r) => [r.itemId, r.dayPart, r.lacks, r.twins])).toEqual([
+      ['d20261004-1', '2026-10-04:0', false, []], ['d20261004-2', '2026-10-04:1', false, ['pool-1']],
       // An empty text is no round at all; a missing one waits.
-      ['d20261003-1', '2026-10-03:0', 'repeat'], ['d20261003-3', '2026-10-03:2', 'language'],
+      ['d20261003-1', '2026-10-03:0', false, ['d20261004-1']], ['d20261003-3', '2026-10-03:2', true, []],
     ]);
-  });
-
-  it('a round that waits for a language, or was called weak, keeps no complete one out', async () => {
-    const { el: _, ...eleven } = all('clue 4');
-    const lacks = who('Berko Tarn', { clues: who('x').clues.map((c, i) => (i === 4 ? { ...c, text: eleven } : c)) });
-    const rounds = await pastRounds('pistas', [day('2026-10-04', [lacks]), day('2026-10-03', [who('Berko Tarn')]), day('2026-10-02', [who('Kelvo Umbrio')])],
-      [{ itemId: 'd20260901-1', fingerprint: '', payload: { answer: who('Kelvo Umbrio').answer }, counts: false }]);
-    expect(rounds.map((r) => r.held)).toEqual(['language', null, null]);
   });
 
   it('a day with a hole in it still gives its other rounds', async () => {
@@ -50,7 +43,7 @@ describe('rounds of past days for friend duels', () => {
 
   it('knows the same claim, whatever its footballers', async () => {
     const rounds = await pastRounds('buscaminas', [day('2026-10-04', { rounds: [mines('Alpha')] }, { r1: twelve }), day('2026-10-03', { rounds: [mines('Alpha'), { ...mines('Beta'), id: 'r2' }] }, { r1: twelve, r2: twelve })], []);
-    expect(rounds.map((r) => r.held)).toEqual([null, 'repeat', null]);
+    expect(rounds.map((r) => r.twins)).toEqual([[], ['d20261004-1'], []]);
     // Without its answers a round is no round.
     expect(await pastRounds('buscaminas', [day('2026-10-02', { rounds: [mines('Gamma')] }, {})], [])).toEqual([]);
   });
@@ -60,12 +53,38 @@ describe('rounds of past days for friend duels', () => {
       who('Berko Tarn', { id: '1' }), who('Tarnito', { id: '2', answer: { display: name('Tarnito'), accepted: ['tarnito', 'berko tarn'] } }),
       who('Mirko Tarn', { id: '3', answer: { display: name('Mirko Tarn'), accepted: ['mirko tarn', 'tarn'] } })] });
     const known = new KnownRounds('pistas');
-    known.add(a!);
-    expect([known.has(b!), known.has(c!)]).toEqual([true, false]);
+    known.add('a', a!);
+    expect([known.like(b!), known.like(c!)]).toEqual([['a'], []]);
   });
 
   it('looks for all twelve languages wherever a text stands', () => {
     expect(inEveryLanguage({ rounds: [{ prompt: all('x'), cards: [{ name: 'Man', img: 'x' }] }] })).toBe(true);
     expect(inEveryLanguage({ rounds: [{ deep: { es: 'x', en: 'x', ka: 'x', tr: 'x' } }] })).toBe(false);
+  });
+});
+
+describe('who of the rounds of past days is asked', () => {
+  const came = (id: string, over: Partial<Came> = {}): Came => ({ id, enabled: false, held: null, good: true, twins: [], ...over });
+  const shows = (rows: Came[], loaded: string[] = [], on = true) => [...whoIsAsked(rows, loaded, on)].map(([id, s]) => [id, s.enabled, s.held]);
+
+  it('of those that ask the same the loaded one, then the one asked already, then the first', () => {
+    expect(shows([came('a', { twins: ['mine'] }), came('b')], ['mine'])).toEqual([['a', false, 'repeat'], ['b', true, null]]);
+    expect(shows([came('a'), came('b', { enabled: true, twins: ['a'] })])).toEqual([['a', false, 'repeat'], ['b', true, null]]);
+    expect(shows([came('a'), came('b', { twins: ['a'] })])).toEqual([['a', true, null], ['b', false, 'repeat']]);
+  });
+
+  it('a weak, waiting or switched off one keeps none out', () => {
+    expect(shows([came('a', { good: false }), came('b', { twins: ['a', 'gone'] }), came('c', { held: 'language', twins: ['b'] })])).toEqual([['a', false, 'repeat'], ['b', true, null], ['c', false, 'language']]);
+    expect(shows([came('a', { enabled: true }), came('b')], [], false)).toEqual([['a', false, null], ['b', false, null]]);
+  });
+
+  it('lets in only what was read as it is, and then its like', async () => {
+    const written: unknown[] = [];
+    const asked: string[][] = [];
+    const rows = [came('a'), came('b', { twins: ['a'] }), came('c', { enabled: true, good: false })];
+    const moved = await letIn(rows, [], true, async (ids) => { asked.push(ids); return new Set(['a']); }, async (c) => void written.push(...c));
+    expect(asked).toEqual([['a'], ['b']]);
+    expect(moved).toEqual({ asked: 1, out: 1 });
+    expect(written).toMatchObject([{ id: 'a', enabled: false, held: 'repeat' }, { id: 'b', enabled: true, held: null }, { id: 'c', enabled: false }]);
   });
 });

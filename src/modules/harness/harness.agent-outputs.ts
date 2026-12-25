@@ -143,13 +143,15 @@ const WRITTEN: Readonly<Record<string, Said>> = { added: said('In the game now',
 const REPAIRED: Readonly<Record<string, Said>> = { back: said('Fixed, back in the game', 'good'), proposed: said('Fixed, checkers read it again', 'plain'), failed: said('Could not be fixed', 'bad') };
 const READ: Readonly<Record<string, Said>> = { good: said('Good', 'good'), medium: said('So-so', 'plain'), ok: said('Fine', 'plain'), bad: said('Weak', 'bad'), weak: said('Weak', 'bad') };
 const CHECKED: Readonly<Record<string, Said>> = { yes: said('Right', 'good'), no: said('Not right', 'bad') };
+/** `none`: a person called it bad there, or its agent never answered. `soon`: the server reads finished work every half hour. */
+const NOTHING_YET = { none: said('Nothing came of it here', 'plain'), soon: said('Answered, not taken in yet', 'plain') };
 /** What came of each step of the Daily questions maker; why it went out stands beside it. */
 const TYPED: Readonly<Record<Step, Record<ReturnType<typeof wordOn>, Said>>> = {
-  judge: { passed: said('Good', 'good'), out: said('Not good enough', 'bad'), again: said('Read again', 'plain'), back: said('Read again', 'plain') },
-  answer: { passed: said('Same answer as ours', 'good'), out: said('Turned down', 'bad'), again: said('Not sure, asked again', 'plain'), back: said('Asked again', 'plain') },
-  facts: { passed: said('Passed', 'good'), out: said('Thrown out', 'bad'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain') },
-  write: { passed: said('Translated', 'plain'), out: said('Could not be translated', 'bad'), again: said('Some texts are written again', 'warn'), back: said('Written again', 'plain') },
-  read: { passed: said('Passed', 'good'), out: said('Thrown out', 'bad'), again: said('Corrected, another AI reads it', 'warn'), back: said('Sent back to the translator', 'warn') },
+  judge: { passed: said('Good', 'good'), out: said('Not good enough', 'bad'), again: said('Read again', 'plain'), back: said('Read again', 'plain'), ...NOTHING_YET },
+  answer: { passed: said('Same answer as ours', 'good'), out: said('Turned down', 'bad'), again: said('Not sure, asked again', 'plain'), back: said('Asked again', 'plain'), ...NOTHING_YET },
+  facts: { passed: said('Passed', 'good'), out: said('Thrown out', 'bad'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain'), ...NOTHING_YET },
+  write: { passed: said('Translated', 'plain'), out: said('Could not be translated', 'bad'), again: said('Some texts are written again', 'warn'), back: said('Written again', 'plain'), ...NOTHING_YET },
+  read: { passed: said('Passed', 'good'), out: said('Thrown out', 'bad'), again: said('Corrected, another AI reads it', 'warn'), back: said('Sent back to the translator', 'warn'), ...NOTHING_YET },
 };
 const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
 
@@ -187,7 +189,7 @@ export interface Found {
   asks: Array<{ id: string; message: string; reply: string | null }>;
   readings: Array<{ id: string; answer: unknown }>;
   hunts: Array<{ id: string; answers: unknown; refused: unknown; checked: unknown }>;
-  drafts: DraftRow[];
+  drafts: Array<DraftRow & { job_id: string | null }>;
   read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
 }
 export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], read: [] };
@@ -313,11 +315,11 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
       const ids = new Set(arr(input.items).map((i) => str(obj(i).id)));
       return found.drafts.filter((d) => ids.has(d.id)).map((d) => {
         const { shelf, item } = draftItem(d);
-        const word = wordOn(step, d);
+        const word = wordOn(step, d, job.id);
         const spoke = obj(d.said);
         const changes = step === 'facts' && word === 'passed' ? arr(spoke.changes).map(str).filter(Boolean) : [];
         const s = changes.length ? said('Passed after changes', 'good', `Put right: ${changes.join('; ')}`) : TYPED[step][word];
-        return out(item, { ...s, why: word === 'out' ? d.reason : step === 'judge' ? str(obj(spoke.judge).why) : s.why }, 'daily-challenges', shelf);
+        return out(item, { ...s, why: word === 'out' || word === 'none' ? d.reason : step === 'judge' ? str(obj(spoke.judge).why) : s.why }, 'daily-challenges', shelf);
       });
     }
     case 'answer_hunt': {

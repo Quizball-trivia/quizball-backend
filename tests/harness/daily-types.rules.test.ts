@@ -298,11 +298,48 @@ describe('twelve languages', () => {
     expect(why({ ...whole, payload: { ...p, display_answer: { ...p.display_answer, ru: 'Vexo Lunardi' } } })).toEqual(['name ru: left in Latin letters']);
     expect((R.toWrite(broken(2, 'de', 'Ich gewann den Mondpokal.')) as J)).toMatchObject({ languages: ['de'], faults: ['c3 de: the year 2041 is missing'] });
   });
+  it('says the same name the same way in every place, in all twelve languages', () => {
+    // He came back to his first club: that name is checked and translated once.
+    const path = inEvery(career()); const p = path.payload as J;
+    const twice = { ...path, payload: { ...p, clubs: [...p.clubs, { en: p.clubs[0].en, ru: 'Совсем другой' }] } };
+    expect(R.languageFaults(twice)).toEqual([]);
+    const clubs = (d: R.TypeDraft) => (d.payload as J).clubs as J[];
+    const out = clubs(R.cleaned(twice));
+    expect(out.at(-1)).toEqual(out[0]);
+    expect(Object.keys(out[0]!)).toHaveLength(LANGS.length);
+    const { draft } = R.corrected(twice, [{ key: 'K1', lang: 'ru', text: 'Лунный клуб' }]);
+    expect([clubs(draft)[0]!.ru, clubs(draft).at(-1)!.ru]).toEqual(['Лунный клуб', 'Лунный клуб']);
+  });
+  it('a name the reader put right is no longer an answer, unless another language writes it so', () => {
+    const whole = inEvery(career()); const p = whole.payload as J;
+    const wrong = { ...whole, ...R.withTexts(whole, { name: { ...p.display_answer, ka: 'ვექსო მთვარიანი' } }) };
+    expect((wrong.payload as J).accepted_answers).toEqual(expect.arrayContaining(['ვექსო მთვარიანი', 'მთვარიანი']));
+    const { draft } = R.corrected(wrong, [{ key: 'name', lang: 'ka', text: 'ვექსო ლუნარდი' }]);
+    const accepted = (draft.payload as J).accepted_answers as string[];
+    expect(accepted).toEqual(expect.arrayContaining(['ვექსო ლუნარდი', 'ლუნარდი', p.display_answer.en]));
+    expect(accepted.filter((a) => a.includes('მთვარიანი'))).toEqual([]);
+  });
   it('takes the reader’s corrections, but never of the English or of a text there is not', () => {
     const whole = inEvery(statement());
-    const { draft, fixed } = R.corrected(whole, [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }, { key: 'q', lang: 'en', text: 'No' }, { key: 'zz', lang: 'ka', text: 'x' }]);
-    expect(fixed).toEqual([['q', 'ka']]);
+    const { draft, fixed, unread } = R.corrected(whole, [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }, { key: 'q', lang: 'en', text: 'No' }, { key: 'zz', lang: 'ka', text: 'x' }]);
+    expect([fixed, unread]).toEqual([[['q', 'ka']], true]);
     expect(draft.prompt).toMatchObject({ en: 'Dust United won the 2041 Moon Cup final.', ka: 'მთვარის თასი 2041' });
+  });
+});
+
+describe('names too short to look for', () => {
+  const page = { verdict: 'true', is: '', url: 'https://records.moonleague.org/x' };
+  it('for a number or two letters the page has to speak of what the question is about', () => {
+    const numbers = { ...ONE_OF_EACH.imposter_multi_select, prompt: { en: 'Which shirt numbers did Vexo Lunardi wear for Dust United?' } } as R.TypeDraft;
+    const p = numbers.payload as J;
+    const d = { ...numbers, payload: { ...p, prompt: numbers.prompt, options: p.options.map((o: J, i: number) => ({ ...o, text: { en: String(i + 1) } })) } };
+    expect(R.claimsOf(d).claims.every((c) => c.must.length === 1 && c.must[0]!.includes('Lunardi'))).toBe(true);
+  });
+  it('a claim with nothing to look for is never proven by a word alone', () => {
+    const d = { ...career(), payload: { ...(career().payload as J), display_answer: { en: 'Oh' }, accepted_answers: ['Oh'] } } as R.TypeDraft;
+    const claims = R.claimsOf(d).claims;
+    expect(claims[0]!.must).toEqual([]);
+    expect(R.readFacts(d, { more: [], less: [] } as never, { claims: claims.map((_, i) => ({ c: i + 1, ...page, seen: null })), problem: '' }).say).not.toBe('go');
   });
 });
 
@@ -355,6 +392,11 @@ describe('from one step to the next', () => {
     expect(words(R.moved(q('judge', statement()), { ...good, verdict: 'bad' }))).toBe('out back back back back');
     expect(words(R.moved(q('answer', statement(), { tries: 1 }), { answer: '', verdict: 'unsure', note: 'No page' }))).toBe('passed out back back back');
     expect(words(R.moved(q('read', inEvery(clues())), { fixes: [], cannot: 'A pun', model: 'r' }))).toBe('passed passed passed passed out');
+    // Nobody ended these with a verdict: no answer came, or a person called it bad on its way.
+    expect(words(R.moved(q('facts', statement(), { lost: 2 }), null))).toBe('passed passed none back back');
+    expect(words({ state: 'refused', said: { ended: 'write', person: true } })).toBe('passed passed passed none back');
+    // The answer of this very job is in and not taken in yet.
+    expect([R.wordOn('facts', { state: 'facts', said: {}, job_id: 'j' }, 'j'), R.wordOn('facts', { state: 'facts', said: {}, job_id: 'k' }, 'j')]).toEqual(['soon', 'again']);
     // Not settled yet, and sent back by a later step.
     expect(words({ state: 'facts', said: {} })).toBe('passed passed again back back');
     // Through all of them: live, taken out later, or changed by somebody before it went live.
@@ -392,6 +434,19 @@ describe('from one step to the next', () => {
     expect(again.state).toBe('read');
     expect(R.writersOf(again.said)).toEqual(['writer', 'reader']);
     expect(Object.keys((R.askFor(q('read', again.draft, { said: again.said })) as J).texts.q)).toHaveLength(LANGS.length);
+  });
+  it('never takes a correction it cannot place for "all is well"', () => {
+    const whole = inEvery(statement());
+    for (const fix of [{ key: 'zz', lang: 'ka', text: 'მთვარე 2041' }, { key: 'q', lang: 'Georgian', text: 'მთვარე 2041' }, { key: 'q', lang: 'en', text: 'No' }, { key: 'q', lang: 'ka', text: ' ' }, { key: '', lang: '', text: '' }, 'q is wrong']) {
+      expect(R.moved(q('read', whole), { fixes: [fix], cannot: '', model: 'r' })).toMatchObject({ state: 'read', lost: 1 });
+    }
+    expect(R.moved(q('read', whole), { fixes: [], cannot: '', model: 'r' }).state).toBe('ready');
+  });
+  it('lets any model read it when no other one was free for long, and only that once', () => {
+    const said = { wrote: ['writer'], fixed: { by: 'reader', texts: [['q', 'ka']] }, anyone: true };
+    expect(R.writersOf(said)).toEqual([]);
+    const next = R.moved(q('read', inEvery(statement()), { said }), { fixes: [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }], cannot: '', model: 'reader' });
+    expect(R.writersOf(next.said)).toEqual(['reader']);
   });
   it('sends a correction that breaks a rule back to the translator, once', () => {
     const whole = inEvery(statement());

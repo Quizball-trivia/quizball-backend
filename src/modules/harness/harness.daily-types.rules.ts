@@ -98,8 +98,12 @@ const ownTexts = (d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): Slot[] => 
 export function withTexts(d: TypeDraft, texts: Readonly<Record<string, Text>>): { prompt: Text; payload: J } {
   const payload = structuredClone(obj(d.payload));
   const slots = slotsOf(d);
-  const first = new Map(ownTexts(d).map((s) => [`${s.role}|${s.text.en}`, s.key]));
-  const full = new Map(slots.map((s) => [s.key, { ...s.text, ...texts[first.get(`${s.role}|${s.text.en}`)!], ...(s.text.en ? { en: s.text.en } : {}) }]));
+  // The same name twice is checked, translated and read once, so its other places say exactly what that one says.
+  const first = new Map(ownTexts(d).map((s) => [`${s.role}|${s.text.en}`, s]));
+  const full = new Map(slots.map((s) => {
+    const read = first.get(`${s.role}|${s.text.en}`)!;
+    return [s.key, { ...s.text, ...read.text, ...texts[read.key], ...(s.text.en ? { en: s.text.en } : {}) }];
+  }));
   for (const s of slots) s.put(payload, full.get(s.key)!);
   if (d.kind === 'true_false') payload.options = arr(payload.options).map((o, i) => ({ ...obj(o), text: i === 0 ? TRUE : FALSE }));
   // The surname alone is how most people answer. Where English takes it, every language does.
@@ -420,10 +424,11 @@ export function underKnownName(d: TypeDraft, known: string | undefined): TypeDra
 
 /**
  * `must`: the names the cited page has to speak of, each with the ways to write it; `need`: how many of them (one).
- * None: it follows from the claims above it. `about`: which thing of the question it is. `changes`: a "false" does not
- * turn the question down but changes it. `loose`: a "true" changes nothing and needs no page.
+ * None: no page can prove it, and a "true" does not count. `about`: which thing of the question it is. `changes`: a
+ * "false" does not turn the question down but changes it. `loose`: a "true" changes nothing and needs no page.
+ * `follows`: it comes out of the claims above it, so it needs no page of its own.
  */
-export interface Claim { text: string; must: string[][]; need?: number; about: string; changes?: true; loose?: true }
+export interface Claim { text: string; must: string[][]; need?: number; about: string; changes?: true; loose?: true; follows?: true }
 /** Words that stand on almost any page about football: alone they say nothing about whose page it is. */
 const ANYWHERE = new Set('united city town county club clubs football soccer futbol calcio fussball league cup world final finals super champions championship national nations team international european europa sport sports sporting sportiva athletic atletico athletico association real saint santa young boys stars star rovers wanderers north south east west central states kingdom republic island islands coast junior senior'.split(' '));
 /** One name with its spellings: whole, and each longer word or the last one where that word is its own. */
@@ -466,6 +471,8 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: 
   const title = texts[0]?.text.en ?? '';
   const who = en(p.display_answer);
   const him = namesOn(who, ...list(p.accepted_answers));
+  /** A number or two letters stand on every page: there the page has to speak of what the question is about. */
+  const subject = (name: string) => { const own = namesOn(name); return own.length ? own : namesIn(title).map((n) => spelled(n)).filter((n) => n.length > 0).slice(0, 1); };
   const others = list(p.accepted_answers).filter((x) => normalizeAnswer(x) !== normalizeAnswer(who));
   // A player types a name; one that is somebody else's would let a wrong guess through.
   const called: Claim[] = others.length ? [{ about: 'names', must: him, changes: true, loose: true, text: `Each of these may be taken as an answer for ${who}, because fans who say it mean him: ${others.join(' | ')}. (A spelling mistake is fine. "false" when one of them alone is another person\'s name for most fans, or never his; "is": those, separated by " | ".)` }] : [];
@@ -491,20 +498,20 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: 
       const order = inOrder(p).map((x) => texts[x.i + 1]!.text.en!);
       return { question: title, claims: [
         ...order.map((name, i) => ({ about: `i${i + 1}`, must: namesOn(name), text: `${name}: give in "is" the date or number the order goes by, as exactly as the page has it.` })),
-        { about: 'order', must: [], text: `The right order, first to last, is: ${order.join(', ')}.` },
+        { about: 'order', must: [], follows: true, text: `The right order, first to last, is: ${order.join(', ')}.` },
       ] };
     }
     case 'high_low':
       return { question: `Who has more? ${title}`, claims: arr(p.matchups).map(obj).flatMap((m, i) => (['left', 'right'] as const).map((side) => ({
         about: `${side}${i}`, must: namesOn(en(m[`${side}_name`])), changes: true as const, text: `${en(m[`${side}_name`])}: ${String(m[`${side}_value`])} (${title}). "is": the right number when it is another.` }))) };
     case 'imposter_multi_select':
-      return { question: title, claims: arr(p.options).map((o, i) => ({ about: `o${i + 1}`, must: namesOn(en(obj(o).text)), text: `“${en(obj(o).text)}” is ${obj(o).is_correct === true ? 'a right answer' : 'NOT a right answer'}.` })) };
+      return { question: title, claims: arr(p.options).map((o, i) => ({ about: `o${i + 1}`, must: subject(en(obj(o).text)), text: `“${en(obj(o).text)}” is ${obj(o).is_correct === true ? 'a right answer' : 'NOT a right answer'}.` })) };
     case 'countdown_list': {
       const ours = arr(p.answer_groups).map((g) => en(obj(g).display));
       return { question: title, claims: [
         ...ours.map((x, i) => ({ about: `a${i + 1}`, must: namesOn(x), changes: true as const, text: `“${x}” belongs to the list.` })),
         ...differs.more.map((x) => ({ about: 'more', must: namesOn(x), changes: true as const, text: `“${x}” belongs to the list too. (When it does not: name a page that speaks of it and shows why.)` })),
-        { about: 'whole', must: [], text: `Nobody and nothing else belongs to the list than: ${[...ours, ...differs.more].join(', ')}. ("is": who or what is missing there, and nothing else.)` },
+        { about: 'whole', must: [], follows: true, text: `Nobody and nothing else belongs to the list than: ${[...ours, ...differs.more].join(', ')}. ("is": who or what is missing there, and nothing else.)` },
       ] };
     }
   }
@@ -529,7 +536,7 @@ function checkedClaims(claims: readonly Claim[], a: FactAnswer): Checked[] {
     const seen = typeof c.seen === 'boolean' ? c.seen : null;
     const word = c.verdict === 'true' || c.verdict === 'false' ? c.verdict : 'unsure';
     const proof = url !== null && seen === true;
-    const free = claim.must.length === 0 || (word === 'true' ? claim.loose : !claim.changes);
+    const free = claim.follows || (word === 'true' ? claim.loose : !claim.changes);
     return { verdict: proof || free ? word : 'unsure', is: typeof c.is === 'string' ? c.is.trim().slice(0, 400) : '', url, seen };
   });
 }
@@ -553,9 +560,9 @@ export function factsAsk(d: TypeDraft, differs: Differs, before?: FactAnswer | n
   const { question, claims } = claimsOf(d, differs);
   const checked = before ? checkedClaims(claims, before) : [];
   // What follows from the others is asked with them again.
-  const at = claims.flatMap((c, i) => (checked[i] && settledClaim(checked[i]!) && c.must.length > 0 ? [] : [i]));
+  const at = claims.flatMap((c, i) => (checked[i] && settledClaim(checked[i]!) && !c.follows ? [] : [i]));
   // Told which page did not count, the next checker does not come back with the same one.
-  const told = (i: number) => (checked[i]?.url && checked[i]!.seen !== true && claims[i]!.must.length > 0 ? `${claims[i]!.text} (Find another page than ${checked[i]!.url}: ${unseen(checked[i]!)}.)` : claims[i]!.text);
+  const told = (i: number) => (checked[i]?.url && checked[i]!.seen !== true && !claims[i]!.follows ? `${claims[i]!.text} (Find another page than ${checked[i]!.url}: ${unseen(checked[i]!)}.)` : claims[i]!.text);
   return { question, claims: at.map((i) => ({ ...claims[i]!, text: told(i) })), at };
 }
 /** Pure: the second answer put together with what the first one had settled. */
@@ -723,20 +730,41 @@ export function written(d: TypeDraft, asked: J, texts: unknown): TypeDraft {
 /** Pure: all texts as the last reader gets them. */
 export const allTexts = (d: TypeDraft): Record<string, Text> => Object.fromEntries(ownTexts(d).map((s) => [s.key, Object.fromEntries(ROOM_LOCALES.map((l) => [l, s.text[l] ?? '']))]));
 
-/** Pure: the question with the reader's corrections. One for a text or a language it does not have, or was not asked about, is left out. */
-export function corrected(d: TypeDraft, fixes: unknown, asked?: Fixed['texts'] | null): { draft: TypeDraft; fixed: Fixed['texts'] } {
+/**
+ * Pure: the question with the reader's corrections. `unread`: one names a text or a language the question does not have,
+ * or brings no words, so what the reader found is not known. One for what he was not asked about is left out.
+ */
+export function corrected(d: TypeDraft, fixes: unknown, asked?: Fixed['texts'] | null): { draft: TypeDraft; fixed: Fixed['texts']; unread: boolean } {
   const known = new Map(ownTexts(d).map((s) => [s.key, s]));
   const out: Record<string, Text> = {};
   const fixed = new Map<string, [string, string]>();
+  const wrong: string[] = [];
+  let unread = false;
   for (const f of arr(fixes).map(obj)) {
-    const s = known.get(String(f.key));
-    const lang = String(f.lang).toLowerCase().split(/[-_]/)[0]!;
-    if (!s || !OTHERS.includes(lang) || typeof f.text !== 'string' || !f.text.trim() || s.text[lang] === f.text.trim()) continue;
-    if (asked && !asked.some(([k, l]) => k === s.key && l === lang)) continue;
-    out[s.key] = { ...out[s.key], [lang]: f.text.replace(/\s+/g, ' ').trim() };
+    const s = known.get(String(f.key).trim().toLowerCase());
+    const lang = String(f.lang).trim().toLowerCase().split(/[-_]/)[0]!;
+    const words = typeof f.text === 'string' ? f.text.replace(/\s+/g, ' ').trim() : '';
+    if (!s || !OTHERS.includes(lang) || !words) { unread = true; continue; }
+    if (s.text[lang] === words || (asked && !asked.some(([k, l]) => k === s.key && l === lang))) continue;
+    if (s.text[lang]) wrong.push(s.text[lang]!);
+    out[s.key] = { ...out[s.key], [lang]: words };
     fixed.set(`${s.key} ${lang}`, [s.key, lang]);
   }
-  return { draft: { ...d, ...withTexts(d, out) }, fixed: [...fixed.values()] };
+  return { draft: { ...d, ...withTexts(withoutNames(d, wrong), out) }, fixed: [...fixed.values()], unread };
+}
+/** Pure: a name a reader has put right is no answer any more, unless another language writes it just so. */
+function withoutNames(d: TypeDraft, wrong: readonly string[]): TypeDraft {
+  if (wrong.length === 0) return d;
+  const left = (accepted: unknown, display: unknown): string[] => {
+    const shown = Object.values(textOf(display));
+    const gone = new Set(wrong.flatMap((w) => (shown.includes(w) ? [w, lastWord(w)] : [])).map((w) => w.toLowerCase()));
+    const kept = new Set(shown.filter((x) => !wrong.includes(x!)).flatMap((x) => [x!, lastWord(x!)]).map((x) => x.toLowerCase()));
+    return list(accepted).filter((a) => !gone.has(a.trim().toLowerCase()) || kept.has(a.trim().toLowerCase()));
+  };
+  const p = obj(d.payload);
+  if (d.kind === 'career_path' || d.kind === 'clue_chain') return { ...d, payload: { ...p, accepted_answers: left(p.accepted_answers, p.display_answer) } };
+  if (d.kind === 'countdown_list') return { ...d, payload: { ...p, answer_groups: arr(p.answer_groups).map((g) => ({ ...obj(g), accepted_answers: left(obj(g).accepted_answers, obj(g).display) })) } };
+  return d;
 }
 
 // ── one step to the next ───────────────────────────────────────────────────
@@ -752,8 +780,11 @@ const ASKED = { facts: 2, write: 3, lost: 3, back: 2, read: 3 };
 /** What a reader put right, and with which model: another one reads just that before it goes live. */
 interface Fixed { by: string; texts: Array<[key: string, lang: string]> }
 const fixedOf = (said: J): Fixed | null => { const f = obj(said.fixed); return arr(f.texts).length ? (f as unknown as Fixed) : null; };
-/** Pure: the models that wrote what the next reader is given; it must be none of them. Empty: it was all in the draft. */
-export const writersOf = (said: J): string[] => { const f = fixedOf(said); return f ? [f.by] : list(said.wrote); };
+/**
+ * Pure: the models that wrote what the next reader is given; it must be none of them. Empty: it was all in the draft, or
+ * (`anyone`) no other model was free for so long that a new reading by the same one is better than none.
+ */
+export const writersOf = (said: J): string[] => { const f = fixedOf(said); return said.anyone ? [] : f ? [f.by] : list(said.wrote); };
 const plus = (models: unknown, model: unknown) => [...new Set([...list(models), ...list([model])])];
 
 /** Whose step each is. */
@@ -766,10 +797,16 @@ export function placeOf(r: Pick<DraftRow, 'state' | 'said'>): number {
   const at = STEPS.indexOf((OUT.includes(r.state) ? obj(r.said).ended : r.state) as Step);
   return at >= 0 ? at : STEPS.length;
 }
-/** Pure: what came of one step of a question, from where it stands now. `back`: a later step sent it here again. */
-export function wordOn(step: Step, r: Pick<DraftRow, 'state' | 'said'>): 'passed' | 'out' | 'again' | 'back' {
+/** Pure: it ended at a step whose agent did not end it: a person called it bad there, or no answer ever came. */
+export const endedBy = (r: Pick<DraftRow, 'said'>): 'person' | 'nobody' | 'agent' => (obj(r.said).person ? 'person' : obj(r.said).silent ? 'nobody' : 'agent');
+/**
+ * Pure: what came of one step of a question, from where it stands now. `back`: a later step sent it here again. `soon`:
+ * the answer of this very `job` is in, and the server has not read it yet. `none`: nothing came of it there.
+ */
+export function wordOn(step: Step, r: Pick<DraftRow, 'state' | 'said'> & { job_id?: string | null }, job?: string): 'passed' | 'out' | 'again' | 'back' | 'soon' | 'none' {
+  if (job && r.job_id === job) return 'soon';
   const [at, mine] = [placeOf(r), STEPS.indexOf(step)];
-  return at > mine ? 'passed' : at < mine ? 'back' : OUT.includes(r.state) ? 'out' : 'again';
+  return at > mine ? 'passed' : at < mine ? 'back' : !OUT.includes(r.state) ? 'again' : endedBy(r) === 'agent' ? 'out' : 'none';
 }
 /** Pure: the question as HQ lists it, as it reads now, and the list where the team can mark it. */
 export function draftItem(r: DraftRow): { shelf: 'types' | 'stopped' | null; item: ShelfItem } {
@@ -811,9 +848,10 @@ export function moved(q: OnItsWay, answer: J | null): Move {
   const stay = { draft, said: q.said, tries: q.tries, lost: q.lost };
   if (!answer) {
     const lost = q.lost + 1;
-    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...q.said, ended: q.step }, lost, reason: `No answer came in the step “${q.step}”, ${ASKED.lost} times` };
+    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...q.said, ended: q.step, silent: true }, lost, reason: `No answer came in the step “${q.step}”, ${ASKED.lost} times` };
   }
-  const said: J = { ...q.said, [q.step]: answer };
+  const { anyone: _, ...before } = q.said;
+  const said: J = { ...before, [q.step]: answer };
   const ended = { ended: q.step };
   const on = (state: Move['state'], more: J = {}, next = draft): Move => ({ state, draft: next, said: { ...said, ...more }, tries: 0, lost: 0, reason: '' });
   const no = (reason: string, more: J = {}): Move => ({ ...stay, state: 'refused', said: { ...said, ...more, ...ended }, reason });
@@ -850,7 +888,9 @@ export function moved(q: OnItsWay, answer: J | null): Move {
     case 'read': {
       const cannot = typeof answer.cannot === 'string' ? answer.cannot.trim() : '';
       if (cannot) return no(`It does not work in every language: ${cannot.slice(0, 300)}`);
-      const { draft: next, fixed } = corrected(draft, answer.fixes, fixedOf(q.said)?.texts);
+      const { draft: next, fixed, unread } = corrected(draft, answer.fixes, fixedOf(q.said)?.texts);
+      // A correction nobody can place is no "all is well": it is read again.
+      if (unread) return moved(q, null);
       const wrote = fixed.length ? { wrote: plus(q.said.wrote, answer.model) } : {};
       if (languageFaults(next).length === 0) {
         if (fixed.length === 0) return on('ready', { fixed: null });

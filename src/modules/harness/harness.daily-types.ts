@@ -25,6 +25,8 @@ const FROM_HOUR = 6;
 /** What came to nothing for no fault of its own may be tried again after this, but not for ever: each try is paid for. */
 const REST_DAYS = 7;
 const MOST_DROPS = 2;
+/** A reading no other model was free for in this long is given to any. */
+const NO_READER_HOURS = 12;
 const LOCK = 'harness_daily_types';
 const OPEN = [...STEPS, 'ready'];
 const ON_THE_LINE = [...OPEN, 'published'];
@@ -77,10 +79,10 @@ async function beforeOf(db: Db, where: ReturnType<Db>): Promise<Before[]> {
   const rows = await db<Array<{ id: string; kind: TypeKind; prompt: string | null; payload: unknown }>>`
     SELECT q.id, q.type AS kind, q.prompt ->> 'en' AS prompt, jsonb_strip_nulls(jsonb_build_object(
       'display_answer', p.payload -> 'display_answer' -> 'en', 'accepted_answers', p.payload -> 'accepted_answers', 'stat_label', p.payload -> 'stat_label' -> 'en',
-      'items', (SELECT jsonb_agg(jsonb_build_object('label', x -> 'label' -> 'en')) FROM jsonb_array_elements(CASE q.type WHEN 'put_in_order' THEN p.payload -> 'items' END) x),
-      'options', (SELECT jsonb_agg(jsonb_build_object('text', x -> 'text' -> 'en', 'is_correct', x -> 'is_correct')) FROM jsonb_array_elements(CASE q.type WHEN 'imposter_multi_select' THEN p.payload -> 'options' END) x),
-      'answer_groups', (SELECT jsonb_agg(jsonb_build_object('display', x -> 'display' -> 'en')) FROM jsonb_array_elements(CASE q.type WHEN 'countdown_list' THEN p.payload -> 'answer_groups' END) x),
-      'matchups', (SELECT jsonb_agg(jsonb_build_object('left_name', x -> 'left_name' -> 'en', 'right_name', x -> 'right_name' -> 'en')) FROM jsonb_array_elements(CASE q.type WHEN 'high_low' THEN p.payload -> 'matchups' END) x))) AS payload
+      'items', (SELECT jsonb_agg(jsonb_build_object('label', x -> 'label' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'put_in_order' AND jsonb_typeof(p.payload -> 'items') = 'array' THEN p.payload -> 'items' END) x),
+      'options', (SELECT jsonb_agg(jsonb_build_object('text', x -> 'text' -> 'en', 'is_correct', x -> 'is_correct')) FROM jsonb_array_elements(CASE WHEN q.type = 'imposter_multi_select' AND jsonb_typeof(p.payload -> 'options') = 'array' THEN p.payload -> 'options' END) x),
+      'answer_groups', (SELECT jsonb_agg(jsonb_build_object('display', x -> 'display' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'countdown_list' AND jsonb_typeof(p.payload -> 'answer_groups') = 'array' THEN p.payload -> 'answer_groups' END) x),
+      'matchups', (SELECT jsonb_agg(jsonb_build_object('left_name', x -> 'left_name' -> 'en', 'right_name', x -> 'right_name' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'high_low' AND jsonb_typeof(p.payload -> 'matchups') = 'array' THEN p.payload -> 'matchups' END) x))) AS payload
       FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.type = ANY(${KINDS}::text[]) AND ${where}`;
   const found = rows.map((r) => asBefore(r.id, { kind: r.kind, prompt: r.prompt ?? '', payload: r.payload }));
   await ready(found);
@@ -91,9 +93,15 @@ async function beforeOf(db: Db, where: ReturnType<Db>): Promise<Before[]> {
 
 /** Tbilisi's date and hour now. */
 const clock = (now: Date) => ({ day: now.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' }), hour: Number(now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Tbilisi', hour: '2-digit' })) });
-/** A draft that waits and that the line has not said no to as it reads now. (Of `questions q`, its payload `p` and category `c`.) */
+/**
+ * A draft that waits and that the line has not said no to as it reads now. One the line has never seen and that somebody
+ * touched after it was written, or that players have had, was taken out by a person: it is not the line's to put back.
+ * (Of `questions q`, its payload `p` and category `c`.)
+ */
 const waits = (db: Db, home: ReadonlyMap<TypeKind, readonly string[]>) => db`
   q.status = 'draft' AND q.visibility = 'public' AND q.ranked_eligible AND (q.type = ANY(${[...home.keys()]}::text[]) OR ${drawn(db)})
+  AND (q.updated_at < q.created_at + interval '1 hour' OR EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id))
+  AND NOT EXISTS (SELECT 1 FROM daily_challenge_served_questions s WHERE s.question_id = q.id AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id))
   AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id AND (t.state = ANY(${ON_THE_LINE}::text[])
         OR (NOT (t.state = 'dropped' AND t.updated_at < now() - make_interval(days => ${REST_DAYS})
                  AND (SELECT count(*) FROM harness.type_drafts o WHERE o.question_id = q.id AND o.state = 'dropped') < ${MOST_DROPS})
@@ -232,14 +240,14 @@ export const dailyTypes = {
   async tidy(): Promise<{ out: number; shared: number }> {
     const out = await alone(async (tx) => {
       // A person took it out of the game some other way: it is not the line's any more.
-      await tx`UPDATE harness.type_drafts d SET state = 'undone', undone_by = 'taken out by hand', updated_at = now() FROM questions q WHERE q.id = d.question_id AND d.state = 'published' AND q.status <> 'published'`;
+      await tx`UPDATE harness.type_drafts d SET state = 'undone', undone_by = 'by hand', updated_at = now() FROM questions q WHERE q.id = d.question_id AND d.state = 'published' AND q.status <> 'published'`;
       const bad = await badMarks(tx);
       if (bad.size === 0) return 0;
       const rows = await tx<Array<Row & { partner: PartnerRow[] | null }>>`SELECT * FROM harness.type_drafts WHERE question_id::text = ANY(${[...bad.keys()]}::text[]) AND state = ANY(${ON_THE_LINE}::text[]) FOR UPDATE`;
       for (const r of rows) {
         const by = bad.get(r.question_id)!;
         if ((r.state as string) === 'published') await takeBack(tx, r, `${by} called it bad`);
-        else await tx`UPDATE harness.type_drafts SET state = 'refused', said = said || jsonb_build_object('ended', state), reason = ${`${by} called it bad`}, job_id = NULL, answer = NULL, updated_at = now() WHERE id = ${r.id}`;
+        else await tx`UPDATE harness.type_drafts SET state = 'refused', said = said || jsonb_build_object('ended', state, 'person', true), reason = ${`${by} called it bad`}, job_id = NULL, answer = NULL, updated_at = now() WHERE id = ${r.id}`;
       }
       if (rows.length) await event(tx, 'info', `Daily Challenges: ${rows.length} out because somebody called them bad`);
       return rows.length;
@@ -344,6 +352,11 @@ export const dailyTypes = {
   /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. */
   async give(): Promise<number> {
     return (await alone(async (tx) => {
+      // It counts as an answer that did not come, and any model may read it then.
+      await tx`
+        WITH stuck AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`No other model was free to read it within ${NO_READER_HOURS} hours`}
+                        WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
+        UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
       const rows = await tx<Array<Row & { waited: boolean }>>`
         SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) ORDER BY created_at, id FOR UPDATE`;
       let jobs = 0;
@@ -371,7 +384,8 @@ export const dailyTypes = {
     const rules = await rulesNow();
     if (!rules.on) return null;
     const live = (await dailyTypes.publish()).length;
-    const taken = await dailyTypes.takeDay(rules, now);
+    // A day that cannot be taken must not hold what is already on its way.
+    const taken = await dailyTypes.takeDay(rules, now).catch((error: unknown) => { logger.warn({ err: error }, 'Daily questions: the drafts of the day could not be taken'); return 0; });
     const jobs = await dailyTypes.give();
     if (settled + live + taken + jobs > 0) logger.info({ settled, live, taken, jobs }, 'Daily questions maker');
     return { settled, live, taken, jobs };

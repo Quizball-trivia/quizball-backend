@@ -30,7 +30,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
   const s = () => db.sql;
   const set = (key: string, value: unknown) => s()`UPDATE harness.policies SET value = ${s().json(value as never)} WHERE key = ${key}`;
   async function add(d: TypeDraft, over: { status?: string; category?: string; payload?: J; age?: number } = {}): Promise<string> {
-    const [q] = await s()<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, created_at) VALUES (${over.category ?? OPEN}, ${d.kind}, ${d.difficulty}, ${over.status ?? 'draft'}, ${s().json(d.prompt as never)}, now() - make_interval(hours => ${over.age ?? 0})) RETURNING id`;
+    const [q] = await s()<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, created_at, updated_at) SELECT ${over.category ?? OPEN}, ${d.kind}, ${d.difficulty}, ${over.status ?? 'draft'}, ${s().json(d.prompt as never)}, t, t FROM (SELECT now() - make_interval(hours => ${over.age ?? 0}) AS t) at RETURNING id`;
     await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${s().json((over.payload ?? d.payload) as never)})`;
     return q!.id;
   }
@@ -227,6 +227,36 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect(jobs.map((j) => j.input.wrote)).toEqual([['model-write'], ['model-read']]);
     expect(jobs[1]!.input.items[0].texts).toEqual({ q: { en: 'Dust United won the 2041 Moon Cup final.', ka: 'მთვარის თასი 2041' } });
     expect((await question(id)).prompt.ka).toBe('მთვარის თასი 2041');
+  });
+
+  it('gives a corrected question to any model when no other one was free for half a day', async () => {
+    const id = await add(statement());
+    for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work((step) => (step === 'read' ? { fixes: [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }] } : undefined)); }
+    await dailyTypes.runDue(late());
+    const waits = () => s()<J[]>`SELECT id, status, input -> 'wrote' AS wrote FROM harness.jobs WHERE kind = 'types_read' ORDER BY created_at DESC LIMIT 1`;
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: ['model-read'] });
+    await s()`UPDATE harness.jobs SET created_at = now() - interval '13 hours' WHERE status = 'queued'`;
+    await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: [] });
+    await through();
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('leaves alone what a person took out before the line ever saw it, and what players have had', async () => {
+    const [touched, played, plain] = [await add(statement(), { age: 5 }), await add(clues(), { age: 5 }), await add(career(), { age: 5, category: HOME })];
+    await s()`UPDATE questions SET status = 'draft' WHERE id = ${touched}`;
+    const [u] = await s()<J[]>`INSERT INTO users (nickname) VALUES ('Moon player') RETURNING id`;
+    await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id) VALUES (${u!.id}, ${played})`;
+    await through();
+    expect([await line(touched), await line(played), (await line(plain)).state]).toEqual([undefined, undefined, 'published']);
+    await s()`DELETE FROM users WHERE id = ${u!.id}`;
+  });
+
+  it('is not stopped by a question whose list is no list', async () => {
+    await add(countdown(['Zeta', 'Eta', 'Theta', 'Iota', 'Kappa'], 'Which clubs won the Broken Shield?'), { status: 'published', payload: { answer_groups: null } });
+    const id = await add(statement());
+    await through();
+    expect((await question(id)).status).toBe('published');
   });
 
   it('cuts the fact check by what has to be looked up', async () => {

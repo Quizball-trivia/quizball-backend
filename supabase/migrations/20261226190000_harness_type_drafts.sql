@@ -34,6 +34,7 @@ CREATE TABLE harness.type_drafts (
 CREATE UNIQUE INDEX harness_type_drafts_open ON harness.type_drafts (question_id) WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready', 'published');
 CREATE INDEX harness_type_drafts_question ON harness.type_drafts (question_id, created_at DESC);
 CREATE INDEX harness_type_drafts_state ON harness.type_drafts (state, updated_at DESC);
+CREATE INDEX harness_type_drafts_day ON harness.type_drafts (created_at);
 CREATE INDEX harness_type_drafts_job ON harness.type_drafts (job_id) WHERE job_id IS NOT NULL;
 ALTER TABLE harness.type_drafts ENABLE ROW LEVEL SECURITY;
 

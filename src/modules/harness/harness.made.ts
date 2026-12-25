@@ -4,7 +4,7 @@ import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
 import { poolIdOf } from './harness.content-care.js';
-import { draftItem, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
+import { draftItem, endedBy, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
 import { agentsNow } from './harness.flow.js';
 import { issueText, kickoffItem, roundItem, SHELF_PAGE, SHELVES, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { GAMES } from './harness.games.js';
@@ -197,7 +197,7 @@ export function typesSteps(r: TypesRow, nameOf: (slug: string) => string): MadeS
     const parts: readonly Step[] = TYPE_PARTS[key];
     const places = parts.map((p) => TYPE_STEPS.indexOf(p));
     const here = places.includes(place);
-    const by = here ? TYPE_STEPS[place]! : [...parts].reverse().find((p) => spoke[p]);
+    const by = here && out && endedBy(r) === 'person' ? undefined : here ? TYPE_STEPS[place]! : [...parts].reverse().find((p) => spoke[p]);
     const base = { key, who: by ? nameOf(STEP_AGENT[by]) : '', model: by && !(here && !out) ? String(spoke[by]?.model ?? '') : '', at: null, says: '' };
     if (here) return out ? { ...base, state: 'out', at: r.updated_at.toISOString(), says: r.reason } : { ...base, state: r.running ? 'now' : 'waits' };
     if (place < places[0]!) return { ...base, state: 'next' };
@@ -206,7 +206,7 @@ export function typesSteps(r: TypesRow, nameOf: (slug: string) => string): MadeS
   const through = place === TYPE_STEPS.length;
   return [
     { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('facts'), step('quality'), step('languages'),
-    { key: 'game', state: r.state === 'published' ? 'done' : !through ? 'next' : out ? 'out' : 'waits', who: '', model: '', at: r.published_at?.toISOString() ?? null, says: through && out ? (r.undone_by ? `Taken out: ${r.undone_by}` : r.reason) : '' },
+    { key: 'game', state: r.state === 'published' ? 'done' : !through ? 'next' : out ? 'out' : 'waits', who: '', model: '', at: (through && out ? r.updated_at : r.published_at)?.toISOString() ?? null, says: through && out ? (r.undone_by ? `Taken out: ${r.undone_by}` : r.reason) : '' },
   ];
 }
 
@@ -247,7 +247,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
              AND item_version = (SELECT max(item_version) FROM harness.verdicts WHERE item_id = i.id)
            ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
        WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1
-      UNION ALL SELECT CASE WHEN state = 'undone' OR reason LIKE '% called it bad' THEN 'person' WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
+      UNION ALL SELECT CASE WHEN state = 'undone' OR said ? 'person' OR reason LIKE '% called it bad' THEN 'person' WHEN said ? 'silent' THEN NULL WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
         FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to} AND state IN ('refused', 'dropped', 'undone') GROUP BY 1`,
     () => sql<MadeView['days']>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (

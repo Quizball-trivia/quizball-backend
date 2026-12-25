@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { contentHash } from '../room/content-checks.js';
+import { choicesOf, contentHash } from '../room/content-checks.js';
 import { zoneMcqPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
 import { languageGaps } from '../room/room.languages.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
@@ -206,9 +206,6 @@ export const noteLeft = (tx: Db, id: string, off: OffWith | null, left: string[]
   ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left, partner: [] } as never)}, doubts = 0 WHERE question_id = ${id}::uuid`
   : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
 
-/** What a player chooses between, in its order, and which one is right. */
-const readAs = (p: Record<string, unknown>): string => JSON.stringify([p.correctIndex, (p.options as Text[] | undefined)?.map((o) => o.en)]);
-
 /**
  * Puts a question's new text on its Kick Off copies and plays them again. Returns the copies that are played: a number
  * question, one the game cannot read in every language, or one whose words another live question has (the database switches
@@ -229,8 +226,7 @@ export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wordin
     const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
     if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)} WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }
     await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
-    // People's answers are kept by the place of an option: once those are other options, they say nothing any more.
-    if (readAs(c.payload) !== readAs(payload)) await tx`DELETE FROM room_item_crowd WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
+    if (choicesOf(c.payload) !== choicesOf(payload)) await tx`DELETE FROM room_item_crowd WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
     await note(c.item_id, hash);
     back.push(c.item_id);
   }

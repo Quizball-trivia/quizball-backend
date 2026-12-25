@@ -127,16 +127,22 @@ export async function correctKickOff(tx: Db, most?: number): Promise<LabelRun> {
  */
 export async function undoLabels(tx: Db, since: Date, until: Date): Promise<{ questions: number; boards: number }> {
   await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
-  const at = sql`c.at >= ${since} AND c.at < ${until}`;
+  // Several nights may have moved one label: it goes back to what it was before the first of them, when it is still what
+  // the last of them made it.
+  const moved = (game: string, was: ReturnType<typeof sql>, key: ReturnType<typeof sql>) => sql`(
+    SELECT * FROM (
+      SELECT ${key} AS key, (array_agg(${was} ORDER BY id))[1] AS was, (array_agg(now ORDER BY id DESC))[1] AS now
+        FROM harness.label_changes WHERE game = ${game} AND at >= ${since} AND at < ${until} AND ${was} IS NOT NULL GROUP BY 1
+    ) m WHERE was <> now)`;
   await relabelBank(tx, await tx<Array<{ id: string; label: string }>>`
-    SELECT DISTINCT ON (q.id) q.id, c.question_was AS label FROM harness.label_changes c JOIN questions q ON q.id = c.question_id
-     WHERE c.game = ${GAME} AND ${at} AND q.difficulty = c.now AND NOT ${onQuizPage(sql`q.id`)} ORDER BY q.id, c.at DESC`);
+    SELECT q.id, c.was AS label FROM ${moved(GAME, sql`question_was`, sql`question_id`)} c JOIN questions q ON q.id = c.key
+     WHERE q.status = 'published' AND q.difficulty = c.now AND NOT ${onQuizPage(sql`q.id`)}`);
   const questions = (await tx`
-    UPDATE room_pool p SET difficulty = c.was FROM harness.label_changes c
-     WHERE c.game = ${GAME} AND ${at} AND p.game = c.game AND p.item_id = c.item_id AND p.difficulty = c.now`).count;
+    UPDATE room_pool p SET difficulty = c.was FROM ${moved(GAME, sql`was`, sql`item_id`)} c
+     WHERE p.game = ${GAME} AND p.item_id = c.key AND p.difficulty = c.now`).count;
   const boards = (await tx`
-    UPDATE football_grid_board_difficulty d SET applied = c.was, applied_by = 'undo', applied_at = now() FROM harness.label_changes c
-     WHERE c.game = ${BOARDS} AND ${at} AND d.board_id = c.item_id::uuid AND d.applied = c.now`).count;
+    UPDATE football_grid_board_difficulty d SET applied = c.was, applied_by = 'undo', applied_at = now() FROM ${moved(BOARDS, sql`was`, sql`item_id`)} c
+     WHERE d.board_id = c.key::uuid AND d.applied = c.now`).count;
   return { questions, boards };
 }
 

@@ -29,6 +29,11 @@ export function contentHash(payload: Record<string, unknown>): string {
     ...(precision ? [precision] : [])])).digest('hex');
 }
 
+/** What a player chooses between, in its order, and which one is right. People's answers are kept by the place of an option: once this is another text, they say nothing any more. */
+export function choicesOf(payload: Record<string, unknown>): string {
+  return JSON.stringify([payload.correctIndex, (payload.options as Array<Record<string, string>> | undefined)?.map((o) => o.en)]);
+}
+
 /**
  * What a quality judgement is about: the question, its options and its answer in English, as players would read them.
  * Another wording is another question to judge; a corrected translation is not.

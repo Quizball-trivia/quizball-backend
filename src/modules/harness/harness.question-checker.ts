@@ -143,10 +143,10 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
      ORDER BY p.turn, p.place`;
 }
 
-/** Notes that a question had its turn. `doubts`: what it is now, or left as it was. */
+/** Notes that a question had its turn. `doubts`: what it is now, or left as it was. A label corrected in the middle of the round has moved `seen_at` further already. */
 async function noteTurn(db: Db, id: string, seen: Date | string, doubts: number | null): Promise<void> {
   await db`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, now(), ${seen}, ${doubts ?? 0} FROM questions WHERE id = ${id}::uuid
-    ON CONFLICT (question_id) DO UPDATE SET asked_at = now(), seen_at = EXCLUDED.seen_at, doubts = coalesce(${doubts}::int, harness.question_watch.doubts)`;
+    ON CONFLICT (question_id) DO UPDATE SET asked_at = now(), seen_at = greatest(harness.question_watch.seen_at, EXCLUDED.seen_at), doubts = coalesce(${doubts}::int, harness.question_watch.doubts)`;
 }
 
 /** Orders the next round, at night, when the check is on, none is open and the night's number is not reached. */

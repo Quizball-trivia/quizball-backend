@@ -94,6 +94,21 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     expect((await labelsOf(paged)).pool).toBe('hard');
   });
 
+  it('takes several nights back at once, to where each label was before the first, and leaves a hidden question alone', async () => {
+    const undo = () => s().begin((t) => undoLabels(t as unknown as ReturnType<typeof postgres>, new Date(Date.now() - 60_000), new Date(Date.now() + 60_000)));
+    const answered = (q: { item: string }, picks: number[]) => s()`UPDATE room_item_crowd SET picks = ${picks} WHERE item_id = ${q.item}`;
+    const twice = await question('hard', [55, 15, 15, 15], { bank: 'hard' }), roundabout = await question('hard', [55, 15, 15, 15]), hidden = await question('hard', [90, 4, 3, 3]);
+    await labels.kickOff();
+    await answered(twice, [90, 4, 3, 3]); await answered(roundabout, [10, 30, 30, 30]);
+    expect(await labels.kickOff(true)).toMatchObject({ changed: 2 });
+    expect(await labelsOf(twice)).toEqual({ pool: 'easy', bank: 'easy' });
+    await s()`UPDATE questions SET status = 'archived' WHERE id = ${hidden.id}`;
+    expect(await undo()).toEqual({ questions: 2, boards: 0 });
+    for (const q of [twice, roundabout]) expect(await labelsOf(q)).toEqual({ pool: 'hard', bank: 'hard' });
+    expect(await labelsOf(hidden)).toEqual({ pool: 'hard', bank: 'easy' });
+    expect(await undo()).toEqual({ questions: 0, boards: 0 });
+  });
+
   it('changes nothing when far too much would change', async () => {
     for (let i = 0; i < 41; i++) await question('hard', [90, 4, 3, 3]);
     expect(await labels.kickOff()).toMatchObject({ looked: 41, changed: 0, tooMany: true });

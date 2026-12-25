@@ -229,6 +229,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[5]!)).toBe('published');
   });
 
+  it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
+    for (let n = 0; n < 3; n += 1) {
+      await questionChecker.runDue(MIDNIGHT);
+      if (n === 2) {
+        await db.sql`UPDATE questions SET difficulty = 'hard', updated_at = clock_timestamp() WHERE id = ${ids[5]!}::uuid`;
+        await db.sql`UPDATE harness.question_watch w SET seen_at = q.updated_at FROM questions q WHERE q.id = w.question_id AND q.id = ${ids[5]!}::uuid`;
+      }
+      await answer((checker, q) => (q.id === ids[5] && checker === 'claude' ? { verdict: 'stale', note: 'will change' } : undefined));
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    }
+    expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[5] }]);
+  });
+
   it('starts with new questions, then the ones asked longest ago', async () => {
     await db.sql`UPDATE harness.policies SET value = '4'::jsonb WHERE key = 'content_check.bank.per_day'`;
     const night = (n: number) => new Date(MIDNIGHT.getTime() + n * 86_400_000);

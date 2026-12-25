@@ -134,10 +134,14 @@ export interface AuctionPlayer {
   tactic?: AuctionTactic;
   /** Auction 2.0: the manager has confirmed his tactic. */
   tacticReady?: boolean;
+  /** Auction 2.0: the emotes he has bought, read when the table formed. Only he is told. */
+  emotes?: string[];
   /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
   leftReplay?: boolean;
   /** Auction 2.0: `forfeited` because he quit, not because he was gone too long. */
   quit?: boolean;
+  /** Auction 2.0: his connection is gone since then (ISO). His seat folds for him until he is back; cleared when he returns. */
+  awaySince?: string;
   /** Auction 2.0: this match auctions managers and the seat has yet to get one unless `manager` is set. */
   needsManager?: boolean;
   /** Auction 2.0: the manager the seat bought. `style` is a key of AUCTION2_MANAGER_STYLES. */
@@ -179,6 +183,11 @@ export interface AuctionPlayer {
    * below every non-forfeiter and never receive coin rewards.
    */
   forfeited?: boolean;
+  /**
+   * Auction 2.0, ranked: its manager left and a bot plays the seat on with the same squad and budget. Always set
+   * together with `forfeited`, which still ranks the seat below everyone who stayed. Public: the table is told.
+   */
+  botTakeover?: true;
 }
 
 export interface AuctionBidValidationInput {

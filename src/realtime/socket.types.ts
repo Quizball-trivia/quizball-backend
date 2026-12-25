@@ -1,3 +1,4 @@
+import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
 import type { AvatarCustomization } from '../modules/users/avatar-customization.js';
@@ -738,6 +739,8 @@ export interface FootballGridSubmitAnswerPayload extends FootballGridVersionedCo
   text: string;
   locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
   optionPlayerId?: string;
+  /** The footballer whose suggestion line was tapped: which of two of one name is meant. */
+  suggestedPlayerId?: string;
 }
 
 export interface FootballGridSearchStatePayload {
@@ -745,6 +748,8 @@ export interface FootballGridSearchStatePayload {
   searchId: string | null;
   queuedAt?: string;
   fallbackAt?: string;
+  /** With 'idle': why the search ended by itself. 'expired' = nobody was found in time. */
+  reason?: 'expired';
 }
 
 /** The ranked 1v1 queue of a room game: where this player's search stands. Never says what kind of player the opponent is. */
@@ -799,7 +804,10 @@ export interface RankResultPayload {
   provisional?: boolean;
   /** A guest: the coins signing up would pay (held from its ranked matches, capped). */
   guestCoins?: number;
+  karma?: { delta: number; score: number };
   bands?: Array<{ tier: string; minRp: number }>;
+  /** Everybody's Elo after a table of more than two (Auction), best place first. `rp` once their placement games are played. */
+  table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
 }
 
 /** Zone match (Ranked 2.0 beta) queue: searching → matched (the match itself arrives as room:found). */
@@ -858,6 +866,20 @@ export interface FootballGridCommandResultPayload {
   resolvedPlayerId: string | null;
   attemptId: string | null;
   duplicate: boolean;
+  /**
+   * With 'wrong', for the player who answered only: 'unknown_name' = the game knows no footballer by that name,
+   * 'no_fit' = a footballer it knows who does not match both clues. Absent when it cannot be told (a repeated command).
+   */
+  reason?: 'unknown_name' | 'no_fit';
+}
+
+/** The footballer a refused answer named, as his name is written; shown to the rival over the square it was tried on. */
+export interface FootballGridAttemptedName {
+  name: string;
+  nameKa?: string;
+  nameRu?: string;
+  nameEl?: string;
+  nameAr?: string;
 }
 
 /** Four footballers to pick from for one cell this turn; null when the cell cannot offer four. */
@@ -888,6 +910,11 @@ export interface FootballGridTurnResolvedPayload extends FootballGridStatePayloa
   outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout';
   cellIndex: number | null;
   resolvedPlayerId: string | null;
+  /**
+   * With 'wrong': who the answer named, when the game knows that footballer. Never the typed text itself (it would be
+   * a way to write to the rival), and never with 'already_used' (that would name a right answer of the square).
+   */
+  attempted?: FootballGridAttemptedName;
 }
 
 export interface FootballGridCompletedPayload extends FootballGridStatePayload {
@@ -898,6 +925,10 @@ export interface FootballGridCompletedPayload extends FootballGridStatePayload {
     players: Array<{
       playerId: string;
       name: string;
+      nameKa?: string | null;
+      nameRu?: string | null;
+      nameEl?: string | null;
+      nameAr?: string | null;
       imageUrl: string | null;
       imageAssetKey: string | null;
     }>;
@@ -1243,6 +1274,13 @@ export type Auction2StateEvent =
   | { type: 'out'; seatId: string }
   | { type: 'lot_settled'; resolution: 'sold' | 'assigned' | 'unsold' }
   | { type: 'forfeit'; seatId: string }
+  /** A manager's connection dropped (his seat folds for him meanwhile), and he is back. */
+  | { type: 'away'; seatId: string }
+  | { type: 'back'; seatId: string }
+  /** The silent auction: a manager has written his number (never what it is). */
+  | { type: 'sealed'; seatId: string }
+  /** A friendly table's host set how fast the league plays. */
+  | { type: 'speed'; speed: number }
   | { type: 'tournament_started' }
   | { type: 'finished' };
 
@@ -1253,7 +1291,33 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** His "guess the price" on the open lot. */ guess?: { lotId: string; min: number; max: number | null }; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
+}
+
+/** A reaction sent to the room, shown at the sender's seat. */
+export interface Auction2ReactionPayload {
+  matchId: string;
+  seatId: string;
+  kind: import('../modules/auction/v2/auction2.constants.js').Auction2Reaction;
+  at: string;
+}
+
+export interface Auction2GuessPayload {
+  matchId: string;
+  lotId: string;
+  /** The band chosen: [min, max), `max` null for "or more". */
+  min: number;
+  max: number | null;
+}
+
+export interface Auction2ReactPayload {
+  matchId: string;
+  kind: string;
+}
+
+export interface Auction2SpeedPayload {
+  matchId: string;
+  speed: 1 | 2 | 3;
 }
 
 export interface Auction2FinishedPayload {
@@ -1265,12 +1329,16 @@ export interface Auction2FinishedPayload {
   auctionPoints: number | null;
   /** What it paid is not known yet (the result could not be saved so far): sent again once it is. */
   payoutPending?: boolean;
+  /** Why it paid no coins, when that is known: a guest, a friendly room, he quit, or today's ranked coins are used up. */
+  coinsReason?: 'guest' | 'friendly' | 'left' | 'daily_limit';
 }
 
 export interface Auction2BidPayload {
   matchId: string;
   lotId: string;
   amount: number;
+  /** Said by a screen that shows the silent auction: there the amount is his one number, not a raise. */
+  sealed?: true;
 }
 
 export interface Auction2LotActionPayload {
@@ -1651,6 +1719,9 @@ export interface ClientToServerEvents {
   'auction2:lineup': (data: Auction2LineupPayload) => void;
   'auction2:sync': (data?: { matchId?: string }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
+  'auction2:guess': (data: Auction2GuessPayload) => void;
+  'auction2:react': (data: Auction2ReactPayload) => void;
+  'auction2:speed': (data: Auction2SpeedPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;
   'auction:solo_pick_select': (data: AuctionSoloPickSelectPayload) => void;
   'auction:ui_ready': (data: AuctionUiReadyPayload) => void;
@@ -1679,6 +1750,9 @@ export interface ClientToServerEvents {
   /** The asker's own result of a rated match: answered with rank:result. */
   'rank:result_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** What a rated match is worth to the asker, for the versus screen: answered with rank:stakes. */
+  'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
+  'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
+  'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -1927,6 +2001,7 @@ export interface ServerToClientEvents {
   'auction:error': (data: AuctionErrorPayload) => void;
   'auction2:state': (data: Auction2StatePayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
+  'auction2:reaction': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;
@@ -1974,6 +2049,9 @@ export interface ServerToClientEvents {
   'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
+  'karma:state': (data: KarmaMatchView) => void;
+  /** A vote moved: ask again. */
+  'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;
   'room:command_result': (data: { matchId: string; commandId: string; ok: boolean; code?: string }) => void;
   'room:error': (data: ErrorPayload & { matchId?: string }) => void;

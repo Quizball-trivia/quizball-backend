@@ -54,9 +54,9 @@ describe('auction 2.0 friendly tables', () => {
   });
 
   it('reads the room options, and plays the defaults for anything absent or broken', () => {
-    expect(auction2FriendlyTableOf(null)).toEqual({ packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, managers: true, format: {} });
-    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false, rounds: 1, knockout: 'semis' }))
-      .toEqual({ packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, managers: false, format: { rounds: 1, semis: true } });
+    expect(auction2FriendlyTableOf(null)).toEqual({ packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, managers: true, silentAuction: false, format: {} });
+    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false, silent: true, rounds: 1, knockout: 'semis' }))
+      .toEqual({ packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, managers: false, silentAuction: true, format: { rounds: 1, semis: true } });
     expect(auction2FriendlyTableOf({ knockout: 'final' }).format).toEqual({ semis: false });
     expect(auction2FriendlyOptionsSchema.safeParse({ rounds: 3 }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ knockout: 'quarters' }).success).toBe(false);

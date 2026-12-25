@@ -67,6 +67,19 @@ export const ErrorCode = {
   NOT_ENOUGH_COINS: 'not_enough_coins',
   /** The client acted for another account than the signed-in one (an account switch in flight); nothing ran. */
   ACCOUNT_MISMATCH: 'account_mismatch',
+  /** QuizBall Ads: the balance does not cover the order (details.shortCents). */
+  ADS_INSUFFICIENT_FUNDS: 'INSUFFICIENT_FUNDS',
+  /** QuizBall Ads: a chosen week is closed or sold out. */
+  ADS_WEEK_UNAVAILABLE: 'WEEK_UNAVAILABLE',
+  /** QuizBall Ads: card payments are not configured; the client offers a bank transfer. */
+  ADS_CARD_UNAVAILABLE: 'CARD_UNAVAILABLE',
+  /** QuizBall Ads: this industry cannot advertise in the self-serve tool. */
+  ADS_INDUSTRY_BLOCKED: 'INDUSTRY_BLOCKED',
+  /** QuizBall Ads: the price moved since the client last showed it (details.totalCents = the current price). */
+  ADS_PRICE_CHANGED: 'PRICE_CHANGED',
+  /** QuizBall Ads: the advertiser has not passed the business check yet, or is blocked. */
+  ADS_ADVERTISER_NOT_VERIFIED: 'ADVERTISER_NOT_VERIFIED',
+  ADS_ADVERTISER_BLOCKED: 'ADVERTISER_BLOCKED',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

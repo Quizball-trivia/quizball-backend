@@ -4,6 +4,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeService } from './store.service.js';
 import { realMoneyService } from './real-money.service.js';
+import { adsBilling, ADS_TOPUP_KIND } from '../ads/ads.billing.js';
 
 function getSignatureHeader(header: string | string[] | undefined): string | null {
   if (typeof header === 'string') return header;
@@ -13,6 +14,16 @@ function getSignatureHeader(header: string | string[] | undefined): string | nul
 
 const idOf = (value: string | { id: string } | null | undefined): string | null =>
   typeof value === 'string' ? value : value?.id ?? null;
+
+/** The payment a refund or dispute event is about, for the event types the store reconciles; null for anything else. */
+function reversalPaymentIntent(event: Stripe.Event): string | null {
+  if (event.type === 'charge.refunded') return idOf((event.data.object as Stripe.Charge).payment_intent);
+  if (event.type === 'refund.created' || event.type === 'refund.updated' || event.type === 'refund.failed' || event.type === 'charge.refund.updated') {
+    return idOf((event.data.object as Stripe.Refund).payment_intent);
+  }
+  if (event.type.startsWith('charge.dispute.')) return idOf((event.data.object as Stripe.Dispute).payment_intent);
+  return null;
+}
 
 export function createStoreWebhookRouter(stripeClient: Stripe) {
   const router = express.Router();
@@ -58,6 +69,27 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
         eventId: event.id,
         eventType: event.type,
       });
+
+      // QuizBall Ads top-ups share this endpoint (and its log above). A Checkout session marked kind=ads_topup, and a
+      // refund or dispute on a payment that is an ads top-up, belong to the ads module and never reach the
+      // player-purchase code below; every other event is handled exactly as before.
+      try {
+        if (checkoutId && (event.data.object as Stripe.Checkout.Session).metadata?.kind === ADS_TOPUP_KIND) {
+          await adsBilling.handleStripeEvent(event, event.data.object as Stripe.Checkout.Session);
+          res.status(200).json({ received: true });
+          return;
+        }
+        const reversedPayment = reversalPaymentIntent(event);
+        if (reversedPayment && await adsBilling.ownsPayment(reversedPayment)) {
+          await adsBilling.handleStripeReversal(event, reversedPayment, stripeClient);
+          res.status(200).json({ received: true });
+          return;
+        }
+      } catch (error) {
+        logger.error({ err: error, eventId: event.id, eventType: event.type, checkoutId }, 'Ads top-up webhook processing failed');
+        res.status(500).json({ code: 'WEBHOOK_PROCESSING_FAILED' });
+        return;
+      }
 
       try {
         // Premium subscriptions were removed; a leftover sandbox subscription's checkout is acknowledged, never fulfilled.

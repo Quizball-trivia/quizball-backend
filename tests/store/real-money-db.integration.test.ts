@@ -1473,6 +1473,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await coins(me.id)).toBe(17_500);
     });
 
+    /** Two kits may draw the same celebration or animation: the second one's is paid as coins. */
+    const extrasPaid = async (sessionId: string) =>
+      ((await purchase(sessionId)).grant_result as { converted: { slug: string; coins: number }[] }).converted.filter((c) => !c.slug.startsWith('avatar_')).reduce((sum, c) => sum + c.coins, 0);
+
     it('two kits paid at once never pay out the shirts they share', async () => {
       const me = await fan(null, 'GB');
       const nations = await buy(me);
@@ -1480,9 +1484,52 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const club = await buy(me);
       await fulfil(stripe.paid(nations.sessionId));
       await fulfil(stripe.paid(club.sessionId));
-      expect(await coins(me.id)).toBe(20_000);
+      expect(await coins(me.id)).toBe(20_000 + (await extrasPaid(club.sessionId)));
       expect(await qty(me.id, 'avatar_jersey_celtic')).toBe(1);
       expect((await purchase(club.sessionId)).grant_result).toMatchObject({ skipped: expect.arrayContaining(['avatar_jersey_wales']) });
+    });
+
+    /** A UK player's two kits, open at once: the country's alone and Celtic's, both holding the four home nations' shirts. */
+    const HOME = ['avatar_jersey_england_home', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland'];
+    const twoKits = async (startCoins = 0) => {
+      const me = await fan(null, 'GB', startCoins);
+      const nations = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      return { me, nations, club: await buy(me) };
+    };
+    const refund = async (session: ReturnType<typeof stripe.paid>) => {
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
+    };
+
+    it('shirts bought with coins while two kits were open are paid back once', async () => {
+      const { me, nations, club } = await twoKits();
+      for (const slug of HOME) await grant(me.id, slug);
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      expect(await coins(me.id)).toBe(40_000);
+      await fulfil(second);
+      expect(await coins(me.id)).toBe(50_000 + (await extrasPaid(club.sessionId)));
+      // Theirs from the start: refunding both kits leaves them.
+      await refund(first);
+      await refund(second);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it.each([['the first', true], ['the second', false]])('refunding %s of two kits leaves the shirts they share; refunding both takes them', async (_name, firstPaidGoesFirst) => {
+      const { me, nations, club } = await twoKits();
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      await fulfil(second);
+      const order = firstPaidGoesFirst ? [first, second] : [second, first];
+      await refund(order[0]!);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_celtic')).toBe(firstPaidGoesFirst ? 1 : 0);
+      await refund(order[1]!);
+      for (const slug of [...HOME, 'avatar_jersey_celtic']) expect(await qty(me.id, slug)).toBe(0);
+      expect(await coins(me.id)).toBe(0);
     });
 
     it('a changed club refuses the old quote; a payment already open still gives the kit it was for', async () => {
@@ -1490,7 +1537,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const old = await offer(me.id, KIT);
       const { sessionId, quote } = await buy(me);
       await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
-      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: old.quote.choice })).rejects.toMatchObject({ statusCode: 400 });
+      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: old.quote.choice })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
       await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: 'avatar_jersey_brazil' })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
       await fulfil(stripe.paid(sessionId));
       for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(1);

@@ -469,7 +469,8 @@ export function buildFanKitQuote(product: StoreProductRow, tier: PriceTier, stoc
   const quote = baseQuote(product, 'chest', tier, metadata.coins);
   const { kit, owned } = stock;
   const slugs = shirtsOf(kit, choice);
-  if (!slugs) throw new AppError('Pick one of the options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug, options: picksOf(kit) });
+  // The pick of a kit this buyer no longer has (their club or country changed since): the offer is read again.
+  if (!slugs) throw new AppError('What this purchase gives has changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, options: picksOf(kit) });
   quote.choice = choice;
   quote.kit = { claim: kit.claim, club: kit.club, country: kit.country };
 

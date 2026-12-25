@@ -6,6 +6,7 @@ import type { Career } from '../../src/modules/harness/harness.days.careers.js';
 import type { Card, Claim, ShownRound } from '../../src/modules/harness/harness.days.mines.js';
 
 vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
+const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
 const { careerOver, managedOf, nationsOf, spellsOf } = await import('../../src/modules/harness/harness.days.careers.js');
 const { linksOf } = await import('../../src/modules/harness/harness.days.connections.js');
 const { claimsOf, isOver, kindOf, minesweeperDay, temptingMines } = await import('../../src/modules/harness/harness.days.mines.js');
@@ -129,6 +130,23 @@ describe('Minesweeper claims', () => {
     // He may have sat on the bench a year after his last cap.
     expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2013 Invented Cup final`)).toEqual({ own: 0, near: 0 });
     expect(await mines(`Played for ${LANDS[0]} at the 2010 World Cup`)).toEqual({ own: 0, near: 0 });
+    // A boy at the time is a mine, but he tempts nobody.
+    const en = `Played for ${LANDS[0]} at the 2014 World Cup`;
+    const loaded = { text: text(en), yes: asked.find((a) => a.text.en === `Played for ${LANDS[0]} at the 2010 World Cup`)!.yes, no: [] };
+    const boy = [...(await claimsOf(DAY, DAY, cards, [loaded], [], []))[0]!.near][0]!;
+    const [now] = await claimsOf(DAY, DAY, cards.map((c) => (c.id === boy ? { ...c, career: { ...c.career!, born: '2000-05-05' } } : c)), [loaded], [], []);
+    expect({ mine: now!.no.has(boy), tempting: now!.near.has(boy) }).toEqual({ mine: true, tempting: false });
+  });
+
+  it('tempts with men of the country in a season, but in a final only with men who were at the club', async () => {
+    const club = u.clubs[0]!;
+    const here = cards.map((c) => ({ ...c, countries: new Set([countryOf(club.ref)!]) }));
+    const now = await claimsOf(DAY, DAY, here, asked, lists, links);
+    const strangers = (en: string) => [...claim(en, now).near].filter((id) => !playerOf(id).clubs.includes(club.ref)).length;
+    const final = `Were in ${club.name}'s matchday squad for the 2007 Invented Cup final`;
+    expect(strangers(`Played for ${club.name} in 2008/09`)).toBeGreaterThan(20);
+    expect(claim(final, now).near.size).toBeGreaterThan(3);
+    expect(strangers(final)).toBe(0);
   });
 
   it('proves nothing with a page it could not read in full', async () => {
@@ -237,6 +255,30 @@ describe('Minesweeper days', () => {
       expect(new Set(next.rounds.slice(0, 5).flatMap((r) => r.cards.map((c) => c.id))).size).toBe(80);
       expect(new Set(next.rounds.map((r) => r.id)).size).toBe(20);
     }
+  });
+
+  it('mends its own boards too: not the ones that stay, nobody a claim showed the time before, rather someone not dealt these days', async () => {
+    // The tempting mines of a season are its four least known: the first draw hardly ever takes them, the mending does.
+    const near = new Map(claims.filter((c) => c.kind === 'season').map((c) => [c.key, [...c.no].sort((a, b) => playerOf(a).fame - playerOf(b).fame).slice(0, 4)]));
+    const from = claims.map((c) => (near.has(c.key) ? { ...c, near: new Set(near.get(c.key)) } : c));
+    /** How often the first two and the last two of the four came. */
+    const came = async (shown: ShownRound[], kept?: Parameters<typeof minesweeperDay>[5]) => {
+      const n = [0, 0];
+      for (let seed = 1; seed <= 25; seed += 1) for (const r of (await minesweeperDay(DAY, from, cards, shown, seed, kept))!.rounds) for (const c of r.cards) { const at = near.get(r.prompt.en)?.indexOf(c.id) ?? -1; if (at >= 0) n[at < 2 ? 0 : 1]! += 1; }
+      return n as [number, number];
+    };
+    const fresh = await came([]);
+    expect(Math.min(...fresh)).toBeGreaterThan(10);
+    const before = await came([...near].map(([key, ids]) => ({ day: '2027-01-15', key, cards: ids.slice(0, 2) })));
+    expect(before[0]).toBeLessThan(fresh[0] / 3);
+    expect(before[1]).toBeGreaterThan(10);
+    const lately = await came([...near].flatMap(([key, ids]) => Array.from({ length: 6 }, (_, i) => ({ day: '2027-02-28', key: `${key} ${i}`, cards: ids.slice(0, 2) }))));
+    expect(lately[0]).toBeLessThan(fresh[0] / 2);
+    const plain = (await day(1, [], cards, claims.map((c) => ({ ...c, near: new Set<string>() }))))!;
+    const kept = new Map([...plain.rounds.entries()].filter(([, r]) => near.has(r.prompt.en)));
+    expect(kept.size).toBeGreaterThan(1);
+    const next = (await minesweeperDay(DAY, from, cards, [], 1, kept))!;
+    for (const [at, r] of kept) expect(next.rounds[at]).toEqual(r);
   });
 
   it('makes no day out of too few claims', async () => {

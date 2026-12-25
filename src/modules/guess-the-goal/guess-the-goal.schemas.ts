@@ -88,7 +88,8 @@ export const choreographyContentSchema = z
       .nullable()
       .optional(),
     players: z.array(playerSchema).min(2).max(22),
-    steps: z.array(stepSchema).min(2).max(16),
+    // Up to sixteen on the ball; the rest are the runs of the others, who would stand still without them.
+    steps: z.array(stepSchema).min(2).max(60).refine((steps) => steps.filter((s) => s.kind !== 'run').length <= 16, { message: 'at most 16 passes, carries and shots' }),
     scorer: z.string().min(2).max(120),
     match_label: z.string().min(2).max(160),
     year: z.number().int().min(1900).max(2100),
@@ -158,9 +159,10 @@ export const choreographyContentSchema = z
     if (goal.steps[0]?.withPrev) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'first step cannot be withPrev' });
     }
-    const last = goal.steps[goal.steps.length - 1];
-    if (last && last.kind !== 'shot') {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'last step must be a shot' });
+    // The runs that go with the shot (the keeper's dive) may stand after it.
+    const last = goal.steps.filter((s) => s.kind !== 'run').at(-1);
+    if (last?.kind !== 'shot') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'the last ball step must be a shot' });
     }
     if (last && last.kind === 'shot') {
       const [x, y] = last.to;

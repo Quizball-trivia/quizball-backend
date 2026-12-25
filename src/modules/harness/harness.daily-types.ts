@@ -356,8 +356,8 @@ export const dailyTypes = {
     return taken ?? 0;
   },
 
-  /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. */
-  async give(): Promise<number> {
+  /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. `lost`: also for those whose last job came to nothing. */
+  async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
       // It counts as an answer that did not come, and any model may read it then. (Only one the agents did ask for and
       // had no account for: one that lay here while they were paused has not waited for a reader.)
@@ -370,8 +370,8 @@ export const dailyTypes = {
       let jobs = 0;
       let live: Before[] | null = null;
       for (const [i, step] of STEPS.entries()) {
-        const mine = rows.filter((r) => r.state === step && !r.job_id);
-        const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && r.job_id));
+        const mine = rows.filter((r) => r.state === step && !r.job_id && (lost || r.lost === 0));
+        const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && (r.job_id || (!lost && r.lost > 0))));
         for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), SIZES[step])) {
           if (!full && coming && !waiting.some((r) => r.waited)) continue;
           // The judge sees the closest live ones with each, to catch the same thing in quite other words.
@@ -397,6 +397,14 @@ export const dailyTypes = {
     const jobs = await dailyTypes.give();
     if (settled + live + taken + jobs > 0) logger.info({ settled, live, taken, jobs }, 'Daily questions maker');
     return { settled, live, taken, jobs };
+  },
+
+  /** What an agent brought back goes to its next step at once. New drafts, and those whose job came to nothing, wait for the half-hour round: a short outage must not use up their tries. */
+  async moveOn(): Promise<number> {
+    if (!(await rulesNow()).on) return 0;
+    const settled = await dailyTypes.settle();
+    if (settled > 0) { await dailyTypes.publish(); await dailyTypes.give(false); }
+    return settled;
   },
 
   /**

@@ -82,6 +82,19 @@ describe('levels in the daily challenges', () => {
     repo.listRecentlyServedQuestions.mockResolvedValue([]);
   });
 
+  it('keeps the mix of difficulties when a country only wants more of something', async () => {
+    // Every easy question was served lately: without a "never" the round still has its easy ones.
+    const easy = POOL.filter((q) => q.difficulty === 'easy').map((q) => q.id);
+    repo.listRecentlyServedQuestions.mockResolvedValue(easy.map((id) => ({ question_id: id, answer_keys: [] })) as never);
+    const easies = async () => { let n = 0; for (let seed = 0; seed < 20; seed += 1) n += (await set(seed)).filter((q) => easy.includes(q.id)).length; return n; };
+    const usual = await easies();
+    marketMixService.forget();
+    readLevels.mockResolvedValue([level('cup', 'more')]);
+    expect(await easies()).toBe(usual);
+    expect(usual).toBeGreaterThan(0);
+    repo.listRecentlyServedQuestions.mockResolvedValue([]);
+  });
+
   it('knows which question types are drawn from more than one category', async () => {
     const config = (challenge_type: string, categoryIds: string[]) => ({ challenge_type, is_active: true, settings: { categoryIds } });
     repo.listConfigs.mockResolvedValue([config('moneyDrop', []), config('careerPath', ['one']), config('clues', ['a', 'b']), config('statSniper', []), config('cardDetective', [])]);

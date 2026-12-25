@@ -171,19 +171,19 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
 
   it('Free Kicks: without levels every category comes as before, and levels change what is drawn', async () => {
     const seen = new Set<string>();
-    for (let i = 0; i < 12; i += 1) for (const q of await freeKicksRepo.pickQuestionCandidates([])) seen.add(q.category_id);
+    for (let i = 0; i < 12; i += 1) for (const q of await freeKicksRepo.pickQuestionCandidates(db.sql as never, [])) seen.add(q.category_id);
     for (const category of [CUP, LEAGUE, NEXT, FAR]) expect(seen.has(category)).toBe(true);
-    const usual = await freeKicksRepo.pickQuestionCandidates([]);
+    const usual = await freeKicksRepo.pickQuestionCandidates(db.sql as never, []);
     // Set to never: only behind everything else, and still there when nothing else is.
     for (let i = 0; i < 12; i += 1) {
-      const order = (await freeKicksRepo.pickQuestionCandidates([], [[CUP, 0]])).map((q) => q.category_id);
+      const order = (await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], [[CUP, 0]])).map((q) => q.category_id);
       expect(order).toHaveLength(usual.length);
       expect(order.slice(0, order.filter((c) => c !== CUP).length)).not.toContain(CUP);
     }
     const all = [...new Set((await db.sql<Array<{ id: string }>>`SELECT DISTINCT category_id AS id FROM questions WHERE category_id IS NOT NULL`).map((r) => r.id))];
-    expect(await freeKicksRepo.pickQuestionCandidates([], all.map((id) => [id, 0] as const))).toHaveLength(usual.length);
+    expect(await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], all.map((id) => [id, 0] as const))).toHaveLength(usual.length);
     let first = 0;
-    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates([], [[LEAGUE, 8]]))[0]!.category_id === LEAGUE) first += 1;
+    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], [[LEAGUE, 8]]))[0]!.category_id === LEAGUE) first += 1;
     expect(first).toBeGreaterThan(20);
   });
 });

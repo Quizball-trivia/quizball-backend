@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ExternalServiceError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { currentFootballerNames } from '../footballers/footballers.names.js';
 import {
   footballGridAddNames,
   warmGridAliasIndex,
@@ -274,6 +275,8 @@ export async function footballGridJudgeAnswer(
   usedPlayerIds = async () => (content.canonicalOf?.size ? (await rawUsed()).map(canonical) : rawUsed());
   const cellPlayerIds = content.validPlayerIdsByCell.get(cellIndex) ?? [];
   const universe = footballGridUniverseSnapshot(content.universe);
+  // Held for both readings of one answer. A tapped name is spelt as meant: no better-known man is looked for.
+  const names = suggestedPlayerId ? null : currentFootballerNames();
   const resolveTyped = (used: readonly string[]) => resolveFootballGridAnswer({
     submittedText,
     aliases: content.aliases,
@@ -283,6 +286,7 @@ export async function footballGridJudgeAnswer(
     boardPlayerNames: content.boardPlayerNames,
     universe,
     renown: content.renown,
+    names,
   });
   let resolution = pickedPlayerId ? resolvePickedOption(pickedPlayerId, cellPlayerIds, submittedText) : resolveTyped([]);
   if (resolution.outcome === 'correct' && resolution.playerId) {

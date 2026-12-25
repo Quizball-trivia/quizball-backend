@@ -1144,24 +1144,42 @@ describe('auction 2.0 realtime', () => {
     expect(done!.currentLot!.winningBid).toBe(Math.max(...Object.values(done!.currentLot!.sealed!).map((entry) => entry.amount)));
   });
 
-  it('refuses a league speed in ranked, and never says a word emote for someone who has not bought it', async () => {
+  it('refuses a league speed in ranked, and says a bought emote only for someone who has it', async () => {
     const connected = new Map<string, any[]>();
     const { io, emitted } = makeIo(connected);
     const { socket, raw, sent } = makeSocket('u1');
     connected.set('u1', [raw]);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     raw.data.matchId = started.matchId;
-    await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'overpaid' });
-    expect(emitted.some((entry) => entry.event === 'auction2:reaction')).toBe(false);
+    await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'clown' });
+    expect(emitted.some((entry) => entry.event === 'auction2:reaction' || entry.event === 'auction2:emote')).toBe(false);
+    // "Overpaid!" and "Steal!" are everybody's.
+    const anyone = makeSocket('u6');
+    connected.set('u6', [anyone.raw]);
+    const open = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u6'), locale: 'en' });
+    await service.handleAuction2React(io, anyone.socket, { matchId: open.matchId, kind: 'steal' });
+    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:reaction', payload: { kind: 'steal' } });
     // Someone who has it: told so (he alone), and it is said.
-    emotes.owned = new Map([['u7', ['overpaid']]]);
+    emotes.owned = new Map([['u7', ['clown']]]);
     const buyer = makeSocket('u7');
     connected.set('u7', [buyer.raw]);
     const bought = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u7'), locale: 'en' });
     emotes.owned = new Map();
-    expect(emitted.find((entry) => entry.target === 'user:u7' && (entry.payload as any).own)?.payload).toMatchObject({ own: { emotes: ['applause', 'laugh', 'shock', 'overpaid'] } });
-    await service.handleAuction2React(io, buyer.socket, { matchId: bought.matchId, kind: 'overpaid' });
-    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:reaction', payload: { kind: 'overpaid' } });
+    expect(emitted.find((entry) => entry.target === 'user:u7' && (entry.payload as any).own)?.payload).toMatchObject({ own: { emotes: ['applause', 'laugh', 'shock', 'overpaid', 'steal', 'clown'] } });
+    await service.handleAuction2React(io, buyer.socket, { matchId: bought.matchId, kind: 'clown' });
+    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:emote', payload: { kind: 'clown' } });
+    // A Dark Arts line is said once per match.
+    emotes.owned = new Map([['u8', ['robbed']]]);
+    const toxic = makeSocket('u8');
+    connected.set('u8', [toxic.raw]);
+    const third = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u8'), locale: 'en' });
+    emotes.owned = new Map();
+    const said = () => emitted.filter((entry) => entry.event === 'auction2:emote' && (entry.payload as any).kind === 'robbed');
+    await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });
+    vi.setSystemTime(Date.now() + 2_000);
+    await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });
+    expect(said()).toHaveLength(1);
+    timers.pending.delete(`auction2_disconnect:${third.matchId}:u8`);
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
     const league = await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
     await service.handleAuction2Speed(io, socket, { matchId: started.matchId, speed: 3 });

@@ -617,6 +617,10 @@ const configSchema = z.object({
   // Refresh token cookie max age in milliseconds (default: 7 days)
   REFRESH_TOKEN_MAX_AGE_MS: z.coerce.number().positive().optional(),
 
+  // Who has the whole Dark Arts pack (celebrations and emotes) without buying it, to try it out: user ids, comma
+  // separated. `all` (everybody, guests and computer players too) counts only when NODE_ENV=local. Default: nobody.
+  DARK_ARTS_TESTERS: z.string().optional(),
+
   // Load-testing rate-limit bypass. When set (NON-PROD ONLY), a request whose
   // `x-chaos-bypass` header matches this secret skips the API rate limiter so
   // the chaos harness can drive real RPS. Hard-disabled when NODE_ENV==='prod'.

@@ -81,6 +81,7 @@ import { squadSpinRoutes } from './squad-spin.routes.js';
 
 import { guestRoutes } from './guest.routes.js';
 import { zoneMatchRoutes } from './zone-match.routes.js';
+import { momentsRoutes } from './moments.routes.js';
 import { profileItemsRoutes } from './profile-items.routes.js';
 import { badgesRoutes } from './badges.routes.js';
 import { stickersRoutes } from './stickers.routes.js';
@@ -190,6 +191,7 @@ router.use('/api/v1/squad-spin', squadSpinRoutes);
 router.use('/api/v1/guest', guestRoutes);
 router.use('/api/v1/zone-match', zoneMatchRoutes);
 router.use('/api/v1/profile-items', profileItemsRoutes);
+router.use('/api/v1/moments', momentsRoutes);
 router.use('/api/v1/badges', badgesRoutes);
 router.use('/api/v1/stickers', stickersRoutes);
 router.use('/api/v1/rank', rankRoutes);

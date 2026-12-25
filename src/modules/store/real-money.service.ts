@@ -19,6 +19,8 @@ import {
   buildCoinPackQuote,
   buildSeasonPassQuoteInTx,
   chestStoreValueInTx,
+  launchOf,
+  nothingInside,
   claimKeyOf, buildFreezePackQuote, FREEZE_PACK, PACK_SIZE,
   describeQuote,
   isSeason3RealMoneyRow,
@@ -303,6 +305,8 @@ export interface RealMoneyOffer {
    * when a line is not in the standalone catalogue (the Season Set's ball is sold only inside it). Null for coin packs.
    */
   contents: RealMoneyOfferLine[] | null;
+  /** The quote's price is a launch price: when it ends, and what this costs then. Absent when there is none. */
+  launch?: { until: string; thenPriceCents: number };
   /**
    * The Fan Kit as this buyer gets it: its shirts and their versions. A choice's slug joins the picked version of every
    * shirt that has several with '+', in this order. Absent for every other product.
@@ -328,6 +332,11 @@ async function unequipIfAvatarPartInTx(tx: TransactionSql, userId: string, produ
   const parsed = avatarMetadataSchema.safeParse(product.metadata);
   if (!parsed.success || !parsed.data.slot || !parsed.data.avatarPartId) return;
   await realMoneyRepo.unequipAvatarPartInTx(tx, userId, parsed.data.slot, parsed.data.avatarPartId);
+}
+
+function launchFields(product: StoreProductRow, tier: PriceTier): Pick<RealMoneyOffer, 'launch'> {
+  const launch = launchOf(product, tier);
+  return launch ? { launch: { until: launch.until, thenPriceCents: launch.thenPriceCents } } : {};
 }
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
@@ -400,6 +409,7 @@ function fanKitOffer(product: StoreProductRow, tier: PriceTier, stock: FanKitSto
     claimed: claims.has(kit.claim),
     claimRefunded: claims.get(kit.claim) === true,
     choices: picks.length > 0 ? quotes.map(({ slug, quote }) => ({ slug: slug!, quote, quoteHash: quoteHash(quote) })) : null,
+    ...launchFields(product, tier),
     contents: offerLines(lines, rows),
     fanKit: {
       kind: kit.kind,
@@ -621,7 +631,7 @@ export const realMoneyService = {
           if (options.length > 0 && choices.length === 0) throw new AppError('No option on sale', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
           const quote = options.length > 0 ? choices[0].quote : await quoteInTx(tx, userId, product, tier, null);
           const onOffer = choices.map((choice) => choice.slug);
-          const storeValue = product.type === 'chest' && !pass && quote.kind !== 'freeze_pack' ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined) : null;
+          const storeValue = product.type === 'chest' && !pass && quote.kind !== 'freeze_pack' ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined, quote) : null;
           const key = claimKeyOf(product);
           list.push({
             slug: product.slug,
@@ -631,9 +641,11 @@ export const realMoneyService = {
             storeValue,
             storeValueCents: storeValue != null && referenceQuote ? Math.round((storeValue * referenceQuote.priceCents) / referenceQuote.coins) : null,
             limit: limitOf(product),
-            claimed: key !== null && claims.has(key),
+            // Everything in it already the buyer's own: as good as bought.
+            claimed: (key !== null && claims.has(key)) || nothingInside(quote),
             claimRefunded: key !== null && claims.get(key) === true,
             choices: options.length > 0 ? choices : null,
+            ...launchFields(product, tier),
             contents: quote.kind === 'freeze_pack' ? null : pass ? await passLinesInTx(tx, product) : product.type === 'chest' ? await offerLinesInTx(tx, product, onOffer) : null,
           });
         } catch (error) {
@@ -760,6 +772,7 @@ export const realMoneyService = {
           if (quote.kind === 'season_pass' && quote.items.length === 0) {
             throw new AppError('Every Season Road reward is already yours', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           }
+          if (nothingInside(quote)) throw new AppError('You already have everything in this', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           // Nor an Auction pack (or bundle) whose every pack the buyer already holds.
           if (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.notForSaleToInTx(tx, user.id))) {
             if (packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.heldByInTx(tx, user.id))) {
@@ -1564,9 +1577,11 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     const extras = passProduct ? await passExtrasInTx(tx, passProduct, quote.items.map((item) => item.productId)) : [];
     const items = byProductId([...quote.items, ...extras]);
     const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
-    if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
-      // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
-      logger.warn({ purchaseId: purchase.id, userId }, 'Season Pass paid with nothing left to unlock; refunding');
+    // (An item worth no coins is only ever given once: the pass's, and those of a pack that leaves out what is owned.)
+    const onlyNew = quote.kind === 'season_pass' || (quote.kind === 'chest' && quote.totalCoins === 0 && items.length > 0 && items.every((item) => item.value === 0));
+    if (onlyNew && items.every((item) => owned.has(item.productId))) {
+      // Every item earned (or bought) since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
+      logger.warn({ purchaseId: purchase.id, userId }, 'Bundle paid with nothing left to give; refunding');
       await realMoneyRepo.releaseGrantedClaimInTx(tx, purchase.id);
       const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, skipped: items.map((item) => item.slug), nothingLeft: true };
       await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
@@ -1582,8 +1597,8 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     // out for, nor paid out twice when they were bought with coins meanwhile.
     const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && (quote.kind === 'season_pass' || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
-        // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
+      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
+        // Earned by level or bought since the quote: never granted twice, and never paid as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;
       }
@@ -1623,6 +1638,7 @@ export async function nativeQuote(tx: TransactionSql, userId: string, slug: stri
   if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Pack unavailable');
   const quote = await quoteInTx(tx, userId, product, 'standard', choice, sale);
   if (quote.kit && await realMoneyRepo.getChestClaimInTx(tx, userId, quote.kit.claim)) throw alreadyClaimed(product);
+  if (nothingInside(quote)) throw alreadyClaimed(product);
   if (quote.kind === 'freeze_pack') {
     const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
     if (!room) throw new ConflictError('Freezes full');

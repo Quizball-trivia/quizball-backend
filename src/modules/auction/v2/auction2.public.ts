@@ -72,6 +72,8 @@ export interface PublicAuction2Seat {
   tier: string | null;
   rp: number | null;
   card?: AuctionPlayer['card'];
+  /** The celebrations it plays when it wins a player, scores or lifts the trophy (absent: none). */
+  moments?: AuctionPlayer['moments'];
   budget: number;
   /** The most this seat can bid on one player right now (budget minus the reserve for its other empty slots). */
   maxBid: number;
@@ -278,6 +280,7 @@ function toPublicSeat(
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
     ...(seat.card ? { card: seat.card } : {}),
+    ...(seat.moments ? { moments: seat.moments } : {}),
     budget: seat.budget,
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),

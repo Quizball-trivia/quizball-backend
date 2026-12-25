@@ -1,3 +1,6 @@
+import { everyoneTests } from '../../modules/moments/dark-arts-testers.js';
+import { GRID_MOMENTS, type SeatMoments } from '../../modules/moments/moments.constants.js';
+import { momentsService } from '../../modules/moments/moments.service.js';
 import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
 import { karmaService } from '../../modules/karma/karma.service.js';
 import { rankLayerKnown } from '../../modules/rank/rank.db.js';
@@ -566,6 +569,9 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
   await emitState(io, state);
 }
 
+/** What each seat plays when it takes a square, the rival misses or it wins the board. (A guest has nothing: nothing is found for one.) */
+const gridMoments = (players: readonly { userId: string; isBot?: boolean }[]) => momentsService.forSeats(players.map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS);
+
 /**
  * What the client learns about the other seat. A guest playing a bot ("Play now"
  * from the public page) sees an anonymous guest-style opponent, never the bot's
@@ -579,6 +585,7 @@ export function opponentIdentity(input: {
   viewerIsGuest: boolean;
   ballId?: string;
   items?: StageItems;
+  moments?: SeatMoments;
   flair?: Flair;
   rp: number | undefined;
 }): OpponentInfo {
@@ -590,6 +597,7 @@ export function opponentIdentity(input: {
       username: guestNameCandidates(seed, 1)[0],
       avatarUrl: null,
       avatarCustomization: guestKitFor(seed),
+      ...(everyoneTests && input.moments ? { items: { moments: input.moments } } : {}),
     };
   }
   return {
@@ -598,7 +606,7 @@ export function opponentIdentity(input: {
     avatarUrl: opponentUser?.avatar_url ?? null,
     avatarCustomization: (opponentUser?.avatar_customization as OpponentInfo['avatarCustomization']) ?? null,
     ...(input.ballId ? { ballId: input.ballId } : {}),
-    ...(input.items ? { items: input.items } : {}),
+    ...(input.items || input.moments ? { items: { ...input.items, ...(input.moments ? { moments: input.moments } : {}) } } : {}),
     ...(input.flair ? { flair: input.flair } : {}),
     ...(opponentUser?.country ? { countryCode: opponentUser.country } : {}),
     ...(opponentUser?.favorite_club ? { favoriteClub: opponentUser.favorite_club } : {}),
@@ -773,7 +781,7 @@ export const footballGridRealtimeService = {
     state = current;
     const ids = state.players.map((player) => player.userId);
     // One read for the portrait ball and the 3D set, so the two always agree.
-    const [users, items, flair] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids)]);
+    const [users, items, flair, moments] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids), gridMoments(state.players)]);
     const series = await footballGridRepo.getSeriesInfoForMatch(state.matchId).catch(() => null);
     // Ranked points feed the tier frames on the HUD and kickoff gate, same as
     // ranked/auction; a profile miss must never block the match handoff.
@@ -824,6 +832,7 @@ export const footballGridRealtimeService = {
         opponent: opponentIdentity({
           ballId: items.get(opponent.userId)?.ball,
           items: items.get(opponent.userId),
+          moments: moments.get(opponent.userId),
           flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
@@ -836,6 +845,7 @@ export const footballGridRealtimeService = {
           canAddFriend: true,
           canChallenge: !opponent.isBot,
         },
+        ...(moments.has(player.userId) ? { moments: moments.get(player.userId) } : {}),
         serverNow: new Date().toISOString(),
       });
       if (rewardRiskObservation) {
@@ -1197,9 +1207,10 @@ export const footballGridRealtimeService = {
       // example, the next BO3 game started while it was offline). Rejoin must
       // explicitly establish this match before ordinary snapshots are applied.
       const opponent = state.players.find((player) => player.userId !== socket.data.user.id)!;
-      const [users, items, flair, badges] = await Promise.all([
+      const [users, items, flair, badges, moments] = await Promise.all([
         usersRepo.getByIds([opponent.userId]), stageItems([opponent.userId]), flairForMatch(matchId, [opponent.userId]),
         rankService.badges(GRID_RANK_KEY, [opponent.userId]).catch(() => null),
+        gridMoments(state.players),
       ]);
       const opponentUser = users.get(opponent.userId);
       const rp = badges ? badges.get(opponent.userId)?.rp : (await rankedService.ensureProfile(opponent.userId).catch(() => null))?.rp;
@@ -1212,6 +1223,7 @@ export const footballGridRealtimeService = {
         opponent: opponentIdentity({
           ballId: items.get(opponent.userId)?.ball,
           items: items.get(opponent.userId),
+          moments: moments.get(opponent.userId),
           flair: flair?.get(opponent.userId),
           opponent,
           opponentUser,
@@ -1220,6 +1232,7 @@ export const footballGridRealtimeService = {
           rp,
         }),
         capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
+        ...(moments.has(socket.data.user.id) ? { moments: moments.get(socket.data.user.id) } : {}),
       });
     }
     // Looked up before the board is sent, so the check follows it at once and no move can slip in between.

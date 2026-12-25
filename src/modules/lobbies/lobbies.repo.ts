@@ -516,16 +516,11 @@ export const lobbiesRepo = {
     `;
   },
 
-  /**
-   * A public room's code is in the public list, so everyone who opened it has it. A room that turns private takes
-   * `privateInviteCode` instead: the old code (and links made from it) stops working, the members stay.
-   */
-  async setVisibility(lobbyId: string, isPublic: boolean, privateInviteCode: string): Promise<void> {
+  /** `newInviteCode` replaces the room's code in the same write; without it the code stays. */
+  async setVisibility(lobbyId: string, isPublic: boolean, newInviteCode: string | null = null): Promise<void> {
     await sql`
       UPDATE lobbies
-      SET invite_code = CASE WHEN is_public AND NOT ${isPublic}::boolean THEN ${privateInviteCode}::text ELSE invite_code END,
-        is_public = ${isPublic}::boolean,
-        updated_at = NOW()
+      SET is_public = ${isPublic}, invite_code = COALESCE(${newInviteCode}::text, invite_code), updated_at = NOW()
       WHERE id = ${lobbyId}
     `;
   },

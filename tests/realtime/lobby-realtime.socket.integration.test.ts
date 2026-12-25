@@ -61,7 +61,7 @@ function nowIso(): string {
 
 function nextLobbyId(): string {
   store.idCounter += 1;
-  return `lobby-${store.idCounter}`;
+  return `00000000-0000-4000-8000-${String(store.idCounter).padStart(12, '0')}`;
 }
 
 function nextInviteId(): string {
@@ -506,12 +506,11 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return 'removed';
     }),
 
-    // As the real SQL: a room that turns private takes the new code.
-    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean, privateInviteCode: string) => {
+    setVisibility: vi.fn(async (lobbyId: string, isPublic: boolean, newInviteCode: string | null = null) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby) return;
-      if (lobby.is_public && !isPublic) lobby.invite_code = privateInviteCode;
       lobby.is_public = isPublic;
+      if (newInviteCode) lobby.invite_code = newInviteCode;
       lobby.updated_at = nowIso();
     }),
 
@@ -758,6 +757,36 @@ describe('lobby realtime socket integration', () => {
     expect(guestLobbyState?.members).toEqual([
       expect.objectContaining({ userId: 'guest-u', isHost: true }),
     ]);
+  });
+
+  it('a late leave that names its room never takes the player out of the next one', async () => {
+    const host = createSocket('host-u');
+    const player = createSocket('player-u');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const old = [...store.lobbies.values()][0]!;
+    await player.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', { inviteCode: old.invite_code });
+    await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: old.id });
+    expect(listMembers(old.id).map((member) => member.user_id)).toEqual(['host-u']);
+
+    await player.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const next = [...store.lobbies.values()].find((lobby) => lobby.id !== old.id)!;
+    expect(player.data.lobbyId).toBe(next.id);
+
+    const late = await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: old.id });
+    expect(late).toMatchObject({ ok: true, lobbyId: null, closed: false });
+    expect(player.data.lobbyId).toBe(next.id);
+    expect(listMembers(next.id).map((member) => member.user_id)).toEqual(['player-u']);
+
+    const real = await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: next.id });
+    expect(real).toMatchObject({ ok: true, lobbyId: next.id, closed: true });
+  });
+
+  it('a leave that names its room works on a connection that does not know the room yet', async () => {
+    const player = createSocket('player-u');
+    await player.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const room = [...store.lobbies.values()][0]!;
+    player.data.lobbyId = undefined;
+    expect(await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: room.id })).toMatchObject({ ok: true, lobbyId: room.id, closed: true });
   });
 
   it("detaches every local tab of the leaving user from the lobby room and clears its binding, leaving the other member bound (CodeRabbit on #1033)", async () => {
@@ -1038,6 +1067,44 @@ describe('lobby realtime socket integration', () => {
     );
     expect(notInLobbyError).toBeUndefined();
     expect(store.lobbies.get(currentLobby.id)?.is_public).toBe(true);
+  });
+
+  it('a public room that goes private takes a new code: the old one lets nobody in, members stay', async () => {
+    const host = createSocket('private-host');
+    const guest = createSocket('private-guest');
+    const stranger = createSocket('private-stranger');
+    const friend = createSocket('private-friend');
+    const created = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: true });
+    const oldCode = (await created).inviteCode;
+    await guest.trigger('lobby:join_by_code', { inviteCode: oldCode });
+    const lobby = [...store.lobbies.values()][0]!;
+
+    await host.trigger('lobby:update_settings', { gameMode: 'friendly_possession', isPublic: false });
+
+    const newCode = lobby.invite_code!;
+    expect(newCode).not.toBe(oldCode);
+    const guestState = guest.emitted.filter((entry) => entry.event === 'lobby:state').at(-1)!.payload;
+    expect(guestState).toMatchObject({ lobbyId: lobby.id, inviteCode: newCode, isPublic: false });
+
+    await stranger.trigger('lobby:join_by_code', { inviteCode: oldCode });
+    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['private-host', 'private-guest']);
+
+    await friend.trigger('lobby:join_by_code', { inviteCode: newCode });
+    expect(listMembers(lobby.id).map((member) => member.user_id)).toEqual(['private-host', 'private-guest', 'private-friend']);
+  });
+
+  it('keeps the code when a room becomes public or a private room changes something else', async () => {
+    const host = createSocket('same-code-host');
+    const created = waitForEvent<{ inviteCode: string }>(host, 'lobby:state');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const code = (await created).inviteCode;
+    const lobby = [...store.lobbies.values()][0]!;
+
+    await host.trigger('lobby:update_settings', { gameMode: 'ranked_sim', isPublic: false });
+    expect(lobby).toMatchObject({ game_mode: 'ranked_sim', invite_code: code });
+    await host.trigger('lobby:update_settings', { gameMode: 'ranked_sim', isPublic: true });
+    expect(lobby).toMatchObject({ is_public: true, invite_code: code });
   });
 
   it('allows friendly lobbies to fill to 6 players and rejects the 7th join', async () => {

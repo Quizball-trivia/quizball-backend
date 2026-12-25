@@ -46,7 +46,14 @@ export function footballGridBotMiss(input: {
   // The square answered is open too: a miss is never one of its right answers.
   const helps = new Set(cells.filter((cell) => cell === input.cellIndex || !claimed.has(cell))
     .flatMap((cell) => (input.boardPlayers.get(cell) ?? []).map((player) => player.playerId)));
-  const nobodysAnswer = (player: FootballGridBoardPlayer) => !helps.has(player.playerId) && !used.has(player.playerId);
+  // By name as well: a namesake of an open square's answer would hand the rival that answer.
+  // (In every language the miss is shown in, and without accents, as an answer is read.)
+  const plain = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+  const namesOf = (player: FootballGridBoardPlayer) => [player.name, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
+    .filter((name): name is string => Boolean(name)).map(plain);
+  const helpNames = new Set(cells.filter((cell) => cell === input.cellIndex || !claimed.has(cell))
+    .flatMap((cell) => (input.boardPlayers.get(cell) ?? []).flatMap(namesOf)));
+  const nobodysAnswer = (player: FootballGridBoardPlayer) => !helps.has(player.playerId) && !used.has(player.playerId) && !namesOf(player).some((name) => helpNames.has(name));
   const closed = cells.filter((cell) => cell !== input.cellIndex && claimed.has(cell));
   const from = (pool: readonly number[]) => pool.flatMap((cell) => (input.boardPlayers.get(cell) ?? []).filter(nobodysAnswer).slice(0, WELL_KNOWN));
   const pools = [

@@ -319,3 +319,9 @@ export function certifyBoard(input: CertificationInput): { status: 'certified' |
     },
   };
 }
+
+/** Sixteen ranges that together hold every id once: from (null: the first), up to but without (null: the last). */
+export const COPY_PARTS: ReadonlyArray<readonly [string | null, string | null]> = Array.from({ length: 16 }, (_, i) => {
+  const at = (n: number) => `${n.toString(16)}0000000-0000-0000-0000-000000000000`;
+  return [i === 0 ? null : at(i), i === 15 ? null : at(i + 1)] as const;
+});

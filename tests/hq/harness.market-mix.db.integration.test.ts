@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import postgres from 'postgres';
 import '../setup.js';
 
 /** Opt-in, real PostgreSQL with the market_mix migration applied: MARKET_MIX_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_mix */
-const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+const db = await vi.hoisted(async () => {
+  const { default: connect } = await import('postgres');
+  return { sql: connect(process.env.MARKET_MIX_TEST_DATABASE_URL ?? 'postgresql://localhost:1/unused', { max: 2 }) };
+});
 const { member, catalog, note } = vi.hoisted(() => ({ member: vi.fn(), catalog: { value: null as unknown }, note: vi.fn() }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
@@ -21,7 +23,6 @@ const tester = { kind: 'human', status: 'active', name: 'Tester' };
 
 describe.skipIf(!url)('what each country sees, stored', () => {
   beforeAll(async () => {
-    db.sql = postgres(url!, { max: 2 });
     // A schema-only copy has no markets but the ones this migration adds.
     await db.sql`INSERT INTO markets (code, name, countries) VALUES ('ge', 'Georgia', ARRAY['GE']), ('ar', 'Argentina', ARRAY['AR']) ON CONFLICT DO NOTHING`;
   });

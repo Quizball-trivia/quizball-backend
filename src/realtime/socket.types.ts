@@ -1691,7 +1691,7 @@ export interface ClientToServerEvents {
     data: { inviteCode: string; automatic?: boolean; correlationId?: string },
     ack?: (result: LobbyJoinByCodeResult) => void
   ) => void;
-  'lobby:leave': (data?: { correlationId?: string }, ack?: (result: LobbyLeaveResult) => void) => void;
+  'lobby:leave': (data?: { correlationId?: string; lobbyId?: string }, ack?: (result: LobbyLeaveResult) => void) => void;
   'lobby:ready': (data: { ready: boolean; seen?: LobbySeenGame }) => void;
   'lobby:update_settings': (data: {
     lobbyId?: string;

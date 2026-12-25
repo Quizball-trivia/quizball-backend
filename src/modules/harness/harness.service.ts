@@ -5,7 +5,7 @@ import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
-import { harnessRepo, missing } from './harness.repo.js';
+import { forPlayersIn, harnessRepo, missing } from './harness.repo.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
@@ -19,6 +19,8 @@ import { outreach, type DecideReplyBody, type OutreachSettings, type SetInvestor
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
+import { brokenStep } from './harness.try-again.js';
+import { cardOfSeat, seatOpen } from '../open-answers/open-answers.seat.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
@@ -126,7 +128,8 @@ export const harnessService = {
     ]);
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
-    const [markets, ideaRows, scouting] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting()]);
+    const checkSeat = cardOfSeat();
+    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecksToday() : null]);
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
@@ -241,7 +244,9 @@ export const harnessService = {
         category: catName(i.category_id),
         difficulty: i.difficulty,
         question: questionView(i.payload),
-        issues: issuesView(i.last_issues),
+        // The step first: "locale_check: …".
+        issues: brokenStep(i.last_issues) ? issuesView(i.last_issues).map((x) => `${brokenStep(i.last_issues)}: ${x}`) : issuesView(i.last_issues),
+        tries: i.tries,
         updatedAt: iso(i.updated_at),
       })),
       recentLive: recentLive.map((i) => ({
@@ -294,6 +299,8 @@ export const harnessService = {
         maxParallel: a.max_parallel,
         running: num(a.running),
         runsToday: num(a.runs_today),
+        /** Set on the subscription that also checks players' answers while they play. */
+        liveChecks: a.id === checkSeat && liveChecks ? { ...liveChecks, open: seatOpen() } : null,
       })),
       /** The queue right now, so the page can say why agents are quiet. */
       queue: {
@@ -411,11 +418,13 @@ export const harnessService = {
     return { direction };
   },
 
-  async createRequest(body: CreateRequestBody, userId: string | null | undefined) {
+  /** `market`: the country the questions are for; the writers are told so in the topic. */
+  async createRequest(body: CreateRequestBody, userId: string | null | undefined, market: MarketOrAll = 'all') {
     const me = await steeringMember(userId, 'order questions');
     if (!(await harnessRepo.categoryExists(body.categoryId))) throw new NotFoundError('Category not found');
     if (body.deadline && !isCalendarDate(body.deadline)) throw new ValidationError('Invalid deadline', { field: 'deadline' });
-    const id = await harnessRepo.createRequest({ ...body, deadline: body.deadline ?? null, by: who(me) });
+    const forCountry = market === 'all' ? {} : { market, topic: forPlayersIn(MARKET_NAMES[market], body.topic) };
+    const id = await harnessRepo.createRequest({ ...body, ...forCountry, deadline: body.deadline ?? null, by: who(me) });
     return { id };
   },
 
@@ -430,6 +439,7 @@ export const harnessService = {
     const r = await harnessRepo.itemAction({ itemId, version: body.version, action: body.action, note: body.note, by: who(me) });
     if (!r.ok) {
       if (r.reason === 'not_found') throw new NotFoundError('Question not found');
+      if (r.reason === 'cannot_repeat') throw new ConflictError('Its rewrite broke off and nobody knows what it was to fix. Send it back with a note, approve it or reject it.');
       throw new ConflictError('This question changed since you opened it. Refresh and try again.');
     }
     return { id: itemId, stage: r.stage };
@@ -685,7 +695,7 @@ export const harnessService = {
           if (a.categoryId) await this.setSteering(a.categoryId, { direction: a.text }, userId);
           else await this.setDirection(a.text, userId);
         } else if (a.type === 'order')
-          await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId);
+          await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId, market);
         else if (a.type === 'category') await harnessRepo.createProposal({ name: a.name, why: a.why, target: a.target, market, by: who(me) });
         else if (a.type === 'engineering') await engineering.create({ title: a.title, what: a.what, brief: a.prompt, by: who(me) }, idea);
         else await this.placeEvent({ ...a, market }, who(me));

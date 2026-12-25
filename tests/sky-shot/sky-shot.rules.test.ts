@@ -7,6 +7,7 @@ import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { nextBuildDay, planDays, promptOf } from '../../src/modules/sky-shot/sky-shot.seed.js';
 import { streakOf } from '../../src/modules/sky-shot/sky-shot.streak.js';
+import { config } from '../../src/core/config.js';
 import { readingOf, searchedReading, type Check, type Reading } from '../../src/modules/open-answers/open-answers.check.js';
 import { ANSWER_GRACE_MS } from '../../src/modules/wordgame-daily/wordgame-daily.shared.js';
 
@@ -30,6 +31,15 @@ describe('sky shot matching', () => {
     expect(matcher.find('ნორთფილდი')).toBe(0);
     expect(matcher.find('varencity')).toBe(1);
     expect(matcher.find('Unknown Town')).toBeNull();
+  });
+
+  it('takes a club typed with FC for that club, and no person', () => {
+    const m = buildMatcher([A('a', 'Mossford', 0), A('b', 'FC Tarn', 1), A('c', 'Mossford FC Reserves', 2)], false);
+    expect(['Mossford FC', 'fc mossford', 'Mossford F.C.', 'ФК Mossford'].map((t) => m.find(t))).toEqual([0, 0, 0, 0]);
+    expect(m.find('FC Tarn')).toBe(1);
+    // Another club than Mossford, perhaps; and the two letters alone are nobody.
+    expect(['AFC Mossford', 'Mossford SC', 'FC', 'Vale FC'].map((t) => m.find(t))).toEqual([null, null, null, null]);
+    expect(buildMatcher([A('a', 'Teo Brindle', 0)], true).find('Teo Brindle FC')).toBeNull();
   });
 
   it('forgives a typo in a long answer and none in a short one', () => {
@@ -377,6 +387,36 @@ describe('sky shot judge', () => {
     const { rows, deps } = fixture({ recall: says('unsure'), search: async () => ({ verdict: 'yes', name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' }) });
     expect(await judge(prompt(0, true), matcher, 'brenmoor', WAIT, deps)).toMatchObject({ fits: true, tier: 4 });
     expect(rows.get('clubs-0|brenmoor')).toMatchObject({ searched: true, source: 'https://example.test/a' });
+  });
+
+  it('on the subscription nobody waits for a search that cannot end in time: it goes on, and whoever types the answer next has it', async () => {
+    config.ANSWER_CHECKER_URL = 'http://checker.test';
+    let end = (_: Reading) => {};
+    const search = vi.fn(() => new Promise<Reading>((resolve) => { end = resolve; }));
+    const { deps } = fixture({ recall: says('unsure'), search });
+    try {
+      const began = Date.now();
+      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000 }, deps)).toBeNull();
+      expect(Date.now() - began).toBeLessThan(1_000);
+      const next = judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000 }, deps);
+      setTimeout(() => end({ verdict: 'yes', name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' }), 50);
+      expect(await next).toMatchObject({ fits: true, tier: 4 });
+      expect(search).toHaveBeenCalledTimes(1);
+    } finally { config.ANSWER_CHECKER_URL = undefined; }
+  });
+
+  it('on the subscription the check is charged to the kick before the player goes on without the search', async () => {
+    config.ANSWER_CHECKER_URL = 'http://checker.test';
+    const admitted = vi.fn();
+    let end = (_: null) => {};
+    const { rows, deps } = fixture({ search: () => new Promise<null>((resolve) => { end = resolve; }), take: () => new Promise((resolve) => { setTimeout(() => resolve(true), 30); }) });
+    rows.set('clubs-0|brenmoor', { typed: 'brenmoor', fits: false, name: 'Brenmoor', tier: null, answerId: null, unsure: true, searched: false, refused: false, source: null, model: 'test' });
+    try {
+      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000, admitted }, deps)).toBeNull();
+      expect(admitted).toHaveBeenCalledTimes(1);
+      end(null);
+      await vi.waitFor(() => expect(rows.get('clubs-0|brenmoor')).toMatchObject({ searched: true }));
+    } finally { config.ANSWER_CHECKER_URL = undefined; }
   });
 
   it('what nobody could settle stays unsettled for the next player, without asking again', async () => {

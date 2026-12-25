@@ -554,7 +554,9 @@ function applySealed(state: Auction2MatchState, seat: AuctionPlayer, amount: num
   if (lot.sealed?.[seat.seatId]) throw new AuctionInvalidActionError('Your number is already written');
   const written = amount === 0 || (Number.isSafeInteger(amount) && amount % AUCTION2_BID_STEP === 0 && amount >= AUCTION2_MIN_PLAYER_COST && amount <= maxBidFor(seat));
   if (!written) throw new AuctionInvalidActionError('Invalid auction bid');
-  const next: Auction2LotState = { ...lot, sealed: { ...lot.sealed, [seat.seatId]: { amount, at: context.nowIso() } }, updatedAt: context.nowIso() };
+  // A number sent during the announcement counts as written when writing opens: being early wins no tie.
+  const at = lot.silentFrom && Date.parse(lot.silentFrom) > context.now().getTime() ? lot.silentFrom : context.nowIso();
+  const next: Auction2LotState = { ...lot, sealed: { ...lot.sealed, [seat.seatId]: { amount, at } }, updatedAt: context.nowIso() };
   return sealedToCome(state.seats, next).length === 0
     ? openSealed(state, next, context)
     : touch({ ...state, currentLot: next }, context);
@@ -565,9 +567,10 @@ function openSealed(state: Auction2MatchState, lot: Auction2LotState, context: R
   const inIt = (seatId: string) => state.seats.some((seat) => seat.seatId === seatId && isLiveBidder(seat, lot));
   const bids = Object.entries(lot.sealed ?? {})
     .filter(([seatId, { amount }]) => amount > 0 && inIt(seatId))
-    .map(([seatId, { amount, at }]) => ({ seatId, amount, placedAt: at }))
-    // Lowest first, as a lot's bids stand; the winner is last.
-    .sort((a, b) => a.amount - b.amount || Date.parse(b.placedAt) - Date.parse(a.placedAt));
+    .map(([seatId, { amount, at }], order) => ({ seatId, amount, placedAt: at, order }))
+    // Lowest first, as a lot's bids stand; the winner is last. Equal numbers at the same moment: the one written first.
+    .sort((a, b) => a.amount - b.amount || Date.parse(b.placedAt) - Date.parse(a.placedAt) || b.order - a.order)
+    .map(({ order: _order, ...bid }) => bid);
   const best = bids[bids.length - 1];
   if (!best) return settleWithoutBid(state, lot, context);
   return settle(state, { ...lot, bids, highestBidderSeatId: best.seatId, highestBid: best.amount }, { resolution: 'sold', winnerSeatId: best.seatId, price: best.amount }, context);
@@ -619,7 +622,8 @@ export function applyGuess(
   const lot = requireOpenLot(state);
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
-  if (isLiveBidder(seat, lot)) throw new AuctionInvalidActionError('A manager who can still bid does not guess');
+  // (A manager who wrote 0 in a silent auction is out of it, and may guess.)
+  if (isLiveBidder(seat, lot) && lot.sealed?.[seatId]?.amount !== 0) throw new AuctionInvalidActionError('A manager who can still bid does not guess');
   if (lot.guesses?.[seatId]) throw new AuctionInvalidActionError('Already guessed on this lot');
   if (!isOfferedBand(lot, band)) throw new AuctionInvalidActionError('Unknown price band');
   return touch({ ...state, currentLot: { ...lot, guesses: { ...lot.guesses, [seatId]: { min: band.min, max: band.max } } } }, context);
@@ -1044,7 +1048,7 @@ function scoutHit(
     return Boolean(guess) && priceInBand(outcome.price, guess!);
   }
   if (outcome.resolution !== 'sold' || outcome.price <= 0) return false;
-  const satOut = !lot.eligibleSeatIds.includes(seat.seatId) || lot.outSeatIds.includes(seat.seatId);
+  const satOut = !lot.eligibleSeatIds.includes(seat.seatId) || lot.outSeatIds.includes(seat.seatId) || lot.sealed?.[seat.seatId]?.amount === 0;
   if (!satOut || botUnit(state.matchId, seat.seatId, lot.lotId, 'scout-guess') >= 0.65) return false;
   const skill = Math.max(0, Math.min(1, seat.botProfile?.baseSkill ?? 0.4));
   return botUnit(state.matchId, seat.seatId, lot.lotId, 'scout-right') < 0.28 + 0.22 * skill;

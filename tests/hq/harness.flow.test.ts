@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { INPUTS, MAKERS, ROUTES, SOURCES, STORES, makerView } = await import('../../src/modules/harness/harness.flow.js');
+const { INPUTS, MAKERS, ROUTES, SOURCES, STORES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
 const { DAY_GAMES } = await import('../../src/modules/harness/harness.days.js');
 const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.content-map.js');
 
 describe('live map', () => {
   it('has the maker HQ itself names for each game the Day Builder makes', () => {
-    for (const game of Object.keys(DAY_GAMES)) expect(ROUTES[game]?.routes.map((r) => r.maker), game).toEqual(['days']);
+    for (const game of Object.keys(DAY_GAMES)) expect(ROUTES[game]?.routes.map((r) => r.maker).filter((m) => m !== 'tester'), game).toEqual(['days']);
   });
 
   it('draws every game the content map describes, from known inputs, by known makers', () => {
@@ -33,7 +33,7 @@ describe('live map', () => {
 
   const now = new Date('2026-12-23T12:00:00Z');
   const line = MAKERS.find((m) => m.key === 'questions')!;
-  const agents = new Map([['fact-checker', { slug: 'fact-checker', name: 'Fact Checker', model: 'gpt', used: 'claude', status: 'active' }]]);
+  const agents = new Map([['fact-checker', { slug: 'fact-checker', name: 'Fact Checker', provider: 'codex', model: 'gpt', used: 'claude', usedProvider: 'claude', status: 'active' }]]);
   const count = (kind: string, status: string, n: number, last: string | null = null) => ({ kind, status, n, last: last ? new Date(last) : null });
   const view = (counts: ReturnType<typeof count>[]) => makerView(line, counts, agents, () => false, null, now);
 
@@ -68,13 +68,22 @@ describe('live map', () => {
 
   it('stops the Kick Off check when either of its two checkers is off', () => {
     const kick = MAKERS.find((m) => m.key === 'kickoff')!;
-    const pausedOne = new Map(['kickoff-writer', 'answer-checker-codex', 'answer-checker-claude'].map((slug) => [slug, { slug, name: slug, model: 'gpt', used: null, status: slug === 'answer-checker-claude' ? 'paused' : 'active' }]));
+    const pausedOne = new Map(['kickoff-writer', 'answer-checker-codex', 'answer-checker-claude'].map((slug) => [slug, { slug, name: slug, provider: 'codex', model: 'gpt', used: null, usedProvider: null, status: slug === 'answer-checker-claude' ? 'paused' : 'active' }]));
     expect(makerView(kick, [], pausedOne, () => true, null, now).steps.map((s) => s.off)).toEqual([false, true]);
+  });
+
+  it('draws the Answer Tester into the games it may add to, once adding is switched on', () => {
+    const feeds = (on: boolean) => Object.keys(ROUTES).filter((g) => routesNow(g, (k) => on && k === 'answer_tester.add').some((r) => r.maker === 'tester'));
+    expect(feeds(false)).toEqual([]);
+    expect(feeds(true)).toEqual(expect.arrayContaining(['daily-challenges', 'shared-player', 'sky-shot']));
+    const tester = MAKERS.find((m) => m.key === 'tester')!;
+    expect(makerView(tester, [], agents, () => false, null, now).state).toBe('off');
+    expect(makerView(tester, [count('answer_hunt', 'done', 2, '2026-12-23T09:00:00Z')], agents, () => true, null, now)).toMatchObject({ state: 'today', done24h: 2 });
   });
 
   it('is off when all its agents are, or its own program is', () => {
     const slugs = [...new Set(line.steps.map((s) => s.agent))];
-    const paused = (off: string[]) => new Map(slugs.map((slug) => [slug, { slug, name: slug, model: 'gpt', used: null, status: off.includes(slug) ? 'paused' : 'active' }]));
+    const paused = (off: string[]) => new Map(slugs.map((slug) => [slug, { slug, name: slug, provider: 'codex', model: 'gpt', used: null, usedProvider: null, status: off.includes(slug) ? 'paused' : 'active' }]));
     const at = (off: string[]) => makerView(line, [], paused(off), () => false, null, now);
     expect(at(slugs).state).toBe('off');
     expect(at(slugs.slice(1)).state).toBe('quiet');
@@ -95,7 +104,7 @@ describe('live map', () => {
   it('takes the daily draw at its last stored day too, with its reader at work, idle or switched off', () => {
     const draw = MAKERS.find((m) => m.key === 'draw')!;
     const at = (counts: ReturnType<typeof count>[], stored: string | null, status = 'active') =>
-      makerView(draw, counts, new Map([['day-judge', { slug: 'day-judge', name: 'Day Judge', model: 'm', used: null, status }]]), () => false, stored, now);
+      makerView(draw, counts, new Map([['day-judge', { slug: 'day-judge', name: 'Day Judge', provider: 'claude', model: 'm', used: null, usedProvider: null, status }]]), () => false, stored, now);
     expect(at([], '2026-12-23T08:00:00.000Z')).toMatchObject({ state: 'today', lastAt: '2026-12-23T08:00:00.000Z' });
     expect(at([count('day_judge', 'running', 1, '2026-12-23T11:59:00Z')], null)).toMatchObject({ state: 'working', lastAt: '2026-12-23T11:59:00.000Z' });
     // Most of its games need no reader.

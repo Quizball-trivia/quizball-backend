@@ -107,6 +107,38 @@ describe('judge', () => {
   });
 });
 
+describe('a name two people of one list hold goes to the one whose own name it is', () => {
+  // Invented: Allvo is also written "Alvo", which is Jon Alvo's surname; Alvo Perin only has it as a first name.
+  const named = buildDirectory('player', 'r', [
+    E('allvo', 'Allvo', 'Allvo', 80, ['Alvo']), E('jon', 'Jon Alvo', 'Jon Alvo', 30), E('nobody', 'Teo Alvo', 'Teo Alvo', 1), E('zim', 'Zim Morrow', 'Zim Morrow', 40),
+  ]);
+  it('on a list that holds both, though the other one is better known', () => {
+    expect(judge(named, ['allvo', 'jon'], new Set(), 'Alvo')).toMatchObject({ kind: 'right', eid: 'jon' });
+    expect(judge(named, ['allvo', 'jon'], new Set(), 'Allvo')).toMatchObject({ kind: 'right', eid: 'allvo' });
+  });
+  it('the other one gets it when he is alone on the list, or when the owner of the name is already found', () => {
+    expect(judge(named, ['allvo', 'zim'], new Set(), 'Alvo')).toMatchObject({ kind: 'right', eid: 'allvo' });
+    expect(judge(named, ['allvo', 'jon'], new Set([1]), 'Alvo')).toMatchObject({ kind: 'right', eid: 'allvo' });
+  });
+  it('once the better-known one is found, the free repeat does not tell whether the owner of the name is listed', () => {
+    const found = new Set([0]);
+    expect(judge(named, ['allvo', 'jon'], found, 'Alvo')).toEqual(judge(named, ['allvo', 'zim'], found, 'Alvo'));
+  });
+  it('takes no nickname for a surname, and knows a surname with Junior, a hyphen, no space or a second surname', () => {
+    const odd = buildDirectory('player', 'r', [
+      E('tavo', 'Tavo Bressan', 'Tavo Bressan', 80, ['Kun']), E('dal', 'Dal Mo-kun', 'Dal Mo-kun', 30), E('mvi', "Remo M'Vilar", "Remo M'Vilar", 30), E('villar', 'Tavo Villar', 'Tavo Villar', 60, ['Vilar']),
+      E('jr', 'Teo Varnik Junior', 'Teo Varnik Junior', 80, ['Varnik']), E('olo', 'Olo Varnik', 'Olo Varnik', 30), E('pim', 'Pim van Farran', 'Pim van Farran', 80, ['Vanfarran']), E('ovan', 'Olo Vanfarran', 'Olo Vanfarran', 30),
+      E('hyph', 'Rodo Pinnel-Zorka', 'Rodo Pinnel-Zorka', 80, ['Zorka']), E('zorka', 'Ilo Zorka', 'Ilo Zorka', 30),
+      E('two', 'Tomo Brask Orlen', 'Tomo Brask Orlen', 80, ['Brask']), E('brask', 'Olo Brask', 'Olo Brask', 30),
+    ]);
+    const slots = ['tavo', 'dal', 'mvi', 'villar', 'jr', 'olo', 'pim', 'ovan', 'hyph', 'zorka', 'two', 'brask'];
+    for (const [text, eid] of [['Kun', 'tavo'], ['Vilar', 'villar'], ['Varnik', 'jr'], ['Vanfarran', 'pim'], ['Zorka', 'hyph'], ['Brask', 'two']]) expect(judge(odd, slots, new Set(), text), text).toMatchObject({ kind: 'right', eid });
+  });
+  it('a man hardly anybody knows does not take it', () => {
+    expect(judge(named, ['allvo', 'nobody'], new Set(), 'Alvo')).toMatchObject({ kind: 'right', eid: 'allvo' });
+  });
+});
+
 describe('suggest', () => {
   it('finds Georgian full-name aliases by surname, and the typed surname by its sound', () => {
     expect(dir.suggest('ძნ').map(s => s.eid)).toContain('p-geo');

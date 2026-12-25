@@ -1170,7 +1170,8 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
     logger.warn({ error, matchId }, 'Auction 2.0: failed to re-arm timers on sync');
   });
   // He was away and is back: the table is told, and his seat is his again.
-  if (seat.awaySince) await markAway(io, matchId, userId, false);
+  // (Asked of the saved state, not of the one read above: a disconnect may have marked him since.)
+  await markAway(io, matchId, userId, false);
   return true;
 }
 

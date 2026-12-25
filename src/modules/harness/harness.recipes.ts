@@ -19,6 +19,18 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     Write: 'Writes ten new questions a day for the categories with the fewest, in all 12 languages.',
     'Answer blind': 'Two checkers answer it without seeing our answer. It goes live only when both give the same one.',
   },
+  types: {
+    'Judge quality': 'Reads each draft next to the closest ones in the game. Only what it calls good goes on; the same question in other words is thrown out.',
+    'Answer blind': 'Answers the question without seeing our answer. Code compares the two, and another answer means it is out.',
+    'Check facts': 'Checks every clue, number, option and place in an order on web pages. Code then opens each page and looks for the name.',
+    Translate: 'Puts the question into the other 11 languages. A text that breaks a rule is written again.',
+    'Check languages': 'Reads all twelve languages against the English and corrects what is wrong. Another model reads the corrections. Then it goes live.',
+  },
+  goals: {
+    'Draw from the clip': 'Watches the clip frame by frame and draws who stood where, every pass, run and shot. A goal the clip does not show is not drawn.',
+    'Compare with the clip': 'Puts the drawing next to the clip and says where they differ. What does not match is drawn again, at most three times.',
+    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out. Then a person decides.',
+  },
   show: { 'Check the pack': 'Checks every question of the show on the web before a person approves the pack.' },
   days: {
     Plan: 'Chooses what the next days are about, and nothing that was used before.',
@@ -28,6 +40,7 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     'Check languages': 'Reads every language against the English and corrects it.',
   },
   draw: { 'Read each day': 'Reads every puzzle of a day before it is stored. A weak one, or one that looks untrue, is thrown out and the day is made again.' },
+  tester: { 'Answer and check': 'Answers a few coming questions without seeing our answers. Code tries each answer in the game, and a second agent on another model checks the ones it refuses.' },
 };
 
 /** The editors' rules (content workshop, 23 December 2026). */

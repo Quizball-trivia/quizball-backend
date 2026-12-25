@@ -38,7 +38,7 @@ export function mountRouteBodyParsers(app: Express): void {
 
   // The football database's nightly copy comes in parts of about 200 KB, and the biggest club alone is 280 KB: parsing
   // one must not hold up games.
-  app.post(['/api/v1/agent/makers/sync', '/api/v1/agent/makers/football', '/api/v1/agent/makers/refused'], makerMachineAuth, express.json({ limit: '512kb' }));
+  app.post(['/api/v1/agent/makers/sync', '/api/v1/agent/makers/football', '/api/v1/agent/makers/refused', '/api/v1/agent/makers/transfers'], makerMachineAuth, express.json({ limit: '512kb' }));
 
   // Up to 200 generated cards, each with its PNG as a data URL the schema does not bound: kept at the old ceiling.
   app.post('/api/v1/questions/image-mcq/save-drafts', ...adminOnly, express.json({ limit: '500mb' }));

@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -87,6 +87,26 @@ export const MAKERS: readonly MakerDef[] = [
       { kinds: ['content_check'], name: 'Answer blind', agent: 'answer-checker-codex', with: ['answer-checker-claude'] },
     ],
   },
+  {
+    key: 'types', name: 'Daily questions maker', run: 'agents', store: 'bank', what: 'Takes some of the waiting drafts for the Daily Challenges each day, checks them and puts the good ones in the game by itself.',
+    switches: ['types.on'],
+    steps: [
+      { kinds: ['types_judge'], name: 'Judge quality', agent: 'quality-reader' },
+      { kinds: ['types_answer'], name: 'Answer blind', agent: 'answer-checker-claude' },
+      { kinds: ['types_facts'], name: 'Check facts', agent: 'fact-checker' },
+      { kinds: ['types_write'], name: 'Translate', agent: 'localizer' },
+      { kinds: ['types_read'], name: 'Check languages', agent: 'locale-checker' },
+    ],
+  },
+  {
+    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game.',
+    switches: ['goals.on'],
+    steps: [
+      { kinds: ['goal_draw'], name: 'Draw from the clip', agent: 'goal-analyst' },
+      { kinds: ['goal_check'], name: 'Compare with the clip', agent: 'goal-checker' },
+      { kinds: ['goal_facts'], name: 'Check facts', agent: 'fact-checker' },
+    ],
+  },
   { key: 'oldline', name: 'Older question loads', run: 'person', store: 'bank', what: 'Questions loaded in bulk before HQ took over.', steps: [] },
   {
     key: 'show', name: 'Monday show pack', run: 'agents', store: 'show', what: 'HQ picks the questions, the Show Checker checks every one, and a person approves the pack.',
@@ -110,6 +130,11 @@ export const MAKERS: readonly MakerDef[] = [
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
   { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe and Squad Spin, once our records prove them.', steps: [] },
+  {
+    key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
+    switches: ['answer_tester.on'],
+    steps: [{ kinds: ['answer_hunt'], name: 'Answer and check', agent: 'answer-tester', with: ['answer-tester-check'] }],
+  },
 ];
 
 export const STORES: ReadonlyArray<Named<FlowStore>> = [
@@ -139,6 +164,8 @@ const madeDay = (game: string, from: FlowInput, ...before: FlowInput[]): GameRou
   return { store: 'calendar', routes: [{ maker: 'draw', reads: [from], when: store }, { maker: 'hand', reads: before, unless: store }] };
 };
 const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes });
+/** A game whose lists the Answer Tester may add to (harness.answer-adds.ts), once that is switched on. */
+const tested = (g: GameRoutes): GameRoutes => ({ ...g, routes: [...g.routes, { maker: 'tester', reads: ['pages', 'memory'], when: 'answer_tester.add' }] });
 
 /** Who makes each game's content, and from what. A test holds this list to the games HQ lists. */
 export const ROUTES: Readonly<Record<string, GameRoutes>> = {
@@ -148,12 +175,13 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'party-quiz': BANK,
   'free-kicks': BANK,
   'weekend-league': BANK,
-  'partner-games': { store: 'bank', routes: [{ maker: 'hand', reads: ['own'] }] },
-  'daily-challenges': { store: 'bank', routes: [{ maker: 'oldline', reads: ['memory'] }] },
+  'partner-games': { store: 'bank', routes: [{ maker: 'share', reads: ['own'], when: 'types.partner' }, { maker: 'hand', reads: ['own'] }] },
+  // It takes drafts that wait and opens web pages for every claim in them.
+  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] }),
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
-  'sky-shot': day('longshot', 'pages', 'memory'),
-  pistas: day('days', 'pages'),
-  ultimo: day('days', 'pages'),
+  'sky-shot': tested(day('longshot', 'pages', 'memory')),
+  pistas: tested(day('days', 'pages')),
+  ultimo: tested(day('days', 'pages')),
   draft: day('draw', 'matchdata'),
   'name-chain': day('draw', 'matchdata'),
   'grid-daily': day('draw', 'answers'),
@@ -164,14 +192,14 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   darts501: day('hand', 'matchdata'),
   conexiones: madeDay('conexiones', 'answers', 'answers', 'matchdata'),
   'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
-  'shared-player': madeDay('shared-player', 'answers', 'answers', 'matchdata'),
+  'shared-player': tested(madeDay('shared-player', 'answers', 'answers', 'matchdata')),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
-  duels: pool({ maker: 'hand', reads: ['records', 'matchdata'] }),
+  duels: pool({ maker: 'share', reads: ['own'], when: 'duels.past_days' }, { maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
-  'guess-the-goal': pool({ maker: 'hand', reads: ['pictures'] }),
+  'guess-the-goal': pool({ maker: 'goals', reads: ['pictures', 'pages'], when: 'goals.on' }, { maker: 'hand', reads: ['pictures'], unless: 'goals.on' }),
 };
 
 /** Pure: the routes that reach a game now: one whose switch is off brings it nothing. */
@@ -262,8 +290,11 @@ export interface KindCount {
 export interface AgentNow {
   slug: string;
   name: string;
+  provider: string;
   model: string;
+  /** The AI of its latest run in the last day, and whose it is; null: it did not run. */
   used: string | null;
+  usedProvider: string | null;
   status: string;
 }
 type JobRow = { id: string; kind: string; status: string; agent_slug: string; model: string | null; game: string | null; at: Date };
@@ -275,8 +306,11 @@ export interface Report { running: boolean; doing: string }
 /** Pure: heard from lately, and with something in hand: "Idle", "Started", "Stopped" and a finished day are not work. */
 const atWork = (r: Report | null): boolean => Boolean(r?.running) && !/^(idle|started|stopped|day built)\b/i.test(r!.doing);
 
-/** Pure: an AI without its version: claude-opus-5-5 and claude-opus-5-6 are both claude-opus. */
-const modelLine = (model: string): string => model.replace(/-\d[\d.-]*$/, '');
+/** Pure: the AI an agent works on now. A stand-in is another company's: a run on an older AI of its own only means that its setting changed since. */
+export function modelNow(a: Pick<AgentNow, 'provider' | 'model' | 'used' | 'usedProvider'> | undefined): { model: string; standIn: boolean } {
+  const standIn = Boolean(a?.used && a.usedProvider !== a.provider);
+  return { model: standIn ? a!.used! : a?.model ?? '', standIn };
+}
 
 /** Pure: a maker as the map shows it. `stored`: the last time a day of one of its games was first stored, for makers with no jobs. */
 export function makerView(def: MakerDef, counts: readonly KindCount[], agents: ReadonlyMap<string, AgentNow>, on: (key: string) => boolean, stored: string | null, now: Date, report: Report | null = null, makerOn: (id: string) => boolean = () => true): FlowMakerView {
@@ -285,10 +319,9 @@ export function makerView(def: MakerDef, counts: readonly KindCount[], agents: R
     const mine = counts.filter((c) => s.kinds.includes(c.kind));
     const n = (status: string) => mine.filter((c) => c.status === status).reduce((t, c) => t + c.n, 0);
     const a = agents.get(s.agent);
-    const standIn = Boolean(a?.used && modelLine(a.used) !== modelLine(a.model));
     return {
       name: s.name, agent: s.agent, agentName: [a?.name ?? s.agent, ...(s.with ?? []).map((w) => agents.get(w)?.name ?? w)].join(', '),
-      model: standIn ? a!.used! : a?.model ?? '', standIn, off: [s.agent, ...(s.with ?? [])].some((w) => (agents.get(w)?.status ?? 'active') !== 'active'),
+      ...modelNow(a), off: [s.agent, ...(s.with ?? [])].some((w) => (agents.get(w)?.status ?? 'active') !== 'active'),
       running: n('running'), queued: n('queued'), done24h: n('done'), failed24h: n('failed'),
       lastAt: latest(...mine.map((c) => c.last?.toISOString() ?? null)),
     };
@@ -313,6 +346,12 @@ const jobView = (agents: ReadonlyMap<string, AgentNow>) => (r: JobRow): FlowJob 
 const liveCache = ttlCache<'flow', FlowParts>(4_000);
 const dayCache = ttlCache<'day', { counts: KindCount[]; recent: JobRow[] }>(30_000);
 const storedCache = ttlCache<'stored', { added: Map<string, string>; changed: Map<string, string> }>(60_000);
+
+/** Every agent with the AI of its latest run in the last 24 hours (`used`). */
+export const agentsNow = () => sql<AgentNow[]>`
+  SELECT a.slug, a.name, a.provider, a.model, a.status, r.model AS used, r.provider AS "usedProvider"
+    FROM harness.agents a LEFT JOIN LATERAL (
+      SELECT model, provider FROM harness.runs WHERE agent_slug = a.slug AND status IN ('running', 'succeeded') AND started_at > now() - interval '24 hours' ORDER BY started_at DESC LIMIT 1) r ON true`;
 
 /** The Question Checker's rounds use the same job kind as Kick Off's check and are not its work. */
 const notBank = () => sql`(j.input ->> 'line') IS DISTINCT FROM 'bank'`;
@@ -370,10 +409,7 @@ async function build(now: Date): Promise<FlowParts> {
         FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
        WHERE j.kind = ANY(${KINDS}) AND ${notBank()} AND (j.status = 'queued' OR (j.status = 'running' AND j.lease_until > now()))
        GROUP BY 1, 2, 3`,
-    () => sql<AgentNow[]>`
-      SELECT a.slug, a.name, a.model, a.status,
-             (SELECT r.model FROM harness.runs r WHERE r.agent_slug = a.slug AND r.status IN ('running', 'succeeded') AND r.started_at > now() - interval '24 hours' ORDER BY r.started_at DESC LIMIT 1) AS used
-        FROM harness.agents a`,
+    agentsNow,
     () => sql<JobRow[]>`
       SELECT j.id, j.kind, j.status, j.agent_slug, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS at,
              (SELECT r.model FROM harness.runs r WHERE r.agent_slug = j.agent_slug AND r.started_at >= j.started_at AND r.job_id = j.id ORDER BY r.started_at DESC LIMIT 1) AS model

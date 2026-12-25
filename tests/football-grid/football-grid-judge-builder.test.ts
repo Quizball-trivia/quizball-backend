@@ -7,6 +7,7 @@ vi.hoisted(() => {
 
 import {
   BINDING_MIN_OVERLAP,
+  COPY_PARTS,
   certifyBoard,
   decideBindings,
   evidenceShowsAppearance,
@@ -241,5 +242,14 @@ describe('answers taken back', () => {
     const chain = takenBackRecords('a', new Map([['s', 'a'], ['t', 'b']]), new Map([['s', 'b']]));
     expect(chain.all.sort()).toEqual(['a', 'b', 's', 't']);
     expect(chain.keep.sort()).toEqual(['a', 'b', 't']);
+  });
+});
+
+describe('copying a version in parts', () => {
+  it('holds every id exactly once, the edges too', () => {
+    const inside = (id: string) => COPY_PARTS.filter(([from, to]) => (!from || id >= from) && (!to || id < to)).length;
+    const ends = Array.from({ length: 16 }, (_, i) => i.toString(16)).flatMap((h) => [`${h}0000000-0000-0000-0000-000000000000`, `${h}fffffff-ffff-ffff-ffff-ffffffffffff`, `${h}7a1c0de-0000-4000-8000-000000000001`]);
+    expect(ends.every((id) => inside(id) === 1)).toBe(true);
+    expect(COPY_PARTS).toHaveLength(16);
   });
 });

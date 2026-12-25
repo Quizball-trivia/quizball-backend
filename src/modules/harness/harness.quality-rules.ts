@@ -32,6 +32,7 @@ const ODD = 'A footballer and five claims of one kind; one is false and the play
 const BOARD = 'Sixteen footballers, four hidden groups of four. GOOD: each group is a clear idea, some footballers could belong to two groups so there is something to think about, and they are known. BAD: dull groups (born in one year), or names that fit two groups with no way to tell.';
 const TOP = 'The player names the ten of a ranked list. The page says up to which day a running total counts, though it is not given here, so a running total is not out of date for being one. A list like "the last ten to do it" can be. GOOD: a list people talk about, with some easy names and some hard ones. The numbers are behind the names.';
 const DARTS = 'Everybody starts at 501 and names footballers who fit the subject; each takes off his number there (appearances or goals). GOOD: a club or competition fans know, with many names a fan can give. The page says up to which day the numbers count.';
+const LAST = 'A list of ten or more names (a line-up, winners, scorers); two players name one of them in turn against a shorter and shorter clock, and who has none left loses. The answers are given behind it. GOOD: a list fans know, with easy names and hard ones, and clear about what counts. BAD: a list hardly anybody can start, or one that is out of date.';
 const FOUR = 'Four options, one right (marked), about ten seconds, two players against each other. GOOD: about a moment, player, club or story fans remember; all three wrong options tempt.';
 
 /** From here on long lists are read whole, and the reader knows what else the page shows. */
@@ -73,6 +74,7 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE, since: READ_WHOLE },
   { game: 'duels', shelf: 'duel', group: 'buscaminas', name: 'Friend duels: Minesweeper', about: MINES },
   { game: 'duels', shelf: 'duel', group: 'pistas', name: 'Friend duels: Who Am I?', about: CLUES },
+  { game: 'duels', shelf: 'duel', group: 'ultimo', name: 'Friend duels: Last Answer Standing', about: LAST },
   { game: 'squad-spin', shelf: 'spins', name: 'Squad Spin', about: 'Three or more reels stop on a club, a country and a position; the player names a footballer who fits. GOOD: at least one known man fits and a fan can think of him. BAD: a corner of football nobody knows.' },
   { game: 'guess-the-goal', shelf: 'goals', name: 'Guess the Goal', about: 'A goal replays on a tactics board and the player names it. GOOD: a goal fans have seen many times and can tell from its movement.' },
 ];
@@ -80,10 +82,10 @@ export const READ_PLACES: readonly ReadPlace[] = [
 /** Shelves nobody reads this way, and why. */
 export const NOT_READ: Readonly<Record<string, string>> = {
   'zone-match:kickoff': 'Kick Off has a judge of its own: a question gets in only when he calls it good (content_quality)',
-  'ranked:refused': 'Not in the game',
+  'ranked:refused': 'Not in the game', 'daily-challenges:stopped': 'Not in the game',
   'daily-challenges:types:football_logic': 'The question is in its pictures, which a reader of text does not see',
   'pistas:rounds': 'Read by two checkers before it becomes a day',
-  'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels', 'duels:duel:ultimo': 'Not offered in friend duels',
+  'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels',
   'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
   'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',

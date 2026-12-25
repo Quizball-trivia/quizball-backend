@@ -149,11 +149,11 @@ async function close(tx: Db, reading: Reading, status: 'done' | 'failed', result
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/** What a new day must not repeat, as it is now: the stored days and what the rooms ask. */
+/** What a new day must not repeat, as it is now: the stored days and what the rooms ask, but for rounds they took from past days. */
 export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms'>): Promise<string> {
   const [row] = await tx.unsafe<Array<{ seen: string }>>(`
     SELECT md5(concat_ws('|', (SELECT string_agg(day || ':' || content_version, ',' ORDER BY day) FROM public.${maker.table}),
-      (SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1))) AS seen`, [maker.rooms.game]);
+      (SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1${maker.rooms.table === 'duel_pool' ? ' AND day_part IS NULL' : ''}))) AS seen`, [maker.rooms.game]);
   return row!.seen;
 }
 

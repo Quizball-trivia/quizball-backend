@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MIX_LEVELS } from '../markets/market-mix.logic.js';
 
 export const updateHarnessSettingsBodySchema = z
   .object({
@@ -57,11 +58,30 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
+  'answer_tester.on': z.boolean(),
+  'answer_tester.add': z.boolean(),
+  'answer_tester.add_per_day': z.number().int().min(0).max(500),
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),
   // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
   'closest_wins.kick_off': z.boolean(),
+  // Friend duels take the good rounds of days played long ago (harness.duel-days.ts).
+  'duels.past_days': z.boolean(),
+  // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
+  'rooms.past_days': z.boolean(),
+  // The Daily questions maker (harness.daily-types.ts): whether it works, how many drafts it looks at a day, and whether
+  // what it publishes also goes into the partner games.
+  'types.on': z.boolean(),
+  'types.per_day': z.number().int().min(0).max(200),
+  'types.partner': z.boolean(),
+  // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
+  'goals.on': z.boolean(),
+  'goals.per_day': z.number().int().min(0).max(20),
+  // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
+  'transfers.on': z.boolean(),
+  'transfers.per_day': z.number().int().min(0).max(8),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),
@@ -121,6 +141,27 @@ export const createRequestBodySchema = z.object({
 });
 export type CreateRequestBody = z.infer<typeof createRequestBodySchema>;
 
+const marketCode = z.string().regex(/^[a-z]{2,8}$/);
+/** HQ → Content → Countries. */
+export const countryParamSchema = z.object({ market: marketCode });
+export const countryGameParamSchema = z.object({ market: marketCode, game: z.string().regex(/^[a-z0-9_-]{1,40}$/) });
+export const countryOrderParamSchema = z.object({ market: marketCode, id: z.string().uuid() });
+export const countryDaysQuerySchema = z.object({ days: z.enum(['7', '28']).default('28').transform(Number) });
+export const setCountryLevelsBodySchema = z.object({ keys: z.array(z.string().uuid()).min(1).max(200), level: z.enum(MIX_LEVELS) });
+export const createCountryOrderBodySchema = z.object({
+  about: z.string().trim().min(3).max(300),
+  game: z.enum(['kick-off', 'quiz']),
+  categoryId: z.string().uuid().optional(),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+  count: z.number().int().min(1).max(40),
+});
+export type CountryParam = z.infer<typeof countryParamSchema>;
+export type CountryGameParam = z.infer<typeof countryGameParamSchema>;
+export type CountryOrderParam = z.infer<typeof countryOrderParamSchema>;
+export type CountryDaysQuery = z.infer<typeof countryDaysQuerySchema>;
+export type SetCountryLevelsBody = z.infer<typeof setCountryLevelsBodySchema>;
+export type CreateCountryOrderBody = z.infer<typeof createCountryOrderBodySchema>;
+
 export const briefParamSchema = z.object({ briefId: z.string().uuid() });
 export type BriefParam = z.infer<typeof briefParamSchema>;
 
@@ -129,7 +170,7 @@ export type ItemParam = z.infer<typeof itemParamSchema>;
 
 export const itemActionBodySchema = z
   .object({
-    action: z.enum(['flag', 'approve', 'reject', 'send_back']),
+    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again']),
     version: z.number().int().min(0),
     note: z.string().trim().max(500).default(''),
   })

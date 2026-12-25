@@ -1,0 +1,283 @@
+import { logger } from '../../core/logger.js';
+import { sql } from '../../db/index.js';
+import { parsePoolFile, type PoolRow } from '../duel/duel.seed.js';
+import { DUEL_GAMES, type DuelGameId } from '../duel/duel.types.js';
+import { normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { releaseDay } from '../daily/daily.calendar.js';
+import type { UltimoCategory } from '../ultimo/ultimo.match.js';
+import { keysOf, sameKeys, type CategoryKeys } from '../ultimo/ultimo.seed.js';
+import { LANGS, pacer } from './harness.days.facts.js';
+import { SHELF_PAGE, SHELVES, type PoolRow as StoredRow } from './harness.game-shelves.js';
+import { alone, DAYS_AGO, daysToLookAt, forget, letIn, lookedAt, readOtherwise, withoutBad, wordsOf, type Came, type Db, type Moved } from './harness.past-days.js';
+import { readWords } from './harness.quality.js';
+
+// Friend duels play the rounds of the daily games. A person loaded a small set of their own, so people who play often
+// met the same rounds again, while a new daily round was made every day and asked once. Here the rounds of days played
+// more than a month ago come in too: they were checked before their day, and only those the Quality Reader calls good
+// are asked. What was said of a day's round stands for its copy; the others are read first (harness.quality.ts).
+
+/** Days looked at per game and round of the loop. */
+const AT_ONCE = 30;
+const PLACE = { game: 'duels', shelf: 'duel' } as const;
+
+const DAYS: Readonly<Record<DuelGameId, { table: string; column: string; answers: boolean }>> = {
+  pistas: { table: 'pistas_days', column: 'rounds', answers: false },
+  buscaminas: { table: 'buscaminas_days', column: 'board', answers: true },
+  minuto: { table: 'minuto_days', column: 'goals', answers: false },
+  ultimo: { table: 'ultimo_days', column: 'categories', answers: false },
+};
+
+/** `lacks`: a language is missing. `twins`: the rounds that ask the same, by their ids. */
+export interface PastRound extends PoolRow { dayPart: string; lacks: boolean; twins: string[] }
+
+/** Pure: a day's rounds as duels keep them, in the day's order. Rounds a day only numbers get a name of their own. */
+export function roundsOfDay(game: DuelGameId, day: string, content: unknown, answers: unknown): unknown[] {
+  const list = (game === 'buscaminas' ? (content as { rounds?: unknown })?.rounds : content) as unknown;
+  if (!Array.isArray(list)) return [];
+  if (game === 'minuto' || game === 'ultimo') return list;
+  const right = (answers ?? {}) as Record<string, unknown>;
+  return list.map((raw, i) => {
+    const round = raw as { id?: string } | null;
+    return { ...round, id: `d${day.replaceAll('-', '')}-${i + 1}`, ...(game === 'buscaminas' ? { ok: right[round?.id ?? ''] ?? [] } : {}) };
+  });
+}
+
+/** Pure: whether every text of a round is there in all languages. A text is whatever has an English and a Spanish side. */
+export function inEveryLanguage(value: unknown): boolean {
+  if (Array.isArray(value)) return value.every(inEveryLanguage);
+  if (!value || typeof value !== 'object') return true;
+  const o = value as Record<string, unknown>;
+  if (typeof o.en === 'string' && typeof o.es === 'string') return LANGS.every((lang) => typeof o[lang] === 'string' && (o[lang] as string).trim() !== '');
+  return Object.values(o).every(inEveryLanguage);
+}
+
+/** What tells one round from another; a whole round has it, and so has the light part of one the pool is asked for. */
+export interface Asked { fingerprint: string; payload: unknown }
+/** That light part, per game (SQL on duel_pool p). */
+const LIGHT: Readonly<Record<DuelGameId, string>> = {
+  pistas: `jsonb_build_object('answer', p.payload -> 'answer')`,
+  buscaminas: `jsonb_build_object('prompt', jsonb_build_object('es', p.payload -> 'prompt' -> 'es'))`,
+  minuto: `'{}'::jsonb`,
+  ultimo: 'p.payload',
+};
+
+/** The rounds there are already. Two ask the same: the footballer (as samePlayer tells), the claim, the goal, or a list much like it. */
+export class KnownRounds {
+  /** Who goes by this name; for a footballer also under which spellings he is accepted. */
+  private readonly names = new Map<string, string[]>();
+  private readonly spellings = new Map<string, string[]>();
+  private readonly lists: Array<{ id: string; keys: CategoryKeys }> = [];
+
+  constructor(private readonly game: DuelGameId) {}
+
+  private namesOf({ payload }: Asked): [string[], string[]] {
+    const { answer } = payload as { answer: { display: Record<string, string>; accepted: string[] } };
+    const norm = (values: readonly string[]) => values.map(normalizeAnswer).filter((v) => v.length > 2);
+    const names = norm(Object.values(answer.display));
+    return [names, [...names, ...norm(answer.accepted)]];
+  }
+
+  private keyOf({ payload, fingerprint }: Asked): string {
+    return this.game === 'buscaminas' ? normalizeAnswer((payload as { prompt: { es: string } }).prompt.es) : fingerprint;
+  }
+
+  /** The rounds that ask the same as this one. */
+  like(round: Asked): string[] {
+    if (this.game === 'ultimo') {
+      const keys = keysOf(round.payload as UltimoCategory);
+      return this.lists.filter((l) => sameKeys(keys, l.keys)).map((l) => l.id);
+    }
+    if (this.game !== 'pistas') return [...(this.names.get(this.keyOf(round)) ?? [])];
+    const [names, spellings] = this.namesOf(round);
+    return [...new Set([...names.flatMap((n) => this.spellings.get(n) ?? []), ...spellings.flatMap((n) => this.names.get(n) ?? [])])];
+  }
+
+  add(id: string, round: Asked): void {
+    const put = (to: Map<string, string[]>, key: string) => void (to.get(key) ?? to.set(key, []).get(key)!).push(id);
+    if (this.game === 'ultimo') this.lists.push({ id, keys: keysOf(round.payload as UltimoCategory) });
+    else if (this.game !== 'pistas') put(this.names, this.keyOf(round));
+    else {
+      const [names, spellings] = this.namesOf(round);
+      for (const n of new Set(names)) put(this.names, n);
+      for (const n of new Set(spellings)) put(this.spellings, n);
+    }
+  }
+}
+
+const valid = (game: DuelGameId, item: unknown): PoolRow | null => {
+  try {
+    return parsePoolFile(game, { game, items: [item] })[0] ?? null;
+  } catch {
+    return null;
+  }
+};
+
+interface Day { day: string; content: unknown; answers: unknown }
+/** A round duels have. */
+export interface There extends Asked { itemId: string }
+
+/** The rounds of these days, each with those that ask the same: of them, and of the ones that are there already. */
+export async function pastRounds(game: DuelGameId, days: readonly Day[], there: readonly There[]): Promise<PastRound[]> {
+  const pace = pacer();
+  const known = new KnownRounds(game);
+  for (const row of there) {
+    await pace();
+    known.add(row.itemId, row);
+  }
+  const ids = new Set(there.map((r) => r.itemId));
+  const out: PastRound[] = [];
+  for (const { day, content, answers } of days) {
+    for (const [i, raw] of roundsOfDay(game, day, content, answers).entries()) {
+      await pace();
+      const row = valid(game, raw);
+      if (!row || ids.has(row.itemId)) continue;
+      out.push({ ...row, dayPart: `${day}:${i}`, lacks: !inEveryLanguage(row.payload), twins: known.like(row) });
+      ids.add(row.itemId);
+      known.add(row.itemId, row);
+    }
+  }
+  return out;
+}
+
+const id = (r: { game: string; item_id: string }) => `${r.game}:${r.item_id}`;
+const asStored = (game: string, r: { itemId: string; difficulty: string; payload: unknown }): StoredRow => ({ game, item_id: r.itemId, difficulty: r.difficulty, enabled: false, payload: r.payload, tags: [], created_at: new Date(), total: 1 });
+
+/** One game's rounds of days that became old enough, and again those of days changed since. */
+async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<number> {
+  const { table, column, answers } = DAYS[game];
+  const days = await daysToLookAt<Day>(tx, {
+    game, table, columns: `d.${column} AS content, ${answers ? 'd.answers' : 'NULL::jsonb'} AS answers`,
+    loaded: { table: 'duel_pool', where: 'day_part IS NULL' },
+  }, today, AT_ONCE);
+  if (days.length === 0) return 0;
+  const taken = days.map((d) => d.day);
+  const there = await tx.unsafe<There[]>(`
+    SELECT p.item_id AS "itemId", p.fingerprint, ${LIGHT[game]} AS payload FROM duel_pool p
+     WHERE p.game = '${game}' AND (p.day_part IS NULL OR NOT (split_part(p.day_part, ':', 1) = ANY($1::text[])))`, [taken]);
+  const had = await tx<StoredRow[]>`
+    SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[])`;
+  const rounds = await pastRounds(game, days, there);
+  const [before, after] = [await wordsOf(had), await wordsOf(rounds.map((r) => asStored(game, r)))];
+  // A change nobody reads, as one more accepted spelling, leaves a round where it is. With other words it is a new one.
+  const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);
+  const other = had.filter((r) => after.has(r.item_id) && after.get(r.item_id) !== before.get(r.item_id)).map((r) => r.item_id);
+  await forget(tx, PLACE, [...gone, ...other].map((item_id) => id({ game, item_id })));
+  if (gone.length > 0) await tx`DELETE FROM duel_pool WHERE game = ${game} AND day_part IS NOT NULL AND item_id = ANY(${gone}::text[])`;
+  // Who asks the same as these is told anew, from their side.
+  const again = had.map((r) => r.item_id);
+  if (again.length > 0) await tx`UPDATE duel_pool SET twins = ARRAY(SELECT t FROM unnest(twins) t WHERE t <> ALL(${again}::text[])) WHERE game = ${game} AND twins && ${again}::text[]`;
+  const written = await tx<Array<{ item_id: string }>>`
+    INSERT INTO duel_pool AS p (game, item_id, difficulty, fingerprint, payload, enabled, day_part, held, twins)
+    SELECT ${game}, s.item_id, s.difficulty, s.fingerprint, s.payload, false, s.day_part, CASE WHEN s.lacks THEN 'language' END, ARRAY(SELECT jsonb_array_elements_text(s.twins))
+      FROM jsonb_to_recordset(${tx.json(rounds.map((r) => ({ item_id: r.itemId, difficulty: r.difficulty, fingerprint: r.fingerprint, payload: r.payload, day_part: r.dayPart, lacks: r.lacks, twins: r.twins })) as never)}::jsonb)
+        AS s(item_id text, difficulty text, fingerprint text, payload jsonb, day_part text, lacks boolean, twins jsonb)
+    ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, payload = excluded.payload, day_part = excluded.day_part, held = excluded.held, twins = excluded.twins,
+        enabled = p.enabled AND excluded.held IS NULL AND NOT (p.item_id = ANY(${other}::text[])), updated_at = now()
+      WHERE p.day_part IS NOT NULL
+    RETURNING p.item_id`;
+  await lookedAt(tx, game, days);
+  const old = new Set(again);
+  return written.filter((r) => !old.has(r.item_id)).length;
+}
+
+/** The rest goes on when one part fails: a round called bad must leave whatever else is wrong. */
+async function orNone<T>(what: string, work: Promise<T | null>): Promise<T | null> {
+  try {
+    return await work;
+  } catch (err) {
+    logger.warn({ err }, `Friend duels: ${what}`);
+    return null;
+  }
+}
+
+/** The days of Minesweeper ask their claims again and again: one that a later day asks too rests until that day is old. (Of `duel_pool d`.) */
+const rests = (db: Db, today: string) => db`(d.game = 'buscaminas' AND d.payload -> 'prompt' ->> 'es' = ANY(ARRAY(
+          SELECT r -> 'prompt' ->> 'es' FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r WHERE b.day >= ${today}::date - ${DAYS_AGO}::int)))`;
+
+/** Who of a game's rounds of past days is asked. */
+async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string): Promise<Moved> {
+  const rowsOf = (ids: string[]) => tx<StoredRow[]>`
+    SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND item_id = ANY(${ids}::text[])`;
+  // Called bad on its day, or where the agents wrote it, which the day tells by the number or the name. (Here: marks.)
+  const came = await tx<Came[]>`
+    SELECT d.item_id AS id, d.enabled, d.held, d.twins, coalesce(q.verdict = 'good' AND q.doubt = '', false)
+        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'days' AND m.item_id = d.day_part)
+        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m JOIN harness.day_rounds r ON r.id::text = m.item_id AND r.game = d.game AND r.used_on::text = split_part(d.day_part, ':', 1)
+          WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'rounds' AND (d.item_id LIKE 'hq' || r.number || '-%' OR d.payload -> 'answer' -> 'display' ->> 'en' = r.subject))
+        AND NOT ${rests(tx, today)} AS good,
+        (SELECT array_agg(m.title) FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'duel' AND m.item_id = d.game || ':' || d.item_id) AS marks
+      FROM duel_pool d LEFT JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.game || ':' || d.item_id
+     WHERE d.game = ${game} AND d.day_part IS NOT NULL ORDER BY d.day_part DESC`;
+  const loaded = await tx<Array<{ item_id: string }>>`SELECT item_id FROM duel_pool WHERE game = ${game} AND day_part IS NULL AND enabled`;
+  return letIn(on ? await withoutBad(came, rowsOf) : [...came], loaded.map((r) => r.item_id), on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
+    UPDATE duel_pool p SET enabled = c.enabled, held = c.held FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean, held text)
+     WHERE p.game = ${game} AND p.item_id = c.id AND p.day_part IS NOT NULL`);
+}
+
+export const duelDays = {
+  /** The rounds of days that became old enough. They wait, switched off, until the reader has called them good. */
+  async bringIn(today: string = releaseDay(new Date())): Promise<number> {
+    let added = 0;
+    for (const game of DUEL_GAMES) added += await orNone(`no rounds of past days of ${game}`, alone(game, (tx) => bringInGame(tx, game, today))) ?? 0;
+    return added;
+  },
+
+  /** What the reader said of a round in its day stands for its copy here, as long as it reads the same. */
+  async keepWord(): Promise<number> {
+    const read = await sql<Array<{ game: string; item_id: string; title: string; lines: Array<{ text: string; mark: 'right' | 'wrong' | null }>; from: string }>>`
+      SELECT p.game, p.item_id, r.title, r.lines, r.item_id AS "from" FROM duel_pool p
+        JOIN harness.quality_readings r ON r.game = p.game AND r.shelf = 'days' AND r.item_id = p.day_part
+       WHERE p.held IS NULL AND NOT EXISTS (SELECT 1 FROM harness.quality_readings q WHERE q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = p.game || ':' || p.item_id)
+       ORDER BY p.game, p.item_id`;
+    let kept = 0;
+    for (let i = 0; i < read.length; i += SHELF_PAGE) {
+      const part = read.slice(i, i + SHELF_PAGE);
+      const now = new Map((await SHELVES.duel.items('duels', { page: 0, ids: part.map(id) })).items.map((x) => [x.id, x]));
+      const same = part.filter((r) => now.has(id(r)) && readWords(now.get(id(r))!) === readWords(r));
+      if (same.length === 0) continue;
+      kept += (await sql`
+        INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, model, read_at)
+        SELECT 'duels', 'duel', s.item_id, s.item_group, r.title, r.lines, r.tags, r.made_by, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.model, r.read_at
+          FROM jsonb_to_recordset(${sql.json(same.map((r) => ({ game: r.game, item_id: id(r), item_group: now.get(id(r))!.tags.at(-1) ?? '', from: r.from })) as never)}::jsonb) AS s(game text, item_id text, item_group text, "from" text)
+          JOIN harness.quality_readings r ON r.game = s.game AND r.shelf = 'days' AND r.item_id = s."from"
+        ON CONFLICT (game, shelf, item_id) DO NOTHING`).count;
+    }
+    return kept;
+  },
+
+  /** Asked are the good ones: called good, with no doubt whether they are true, called bad by nobody, and only one of those that ask the same. */
+  async settle(on: boolean, today: string = releaseDay(new Date())): Promise<Moved> {
+    const all = { asked: 0, out: 0 };
+    for (const game of DUEL_GAMES) {
+      const moved = await orNone(`${game} stays as it is`, alone(game, (tx) => settleGame(tx, game, on, today)));
+      all.asked += moved?.asked ?? 0;
+      all.out += moved?.out ?? 0;
+    }
+    return all;
+  },
+
+  /** The loop's round. With the switch off none of them is asked, and none comes in. */
+  async runDue(): Promise<Moved & { added: number }> {
+    const [rules] = await sql<Array<{ on: boolean }>>`SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'duels.past_days'), false) AS on`;
+    const on = rules?.on ?? false;
+    const added = on ? await duelDays.bringIn() : 0;
+    if (on) await orNone('what was said of a day’s rounds was not taken over', duelDays.keepWord());
+    const moved = { added, ...(await duelDays.settle(on)) };
+    if (moved.added + moved.asked + moved.out > 0) logger.info(moved, 'Friend duels took rounds of days played long ago');
+    return moved;
+  },
+
+  /** Rounds that wait for the reader's word, the newest day first. None while they are not wanted. A claim of Minesweeper is read once, however many days asked it, and not while it rests. */
+  async unread(game: string, limit: number, today: string = releaseDay(new Date())): Promise<string[]> {
+    const rows = await sql<Array<{ id: string }>>`
+      WITH d AS (
+        SELECT game, item_id, day_part, held, enabled, payload, game || ':' || item_id AS id, CASE WHEN game = 'buscaminas' THEN payload -> 'prompt' ->> 'es' ELSE item_id END AS asks
+          FROM duel_pool WHERE game = ${game} AND day_part IS NOT NULL),
+      read AS (SELECT d.asks FROM d JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.id)
+      SELECT (array_agg(d.id ORDER BY d.day_part DESC))[1] AS id FROM d
+       WHERE d.held IS NULL AND NOT d.enabled AND NOT ${rests(sql, today)} AND NOT EXISTS (SELECT 1 FROM read r WHERE r.asks = d.asks)
+         AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'duels.past_days' AND value = 'true'::jsonb)
+       GROUP BY d.asks ORDER BY max(d.day_part) DESC LIMIT ${limit}`;
+    return rows.map((r) => r.id);
+  },
+};

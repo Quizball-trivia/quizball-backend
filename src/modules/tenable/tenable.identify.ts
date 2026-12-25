@@ -673,6 +673,34 @@ function misspeltStar(directory: Directory, text: string, slots: readonly string
   return stars.length === 1 ? stars[0] : null;
 }
 
+/** Every ending of a name's words as written, with and without a last "Junior": "de Valen", "Valen". */
+const endingsOf = (words: readonly string[]): string[][] => {
+  const bare = words.length > 2 && NAME_SUFFIXES.has(normalizeLatin(words.at(-1)!)) ? words.slice(0, -1) : words;
+  return [words, bare].flatMap((all) => all.map((_, i) => all.slice(i)));
+};
+
+/**
+ * Whom a name means on a board that holds several of its footballers: a well-known one whose own name or surname it is
+ * comes before one who is only also written like that ("Alvo" is Alvo, not the better-known Allvo). A first name gives
+ * way to a surname only when its man is not more than twice as well known. `released` otherwise, and whenever any part
+ * of his surname reads like it. Ask only for a `released` that is itself open, or a free repeat tells what the list holds.
+ */
+export function ownNameFirst(directory: Directory, text: string, released: string, open: (eid: string) => boolean): string {
+  const key = normalizeLatin(text);
+  if (directory.kind !== 'player' || !key || !LATIN_TEXT.test(text)) return released;
+  const names = (eid: string) => { const e = directory.entity(eid); return e ? [e.name, e.known].map((name) => name.trim().split(/\s+/)) : []; };
+  const compact = (name: string) => normalizeLatin(name).replaceAll(' ', '');
+  const surname = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => ending.length < words.length && normalizeLatin(ending.join(' ')) === key));
+  const owns = (eid: string) => names(eid).some((words) => normalizeLatin(words.join(' ')) === key) || surname(eid);
+  const reads = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => compact(ending.join('')) === compact(text))
+    || words.slice(1).some((word) => normalizeLatin(word).split(' ').includes(key)));
+  const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
+  if (reads(released)) return released;
+  const first = names(released).some((words) => words.length > 1 && normalizeLatin(words[0]) === key);
+  return directory.namesakes(text).find((eid) => eid !== released && open(eid) && fame(eid) >= MISSPELT_MIN_FAME
+    && (first ? surname(eid) && fame(eid) >= fame(released) * DOMINANT_RATIO : owns(eid))) ?? released;
+}
+
 /** One slot of a list as the judge reads it: its entity, and the others that are the same answer there. */
 export type ListedSlot = string | { eid: string; also?: readonly string[] };
 
@@ -717,7 +745,9 @@ function judgeShared(directory: Directory, slots: readonly string[], own: (eid: 
   // Already paid for its best-known holder: the same wrong again (the daily's free repeatWrong), whatever the list holds.
   if (paid?.has(holders[0])) return { kind: 'wrong', eid: holders[0] };
   const listed = isTypoReading(directory, text) ? onlyOne(holders.filter((eid) => slots.includes(eid))) : holders;
-  const open = listed.find((eid) => { const slot = slots.indexOf(eid); return slot >= 0 && !found.has(slot); });
+  const isOpen = (eid: string) => { const slot = slots.indexOf(own(eid)); return slot >= 0 && !found.has(slot); };
+  const best = listed.find(isOpen);
+  const open = best && own(ownNameFirst(directory, text, best, isOpen));
   return open ? { kind: 'right', slot: slots.indexOf(open), eid: open } : { kind: 'wrong', eid: holders[0] };
 }
 
@@ -737,6 +767,8 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   let eid = own(identity.eid);
   // Only a costly wrong is rescued, and only to an open slot: a wrong already paid for (the daily's repeatWrong) or a
   // namesake already found keeps the costly reading, so no rescue ever turns into a free verdict.
+  const isOpen = (e: string) => { const slot = slots.indexOf(own(e)); return slot >= 0 && !found.has(slot); };
+  if (!byPick && isOpen(eid)) eid = own(ownNameFirst(directory, text, identity.eid, isOpen));
   if (!byPick && !slots.includes(eid) && !paid?.has(eid)) {
     const there = boardNamesake(directory, text, eid, (e) => slots.includes(own(e))) ?? misspeltStar(directory, text, slots);
     if (there && !found.has(slots.indexOf(own(there)))) eid = own(there);

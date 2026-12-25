@@ -951,7 +951,9 @@ export async function updateSettings(
     }
 
     if (payload.isPublic !== undefined) {
-      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, generateInviteCode(6));
+      // The public list showed the old code to everyone: going private, the room takes a new one.
+      const goesPrivate = lobby.is_public && !payload.isPublic && lobby.invite_code !== null;
+      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, goesPrivate ? generateInviteCode(6) : null);
     }
 
     logger.debug(
@@ -1324,7 +1326,9 @@ export async function startFriendlyMatch(
 export async function leaveLobby(
   io: QuizballServer,
   socket: QuizballSocket,
-  correlationId = 'missing'
+  correlationId = 'missing',
+  /** The room the player means. A leave that arrives late never takes them out of another one. */
+  namedLobbyId?: string
 ): Promise<LobbyLeaveResult> {
   const userId = socket.data.user.id;
   let result: LobbyLeaveResult | null = null;
@@ -1333,16 +1337,16 @@ export async function leaveLobby(
     socket,
     async () => {
       let lobbyId = socket.data.lobbyId;
-      if (!lobbyId) {
+      if (!lobbyId || (namedLobbyId && lobbyId !== namedLobbyId)) {
         const existingLobby = await lobbiesRepo.findWaitingLobbyForUser(userId);
-        lobbyId = existingLobby?.id;
+        lobbyId = namedLobbyId && existingLobby?.id !== namedLobbyId ? undefined : existingLobby?.id;
         if (lobbyId) {
           logger.info({ lobbyId, userId, correlationId }, 'Lobby leave: resolved waiting lobby from DB');
         }
       }
 
       if (!lobbyId) {
-        logger.info({ userId, correlationId }, 'Lobby leave: no waiting lobby to leave');
+        logger.info({ userId, correlationId, namedLobbyId }, 'Lobby leave: no waiting lobby to leave');
         result = {
           ok: true,
           lobbyId: null,

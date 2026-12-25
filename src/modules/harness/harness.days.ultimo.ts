@@ -131,7 +131,7 @@ export const lastUltimoDay = async (db: Db) => (await db<Array<{ day: string | n
 export async function ultimoTaken(db: Db): Promise<string[]> {
   const days = await db<Array<{ title: string | null }>>`SELECT c->'title'->>'en' AS title FROM public.ultimo_days d, jsonb_array_elements(d.categories) AS c`;
   const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
-  const duel = pool?.present ? await db<Array<{ title: string | null }>>`SELECT payload->'title'->>'en' AS title FROM public.duel_pool WHERE game = 'ultimo'` : [];
+  const duel = pool?.present ? await db<Array<{ title: string | null }>>`SELECT payload->'title'->>'en' AS title FROM public.duel_pool WHERE game = 'ultimo' AND day_part IS NULL` : [];
   return [...days, ...duel].map((r) => r.title ?? '').filter(Boolean);
 }
 

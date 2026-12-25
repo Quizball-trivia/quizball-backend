@@ -10,9 +10,11 @@ import { registerScoreDeliveryStatus } from './modules/partners/partner-status.j
 import { startRegisteredMemberCountWorker, stopRegisteredMemberCountWorker } from './modules/analytics/registered-members.worker.js';
 import { startAnalyticsBoardWarmer, stopAnalyticsBoardWarmer } from './modules/analytics-board/index.js';
 import { startAudienceWorker, stopAudienceWorker } from './modules/audience/index.js';
+import { startPlayerEventsWorker, stopPlayerEventsWorker } from './modules/player-events/player-events.worker.js';
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
-import { startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop } from './modules/harness/index.js';
+import { startAnswerSeat } from './modules/open-answers/open-answers.seat.js';
+import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
@@ -134,14 +136,19 @@ startPartnerDeliveryWorker();
 registerScoreDeliveryStatus(async () => ({ ...(await getScoreDeliveryHealth()), measuredAt: new Date() }));
 startRegisteredMemberCountWorker();
 startAudienceWorker();
+startPlayerEventsWorker();
 startAnalyticsBoardWarmer();
 // Idle until TD_STATS_DATABASE_URL is set: Table Derby's player counts into partner_daily_stats.
 startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
 startShowPackLoop();
 startMakerSwitches();
-marketMixService.warm('zone_match');
+startAnswerSeat();
+for (const game of ['zone_match', 'quiz', 'free_kicks', 'daily_challenges']) marketMixService.warm(game);
 startReportsLoop();
+startCountryPlaysLoop();
+// Questions whose check broke off go through it again.
+startTryAgainLoop();
 startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
@@ -307,6 +314,8 @@ const shutdown = async (signal: string) => {
   // Background work moves to the other servers at once; games keep running here until their players are gone.
   stopShowPackLoop();
   stopReportsLoop();
+  stopCountryPlaysLoop();
+  stopTryAgainLoop();
   stopGameBuildLoop();
   const workersStopped = allOf([
     stopAiFriendResponder(),
@@ -315,6 +324,7 @@ const shutdown = async (signal: string) => {
     stopPartnerDeliveryWorker(),
     stopRegisteredMemberCountWorker(),
     stopAudienceWorker(),
+    stopPlayerEventsWorker(),
     stopAnalyticsBoardWarmer(),
     stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),

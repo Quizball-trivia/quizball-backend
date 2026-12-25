@@ -517,8 +517,17 @@ export function readName(list: NameList, input: string, names: FootballerNames |
 
   if (pending) return { kind: 'loading' };
   if (!people && countryKeys().has(key)) return { kind: 'unknown' };
+  const firstNamed = single && people ? names?.firstNamed?.(typed) ?? [] : [];
+  // A listed surname with a double letter written once ("Farran" typed "Faran"), though it is also somebody's first name:
+  // only a well-known man's, and not when a man called that is more than twice as well known.
+  if (names && firstNamed.length > 0 && typed.length >= NAME_RULES.minForm) {
+    const least = Math.max(NAME_RULES.wellKnown, fameOf(names, firstNamed) / 2);
+    const once = list.entries.flatMap((entry, i) => ([...index.trusted[i]].some((form) => form.length === typed.length + 1 && undoubled(form) === undoubled(typed)) && fameOf(names, identity(names, text, entry)) >= least
+      && !anotherMan(names, text, entry, people, true) ? [i] : []));
+    if (once.length === 1) return pick(once, 'typo');
+  }
   // A first name is somebody's, not a misspelt surname.
-  if (single && people && names?.firstNamed?.(typed).length) return { kind: 'unknown' };
+  if (firstNamed.length > 0) return { kind: 'unknown' };
   const sounds = ear ? byEar(list, index, typed, names, false) : [];
   if (sounds.length > 0) return pick(sounds, 'surname');
   const letters = lettersOf(key);

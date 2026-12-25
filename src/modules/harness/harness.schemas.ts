@@ -71,6 +71,11 @@ export const EDITABLE_POLICIES = {
   'duels.past_days': z.boolean(),
   // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
   'rooms.past_days': z.boolean(),
+  // The Daily questions maker (harness.daily-types.ts): whether it works, how many drafts it looks at a day, and whether
+  // what it publishes also goes into the partner games.
+  'types.on': z.boolean(),
+  'types.per_day': z.number().int().min(0).max(200),
+  'types.partner': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),
   'comedian.notes': z.string().trim().max(2000),

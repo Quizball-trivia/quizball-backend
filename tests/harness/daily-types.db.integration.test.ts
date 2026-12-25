@@ -1,0 +1,449 @@
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+import { ONE_OF_EACH, career, clues, countdown, inAll, statement } from './daily-types.fixtures.js';
+import type { Step, TypeDraft } from '../../src/modules/harness/harness.daily-types.rules.js';
+
+/**
+ * The Daily questions maker on real Postgres: a day's drafts go through every step, answered through the function the
+ * worker calls, are published, shared with a partner and taken out again. Invented questions only.
+ *   DAILY_TYPES_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_types
+ */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres>, shown: [] as string[] }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/modules/partners/games/dailies/content-pool.js', () => ({ publicDailyQuestionIds: async () => db.shown }));
+const url = process.env.DAILY_TYPES_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
+const { dailyTypes } = await import('../../src/modules/harness/harness.daily-types.js');
+
+type J = Record<string, any>;
+const HOME = '7a7a7a7a-7777-4777-8777-7777777a7a01';
+const OPEN = '7a7a7a7a-7777-4777-8777-7777777a7a02';
+const CLOSED = '7a7a7a7a-7777-4777-8777-7777777a7a03';
+const PARTNER = 'moon-partner';
+/** Late in the evening of a day in Tbilisi, `days` after today. */
+const late = (days = 0) => new Date(`${new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' })}T19:30:00Z`);
+
+describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
+  let perDay = 40;
+  const s = () => db.sql;
+  const set = (key: string, value: unknown) => s()`UPDATE harness.policies SET value = ${s().json(value as never)} WHERE key = ${key}`;
+  async function add(d: TypeDraft, over: { status?: string; category?: string; payload?: J; age?: number } = {}): Promise<string> {
+    const [q] = await s()<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, created_at, updated_at) SELECT ${over.category ?? OPEN}, ${d.kind}, ${d.difficulty}, ${over.status ?? 'draft'}, ${s().json(d.prompt as never)}, t, t FROM (SELECT now() - make_interval(hours => ${over.age ?? 0}) AS t) at RETURNING id`;
+    await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${s().json((over.payload ?? d.payload) as never)})`;
+    return q!.id;
+  }
+  const question = async (id: string) => (await s()<J[]>`SELECT q.status, q.category_id, q.prompt, q.explanation, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0]!;
+  const line = async (id: string) => (await s()<J[]>`SELECT * FROM harness.type_drafts WHERE question_id = ${id} ORDER BY created_at DESC LIMIT 1`)[0]!;
+
+  /** What a checker who knows everything says of one question in one step. */
+  async function right(step: Step, item: J): Promise<J> {
+    const [r] = await s()<J[]>`SELECT * FROM harness.type_drafts WHERE id = ${item.id}`;
+    const p = r!.after.payload; const ask = item.ask;
+    const letter = (names: string[]) => names.map((n) => Object.entries((ask.items ?? ask.options) as Record<string, string>).find(([, t]) => t === n)![0]);
+    switch (step) {
+      case 'judge': return { verdict: 'good', reasons: ['interesting'], right: 55, doubt: '', why: 'A nice one' };
+      case 'answer': return { verdict: 'ok', how: 'known', answer:
+        r!.kind === 'career_path' || r!.kind === 'clue_chain' ? p.display_answer.en : r!.kind === 'true_false' ? String(p.options[0].is_correct)
+        : r!.kind === 'put_in_order' ? letter(p.items.map((i: J) => i.label.en)) : r!.kind === 'imposter_multi_select' ? letter(p.options.filter((o: J) => o.is_correct).map((o: J) => o.text.en))
+        : r!.kind === 'high_low' ? p.matchups.map((m: J) => [m.left_value, m.right_value]) : p.answer_groups.map((g: J) => g.display.en) };
+      case 'facts': return { problem: '', claims: item.claims.map((c: J, i: number) => ({ c: i + 1, verdict: 'true', is: r!.kind === 'put_in_order' ? String(2040 + i) : '', url: 'https://records.moonleague.org/cup', seen: true })) };
+      case 'write': return { texts: Object.fromEntries(Object.entries(item.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) };
+      case 'read': return { fixes: [], cannot: '' };
+    }
+  }
+  type Say = (step: Step, item: J, r: J) => J | null | undefined;
+  /** Every waiting job is done as the worker does it; `say` changes an answer, or leaves it out with null. */
+  async function work(say: Say = () => undefined): Promise<Step[]> {
+    const jobs = await s()<J[]>`UPDATE harness.jobs SET status = 'running', lease_owner = 't', lease_token = gen_random_uuid(), lease_until = now() + interval '5 min', started_at = clock_timestamp() WHERE starts_with(kind, 'types_') AND status = 'queued' RETURNING id, kind, input, lease_token, agent_slug`;
+    for (const job of jobs) {
+      const step = job.kind.slice(6) as Step;
+      const items: J[] = [];
+      for (const item of job.input.items) { const known = await right(step, item); const said = say(step, item, known); if (said !== null) items.push({ id: item.id, ...known, ...said }); }
+      const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${`model-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
+      const [{ ok }] = await s()<[{ ok: boolean }]>`SELECT harness.types_done(${job.id}, ${job.lease_token}, ${run!.id}, ${s().json(items as never)}) AS ok`;
+      expect(ok).toBe(true);
+      await s()`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_token = NULL, result = ${s().json({ saved: true, answered: items.length })} WHERE id = ${job.id}`;
+    }
+    return jobs.map((j) => j.kind.slice(6) as Step);
+  }
+  /** Rounds of the loop until nothing moves. */
+  async function through(say?: Say, now = late()): Promise<Step[]> {
+    const steps: Step[] = [];
+    for (let i = 0; i < 14; i += 1) { await dailyTypes.runDue(now); const done = await work(say); if (!done.length) break; steps.push(...done); }
+    return steps;
+  }
+
+  beforeAll(async () => {
+    for (const [slug, provider] of [['quality-reader', 'claude'], ['answer-checker-claude', 'claude'], ['fact-checker', 'codex'], ['localizer', 'claude'], ['locale-checker', 'codex']] as const) await s().begin(async (tx) => {
+      // The agents' accounts are not in a test database.
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`INSERT INTO harness.agents (slug, name, team, description, provider, model, primary_account, fallback_accounts) VALUES (${slug}, ${slug}, 'foundation', 'test', ${provider}, 'test-model', 'none', '{}') ON CONFLICT (slug) DO NOTHING`;
+    });
+  });
+  afterAll(async () => { await db.sql?.end(); });
+  beforeEach(async () => {
+    await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'types_')`; await s()`DELETE FROM harness.type_drafts`; await s()`DELETE FROM harness.content_marks`; await s()`DELETE FROM partner_content_pool`;
+    await s()`DELETE FROM harness.quality_readings WHERE game = 'daily-challenges'`; await s()`DELETE FROM harness.events WHERE type = 'daily_types'`;
+    await s()`DELETE FROM questions WHERE category_id = ANY(${[HOME, OPEN, CLOSED]}::uuid[])`; await s()`DELETE FROM daily_challenge_configs`;
+    for (const [id, slug, active] of [[HOME, 'moon-careers', true], [OPEN, 'moon-cups', true], [CLOSED, 'moon-closed', false]] as const) await s()`INSERT INTO categories (id, slug, name, is_active) VALUES (${id}, ${slug}, ${s().json({ en: slug })}, ${active}) ON CONFLICT (id) DO NOTHING`;
+    await s()`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES ('careerPath', true, ${s().json({ categoryIds: [HOME] })}), ('clues', true, ${s().json({ categoryIds: [] })})`;
+    // Another number each time: a server looks for a day's drafts once.
+    perDay += 1;
+    await set('types.on', true); await set('types.per_day', perDay); await set('types.partner', false);
+    db.shown = [];
+  });
+
+  it('does nothing while its switch is off, which is how it comes', async () => {
+    const migration = await (await import('node:fs/promises')).readFile('supabase/migrations/20261226190000_harness_type_drafts.sql', 'utf8');
+    expect(migration).toMatch(/\('types\.on', 'false'::jsonb/); expect(migration).toMatch(/\('types\.partner', 'false'::jsonb/);
+    const id = await add(statement());
+    await set('types.on', false);
+    expect(await dailyTypes.runDue(late())).toBeNull();
+    expect(await line(id)).toBeUndefined();
+  });
+
+  it('takes one of each kind through every step into the game, in twelve languages', async () => {
+    const ids: string[] = [];
+    for (const d of Object.values(ONE_OF_EACH)) ids.push(await add(d, { category: d.kind === 'career_path' ? CLOSED : OPEN }));
+    const steps = await through();
+    expect([...new Set(steps)]).toEqual(['judge', 'answer', 'facts', 'write', 'read']);
+    // Seven questions: one call to judge them all, two for the facts.
+    expect(steps.filter((x) => x === 'judge')).toHaveLength(1);
+    expect(steps.filter((x) => x === 'facts')).toHaveLength(2);
+    for (const id of ids) {
+      const q = await question(id);
+      expect(q).toMatchObject({ status: 'published', explanation: null });
+      expect(Object.keys(q.prompt)).toHaveLength(12);
+      expect(await line(id)).toMatchObject({ state: 'published', said: { facts: { model: 'model-facts' }, sources: ['https://records.moonleague.org/cup'] } });
+    }
+    // A daily that asks one category only gets it there.
+    expect((await question(ids[0]!)).category_id).toBe(HOME);
+    const read = await s()<J[]>`SELECT * FROM harness.quality_readings WHERE game = 'daily-challenges' AND shelf = 'types'`;
+    expect(read).toHaveLength(7);
+    expect(read[0]).toMatchObject({ verdict: 'good', right_share: 55, made_by: 'Daily questions maker', model: 'model-judge' });
+    const [e] = await s()<J[]>`SELECT message FROM harness.events WHERE type = 'daily_types' ORDER BY id DESC LIMIT 1`;
+    expect(e!.message).toMatch(/7 new questions are live/);
+    // The reader is told who wrote, so that it is somebody else.
+    const [job] = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_read'`;
+    expect(job!.input.wrote).toEqual(['model-write']);
+  });
+
+  it('keeps a refused one out with a reason, and offers it again only with other words', async () => {
+    const id = await add(statement());
+    await through((step) => (step === 'judge' ? { verdict: 'bad', reasons: ['boring'], why: 'Nobody cares' } : undefined));
+    expect(await question(id)).toMatchObject({ status: 'draft' });
+    expect(await line(id)).toMatchObject({ state: 'refused', reason: 'Not good enough: boring. Nobody cares' });
+    // A translation was added: the same question.
+    await s()`UPDATE questions SET prompt = prompt || '{"de": "Etwas"}' WHERE id = ${id}`;
+    expect(await through(undefined, late(1))).toEqual([]);
+    await s()`UPDATE questions SET prompt = '{"en": "Orbit Town won the 2043 Moon Cup final."}' WHERE id = ${id}`;
+    expect(await through(undefined, late(2))).toHaveLength(5);
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('stops repeats before any agent is asked, and takes the next in their place', async () => {
+    await add(career(), { status: 'published', category: HOME });
+    const repeat = await add(career('Vexo Lunardi', ['Nova SC', 'Vega FC', 'Orbit Town']));
+    const twice = await add(clues('Quillon Astra'));
+    const again = await add(clues('Quillon Astra'), { age: 1 });
+    const other = await add(career('Ada Moon'), { age: 2 });
+    await set('types.per_day', 2);
+    await dailyTypes.runDue(late(3));
+    expect(await line(repeat)).toMatchObject({ state: 'refused', reason: 'The game has it already: “Vexo Lunardi”' });
+    expect((await line(other)).state).toBe('judge');
+    expect((await line(twice)).state).toBe('judge');
+    expect(await line(again)).toBeUndefined();
+  });
+
+  it('takes no more than the number of a day, once a day, and not before the morning', async () => {
+    for (let i = 0; i < 6; i += 1) await add(statement(`Orbit Town won the ${2050 + i} Moon Cup final.`));
+    await set('types.per_day', 3);
+    const taken = async () => (await s()<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.type_drafts`)[0].n;
+    await dailyTypes.runDue(new Date(`${late(4).toISOString().slice(0, 10)}T00:30:00Z`)); // 04:30
+    expect(await taken()).toBe(0);
+    await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
+    expect(await taken()).toBe(3);
+  });
+
+  it('takes an answer only from the job that holds the question, under its lease', async () => {
+    const id = await add(statement());
+    await dailyTypes.runDue(late());
+    const [job] = await s()<J[]>`SELECT * FROM harness.jobs WHERE kind = 'types_judge'`;
+    const row = await line(id);
+    const items = s().json([{ id: row.id, verdict: 'good' }] as never);
+    const call = async (token: string, run: string) => (await s()<[{ ok: boolean }]>`SELECT harness.types_done(${job!.id}, ${token}, ${run}, ${items}) AS ok`)[0].ok;
+    const nobody = '00000000-0000-4000-8000-000000000000';
+    expect(await call(nobody, nobody)).toBe(false);
+    await s()`UPDATE harness.jobs SET status = 'running', lease_owner = 't', lease_token = ${nobody}, lease_until = now() + interval '5 min', started_at = now() WHERE id = ${job!.id}`;
+    // No run that succeeded.
+    expect(await call(nobody, nobody)).toBe(false);
+    expect((await line(id)).answer).toBeNull();
+  });
+
+  it('asks again when a job brings nothing, lets go after three, and tries a week later', async () => {
+    const id = await add(statement());
+    await through(() => null);
+    expect(await line(id)).toMatchObject({ state: 'dropped', lost: 3 });
+    expect(await through(undefined, late(1))).toEqual([]);
+    await s()`UPDATE harness.type_drafts SET updated_at = now() - interval '8 days'`;
+    await through(undefined, late(5));
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('is not paid for a third time when it came to nothing twice, until a person changes it', async () => {
+    const id = await add(clues());
+    const rows = async () => (await s()<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE question_id = ${id}`)[0].n;
+    for (let week = 0; week < 4; week += 1) {
+      await through(() => null, late(10 + 8 * week));
+      await s()`UPDATE harness.type_drafts SET updated_at = updated_at - interval '8 days', seen_at = now()`;
+    }
+    expect(await rows()).toBe(2);
+    expect((await dailyTypes.byKind()).get('clue_chain')).toMatchObject({ waiting: 0 });
+    // Moved to another place, but not a word of it is new.
+    await s()`UPDATE questions SET updated_at = now() + interval '1 minute' WHERE id = ${id}`;
+    expect(await through(undefined, late(43))).toEqual([]);
+    await s()`UPDATE question_payloads SET payload = jsonb_set(payload, '{accepted_answers}', '["Vexo Lunardi", "Lunardi", "Vexi"]'), updated_at = now() + interval '2 minutes' WHERE question_id = ${id}`;
+    await through(undefined, late(44));
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('does not write over what a person changed in the answers it takes while it was being checked', async () => {
+    const id = await add(clues());
+    for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work(); }
+    await s()`UPDATE question_payloads SET payload = jsonb_set(payload, '{accepted_answers}', '["Vexo Lunardi", "Vexi"]') WHERE question_id = ${id}`;
+    await dailyTypes.runDue(late());
+    expect(await line(id)).toMatchObject({ state: 'dropped', reason: 'Somebody changed it while it was being checked' });
+    expect(await question(id)).toMatchObject({ status: 'draft', payload: { accepted_answers: ['Vexo Lunardi', 'Vexi'] } });
+  });
+
+  it('has what a reader put right read by another model, and says in the job whose words they are', async () => {
+    const id = await add(statement());
+    let reads = 0;
+    const steps = await through((step) => (step === 'read' && (reads += 1) === 1 ? { fixes: [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }] } : undefined));
+    expect(steps).toEqual(['judge', 'answer', 'facts', 'write', 'read', 'read']);
+    const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_read' ORDER BY created_at`;
+    expect(jobs.map((j) => j.input.wrote)).toEqual([['model-write'], ['model-read']]);
+    expect(jobs[1]!.input.items[0].texts).toEqual({ q: { en: 'Dust United won the 2041 Moon Cup final.', ka: 'მთვარის თასი 2041' } });
+    expect((await question(id)).prompt.ka).toBe('მთვარის თასი 2041');
+  });
+
+  it('gives a corrected question to any model when no other one was free for a day and a half', async () => {
+    const id = await add(statement());
+    for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work((step) => (step === 'read' ? { fixes: [{ key: 'q', lang: 'ka', text: 'მთვარის თასი 2041' }] } : undefined)); }
+    await dailyTypes.runDue(late());
+    const waits = () => s()<J[]>`SELECT id, status, input -> 'wrote' AS wrote FROM harness.jobs WHERE kind = 'types_read' AND status = 'queued'`;
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: ['model-read'] });
+    // The agents were paused all that time: nobody has looked for a reader yet.
+    await s()`UPDATE harness.jobs SET created_at = now() - interval '37 hours' WHERE status = 'queued'`;
+    await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: ['model-read'] });
+    await s()`UPDATE harness.jobs SET error = 'waiting for an account: codex-1: used up' WHERE status = 'queued'`;
+    await dailyTypes.runDue(late()); await dailyTypes.runDue(late());
+    expect((await waits())[0]).toMatchObject({ status: 'queued', wrote: [] });
+    await through();
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('leaves alone what a person took out before the line ever saw it, and what players have had', async () => {
+    const [touched, played, plain] = [await add(statement(), { age: 5 }), await add(clues(), { age: 5 }), await add(career(), { age: 5, category: HOME })];
+    await s()`UPDATE questions SET status = 'draft' WHERE id = ${touched}`;
+    const [u] = await s()<J[]>`INSERT INTO users (nickname) VALUES ('Moon player') RETURNING id`;
+    await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id) VALUES (${u!.id}, ${played})`;
+    await through();
+    expect([await line(touched), await line(played), (await line(plain)).state]).toEqual([undefined, undefined, 'published']);
+    await s()`DELETE FROM users WHERE id = ${u!.id}`;
+  });
+
+  it('leaves alone what a person put in the game and took out again after the line had let go of it', async () => {
+    const [inPlay, unseen, plain] = [await add(statement(), { age: 5 }), await add(clues(), { age: 5 }), await add(career(), { age: 5, category: HOME })];
+    await through(() => null);
+    const [u] = await s()<J[]>`INSERT INTO users (nickname) VALUES ('Moon player') RETURNING id`;
+    for (const id of [inPlay, unseen]) for (const status of ['published', 'draft']) await s()`UPDATE questions SET status = ${status}, updated_at = now() + interval '1 second' WHERE id = ${id}`;
+    await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id) VALUES (${u!.id}, ${inPlay})`;
+    await s()`UPDATE harness.type_drafts SET updated_at = now() - interval '8 days'`;
+    await through(undefined, late(9));
+    expect([(await line(inPlay)).state, (await line(plain)).state]).toEqual(['dropped', 'published']);
+    expect(await line(unseen)).toMatchObject({ state: 'undone', undone_by: 'by hand' });
+    expect([(await question(inPlay)).status, (await question(unseen)).status]).toEqual(['draft', 'draft']);
+    await s()`DELETE FROM users WHERE id = ${u!.id}`;
+  });
+
+  it('is not stopped by a question whose list is no list', async () => {
+    await add(countdown(['Zeta', 'Eta', 'Theta', 'Iota', 'Kappa'], 'Which clubs won the Broken Shield?'), { status: 'published', payload: { answer_groups: null } });
+    const id = await add(statement());
+    await through();
+    expect((await question(id)).status).toBe('published');
+  });
+
+  it('cuts the fact check by what has to be looked up', async () => {
+    const long = (n: number) => countdown(Array.from({ length: 18 }, (_, i) => `${['Zeta', 'Ypsilon', 'Xenon'][n]} ${'ABCDEFGHIJKLMNOPQR'[i]}lpha`), `Which clubs won the ${['Zeta', 'Ypsilon', 'Xenon'][n]} Shield in the ${2040 + n * 10}s?`);
+    for (const n of [0, 1, 2]) await add(long(n));
+    const steps = await through();
+    expect(steps.filter((x) => x === 'judge')).toHaveLength(1);
+    const facts = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_facts'`;
+    expect(facts.map((j) => j.input.items.length)).toEqual([1, 1, 1]);
+  });
+
+  it('publishes nothing that a person changed meanwhile, and nothing while the switch is off', async () => {
+    const [changed, kept] = [await add(statement()), await add(clues())];
+    for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work(); }
+    await set('types.on', false);
+    await dailyTypes.runDue(late());
+    expect((await line(kept)).state).toBe('ready');
+    expect((await question(kept)).status).toBe('draft');
+    await s()`UPDATE questions SET prompt = '{"en": "Somebody wrote this anew."}' WHERE id = ${changed}`;
+    await set('types.on', true);
+    await dailyTypes.runDue(late());
+    expect((await question(kept)).status).toBe('published');
+    expect((await question(changed)).status).toBe('draft');
+    expect(await line(changed)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Somebody changed it') });
+  });
+
+  const bad = (id: string, shelf = 'types') => s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('daily-challenges', ${shelf}, ${id}, 'bad', 'Lena', 'm1')`;
+  it('takes out what a person calls bad, as it was before, and never offers it again', async () => {
+    const id = await add(statement());
+    const was = await question(id);
+    await through();
+    expect((await question(id)).status).toBe('published');
+    await bad(id);
+    expect(await dailyTypes.tidy()).toMatchObject({ out: 1 });
+    expect(await question(id)).toEqual(was);
+    expect(await line(id)).toMatchObject({ state: 'undone', undone_by: 'Lena called it bad' });
+    expect(await through(undefined, late(6))).toEqual([]);
+    // Nor the same thing in other words.
+    const twin = await add(statement('The 2041 Moon Cup final was won by Dust United.'));
+    await through(undefined, late(7));
+    expect(await line(twin)).toMatchObject({ state: 'refused' });
+  });
+  it('stops one on its way when a person calls it bad', async () => {
+    const id = await add(statement());
+    await dailyTypes.runDue(late());
+    await bad(id);
+    await dailyTypes.tidy();
+    await through();
+    expect(await line(id)).toMatchObject({ state: 'refused', reason: 'Lena called it bad' });
+    expect((await question(id)).status).toBe('draft');
+  });
+
+  const pool = () => s()<J[]>`SELECT game_id, question_id, active, source FROM partner_content_pool WHERE partner_slug = ${PARTNER} AND source = 'bank_copy' ORDER BY game_id`;
+  it('gives a partner the ones that fit, behind a switch of its own, and takes them back', async () => {
+    const old = await add(statement('Nova SC never won a cup.'), { status: 'published' });
+    await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source) VALUES (${PARTNER}, 'true-false', ${old}, 'bank_copy'), (${PARTNER}, 'career-path', ${old}, 'dedicated')`;
+    const [a, b, c] = [await add(statement()), await add(statement('Vega FC won the 2047 Moon Cup final.')), await add(career())];
+    await through();
+    await dailyTypes.tidy();
+    expect(await pool()).toHaveLength(1);
+    await set('types.partner', true);
+    db.shown = [b];
+    expect(await dailyTypes.tidy()).toEqual({ out: 0, shared: 1 });
+    // One in today's free set waits; a pool with content of its own gets none of ours.
+    expect((await pool()).map((r) => r.question_id).sort()).toEqual([old, a].sort());
+    expect((await line(c)).partner).toEqual([]);
+    db.shown = [];
+    expect((await dailyTypes.tidy()).shared).toBe(1);
+    expect((await dailyTypes.tidy()).shared).toBe(0);
+    expect(await dailyTypes.undo({ ids: [a], partnerOnly: true }, 'Nino')).toEqual({ undone: 1, heldBack: 0, note: '' });
+    expect((await pool()).find((r) => r.question_id === a)).toMatchObject({ active: false });
+    expect((await question(a)).status).toBe('published');
+    expect((await dailyTypes.tidy()).shared).toBe(0);
+    await dailyTypes.undo({ all: true }, 'Nino');
+    expect((await pool()).filter((r) => r.active).map((r) => r.question_id)).toEqual([old]);
+    expect((await question(b)).status).toBe('draft');
+    expect((await question(old)).status).toBe('published');
+  });
+
+  it('keeps also those out of the partner games that had not got there yet', async () => {
+    const old = await add(statement('Nova SC never won a cup.'), { status: 'published' });
+    await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source) VALUES (${PARTNER}, 'true-false', ${old}, 'bank_copy')`;
+    const [a, b] = [await add(statement()), await add(statement('Vega FC won the 2047 Moon Cup final.'))];
+    await through();
+    await set('types.partner', true);
+    db.shown = [b];
+    expect((await dailyTypes.tidy()).shared).toBe(1);
+    expect(await dailyTypes.undo({ all: true, partnerOnly: true }, 'Nino')).toMatchObject({ undone: 1, heldBack: 1 });
+    db.shown = [];
+    expect((await dailyTypes.tidy()).shared).toBe(0);
+    expect((await pool()).filter((r) => r.active).map((r) => r.question_id)).toEqual([old]);
+    for (const id of [a, b]) expect((await question(id)).status).toBe('published');
+    await expect(dailyTypes.undo({ all: true, partnerOnly: true }, 'Nino')).rejects.toThrow(/none of these/);
+  });
+
+  it('undoes a day in one step, and keeps words a person wrote since', async () => {
+    const [a, b] = [await add(statement()), await add(clues())];
+    const was = await question(a);
+    await through();
+    const [{ n }] = await s()<[{ n: string }]>`SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date::text AS n`;
+    // Only an answer it takes: that is a person's work too.
+    await s()`UPDATE question_payloads SET payload = jsonb_set(payload, '{accepted_answers}', '["Vexo Lunardi", "Lunardi", "Vexi"]') WHERE question_id = ${b}`;
+    await expect(dailyTypes.undo({ day: '2020-01-01' }, 'Nino')).rejects.toThrow(/none of these/);
+    await expect(dailyTypes.undo({}, 'Nino')).rejects.toThrow(/Say which/);
+    expect(await dailyTypes.undo({ day: n }, 'Nino')).toMatchObject({ undone: 2, note: expect.stringContaining('until 04:00') });
+    expect(await question(a)).toEqual(was);
+    const edited = await question(b);
+    expect(edited.status).toBe('draft');
+    expect(edited.payload.accepted_answers).toEqual(['Vexo Lunardi', 'Lunardi', 'Vexi']);
+    expect(await line(a)).toMatchObject({ state: 'undone', undone_by: 'Nino' });
+    // Said where a person looks: players without an account keep today's set.
+    const { SHELVES, guestsMayHaveIt } = await import('../../src/modules/harness/harness.game-shelves.js');
+    expect((await SHELVES.stopped.items('daily-challenges', { page: 0, group: 'true_false' })).items[0]!.note).toMatch(/^Taken out of the game: Nino\. Players without an account may still get it until 04:00/);
+    expect(guestsMayHaveIt(new Date('2041-05-01T23:50:00Z'), new Date('2041-05-02T00:10:00Z'))).toBe(false);
+  });
+
+  it('lets go of one a person took out by hand, also when they changed it', async () => {
+    const id = await add(statement());
+    await through();
+    await s()`UPDATE questions SET status = 'draft' WHERE id = ${id}`;
+    await dailyTypes.tidy();
+    expect((await line(id)).state).toBe('undone');
+    expect(await through(undefined, late(8))).toEqual([]);
+  });
+
+  it('shows in HQ what was added when and by whom, what waits, and what was turned down and why', async () => {
+    const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+    const { qualityReader } = await import('../../src/modules/harness/harness.quality.js');
+    // Written long ago, live since today.
+    const [good, no] = [await add(statement(), { age: 24 * 200 }), await add(clues())];
+    await add(statement('Nova SC lost the 2046 Moon Cup final.'), { status: 'published', age: 24 });
+    await through((step, item) => (step === 'facts' && item.question.startsWith('Who am I') ? { problem: 'Two men fit all clues' } : undefined));
+    const [kind] = await SHELVES.types.groups('daily-challenges');
+    expect(kind).toMatchObject({ key: 'true_false', live: 2, fresh: 2, note: expect.stringMatching(/^0 drafts wait, 1 put in by the Daily questions maker, the last on \d+ \w+$/) });
+    const page = await SHELVES.types.items('daily-challenges', { page: 0 });
+    expect(page.items.map((i) => [i.id === good, i.madeBy])).toEqual([[true, 'Daily questions maker'], [false, 'Loaded by a person']]);
+    expect(page.items[0]).toMatchObject({ live: true, missing: [], sources: ['https://records.moonleague.org/cup'], note: expect.stringContaining('checked on web pages') });
+    expect(Date.now() - Date.parse(page.items[0]!.madeAt!)).toBeLessThan(120_000);
+    // The judge's word stands at the question as HQ reads it now.
+    expect((await qualityReader.onPage('daily-challenges', 'types', page)).items[0]!.quality).toMatchObject({ verdict: 'good', right: 55 });
+    expect(await SHELVES.stopped.groups('daily-challenges')).toMatchObject([{ key: 'clue_chain', name: 'Who Am I?', off: 1 }]);
+    expect((await SHELVES.stopped.items('daily-challenges', { page: 0, group: 'clue_chain' })).items).toMatchObject([{ id: no, live: false, note: 'Unfair as it is: Two men fit all clues', tags: ['medium', 'Who Am I?', 'turned down'] }]);
+  });
+
+  it('shows them among the day’s questions, and with the agent that had them', async () => {
+    const [{ madeToday }, { agentWork }] = [await import('../../src/modules/harness/harness.made.js'), await import('../../src/modules/harness/harness.agent-work.js')];
+    const [good, no, person, twin] = [await add(statement()), await add(clues()), await add(countdown()), await add(statement(), { age: 48 })];
+    await through((step, item) => (step === 'facts' && item.question.startsWith('Who am I') ? { problem: 'Two men fit all clues' } : undefined));
+    await dailyTypes.undo({ ids: [person] }, 'Bo');
+    const view = await madeToday.view({ page: 0, game: 'daily-challenges' });
+    // The same statement again was stopped by our program: no agent saw it, so it is not in the day's list.
+    expect((await line(twin)).said).toEqual({ code: true });
+    expect(view.counts).toEqual({ all: 3, moving: 0, live: 1, out: 2, person: 0 });
+    expect(view.games.find((g) => g.key === 'daily-challenges')).toMatchObject({ n: 3, live: 1 });
+    expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'person', n: 1 }]));
+    const byId = new Map(view.items.map((i) => [i.item.id, i]));
+    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
+    expect(byId.get(no)).toMatchObject({ state: 'out', shelf: 'stopped' });
+    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'out', 'done', 'next', 'next']);
+    expect(byId.get(person)!.steps[4]).toMatchObject({ state: 'out', says: 'Taken out: Bo' });
+    const { outputs } = await agentWork.latest('fact-checker');
+    expect(outputs.map((o) => [o.item.id, o.verdict]).sort()).toEqual([[good, 'Passed'], [no, 'Thrown out'], [person, 'Passed']].sort());
+    expect((await agentWork.view()).agents.find((a) => a.agent === 'fact-checker')!.made).toEqual([{ sort: 'check', n: 3, word: 'questions checked' }]);
+  });
+
+  it('counts what waits, is checked, is live and was refused, by kind', async () => {
+    await add(statement()); await add(statement('Sun SK won the 2049 Moon Cup final.'), { category: CLOSED });
+    expect((await dailyTypes.byKind()).get('true_false')).toMatchObject({ waiting: 1, checking: 0, live: 0 });
+    await through();
+    expect((await dailyTypes.byKind()).get('true_false')).toMatchObject({ waiting: 0, live: 1, lastLive: expect.any(Date) });
+  });
+});

@@ -183,7 +183,8 @@ async function counts(): Promise<Map<string, Counted>> {
     recent: `SELECT ${key} AS key, ${day(at)} AS day, count(${each})::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
   });
   const places = [
-    place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, 'questions', `status = 'published' AND visibility = 'public'`, `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
+    // A draft the Daily questions maker published counts on the day it went live, not the day it was written.
+    place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, `(SELECT q.type, q.category_id, coalesce(d.published_at, q.created_at) AS created_at FROM questions q LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published' WHERE q.status = 'published' AND q.visibility = 'public') m`, 'true', `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
     place(`'partner'`, 'partner_content_pool', 'active', 'game_id', 'added_at'),
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
@@ -198,17 +199,20 @@ async function counts(): Promise<Map<string, Counted>> {
     // Table names come from the fixed list, never from input.
     ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, `true${notPlayable(g.key)}`, 'day')),
   ];
-  const [totals, lately, agents] = [
+  const [totals, lately, agents, types] = [
     await sql.unsafe<Array<{ key: string; stock: number; groups: number; last: Date | null }>>(places.map((p) => p.total).join(' UNION ALL ')),
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
        WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
          AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
+    await sql.unsafe<Array<{ n: number }>>(`
+      SELECT count(*)::int AS n FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id AND q.status = 'published' AND q.visibility = 'public'
+       WHERE d.state = 'published' AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,
-    byDay: new Map(lately.filter((l) => l.key === t.key).map((l) => [l.day, l.n])), byAgents: t.key === 'bank' ? (agents[0]?.n ?? 0) : null,
+    byDay: new Map(lately.filter((l) => l.key === t.key).map((l) => [l.day, l.n])), byAgents: t.key === 'bank' ? (agents[0]?.n ?? 0) : t.key === 'types' ? (types[0]?.n ?? 0) : null,
   }]));
 }
 // The counts read every question and board: about a second and a half of work for the database, so not more often.

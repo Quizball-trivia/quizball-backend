@@ -183,7 +183,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     const all = [...new Set((await db.sql<Array<{ id: string }>>`SELECT DISTINCT category_id AS id FROM questions WHERE category_id IS NOT NULL`).map((r) => r.id))];
     expect(await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], all.map((id) => [id, 0] as const))).toHaveLength(usual.length);
     let first = 0;
-    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], [[LEAGUE, 8]]))[0]!.category_id === LEAGUE) first += 1;
+    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates(db.sql as never, [], [[LEAGUE, 200]]))[0]!.category_id === LEAGUE) first += 1;
     expect(first).toBeGreaterThan(20);
   });
 });

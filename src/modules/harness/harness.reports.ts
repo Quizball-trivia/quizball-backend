@@ -378,6 +378,7 @@ async function tick(): Promise<void> {
     await (await import('./harness.closest-wins.js')).closestWins.runDue().catch((err: unknown) => logger.warn({ err }, 'Closest Wins did not take Kick Off’s questions'));
     await (await import('./harness.duel-days.js')).duelDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Friend duels did not take rounds of past days'));
     await (await import('./harness.room-days.js')).roomDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Darts 501 rooms did not take boards of past days'));
+    await (await import('./harness.daily-types.js')).dailyTypes.tidy().catch((err: unknown) => logger.warn({ err }, 'Daily Challenges: bad questions not taken out, or new ones not shared'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
@@ -395,6 +396,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
     // The Question Checker: the question bank, a few hundred every night.
     await (await import('./harness.question-checker.js')).questionChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Question Checker round not started'));
+    // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
+    await (await import('./harness.daily-types.js')).dailyTypes.runDue().catch((err: unknown) => logger.warn({ err }, 'Daily questions maker not started'));
     // The Quality Reader: a part of what every game asks, read by an editor.
     await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
     // How often players get what they already had, once a morning.

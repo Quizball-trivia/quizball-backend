@@ -1011,6 +1011,9 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
           wanted ? [version.id, base.id, wrongAliasIds] : [version.id, base.id])).count;
       });
     }
+    const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} WHERE judge_version_id = $1::uuid`, [base.id]);
+    const wrong = wanted ? new Set(wrongAliasIds).size : 0;
+    if (copied !== there!.n - wrong) throw new Error(`${table}: ${copied} rows copied, ${there!.n - wrong} expected`);
     log(`${table}: ${copied} copied`);
   }
   for (let i = 0; i < joining.length; i += 500) {

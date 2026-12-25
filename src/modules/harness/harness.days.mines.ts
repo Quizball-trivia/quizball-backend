@@ -123,7 +123,13 @@ export function likeness(right: ReadonlyArray<readonly string[]>, common: Readon
   return (traits) => traits.reduce((sum, t) => sum + (weight.get(t) ?? 0), 0);
 }
 
+/** The last word of a name: what a player types and remembers a footballer by. */
+const surname = (name: string): string => foldText(name).split(' ').at(-1)!;
 const listed = (cards: readonly Card[], test: (c: Card) => boolean): string[] => cards.filter(test).map((c) => c.id);
+
+/** Nobody takes a boy of twelve for one of that squad. */
+const GROWN = 17;
+const grown = (c: Card, year: number): boolean => !c.career?.born || year - Number(c.career.born.slice(0, 4)) >= GROWN;
 
 /** Pure: whether a club stay on a career page touches the season that began in `year`. The page has whole years, so the years next to it count as well. */
 const inSeason = (s: { from: number; to: number }, year: number): boolean => s.from <= year + 1 && s.to >= year;
@@ -139,6 +145,7 @@ export function isOver(text: string, made: string): boolean {
 export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[]): Promise<Claim[]> {
   const turn = pacer();
   const byPid = new Map(cards.flatMap((c) => (c.pid ? [[c.pid, c] as const] : [])));
+  const byId = new Map(cards.map((c) => [c.id, c]));
   const fame = new Map([...byPid].map(([pid, c]) => [pid, c.fame]));
   const out: Claim[] = [];
   const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = []) => {
@@ -191,7 +198,8 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     if (!club) { add(kind, a.text, about, a.yes, a.no); return; }
     const others = listed(cards, (c) => club.yes.includes(c.id) && !!c.career?.whole && mentions(c.career, club.names)
       && !c.career.spells.some((s) => inSeason(s, year) && mentions({ spells: [s] }, club.names)));
-    add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], kind === 'final' ? [...a.no, ...others] : [...others, ...club.land.filter((id) => club.never.includes(id))]);
+    const near = kind === 'final' ? others : [...others, ...club.land.filter((id) => club.never.includes(id))];
+    add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], near.filter((id) => grown(byId.get(id)!, year)));
   };
   for (const a of of('season')) {
     await turn();
@@ -201,7 +209,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   /** Footballers of a country whose years with its national team end before that summer or begin after it, `apart` years at least; `near`: by one tournament at most. */
   const otherYears = (team: string, year: number, apart: number) => {
     const of = cards.flatMap((c) => { const his = c.career?.whole ? c.career.nations.filter((n) => n.name === team) : []; return his.some((n) => n.caps > 0) && his.every((n) => year - n.to >= apart || n.from - year >= apart) ? [{ id: c.id, his }] : []; });
-    return { all: of.map((c) => c.id), near: of.filter((c) => c.his.some((n) => n.to >= year - 4 && n.from <= year + 4)).map((c) => c.id) };
+    return { all: of.map((c) => c.id), near: of.filter((c) => c.his.some((n) => n.to >= year - 4 && n.from <= year + 4) && grown(byId.get(c.id)!, year)).map((c) => c.id) };
   };
   for (const a of of('final')) {
     const [, team, year] = /^Were in (.+?)'s? matchday squad .*?(\d{4})/.exec(a.text.en) ?? [];
@@ -273,6 +281,27 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   return out;
 }
 
+type Traits = ReadonlyMap<string, readonly string[]>;
+const traitTable = (cards: readonly Card[]): { traits: Traits; common: ReadonlyMap<string, number> } => {
+  const traits = new Map(cards.map((c) => [c.id, c.career ? traitsOf(c.career) : []]));
+  const common = new Map<string, number>();
+  for (const list of traits.values()) for (const t of list) common.set(t, (common.get(t) ?? 0) + 1);
+  return { traits, common };
+};
+
+/** Pure: how tempting each footballer a claim is false of would be as a mine: the more like the twelve and the better known, the more. */
+function temptation(claim: Claim, right: readonly Card[], wrong: readonly Card[], traits: Traits, common: ReadonlyMap<string, number>): Map<Card, number> {
+  const like = likeness(right.map((c) => traits.get(c.id)!), common, traits.size);
+  const fame = right.map((c) => c.fame).sort((a, b) => a - b)[TARGETS_PER_ROUND / 2]!;
+  const all = wrong.map((c) => ({ c, like: like(traits.get(c.id)!) }));
+  const most = Math.max(...all.map((w) => w.like), 1);
+  return new Map(all.map((w) => [w.c, (w.like / most + (claim.near.has(w.c.id) ? 0.5 : 0)) * Math.min(1, w.c.fame / fame) ** 0.5]));
+}
+
+/** Pure: four who all stopped playing among twelve who still play would be easy to tell, and the other way round. */
+const allAlike = (mines: readonly Card[], right: readonly Card[], over?: boolean): boolean =>
+  (over === undefined ? [true, false] : [over]).some((o) => mines.every((c) => c.over === o) && right.filter((c) => c.over === o).length < 3);
+
 /** Rounds a day has already, by their place in it. */
 export type KeptRounds = ReadonlyMap<number, SeedDay['rounds'][number]>;
 /** Pure: the twenty rounds of a day, or null when the claims do not reach. */
@@ -280,9 +309,7 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
   const random = seeded(seed);
   const turn = pacer();
   const card = new Map(cards.map((c) => [c.id, c]));
-  const traits = new Map(cards.map((c) => [c.id, c.career ? traitsOf(c.career) : []]));
-  const common = new Map<string, number>();
-  for (const list of traits.values()) for (const t of list) common.set(t, (common.get(t) ?? 0) + 1);
+  const { traits, common } = traitTable(cards);
   const shuffled = <T>(list: readonly T[]) => list.map((x) => ({ x, at: random() })).sort((a, b) => a.at - b.at).map((o) => o.x);
   const last = new Map<string, { gap: number; cards: ReadonlySet<string> }>();
   for (const s of shown) {
@@ -319,18 +346,11 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
     };
     const right = draw(free(claim.yes), TARGETS_PER_ROUND);
     if (right.length < TARGETS_PER_ROUND) return null;
-    // The mines come from those most like the twelve, and about as well known.
-    const like = likeness(right.map((c) => traits.get(c.id)!), common, cards.length);
-    const fame = right.map((c) => c.fame).sort((a, b) => a - b)[TARGETS_PER_ROUND / 2]!;
-    const wrong = free(claim.no).map((c) => ({ c, like: like(traits.get(c.id)!) }));
-    const most = Math.max(...wrong.map((w) => w.like), 1);
-    const tempting = new Map(wrong.map((w) => [w.c, (w.like / most + (claim.near.has(w.c.id) ? 0.5 : 0)) * Math.min(1, w.c.fame / fame) ** 0.5]));
+    const tempting = temptation(claim, right, free(claim.no), traits, common);
     const pool = [...tempting].sort((a, b) => b[1] - a[1]).slice(0, TEMPTING).map(([c]) => c);
     const count = CARDS_PER_ROUND - TARGETS_PER_ROUND;
     const mines = draw(pool, count, (c) => tempting.get(c)! ** 2);
-    // Four who all stopped playing among twelve who still play would be easy to tell, and the other way round.
-    const odd = (over: boolean) => mines.every((c) => c.over === over) && right.filter((c) => c.over === over).length < 3;
-    for (const over of [true, false]) if (odd(over)) { const other = draw(pool.filter((c) => c.over !== over), 1, (c) => tempting.get(c)! ** 2); if (other.length === 0) return null; mines.splice(-1, 1, ...other); }
+    for (const over of [true, false]) if (allAlike(mines, right, over)) { const other = draw(pool.filter((c) => c.over !== over), 1, (c) => tempting.get(c)! ** 2); if (other.length === 0) return null; mines.splice(-1, 1, ...other); }
     if (mines.length < count) return null;
     return {
       id: `${day}-${String(rounds.length + 1).padStart(2, '0')}`, difficulty, prompt: claim.text,
@@ -369,13 +389,78 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
     }
   }
   const row: SeedDay = { day, number: dayNumber(day), contentVersion: answerHash(rounds), rounds };
-  return rounds.length === ROUNDS_PER_DAY ? parseDayFile(day, row) : null;
+  if (rounds.length < ROUNDS_PER_DAY) return null;
+  return temptingMines(parseDayFile(day, row), claims, cards, seed, { leave: new Set(kept.keys()), often: lately, last: new Map([...last].map(([key, l]) => [key, l.cards])) }).row;
+}
+
+/**
+ * How many of the four mines have to look right (`near`), by kind of claim. Below it the board plays itself: a World Cup squad among
+ * men of other countries, a final among the men of the other club. The other kinds hold up without.
+ */
+const LOOK_RIGHT: Partial<Record<Kind, number>> = { cup: 2, born: 2, final: 2, season: 2, year: 1 };
+/** A board that is mended gets this many; the fourth mine stays another kind of trap. */
+const MENDED = 3;
+export interface MineSwap { at: number; key: string; out: readonly string[]; in: readonly string[] }
+
+/**
+ * Pure: a day whose mines tempt. Where too few mines look right, the weakest are swapped for footballers who do; the claim, its twelve,
+ * the other mines and every place on the board stay. A round whose claim is not among the certain ones, or that has nobody better,
+ * stays as it is. `leave`: rounds that are not touched, by their place. `often`: how many times the days around deal a footballer.
+ * `last`: whom each claim showed the time before; they are never put in again, or a player who comes every day learns the mines.
+ */
+export function temptingMines(
+  stored: SeedDay, claims: readonly Claim[], cards: readonly Card[], seed: number,
+  { leave = new Set(), often = new Map(), last = new Map() }: { leave?: ReadonlySet<number>; often?: ReadonlyMap<string, number>; last?: ReadonlyMap<string, ReadonlySet<string>> } = {},
+): { row: SeedDay; swaps: MineSwap[] } {
+  const random = seeded(seed);
+  const card = new Map(cards.map((c) => [c.id, c]));
+  const claimOf = new Map(claims.map((c) => [c.text.en, c]));
+  const { traits, common } = traitTable(cards);
+  const dealt = new Map<string, number>();
+  for (const r of stored.rounds) for (const c of r.cards) dealt.set(c.id, (dealt.get(c.id) ?? 0) + 1);
+  const ranked = new Set(stored.rounds.slice(0, DAILY_ROUNDS).flatMap((r) => r.cards.map((c) => c.id)));
+  const swaps: MineSwap[] = [];
+  const mended = (round: SeedDay['rounds'][number], at: number): SeedDay['rounds'][number] => {
+    const claim = leave.has(at) ? undefined : claimOf.get(round.prompt.en);
+    const right = round.cards.flatMap((c) => (c.ok && card.has(c.id) ? [card.get(c.id)!] : []));
+    const mines = round.cards.flatMap((c) => (!c.ok && card.has(c.id) ? [card.get(c.id)!] : []));
+    if (!claim || right.length < TARGETS_PER_ROUND || mines.length < CARDS_PER_ROUND - TARGETS_PER_ROUND || right.some((c) => claim.no.has(c.id))) return round;
+    const have = mines.filter((c) => claim.near.has(c.id)).length;
+    if (have >= (LOOK_RIGHT[claim.kind] ?? 0)) return round;
+    // Not Bramo where Bramo-Lind fits: whoever opens him feels cheated.
+    const names = new Set([...claim.yes].flatMap((id) => foldText(card.get(id)?.name ?? '').split(' ')));
+    for (const c of round.cards) names.add(surname(c.name));
+    const look = [...claim.near].map((id) => card.get(id)!).filter((c) => !names.has(surname(c.name)));
+    const free = look.filter((c) => !last.get(claim.key)?.has(c.id) && (dealt.get(c.id) ?? 0) < DEALS_A_DAY && !(at < DAILY_ROUNDS && ranked.has(c.id)));
+    // Where few look right, some are left for the next time the claim is asked.
+    const want = Math.min(MENDED - have, Math.ceil(look.length / 2));
+    const tempts = temptation(claim, right, [...free, ...mines], traits, common);
+    const pool = [...free].sort((a, b) => tempts.get(b)! - tempts.get(a)!).slice(0, TEMPTING);
+    const far = mines.filter((c) => !claim.near.has(c.id)).sort((a, b) => tempts.get(a)! - tempts.get(b)!);
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const picked: Card[] = [];
+      for (const { c } of pool.map((x) => ({ c: x, at: tempts.get(x)! ** 2 * random() ** 1.5 * 0.4 ** (dealt.get(x.id) ?? 0) * 0.7 ** (often.get(x.id) ?? 0) })).sort((a, b) => b.at - a.at)) {
+        if (picked.length < want && !picked.some((x) => surname(x.name) === surname(c.name))) picked.push(c);
+      }
+      if (picked.length === 0) return round;
+      const out = far.slice(0, picked.length);
+      if (allAlike([...mines.filter((c) => !out.includes(c)), ...picked], right)) continue;
+      const next = new Map(out.map((c, i) => [c.id, picked[i]!]));
+      for (const c of picked) { dealt.set(c.id, (dealt.get(c.id) ?? 0) + 1); if (at < DAILY_ROUNDS) ranked.add(c.id); }
+      swaps.push({ at, key: round.prompt.en, out: out.map((c) => c.name), in: picked.map((c) => c.name) });
+      return { ...round, cards: round.cards.map((c) => { const by = next.get(c.id); return by ? { id: by.id, name: by.name, img: by.img, ok: false } : c; }) };
+    }
+    return round;
+  };
+  const rounds = stored.rounds.map(mended);
+  return { row: swaps.length > 0 ? parseDayFile(stored.day, { ...stored, contentVersion: answerHash(rounds), rounds }) : stored, swaps };
 }
 
 /** The last day a person loaded: claims and cards are taken from the days up to it, never from the days made here. */
 const LAST_LOADED = '2027-02-22';
 
-export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+/** What days are made of: the claims asked before, the rounds shown around these days, and every footballer with a picture card. */
+async function facts(tx: Db, days: readonly string[], today: string) {
   const rounds = await tx<Array<{ prompt: unknown; yes: string[] | null; no: string[] | null }>>`
     WITH loaded AS MATERIALIZED (
       SELECT x.r->'prompt' AS prompt, x.r->'cards' AS cards, d.answers->(x.r->>'id') AS answers
@@ -413,6 +498,14 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     const career = (c.pid && careerOf.get(c.pid)) || null;
     return { id: c.id, name: c.name, img: c.img, fame: c.fame ?? UNKNOWN_FAME, pid: c.pid, career, over: !!career && careerOver(career, today), countries: new Set((career?.spells ?? []).flatMap((s) => { const at = s.games > 0 ? countryOfName(s.name) : null; return at ? [at] : []; })) };
   });
+  return { asked, shown, duels, cards, lists, links };
+}
+
+/** Which transfer windows and finals lie between two days: days that share them share their certain claims. */
+const windowOf = (today: string, day: string): string => [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
+
+export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const { asked, shown, duels, cards, lists, links } = await facts(tx, days, today);
 
   // Rounds that stay in their day. Known before any day is made: another day must not ask them.
   const before = [...shown];
@@ -428,7 +521,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   const out: MadeDay[] = [];
   for (const day of days) {
     // What can change until the day decides which claims are certain; most days share the answer.
-    const window = [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
+    const window = windowOf(today, day);
     const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
     const made = await minesweeperDay(day, claims, cards, shown, seedOf(), stay.get(day));
@@ -436,6 +529,34 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     for (const [at, r] of made.rounds.entries()) if (!stay.get(day)!.has(at)) show(day, r);
     const { number, contentVersion, board, answers } = toDayRow(made);
     out.push({ day, number, contentVersion, content: board, apart: { answers } });
+  }
+  return out;
+}
+
+/** Stored days between two dates, with their answers. */
+export async function storedDays(tx: Db, from: string, to: string): Promise<SeedDay[]> {
+  const rows = await tx<Array<{ day: string; number: number; version: string; content: object; answers: object }>>`
+    SELECT day::text AS day, number, content_version::text AS version, board AS content, answers FROM buscaminas_days WHERE day BETWEEN ${from}::date AND ${to}::date ORDER BY day`;
+  return rows.map((r) => ({ day: r.day, number: r.number, contentVersion: Number(r.version), rounds: roundsOf({ content: r.content, apart: { answers: r.answers } }) }));
+}
+
+/** Days in their order, with the mines that give themselves away swapped. Reads only: storing them is the seed's work. */
+export async function daysWithTemptingMines(tx: Db, rows: readonly SeedDay[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<Array<{ before: SeedDay; row: SeedDay; swaps: MineSwap[] }>> {
+  if (rows.length === 0) return [];
+  const { asked, shown, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
+  const often = new Map<string, number>();
+  const last = new Map<string, ReadonlySet<string>>();
+  for (const s of shown.filter((x) => x.day < rows[0]!.day).sort((a, b) => (a.day < b.day ? -1 : 1))) last.set(s.key, new Set(s.cards));
+  const certain = new Map<string, Claim[]>();
+  const out: Array<{ before: SeedDay; row: SeedDay; swaps: MineSwap[] }> = [];
+  for (const r of rows) {
+    const window = windowOf(today, r.day);
+    const claims = certain.get(window) ?? await claimsOf(today, r.day, cards, asked, lists, links);
+    certain.set(window, claims);
+    const made = temptingMines(r, claims, cards, seedOf(), { often, last });
+    for (const x of made.row.rounds) last.set(x.prompt.en, new Set(x.cards.map((c) => c.id)));
+    for (const { at } of made.swaps) for (const [i, c] of made.row.rounds[at]!.cards.entries()) if (c.id !== r.rounds[at]!.cards[i]!.id) often.set(c.id, (often.get(c.id) ?? 0) + 1);
+    out.push({ before: r, ...made });
   }
   return out;
 }

@@ -1326,7 +1326,9 @@ export async function startFriendlyMatch(
 export async function leaveLobby(
   io: QuizballServer,
   socket: QuizballSocket,
-  correlationId = 'missing'
+  correlationId = 'missing',
+  /** The room the player means. A leave that arrives late never takes them out of another one. */
+  namedLobbyId?: string
 ): Promise<LobbyLeaveResult> {
   const userId = socket.data.user.id;
   let result: LobbyLeaveResult | null = null;
@@ -1335,16 +1337,16 @@ export async function leaveLobby(
     socket,
     async () => {
       let lobbyId = socket.data.lobbyId;
-      if (!lobbyId) {
+      if (!lobbyId || (namedLobbyId && lobbyId !== namedLobbyId)) {
         const existingLobby = await lobbiesRepo.findWaitingLobbyForUser(userId);
-        lobbyId = existingLobby?.id;
+        lobbyId = namedLobbyId && existingLobby?.id !== namedLobbyId ? undefined : existingLobby?.id;
         if (lobbyId) {
           logger.info({ lobbyId, userId, correlationId }, 'Lobby leave: resolved waiting lobby from DB');
         }
       }
 
       if (!lobbyId) {
-        logger.info({ userId, correlationId }, 'Lobby leave: no waiting lobby to leave');
+        logger.info({ userId, correlationId, namedLobbyId }, 'Lobby leave: no waiting lobby to leave');
         result = {
           ok: true,
           lobbyId: null,

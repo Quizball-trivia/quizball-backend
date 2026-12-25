@@ -318,7 +318,7 @@ async function expireSearch(io: QuizballServer, search: QueuedGridSearch): Promi
     reason: 'expired',
     queuedAt: new Date(search.queuedAt),
   });
-  emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
+  emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId, reason: 'expired' });
   await userSessionGuardService.emitState(io, search.userId);
 }
 

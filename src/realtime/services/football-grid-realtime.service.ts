@@ -21,7 +21,7 @@ import {
   footballGridService,
   footballGridBotService,
   footballGridSettlementService,
-  FOOTBALL_GRID_COUNTDOWN_MS,
+  FOOTBALL_GRID_SERIES_COUNTDOWN_MS,
   FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
@@ -36,6 +36,7 @@ import {
 } from '../realtime-timer-scheduler.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type {
+  FootballGridAttemptedName,
   FootballGridSubmitAnswerPayload,
   FootballGridDrawRespondPayload,
   FootballGridSeriesInfo,
@@ -422,6 +423,8 @@ function emitTurnResolved(io: QuizballServer, input: {
   outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout';
   cellIndex: number | null;
   resolvedPlayerId: string | null;
+  /** A wrong answer's footballer, for the rival to see over the square. */
+  attempted?: FootballGridAttemptedName;
 }): void {
   io.to(gridRoom(input.state.matchId)).emit('grid:turn_resolved', {
     matchId: input.state.matchId,
@@ -431,6 +434,7 @@ function emitTurnResolved(io: QuizballServer, input: {
     outcome: input.outcome,
     cellIndex: input.cellIndex,
     resolvedPlayerId: input.outcome === 'correct' ? input.resolvedPlayerId : null,
+    ...(input.outcome === 'wrong' && input.attempted ? { attempted: input.attempted } : {}),
   });
 }
 
@@ -880,7 +884,9 @@ export const footballGridRealtimeService = {
         logger.warn({ matchId: state.matchId }, 'Football Grid countdown is missing its durable analytics timestamp');
         return;
       }
-      const gameplayStartedAt = new Date(countdownDeadlineMs - FOOTBALL_GRID_COUNTDOWN_MS).toISOString();
+      // The countdown has just begun: its length differs by board, so the start is this moment, never later than
+      // the shortest countdown before its end.
+      const gameplayStartedAt = new Date(Math.min(Date.now(), countdownDeadlineMs - FOOTBALL_GRID_SERIES_COUNTDOWN_MS)).toISOString();
       for (const participant of state.players.filter((candidate) => !candidate.isBot)) {
         const opponent = state.players.find((candidate) => candidate.userId !== participant.userId);
         trackFootballGridMatchStarted({
@@ -918,6 +924,7 @@ export const footballGridRealtimeService = {
       resolvedPlayerId: result.resolvedPlayerId,
       attemptId: result.attemptId,
       duplicate: result.duplicate,
+      ...(result.wrongReason ? { reason: result.wrongReason } : {}),
     });
     await scheduleStateDeadline(result.state);
     if (!result.duplicate && result.outcome !== 'ambiguous') {
@@ -927,6 +934,7 @@ export const footballGridRealtimeService = {
         outcome: result.outcome,
         cellIndex: input.cellIndex,
         resolvedPlayerId: result.resolvedPlayerId,
+        attempted: result.attempted,
       });
     }
     await emitState(io, result.state);
@@ -1441,6 +1449,7 @@ export const footballGridRealtimeService = {
         outcome: result.outcome,
         cellIndex: result.cellIndex,
         resolvedPlayerId: result.resolvedPlayerId,
+        attempted: result.attempted,
       });
     }
     await emitState(io, result.state);

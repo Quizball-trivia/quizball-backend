@@ -1,5 +1,5 @@
--- Undoes 20261226110000_room_boards_from_days.sql and takes the boards of past days out of Darts 501 with friends and
--- online again; the ones a person loaded stay. Turn `rooms.past_days` off first. Matches being played keep their copy.
+-- Undoes 20261226110000_room_boards_from_days.sql and takes the boards of past days out of Darts 501 with friends
+-- again; the ones a person loaded stay. Turn `rooms.past_days` off first. Matches being played keep their copy.
 -- Run this BEFORE an older server is put up, and wait until nothing of it is asked: an older one does not know these
 -- boards and would deal them in ranked matches too, and anybody can open an old day with its answers.
 BEGIN;

@@ -191,9 +191,8 @@ async function orNone<T>(what: string, work: Promise<T | null>): Promise<T | nul
 }
 
 /** The days of Minesweeper ask their claims again and again: one that a later day asks too rests until that day is old. (Of `duel_pool d`.) */
-const rests = (db: Db, today: string) => db`(d.game = 'buscaminas' AND EXISTS (
-          SELECT 1 FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r
-           WHERE b.day >= ${today}::date - ${DAYS_AGO}::int AND r -> 'prompt' ->> 'es' = d.payload -> 'prompt' ->> 'es'))`;
+const rests = (db: Db, today: string) => db`(d.game = 'buscaminas' AND d.payload -> 'prompt' ->> 'es' = ANY(ARRAY(
+          SELECT r -> 'prompt' ->> 'es' FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r WHERE b.day >= ${today}::date - ${DAYS_AGO}::int)))`;
 
 /** Who of a game's rounds of past days is asked. */
 async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string): Promise<Moved> {
@@ -210,7 +209,7 @@ async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string):
       FROM duel_pool d LEFT JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.game || ':' || d.item_id
      WHERE d.game = ${game} AND d.day_part IS NOT NULL ORDER BY d.day_part DESC`;
   const loaded = await tx<Array<{ item_id: string }>>`SELECT item_id FROM duel_pool WHERE game = ${game} AND day_part IS NULL AND enabled`;
-  return letIn(await withoutBad(came, rowsOf), loaded.map((r) => r.item_id), on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
+  return letIn(on ? await withoutBad(came, rowsOf) : [...came], loaded.map((r) => r.item_id), on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
     UPDATE duel_pool p SET enabled = c.enabled, held = c.held FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean, held text)
      WHERE p.game = ${game} AND p.item_id = c.id AND p.day_part IS NOT NULL`);
 }

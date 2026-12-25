@@ -81,7 +81,7 @@ export const roomDays = {
             (SELECT array_agg(m.title) FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = ${GAME} AND m.shelf = 'room' AND m.item_id = d.game || ':' || d.item_id) AS marks
           FROM room_pool d CROSS JOIN unnest(d.tags) t LEFT JOIN harness.quality_readings q ON q.game = ${GAME} AND q.shelf = 'room' AND q.item_id = d.game || ':' || d.item_id
          WHERE d.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`} ORDER BY t DESC`;
-      return letIn(await withoutBad(came, rowsOf), [], on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
+      return letIn(on ? await withoutBad(came, rowsOf) : [...came], [], on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
         UPDATE room_pool p SET enabled = c.enabled FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean) WHERE p.game = ${GAME} AND p.item_id = c.id`);
     })) ?? { asked: 0, out: 0 };
   },

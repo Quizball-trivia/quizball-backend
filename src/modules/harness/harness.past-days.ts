@@ -1,3 +1,4 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import type { PoolRow } from './harness.game-shelves.js';
 
@@ -93,13 +94,14 @@ export async function wordsOf(rows: readonly PoolRow[]): Promise<Map<string, str
   return out;
 }
 
-/** What was called bad in its own place is not asked. A mark is about what the person read: with another title there is none, as HQ shows it. */
+/** What was called bad in its own place is not asked. A mark is about what the person read: with another title there is none, as HQ shows it. One that cannot be read now counts as the one marked. */
 export async function withoutBad(came: Came[], rowsOf: (ids: string[]) => Promise<readonly PoolRow[]>): Promise<Came[]> {
   const [{ poolItems }, { TITLE }] = await Promise.all([import('./harness.game-shelves.js'), import('./harness.marks.js')]);
   const marked = new Map(came.filter((r) => r.good && r.marks?.length).map((r) => [r.id, new Set(r.marks)]));
   const bad = new Set(await inPages([...marked.keys()], async (ids) => {
     const rows = await rowsOf(ids);
-    return (await poolItems(rows)).flatMap((item, i) => { const id = rows[i]!.item_id; return marked.get(id)!.has(item.title.trim().slice(0, TITLE)) ? [id] : []; });
+    const items = await poolItems(rows).catch((err: unknown) => { logger.warn({ err }, 'Rounds of past days: a marked one cannot be read, so it is not asked'); return null; });
+    return items ? items.flatMap((item, i) => { const id = rows[i]!.item_id; return marked.get(id)!.has(item.title.trim().slice(0, TITLE)) ? [id] : []; }) : ids;
   }));
   return came.map((r) => (bad.has(r.id) ? { ...r, good: false } : { ...r }));
 }

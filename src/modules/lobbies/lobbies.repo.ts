@@ -516,10 +516,11 @@ export const lobbiesRepo = {
     `;
   },
 
-  async setVisibility(lobbyId: string, isPublic: boolean): Promise<void> {
+  /** `newInviteCode` replaces the room's code in the same write; without it the code stays. */
+  async setVisibility(lobbyId: string, isPublic: boolean, newInviteCode: string | null = null): Promise<void> {
     await sql`
       UPDATE lobbies
-      SET is_public = ${isPublic}, updated_at = NOW()
+      SET is_public = ${isPublic}, invite_code = COALESCE(${newInviteCode}::text, invite_code), updated_at = NOW()
       WHERE id = ${lobbyId}
     `;
   },

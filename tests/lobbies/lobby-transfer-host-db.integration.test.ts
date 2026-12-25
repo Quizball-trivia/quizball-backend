@@ -51,6 +51,19 @@ describe.skipIf(!url)('lobbiesRepo.transferHost on real Postgres', () => {
     expect(await lobbiesRepo.transferHost(lobbyId, host, friend)).toBe('not_host');
   });
 
+  it('setVisibility swaps the invite code only when it is given a new one', async () => {
+    const { lobbyId } = await room();
+    const state = async () => (await db.sql<Array<{ is_public: boolean; invite_code: string }>>`SELECT is_public, invite_code FROM lobbies WHERE id = ${lobbyId}`)[0];
+    const { invite_code: first } = await state();
+    await lobbiesRepo.setVisibility(lobbyId, true);
+    expect(await state()).toEqual({ is_public: true, invite_code: first });
+    const next = randomUUID().slice(0, 6).toUpperCase();
+    await lobbiesRepo.setVisibility(lobbyId, false, next);
+    expect(await state()).toEqual({ is_public: false, invite_code: next });
+    expect(await lobbiesRepo.getByInviteCode(first)).toBeNull();
+    expect((await lobbiesRepo.getByInviteCode(next))?.id).toBe(lobbyId);
+  });
+
   it('refuses someone outside the room, a member inside a disconnect grace, and a room already playing', async () => {
     const { lobbyId, host, friend, other } = await room();
     expect(await lobbiesRepo.transferHost(lobbyId, host, other)).toBe('not_member');

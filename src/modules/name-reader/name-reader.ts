@@ -353,8 +353,12 @@ function bySpelling(list: NameList, names: FootballerNames, text: string): numbe
   if (own.length === 0) return [];
   const entries = listedAs(list, names, text);
   // A nickname may be a lesser man's too, his whole name never is.
-  const words = sorted(normalizeAnswer(text));
-  const whole = words.includes(' ') && holdersOfText(names, text).some((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? '')) === words);
+  // (Only the Latin name is known to be all of it; in other letters any name of several words is taken for one.)
+  const typed = normalizeAnswer(text);
+  const whole = holdersOfText(names, text).some((pid) => {
+    const name = normalizeAnswer(names.player?.(pid)?.name ?? '');
+    return name.includes(' ') && (compact(name) === compact(typed) || sorted(name) === sorted(typed) || (typed.includes(' ') && scriptOf(text) !== 'latin'));
+  });
   return [...new Set(own.flatMap((pid) => entries.get(pid) ?? []))].filter((i) => !anotherMan(names, text, list.entries[i], true, false, whole ? NAME_RULES.heardOf : NAME_RULES.household, true));
 }
 
@@ -382,8 +386,8 @@ function spelledForms(list: NameList, names: FootballerNames, text: string): Map
 function knownByFirstName(names: FootballerNames | null, word: string, entry: NameEntry): boolean {
   if (!names?.firstNamed || !names.player) return false;
   const meant = identity(names, word, entry);
-  if ([...meant].some((pid) => normalizeAnswer(names.player!(pid)?.game ?? '') === word)) return true;
   const fame = fameOf(names, meant);
+  if ([...meant].some((pid) => fameOf(names, [pid]) * 2 >= fame && normalizeAnswer(names.player!(pid)?.game ?? '') === word)) return true;
   const called = names.firstNamed(word);
   const holders = names.holders(word);
   const rival = fameOf(names, [...called, ...holders, ...(names.surnamed?.(word) ?? [])].filter((pid) => !meant.has(pid)));
@@ -551,8 +555,8 @@ export function readName(list: NameList, input: string, names: FootballerNames |
     // The surname first, and misspelt ("Varnyk Tomas").
     const turned = words.length < 4 ? [...new Set([[words[words.length - 1], ...words.slice(0, -1)].join(' '), [...words.slice(1), words[0]].join(' ')])] : [];
     for (const order of turned) { const again = found(order, true); if (again) return again; }
-    // His country beside his name.
-    const again = countryKeys().has(words[words.length - 1]) ? found(words.slice(0, -1).join(' '), false) : null;
+    // His country beside his name, unless it is a man's own ("Varnik Jordan" of a Jordan Varnik).
+    const again = countryKeys().has(words[words.length - 1]) && !turned.some((order) => names.holders(order).length > 0) ? found(words.slice(0, -1).join(' '), false) : null;
     if (again) return again;
   }
   const far = farOff(list, typed, names);
@@ -566,6 +570,7 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   const key = compact(typed);
   const single = !typed.includes(' ');
   if (key.length < 4 || namesPending(names, typed) || holdersOfText(names, typed).length > 0 || names.spelled?.(typed).length || countryKeys().has(key)) return null;
+  if (!single && names.holders(typed.split(' ').reverse().join(' ')).length > 0) return null;
   if (single && [names.surnamed?.(typed), names.firstNamed?.(typed)].some((who) => who?.length)) return null;
   const index = list.index!;
   const letters = lettersOf(key);
@@ -698,6 +703,8 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
         if ((single && form.words[1] === ' ') || (sameWords && !asManyWords(form.words, typed))) continue;
         const slips = farApart(letters, form.letters) ? null : slipsFrom(key, form.key, people && !!names?.near);
         if (!slips || slips.distance > distance || !wordByWord(typed, form.words)) continue;
+        // Just as it is listed it was refused above.
+        if (byLength === spelled && slips.distance === 0) continue;
         // A misspelling misspelt again opens the same at least.
         if (byLength === spelled && slips.distance > 0 && form.key[0] !== key[0] && !ALIKE.has(key[0] + form.key[0])) continue;
         // A bare first name takes no slip, but for the man it is all the name of.

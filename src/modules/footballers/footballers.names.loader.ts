@@ -75,26 +75,35 @@ async function spellingList(): Promise<{ list: Spellings | null; ok: boolean }> 
   }
 }
 
-/** Names of one script, loaded on the first text in it (a process may never see one) and from then on kept up to date. */
+/**
+ * Names of one script, loaded on the first text in it (a process may never see one) and from then on kept up to date:
+ * while a newer version loads, or cannot be loaded, the last one is read.
+ */
 const wanted = new Set<() => Promise<unknown>>();
-function onFirstText(script: string, { held, load }: { held: (release: Universe) => Universe | null; load: () => Promise<unknown> }): (release: Universe) => Universe | null {
+function onFirstText(script: string, { version, held, load }: { version: () => string | null; held: (version: string, release: Universe) => Universe | null; load: () => Promise<unknown> }): (release: Universe) => Universe | null {
   let askedAt = 0;
+  let last: { release: Universe; view: Universe } | null = null;
   return (release) => {
-    const view = held(release);
+    const active = version();
+    const view = active ? held(active, release) : null;
+    if (view) last = { release, view };
+    else if (!active) last = null;
     if (!view && Date.now() - askedAt > FOOTBALLER_NAMES_STEP_MS) {
       askedAt = Date.now();
       wanted.add(load);
       void load().catch((error: unknown) => logger.warn({ err: error }, `${script} footballer names could not be loaded`));
     }
-    return view;
+    return view ?? (last?.release === release ? last.view : null);
   };
 }
 const russianNames = onFirstText('Russian', {
-  held: (release) => { const version = knownActiveRussianVersion(); const index = version ? heldRussianIndex(version) : undefined; return index ? russianView(release, index) : null; },
+  version: knownActiveRussianVersion,
+  held: (version, release) => { const index = heldRussianIndex(version); return index ? russianView(release, index) : null; },
   load: async () => { const version = await activeRussianVersion(); if (version) await russianIndex(version); },
 });
 const arabicNames = onFirstText('Arabic', {
-  held: (release) => { const version = knownActiveArabicVersion(); const index = version ? heldArabicIndex(version) : undefined; return index ? arabicView(release, index) : null; },
+  version: knownActiveArabicVersion,
+  held: (version, release) => { const index = heldArabicIndex(version); return index ? arabicView(release, index) : null; },
   load: async () => { const version = await activeArabicVersion(); if (version) await arabicIndex(version); },
 });
 

@@ -18,6 +18,8 @@ const MEN = [
   man('moss', 'Arlan Moss', 50), man('moss2', 'Teo Moss', 30), man('vollen', 'Rud Vollen', 40), man('fullen', 'Rik Fullen', 60),
   man('junko', 'Junko Tavaka', 29), man('ao', 'Ao Tavaka', 32), man('pelim', 'Thorvik Pelim', 45, ['Thorvik']), man('zand', 'Thorvik Zand', 44),
   man('gusto', 'Gustavik Orlen', 90, ['Gustavik']), man('gusto2', 'Gustavik Prell', 21), man('sarkand', 'Sarkandor', 40), man('nadek', 'Ivo Nadek', 39), man('lon', 'Zed Amari Lon', 60), man('rilon', 'Ama Rilon', 11),
+  man('dorin', 'Dorin Velmar', 28), man('jordan', 'Jordan Velmar', 46), man('selka', 'Branko Selkarov', 47), man('selko', 'Brusto Selkarov', 13), man('lesser', 'Ivo Prandtl', 15),
+  man('zandro', 'Zandro Kelmar', 50), man('zandro2', 'Zandro', 4, ['Zandro Kelmar']), man('zandro3', 'Zandro Pellix', 100),
 ];
 const UNIVERSE = buildUniverse('shared', MEN);
 const RUSSIAN = buildRussianIndex('ru-1', [man('varnik', 'Томас Варник', 80), man('varnak', 'Оло Варнак', 60)]);
@@ -51,6 +53,12 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     expect(right('Varnik Olo', 'varnik')).toBe(false);
   });
 
+  it('a first name that is a country’s is not taken for his country', () => {
+    expect(right('Velmar Jordan', 'dorin')).toBe(false);
+    expect(right('Velmar Jordan', 'jordan')).toBe(true);
+    expect(right('Dorin Velmar Jordan', 'dorin')).toBe(true);
+  });
+
   it('another known man’s name is never his, however it is typed', () => {
     for (const text of ['Varnak', 'Olo Varnak', 'Варнак', 'ვარნაკ', 'olovarnak']) expect(right(text, 'varnik'), text).toBe(false);
     expect(right('Vollen', 'fullen')).toBe(false);
@@ -68,12 +76,14 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     for (const text of ['Ao Tavka', 'Ao Tavaka', 'Tavka Ao']) expect(right(text, 'junko'), text).toBe(false);
     for (const text of ['Ao Tavka', 'Tavka Ao']) expect(right(text, 'ao'), text).toBe(true);
     expect(right('Tavka Junko', 'junko')).toBe(true);
+    expect(namesFootballer('Selkarov Brusto', ['Branko Selkarov', 'Selkarov Branko', 'Selkarov'], NAMES)).toBe(false);
   });
 
   it('a first name alone is his only when nobody called that comes near him', () => {
     expect(right('Thorvik', 'pelim')).toBe(false);
     expect(right('Gustavik', 'gusto')).toBe(true);
     expect(right('Gustavik', 'gusto2')).toBe(false);
+    expect(right('Zandro', 'zandro')).toBe(false);
   });
 
   it('his own name with other spaces in it than somebody else’s', () => {
@@ -124,8 +134,8 @@ describe('the spelling list', () => {
   });
 
   it('never gives away a household name that was listed for somebody else by mistake', () => {
-    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik'] }]) });
-    for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo']) expect(right(text, 'varnik', wrong), text).toBe(false);
+    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik', 'ivo prandtl'] }]) });
+    for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo', 'ivo prandtl', 'ivoprandtl']) expect(right(text, 'varnik', wrong), text).toBe(false);
   });
 });
 

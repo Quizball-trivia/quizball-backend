@@ -54,6 +54,8 @@ function league(seats: AuctionPlayer[]): Auction2MatchState {
     version: 1,
     origin: 'lobby',
     phase: 'tournament',
+    // A league started today: it runs on today's timetable (one without is read on the old one).
+    timeline: AUCTION2_TOURNAMENT_TIMELINE,
     formation: AUCTION2_FORMATION.name,
     seats,
     currentLot: null,

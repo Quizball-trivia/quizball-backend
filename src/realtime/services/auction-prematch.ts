@@ -18,7 +18,9 @@ export const AUCTION_PREMATCH_SHOWDOWN_MS = 3_000;
 export const AUCTION_PREMATCH_COUNTDOWN_MS = 3_000;
 
 // Auction 2: the last managers walk in, everyone closes up, and the cards stay up long enough to be read.
-const AUCTION2_ROOM_INTRO_MS = 9_500;
+// 6 s in all with its countdown (it was 12.5 s: 9.5 + 3): the web room plays its entrance to this schedule.
+const AUCTION2_ROOM_INTRO_MS = 3_500;
+const AUCTION2_ROOM_COUNTDOWN_MS = 2_500;
 
 export function emitAuctionMatchFound(
   io: QuizballServer,
@@ -50,6 +52,7 @@ export function emitAuctionMatchFound(
   // Auction 2 introduces every seat inside one room. Keep the wire boundaries for older clients.
   const lineupEndsAtMs = roomIntro ? serverNowMs : serverNowMs + maxJoinDelayMs + AUCTION_PREMATCH_LINEUP_MS;
   const showdownEndsAtMs = lineupEndsAtMs + (roomIntro ? AUCTION2_ROOM_INTRO_MS : AUCTION_PREMATCH_SHOWDOWN_MS);
+  const countdownMs = roomIntro ? AUCTION2_ROOM_COUNTDOWN_MS : AUCTION_PREMATCH_COUNTDOWN_MS;
   const payload: AuctionMatchFoundPayload = {
     matchId,
     humanUserIds: humans.map((human) => human.userId),
@@ -61,7 +64,7 @@ export function emitAuctionMatchFound(
     lineupEndsAt: new Date(lineupEndsAtMs).toISOString(),
     showdownEndsAt: new Date(showdownEndsAtMs).toISOString(),
     // Single server-chosen instant so all clients finish the countdown in sync.
-    countdownEndsAt: new Date(showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS).toISOString(),
+    countdownEndsAt: new Date(showdownEndsAtMs + countdownMs).toISOString(),
   };
   const foundAt = new Date(serverNowMs);
   for (const human of humans) {
@@ -77,7 +80,7 @@ export function emitAuctionMatchFound(
       occurredAt: foundAt,
     });
   }
-  return { countdownEndsAtMs: showdownEndsAtMs + AUCTION_PREMATCH_COUNTDOWN_MS };
+  return { countdownEndsAtMs: showdownEndsAtMs + countdownMs };
 }
 
 export function botPlayerSummaries(seats: readonly AuctionPlayer[]): AuctionMatchFoundPayload['botPlayers'] {

@@ -7,14 +7,16 @@ import {
   AUCTION2_BID_STEP,
   AUCTION2_MIN_PLAYER_COST,
   AUCTION2_FORMATION,
-  AUCTION2_TOURNAMENT_TIMELINE,
+  auction2TimelineOf,
+  type Auction2Timeline,
 } from './auction2.constants.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
-import { emptySlotsOf, maxBidFor, minBidFor, isVacant } from './auction2.rules.js';
+import { emptySlotsOf, hostSeatOf, isVacant, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2Fixture,
   Auction2LotResolution,
   Auction2LotState,
+  Auction2Market,
   Auction2MatchCategory,
   Auction2MatchState,
   Auction2Penalty,
@@ -77,6 +79,10 @@ export interface PublicAuction2Seat {
   forfeited: boolean;
   /** Its manager left and a bot plays the seat on. Never says so of a seat that was a bot from the start. */
   botTakeover?: true;
+  /** His connection is gone for now: his seat folds for him until he is back. */
+  away?: true;
+  /** He has left the league replay: his squad plays on, he is not watching. */
+  left?: true;
   /** The manager this seat bought, and whether this match auctions managers at all. */
   manager: AuctionPlayer['manager'];
   managerNeeded: boolean;
@@ -106,10 +112,18 @@ export interface PublicAuction2Lot {
   /** The lowest bid the lot accepts right now. */
   minBid: number;
   clockEndsAt: string | null;
+  /** How long the clock now running was when it started. */
+  clockMs?: number;
+  /** Seats out of the lot because the price passed what they may bid (the rest of `outSeatIds` folded). */
+  pricedOutSeatIds?: string[];
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
   penalties: Auction2Penalty[];
+  /** Once settled: the seats whose "guess the price" was right. */
+  scoutHits?: string[];
+  /** The silent auction: when the numbers can be written, and who has written one (never how much, until the lot settles: then `bids` holds them all). */
+  silent?: { from: string; seatIds: string[] };
 }
 
 export interface PublicAuction2Ranking {
@@ -139,6 +153,8 @@ export interface PublicAuction2MatchState {
     bidClockMs: number;
     /** The clock each accepted bid restarts once the lot has a bid. */
     raiseClockMs: number;
+    /** The clock once only two managers are left in the lot. */
+    duelClockMs: number;
   };
   seats: PublicAuction2Seat[];
   currentLot: PublicAuction2Lot | null;
@@ -156,7 +172,13 @@ export interface PublicAuction2MatchState {
   /** How many team talks have closed: after each one the matches still to come are new. */
   tournamentRevisions: number;
   /** `transferAfterMatchday`: the talk after this matchday is the January transfer window (`transferMs` long). */
-  tournamentTimeline: typeof AUCTION2_TOURNAMENT_TIMELINE & { transferAfterMatchday?: number };
+  tournamentTimeline: Auction2Timeline & { transferAfterMatchday?: number };
+  /** Scout points ("guess the price" answers that were right), by seat. Absent until somebody has one. */
+  scout?: Record<string, number>;
+  /** What the table can see of the pack: players left per line, and the next lots of the line being bought. */
+  market?: Auction2Market;
+  /** A friendly table: the seat that may set how fast the league plays. */
+  hostSeatId?: string;
   /** The January transfer window, when this league has one. */
   transferWindow: PublicAuction2TransferWindow | null;
   rankings: PublicAuction2Ranking[] | null;
@@ -261,6 +283,8 @@ function toPublicSeat(
     emptySlots: getEmptySlots(seat.team),
     forfeited: Boolean(seat.forfeited),
     ...(seat.botTakeover ? { botTakeover: true as const } : {}),
+    ...(seat.awaySince && !seat.forfeited ? { away: true as const } : {}),
+    ...(seat.leftReplay ? { left: true as const } : {}),
     manager: seat.manager ?? null,
     managerNeeded: Boolean(seat.needsManager),
     formation: formation.name,
@@ -293,6 +317,10 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     highestBid: lot.highestBid,
     minBid: minBidFor(lot),
     clockEndsAt: lot.clockEndsAt,
+    ...(lot.clockMs ? { clockMs: lot.clockMs } : {}),
+    ...(lot.pricedOutSeatIds?.length ? { pricedOutSeatIds: [...lot.pricedOutSeatIds] } : {}),
+    ...(lot.resolution !== null && lot.scoutHits?.length ? { scoutHits: [...lot.scoutHits] } : {}),
+    ...(lot.silentFrom ? { silent: { from: lot.silentFrom, seatIds: Object.keys(lot.sealed ?? {}) } } : {}),
     resolution: lot.resolution,
     winnerSeatId: lot.winnerSeatId,
     winningBid: lot.winningBid,
@@ -311,7 +339,7 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
   const tournament = state.tournament;
   if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
   // Every talk that has closed has let one more matchday be seen.
-  const cut = AUCTION2_TOURNAMENT_TIMELINE.changeAfterMatchday + (state.tournamentRevisions ?? 0);
+  const cut = auction2TimelineOf(state).changeAfterMatchday + (state.tournamentRevisions ?? 0);
   // The whole league has been shown and only the talk before the final is open: the table is final and so is who plays it.
   const leagueOver = !tournament.league.some((fixture) => fixture.matchday > cut);
   const blank = (fixture: Auction2Fixture): Auction2Fixture => ({
@@ -356,6 +384,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       bidStep: AUCTION2_BID_STEP,
       bidClockMs: state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
       raiseClockMs: state.raiseClockMs ?? state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
+      duelClockMs: state.duelClockMs ?? state.raiseClockMs ?? state.bidClockMs ?? AUCTION2_BID_CLOCK_MS,
     },
     seats: state.seats.map((seat) => ({
       ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
@@ -374,8 +403,12 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     tournamentRevised: Boolean(state.tournamentRevised),
     tournamentRevisions: state.tournamentRevisions ?? 0,
     tournamentTimeline: state.transferWindow
-      ? { ...AUCTION2_TOURNAMENT_TIMELINE, transferAfterMatchday: state.transferWindow.matchday }
-      : AUCTION2_TOURNAMENT_TIMELINE,
+      ? { ...auction2TimelineOf(state), transferAfterMatchday: state.transferWindow.matchday }
+      : auction2TimelineOf(state),
+    ...(state.scout && Object.keys(state.scout).length > 0 ? { scout: { ...state.scout } } : {}),
+    // The pack is only of interest while it is being bought.
+    ...(state.market && (state.phase === 'bidding' || state.phase === 'lot_result') ? { market: state.market } : {}),
+    ...(hostSeatOf(state) ? { hostSeatId: hostSeatOf(state)!.seatId } : {}),
     transferWindow: publicTransferWindow(state),
     rankings: state.rankings
       ? state.rankings.map(({ isBot, userId, ...rest }) => ({

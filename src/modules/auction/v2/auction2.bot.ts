@@ -2,17 +2,19 @@ import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
 import { attackPower, defencePower } from '../../draft/draft.rules.js';
 import {
+  type Auction2Reaction,
   AUCTION2_BID_STEP,
   AUCTION2_DEFAULT_RATING,
   AUCTION2_FORMATIONS,
   AUCTION2_MIN_PLAYER_COST,
   AUCTION2_SQUAD_SIZE,
+  AUCTION2_SILENT,
   AUCTION2_STARTING_BUDGET,
   AUCTION2_TACTICS,
 } from './auction2.constants.js';
-import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, deckQuota } from './auction2.packs.js';
+import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, AUCTION2_EXPECTED_RATING, AUCTION2_REPLACEMENT_RATING, deckQuota, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf } from './auction2.positions.js';
-import { canRaise, emptySlotsOf, isLiveBidder, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
+import { canRaise, emptySlotsOf, isComputerRun, isLiveBidder, isVacant, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
 import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /**
@@ -49,12 +51,16 @@ import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 // ── The market: what a rating point costs ────────────────────────────────────
 
-/** A player every manager can sign for the minimum price: the level a slot is worth nothing above. */
-const REPLACEMENT_RATING = 81;
+/**
+ * A player every manager can sign for the minimum price: the level a slot is worth nothing above. This and every other
+ * rating below is on the scale of a pack of full strength; in a weaker pack a player is first read on it (`ratingInPack`),
+ * so the best of a country's players are its stars and its average player is worth a slot.
+ */
+const REPLACEMENT_RATING = AUCTION2_REPLACEMENT_RATING;
 /** The price of one rating point above that, at a slot of average weight. Four budgets spread over the points a deck holds. */
 const POINT_PRICE = 5_200_000;
 /** The quality a bot expects, on average, from a slot it has yet to fill. */
-const EXPECTED_RATING = 86;
+const EXPECTED_RATING = AUCTION2_EXPECTED_RATING;
 /** A bot's share of attack power plus defence power by line, as the match reads them (see draft.rules). */
 const LINE_POWER: Record<PositionGroup, number> = { GK: 0.25, DEF: 0.6, MID: 0.5, FWD: 0.65 };
 const TOTAL_POWER = 2;
@@ -184,9 +190,13 @@ function skillOf(seat: AuctionPlayer): number {
   return clamp(seat.botProfile?.baseSkill ?? 0.4, 0, 1);
 }
 
-/** The rating this bot believes the player has. */
-export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Auction2LotState): number {
-  const rating = lot.footballer.rating ?? AUCTION2_DEFAULT_RATING;
+/** What the player's rating counts for in this match's pack. */
+const ratingHere = (state: Pick<Auction2MatchState, 'packLevel'>, footballer: AuctionFootballer) =>
+  ratingInPack(footballer.rating ?? AUCTION2_DEFAULT_RATING, state.packLevel);
+
+/** The rating this bot believes the player has, as it counts in this pack. */
+export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Auction2LotState, level?: Auction2MatchState['packLevel']): number {
+  const rating = ratingHere({ packLevel: level }, lot.footballer);
   // ±3 points for the weakest bot, ±1 for the strongest, and mostly much less: two draws, so a big miss is rare.
   // Nobody misjudges a superstar by much: everyone knows who he is.
   const error = (3 - 2 * skillOf(seat)) * (rating >= 92 ? 0.5 : 1);
@@ -230,7 +240,7 @@ function lineOutlook(state: Auction2MatchState, lot: Auction2LotState, line: Pos
   const quota = deckQuota(size);
   const seen = [...state.completedLots, lot].filter((entry) => entry.positionGroup === line);
   const count = (from: number, below: number) => seen.filter((entry) => {
-    const rating = entry.footballer.rating ?? AUCTION2_DEFAULT_RATING;
+    const rating = ratingHere(state, entry.footballer);
     return rating >= from && rating < below;
   }).length;
   return {
@@ -300,7 +310,7 @@ export function botView(state: Auction2MatchState, seat: AuctionPlayer, lot: Auc
   }
 
   const line = lot.positionGroup;
-  const estimate = botEstimatedRating(state.matchId, seat, lot);
+  const estimate = botEstimatedRating(state.matchId, seat, lot, state.packLevel);
   const outlook = lineOutlook(state, lot, line);
   // The quality its money buys per slot from here on, and no dreaming of stars the line no longer holds.
   const reach = REPLACEMENT_RATING + Math.max(0, spare - character.keepBack) / Math.max(1, weightLeft * price);
@@ -311,14 +321,14 @@ export function botView(state: Auction2MatchState, seat: AuctionPlayer, lot: Auc
   const rated = estimate - (fits ? 0 : AUCTION2_OUT_OF_POSITION_PENALTY);
   // Behind the table in this line (the others have theirs nearly done): it has to start winning some.
   const rivalNeeds = state.seats
-    .filter((other) => other.seatId !== seat.seatId && !other.forfeited)
+    .filter((other) => other.seatId !== seat.seatId && !isVacant(other))
     .map((other) => Math.max(0, other.team.formation.required[line] - other.team.slots[line].length))
     .filter((need) => need > 0);
   const behind = rivalNeeds.length > 0 ? Math.max(0, open[line] - rivalNeeds.reduce((sum, need) => sum + need, 0) / rivalNeeds.length) : 0;
   // A table that keeps passing gets less choosy with every player it lets go.
   const picky = character.picky + 1.5 * (state.consecutiveUnsold ?? 0) + behind;
   const short = affordable - rated + (fits ? 0 : 6 * character.tidy);
-  const fan = botFavourite(seat, lot.footballer.id, lot.footballer.rating ?? AUCTION2_DEFAULT_RATING);
+  const fan = botFavourite(seat, lot.footballer.id, ratingHere(state, lot.footballer));
   if (short > picky && fan === 0) return { estimate, affordable, fan: false, fits, wanted: false, limit: 0 };
 
   const points = Math.max(0, rated - REPLACEMENT_RATING);
@@ -353,6 +363,25 @@ const toStep = (amount: number) => Math.round(amount / AUCTION2_BID_STEP) * AUCT
 /** People bid in round numbers: the nearest €5M. */
 const toRound = (amount: number) => Math.round(amount / ROUND) * ROUND;
 
+/**
+ * The silent auction: one number, without seeing the others'. A manager writes a little under the most he would pay
+ * (a careful one well under it), a fan all of it; an odd million or two on top, so as not to lose to a round number.
+ */
+function silentNumber(state: Auction2MatchState, seat: AuctionPlayer, lot: Auction2LotState, timing: Auction2BotTiming): Auction2BotDecision {
+  if (lot.sealed?.[seat.seatId]) return { action: 'wait' };
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, 'silent', salt);
+  const character = botCharacter(seat);
+  // Counted from the lot's opening: after the announcement, and as long as a person takes to think and type.
+  const real = timing.maxDelayMs >= 1_000;
+  const delayMs = real ? AUCTION2_SILENT.introMs + 2_200 + Math.round(8_500 * clamp(roll('delay') * (0.7 + 0.6 * character.pace), 0, 1)) : timing.minDelayMs;
+  const view = botView(state, seat, lot);
+  if (!view.wanted || view.limit < AUCTION2_MIN_PLAYER_COST) return { action: 'out', delayMs };
+  const share = view.fan ? 0.92 + 0.08 * roll('share') : { nibbler: 0.66, sniper: 0.74, stepper: 0.76, jumper: 0.84 }[character.hand] + 0.16 * roll('share');
+  const round = toRound(view.limit * share);
+  const amount = round + (roll('odd') < 0.65 ? 1 + Math.floor(2 * roll('odd-by')) : 0) * AUCTION2_BID_STEP;
+  return { action: 'bid', amount: clamp(amount, AUCTION2_MIN_PLAYER_COST, view.limit), delayMs };
+}
+
 export function decideAuction2Bot(
   state: Auction2MatchState,
   seatId: string,
@@ -361,8 +390,9 @@ export function decideAuction2Bot(
   const lot = state.currentLot;
   if (state.phase !== 'bidding' || !lot || lot.resolution !== null) return { action: 'wait' };
   const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || !seat.isBot || !isLiveBidder(seat, lot)) return { action: 'wait' };
+  if (!seat || !isComputerRun(seat) || !isLiveBidder(seat, lot)) return { action: 'wait' };
   if (lot.highestBidderSeatId === seatId) return { action: 'wait' };
+  if (lot.silentFrom) return silentNumber(state, seat, lot, timing);
 
   const character = botCharacter(seat);
   const turn = lot.bids.length;
@@ -514,4 +544,40 @@ export function botTalkTactic(seed: string, seat: AuctionPlayer, lost: boolean, 
     }
   }
   return current;
+}
+
+// ── In the room: reactions ───────────────────────────────────────────────────
+
+/**
+ * What a bot seat sends to the room when the hammer falls, if anything. Most lots pass without a word: a manager
+ * reacts to what a person would (a star changing hands, a price that makes the room laugh, a bargain nobody saw, a
+ * silent auction gone wrong), and is less likely to while the room has only just seen a reaction (`quietFor` lots
+ * without one). Only the faces everybody has: a word emote would show a computer seat has something nobody could buy.
+ * `big`: worth a second reaction.
+ */
+export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99): { kind: Auction2Reaction; delayMs: number; big: boolean } | null {
+  const lot = state.currentLot;
+  if (!seat.isBot || seat.forfeited || !lot || lot.resolution !== 'sold' || lot.positionGroup === 'MGR') return null;
+  const rating = ratingHere(state, lot.footballer);
+  const price = lot.winningBid;
+  const expected = AUCTION2_MIN_PLAYER_COST + Math.max(0, rating - REPLACEMENT_RATING) * POINT_PRICE;
+  const self = String(seat.botProfile?.personalitySeed ?? seat.displayName);
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, salt);
+  const won = lot.winnerSeatId === seat.seatId;
+  // The silent auction: how far the winner's number stood above the next one.
+  const second = lot.silentFrom ? lot.bids[lot.bids.length - 2]?.amount ?? 0 : null;
+  const [kind, chance, big]: [Auction2Reaction | null, number, boolean] = second !== null
+    ? (won ? [null, 0, false] : price - second >= 15 * AUCTION2_BID_STEP ? ['laugh', 0.6, true] : price - second <= 2 * AUCTION2_BID_STEP ? ['shock', 0.5, true] : ['applause', 0.25, false])
+    : won ? [null, 0, false]
+      : price >= expected * 1.8 && price - expected >= 14 * AUCTION2_BID_STEP ? [roll('which') < 0.65 ? 'laugh' : 'shock', 0.5, true]
+        : price <= expected * 0.4 && expected - price >= 14 * AUCTION2_BID_STEP ? ['shock', 0.35, false]
+          : rating >= 93 ? ['applause', 0.3, false]
+            : [null, 0, false];
+  if (!kind) return null;
+  // Some managers hardly ever react; a few do when they can.
+  const chatty = 0.3 + 0.7 * botUnit('character', self, 'chatty');
+  const calm = big ? 1 : quietFor < 3 ? 0 : quietFor < 6 ? 0.5 : 1;
+  if (roll('react') >= chance * chatty * calm) return null;
+  // The numbers of a silent auction are turned over first.
+  return { kind, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
 }

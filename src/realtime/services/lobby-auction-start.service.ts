@@ -128,7 +128,7 @@ export async function startAuctionMatchFromLobby(
           origin: 'lobby',
           sourceLobbyId: lobbyId,
           sourceSocket: socket,
-          friendly: { ...auction2FriendlyTableOf(input.roomOptions), usablePacks, lobbyLockToken: input.lobbyLockToken },
+          friendly: { ...auction2FriendlyTableOf(input.roomOptions), hostUserId, usablePacks, lobbyLockToken: input.lobbyLockToken },
         });
       } catch (error) {
         // Saved before it failed (e.g. a timer after the save): the table is live, so the room stays started.

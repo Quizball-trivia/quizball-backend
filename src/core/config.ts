@@ -465,6 +465,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),
+  /** Karma: leaving a ranked match costs karma and a wait. Off = nothing is counted, shown or refused. Needs ranked Elo on. */
+  KARMA_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   /** Old per-game list (rank keys, comma-separated), still read so a deploy before SEASON3_RANKED_ENABLED changes nothing. */
   SEASON3_RANKED_GAMES: z
     .string()

@@ -22,6 +22,7 @@ import {
   PARTY_QUIZ_TOTAL_QUESTIONS,
 } from '../../modules/matches/matches.service.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
+import { wasKicked } from '../lobby-kicks.js';
 import { logger } from '../../core/logger.js';
 import { recordRoomLifecycle } from '../../core/room-lifecycle.js';
 import { beginMatchForLobby } from './match-realtime.service.js';
@@ -299,6 +300,19 @@ export async function joinByCode(
         return;
       }
 
+      const refuseKicked = () => {
+        const message = 'The host removed you from this room';
+        logger.info({ lobbyId: inviteLobby.id, userId }, 'Lobby join refused: removed by the host');
+        socket.emit('error', { code: 'LOBBY_KICKED', message, meta: { inviteCode: normalizedCode } });
+        result = { ok: false, code: 'LOBBY_KICKED', message, retryable: false, correlationId };
+      };
+      // Asked before the player's current room or search is given up for this one; decided again under the lock.
+      if (await wasKicked(inviteLobby.id, userId)
+        && !(await lobbiesRepo.listMembersWithUser(inviteLobby.id)).some((member) => member.user_id === userId)) {
+        refuseKicked();
+        return;
+      }
+
       const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
         keepWaitingLobbyId: inviteLobby.id,
         requireIdle: !!challenge,
@@ -375,6 +389,10 @@ export async function joinByCode(
         }
         const members = await lobbiesRepo.listMembersWithUser(lobby.id);
         const alreadyMember = members.some((member) => member.user_id === userId);
+        if (!alreadyMember && await wasKicked(lobby.id, userId)) {
+          refuseKicked();
+          return;
+        }
         const capacity = maxMembersForFriendlyGameMode(
           normalizeFriendlyGameMode(lobby.game_mode),
           lobby.room_game,
@@ -933,7 +951,9 @@ export async function updateSettings(
     }
 
     if (payload.isPublic !== undefined) {
-      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic);
+      // The public list showed the old code to everyone: going private, the room takes a new one.
+      const goesPrivate = lobby.is_public && !payload.isPublic && lobby.invite_code !== null;
+      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, goesPrivate ? generateInviteCode(6) : null);
     }
 
     logger.debug(

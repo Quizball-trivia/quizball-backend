@@ -80,6 +80,11 @@ export const lobbyTransferHostSchema = z.object({
   deadlineAt: z.number().int().positive().optional(),
 }).strict();
 
+export const lobbyKickSchema = z.object({
+  lobbyId: z.string().uuid().optional(),
+  userId: z.string().uuid(),
+}).strict();
+
 export const lobbyReadySchema = z.object({
   ready: z.boolean(),
   seen: seenGameSchema.optional(),

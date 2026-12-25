@@ -497,3 +497,20 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     }
   });
 });
+
+describe('Darts 501: a name two footballers of one category hold scores the one whose own name it is', () => {
+  const dir = buildDirectory('player', 'rel', [
+    { eid: 'allvo', name: 'Allvo', known: 'Allvo', fame: 80, aliases: ['Alvo'], qualifier: null }, E('jon', 'Jon Alvo', 30), E('zim', 'Zim Morrow', 40),
+  ]);
+  const b = (entries: Array<[string, number]>): Board => ({ directory: dir, coverage: new Set(['allvo', 'jon', 'zim']), entries: entriesOf({ entries: entries.map(([eid, value]) => ({ eid, value })) }) });
+
+  it('the owner of the surname first, the other spelling when he is thrown or not in the category', () => {
+    expect(read(b([['allvo', 60], ['jon', 11]]), 'Alvo')).toMatchObject({ verdict: 'score', eid: 'jon', value: 11 });
+    expect(read(b([['allvo', 60], ['jon', 11]]), 'Alvo', ['jon'])).toMatchObject({ verdict: 'score', eid: 'allvo', value: 60 });
+    expect(read(b([['allvo', 60], ['zim', 9]]), 'Alvo')).toMatchObject({ verdict: 'score', eid: 'allvo', value: 60 });
+  });
+
+  it('once the other one is thrown, the free repeat does not tell whether the owner is in the category', () => {
+    expect(read(b([['allvo', 60], ['jon', 11]]), 'Alvo', ['allvo'])).toEqual(read(b([['allvo', 60], ['zim', 9]]), 'Alvo', ['allvo']));
+  });
+});

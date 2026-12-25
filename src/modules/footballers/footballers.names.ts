@@ -119,7 +119,7 @@ export function installFootballerNames(names: FootballerNames | null): void {
   awaited = false;
 }
 
-const MAX_RESPACED_LETTERS = 24;
+export const MAX_RESPACED_LETTERS = 24;
 /**
  * Two spaces anywhere; a third (a four-word name typed without spaces) up to 16 letters: a text costs at most ~600
  * lookups (cached per text), not the ~2,000 three spaces in 24 letters would.

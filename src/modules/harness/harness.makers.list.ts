@@ -124,7 +124,7 @@ export const OUTSIDE_MAKERS: readonly MakerInfo[] = [
   hand({ id: 'hand-auction', name: 'Auction pack tools', games: 'Auction', what: 'Put packs of footballers together, rate them and find their pictures.', writes: 'Packs and ratings.' }),
   hand({ id: 'hand-show', name: 'Monday show loaders', games: 'Monday show', on: 'show', what: "Load or build a show's question pack.", writes: 'Show packs.' }),
   hand({ id: 'hand-translate', name: 'Translators', games: 'All games', what: 'Fill one language, then copy it from staging to the live game.', writes: 'Every content table.', offFor: 'New content would miss languages.' }),
-  hand({ id: 'hand-old-facts', name: 'Old question fact check', games: 'Question bank and list games', on: 'oldline', what: 'Two AI models read all old questions again; wrong ones are fixed or taken out.', writes: 'The question bank.', offFor: 'Old questions go out of date.' }),
+  hand({ id: 'hand-old-facts', name: 'Old question fact check', games: 'Question bank and list games', on: 'oldline', ai: 'Two AI models, only while a person runs it.', what: 'Two AI models read all old questions again; wrong ones are fixed or taken out.', writes: 'The question bank.', offFor: 'Old questions go out of date.' }),
 ];
 
 export const makerInfo = (id: string): MakerInfo | undefined => OUTSIDE_MAKERS.find((m) => m.id === id);

@@ -7,17 +7,30 @@ import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
+import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
+import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
+import { madeToday, type MadeQuery } from './harness.made.js';
+import { agentWork } from './harness.agent-work.js';
+import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
+import { countries } from './harness.countries.js';
+import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
+  CountryDaysQuery,
+  CountryGameParam,
+  CountryOrderParam,
+  CountryParam,
+  CreateCountryOrderBody,
+  SetCountryLevelsBody,
   CreateGameChangeBody,
   AcceptIdeaBody,
   CreateIdeaBody,
@@ -110,6 +123,28 @@ export const harnessController = {
   async setMarketMix(req: Request, res: Response): Promise<void> {
     res.json(await marketMix.set(req.validated.body as SetMarketMixBody, userId(req)));
   },
+  /** What the people of each country play, and what a person can change there. */
+  async countries(req: Request, res: Response): Promise<void> {
+    res.json(await countries.list((req.validated.query as CountryDaysQuery).days));
+  },
+  async country(req: Request, res: Response): Promise<void> {
+    res.json(await countries.view((req.validated.params as CountryParam).market, (req.validated.query as CountryDaysQuery).days));
+  },
+  async countryGame(req: Request, res: Response): Promise<void> {
+    const { market, game } = req.validated.params as CountryGameParam;
+    res.json(await countries.game(market, game, (req.validated.query as CountryDaysQuery).days));
+  },
+  async setCountryLevels(req: Request, res: Response): Promise<void> {
+    const { market, game } = req.validated.params as CountryGameParam;
+    res.json(await countries.setLevels(market, game, req.validated.body as SetCountryLevelsBody, (req.validated.query as CountryDaysQuery).days, userId(req)));
+  },
+  async createCountryOrder(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await countryOrders.create((req.validated.params as CountryParam).market, req.validated.body as CreateCountryOrderBody, userId(req)));
+  },
+  async cancelCountryOrder(req: Request, res: Response): Promise<void> {
+    const { market, id } = req.validated.params as CountryOrderParam;
+    res.json(await countryOrders.cancel(market, id, userId(req)));
+  },
   /** Every game: who makes what it asks, whether that works, and how much was made lately. */
   async gameLines(_req: Request, res: Response): Promise<void> {
     res.json(withAge(await gameLines.list()));
@@ -125,6 +160,18 @@ export const harnessController = {
   async gameItems(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
     res.json(await said(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
+  },
+  /** What the agents wrote on a day, question by question, with every step each one took. */
+  async made(req: Request, res: Response): Promise<void> {
+    res.json(await madeToday.view(req.validated.query as MadeQuery, userId(req)));
+  },
+  /** What every content agent does now, and what it made in the last 24 hours. */
+  async agentsWork(_req: Request, res: Response): Promise<void> {
+    res.json(withAge(await agentWork.view()));
+  },
+  /** The latest things one agent made. */
+  async agentLatest(req: Request, res: Response): Promise<void> {
+    res.json(await agentWork.latest((req.validated.params as { slug: string }).slug, userId(req)));
   },
   /** Good or bad, and why: one person's word on one item. */
   async setMark(req: Request, res: Response): Promise<void> {
@@ -148,6 +195,26 @@ export const harnessController = {
   async tryAnswer(req: Request, res: Response): Promise<void> {
     res.json(tryAnswer(req.validated.body as TryAnswer));
   },
+  /** The games a typed answer can be tried in, by each game's own rules. */
+  async trialGames(_req: Request, res: Response): Promise<void> {
+    res.json({ games: answerTrial.games() });
+  },
+  async trialQuestions(req: Request, res: Response): Promise<void> {
+    res.json(await answerTrial.questions((req.validated.params as { game: string }).game, (req.validated.query as { q?: string }).q));
+  },
+  async trialTry(req: Request, res: Response): Promise<void> {
+    res.json(await answerTrial.try((req.validated.params as { game: string }).game, req.validated.body as TrialBody));
+  },
+  /** The Answer Tester: what it does now and what it tried; then what the games refused, and what was added. */
+  async answerTester(_req: Request, res: Response): Promise<void> {
+    res.json(await answerTester.overview());
+  },
+  async answerFinds(req: Request, res: Response): Promise<void> {
+    res.json(await answerTester.finds(req.validated.query as FindsQuery));
+  },
+  async decideFind(req: Request, res: Response): Promise<void> {
+    res.json(await answerTester.decide((req.validated.params as { id: string }).id, req.validated.body as DecideFind, req.user?.id));
+  },
   /** What our football database holds: every club with its counts, and the faults found in it. */
   async football(_req: Request, res: Response): Promise<void> {
     res.json(await footballDatabase.list());
@@ -165,6 +232,14 @@ export const harnessController = {
   async receiveRefused(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
+  },
+  /** A machine: who joined which club this season, from the Transfer Watcher. */
+  async receiveTransfers(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
+    res.json(await transfers.receive(req.validated.body as TransfersReport));
+  },
+  async transfers(req: Request, res: Response): Promise<void> {
+    res.json(await transfers.view(req.validated.query as TransfersQuery));
   },
   /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
   async refused(req: Request, res: Response): Promise<void> {

@@ -70,6 +70,15 @@ const GENERATION = new Set([
   'جونيور', 'جونيور', 'جونيو', 'فيليو', 'نيتو',
 ].flatMap((ending) => wordsOf(ending)));
 
+/** "Mossford FC", "FC Mossford": two letters that say only "football club". Not "AFC" or "SC", which tell some clubs apart. */
+const CLUB_WORDS = new Set(['fc', 'cf', 'фк', 'სკ', 'კფ'].flatMap((word) => wordsOf(word)));
+/** The key of a club typed with those letters, without them; null when it has none, or nothing else. */
+export function bareClubKey(typed: string): string | null {
+  const words = wordsOf(typed.replace(/\./g, ''));
+  const kept = words.slice(CLUB_WORDS.has(words[0] ?? '') ? 1 : 0, CLUB_WORDS.has(words.at(-1) ?? '') ? -1 : undefined);
+  return kept.length > 0 && kept.length < words.length ? kept.join('') : null;
+}
+
 /** A typo is only forgiven against a spelling of five letters or more: a short one sits one edit from unrelated words. */
 const TYPO_MIN_KEY = 5;
 
@@ -114,19 +123,22 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
   // A full spelling always wins over a surname: "Orlo" typed in full is that answer, not another one's surname.
   for (const [key, index] of surnames) if (!exact.has(key)) exact.set(key, index);
 
+  const asClub = (typed: string): number | undefined => (people ? undefined : exact.get(bareClubKey(typed) ?? ''));
   return {
     identify(name: string): number | null {
       return whole.get(answerKey(name)) ?? null;
     },
     exact(typed: string): number | null {
       const key = answerKey(typed);
-      return key ? exact.get(key) ?? null : null;
+      return key ? exact.get(key) ?? asClub(typed) ?? null : null;
     },
     find(typed: string): number | null {
       const key = answerKey(typed);
       if (!key) return null;
       const hit = exact.get(key);
       if (hit !== undefined) return hit;
+      const club = asClub(typed);
+      if (club !== undefined) return club;
       if (countryKeys().has(key)) return null;
       const words = wordsOf(typed);
       let found: number | null = null;

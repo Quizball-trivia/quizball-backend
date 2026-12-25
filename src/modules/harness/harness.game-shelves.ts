@@ -129,7 +129,7 @@ export function sourceLinks(value: unknown): string[] {
   return [...new Set(found.filter((u) => /^https?:\/\//.test(u)))].slice(0, 8);
 }
 
-const issueText = (v: unknown) => arr(v).map((i) => str(i) || str(obj(i).problem) || str(obj(i).message)).filter(Boolean).join('. ').slice(0, 600);
+export const issueText = (v: unknown) => arr(v).map((i) => str(i) || str(obj(i).problem) || str(obj(i).message)).filter(Boolean).join('. ').slice(0, 600);
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
@@ -430,7 +430,7 @@ const duel: ShelfDef = {
 
 // ── the calendar, and what the agents are making for it ──
 
-const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+export const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const sectionItem = (day: string, stored: string | null) => (s: DaySection, i: number): ShelfItem => ({
   id: `${day}:${i}`, title: s.title, lines: s.lines.map(markSection), tags: [], missing: [], madeBy: '', madeAt: stored, live: true, sources: [], note: '',
 });

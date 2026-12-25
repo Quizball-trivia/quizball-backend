@@ -62,20 +62,24 @@ export function isHome(scope: MarketScope, playerMarkets: ReadonlyArray<string |
  * offered are left out, and home-market rows are HOME_MARKET_WEIGHT times as
  * likely to be drawn as the rest (weighted sampling without replacement,
  * Efraimidis–Spirakis). With no home rows this is a plain uniform shuffle.
+ * `levelOf` is what HQ set for these players' markets, on top of the home
+ * market; a row of weight 0 is drawn only when nothing else is left.
  */
 export function pickForMarkets<T extends MarketScope>(
   rows: readonly T[],
   count: number,
   playerMarkets: ReadonlyArray<string | null>,
-  random: () => number
+  random: () => number,
+  levelOf: (row: T) => number = () => 1
 ): T[] {
   if (count <= 0) return [];
   return rows
     .filter((row) => canOffer(row, playerMarkets))
     .map((row) => {
-      const weight = isHome(row, playerMarkets) ? HOME_MARKET_WEIGHT : 1;
+      const weight = (isHome(row, playerMarkets) ? HOME_MARKET_WEIGHT : 1) * levelOf(row);
       // 1 - random() is in (0, 1], so the key is never 0^x for a real draw.
-      return { row, key: Math.pow(1 - random(), 1 / weight) };
+      const draw = 1 - random();
+      return { row, key: weight > 0 ? Math.pow(draw, 1 / weight) : draw - 2 };
     })
     .sort((a, b) => b.key - a.key)
     .slice(0, count)

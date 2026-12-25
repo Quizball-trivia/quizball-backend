@@ -400,6 +400,7 @@ async function tick(): Promise<void> {
     await (await import('./harness.room-days.js')).roomDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Darts 501 rooms did not take boards of past days'));
     await (await import('./harness.daily-types.js')).dailyTypes.tidy().catch((err: unknown) => logger.warn({ err }, 'Daily Challenges: bad questions not taken out, or new ones not shared'));
     await (await import('./harness.goal-boards.js')).goalBoards.tidy().catch((err: unknown) => logger.warn({ err }, 'Guess the Goal: bad goals not taken out'));
+    await (await import('./harness.labels.js')).labels.runDue().catch((err: unknown) => logger.warn({ err }, 'Easy, medium and hard not corrected'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;

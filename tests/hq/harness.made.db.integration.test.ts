@@ -37,11 +37,13 @@ describe.skipIf(!url)('what the agents wrote on a day, from the database', () =>
     await db.sql`INSERT INTO harness.day_rounds (game, status, difficulty, subject, subject_key, created_at, updated_at) VALUES ('pistas', 'written', 'easy', 'Ollo Brindle', 'moonollo', ${NOON}, ${NOON})`;
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, status, started_at, lease_token, lease_until) VALUES ('fact_check', 'fact-checker', ${moving}, 'running', now(), gen_random_uuid(), now() + interval '5 minutes')`;
     const view = await madeToday.view({ page: 0 }, null, NOON);
-    expect(view).toMatchObject({ day: '2027-03-04', total: 4, counts: { all: 4, moving: 2, live: 1, out: 1, person: 0 }, games: [{ key: 'ranked', n: 3, live: 1 }, { key: 'pistas', n: 1, live: 0 }] });
+    expect(view).toMatchObject({ day: '2027-03-04', total: 4, counts: { all: 4, moving: 2, live: 1, out: 1, person: 0 }, games: [{ key: 'zone-match', name: 'Kick Off (Quiz Match)', n: 3, live: 1 }, { key: 'pistas', n: 1, live: 0 }] });
     expect(view.items.map((i) => i.item.title)).toEqual(['Which moon is blue?', 'Which moon is green?', 'Which moon is red?', 'Ollo Brindle']);
     expect([view.line, view.out]).toEqual([{ write: 0, facts: 2, quality: 0, languages: 0, game: 0 }, [{ by: 'rule', n: 1 }]]);
     expect(view.items[0]!.steps[1]).toMatchObject({ state: 'now', who: 'Fact Checker' });
-    expect(view.items[1]!.gameName).toBe('Question bank');
+    // Marks are kept under the bank's own key; people read and filter by the game it is written for.
+    expect(view.items[1]).toMatchObject({ game: 'ranked', gameName: 'Kick Off (Quiz Match)', inKickOff: false, steps: { 4: { state: 'done', says: 'In the question bank, but not in Kick Off (yet)' } } });
+    for (const game of ['zone-match', 'ranked']) expect((await madeToday.view({ page: 0, game }, null, NOON))).toMatchObject({ total: 3, items: [{}, {}, {}] });
     // The checkers had nothing against it: a person threw it out.
     await db.sql`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', 'Tester: reject', ${red}, '{"action":"reject"}')`;
     madeToday.clearCache();

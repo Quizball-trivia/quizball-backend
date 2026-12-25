@@ -88,6 +88,7 @@ router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessCo
 router.get('/content/flow', harnessController.contentFlow);
 router.get('/content/games', harnessController.gameLines);
 router.get('/content/made', validate({ query: madeQuerySchema }), harnessController.made);
+router.get('/content/made/:id/texts', validate({ params: idParamSchema }), harnessController.madeTexts);
 router.get('/content/games/:game', validate({ params: dayGameParamSchema }), harnessController.gameLine);
 router.get('/content/games/:game/:shelf', validate({ params: gameItemsParamSchema, query: gameItemsQuerySchema }), harnessController.gameItems);
 router.get('/answer-checks', harnessController.answerChecks);

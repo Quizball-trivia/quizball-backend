@@ -59,6 +59,7 @@ const SETTINGS: Readonly<Record<string, () => boolean>> = {
   'sky-shot-learner': () => checksConfigured() && config.ANSWER_LEARNING_ENABLED,
   'sky-shot-days': () => config.SKY_SHOT_DAYS_AHEAD > 0,
   'ttt-difficulty': () => config.FOOTBALL_GRID_CONTENT_ENABLED,
+  'ttt-labels': () => config.FOOTBALL_GRID_CONTENT_ENABLED,
 };
 
 /** Whether its switch reaches it. The game server reads the switches itself; a machine must have asked once. */

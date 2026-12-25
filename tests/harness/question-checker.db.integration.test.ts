@@ -229,6 +229,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[5]!)).toBe('published');
   });
 
+  it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
+    for (let n = 0; n < 3; n += 1) {
+      await questionChecker.runDue(MIDNIGHT);
+      if (n === 2) {
+        await db.sql`UPDATE questions SET difficulty = 'hard', updated_at = clock_timestamp() WHERE id = ${ids[5]!}::uuid`;
+        await db.sql`UPDATE harness.question_watch w SET seen_at = q.updated_at FROM questions q WHERE q.id = w.question_id AND q.id = ${ids[5]!}::uuid`;
+      }
+      await answer((checker, q) => (q.id === ids[5] && checker === 'claude' ? { verdict: 'stale', note: 'will change' } : undefined));
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+    }
+    expect((await questionChecker.status()).doubts).toMatchObject([{ id: ids[5] }]);
+  });
+
   it('starts with new questions, then the ones asked longest ago', async () => {
     await db.sql`UPDATE harness.policies SET value = '4'::jsonb WHERE key = 'content_check.bank.per_day'`;
     const night = (n: number) => new Date(MIDNIGHT.getTime() + n * 86_400_000);
@@ -529,10 +542,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await whole(2, { prompt: { es: `${'es'} Who lost moon final 2?` } });
       await repairer('paused');
       await off(ids.slice(0, 3));
+      for (const item of pool) await db.sql`INSERT INTO room_item_crowd (game, item_id, picks) VALUES ('zone_match', ${item}, ${[9, 1, 0, 0]})`;
       await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, n) => ({ id: String(n), text: T(o), is_correct: n === 3 })))}) WHERE question_id = ${ids[1]!}::uuid`;
       for (const id of ids.slice(0, 3)) expect(await questionChecker.putBack(id, 'Ada')).toEqual({ id, left: null });
       expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' }, correctIndex: 1 } });
       expect(await copyOf(pool[1]!)).toMatchObject({ enabled: true, payload: { prompt: { es: 'Mejor 1' }, correctIndex: 3 } });
+      // What people answered counts only while the options and the right one are the same.
+      expect((await db.sql`DELETE FROM room_item_crowd WHERE game = 'zone_match' RETURNING item_id`).map((r) => r.item_id)).toEqual([pool[0]]);
       // Their word is about the text they read: a copy that says it otherwise only when it got the text from them.
       expect(await persons(...pool, await poolId(ids[2]!))).toEqual([pool[1], await poolId(ids[2]!)].sort());
       await repairer('active');

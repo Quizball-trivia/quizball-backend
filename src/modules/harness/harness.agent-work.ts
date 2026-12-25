@@ -35,9 +35,9 @@ interface LastRow { agent: string; status: 'done' | 'failed'; at: Date; error: s
 interface NowRow extends OpenJob { id: string; agent: string; since: Date }
 
 const BANK_KINDS = new Set(['plan', 'make', 'fact_check', 'quality_judge', 'localize', 'locale_check', 'content_repair']);
-/** Pure: the game a running job is for. Work on the shared question bank carries the key of that bank. */
+/** Pure: the game a running job is for. The question bank is written for Kick Off. */
 export const gameOf = (j: Pick<OpenJob, 'kind' | 'game' | 'line'>): string | null =>
-  BANK_KINDS.has(j.kind) || j.line === 'bank' ? 'ranked' : j.kind === 'content_check' || j.kind === 'content_write' ? 'zone-match' : j.kind === 'show_check' ? 'orshabatoba' : gameKey(j.game);
+  BANK_KINDS.has(j.kind) || j.kind === 'content_check' || j.kind === 'content_write' ? 'zone-match' : j.kind === 'show_check' ? 'orshabatoba' : gameKey(j.game);
 
 /** Pure: the counted rows as one line per agent. */
 export function workOf(agents: ReadonlyArray<Pick<AgentNow, 'slug' | 'provider' | 'model' | 'used' | 'usedProvider'>>, ended: readonly EndedRow[], lasts: readonly LastRow[], open: readonly NowRow[], queued: ReadonlyArray<{ agent: string; n: number }>): AgentWork[] {

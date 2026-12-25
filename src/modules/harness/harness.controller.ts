@@ -166,6 +166,10 @@ export const harnessController = {
   async made(req: Request, res: Response): Promise<void> {
     res.json(await madeToday.view(req.validated.query as MadeQuery, userId(req)));
   },
+  /** One question of the bank in every language it is written in. */
+  async madeTexts(req: Request, res: Response): Promise<void> {
+    res.json(await madeToday.texts((req.validated.params as { id: string }).id));
+  },
   /** What every content agent does now, and what it made in the last 24 hours. */
   async agentsWork(_req: Request, res: Response): Promise<void> {
     res.json(withAge(await agentWork.view()));

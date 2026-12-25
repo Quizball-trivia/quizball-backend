@@ -42,7 +42,12 @@ const GIVE_UP_HOURS = 8;
 const LOOKED_AT = 60;
 const MOST_CHECKED = 40;
 const KEEP_DAYS = 180;
-const SHOWN = 200;
+/** The game as HQ's content pages call it. */
+const CONTENT_GAME: Readonly<Record<string, string>> = {
+  'tic-tac-toe': 'football-grid', 'daily-tic-tac-toe': 'grid-daily', darts: 'darts501', 'who-am-i': 'pistas', 'last-answer': 'ultimo', 'monday-show': 'orshabatoba',
+  countdown: 'daily-challenges', 'career-path': 'daily-challenges', 'missing-xi': 'daily-challenges', 'card-detective': 'daily-challenges', 'pass-chain': 'daily-challenges',
+};
+const named = (game: TrialGame) => ({ game: CONTENT_GAME[game.id] ?? game.id, name: game.name });
 
 /** Pure: why a game that refused an answer did so; null when it took it, or asks for the full name as it should. */
 export function causeOf(kind: AnswerKind, answer: Trial, forms: ReadonlyArray<{ typed: string; said: Trial }>): { cause: Cause; forms: string[]; means: string | null } | null {
@@ -112,23 +117,24 @@ async function start(now: Date): Promise<string | null> {
   const [{ active }] = await sql<Array<{ active: number }>>`SELECT count(*)::int AS active FROM harness.agents WHERE slug IN (${HUNTER}, ${CHECKER}) AND status = 'active'`;
   if (active < 2) return null;
   const last = new Map(rows.map((r) => [r.game, r.last]));
-  for (const id of rested) last.set(id, now);
   for (const id of nextGames(TRIAL_GAMES.map((g) => g.id), last, midnightInTbilisi(now))) {
     const game = gameOf(id)!;
     const questions = await pick(game, now).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
     // Tried again at the next round; the next game has its turn now.
     if (!questions) continue;
-    if (questions.length === 0) { rested.add(id); continue; }
     const number = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_hunt'))`;
       // Another server may have been first.
       const [busy] = await tx<Array<{ yes: boolean }>>`SELECT (count(*) >= ${AT_ONCE} OR bool_or(game = ${id})) AS yes FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ${id} AND created_at >= ${midnightInTbilisi(now)})`;
       if (busy!.yes) return null;
+      // Nothing it was not asked lately: that is its turn for today, on every server.
+      if (questions.length === 0) return void (await tx`INSERT INTO harness.answer_hunts (game, step, questions, result, finished_at) VALUES (${id}, 'done', '[]', ${tx.json({ answers: 0, accepted: 0, refused: 0, right: 0, added: 0 })}, now())`);
       const [hunt] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.answer_hunts (game, questions) VALUES (${id}, ${tx.json(questions.map((q) => q.asked) as never)}) RETURNING id, number`;
-      await order(tx, HUNTER, { hunt: hunt!.id, step: 'hunt', game: game.name, about: game.about, today: trialToday(now), questions: questions.map((q, i) => ({ n: i + 1, kind: q.open.kind, ask: q.open.ask })) });
+      await order(tx, HUNTER, { hunt: hunt!.id, step: 'hunt', ...named(game), about: game.about, today: trialToday(now), questions: questions.map((q, i) => ({ n: i + 1, kind: q.open.kind, ask: q.open.ask })) });
       return hunt!.number;
     });
+    if (number === undefined) continue;
     return number === null ? null : `Answer Tester hunt ${number as number}: ${game.name}`;
   }
   return null;
@@ -217,7 +223,7 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
     const used = new Set(refused.map((r) => r.question));
     // The checker is not told that the game refused them, nor whose words they are.
     await order(tx, CHECKER, {
-      hunt: hunt.id, step: 'check', game: game.name, about: game.about, today: trialToday(now),
+      hunt: hunt.id, step: 'check', ...named(game), about: game.about, today: trialToday(now),
       questions: [...asks].filter(([i]) => used.has(i)).map(([i, ask]) => ({ n: i + 1, ask })), claims: refused.map((r) => ({ n: r.n, question: r.question + 1, answer: r.answer, forms: r.forms })),
     });
   });
@@ -255,6 +261,9 @@ async function put(find: Findable, means: string | null, by: string, model: stri
       if (perDay !== undefined) {
         // Another server may be adding too.
         await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
+        // Somebody may have switched it off since this round began.
+        const [adding] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'answer_tester.add'`;
+        if (!adding?.on) return 'Adding was switched off before its turn came.';
         if ((await addedSince(tx, midnightInTbilisi(new Date()))) >= perDay) return FULL;
       }
       const [mine] = await tx`SELECT 1 FROM harness.answer_finds WHERE id = ${find.id} AND state = ${find.state} FOR UPDATE`;
@@ -355,10 +364,6 @@ async function afterCheck(hunt: Hunt): Promise<void> {
 
 const addedSince = async (db: Db, since: Date): Promise<number> => (await db<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.answer_finds WHERE state = 'added' AND state_by = 'Answer Tester' AND state_at >= ${since}`)[0]!.n;
 
-/** Games that had nothing to ask today, on this server. */
-const rested = new Set<string>();
-let restedOn = '';
-
 interface AgentRow { slug: string; name: string; model: string; status: string; others: number; account: string; five_hour: number | null; week: number | null; working_on: string | null; since: Date | null; queued: number; runs_today: number; failed_today: number; last_at: Date | null }
 /** The two agents as they are now: which account each works on (its last one while it rests), and its runs since midnight. */
 const agentsNow = (midnight: Date) => sql<AgentRow[]>`
@@ -371,7 +376,7 @@ const agentsNow = (midnight: Date) => sql<AgentRow[]>`
     FROM harness.agents a
     LEFT JOIN LATERAL (SELECT account_id, started_at FROM harness.runs r WHERE r.agent_slug = a.slug ORDER BY r.started_at DESC LIMIT 1) last ON true
     -- A run older than 15 minutes is a leftover, as on the Agents page.
-    LEFT JOIN LATERAL (SELECT r.account_id, r.started_at, j.input ->> 'game' AS game FROM harness.runs r JOIN harness.jobs j ON j.id = r.job_id
+    LEFT JOIN LATERAL (SELECT r.account_id, r.started_at, j.input ->> 'name' AS game FROM harness.runs r JOIN harness.jobs j ON j.id = r.job_id
                         WHERE r.agent_slug = a.slug AND r.status = 'running' AND r.started_at > now() - interval '15 minutes' ORDER BY r.started_at DESC LIMIT 1) live ON true
     LEFT JOIN LATERAL (SELECT count(*)::int AS runs, (count(*) FILTER (WHERE r.status IN ('failed', 'timeout')))::int AS failed FROM harness.runs r WHERE r.agent_slug = a.slug AND r.started_at >= ${midnight}) day ON true
     LEFT JOIN harness.accounts c ON c.id = coalesce(live.account_id, last.account_id, a.primary_account)
@@ -380,12 +385,13 @@ const agentsNow = (midnight: Date) => sql<AgentRow[]>`
 interface FindRow { id: string; game: string; question: string; day: string | null; answer: string; forms: string[]; cause: Cause; verdict: string; proved: boolean; source: string | null; quote: string | null; why: string; state: FindState; note: string; state_by: string | null; state_at: Date }
 export const findParamSchema = z.object({ id: z.string().uuid() });
 export const decideFindBodySchema = z.object({ action: z.enum(['add', 'hold', 'undo']) }).strict();
+export const findsQuerySchema = z.object({ state: z.enum(['waiting', 'added', 'held', 'undone', 'closed']), game: z.string().regex(/^[a-z0-9_-]{2,40}$/).optional(), limit: z.coerce.number().int().min(1).max(5000).default(30) });
+export type FindsQuery = z.infer<typeof findsQuerySchema>;
 export type DecideFind = z.infer<typeof decideFindBodySchema>;
 
 export const answerTester = {
   /** Moves the open hunts on, then starts the next game's. */
   async runDue(now: Date = new Date()): Promise<string | null> {
-    if (restedOn !== trialToday(now)) { rested.clear(); restedOn = trialToday(now); }
     const open = await sql<Array<Hunt & { late: boolean; working: boolean }>>`
       SELECT h.id, h.number, h.game, h.step, h.questions, h.answers, h.refused, h.checked, h.answered_by, h.checked_by, h.created_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS late,
              EXISTS (SELECT 1 FROM harness.jobs j WHERE j.kind = 'answer_hunt' AND j.input ->> 'hunt' = h.id::text AND j.input ->> 'step' = h.step AND j.status IN ('queued', 'running')) AS working
@@ -412,22 +418,19 @@ export const answerTester = {
     return start(now);
   },
 
-  /** What HQ shows: the last two weeks per game, and the finds, the ones that wait first. */
+  /** What HQ shows: what it does now, and the last two weeks per game. */
   async overview(now: Date = new Date()) {
     const midnight = midnightInTbilisi(now);
     const [on, adds, perDay] = [await policy('on', false), await policy('add', false), await policy('add_per_day', 60)];
     const hunts = await sql<Array<{ id: string; number: number; game: string; step: string; questions: number; result: Rec | null; error: string | null; created_at: Date }>>`
       SELECT id, number, game, step, jsonb_array_length(questions) AS questions, result, error, created_at FROM harness.answer_hunts WHERE created_at > now() - interval '14 days' ORDER BY created_at DESC LIMIT 300`;
-    const finds = await sql<FindRow[]>`
-      SELECT id, game, question, day::text AS day, answer, forms, cause, verdict, proved, source, quote, why, state, note, state_by, state_at FROM (
-        SELECT *, row_number() OVER (PARTITION BY state ORDER BY state_at DESC, id) AS place FROM harness.answer_finds) f
-       WHERE place <= ${SHOWN} ORDER BY array_position(ARRAY['waiting', 'added', 'held', 'undone', 'closed'], state), state_at DESC, id`;
     const counts = await sql<Array<{ state: FindState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.answer_finds GROUP BY state`;
     const agents = await agentsNow(midnight);
+    const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     const today = hunts.filter((h) => h.created_at >= midnight);
     const total = (k: string) => today.reduce((t, h) => t + Number(h.result?.[k] ?? 0), 0);
     return {
-      at: now.toISOString(), hours: HOURS, atOnce: AT_ONCE,
+      at: now.toISOString(), paused: settings?.paused ?? false, hours: HOURS, atOnce: AT_ONCE,
       agents: agents.map((a) => ({
         slug: a.slug, name: a.name, model: a.model, active: a.status === 'active', account: a.account, others: a.others, fiveHour: a.five_hour, week: a.week,
         workingOn: a.working_on, since: a.since?.toISOString() ?? null, queued: a.queued, runsToday: a.runs_today, failedToday: a.failed_today, lastAt: a.last_at?.toISOString() ?? null,
@@ -435,9 +438,18 @@ export const answerTester = {
       today: { games: new Set(today.map((h) => h.game)).size, failed: today.filter((h) => h.step === 'failed').length, answers: total('answers'), accepted: total('accepted'), right: total('right'), added: await addedSince(sql, midnight) },
       on, adds, perDay, games: TRIAL_GAMES.map((g) => ({ id: g.id, name: g.name, adds: ADDS[g.id] ?? [] })),
       hunts: hunts.map(({ created_at, ...h }) => ({ ...h, at: created_at.toISOString() })),
-      finds: finds.map(({ state_at, state_by, ...f }) => ({ ...f, at: state_at.toISOString(), by: state_by })),
       counts: Object.fromEntries(counts.map((c) => [c.state, c.n])),
     };
+  },
+
+  /** What it found, one state at a time, the newest first. */
+  async finds({ state, game, limit }: FindsQuery) {
+    const where = sql`state = ${state} ${game ? sql`AND game = ${game}` : sql``}`;
+    const rows = await sql<FindRow[]>`
+      SELECT id, game, question, day::text AS day, answer, forms, cause, verdict, proved, source, quote, why, state, note, state_by, state_at
+        FROM harness.answer_finds WHERE ${where} ORDER BY state_at DESC, id LIMIT ${limit}`;
+    const [{ total }] = await sql<Array<{ total: number }>>`SELECT count(*)::int AS total FROM harness.answer_finds WHERE ${where}`;
+    return { total, finds: rows.map(({ state_at, state_by, ...f }) => ({ ...f, at: state_at.toISOString(), by: state_by })) };
   },
 
   /** A person adds an answer that waits, keeps it out, or takes out one that was added. */

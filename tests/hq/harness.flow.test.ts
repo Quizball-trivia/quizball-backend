@@ -7,7 +7,7 @@ const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.conten
 
 describe('live map', () => {
   it('has the maker HQ itself names for each game the Day Builder makes', () => {
-    for (const game of Object.keys(DAY_GAMES)) expect(ROUTES[game]?.routes.map((r) => r.maker), game).toEqual(['days']);
+    for (const game of Object.keys(DAY_GAMES)) expect(ROUTES[game]?.routes.map((r) => r.maker).filter((m) => m !== 'tester'), game).toEqual(['days']);
   });
 
   it('draws every game the content map describes, from known inputs, by known makers', () => {

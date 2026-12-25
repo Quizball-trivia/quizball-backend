@@ -159,7 +159,7 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);
     expect(await answerTester.runDue(NOW)).toBeNull();
     const [first] = await waiting();
-    expect(first).toMatchObject({ agent_slug: 'answer-tester', input: { step: 'hunt', game: 'Pebble Path', questions: [{ n: 1, kind: 'one' }] } });
+    expect(first).toMatchObject({ agent_slug: 'answer-tester', input: { step: 'hunt', game: 'daily-challenges', name: 'Pebble Path', questions: [{ n: 1, kind: 'one' }] } });
     expect(JSON.stringify(first!.input)).not.toContain('Vexor');
     expect(await answer(first!.id, hunted, { token: '00000000-0000-4000-8000-000000000000' })).toBe(false);
     expect(await answer(first!.id, hunted, { status: 'failed' })).toBe(false);
@@ -204,6 +204,20 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(JSON.stringify(hunter)).not.toMatch(/@|TOKEN/);
   });
 
+  it('gives a game with nothing new to ask its turn for today, and goes on to the next', async () => {
+    trial.games = [{ ...factGame, list: async () => [] }, bankGame()];
+    expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);
+    expect(await hunts()).toMatchObject([{ game: 'tic-tac-toe', step: 'done', result: { answers: 0 } }, { game: 'career-path', step: 'hunt' }]);
+    expect((await answerTester.overview(NOW)).today.games).toBe(2);
+  });
+
+  it('stops adding at once when it is switched off in the middle of a round', async () => {
+    const write = vi.spyOn(answerAdds, 'plan').mockImplementationOnce(async (what) => { await rule('add', false); write.mockRestore(); return answerAdds.plan(what); });
+    await run([ok]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    expect((await finds())[0]).toMatchObject({ state: 'waiting', note: expect.stringContaining('switched off') });
+  });
+
   it('takes an answer out again when the game still refuses it', async () => {
     trial.games = [bankGame(false)];
     await run([ok]);
@@ -221,7 +235,10 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await answerTester.decide(find!.id, { action: 'add' }, 'u');
     expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
     const seen = await answerTester.overview();
-    expect(seen).toMatchObject({ on: true, adds: false, counts: { added: 1 }, finds: [{ state: 'added', by: 'Tester' }] });
+    expect(seen).toMatchObject({ on: true, adds: false, counts: { added: 1 } });
+    expect(await answerTester.finds({ state: 'added', limit: 30 })).toMatchObject({ total: 1, finds: [{ state: 'added', by: 'Tester' }] });
+    expect(await answerTester.finds({ state: 'added', game: 'sky-shot', limit: 30 })).toEqual({ total: 0, finds: [] });
+    expect((await answerTester.finds({ state: 'waiting', limit: 30 })).total).toBe(0);
   });
 
   it('puts a spelling where each game keeps it, and leaves a day that has begun alone', async () => {

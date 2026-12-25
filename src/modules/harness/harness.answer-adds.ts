@@ -113,16 +113,16 @@ async function skyShot(tx: Db, { key: promptId, at: day, added, as }: Change, ho
   if (!coming) return null;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${`sky-shot-accepted|${promptId}`}))`;
   if (how === 'remove') {
-    // A verdict a person has decided since, or that is in the question's list by now, is theirs.
-    const gone = await tx`DELETE FROM sky_shot_judgements WHERE question_id = ${promptId} AND key = ANY(${added.map(answerKey)}) AND review = 'pending' AND model LIKE ${`${SKY_MODEL}%`}`;
-    if (gone.count > 0) return added;
-    const [theirs] = await tx`SELECT 1 FROM sky_shot_judgements WHERE question_id = ${promptId} AND key = ANY(${added.map(answerKey)})`;
-    return theirs ? null : [];
+    // A verdict a person has decided since, or that is in the question's list by now, is theirs: then all of it stays.
+    const [theirs] = await tx`SELECT 1 FROM sky_shot_judgements WHERE question_id = ${promptId} AND key = ANY(${added.map(answerKey)}) AND NOT (review = 'pending' AND model LIKE ${`${SKY_MODEL}%`})`;
+    if (theirs) return null;
+    const gone = await tx`DELETE FROM sky_shot_judgements WHERE question_id = ${promptId} AND key = ANY(${added.map(answerKey)})`;
+    return gone.count > 0 ? added : [];
   }
   if (!as) return null;
   const same = (await tx<Array<{ fits: boolean; tier: number | null; review: string; name: string }>>`SELECT fits, tier, review, name FROM sky_shot_judgements WHERE question_id = ${promptId} AND name IS NOT NULL AND NOT unsure`).filter((r) => answerKey(r.name) === answerKey(as.name));
-  // A person has said no to this answer.
-  if (same.some((r) => !r.fits && r.review !== 'pending')) return null;
+  // A person has said no to it, or a check has under another spelling. On our own list it stands, whatever a check said of one spelling.
+  if (same.some((r) => !r.fits && (r.review !== 'pending' || !as.answerId))) return null;
   const tier = as.answerId ? null : same.find((r) => r.fits && r.tier !== null)?.tier ?? 2;
   const written: string[] = [];
   for (const typed of added) {

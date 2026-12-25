@@ -12,6 +12,7 @@ import {
   decideRefusedBodySchema,
   decideFindBodySchema,
   findParamSchema,
+  findsQuerySchema,
   refusedParamSchema,
   refusedQuerySchema,
   tryAnswerBodySchema,
@@ -86,6 +87,7 @@ router.get('/answer-checks/games', harnessController.trialGames);
 router.get('/answer-checks/games/:game/questions', validate({ params: trialGameParamSchema, query: trialQuestionsQuerySchema }), harnessController.trialQuestions);
 router.post('/answer-checks/games/:game/try', validate({ params: trialGameParamSchema, body: trialBodySchema }), harnessController.trialTry);
 router.get('/answer-tester', harnessController.answerTester);
+router.get('/answer-tester/finds', validate({ query: findsQuerySchema }), harnessController.answerFinds);
 router.post('/answer-tester/finds/:id', validate({ params: findParamSchema, body: decideFindBodySchema }), harnessController.decideFind);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);

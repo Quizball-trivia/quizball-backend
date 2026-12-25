@@ -125,6 +125,7 @@ describe('Minesweeper claims', () => {
     // Another generation: true, but no temptation.
     expect(await mines(`Played for ${LANDS[0]} at the 2018 World Cup`)).toEqual({ own: cup.own, near: 0 });
     expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2015 Invented Cup final`)).toEqual(cup);
+    expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2019 Invented Cup final`)).toEqual({ own: cup.own, near: 0 });
     // He may have sat on the bench a year after his last cap.
     expect(await mines(`Were in ${LANDS[0]}'s matchday squad for the 2013 Invented Cup final`)).toEqual({ own: 0, near: 0 });
     expect(await mines(`Played for ${LANDS[0]} at the 2010 World Cup`)).toEqual({ own: 0, near: 0 });
@@ -302,13 +303,13 @@ describe('Mines of loaded days', () => {
     const { day, spoilt } = await loaded(1);
     const at = spoilt.find((i) => temptingMines(day, claims, cards, 1).swaps.some((x) => x.at === i))!;
     const c = claim(day.rounds[at]!.prompt.en);
-    const ins = (from: readonly Card[], often?: ReadonlyMap<string, number>) => Array.from({ length: 40 }, (_, seed) => temptingMines(day, claims, from, seed, new Set(), often).row.rounds[at]!.cards.filter((x, i) => x.id !== day.rounds[at]!.cards[i]!.id).map((x) => x.id)).flat();
+    const ins = (from: readonly Card[], often?: ReadonlyMap<string, number>) => Array.from({ length: 40 }, (_, seed) => temptingMines(day, claims, from, seed, { often }).row.rounds[at]!.cards.filter((x, i) => x.id !== day.rounds[at]!.cards[i]!.id).map((x) => x.id)).flat();
     const first = ins(cards);
     const most = [...new Set(first)].sort((a, b) => first.filter((x) => x === b).length - first.filter((x) => x === a).length)[0]!;
     const fits = cards.find((x) => c.yes.has(x.id) && !day.rounds[at]!.cards.some((y) => y.id === x.id))!;
     const last = fits.name.split(' ').at(-1)!;
-    // Walker, while a Walker-Peters fits.
-    expect(ins(cards.map((x) => (x.id === most ? { ...x, name: `Somebody ${last}` } : x.id === fits.id ? { ...x, name: `${fits.name}-Peters` } : x)))).not.toContain(most);
+    // Bramo, while a Bramo-Lind fits.
+    expect(ins(cards.map((x) => (x.id === most ? { ...x, name: `Somebody ${last}` } : x.id === fits.id ? { ...x, name: `${fits.name}-Lind` } : x)))).not.toContain(most);
     expect(ins(cards, new Map([[most, 12]])).filter((x) => x === most).length).toBeLessThan(first.filter((x) => x === most).length / 2);
     const club = u.clubs[0]!;
     const season = `Played for ${club.name} in 2008/09`;
@@ -316,5 +317,36 @@ describe('Mines of loaded days', () => {
     const young = cards.map((x) => (x.id === boy ? { ...x, career: { ...x.career!, born: '1996-05-05' } } : x));
     const now = claim(season, await claimsOf(DAY, DAY, young, asked, lists, links));
     expect({ mine: now.no.has(boy), tempting: now.near.has(boy) }).toEqual({ mine: true, tempting: false });
+  });
+
+  it('puts nobody in again whom the claim showed the time before, and leaves some for the next time', async () => {
+    const { day, spoilt } = await loaded(1);
+    const at = spoilt.find((i) => temptingMines(day, claims, cards, 1).swaps.some((x) => x.at === i))!;
+    const c = claim(day.rounds[at]!.prompt.en);
+    const ins = (from: readonly Claim[], more: Parameters<typeof temptingMines>[4]) => Array.from({ length: 20 }, (_, seed) => temptingMines(day, from, cards, seed, more).row.rounds[at]!.cards.filter((x, i) => x.id !== day.rounds[at]!.cards[i]!.id).map((x) => x.id));
+    const first = ins(claims, {})[0]!;
+    expect(first.length).toBeGreaterThan(1);
+    const again = ins(claims, { last: new Map([[c.key, new Set(first)]]) });
+    expect(again.flat().length).toBeGreaterThan(0);
+    expect(again.flat().filter((id) => first.includes(id))).toEqual([]);
+    expect(ins(claims, { last: new Map([[c.key, c.near]]) }).flat()).toEqual([]);
+    const few = claims.map((x) => (x.key === c.key ? { ...x, near: new Set(first.slice(0, 3)) } : x));
+    expect(Math.max(...ins(few, {}).map((x) => x.length))).toBe(Math.ceil(Math.min(3, first.length) / 2));
+  });
+
+  it('keeps to the rounds it may change, to three deals a day, and to mines that do not all give themselves away', async () => {
+    const { day, spoilt } = await loaded(1);
+    expect(temptingMines(day, claims, cards, 1, { leave: new Set(spoilt) })).toEqual({ row: day, swaps: [] });
+    const at = spoilt.find((i) => temptingMines(day, claims, cards, 1).swaps.some((x) => x.at === i))!;
+    const came = (from: SeedDay, among: readonly Card[] = cards, asks: readonly Claim[] = claims) => new Set(Array.from({ length: 20 }, (_, seed) => { const { row, swaps } = temptingMines(from, asks, among, seed); return swaps.some((x) => x.at === at) ? row.rounds[at]!.cards.filter((x) => !x.ok).map((x) => x.id) : []; }).flat());
+    const one = [...came(day)].find((id) => !day.rounds.some((r) => r.cards.some((x) => x.id === id)))!;
+    const by = cards.find((x) => x.id === one)!;
+    const thrice = [5, 6, 7, 8, 9].filter((i) => i !== at).slice(0, 3);
+    const full = { ...day, rounds: day.rounds.map((r, i) => (thrice.includes(i) ? { ...r, cards: r.cards.map((x) => (x === r.cards.find((y) => !y.ok) ? { id: by.id, name: by.name, img: by.img, ok: false } : x)) } : r)) };
+    const only = claims.map((c) => (c.key === day.rounds[at]!.prompt.en ? { ...c, near: new Set([one]) } : c));
+    expect(came(day, cards, only).has(one)).toBe(true);
+    expect(came(full, cards, only).size).toBe(0);
+    const right = new Set(day.rounds[at]!.cards.filter((x) => x.ok).map((x) => x.id));
+    expect(came(day, cards.map((x) => ({ ...x, over: !right.has(x.id) }))).size).toBe(0);
   });
 });

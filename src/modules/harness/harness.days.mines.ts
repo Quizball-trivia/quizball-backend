@@ -389,7 +389,8 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
     }
   }
   const row: SeedDay = { day, number: dayNumber(day), contentVersion: answerHash(rounds), rounds };
-  return rounds.length === ROUNDS_PER_DAY ? temptingMines(parseDayFile(day, row), claims, cards, seed, new Set(kept.keys())).row : null;
+  if (rounds.length < ROUNDS_PER_DAY) return null;
+  return temptingMines(parseDayFile(day, row), claims, cards, seed, { leave: new Set(kept.keys()), often: lately, last: new Map([...last].map(([key, l]) => [key, l.cards])) }).row;
 }
 
 /**
@@ -404,9 +405,13 @@ export interface MineSwap { at: number; key: string; out: readonly string[]; in:
 /**
  * Pure: a day whose mines tempt. Where too few mines look right, the weakest are swapped for footballers who do; the claim, its twelve,
  * the other mines and every place on the board stay. A round whose claim is not among the certain ones, or that has nobody better,
- * stays as it is. `leave`: rounds that are not touched, by their place. `often`: how many days around already got a footballer this way.
+ * stays as it is. `leave`: rounds that are not touched, by their place. `often`: how many times the days around deal a footballer.
+ * `last`: whom each claim showed the time before; they are never put in again, or a player who comes every day learns the mines.
  */
-export function temptingMines(stored: SeedDay, claims: readonly Claim[], cards: readonly Card[], seed: number, leave: ReadonlySet<number> = new Set(), often: ReadonlyMap<string, number> = new Map()): { row: SeedDay; swaps: MineSwap[] } {
+export function temptingMines(
+  stored: SeedDay, claims: readonly Claim[], cards: readonly Card[], seed: number,
+  { leave = new Set(), often = new Map(), last = new Map() }: { leave?: ReadonlySet<number>; often?: ReadonlyMap<string, number>; last?: ReadonlyMap<string, ReadonlySet<string>> } = {},
+): { row: SeedDay; swaps: MineSwap[] } {
   const random = seeded(seed);
   const card = new Map(cards.map((c) => [c.id, c]));
   const claimOf = new Map(claims.map((c) => [c.text.en, c]));
@@ -422,19 +427,22 @@ export function temptingMines(stored: SeedDay, claims: readonly Claim[], cards: 
     if (!claim || right.length < TARGETS_PER_ROUND || mines.length < CARDS_PER_ROUND - TARGETS_PER_ROUND || right.some((c) => claim.no.has(c.id))) return round;
     const have = mines.filter((c) => claim.near.has(c.id)).length;
     if (have >= (LOOK_RIGHT[claim.kind] ?? 0)) return round;
-    // Not Walker where Walker-Peters fits: whoever opens him feels cheated.
+    // Not Bramo where Bramo-Lind fits: whoever opens him feels cheated.
     const names = new Set([...claim.yes].flatMap((id) => foldText(card.get(id)?.name ?? '').split(' ')));
     for (const c of round.cards) names.add(surname(c.name));
-    const free = [...claim.near].map((id) => card.get(id)!).filter((c) => !names.has(surname(c.name)) && (at < DAILY_ROUNDS ? !ranked.has(c.id) : (dealt.get(c.id) ?? 0) < DEALS_A_DAY));
+    const look = [...claim.near].map((id) => card.get(id)!).filter((c) => !names.has(surname(c.name)));
+    const free = look.filter((c) => !last.get(claim.key)?.has(c.id) && (dealt.get(c.id) ?? 0) < DEALS_A_DAY && !(at < DAILY_ROUNDS && ranked.has(c.id)));
+    // Where few look right, some are left for the next time the claim is asked.
+    const want = Math.min(MENDED - have, Math.ceil(look.length / 2));
     const tempts = temptation(claim, right, [...free, ...mines], traits, common);
     const pool = [...free].sort((a, b) => tempts.get(b)! - tempts.get(a)!).slice(0, TEMPTING);
     const far = mines.filter((c) => !claim.near.has(c.id)).sort((a, b) => tempts.get(a)! - tempts.get(b)!);
     for (let attempt = 0; attempt < 12; attempt += 1) {
       const picked: Card[] = [];
       for (const { c } of pool.map((x) => ({ c: x, at: tempts.get(x)! ** 2 * random() ** 1.5 * 0.4 ** (dealt.get(x.id) ?? 0) * 0.7 ** (often.get(x.id) ?? 0) })).sort((a, b) => b.at - a.at)) {
-        if (picked.length < MENDED - have && !picked.some((x) => surname(x.name) === surname(c.name))) picked.push(c);
+        if (picked.length < want && !picked.some((x) => surname(x.name) === surname(c.name))) picked.push(c);
       }
-      if (have + picked.length < LOOK_RIGHT[claim.kind]!) return round;
+      if (picked.length === 0) return round;
       const out = far.slice(0, picked.length);
       if (allAlike([...mines.filter((c) => !out.includes(c)), ...picked], right)) continue;
       const next = new Map(out.map((c, i) => [c.id, picked[i]!]));
@@ -532,19 +540,21 @@ export async function storedDays(tx: Db, from: string, to: string): Promise<Seed
   return rows.map((r) => ({ day: r.day, number: r.number, contentVersion: Number(r.version), rounds: roundsOf({ content: r.content, apart: { answers: r.answers } }) }));
 }
 
-/** Stored days between two dates, with the mines that give themselves away swapped. Reads only: storing them is the seed's work. */
-export async function daysWithTemptingMines(tx: Db, from: string, to: string, today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<Array<{ before: SeedDay; row: SeedDay; swaps: MineSwap[] }>> {
-  const rows = await storedDays(tx, from, to);
+/** Days in their order, with the mines that give themselves away swapped. Reads only: storing them is the seed's work. */
+export async function daysWithTemptingMines(tx: Db, rows: readonly SeedDay[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000)): Promise<Array<{ before: SeedDay; row: SeedDay; swaps: MineSwap[] }>> {
   if (rows.length === 0) return [];
-  const { asked, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
+  const { asked, shown, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
   const often = new Map<string, number>();
+  const last = new Map<string, ReadonlySet<string>>();
+  for (const s of shown.filter((x) => x.day < rows[0]!.day).sort((a, b) => (a.day < b.day ? -1 : 1))) last.set(s.key, new Set(s.cards));
   const certain = new Map<string, Claim[]>();
   const out: Array<{ before: SeedDay; row: SeedDay; swaps: MineSwap[] }> = [];
   for (const r of rows) {
     const window = windowOf(today, r.day);
     const claims = certain.get(window) ?? await claimsOf(today, r.day, cards, asked, lists, links);
     certain.set(window, claims);
-    const made = temptingMines(r, claims, cards, seedOf(), new Set(), often);
+    const made = temptingMines(r, claims, cards, seedOf(), { often, last });
+    for (const x of made.row.rounds) last.set(x.prompt.en, new Set(x.cards.map((c) => c.id)));
     for (const { at } of made.swaps) for (const [i, c] of made.row.rounds[at]!.cards.entries()) if (c.id !== r.rounds[at]!.cards[i]!.id) often.set(c.id, (often.get(c.id) ?? 0) + 1);
     out.push({ before: r, ...made });
   }

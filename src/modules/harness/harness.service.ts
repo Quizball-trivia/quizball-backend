@@ -20,6 +20,7 @@ import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
 import { brokenStep } from './harness.try-again.js';
+import { cardOfSeat, seatOpen } from '../open-answers/open-answers.seat.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
@@ -127,7 +128,8 @@ export const harnessService = {
     ]);
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
-    const [markets, ideaRows, scouting] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting()]);
+    const checkSeat = cardOfSeat();
+    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecksToday() : null]);
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
@@ -297,6 +299,8 @@ export const harnessService = {
         maxParallel: a.max_parallel,
         running: num(a.running),
         runsToday: num(a.runs_today),
+        /** Set on the subscription that also checks players' answers while they play. */
+        liveChecks: a.id === checkSeat && liveChecks ? { ...liveChecks, open: seatOpen() } : null,
       })),
       /** The queue right now, so the page can say why agents are quiet. */
       queue: {

@@ -7,6 +7,7 @@ import { boundedAll } from '../hq/hq.concurrency.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo } from './harness.repo.js';
 import { reportMaker, setSwitch, type MakerReport } from './harness.maker-switches.js';
+import { checksConfigured } from '../open-answers/open-answers.check.js';
 import { makerInfo, OUTSIDE_MAKERS, type MakerHost, type MakerInfo } from './harness.makers.list.js';
 
 // The makers outside HQ's own agents: what each one is (harness.makers.list.ts), whether it may run, and what it last
@@ -54,8 +55,8 @@ const askOpen = (row: Pick<Row, 'run_asked_at'>, now: Date): boolean => row.run_
 
 /** The makers inside the game server that its settings can turn off: with one off, HQ's switch changes nothing. */
 const SETTINGS: Readonly<Record<string, () => boolean>> = {
-  'live-answer-check': () => Boolean(config.ANTHROPIC_API_KEY),
-  'sky-shot-learner': () => Boolean(config.ANTHROPIC_API_KEY) && config.ANSWER_LEARNING_ENABLED,
+  'live-answer-check': checksConfigured,
+  'sky-shot-learner': () => checksConfigured() && config.ANSWER_LEARNING_ENABLED,
   'sky-shot-days': () => config.SKY_SHOT_DAYS_AHEAD > 0,
   'ttt-difficulty': () => config.FOOTBALL_GRID_CONTENT_ENABLED,
 };

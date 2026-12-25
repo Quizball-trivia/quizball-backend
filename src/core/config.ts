@@ -79,6 +79,9 @@ const configSchema = z.object({
   // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
   ANALYTICS_EVENTS_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // The worker that fills analytics.player_events. On unless 'false'/'0'.
+  PLAYER_EVENTS_ENABLED: z.string().optional()
+    .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
   // Mobile app telemetry (POST /api/v1/app/telemetry). On unless 'false'/'0'; off = 404 and the app stops sending.
   APP_TELEMETRY_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),

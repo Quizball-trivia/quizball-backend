@@ -1303,7 +1303,12 @@ export const realMoneyService = {
         }
       }
       if (full && !itemsTaken) {
-        const items = byProductId(granted.items);
+        const kits = parseQuote(purchase.grant_quote).kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        // A shirt this kit left out because another one had given it was kept for this kit if that one was refunded first.
+        const keptForThis = kits.length === 0 ? [] : parseQuote(purchase.grant_quote).items
+          .filter((item) => granted.skipped?.includes(item.slug) && kits.some((kit) => kit.gave.has(item.productId)))
+          .map(({ slug, productId, type, quantity }) => ({ slug, productId, type, quantity }));
+        const items = byProductId([...granted.items, ...keptForThis]);
         const held = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         const earned = await realMoneyRepo.earnedProductIdsInTx(tx, userId, items.map((item) => item.productId));
         state.items = [];
@@ -1313,7 +1318,8 @@ export const realMoneyService = {
         for (const item of items) {
           // Paid out as coins on an earlier restore (its coins are owed above), or also earned: the copy held stays.
           if (paidOut.has(item.productId)) continue;
-          if (earned.has(item.productId)) {
+          // Another kit the member paid for has it too: it stays theirs.
+          if (earned.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
             state.itemsRetained.push(item.slug);
             continue;
           }
@@ -1569,10 +1575,11 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
       converted: quote.converted.map((entry) => ({ ...entry, late: false })),
       totalCoins: 0,
     };
-    // Two kits paid at once (another club's checkout still open) may hold the same shirts: given once, never paid out twice.
-    const fromOtherKits = quote.kit ? await realMoneyRepo.fanKitItemIdsInTx(tx, userId, purchase.id) : new Set<string>();
+    // Two kits paid at once (another club's checkout still open) may hold the same shirts: given once, and never paid
+    // out for, nor paid out twice when they were bought with coins meanwhile.
+    const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && (quote.kind === 'season_pass' || fromOtherKits.has(item.productId))) {
+      if (owned.has(item.productId) && (quote.kind === 'season_pass' || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
         // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;

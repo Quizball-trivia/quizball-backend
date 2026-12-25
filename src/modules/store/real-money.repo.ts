@@ -24,6 +24,15 @@ export interface PurchaseStatusRow extends RealMoneyPurchaseRow {
   product_type: StoreProductType;
 }
 
+/** Another Fan Kit the member paid for: product ids it gave or paid out as coins, slugs it left out. */
+export interface OtherFanKit {
+  /** Paid and not refunded in full. */
+  live: boolean;
+  gave: ReadonlySet<string>;
+  paid: ReadonlySet<string>;
+  skipped: ReadonlySet<string>;
+}
+
 /** Season 3 real-money purchases: applied webhook events, purchases with their quote/result, once-only bundle claims. */
 export const realMoneyRepo = {
   /** True when this Stripe event id was not applied yet (it is now recorded in the caller's transaction). */
@@ -418,16 +427,22 @@ export const realMoneyRepo = {
     await tx.unsafe(`DELETE FROM store_chest_claims WHERE purchase_id = $1`, [purchaseId]);
   },
 
-  /** Products this member already got from another Fan Kit (not refunded in full). */
-  async fanKitItemIdsInTx(tx: TransactionSql, userId: string, exceptPurchaseId: string): Promise<Set<string>> {
-    const rows = await tx.unsafe<Array<{ product_id: string }>>(
-      `SELECT DISTINCT item->>'productId' AS product_id
-       FROM store_purchases p CROSS JOIN LATERAL jsonb_array_elements(p.grant_result->'items') AS item
-       WHERE p.user_id = $1 AND p.id <> $2 AND p.status = 'completed'
-         AND p.grant_quote ? 'kit' AND jsonb_typeof(p.grant_result->'items') = 'array'`,
+  /**
+   * This member's other paid Fan Kits, refunded ones included: the shirts each gave, paid out as coins, or left out because
+   * another kit had given them (`skipped`, slugs).
+   */
+  async otherFanKitsInTx(tx: TransactionSql, userId: string, exceptPurchaseId: string): Promise<OtherFanKit[]> {
+    const rows = await tx.unsafe<Array<{ status: string; gave: string[]; paid: string[]; skipped: string[] }>>(
+      `SELECT p.status,
+              ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'items', '[]'::jsonb)) AS item) AS gave,
+              ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'converted', '[]'::jsonb)) AS item) AS paid,
+              ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.grant_result->'skipped', '[]'::jsonb))) AS skipped
+       FROM store_purchases p
+       WHERE p.user_id = $1 AND p.id <> $2 AND p.status IN ('completed', 'refunded')
+         AND p.grant_quote ? 'kit' AND p.grant_result IS NOT NULL`,
       [userId, exceptPurchaseId]
     );
-    return new Set(rows.map((row) => row.product_id));
+    return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped) }));
   },
 
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */

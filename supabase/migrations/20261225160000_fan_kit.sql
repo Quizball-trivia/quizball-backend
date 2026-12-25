@@ -78,7 +78,7 @@ BEGIN
     ('jersey_germany', '{"ar":"ألمانيا","de":"Deutschland","el":"Γερμανία","en":"Germany","es":"Alemania","fr":"Allemagne","id":"Jerman","it":"Germania","ka":"გერმანია","pt":"Alemanha","ru":"Германия","tr":"Almanya"}'::jsonb, 754),
     ('jersey_portugal_retro', '{"ar":"البرتغال كلاسيكي","de":"Portugal Retro","el":"Πορτογαλία Ρετρό","en":"Portugal Retro","es":"Portugal Retro","fr":"Portugal rétro","id":"Portugal Retro","it":"Portogallo retrò","ka":"პორტუგალია რეტრო","pt":"Portugal Retrô","ru":"Португалия, ретро","tr":"Portekiz Retro"}'::jsonb, 755)
   ) AS j(part, name, sort_order)
-  ON CONFLICT (slug) DO NOTHING;
+  ON CONFLICT (slug) DO UPDATE SET is_active = true;
 
   SELECT string_agg(wanted.slug, ', ') INTO missing
   FROM unnest(ARRAY['avatar_jersey_brazil_retro', 'avatar_jersey_argentina_retro', 'zm_cel_heart', 'card_anim_flex']) AS wanted(slug)
@@ -94,7 +94,7 @@ BEGIN
     499, 'usd',
     '{"season":3,"chestId":"fan_kit","fanKit":true,"limit":"club","coins":10000,"reducedPriceCents":299,"contents":[{"slug":"avatar_jersey_brazil_retro","quantity":1},{"slug":"avatar_jersey_argentina_retro","quantity":1},{"slug":"zm_cel_heart","quantity":1},{"slug":"card_anim_flex","quantity":1}]}'::jsonb,
     true, 1000)
-  ON CONFLICT (slug) DO NOTHING;
+  ON CONFLICT (slug) DO UPDATE SET is_active = true;
 
   UPDATE public.store_products SET is_active = false WHERE slug IN ('s3_starter_kit', 's3_season_set') AND type = 'chest';
 END $$;

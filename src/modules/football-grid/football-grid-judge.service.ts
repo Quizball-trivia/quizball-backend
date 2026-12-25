@@ -266,6 +266,11 @@ export async function footballGridJudgeAnswer(
   submittedText: string,
   pickedPlayerId: string | null,
   usedPlayerIds: () => Promise<string[]>,
+  /**
+   * The footballer whose line the player tapped in the name suggestions. It only ever says which of the footballers
+   * the typed name already means is the one meant (two of one name, a surname two share): see `meantBySuggestion`.
+   */
+  suggestedPlayerId: string | null = null,
 ): Promise<FootballGridResolvedAnswer> {
   // Ids recorded before a fold (a legacy claim of a stub record, a picked stub) name the record the version judges.
   const canonical = (id: string): string => content.canonicalOf?.get(id) ?? id;
@@ -294,7 +299,58 @@ export async function footballGridJudgeAnswer(
         diagnostics: { ...resolution.diagnostics, reason: 'player_already_used' } };
     }
   }
+  if (suggestedPlayerId && !pickedPlayerId) {
+    const suggested = canonical(suggestedPlayerId);
+    // The claimed footballers are read only when the tap can change the reading.
+    if (suggestionApplies(resolution, suggested, cellPlayerIds, canonical)) {
+      resolution = meantBySuggestion(resolution, suggested, cellPlayerIds, canonical, await usedPlayerIds());
+    } else if (resolution.outcome === 'ambiguous' && !cellPlayerIds.includes(suggested) && readAs(resolution, suggested, canonical)) {
+      // He said which one he meant, and that one does not fit: a wrong answer, not a question (or each line could be
+      // tried for nothing).
+      resolution = { ...resolution, outcome: 'wrong', playerId: null, aliasId: null, diagnostics: { ...resolution.diagnostics, reason: 'recognized_not_in_cell' } };
+    }
+  }
   return resolution;
+}
+
+/** The typed name was read as the tapped footballer, alone or among others. */
+const readAs = (resolution: FootballGridResolvedAnswer, suggestedPlayerId: string, canonical: (id: string) => string): boolean => (
+  [...resolution.diagnostics.candidatePlayerIds, ...(resolution.namesakeIds ?? []), ...(resolution.playerId ? [resolution.playerId] : [])].some((id) => canonical(id) === suggestedPlayerId)
+);
+
+/** The typed name was read as several footballers, the tapped one among them, and he fits the square. */
+function suggestionApplies(
+  resolution: FootballGridResolvedAnswer,
+  suggestedPlayerId: string,
+  cellPlayerIds: readonly string[],
+  canonical: (id: string) => string,
+): boolean {
+  if (resolution.outcome === 'wrong' || resolution.playerId === suggestedPlayerId) return false;
+  return readAs(resolution, suggestedPlayerId, canonical) && cellPlayerIds.includes(suggestedPlayerId);
+}
+
+/**
+ * A tapped suggestion is the "more specific" the game otherwise asks for. Where the typed name is read as one of
+ * several footballers who fit the square (credited to the best known, or refused as ambiguous once one of them is
+ * used), the tapped one is the one meant. It never makes a right answer of a name that was not read as him, and never
+ * of a footballer who does not fit the square, so it gives nothing a fuller name would not.
+ */
+export function meantBySuggestion(
+  resolution: FootballGridResolvedAnswer,
+  suggestedPlayerId: string,
+  cellPlayerIds: readonly string[],
+  canonical: (id: string) => string,
+  usedPlayerIds: readonly string[],
+): FootballGridResolvedAnswer {
+  if (!suggestionApplies(resolution, suggestedPlayerId, cellPlayerIds, canonical)) return resolution;
+  const used = usedPlayerIds.includes(suggestedPlayerId);
+  return {
+    ...resolution,
+    outcome: used ? 'already_used' : 'correct',
+    playerId: suggestedPlayerId,
+    aliasId: null,
+    diagnostics: { ...resolution.diagnostics, reason: used ? 'player_already_used' : 'accepted' },
+  };
 }
 
 let rolloutCache: { value: Promise<FootballGridJudgeRollout>; expiresAt: number } | null = null;

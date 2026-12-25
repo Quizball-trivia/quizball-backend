@@ -489,26 +489,28 @@ function classifyCandidates(input: {
       if (byPlayer.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN && ownNames(player).some((name) => words(name) === typed)) wholeName.add(player.playerId);
     }
   }
+  // More footballers carry the name than the diagnostics list: all of them are told, whatever the verdict, so a tapped
+  // one is found among them.
+  const namesakes = (read: { candidatesTruncated?: boolean }) => (read.candidatesTruncated ? { namesakeIds: [...new Set(input.candidates.map((alias) => alias.playerId))] } : {});
   const cellCandidates = [...byPlayer.values()].sort((a, b) => input.validRank.get(a.playerId)! - input.validRank.get(b.playerId)!);
 
   if (cellCandidates.length === 0) {
     const read = diagnostics('recognized_not_in_cell', input.method, input.candidates);
-    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput, diagnostics: read,
-      ...(read.candidatesTruncated ? { namesakeIds: [...new Set(input.candidates.map((alias) => alias.playerId))] } : {}) };
+    return { outcome: 'wrong', playerId: null, aliasId: null, normalizedInput: input.normalizedInput, diagnostics: read, ...namesakes(read) };
   }
   const usedCount = cellCandidates.filter((alias) => input.usedPlayerIds.has(alias.playerId)).length;
   if (usedCount > 0 && usedCount < cellCandidates.length) {
     return { outcome: 'ambiguous', playerId: null, aliasId: null, normalizedInput: input.normalizedInput,
-      diagnostics: diagnostics('multiple_cell_candidates', input.method, input.candidates, cellCandidates.length) };
+      diagnostics: diagnostics('multiple_cell_candidates', input.method, input.candidates, cellCandidates.length), ...namesakes(diagnostics('multiple_cell_candidates', input.method, input.candidates, cellCandidates.length)) };
   }
   const candidate = clearlyBestKnown(wholeName.size > 0 ? cellCandidates.filter((alias) => wholeName.has(alias.playerId)) : cellCandidates, known);
   const method = !candidate.id && (input.method === 'exact' || input.method === 'orthographic') ? 'name_form' : input.method;
   if (usedCount > 0) {
     return { outcome: 'already_used', playerId: candidate.playerId, aliasId: candidate.id || null, normalizedInput: input.normalizedInput,
-      diagnostics: diagnostics('player_already_used', method, input.candidates, cellCandidates.length) };
+      diagnostics: diagnostics('player_already_used', method, input.candidates, cellCandidates.length), ...namesakes(diagnostics('player_already_used', method, input.candidates, cellCandidates.length)) };
   }
   return { outcome: 'correct', playerId: candidate.playerId, aliasId: candidate.id || null, normalizedInput: input.normalizedInput,
-    diagnostics: diagnostics('accepted', method, input.candidates, cellCandidates.length) };
+    diagnostics: diagnostics('accepted', method, input.candidates, cellCandidates.length), ...namesakes(diagnostics('accepted', method, input.candidates, cellCandidates.length)) };
 }
 
 const universeRecord = (holder: FootballGridNamesake): FootballGridAliasRecord =>

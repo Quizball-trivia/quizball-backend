@@ -1,4 +1,5 @@
 import { draftFree } from '../../modules/draft/draft-play.service.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
 import { recoverZoneMatchBots } from '../../modules/room/games/zone-match/zone-match.bot.js';
 import { declaresMatch, toCapable } from '../client-games.js';
 import { gameplayDbTaskLimiter, SocketDbTaskOverloadedError } from '../socket-db-task-limiter.js';
@@ -306,6 +307,7 @@ export const roomRealtimeService = {
   },
 
   async handleLeave(io: QuizballServer, socket: QuizballSocket, data: { matchId: string }): Promise<void> {
+    await karmaService.markQuit('room', data.matchId, socket.data.user.id);
     const effects = await gameplayDbTaskLimiter.run(() => roomService.leave(data.matchId, socket.data.user.id));
     await deliver(io, effects);
     // The leaver's own screen always learns the outcome, even when the seat was already gone.

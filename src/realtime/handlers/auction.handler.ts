@@ -19,6 +19,9 @@ import {
   auction2LotActionSchema,
   auction2MatchRefSchema,
   auction2SyncSchema,
+  auction2GuessSchema,
+  auction2ReactSchema,
+  auction2SpeedSchema,
 } from '../schemas/auction.schemas.js';
 import {
   handleAuction2Bid,
@@ -30,6 +33,9 @@ import {
   handleAuction2Lineup,
   handleAuction2Tactic,
   handleAuction2Transfer,
+  handleAuction2Guess,
+  handleAuction2React,
+  handleAuction2Speed,
 } from '../services/auction2-realtime.service.js';
 import { handleAuctionForfeit, handleAuctionRejoin } from '../services/auction-disconnect.service.js';
 import { auctionMatchmakingService } from '../services/auction-matchmaking.service.js';
@@ -90,6 +96,21 @@ export function registerAuctionHandlers(io: QuizballServer, socket: QuizballSock
     const parsed = auction2TransferSchema.safeParse(payload);
     if (!parsed.success) return invalid('auction2:transfer', parsed.error);
     await handleAuction2Transfer(io, socket, parsed.data);
+  });
+  socket.on('auction2:guess', async (payload) => {
+    const parsed = auction2GuessSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:guess', parsed.error);
+    await handleAuction2Guess(io, socket, parsed.data);
+  });
+  socket.on('auction2:react', async (payload) => {
+    const parsed = auction2ReactSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:react', parsed.error);
+    await handleAuction2React(io, socket, parsed.data);
+  });
+  socket.on('auction2:speed', async (payload) => {
+    const parsed = auction2SpeedSchema.safeParse(payload);
+    if (!parsed.success) return invalid('auction2:speed', parsed.error);
+    await handleAuction2Speed(io, socket, parsed.data);
   });
   socket.on('auction2:sync', async (payload) => {
     const parsed = auction2SyncSchema.safeParse(payload);

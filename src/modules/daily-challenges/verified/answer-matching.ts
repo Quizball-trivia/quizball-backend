@@ -1,6 +1,7 @@
 import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
+import { namesFootballer } from '../../name-reader/accepted-answer.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
 /**
@@ -169,7 +170,12 @@ function knownBy(names: FootballerNames | null, word: string, accepted: readonly
 }
 
 /** The free-text check of Who Am I, Career Path, Football Logic and Missing XI. */
-export function fuzzyMatchesAnswer(input: string, accepted: string[], { names = currentFootballerNames(), normalize = normalizeAnswer }: AnswerReading = {}): boolean {
+export function fuzzyMatchesAnswer(input: string, accepted: string[], reading: AnswerReading = {}): boolean {
+  const names = reading.names === undefined ? currentFootballerNames() : reading.names;
+  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names);
+}
+
+function matchesByRules(input: string, accepted: string[], names: FootballerNames | null, normalize: (value: string) => string): boolean {
   const said = normalize(input);
   if (!said) return false;
   const { whole, endings, first } = namesOf(accepted.map(normalize));
@@ -282,7 +288,10 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   const seen = [...new Set(accepted.filter(inClues).map(bareName))];
   // Another listed spelling of a name that was said ("Heronn") goes with it.
   const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);
-  return fuzzyMatchesAnswer(input, accepted.filter((name) => !said(bareName(name))), reading);
+  const unseen = accepted.filter((name) => !said(bareName(name)));
+  // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
+  const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, reading);
 }
 
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */

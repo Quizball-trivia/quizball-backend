@@ -2,6 +2,7 @@ import type { MatchQuestionEvaluation } from '../modules/matches/matches.service
 import { editDistance } from '../lib/edit-distance.js';
 import { foldLatin } from '../lib/latin-fold.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../modules/footballers/footballers.names.js';
+import { namesFootballer } from '../modules/name-reader/accepted-answer.js';
 import { clamp } from './scoring.js';
 
 const MIN_PREFIX_LENGTH = 3;
@@ -436,8 +437,9 @@ const PARTICLE_STOPLIST = new Set([
 
 export type AnswerMatchKind = AcceptedAnswerMatchKind | 'spaceless';
 
-export interface AnswerMatchResult {
-  kind: AnswerMatchKind;
+export interface AnswerMatchResult<Kind = AnswerMatchKind | 'reader'> {
+  /** `reader`: only the reader the games share knew it (namesFootballer). */
+  kind: Kind;
   matchedAnswer: string;
   distance: number;
 }
@@ -540,14 +542,15 @@ const V2_KIND_RANK: Record<AnswerMatchKind, number> = {
 };
 
 export function matchAnswerV2(input: string, acceptedAnswers: string[], names: FootballerNames | null = currentFootballerNames()): AnswerMatchResult | null {
-  return vetAnswerV2(input, acceptedAnswers, names).match;
+  return vetAnswerV2(input, acceptedAnswers, names).match
+    ?? (namesFootballer(input, acceptedAnswers, names) ? { kind: 'reader', matchedAnswer: acceptedAnswers[0], distance: 0 } : null);
 }
 
-function vetAnswerV2(input: string, acceptedAnswers: string[], names: FootballerNames | null = currentFootballerNames()): VettedMatch<AnswerMatchResult, AnswerMatchKind> {
+function vetAnswerV2(input: string, acceptedAnswers: string[], names: FootballerNames | null = currentFootballerNames()): VettedMatch<AnswerMatchResult<AnswerMatchKind>, AnswerMatchKind> {
   const normalizedInput = normalizeAnswer(input);
   if (!normalizedInput) return { match: null, vetoed: null };
 
-  let best: AnswerMatchResult | null = null;
+  let best: AnswerMatchResult<AnswerMatchKind> | null = null;
   for (const acceptedAnswer of acceptedAnswers) {
     const match = matchNormalizedAcceptedAnswerV2(normalizedInput, normalizeAnswer(acceptedAnswer));
     if (!match) continue;
@@ -582,7 +585,7 @@ export function countdownMatchV2(
   const normalizedGuess = normalizeAnswer(guess);
   if (!normalizedGuess) return null;
 
-  const candidates: Array<{ id: string; display: Record<string, string>; match: AnswerMatchResult }> = [];
+  const candidates: Array<{ id: string; display: Record<string, string>; match: AnswerMatchResult<AnswerMatchKind> }> = [];
   let vetoedRank = 0;
   for (const answerGroup of evaluation.answerGroups) {
     const { match, vetoed: refused } = vetAnswerV2(guess, answerGroup.acceptedAnswers);

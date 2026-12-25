@@ -1,4 +1,7 @@
 import { logger } from '../../../../core/logger.js';
+import { everyoneTests, isDarkArtsTester } from '../../../moments/dark-arts-testers.js';
+import { DARK_ART_GOALS, KICKOFF_MOMENTS } from '../../../moments/moments.constants.js';
+import { momentsService } from '../../../moments/moments.service.js';
 import { isSeason3ItemsEnabled, parseGameItemMetadata } from '../../../store/game-items.js';
 import { ZONE_MATCH_GAME, type CosmeticMetadata } from '../../../store/store.types.js';
 import { zoneItemsRepo } from '../../../zone-items/zone-items.repo.js';
@@ -15,7 +18,7 @@ import type { ZoneSeatLoadout } from './zone-match.engine.js';
 const defaults = (): ZoneSeatLoadout => ({ celebration: ZONE_MATCH_FREE_DEFAULTS.celebration, tifo: ZONE_MATCH_FREE_DEFAULTS.tifo });
 
 async function readOwned(userId: string): Promise<{ celebrations: Set<string>; tifos: Set<string> }> {
-  const owned = { celebrations: new Set<string>(), tifos: new Set<string>() };
+  const owned = { celebrations: new Set<string>(isDarkArtsTester(userId) ? DARK_ART_GOALS : []), tifos: new Set<string>() };
   for (const row of await zoneItemsRepo.listGameItemInventory(userId, ZONE_MATCH_GAME)) {
     if (row.type !== 'cosmetic') continue;
     const metadata = parseGameItemMetadata('cosmetic', row.metadata) as CosmeticMetadata | null;
@@ -62,6 +65,7 @@ export function botLoadout(random: () => number = Math.random): ZoneSeatLoadout 
  */
 export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersion: number): Promise<[ZoneSeatLoadout, ZoneSeatLoadout] | null> {
   if (!isSeason3ItemsEnabled() || (ctx?.maxVersion ?? 0) < itemsVersion || !ctx?.players || ctx.players.length !== 2) return null;
+  const moments = await momentsService.forSeats(ctx.players.map((p) => ({ userId: p.userId, guest: p.isGuest, bot: p.isBot })), KICKOFF_MOMENTS);
   const seat = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
     // A roster player wears what it owns and equipped, like anyone (its items unreadable: the free defaults, never
     // something it doesn't own); a per-match computer player gets a made-up locker.
@@ -74,5 +78,14 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
       return defaults();
     }
   };
-  return [await seat(ctx.players[0]), await seat(ctx.players[1])];
+  const dressed = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
+    const loadout = await seat(p);
+    // Trying the pack out: whoever has nothing equipped scores with one of its celebrations.
+    const free = loadout.celebration === ZONE_MATCH_FREE_DEFAULTS.celebration;
+    const celebration = isDarkArtsTester(p.userId) && (free || (everyoneTests && p.isBot))
+      ? DARK_ART_GOALS[Math.floor(Math.random() * DARK_ART_GOALS.length)]! : loadout.celebration;
+    const own = moments.get(p.userId);
+    return { ...loadout, celebration, ...(own ? { moments: own } : {}) };
+  };
+  return [await dressed(ctx.players[0]), await dressed(ctx.players[1])];
 }

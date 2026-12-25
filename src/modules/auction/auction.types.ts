@@ -1,3 +1,4 @@
+import type { SeatMoments } from '../moments/moments.constants.js';
 import type { Flair } from '../badges/badges.flair.js';
 import type { AuctionBotProfile } from '../../realtime/services/auction-bot-profile.js';
 
@@ -136,6 +137,8 @@ export interface AuctionPlayer {
   tacticReady?: boolean;
   /** Auction 2.0: the emotes he has bought, read when the table formed. Only he is told. */
   emotes?: string[];
+  /** Auction 2.0: what he plays when he wins a player, scores or lifts the trophy, read when the table formed. Everybody is told. */
+  moments?: SeatMoments;
   /** Auction 2.0: he walked away from the replay of the league; the match is no longer his to come back to. */
   leftReplay?: boolean;
   /** Auction 2.0: `forfeited` because he quit, not because he was gone too long. */

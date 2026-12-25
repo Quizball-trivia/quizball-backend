@@ -1,6 +1,8 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { EMOTE_EVERY_MS, isEmoteLine } from './emotes.constants.js';
+import { isUuid } from '../badges/badges.repo.js';
+import { isDarkArtsTester } from '../moments/dark-arts-testers.js';
+import { EMOTES, EMOTE_EVERY_MS, isEmoteLine } from './emotes.constants.js';
 
 /**
  * Every emote these players have bought: a store product whose metadata says `{"emotes": ["yawn", "robbed"]}` (or, for
@@ -8,12 +10,13 @@ import { EMOTE_EVERY_MS, isEmoteLine } from './emotes.constants.js';
  * game knows are the caller's to leave out.
  */
 export async function boughtEmotes(userIds: readonly string[]): Promise<Map<string, string[]>> {
-  const bought = new Map<string, string[]>();
-  if (userIds.length === 0) return bought;
+  const bought = new Map<string, string[]>(userIds.filter(isDarkArtsTester).map((id) => [id, [...EMOTES]]));
+  const accounts = userIds.filter((id) => isUuid(id) || !isDarkArtsTester(id));
+  if (accounts.length === 0) return bought;
   const rows = await sql<{ user_id: string; emotes: unknown; auction_emotes: unknown }[]>`
     SELECT ui.user_id::text AS user_id, p.metadata->'emotes' AS emotes, p.metadata->'auctionEmotes' AS auction_emotes
     FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
-    WHERE ui.user_id = ANY(${[...userIds]}::uuid[]) AND ui.quantity > 0 AND (p.metadata ? 'emotes' OR p.metadata ? 'auctionEmotes')`;
+    WHERE ui.user_id = ANY(${accounts}::uuid[]) AND ui.quantity > 0 AND (p.metadata ? 'emotes' OR p.metadata ? 'auctionEmotes')`;
   for (const row of rows) {
     const names = [row.emotes, row.auction_emotes].flatMap((list) => (Array.isArray(list) ? list : [])).filter((name): name is string => typeof name === 'string');
     bought.set(row.user_id, [...new Set([...(bought.get(row.user_id) ?? []), ...names])]);

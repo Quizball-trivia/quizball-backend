@@ -72,7 +72,7 @@ export async function requireCampaignMember(db: Db, userId: string, campaignId: 
 /** Writes need an advertiser that is not blocked. */
 export function assertNotBlocked(advertiser: Pick<AdvertiserRow, 'status'>): void {
   if (advertiser.status === 'blocked') {
-    throw new AppError('This account is blocked. Write to partners@quizball.io.', 403, ErrorCode.ADS_ADVERTISER_BLOCKED);
+    throw new AppError('This account is blocked. Write to nika@quizball.io.', 403, ErrorCode.ADS_ADVERTISER_BLOCKED);
   }
 }
 

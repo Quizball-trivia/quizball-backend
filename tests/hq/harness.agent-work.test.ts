@@ -37,7 +37,7 @@ describe('what the agents made', () => {
 
   it('names the game a job is for as HQ does', () => {
     expect([gameKey('zone_match'), gameKey('friendly'), gameKey(null)]).toEqual(['zone-match', 'ranked', null]);
-    expect([gameOf(open({ kind: 'content_check' })), gameOf(open({ kind: 'content_check', line: 'bank' })), gameOf(open({ kind: 'round_write', game: 'pistas' })), gameOf(open())]).toEqual(['zone-match', 'ranked', 'pistas', 'ranked']);
+    expect([gameOf(open({ kind: 'content_check' })), gameOf(open({ kind: 'content_check', line: 'bank' })), gameOf(open({ kind: 'round_write', game: 'pistas' })), gameOf(open())]).toEqual(['zone-match', 'zone-match', 'pistas', 'zone-match']);
   });
 });
 
@@ -49,7 +49,7 @@ describe('one line per agent', () => {
   it('counts, names a stand-in, and leaves out who did nothing', () => {
     const [line, ...rest] = workOf(agents, [row({}), row({ status: 'failed', jobs: 1, n: 0 })], [last()], [{ ...open(), id: 'x', agent: 'fact-checker', since: at }], [{ agent: 'fact-checker', n: 4 }]);
     expect(rest).toEqual([]);
-    expect(line).toMatchObject({ agent: 'fact-checker', model: 'claude-opus-9', standIn: true, queued: 4, failed: 1, failing: null, lastAt: at.toISOString(), made: [{ n: 3, word: 'questions checked' }], now: [{ doing: 'Checking the facts of a question', game: 'ranked' }] });
+    expect(line).toMatchObject({ agent: 'fact-checker', model: 'claude-opus-9', standIn: true, queued: 4, failed: 1, failing: null, lastAt: at.toISOString(), made: [{ n: 3, word: 'questions checked' }], now: [{ doing: 'Checking the facts of a question', game: 'zone-match' }] });
   });
 
   it('says why when the latest one failed', () => {

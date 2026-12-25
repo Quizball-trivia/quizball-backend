@@ -1,0 +1,165 @@
+import { createHash } from 'node:crypto';
+import { sql } from '../../db/index.js';
+import { footballGridDifficultyService } from '../football-grid/football-grid-difficulty.service.js';
+import { ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { makerIsOn, reportMaker } from './harness.maker-switches.js';
+
+type Db = typeof sql;
+
+// Easy, medium and hard as players really find them. The maker of a question can only guess its label; once enough
+// people have answered it, their answers decide. Kick Off's questions, and the boards of Tic Tac Toe.
+
+const GAME = 'zone_match';
+export const KICKOFF_LABELS = 'kickoff-labels';
+export const BOARD_LABELS = 'ttt-labels';
+
+export type Label = 'easy' | 'medium' | 'hard';
+/** The share of people who get a question right: from this up it is easy, from this up medium, below hard. */
+export const EASY_FROM = 0.65;
+export const MEDIUM_FROM = 0.45;
+/** Fewer answers than this say nothing. */
+export const MIN_ANSWERS = 30;
+/** One-sided 90%: the label moves only when chance alone would hardly put the question on the other side of the line. */
+const Z = 1.2816;
+/** More changes than this in one night means the numbers are broken, not the labels. */
+const MOST = 0.1;
+const MOST_AT_LEAST = 40;
+/** Once a day, in the quiet hours (Georgia time). */
+const HOURS = { from: 4, to: 10 };
+const AGAIN_AFTER_HOURS = 20;
+
+const bandOf = (share: number): Label => (share >= EASY_FROM ? 'easy' : share >= MEDIUM_FROM ? 'medium' : 'hard');
+
+/** Where the true share of right answers lies (Wilson). */
+export function shareRange(right: number, answers: number): [number, number] {
+  const p = right / answers;
+  const zz = (Z * Z) / answers;
+  const spread = Z * Math.sqrt((p * (1 - p)) / answers + zz / (4 * answers));
+  return [(p + zz / 2 - spread) / (1 + zz), (p + zz / 2 + spread) / (1 + zz)];
+}
+
+/** Pure: the label a question deserves. It keeps its own until the answers clearly say otherwise, so it cannot flip back and forth. */
+export function labelFrom(now: Label, right: number, answers: number): Label {
+  if (answers < MIN_ANSWERS) return now;
+  const [low, high] = shareRange(right, answers);
+  const [from, to] = now === 'easy' ? [EASY_FROM, 1] : now === 'medium' ? [MEDIUM_FROM, EASY_FROM] : [0, MEDIUM_FROM];
+  return low >= to || high < from ? bandOf(right / answers) : now;
+}
+
+interface Counted { item_id: string; difficulty: Label; right: number; answers: number }
+interface Change extends Counted { to: Label }
+export interface LabelRun { looked: number; changed: number; easier: number; harder: number; tooMany?: boolean }
+
+const ORDER: Record<Label, number> = { easy: 0, medium: 1, hard: 2 };
+
+/** Corrects Kick Off's labels in the caller's transaction: the question in the game and the one in the bank it came from. */
+export async function correctKickOff(tx: Db): Promise<LabelRun> {
+  await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true)`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+  const rows = await tx<Counted[]>`
+    SELECT * FROM (
+      SELECT p.item_id, p.difficulty, c.picks[(p.payload->>'correctIndex')::int + 1] AS right,
+             (SELECT coalesce(sum(n), 0)::int FROM unnest(c.picks) n) AS answers
+        FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id
+       WHERE p.game = ${GAME} AND p.enabled AND p.tags @> ARRAY['mcq'] AND p.difficulty IN ('easy', 'medium', 'hard')
+    ) x WHERE answers >= ${MIN_ANSWERS} AND "right" IS NOT NULL ORDER BY item_id`;
+  const changes: Change[] = rows.flatMap((r) => {
+    const to = labelFrom(r.difficulty, r.right, r.answers);
+    return to === r.difficulty ? [] : [{ ...r, to }];
+  });
+  const easier = changes.filter((c) => ORDER[c.to] < ORDER[c.difficulty]).length;
+  const run = { looked: rows.length, changed: changes.length, easier, harder: changes.length - easier };
+  if (changes.length > Math.max(MOST_AT_LEAST, rows.length * MOST)) return { ...run, changed: 0, tooMany: true };
+  if (changes.length === 0) return run;
+
+  // The bank keeps the same label: Kick Off and other games draw from it again. A question on a quiz page keeps its
+  // place there, so its bank label stays as it is.
+  const wanted = new Map(changes.map((c) => [c.item_id, c]));
+  const bank = (await tx<Array<{ id: string; difficulty: string }>>`
+    SELECT q.id, q.difficulty FROM questions q
+     WHERE q.type = 'mcq_single' AND 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16) = ANY(${[...wanted.keys()]}::text[])
+       AND NOT EXISTS (SELECT 1 FROM campaign_quiz_questions c WHERE c.question_id = q.id)
+       AND NOT EXISTS (SELECT 1 FROM campaign_quiz_manual_questions m WHERE m.question_id = q.id)
+     ORDER BY q.id FOR NO KEY UPDATE OF q`)
+    .map((q) => ({ ...q, change: wanted.get(`zq-${createHash('sha256').update(q.id).digest('hex').slice(0, 16)}`)! }))
+    .filter((q) => q.difficulty !== q.change.to);
+  if (bank.length) {
+    await tx`UPDATE questions q SET difficulty = x.label FROM unnest(${bank.map((q) => q.id)}::uuid[], ${bank.map((q) => q.change.to)}::text[]) AS x(id, label) WHERE q.id = x.id`;
+  }
+  await tx`
+    UPDATE room_pool p SET difficulty = x.label FROM unnest(${changes.map((c) => c.item_id)}::text[], ${changes.map((c) => c.to)}::text[]) AS x(id, label)
+     WHERE p.game = ${GAME} AND p.item_id = x.id`;
+  const from = new Map(bank.map((q) => [q.change.item_id, q]));
+  await tx`
+    INSERT INTO harness.label_changes (game, item_id, question_id, question_was, was, now, right_count, answers)
+    SELECT ${GAME}, x.item_id, x.question_id, x.question_was, x.was, x.now, x.right_count, x.answers
+      FROM jsonb_to_recordset(${tx.json(changes.map((c) => ({
+        item_id: c.item_id, question_id: from.get(c.item_id)?.id ?? null, question_was: from.get(c.item_id)?.difficulty ?? null,
+        was: c.difficulty, now: c.to, right_count: c.right, answers: c.answers,
+      })) as never)}::jsonb) AS x(item_id text, question_id uuid, question_was text, was text, now text, right_count int, answers int)`;
+  return run;
+}
+
+/** Puts back what one night changed, where nothing has changed it since. */
+export async function undoLabels(tx: Db, since: Date, until: Date): Promise<number> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+  await tx`
+    UPDATE questions q SET difficulty = c.question_was FROM harness.label_changes c
+     WHERE c.game = ${GAME} AND c.at >= ${since} AND c.at < ${until} AND q.id = c.question_id AND q.difficulty = c.now`;
+  return (await tx`
+    UPDATE room_pool p SET difficulty = c.was FROM harness.label_changes c
+     WHERE c.game = ${GAME} AND c.at >= ${since} AND c.at < ${until} AND p.game = c.game AND p.item_id = c.item_id AND p.difficulty = c.now`).count;
+}
+
+const many = (n: number, one: string, more: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
+export function sayRun(r: LabelRun): string {
+  const looked = `${many(r.looked, 'question', 'questions')} with enough answers`;
+  if (r.tooMany) return `${many(r.easier + r.harder, 'label', 'labels')} of ${looked} would change. That is too many for one night, so nothing was changed.`;
+  return r.changed === 0 ? `${looked}, every label fits.` : `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.`;
+}
+
+/** Whether a run went well this recently. One that failed is tried again at the next round of the clock. */
+const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Array<{ lately: boolean }>>`
+  SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id} AND last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS})) AS lately`)[0]!.lately;
+
+export const labels = {
+  /** Kick Off, now. Null: another server is at it, or it was done already. */
+  async kickOff(again = false): Promise<LabelRun | null> {
+    try {
+      return await sql.begin(async (t) => {
+        const tx = t as unknown as Db;
+        const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${KICKOFF_LABELS})) AS got`;
+        if (!lock?.got || (!again && await ranLately(tx, KICKOFF_LABELS))) return null;
+        const run = await correctKickOff(tx);
+        // Said before the lock goes, so the other server finds it done.
+        await reportMaker(KICKOFF_LABELS, { event: 'end', result: run.tooMany ? 'failed' : 'ok', says: sayRun(run) }, new Date());
+        return run;
+      }) as LabelRun | null;
+    } catch (error) {
+      await reportMaker(KICKOFF_LABELS, { event: 'end', result: 'failed', says: 'It stopped on an error. No label was changed.' }, new Date());
+      throw error;
+    }
+  },
+
+  /**
+   * Tic Tac Toe: the labels its own nightly count suggests, on the boards people have really played. The switch is read
+   * from the database each time: a server that could not read it must not take that as a yes.
+   */
+  async boards(): Promise<number | null> {
+    const [due] = await sql<Array<{ due: boolean }>>`
+      SELECT m.on_switch AND EXISTS (
+               SELECT 1 FROM football_grid_board_difficulty WHERE computed_at > coalesce(m.finished_at, '-infinity')
+             ) AS due
+        FROM harness.makers m WHERE m.id = ${BOARD_LABELS}`;
+    if (!due?.due) return null;
+    const { applied } = await footballGridDifficultyService.applySuggested({ actor: 'nightly', basis: 'measured' });
+    await reportMaker(BOARD_LABELS, { event: 'end', result: 'ok', says: applied === 0 ? 'Every played board has the right label.' : `${many(applied, 'board', 'boards')} got the label players gave it.` }, new Date());
+    return applied;
+  },
+
+  async runDue(now = new Date()): Promise<void> {
+    const hour = (now.getUTCHours() + 4) % 24;
+    if (makerIsOn(KICKOFF_LABELS) && hour >= HOURS.from && hour < HOURS.to) await this.kickOff();
+    await this.boards();
+  },
+};

@@ -68,7 +68,7 @@ describe.skipIf(!url)('what the agents made, from the database', () => {
     await ran('quality-reader', 'quality_read', { input: { items: [], name: 'Moons' }, result: { saved: true, read: 20, doubts: 1 } });
     await ran('quality-reader', 'quality_read', { input: { items: [] }, result: { saved: true } });
     const view = await agentWork.view();
-    expect(view.agents.find((a) => a.agent === 'fact-checker')).toMatchObject({ made: [{ n: 1, word: 'question checked' }], failed: 1, failing: null, model: 'claude-opus-9', standIn: true, now: [{ doing: 'Checking the facts of a question', game: 'ranked' }] });
+    expect(view.agents.find((a) => a.agent === 'fact-checker')).toMatchObject({ made: [{ n: 1, word: 'question checked' }], failed: 1, failing: null, model: 'claude-opus-9', standIn: true, now: [{ doing: 'Checking the facts of a question', game: 'zone-match' }] });
     await ran('fact-checker', 'make', { item, result: { revised: item, issues: 0, duplicate: false } });
     await ran('fact-checker', 'answer_hunt', { input: { hunt: 'h1', step: 'hunt', questions: [{}] }, result: { answers: 7 } });
     await ran('fact-checker', 'answer_hunt', { input: { hunt: 'h1', step: 'check', claims: [{}, {}] }, result: { answers: 2 } });

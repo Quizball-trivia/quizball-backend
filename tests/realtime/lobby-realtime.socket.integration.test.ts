@@ -61,7 +61,7 @@ function nowIso(): string {
 
 function nextLobbyId(): string {
   store.idCounter += 1;
-  return `lobby-${store.idCounter}`;
+  return `00000000-0000-4000-8000-${String(store.idCounter).padStart(12, '0')}`;
 }
 
 function nextInviteId(): string {
@@ -757,6 +757,36 @@ describe('lobby realtime socket integration', () => {
     expect(guestLobbyState?.members).toEqual([
       expect.objectContaining({ userId: 'guest-u', isHost: true }),
     ]);
+  });
+
+  it('a late leave that names its room never takes the player out of the next one', async () => {
+    const host = createSocket('host-u');
+    const player = createSocket('player-u');
+    await host.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const old = [...store.lobbies.values()][0]!;
+    await player.triggerWithAck<LobbyJoinByCodeResult>('lobby:join_by_code', { inviteCode: old.invite_code });
+    await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: old.id });
+    expect(listMembers(old.id).map((member) => member.user_id)).toEqual(['host-u']);
+
+    await player.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const next = [...store.lobbies.values()].find((lobby) => lobby.id !== old.id)!;
+    expect(player.data.lobbyId).toBe(next.id);
+
+    const late = await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: old.id });
+    expect(late).toMatchObject({ ok: true, lobbyId: null, closed: false });
+    expect(player.data.lobbyId).toBe(next.id);
+    expect(listMembers(next.id).map((member) => member.user_id)).toEqual(['player-u']);
+
+    const real = await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: next.id });
+    expect(real).toMatchObject({ ok: true, lobbyId: next.id, closed: true });
+  });
+
+  it('a leave that names its room works on a connection that does not know the room yet', async () => {
+    const player = createSocket('player-u');
+    await player.trigger('lobby:create', { mode: 'friendly', isPublic: false });
+    const room = [...store.lobbies.values()][0]!;
+    player.data.lobbyId = undefined;
+    expect(await player.triggerWithAck<LobbyLeaveResult>('lobby:leave', { lobbyId: room.id })).toMatchObject({ ok: true, lobbyId: room.id, closed: true });
   });
 
   it("detaches every local tab of the leaving user from the lobby room and clears its binding, leaving the other member bound (CodeRabbit on #1033)", async () => {

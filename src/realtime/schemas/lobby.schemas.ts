@@ -52,6 +52,7 @@ export const lobbyJoinByCodeSchema = z.object({
 
 export const lobbyLeaveSchema = z.object({
   correlationId: correlationIdSchema,
+  lobbyId: z.string().uuid().optional(),
 });
 
 export const lobbyRoomOptionsSchema = z.object({

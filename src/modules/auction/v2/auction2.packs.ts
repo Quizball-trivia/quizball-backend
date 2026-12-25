@@ -302,6 +302,39 @@ export function deckQuota(size: number): Record<Auction2DeckBand, number> {
 }
 
 /**
+ * How good the players of one match are, for packs weaker than the scale the bots' prices are written for. In a pack
+ * of one country's players an 80 is a good signing; in All-Stars nobody wants him. `floor` is the player nobody needs
+ * to pay for here, `stretch` how much a rating point counts where the ratings lie close together.
+ */
+export interface Auction2PackLevel { floor: number; stretch: number }
+
+/** The player every manager can have for the minimum price, and the average one signed, in a pack of full strength. */
+export const AUCTION2_REPLACEMENT_RATING = 81;
+export const AUCTION2_EXPECTED_RATING = 86;
+/** At most twice: ratings a point apart are close to a coin toss, in any pack. */
+const LEVEL_MOST_STRETCH = 2;
+
+/**
+ * The level of a match's deck, read from the players its table will end up signing: the best of the deck, as many as
+ * there are slots. Null for a pack of full strength (its ratings are taken as they are) and for a deck too small to tell.
+ */
+export function packLevelOf(deck: Auction2CardPool, slots: number): Auction2PackLevel | null {
+  const ratings = POSITION_GROUPS.flatMap((position) => (deck[position] ?? []).map((card) => card.rating ?? 0)).sort((a, b) => b - a);
+  if (slots <= 0 || ratings.length < slots) return null;
+  const signed = ratings.slice(0, slots);
+  const floor = signed[signed.length - 1] - 1;
+  if (floor >= AUCTION2_REPLACEMENT_RATING) return null;
+  const mean = signed.reduce((sum, rating) => sum + rating, 0) / signed.length;
+  const usual = AUCTION2_EXPECTED_RATING - AUCTION2_REPLACEMENT_RATING;
+  return { floor, stretch: Math.max(1, Math.min(LEVEL_MOST_STRETCH, usual / (mean - floor))) };
+}
+
+/** A rating as it counts in this match: the same number in a pack of full strength, higher in a weaker one. */
+export function ratingInPack(rating: number, level: Auction2PackLevel | null | undefined): number {
+  return level ? AUCTION2_REPLACEMENT_RATING + (rating - level.floor) * level.stretch : rating;
+}
+
+/**
  * The most often one card may come up: in about this share of the matches of its pack. A band a pack is thin in at a
  * position (two superstar defenders, one superstar keeper) would otherwise put the same faces up in every match.
  * So a band deals at most this share of the cards the pack has there, and what it cannot deal is owed to the band below.

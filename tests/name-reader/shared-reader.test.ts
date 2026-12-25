@@ -20,7 +20,7 @@ const MEN = [
   man('gusto', 'Gustavik Orlen', 90, ['Gustavik']), man('gusto2', 'Gustavik Prell', 21), man('sarkand', 'Sarkandor', 40), man('nadek', 'Ivo Nadek', 39), man('lon', 'Zed Amari Lon', 60), man('rilon', 'Ama Rilon', 11),
   man('dorin', 'Dorin Velmar', 28), man('jordan', 'Jordan Velmar', 46), man('selka', 'Branko Selkarov', 47), man('selko', 'Brusto Selkarov', 13), man('lesser', 'Ivo Prandtl', 15),
   man('zandro', 'Zandro Kelmar', 50), man('zandro2', 'Zandro', 4, ['Zandro Kelmar']), man('zandro3', 'Zandro Pellix', 100),
-  man('develk', 'Tomas de Velk', 80), man('develk2', 'Ruben de Velk', 12, ['დე ველკ']), man('dorin2', 'Dorin van der Zelmar', 28), man('jordan2', 'Jordan van der Zelmar', 46),
+  man('orlan', 'Tavo Orlanski', 60), man('selb', 'Miko Selbrand', 50, ['Miko Selbrand Orlanski']), man('tervin', 'Aldo Tervin', 12), man('tarvin', 'Rado Tarvin', 67), man('xhav', 'Tomas Xhavolli', 50), man('xhav2', 'Olo Xhavolli', 45, ['ოლო ჯავოლი']), man('develk', 'Tomas de Velk', 80), man('develk2', 'Ruben de Velk', 12, ['დე ველკ']), man('varnok', 'Pir Varnok', 12), man('dorin2', 'Dorin van der Zelmar', 28), man('jordan2', 'Jordan van der Zelmar', 46),
 ];
 const UNIVERSE = buildUniverse('shared', MEN);
 const RUSSIAN = buildRussianIndex('ru-1', [man('varnik', 'Томас Варник', 80), man('varnak', 'Оло Варнак', 60)]);
@@ -65,6 +65,41 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     for (const text of ['Varnak', 'Olo Varnak', 'Варнак', 'ვარნაკ', 'olovarnak']) expect(right(text, 'varnik'), text).toBe(false);
     expect(right('Vollen', 'fullen')).toBe(false);
     expect(right('Quellbrock', 'quell')).toBe(false);
+  });
+
+  it('a mother’s surname is not his when somebody known is called that', () => {
+    const accepted = ['Miko Selbrand', 'Miko Selbrand Orlanski'];
+    for (const text of ['Orlanski', 'ორლანსკი', 'Orlansky']) expect(namesFootballer(text, accepted, NAMES), text).toBe(false);
+    for (const text of ['Selbrand', 'სელბრანდი', 'Selbrant', 'Miko Selbrand Orlansky']) expect(namesFootballer(text, accepted, NAMES), text).toBe(true);
+    expect(right('Orlansky', 'orlan')).toBe(true);
+    // Another spelling of his own surname is his, though a namesake is written so.
+    expect(namesFootballer('Varnok', ['Tomas Varnik', 'Tomas Varnok'], NAMES)).toBe(true);
+    expect(namesFootballer('Varnak', ['Tomas Varnik', 'Tomas Varnak'], NAMES)).toBe(false);
+    // Nor is the surname they share, written in letters that sound unlike it, only the namesake's.
+    expect(namesFootballer('ჯავოლი', ['Tomas Xhavolli', 'ტომას ჯავოლი'], NAMES)).toBe(true);
+  });
+
+  it('a letter alone before his surname is one of his', () => {
+    for (const text of ['T. Varnik', 'T Varnyk', 'TVarnyk', 'Varnyk T', 'Varnik q', 'VArnyk']) expect(right(text, 'varnik'), text).toBe(true);
+    for (const text of ['J. Varnik', 'J Varnyk', 'JVarnik']) expect(right(text, 'varnik'), text).toBe(false);
+    // A list that gives his surname only: the release knows the rest, else any letter will do.
+    const listed = (names: string[], pid?: string) => nameList([{ names, ...(pid ? { pid } : {}) }], { people: true });
+    for (const text of ['T. Varnik', 'T Varnik', 'TVarnik']) for (const list of [listed(['Varnik'], 'varnik'), listed(['Varnik'])]) expect(readName(list, text, NAMES), text).toMatchObject({ kind: 'one' });
+    expect(readName(listed(['Varnik'], 'varnik'), 'J. Varnik', NAMES).kind).not.toBe('one');
+    expect(readName(listed(['Unlistov']), 'J. Unlistov', NAMES)).toMatchObject({ kind: 'one' });
+    const junior = nameList([{ names: ['Unlistov'], aliases: ['Unlistov Junior'] }], { people: true });
+    expect(readName(junior, 'P. Unlistov', NAMES)).toMatchObject({ kind: 'one' });
+    // A finger on the wrong key is one in capitals too.
+    for (const text of ['darnik', 'DArnik', 'DARNIK']) expect(right(text, 'varnik'), text).toBe(true);
+    // A club's capitals are no initial.
+    expect(readName(nameList([{ names: ['AC Melvan'] }], { people: false }), 'ACmelven', NAMES)).toMatchObject({ kind: 'one' });
+  });
+
+  it('a slip as near to a man everybody knows is not a little-known one’s', () => {
+    expect(right('Tarvin', 'tervin')).toBe(false);
+    expect(right('Turvin', 'tervin')).toBe(false);
+    expect(right('Turvin', 'tarvin')).toBe(true);
+    expect(right('Aldo Tervinn', 'tervin')).toBe(true);
   });
 
   it('a one-word name does not take a longer man’s, nor a surname his namesake’s first name', () => {
@@ -166,6 +201,21 @@ describe('the games read with it', () => {
       for (const [text, taken] of texts) if (text !== 'Varnak') expect(people.find(text), text).toBe(taken ? 1 : null);
       expect(people.find('Varnak')).toBe(0);
       expect(buildMatcher(answers as never, false).find('zoltinho')).toBeNull();
+      expect(people.read('zoltinho')).toBe(1);
+      expect(people.exact('zoltinho')).toBeNull();
+      expect(buildMatcher(answers as never, false).read('Zoltik Kvernatskel')).toBeNull();
+    } finally { installFootballerNames(null); }
+  });
+
+  it('Sky Shot reads no word a stored spelling adds to a name, nor another known man’s name as a slip', () => {
+    installFootballerNames(NAMES);
+    try {
+      const people = buildMatcher([
+        { name: { en: 'Tomas Varnik' }, alt: ['Tomas Varnik Rovers', 'TV'], tier: 1 }, { name: { en: 'Olo Varnat' }, alt: [], tier: 2 },
+      ] as never, true);
+      for (const text of ['Rovers', 'tivi', 'Varnak', 'Olo Varnak']) expect(people.find(text), text).toBeNull();
+      expect(people.find('Tomas Varnik Rovers')).toBe(0);
+      expect(people.find('Varnyk')).toBe(0);
     } finally { installFootballerNames(null); }
   });
 });

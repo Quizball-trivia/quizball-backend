@@ -517,12 +517,15 @@ export function seasonRoadReturnUrl(base: string): string {
   return url.toString();
 }
 
-/** An Auction pack is paid in its own tab, opened from the room: it returns to the page that opens the pack. */
-function returnUrlFor(kind: RealMoneyQuote['kind'], base: string): string {
+/**
+ * Where Stripe sends the buyer back: the page that opens what was bought, whatever path STRIPE_SUCCESS_URL /
+ * STRIPE_CANCEL_URL name (staging's is the profile, which opens nothing). An Auction pack is paid in its own tab, opened
+ * from the room; everything else is opened by the store.
+ */
+export function returnUrlFor(kind: RealMoneyQuote['kind'], base: string): string {
   if (kind === 'season_pass') return seasonRoadReturnUrl(base);
-  if (kind !== 'auction_pack') return base;
   const url = new URL(base);
-  url.pathname = '/auction-packs/done';
+  url.pathname = kind === 'auction_pack' ? '/auction-packs/done' : '/store';
   return url.toString();
 }
 

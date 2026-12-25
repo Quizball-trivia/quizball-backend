@@ -23,6 +23,12 @@ export interface MadeView {
   at: string;
   day: string;
   counts: Record<'all' | MadeState, number>;
+  /** What is at each step this minute, whatever day it was written. */
+  line: Record<StepKey, number>;
+  /** The day's questions that went out, by the checker that threw them out. `rule`: by our own program. */
+  out: Array<{ by: 'facts' | 'quality' | 'languages' | 'rule'; n: number }>;
+  /** The last two weeks, newest first. */
+  days: Array<{ day: string; n: number; live: number; out: number }>;
   games: Array<{ key: string; name: string; n: number; live: number }>;
   total: number;
   page: number;
@@ -171,6 +177,41 @@ async function skyItems(ids: string[]): Promise<Map<string, Pick<MadeItem, 'shel
   }));
 }
 
+const turnOf = (turns: Readonly<Record<string, StepKey[]>>, stage: string): StepKey => turns[stage]?.[0] ?? 'write';
+/** Pure: how many are at each step. A question waits for its facts and its quality at once: it is counted at the first. */
+export function lineOf(rows: ReadonlyArray<{ source: string; stage: string; n: number }>): Record<StepKey, number> {
+  const line = Object.fromEntries(STEPS.map((k) => [k, 0])) as Record<StepKey, number>;
+  for (const r of rows) line[turnOf(r.source === 'bank' ? BANK_TURN : ROUND_TURN, r.stage)] += r.n;
+  return line;
+}
+const WEEKS_DAYS = 14;
+/** What does not change with the filters of the list: asked once for all of them. */
+const frameCache = ttlCache<string, Pick<MadeView, 'line' | 'out' | 'days'>>(20_000);
+const frameOf = (day: string) => frameCache.get(day, async () => {
+  const { from, to } = bounds(day);
+  const since = new Date(bounds(dayInGeorgia(new Date())).from.getTime() - (WEEKS_DAYS - 1) * DAY_MS);
+  const [line, out, days] = await boundedAll([
+    () => sql<Array<{ source: string; stage: string; n: number }>>`
+      SELECT 'bank' AS source, stage, count(*)::int AS n FROM harness.items WHERE stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
+      UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2`,
+    // A question can be turned down by two at once: the first one counts.
+    () => sql<Array<{ by: string | null; n: number }>>`
+      SELECT v.kind AS by, count(*)::int AS n FROM harness.items i
+        LEFT JOIN LATERAL (SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass' ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
+       WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1`,
+    () => sql<MadeView['days']>`
+      SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (
+        SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*) AS n, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out
+          FROM harness.items WHERE created_at >= ${since} GROUP BY 1
+        UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'used'), count(*) FILTER (WHERE status = 'dropped') FROM harness.day_rounds WHERE created_at >= ${since} GROUP BY 1
+        UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'added'), count(*) FILTER (WHERE status = 'turned_down') FROM harness.content_write_items WHERE created_at >= ${since} GROUP BY 1
+        UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'ready'), count(*) FILTER (WHERE status = 'dropped') FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${since} GROUP BY 1
+      ) d GROUP BY 1 ORDER BY 1 DESC`,
+  ], 2);
+  const by = { fact: 'facts', quality: 'quality', locale: 'languages' } as const;
+  return { line: lineOf(line), out: out.map((o) => ({ by: by[o.by as keyof typeof by] ?? ('rule' as const), n: o.n })).sort((a, b) => b.n - a.n), days: [...days] };
+});
+
 interface Names { agent: (slug: string) => string; model: (job: string) => string }
 const AT_WORK = ['question-maker', 'fact-checker', 'quality-judge', 'localizer', 'locale-checker', 'day-builder'];
 
@@ -194,10 +235,11 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
   const gameIs = query.game ? sql`AND game = ANY(${[query.game, query.game.replace(/-/g, '_')]}::text[])` : sql``;
-  const [counted, listed, agents] = await boundedAll([
+  const [counted, listed, agents, frame] = await boundedAll([
     () => sql<Array<{ game: string; state: MadeState; n: number }>>`SELECT game, state, count(*)::int AS n FROM (${listOf(from, to)}) l GROUP BY 1, 2`,
     () => sql<Listed[]>`SELECT source, id, game, state, at FROM (${listOf(from, to)}) l WHERE true ${query.state ? sql`AND state = ${query.state}` : sql``} ${gameIs} ORDER BY at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${query.page * SHELF_PAGE}`,
     agentsNow,
+    () => frameOf(query.day),
   ], 2);
   const ids = (source: Source) => listed.filter((l) => l.source === source).map((l) => l.id);
   const { jobs, models } = await jobsOn(ids('bank'), ids('round'), from);
@@ -220,7 +262,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
     counts.all += c.n;
   }
   return {
-    at: new Date().toISOString(), day: query.day, counts, page: query.page, total: query.state ? counts[query.state] : counts.all,
+    at: new Date().toISOString(), day: query.day, counts, ...frame, page: query.page, total: query.state ? counts[query.state] : counts.all,
     games: [...byGame].map(([k, v]) => ({ key: k, name: gameName(k), ...v })).sort((a, b) => b.n - a.n),
     items: listed.flatMap((l) => { const x = found[l.source].get(l.id); return x ? [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(key(l.game)), inKickOff: l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id)), state: l.state, at: l.at.toISOString(), ...x }] : []; }),
   };
@@ -242,5 +284,5 @@ export const madeToday = {
     }
     return { ...view, items: view.items.map((i) => ({ ...i, item: marked.get(i.id) ?? i.item })) };
   },
-  clearCache: (): void => cache.clear(),
+  clearCache: (): void => { cache.clear(); frameCache.clear(); },
 };

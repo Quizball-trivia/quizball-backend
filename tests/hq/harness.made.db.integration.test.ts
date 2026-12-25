@@ -39,6 +39,7 @@ describe.skipIf(!url)('what the agents wrote on a day, from the database', () =>
     const view = await madeToday.view({ page: 0 }, null, NOON);
     expect(view).toMatchObject({ day: '2027-03-04', total: 4, counts: { all: 4, moving: 2, live: 1, out: 1, person: 0 }, games: [{ key: 'ranked', n: 3, live: 1 }, { key: 'pistas', n: 1, live: 0 }] });
     expect(view.items.map((i) => i.item.title)).toEqual(['Which moon is blue?', 'Which moon is green?', 'Which moon is red?', 'Ollo Brindle']);
+    expect([view.line, view.out]).toEqual([{ write: 0, facts: 2, quality: 0, languages: 0, game: 0 }, [{ by: 'rule', n: 1 }]]);
     expect(view.items[0]!.steps[1]).toMatchObject({ state: 'now', who: 'Fact Checker' });
     const out = await madeToday.view({ page: 0, state: 'out' }, null, NOON);
     expect([out.total, out.items.length, out.counts.all]).toEqual([1, 1, 4]);

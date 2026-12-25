@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(vi.fn(), { json: (v: unknown) => v }) }));
-const { dayInGeorgia, madeQuerySchema, stepsOf } = await import('../../src/modules/harness/harness.made.js');
+const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf } = await import('../../src/modules/harness/harness.made.js');
 type Track = Parameters<typeof stepsOf>[0];
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 25, 8, minutes));
@@ -47,6 +47,13 @@ describe('the steps of a question', () => {
 
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
+  });
+});
+
+describe('what is at each step now', () => {
+  it('puts questions and puzzles at the step whose turn it is', () => {
+    expect(lineOf([{ source: 'bank', stage: 'draft', n: 3 }, { source: 'bank', stage: 'validated', n: 5 }, { source: 'round', stage: 'written', n: 2 }, { source: 'bank', stage: 'verified', n: 1 }, { source: 'round', stage: 'localized', n: 4 }, { source: 'bank', stage: 'approved', n: 6 }]))
+      .toEqual({ write: 3, facts: 7, quality: 0, languages: 5, game: 6 });
   });
 });
 

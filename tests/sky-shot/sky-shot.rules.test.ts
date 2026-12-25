@@ -32,6 +32,15 @@ describe('sky shot matching', () => {
     expect(matcher.find('Unknown Town')).toBeNull();
   });
 
+  it('takes a club typed with FC for that club, and no person', () => {
+    const m = buildMatcher([A('a', 'Mossford', 0), A('b', 'FC Tarn', 1), A('c', 'Mossford FC Reserves', 2)], false);
+    expect(['Mossford FC', 'fc mossford', 'Mossford F.C.', 'ФК Mossford'].map((t) => m.find(t))).toEqual([0, 0, 0, 0]);
+    expect(m.find('FC Tarn')).toBe(1);
+    // Another club than Mossford, perhaps; and the two letters alone are nobody.
+    expect(['AFC Mossford', 'Mossford SC', 'FC', 'Vale FC'].map((t) => m.find(t))).toEqual([null, null, null, null]);
+    expect(buildMatcher([A('a', 'Teo Brindle', 0)], true).find('Teo Brindle FC')).toBeNull();
+  });
+
   it('forgives a typo in a long answer and none in a short one', () => {
     expect(matcher.find('Dunmar Athletik')).toBe(4);
     expect(matcher.find('Ostro')).toBe(2);

@@ -57,6 +57,10 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
+  'answer_tester.on': z.boolean(),
+  'answer_tester.add': z.boolean(),
+  'answer_tester.add_per_day': z.number().int().min(0).max(500),
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),

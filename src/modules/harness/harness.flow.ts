@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -110,6 +110,11 @@ export const MAKERS: readonly MakerDef[] = [
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
   { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe and Squad Spin, once our records prove them.', steps: [] },
+  {
+    key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
+    switches: ['answer_tester.on'],
+    steps: [{ kinds: ['answer_hunt'], name: 'Answer and check', agent: 'answer-tester', with: ['answer-tester-check'] }],
+  },
 ];
 
 export const STORES: ReadonlyArray<Named<FlowStore>> = [
@@ -139,6 +144,8 @@ const madeDay = (game: string, from: FlowInput, ...before: FlowInput[]): GameRou
   return { store: 'calendar', routes: [{ maker: 'draw', reads: [from], when: store }, { maker: 'hand', reads: before, unless: store }] };
 };
 const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes });
+/** A game whose lists the Answer Tester may add to (harness.answer-adds.ts), once that is switched on. */
+const tested = (g: GameRoutes): GameRoutes => ({ ...g, routes: [...g.routes, { maker: 'tester', reads: ['pages', 'memory'], when: 'answer_tester.add' }] });
 
 /** Who makes each game's content, and from what. A test holds this list to the games HQ lists. */
 export const ROUTES: Readonly<Record<string, GameRoutes>> = {
@@ -149,9 +156,9 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'free-kicks': BANK,
   'weekend-league': BANK,
   'partner-games': { store: 'bank', routes: [{ maker: 'hand', reads: ['own'] }] },
-  'daily-challenges': { store: 'bank', routes: [{ maker: 'oldline', reads: ['memory'] }] },
+  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'oldline', reads: ['memory'] }] }),
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
-  'sky-shot': day('longshot', 'pages', 'memory'),
+  'sky-shot': tested(day('longshot', 'pages', 'memory')),
   pistas: day('days', 'pages'),
   ultimo: day('days', 'pages'),
   draft: day('draw', 'matchdata'),
@@ -164,7 +171,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   darts501: day('hand', 'matchdata'),
   conexiones: madeDay('conexiones', 'answers', 'answers', 'matchdata'),
   'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
-  'shared-player': madeDay('shared-player', 'answers', 'answers', 'matchdata'),
+  'shared-player': tested(madeDay('shared-player', 'answers', 'answers', 'matchdata')),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),

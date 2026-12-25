@@ -7,17 +7,20 @@ const keyOf = (lobbyId: string) => `lobby:kicked:${lobbyId}`;
 /** Without Redis (a single local server), like the room locks. */
 const local = new Map<string, Set<string>>();
 
-/** Players the host removed from a room. They cannot come back to it by its code, its link or a rematch. */
-export async function markKicked(lobbyId: string, userId: string): Promise<void> {
+/** Players the host removed from a room. They cannot come back to it by its code, its link or a rematch.
+ * True when this call is the one that barred the player: only that caller may undo it. */
+export async function markKicked(lobbyId: string, userId: string): Promise<boolean> {
   const redis = getRedisClient();
   if (redis?.isOpen) {
-    await redis.multi().sAdd(keyOf(lobbyId), userId).expire(keyOf(lobbyId), KICK_TTL_SEC).exec();
-    return;
+    const [added] = await redis.multi().sAdd(keyOf(lobbyId), userId).expire(keyOf(lobbyId), KICK_TTL_SEC).exec();
+    return Number(added) === 1;
   }
   const kicked = local.get(lobbyId) ?? new Set<string>();
+  const added = !kicked.has(userId);
   kicked.add(userId);
   local.set(lobbyId, kicked);
   if (local.size > 1_000) local.delete(local.keys().next().value!);
+  return added;
 }
 
 /** The removal did not happen, or the host invited the player again. */

@@ -318,6 +318,7 @@ vi.mock('../../src/modules/friends/friends.repo.js', () => ({
 
 vi.mock('../../src/modules/lobbies/lobby-challenge-invitations.repo.js', () => ({
   lobbyChallengeInvitationsRepo: {
+    cancelPendingToLobby: vi.fn(async () => []),
     create: vi.fn(async (data: {
       lobbyId: string;
       fromUserId: string;
@@ -495,7 +496,7 @@ vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({
       return lobby;
     }),
 
-    removeMemberAsHost: vi.fn(async (lobbyId: string, hostUserId: string, targetUserId: string) => {
+    removeMemberAsHost: vi.fn(async (lobbyId: string, hostUserId: string, targetUserId: string, _newInviteCode: string) => {
       const lobby = store.lobbies.get(lobbyId);
       if (!lobby || lobby.status !== 'waiting') return 'not_waiting';
       if (lobby.host_user_id !== hostUserId) return 'not_host';
@@ -1175,8 +1176,32 @@ describe('lobby realtime socket integration', () => {
       await vi.waitFor(() => expect(lastEmittedPayload(other, 'lobby:state')).toMatchObject({ members: [{ userId: HOST }, { userId: OTHER }] }));
       expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: false, code: 'LOBBY_KICKED', retryable: false });
       expect(seated(lobby.id)).toEqual([HOST, OTHER]);
-      // Only from this room.
+      // Removed again (the host's other tab): refused, and it does not let the player back in.
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toMatchObject({ ok: false, code: 'NOT_MEMBER' });
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: false, code: 'LOBBY_KICKED' });
+      // Only from this room; and trying the old link does not cost the player their own.
       expect(await guest.triggerWithAck('lobby:create', { mode: 'friendly', isPublic: false })).toMatchObject({ ok: true });
+      const own = guest.data.lobbyId!;
+      expect(own).not.toBe(lobby.id);
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: false, code: 'LOBBY_KICKED' });
+      expect(seated(own)).toEqual([GUEST]);
+    });
+
+    it('a removal that fails halfway bars only a player who really lost the seat', async () => {
+      const { host, guest, code, lobby } = await roomOfThree();
+      const { lobbiesRepo } = await import('../../src/modules/lobbies/lobbies.repo.js');
+      const remove = vi.mocked(lobbiesRepo.removeMemberAsHost);
+      remove.mockRejectedValueOnce(new Error('connection lost'));
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toMatchObject({ ok: false, code: 'KICK_FAILED' });
+      await guest.triggerWithAck('lobby:leave', {});
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: true });
+      // Saved, but the answer was lost.
+      remove.mockImplementationOnce(async () => {
+        store.members.set(lobby.id, listMembers(lobby.id).filter((member) => member.user_id !== GUEST));
+        throw new Error('connection lost');
+      });
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toMatchObject({ ok: false, code: 'KICK_FAILED' });
+      expect(await guest.triggerWithAck('lobby:join_by_code', { inviteCode: code })).toMatchObject({ ok: false, code: 'LOBBY_KICKED' });
     });
 
     it('only the host, only someone else who is in the room, only before the start', async () => {

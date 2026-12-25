@@ -136,6 +136,7 @@ async function createOrJoinFriendlyRematchLobby(
   }
 
   let rematchLobbyId = await getWaitingRematchLobbyId(matchId);
+  if (rematchLobbyId && await wasKicked(rematchLobbyId, userId)) return null;
   const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
     ...(rematchLobbyId ? { keepWaitingLobbyId: rematchLobbyId } : {}),
   });

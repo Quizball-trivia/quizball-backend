@@ -78,6 +78,16 @@ export const lobbyChallengeInvitationsRepo = {
     return row;
   },
 
+  /** The invitations to one room still waiting for this player's answer; returns those it called off. */
+  async cancelPendingToLobby(lobbyId: string, toUserId: string): Promise<LobbyChallengeInvitationRow[]> {
+    return sql<LobbyChallengeInvitationRow[]>`
+      UPDATE lobby_challenge_invitations
+      SET status = 'canceled', updated_at = NOW()
+      WHERE lobby_id = ${lobbyId} AND to_user_id = ${toUserId} AND status = 'pending'
+      RETURNING *
+    `;
+  },
+
   async getById(id: string): Promise<LobbyChallengeInvitationRow | null> {
     const [row] = await sql<LobbyChallengeInvitationRow[]>`
       SELECT *

@@ -1,7 +1,8 @@
 import { logger } from '../../core/logger.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
+import { lobbyChallengeInvitationsRepo } from '../../modules/lobbies/lobby-challenge-invitations.repo.js';
 import { clearKicked, markKicked } from '../lobby-kicks.js';
-import { emitLobbyStateSettled, syncFriendlyLobbyModeForMemberCountLocked } from '../lobby-utils.js';
+import { emitLobbyStateSettled, generateInviteCode, syncFriendlyLobbyModeForMemberCountLocked } from '../lobby-utils.js';
 import { releaseLock } from '../locks.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type { LobbyKickResult } from '../socket.types.js';
@@ -20,6 +21,11 @@ const REFUSED: Record<'not_member' | 'not_host' | 'not_waiting', Failure> = {
   not_host: fail('NOT_HOST', 'Only the host can remove a player'),
   not_waiting: fail('LOBBY_NOT_WAITING', 'Players can be removed only before the match starts'),
 };
+
+async function clearKickedIfSeated(lobbyId: string, userId: string): Promise<void> {
+  const members = await lobbiesRepo.listMembersWithUser(lobbyId);
+  if (members.some((member) => member.user_id === userId)) await clearKicked(lobbyId, userId);
+}
 
 /**
  * The host of a waiting friend room removes another member. The player cannot come back to this room by its code or
@@ -43,17 +49,19 @@ export async function kickLobbyMember(io: QuizballServer, socket: QuizballSocket
     if (lobby.status !== 'waiting') return REFUSED.not_waiting;
 
     // Barred first: the player's page asks for the room again the moment it loses its seat.
-    await markKicked(lobbyId, targetId);
+    const barred = await markKicked(lobbyId, targetId);
     let outcome: Awaited<ReturnType<typeof lobbiesRepo.removeMemberAsHost>>;
     try {
-      outcome = await lobbiesRepo.removeMemberAsHost(lobbyId, hostId, targetId);
+      outcome = await lobbiesRepo.removeMemberAsHost(lobbyId, hostId, targetId, generateInviteCode(6));
     } catch (error) {
-      await clearKicked(lobbyId, targetId).catch(() => undefined);
+      // The removal may have been saved and only its answer lost: undone only for someone seen still in their seat.
+      if (barred) await clearKickedIfSeated(lobbyId, targetId).catch(() => undefined);
       throw error;
     }
     if (outcome !== 'removed') {
-      // Someone who left on their own is not barred by a removal that did not happen.
-      await clearKicked(lobbyId, targetId);
+      // Someone who left on their own is not barred by a removal that did not happen. Someone already removed (a second
+      // tab, a repeated press) stays barred.
+      if (barred) await clearKicked(lobbyId, targetId);
       return REFUSED[outcome];
     }
     logger.info({ lobbyId, hostId, targetId }, 'Lobby member removed by the host');
@@ -64,6 +72,12 @@ export async function kickLobbyMember(io: QuizballServer, socket: QuizballSocket
       io.to(`user:${targetId}`).emit('lobby:kicked', { lobbyId });
       await removeUserFromLobbySockets(io, lobbyId, targetId);
       await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
+      // An invitation they never answered (they came in by link) would block the next one.
+      for (const invite of await lobbyChallengeInvitationsRepo.cancelPendingToLobby(lobbyId, targetId)) {
+        io.to([`user:${targetId}`, `user:${invite.from_user_id}`]).emit('lobby:challenge_status', {
+          invitationId: invite.id, status: 'canceled', toUserId: targetId, lobbyId,
+        });
+      }
     } catch (error) {
       logger.warn({ err: error, lobbyId, targetId }, 'Lobby kick: room clean-up failed');
     }

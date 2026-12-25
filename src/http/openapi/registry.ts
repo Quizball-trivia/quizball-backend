@@ -55,6 +55,7 @@ import { registerUsersOpenApi } from '../../modules/users/users.openapi.js';
 import { registerNotificationsOpenApi } from '../../modules/notifications/notifications.openapi.js';
 import { registerWeekendLeagueOpenApi } from '../../modules/weekend-league/weekend-league.openapi.js';
 import { registerAnnouncementsOpenApi } from '../../modules/announcements/announcements.openapi.js';
+import { registerAdsOpenApi } from '../../modules/ads/ads.openapi.js';
 import { registerFeedbackOpenApi } from '../../modules/feedback/feedback.openapi.js';
 import { registerAuctionOpenApi } from '../../modules/auction/auction.openapi.js';
 import { registerPlayerClueCardsOpenApi } from '../../modules/auction/player-clue-cards.openapi.js';
@@ -102,6 +103,7 @@ registerAuctionOpenApi(registry);
 registerPlayerClueCardsOpenApi(registry);
 registerAuctionPipelineOpenApi(registry);
 registerFootballGridOpenApi(registry);
+registerAdsOpenApi(registry);
 
 function buildOpenApiServers(): Array<{ url: string; description: string }> {
   const servers: Array<{ url: string; description: string }> = [];

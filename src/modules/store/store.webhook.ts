@@ -4,6 +4,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { storeService } from './store.service.js';
 import { realMoneyService } from './real-money.service.js';
+import { adsBilling, ADS_TOPUP_KIND } from '../ads/ads.billing.js';
 
 function getSignatureHeader(header: string | string[] | undefined): string | null {
   if (typeof header === 'string') return header;
@@ -52,6 +53,20 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
       const checkoutId = event.type.startsWith('checkout.session.')
         ? (event.data.object as Stripe.Checkout.Session).id
         : null;
+
+      // QuizBall Ads top-ups share this endpoint. A Checkout session marked kind=ads_topup belongs to the ads module
+      // and never reaches the player-purchase code below; every other event is handled exactly as before.
+      if (checkoutId && (event.data.object as Stripe.Checkout.Session).metadata?.kind === ADS_TOPUP_KIND) {
+        try {
+          await adsBilling.handleStripeEvent(event, event.data.object as Stripe.Checkout.Session);
+        } catch (error) {
+          logger.error({ err: error, eventId: event.id, eventType: event.type, checkoutId }, 'Ads top-up webhook processing failed');
+          res.status(500).json({ code: 'WEBHOOK_PROCESSING_FAILED' });
+          return;
+        }
+        res.status(200).json({ received: true });
+        return;
+      }
 
       await storeService.logWebhookReceived({
         stripeCheckoutId: checkoutId,

@@ -26,8 +26,11 @@ export const transfersReportSchema = z.object({
   last: z.boolean(),
   moves: z.array(z.object({
     id, name, from: z.string().trim().max(120).default(''), to: name, league: league.nullable(), kind: z.enum(['move', 'loan']), day: z.string().date().nullable(),
-    games: z.number().int().min(0).max(200), state, lacks: z.array(z.string().trim().min(1).max(120)).max(12).default([]),
+    /** Year of birth: tells the readers of the Transfer Scout which of two men with one name is meant. */
+    born: z.number().int().min(1950).max(2030).nullable().default(null), games: z.number().int().min(0).max(200), state, lacks: z.array(z.string().trim().min(1).max(120)).max(12).default([]),
   }).strict()).min(1).max(500).refine(once((m) => m.id), 'A move is sent twice'),
+  /** What became of the Transfer Scout's news: the line of this season that is his, or why it is nobody's. */
+  news: z.array(z.object({ news: z.string().uuid(), id: id.optional(), why: z.string().trim().max(200).optional() }).strict()).max(3000).default([]),
 }).strict();
 export type TransfersReport = z.infer<typeof transfersReportSchema>;
 export const transfersQuerySchema = z.object({ league: league.optional(), state: state.optional(), q: z.string().trim().min(2).max(60).optional() });
@@ -59,11 +62,11 @@ export const transfers = {
       const tx = t as unknown as typeof sql;
       // An older report that arrives late changes nothing.
       const written = await tx<Array<{ id: string }>>`
-        INSERT INTO harness.transfers AS f (season, id, name, from_club, to_club, league, kind, day, games, state, lacks, counted_at, sent_at)
-        SELECT ${report.season}, m.id, m.name, m."from", m."to", m.league, m.kind, m.day, m.games, m.state, m.lacks, CASE WHEN m.state = 'counted' THEN now() END, ${report.sentAt}::timestamptz
-          FROM jsonb_to_recordset(${tx.json(report.moves as never)}) AS m(id text, name text, "from" text, "to" text, league text, kind text, day date, games int, state text, lacks text[])
+        INSERT INTO harness.transfers AS f (season, id, name, from_club, to_club, league, kind, day, born, games, state, lacks, counted_at, sent_at)
+        SELECT ${report.season}, m.id, m.name, m."from", m."to", m.league, m.kind, m.day, m.born, m.games, m.state, m.lacks, CASE WHEN m.state = 'counted' THEN now() END, ${report.sentAt}::timestamptz
+          FROM jsonb_to_recordset(${tx.json(report.moves as never)}) AS m(id text, name text, "from" text, "to" text, league text, kind text, day date, born int, games int, state text, lacks text[])
         ON CONFLICT (season, id) DO UPDATE SET name = excluded.name, from_club = excluded.from_club, to_club = excluded.to_club, league = excluded.league, kind = excluded.kind,
-          day = excluded.day, games = excluded.games, state = excluded.state, lacks = excluded.lacks, sent_at = excluded.sent_at,
+          day = excluded.day, born = excluded.born, games = excluded.games, state = excluded.state, lacks = excluded.lacks, sent_at = excluded.sent_at,
           counted_at = CASE WHEN excluded.state = 'counted' THEN coalesce(f.counted_at, now()) END
         WHERE f.sent_at <= excluded.sent_at RETURNING id`;
       const gone = report.last ? await tx<Array<{ id: string }>>`DELETE FROM harness.transfers WHERE season = ${report.season} AND sent_at < ${report.sentAt}::timestamptz RETURNING id` : [];

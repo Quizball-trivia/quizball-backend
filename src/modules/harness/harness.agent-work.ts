@@ -92,10 +92,10 @@ async function work(now: Date): Promise<AgentsWork> {
     () => endedCache.get('day', lastDay),
     // A job whose lease ran out has no worker any more, whatever its row says.
     () => sql<NowRow[]>`
-      SELECT j.id, j.agent_slug AS agent, j.kind, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS since, coalesce(j.input ->> 'step', j.input ->> 'line') AS line,
+      SELECT j.id, j.agent_slug AS agent, j.kind, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS since, coalesce(j.input ->> 'step', j.input ->> 'line', j.input ->> 'beat') AS line,
              coalesce(d.subject, c.name ->> 'en', j.input -> 'category' -> 'name' ->> 'en', CASE WHEN j.kind = 'quality_read' THEN j.input ->> 'name' END) AS about,
              coalesce(b.difficulty, i.difficulty) AS level, j.item_id IS NOT NULL AS again,
-             CASE WHEN j.kind = 'make' THEN b.count ELSE (SELECT jsonb_array_length(l) FROM unnest(ARRAY[j.input -> 'questions', j.input -> 'items', j.input -> 'indexes']) l WHERE jsonb_typeof(l) = 'array' LIMIT 1) END AS n
+             CASE WHEN j.kind = 'make' THEN b.count ELSE (SELECT jsonb_array_length(l) FROM unnest(ARRAY[j.input -> 'questions', j.input -> 'items', j.input -> 'indexes', j.input -> 'moves']) l WHERE jsonb_typeof(l) = 'array' LIMIT 1) END AS n
         FROM harness.jobs j LEFT JOIN harness.items i ON i.id = j.item_id LEFT JOIN harness.briefs b ON b.id = j.brief_id
         LEFT JOIN categories c ON c.id = coalesce(i.category_id, b.category_id) LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
        WHERE j.status = 'running' AND j.lease_until > now() AND j.kind = ANY(${WORK_KINDS}) ORDER BY j.started_at DESC LIMIT 40`,
@@ -163,6 +163,7 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
     async () => { const g = jobs.filter((j) => j.kind.startsWith('goal_')).map((j) => text(j, 'board')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.goals = await read(g, () => sql<Found['goals']>`
       SELECT b.id, b.goal_id, b.state, b.said, b.reason, b.rounds, b.decided_by, b.updated_at, b.job_id, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options
         FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ANY(${g}::uuid[])`); },
+    async () => { const t = [...of('transfer_news'), ...of('transfer_played')].map((j) => j.id); found.transfers = await read(t, () => sql<Found['transfers']>`SELECT job_id, result -> 'moves' AS moves, result -> 'men' AS men FROM harness.transfer_rounds WHERE job_id = ANY(${t}::uuid[])`); },
     async () => { const r = of('day_judge').map((j) => text(j, 'reading')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.readings = await read(r, () => sql<Found['readings']>`SELECT id, answer FROM harness.day_readings WHERE id = ANY(${r}::uuid[])`); },
     async () => {
       for (const j of of('quality_read')) {

@@ -11,5 +11,6 @@ router.post('/sync', validate({ body: makerSyncBodySchema }), harnessController.
 router.post('/football', validate({ body: footballCopySchema }), harnessController.receiveFootball);
 router.post('/refused', validate({ body: refusedReportSchema }), harnessController.receiveRefused);
 router.post('/transfers', validate({ body: transfersReportSchema }), harnessController.receiveTransfers);
+router.get('/transfers/news', harnessController.transferNews);
 
 export const agentMakersRoutes = router;

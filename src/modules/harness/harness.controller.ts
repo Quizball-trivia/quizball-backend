@@ -17,6 +17,7 @@ import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
 import { agentWork } from './harness.agent-work.js';
+import { transferScout } from './harness.transfer-scout.js';
 import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
@@ -236,7 +237,16 @@ export const harnessController = {
   /** A machine: who joined which club this season, from the Transfer Watcher. */
   async receiveTransfers(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
-    res.json(await transfers.receive(req.validated.body as TransfersReport));
+    const report = req.validated.body as TransfersReport;
+    res.json({ ...(await transfers.receive(report)), news: await transferScout.matched(report.news) });
+  },
+  /** The same machine: what the Transfer Scout found, to put into the football database. */
+  async transferNews(_req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
+    res.json(await transferScout.forDatabase());
+  },
+  async transferScout(_req: Request, res: Response): Promise<void> {
+    res.json(await transferScout.view());
   },
   async transfers(req: Request, res: Response): Promise<void> {
     res.json(await transfers.view(req.validated.query as TransfersQuery));

@@ -76,7 +76,7 @@ function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDra
         AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
     )`;
   }
-  return isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, '{}'::text[] AS tags FROM duel_pool)` : sql`room_pool`;
+  return isOnlineOnlyRoomGame(game) ? sql`(SELECT game, item_id, difficulty, payload, enabled, CASE WHEN day_part IS NULL THEN '{}'::text[] ELSE ARRAY['day:' || day_part] END AS tags FROM duel_pool)` : sql`room_pool`;
 }
 
 /**
@@ -141,8 +141,10 @@ export const roomRepo = {
    * `wanted` items per difficulty (of one tag, when given), preferring items none of the players met in their last 40
    * room matches of the game, then the ones met longest ago (a player who has seen the whole pool never gets the last
    * match's items back first).
+   * `pastDays`: also items of daily games played long ago (tag "day:…"). Anybody can open such a day with its answers, so
+   * they are for friends only, never for a match that counts.
    */
-  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool'): Promise<RoomPoolItem[]> {
+  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false): Promise<RoomPoolItem[]> {
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
     const pool = poolOf(game, source, source === 'questions' && (await hasShowDrafts())); // (The history below is the room's own, whatever the pool.)
@@ -174,6 +176,7 @@ export const roomRepo = {
         FROM ${pool} p LEFT JOIN recent rc ON rc.item_id = p.item_id
         WHERE p.game = ${game} AND p.enabled AND p.difficulty IN (SELECT difficulty FROM wanted)
           AND (${tag}::text IS NULL OR p.tags @> ARRAY[${tag}]::text[])
+          AND (${pastDays} OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS d(t) WHERE d.t LIKE 'day:%'))
           AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]

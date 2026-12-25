@@ -391,7 +391,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     SELECT d.day::text AS day, x.r->'prompt'->>'en' AS key, ARRAY(SELECT c->>'id' FROM jsonb_array_elements(x.r->'cards') c) AS cards
       FROM buscaminas_days d, jsonb_array_elements(d.board->'rounds') AS x(r)
      WHERE d.day BETWEEN ${addDays(days[0]!, -LONGEST_REST)}::date AND ${addDays(days.at(-1)!, LONGEST_REST)}::date`).map((r) => ({ ...r }));
-  const duels = new Set((await tx<Array<{ es: string | null }>>`SELECT payload->'prompt'->>'es' AS es FROM duel_pool WHERE game = 'buscaminas'`).map((r) => normalizeAnswer(r.es ?? '')));
+  const duels = new Set((await tx<Array<{ es: string | null }>>`SELECT payload->'prompt'->>'es' AS es FROM duel_pool WHERE game = 'buscaminas' AND day_part IS NULL`).map((r) => normalizeAnswer(r.es ?? '')));
 
   const release = await newestRelease(tx);
   const known = await tx<Array<{ id: string; name: string; img: string; pid: string | null; fame: number | null }>>`

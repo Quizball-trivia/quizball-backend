@@ -426,7 +426,7 @@ export async function publishedAmong(tx: Db, goals: ReadonlyArray<{ id: string; 
   const pooled = pool?.present
     ? await tx<Array<{ goal: unknown }>>`
         SELECT payload AS goal FROM duel_pool
-         WHERE game = 'minuto' AND (payload->>'id' = ANY(${ids}::text[]) OR payload->>'fingerprint' = ANY(${prints}::text[]))`
+         WHERE game = 'minuto' AND day_part IS NULL AND (payload->>'id' = ANY(${ids}::text[]) OR payload->>'fingerprint' = ANY(${prints}::text[]))`
     : [];
   const parsed = [...stored, ...pooled].flatMap((r) => {
     const p = goalSchema.safeParse(r.goal);

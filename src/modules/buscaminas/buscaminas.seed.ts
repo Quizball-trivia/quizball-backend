@@ -126,7 +126,7 @@ export const roundKey = (prompt: Record<string, string>): string => normalizeAns
 export async function duelPoolOverlap(sql: Sql, rows: readonly BuscaminasDayRow[]): Promise<string[]> {
   const [table] = await sql<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
   if (!table?.present) return [];
-  const pool = await sql<Array<{ es: string | null }>>`SELECT payload->'prompt'->>'es' AS es FROM duel_pool WHERE game = 'buscaminas'`;
+  const pool = await sql<Array<{ es: string | null }>>`SELECT payload->'prompt'->>'es' AS es FROM duel_pool WHERE game = 'buscaminas' AND day_part IS NULL`;
   const keys = new Set(pool.map((p) => normalizeAnswer(p.es ?? '')).filter((k) => k.length > 2));
   return rows.flatMap((row) => row.board.rounds.flatMap((round, i) => (keys.has(roundKey(round.prompt)) ? [`${row.day} r${i + 1}`] : [])));
 }

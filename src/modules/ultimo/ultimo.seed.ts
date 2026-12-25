@@ -145,7 +145,7 @@ export type ContentSide = 'day' | 'pool';
 export async function publishedKeys(tx: Sql, side: ContentSide): Promise<CategoryKeys[]> {
   const ledger = await tx<Array<{ keys: CategoryKeys }>>`SELECT keys FROM ultimo_content_ledger WHERE side = ${side}`;
   const stored = side === 'pool'
-    ? (await tx<Array<{ payload: unknown }>>`SELECT payload FROM duel_pool WHERE game = 'ultimo'`).map((r) => r.payload)
+    ? (await tx<Array<{ payload: unknown }>>`SELECT payload FROM duel_pool WHERE game = 'ultimo' AND day_part IS NULL`).map((r) => r.payload)
     : (await tx<Array<{ categories: unknown[] }>>`SELECT categories FROM ultimo_days`).flatMap((r) => r.categories);
   const current = stored.map((raw) => ultimoCategorySchema.safeParse(raw)).flatMap((p) => (p.success ? [keysOf(p.data)] : []));
   // Ledger names were normalised when written; normalise again so they meet today's keys (e.g. ς folded to σ later).

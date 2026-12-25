@@ -24,12 +24,13 @@ const TICK_MS = 5 * 60_000;
 const REST_MS = 400;
 const READ_MS = 10_000;
 /** Matches read at once. Every auction carries some fifty kilobytes. */
-const BATCH = { quiz: 300, grid: 1500, auction: 150 };
+const BATCH = { kickOff: 120, quiz: 300, grid: 1500, auction: 150 };
+/** A day that failed twice is left alone until the next one, on every server. */
 const TRIES = 2;
 
 export interface CountedRow { market: string; game: string; key: string; people: number; plays: number; offered: number; picked: number; banned: number; answered: number; correct: number }
 /** What one person did with one category or pack in a part of the day. */
-export interface PersonRow { who: string; market: string; key: string; plays: number; picked: number; answered: number; correct: number }
+export interface PersonRow { who: string; market: string; key: string; plays: number; offered?: number; picked: number; banned?: number; answered: number; correct: number }
 
 /** Games counted under another name than their own: the rooms of two daily challenges are those challenges with friends. */
 const ALSO: Readonly<Record<string, string>> = { tic_tac_toe: 'football-grid', career_path: 'daily-challenges', countdown: 'daily-challenges' };
@@ -43,7 +44,7 @@ export function gameOfMode(mode: string): string | null {
   return GAMES.some((g) => g.key === key) ? key : null;
 }
 
-/** Pure: the parts of a day put together. A person counts once per category however many parts they are in. */
+/** Pure: the parts of a day put together. A person who played a category counts once, however many parts they are in. */
 export function together(game: string, rows: readonly PersonRow[]): CountedRow[] {
   const out = new Map<string, CountedRow>();
   const seen = new Set<string>();
@@ -51,18 +52,22 @@ export function together(game: string, rows: readonly PersonRow[]): CountedRow[]
     const at = `${r.market}|${r.key}`;
     let line = out.get(at);
     if (!line) out.set(at, (line = { market: r.market, game, key: r.key, people: 0, plays: 0, offered: 0, picked: 0, banned: 0, answered: 0, correct: 0 }));
-    if (!seen.has(`${at}|${r.who}`)) line.people += 1;
-    seen.add(`${at}|${r.who}`);
+    if (r.plays > 0 && !seen.has(`${at}|${r.who}`)) {
+      line.people += 1;
+      seen.add(`${at}|${r.who}`);
+    }
     line.plays += r.plays;
+    line.offered += r.offered ?? 0;
     line.picked += r.picked;
+    line.banned += r.banned ?? 0;
     line.answered += r.answered;
     line.correct += r.correct;
   }
   return [...out.values()];
 }
 
-/** Pure: whether a day may be counted at this hour. With nothing on the page at all it does not wait for the night. */
-export const mayCount = (hour: number, nothingYet: boolean): boolean => nothingYet || (hour >= FROM_HOUR && hour < TO_HOUR);
+/** Pure: whether a day may be counted at this hour. The very first one, tried once, does not wait for the night. */
+export const mayCount = (hour: number, neverTried: boolean): boolean => neverTried || (hour >= FROM_HOUR && hour < TO_HOUR);
 
 const chunks = <T>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 
@@ -102,33 +107,29 @@ async function wholeGames(day: string): Promise<CountedRow[]> {
 }
 
 /** Kick Off keeps its bans, picks and answers in the match itself: seat 0 is `player`, seat 1 `opponent`. */
-async function kickOff(day: string): Promise<CountedRow[]> {
-  return read((tx) => tx<CountedRow[]>`
-    WITH ${lands()}, seats AS MATERIALIZED (
-      SELECT s.user_id, u.country, s.seat * 2 AS at, x.tally, x.match -> 'draft' -> 'pool' AS pool,
-             x.match #> ARRAY['draft', 'bans', side.name] AS bans, x.match #> ARRAY['usedCategories', side.name] AS used
-        FROM public.room_matches m
-       CROSS JOIN LATERAL jsonb_to_record(m.state) AS x(match jsonb, tally jsonb)
-        JOIN public.room_seats s ON s.match_id = m.id AND s.admitted AND s.seat IN (0, 1)
-       CROSS JOIN LATERAL (SELECT CASE s.seat WHEN 0 THEN 'player' ELSE 'opponent' END AS name) side
-        JOIN public.users u ON u.id = s.user_id AND ${realPerson()}
-       WHERE m.game = 'zone_match' AND ${inDay(sql`m.started_at`, day)}
-    ), said AS MATERIALIZED (
-      SELECT s.user_id, s.country, k.key, (jsonb_typeof(s.pool) = 'array')::int AS offered, coalesce(s.used ? k.key, false) AS picked, coalesce(s.bans ? k.key, false) AS banned,
-             coalesce((s.tally -> k.key ->> s.at)::int, 0) AS answered, coalesce((s.tally -> k.key ->> s.at + 1)::int, 0) AS correct
-        FROM seats s CROSS JOIN LATERAL (
-          SELECT jsonb_array_elements_text(s.pool) AS key WHERE jsonb_typeof(s.pool) = 'array'
-          UNION ALL SELECT jsonb_object_keys(s.tally) WHERE jsonb_typeof(s.pool) IS DISTINCT FROM 'array' AND jsonb_typeof(s.tally) = 'object'
-        ) k
-    ), person AS (
-      SELECT user_id, country, key, count(*) FILTER (WHERE picked OR answered > 0) AS plays, sum(coalesce(offered, 0)) AS offered, count(*) FILTER (WHERE picked) AS picked,
-             count(*) FILTER (WHERE banned) AS banned, sum(answered) AS answered, sum(correct) AS correct
-        FROM said GROUP BY 1, 2, 3
-    )
-    SELECT coalesce(l.code, 'other') AS market, 'zone-match' AS game, p.key, count(*) FILTER (WHERE p.plays > 0)::int AS people, sum(p.plays)::int AS plays, sum(p.offered)::int AS offered,
-           sum(p.picked)::int AS picked, sum(p.banned)::int AS banned, sum(p.answered)::int AS answered, sum(p.correct)::int AS correct
-      FROM person p LEFT JOIN land l ON l.country = upper(p.country) GROUP BY 1, 3`);
-}
+const kickOffBatch = (ids: string[]) => read((tx) => tx<PersonRow[]>`
+  WITH ${lands()}, seats AS MATERIALIZED (
+    SELECT s.user_id, u.country, s.seat * 2 AS at, x.tally, x.match -> 'draft' -> 'pool' AS pool,
+           x.match #> ARRAY['draft', 'bans', side.name] AS bans, x.match #> ARRAY['usedCategories', side.name] AS used
+      FROM public.room_matches m
+     CROSS JOIN LATERAL jsonb_to_record(m.state) AS x(match jsonb, tally jsonb)
+      JOIN public.room_seats s ON s.match_id = m.id AND s.admitted AND s.seat IN (0, 1)
+     CROSS JOIN LATERAL (SELECT CASE s.seat WHEN 0 THEN 'player' ELSE 'opponent' END AS name) side
+      JOIN public.users u ON u.id = s.user_id AND ${realPerson()}
+     WHERE m.id = ANY(${ids}::uuid[])
+  ), said AS MATERIALIZED (
+    SELECT s.user_id, s.country, k.key, (jsonb_typeof(s.pool) = 'array')::int AS offered, coalesce(s.used ? k.key, false) AS picked, coalesce(s.bans ? k.key, false) AS banned,
+           coalesce((s.tally -> k.key ->> s.at)::int, 0) AS answered, coalesce((s.tally -> k.key ->> s.at + 1)::int, 0) AS correct
+      FROM seats s CROSS JOIN LATERAL (
+        SELECT jsonb_array_elements_text(s.pool) AS key WHERE jsonb_typeof(s.pool) = 'array'
+        UNION ALL SELECT jsonb_object_keys(s.tally) WHERE jsonb_typeof(s.pool) IS DISTINCT FROM 'array' AND jsonb_typeof(s.tally) = 'object'
+      ) k
+  )
+  SELECT p.user_id::text AS who, coalesce(l.code, 'other') AS market, p.key, p.plays, p.offered, p.picked, p.banned, p.answered, p.correct FROM (
+    SELECT user_id, country, key, (count(*) FILTER (WHERE picked OR answered > 0))::int AS plays, sum(coalesce(offered, 0))::int AS offered, (count(*) FILTER (WHERE picked))::int AS picked,
+           (count(*) FILTER (WHERE banned))::int AS banned, sum(answered)::int AS answered, sum(correct)::int AS correct
+      FROM said GROUP BY 1, 2, 3
+  ) p LEFT JOIN land l ON l.country = upper(p.country)`);
 
 /** Questions the daily challenges gave members (an answer is not kept per question). */
 async function dailyChallenges(day: string): Promise<CountedRow[]> {
@@ -191,14 +192,16 @@ const auctionBatch = (ids: string[]) => packBatch(sql`m.state_payload #>> '{cate
 async function countDay(day: string, restMs: number): Promise<CountedRow[]> {
   const rest = () => new Promise<void>((resolve) => { setTimeout(resolve, restMs); });
   const rows: CountedRow[] = [];
-  for (const one of [wholeGames, kickOff, dailyChallenges, freeKicks]) {
+  for (const one of [wholeGames, dailyChallenges, freeKicks]) {
     for (const r of await one(day)) rows.push(r);
     await rest();
   }
   const matches = await read((tx) => tx<Array<{ id: string; kind: string }>>`
     SELECT m.id::text AS id, CASE WHEN m.mode::text = 'auction' THEN 'auction' ELSE m.game_variant::text END AS kind FROM public.matches m WHERE NOT m.is_dev AND ${inDay(sql`m.started_at`, day)}`);
+  const rooms = await read((tx) => tx<Array<{ id: string }>>`SELECT m.id::text AS id FROM public.room_matches m WHERE m.game = 'zone_match' AND ${inDay(sql`m.started_at`, day)}`);
   const idsOf = (...kinds: string[]) => matches.filter((m) => kinds.includes(m.kind)).map((m) => m.id);
   const parts = [
+    { game: 'zone-match', ids: rooms.map((m) => m.id), size: BATCH.kickOff, batch: kickOffBatch },
     { game: QUIZ, ids: idsOf('ranked_sim', 'friendly_possession', 'friendly_party_quiz'), size: BATCH.quiz, batch: quizBatch },
     { game: 'football-grid', ids: idsOf('football_grid'), size: BATCH.grid, batch: gridBatch },
     { game: 'auction', ids: idsOf('auction'), size: BATCH.auction, batch: auctionBatch },
@@ -214,30 +217,28 @@ async function countDay(day: string, restMs: number): Promise<CountedRow[]> {
   return rows;
 }
 
-/** Days that failed here today: left alone after a second try, until tomorrow. */
-const tried = new Map<string, number>();
-let triedOn = '';
-
 /** The newest day not counted yet, taken for this server: nobody else counts while a claim is fresh. */
 async function claim(now: Date): Promise<string | null> {
   const { day: today, hour } = georgia(now);
-  if (triedOn !== today) tried.clear();
-  triedOn = today;
-  const spent = [...tried].filter(([, n]) => n >= TRIES).map(([day]) => day);
   return withStatementTimeout(async (t) => {
     const tx = t as unknown as Db;
     const [lock] = await tx<Array<{ ok: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness.country_plays')) AS ok`;
     if (!lock!.ok) return null;
-    const [state] = await tx<Array<{ nothing: boolean; busy: boolean }>>`
-      SELECT NOT coalesce(bool_or(counted_at IS NOT NULL), false) AS nothing, coalesce(bool_or(counted_at IS NULL AND claimed_at > now() - interval '15 minutes'), false) AS busy FROM harness.country_plays_days`;
-    if (state!.busy || !mayCount(hour, state!.nothing)) return null;
+    const [state] = await tx<Array<{ untried: boolean; busy: boolean }>>`
+      SELECT NOT EXISTS (SELECT 1 FROM harness.country_plays_days) AS untried,
+             EXISTS (SELECT 1 FROM harness.country_plays_days WHERE counted_at IS NULL AND claimed_at > ${now}::timestamptz - interval '15 minutes') AS busy`;
+    if (state!.busy || !mayCount(hour, state!.untried)) return null;
     const [next] = await tx<Array<{ day: string }>>`
-      INSERT INTO harness.country_plays_days (day, claimed_at)
-      SELECT r.day, now() FROM audience.refresh_state r
-       WHERE r.complete AND r.day BETWEEN ${today}::date - ${COUNT_DAYS}::int AND ${today}::date - 1 AND NOT (r.day = ANY(${spent}::date[]))
-         AND NOT EXISTS (SELECT 1 FROM harness.country_plays_days d WHERE d.day = r.day AND d.counted_at IS NOT NULL)
+      INSERT INTO harness.country_plays_days AS had (day, claimed_at, tries)
+      SELECT r.day, ${now}::timestamptz, 1 FROM audience.refresh_state r
+       WHERE r.complete AND r.day BETWEEN ${today}::date - ${COUNT_DAYS}::int AND ${today}::date - 1
+         AND NOT EXISTS (
+           SELECT 1 FROM harness.country_plays_days d WHERE d.day = r.day
+              AND (d.counted_at IS NOT NULL OR (d.tries >= ${TRIES} AND (d.claimed_at AT TIME ZONE 'Asia/Tbilisi')::date = ${today}::date)))
        ORDER BY r.day DESC LIMIT 1
-      ON CONFLICT (day) DO UPDATE SET claimed_at = now() RETURNING day::text AS day`;
+      ON CONFLICT (day) DO UPDATE SET claimed_at = excluded.claimed_at,
+        tries = CASE WHEN (had.claimed_at AT TIME ZONE 'Asia/Tbilisi')::date = ${today}::date THEN had.tries + 1 ELSE 1 END
+      RETURNING day::text AS day`;
     return next?.day ?? null;
   }, READ_MS);
 }
@@ -250,7 +251,7 @@ async function store(day: string, rows: CountedRow[]): Promise<void> {
       INSERT INTO harness.country_plays (day, market, game, key, people, plays, offered, picked, banned, answered, correct)
       SELECT ${day}::date, r.* FROM jsonb_to_recordset(${tx.json(rows as never)}) AS r(market text, game text, key text, people int, plays int, offered int, picked int, banned int, answered int, correct int)`;
     await tx`DELETE FROM harness.country_people WHERE last_day < (SELECT max(day) FROM harness.country_plays_days) - ${COUNT_DAYS - 1}::int`;
-    await tx`UPDATE harness.country_plays_days SET counted_at = now(), claimed_at = NULL WHERE day = ${day}::date`;
+    await tx`UPDATE harness.country_plays_days SET counted_at = now() WHERE day = ${day}::date`;
   }, READ_MS);
 }
 
@@ -263,13 +264,12 @@ export const countryCount = {
     try {
       const rows = await countDay(day, restMs);
       await store(day, rows);
-      tried.delete(day);
       logger.info({ day, rows: rows.length, ms: Date.now() - started }, 'Plays per country counted');
       return day;
     } catch (err) {
-      tried.set(day, (tried.get(day) ?? 0) + 1);
       logger.warn({ err, day }, 'Plays per country not counted');
-      await sql`UPDATE harness.country_plays_days SET claimed_at = NULL WHERE day = ${day}::date AND counted_at IS NULL`.catch(() => undefined);
+      // Free for the next try; when it was tried stays, so that two in a day are enough.
+      await sql`UPDATE harness.country_plays_days SET claimed_at = ${now}::timestamptz - interval '15 minutes' WHERE day = ${day}::date AND counted_at IS NULL`.catch(() => undefined);
       return null;
     }
   },

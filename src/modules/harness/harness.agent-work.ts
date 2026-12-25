@@ -82,7 +82,7 @@ async function lastDay(): Promise<{ ended: EndedRow[]; lasts: LastRow[] }> {
        GROUP BY 1, 2, 3`,
     () => sql<LastRow[]>`
       SELECT a.slug AS agent, l.status, l.finished_at AS at, CASE WHEN l.status = 'failed' THEN left(l.error, 2000) END AS error FROM harness.agents a CROSS JOIN LATERAL (
-        SELECT j.status, j.finished_at, j.error FROM harness.jobs j WHERE j.agent_slug = a.slug AND ${did()} ORDER BY j.finished_at DESC LIMIT 1) l`,
+        SELECT j.status, j.finished_at, j.error FROM harness.jobs j WHERE j.agent_slug = a.slug AND j.finished_at > now() - interval '60 days' AND ${did()} ORDER BY j.finished_at DESC LIMIT 1) l`,
   ], 2);
   return { ended: [...ended], lasts: [...lasts] };
 }

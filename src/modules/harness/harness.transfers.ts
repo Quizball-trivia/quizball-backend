@@ -21,7 +21,7 @@ const once = <T>(key: (row: T) => string) => (rows: T[]) => new Set(rows.map(key
 export const transfersReportSchema = z.object({
   season,
   /** The same for all parts of one report. */
-  sentAt: z.string().datetime(),
+  sentAt: z.string().datetime().refine((at) => Date.parse(at) < Date.now() + 5 * 60_000, 'This report is from the future: later ones would be taken for old'),
   /** The last part: what this report did not name leaves HQ. */
   last: z.boolean(),
   moves: z.array(z.object({

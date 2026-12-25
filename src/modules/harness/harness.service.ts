@@ -435,6 +435,7 @@ export const harnessService = {
     const r = await harnessRepo.itemAction({ itemId, version: body.version, action: body.action, note: body.note, by: who(me) });
     if (!r.ok) {
       if (r.reason === 'not_found') throw new NotFoundError('Question not found');
+      if (r.reason === 'cannot_repeat') throw new ConflictError('Its rewrite broke off and nobody knows what it was to fix. Send it back with a note, approve it or reject it.');
       throw new ConflictError('This question changed since you opened it. Refresh and try again.');
     }
     return { id: itemId, stage: r.stage };

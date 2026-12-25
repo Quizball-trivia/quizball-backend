@@ -197,7 +197,11 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
       SELECT v.kind AS by, count(*)::int AS n FROM harness.items i
-        LEFT JOIN LATERAL (SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass' ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
+        -- Only what was said of its last checked version: an objection that was answered did not throw it out.
+        LEFT JOIN LATERAL (
+          SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass'
+             AND item_version = (SELECT max(item_version) FROM harness.verdicts WHERE item_id = i.id)
+           ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
        WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1`,
     () => sql<MadeView['days']>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (
@@ -221,14 +225,16 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
   const briefs = items.length ? (await sql<Array<{ id: string }>>`SELECT DISTINCT brief_id AS id FROM harness.items WHERE id = ANY(${items}::uuid[]) AND brief_id IS NOT NULL`).map((r) => r.id) : [];
   const about = sql`(j.item_id = ANY(${items}::uuid[]) OR j.day_round_id = ANY(${rounds}::uuid[]) OR (j.kind = 'make' AND j.item_id IS NULL AND j.brief_id = ANY(${briefs}::uuid[])))`;
   const row = sql`j.id, j.kind, j.status, j.agent_slug AS agent, j.item_id, j.brief_id, j.day_round_id, j.finished_at AS at`;
-  // Finished ones through harness_jobs_agent_finished, open ones through the small indexes of the queue.
+  // Finished ones through harness_jobs_agent_finished, open ones through the small indexes of the queue. An old day does
+  // not read everything since: a question is through its steps long before a month is over.
+  const until = new Date(from.getTime() + 31 * DAY_MS);
   const jobs = await sql<JobRow[]>`
-    SELECT ${row} FROM harness.jobs j WHERE j.agent_slug = ANY(${AT_WORK}) AND j.finished_at >= ${from} AND j.status = 'done' AND ${about}
+    SELECT ${row} FROM harness.jobs j WHERE j.agent_slug = ANY(${AT_WORK}) AND j.finished_at >= ${from} AND j.finished_at < ${until} AND j.status = 'done' AND ${about}
     UNION ALL SELECT ${row} FROM harness.jobs j WHERE j.status = 'queued' AND ${about}
     UNION ALL SELECT ${row} FROM harness.jobs j WHERE j.status = 'running' AND j.lease_until > now() AND ${about}`;
   const done = jobs.filter((j) => j.status === 'done').map((j) => j.id);
   const runs = done.length ? await sql<Array<{ job_id: string; model: string }>>`
-    SELECT DISTINCT ON (job_id) job_id, model FROM harness.runs WHERE started_at >= ${from} AND status = 'succeeded' AND job_id = ANY(${done}::uuid[]) ORDER BY job_id, started_at DESC` : [];
+    SELECT DISTINCT ON (job_id) job_id, model FROM harness.runs WHERE started_at >= ${from} AND started_at < ${until} AND status = 'succeeded' AND job_id = ANY(${done}::uuid[]) ORDER BY job_id, started_at DESC` : [];
   return { jobs: [...jobs], models: new Map(runs.map((r) => [r.job_id, r.model])) };
 }
 

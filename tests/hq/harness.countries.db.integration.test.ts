@@ -169,21 +169,21 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     await expect(countryOrders.create('other', { about: 'Anything', game: 'quiz', difficulty: 'easy', count: 1 }, USER)).rejects.toMatchObject({ statusCode: 422 });
   });
 
-  it('Free Kicks: a category for one country reaches only its players, and levels change what is drawn', async () => {
-    const mine = async (userId: string, levels: Array<[string, number]> = []) => {
-      const seen = new Map<string, number>();
-      for (let i = 0; i < 12; i += 1) for (const q of await freeKicksRepo.pickQuestionCandidates([], userId, levels)) seen.set(q.category_id, (seen.get(q.category_id) ?? 0) + (i >= 0 ? 1 : 0));
-      return seen;
-    };
-    expect((await mine(ANN)).has(FAR)).toBe(false);
-    expect((await mine(MARTIAN)).get(FAR)).toBeGreaterThan(0);
-    const [usual, never] = [await freeKicksRepo.pickQuestionCandidates([], ANN), await freeKicksRepo.pickQuestionCandidates([], ANN, [[CUP, 0], [LEAGUE, 8]])];
-    expect(usual.length).toBe(never.length);
-    // Set to never: only behind everything else.
-    const order = never.map((q) => q.category_id);
-    if (order.includes(CUP)) expect(order.indexOf(CUP)).toBeGreaterThan(Math.max(order.lastIndexOf(LEAGUE), order.lastIndexOf(NEXT)));
+  it('Free Kicks: without levels every category comes as before, and levels change what is drawn', async () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i += 1) for (const q of await freeKicksRepo.pickQuestionCandidates([])) seen.add(q.category_id);
+    for (const category of [CUP, LEAGUE, NEXT, FAR]) expect(seen.has(category)).toBe(true);
+    const usual = await freeKicksRepo.pickQuestionCandidates([]);
+    // Set to never: only behind everything else, and still there when nothing else is.
+    for (let i = 0; i < 12; i += 1) {
+      const order = (await freeKicksRepo.pickQuestionCandidates([], [[CUP, 0]])).map((q) => q.category_id);
+      expect(order).toHaveLength(usual.length);
+      expect(order.slice(0, order.filter((c) => c !== CUP).length)).not.toContain(CUP);
+    }
+    const all = [...new Set((await db.sql<Array<{ id: string }>>`SELECT DISTINCT category_id AS id FROM questions WHERE category_id IS NOT NULL`).map((r) => r.id))];
+    expect(await freeKicksRepo.pickQuestionCandidates([], all.map((id) => [id, 0] as const))).toHaveLength(usual.length);
     let first = 0;
-    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates([], ANN, [[LEAGUE, 8]]))[0]!.category_id === LEAGUE) first += 1;
+    for (let i = 0; i < 40; i += 1) if ((await freeKicksRepo.pickQuestionCandidates([], [[LEAGUE, 8]]))[0]!.category_id === LEAGUE) first += 1;
     expect(first).toBeGreaterThan(20);
   });
 });

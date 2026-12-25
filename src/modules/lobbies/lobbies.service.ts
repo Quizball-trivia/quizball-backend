@@ -18,7 +18,7 @@ import {
 import { buildRecentExclusionSet, type RecentCategoryEntry } from './recent-category-filter.js';
 import { lobbyCapacityForGameMode } from './lobby-capacity.js';
 import { MIN_QUESTIONS_PER_CATEGORY } from './lobbies.constants.js';
-import { canOffer, marketMixService, marketsService, pickForMarkets } from '../markets/index.js';
+import { canOffer, EVEN, marketMixService, marketsService, pickForMarkets, type WeightOf } from '../markets/index.js';
 
 export { MIN_QUESTIONS_PER_CATEGORY } from './lobbies.constants.js';
 
@@ -134,11 +134,15 @@ async function getRankedCategories(): Promise<PoolCategoryRow[]> {
   return rows;
 }
 
-/** The old quiz games share their levels in HQ (market_mix, game `quiz`). */
-async function drawFor(rows: readonly PoolCategoryRow[], count: number, markets: Array<string | null>): Promise<PoolCategoryRow[]> {
-  const levelOf = await marketMixService.forMarkets('quiz', markets);
-  return pickForMarkets(rows, count, markets, getRandom, (row) => levelOf(row.id));
+interface PlayersPlace { markets: Array<string | null>; /** How likely each category is for them (market_mix, game `quiz`, shared by the old quiz games). */ levelOf: WeightOf }
+/** Where these players are, and what HQ set for them there. A failed lookup is not "everywhere else": then nothing is set. */
+async function placeOf(userIds: string[]): Promise<PlayersPlace> {
+  let known = true;
+  const markets = await marketsService.forPlayers(userIds, () => { known = false; });
+  return { markets, levelOf: known ? await marketMixService.forMarkets('quiz', markets) : EVEN };
 }
+const drawFor = (rows: readonly PoolCategoryRow[], count: number, { markets, levelOf }: PlayersPlace): PoolCategoryRow[] =>
+  pickForMarkets(rows, count, markets, getRandom, (row) => levelOf(row.id));
 
 /** Invalidate the category cache (e.g., after question import). */
 export function invalidateCategoryCache(): void {
@@ -218,11 +222,11 @@ export const lobbiesService = {
     pool: FriendlyCategoryPool = 'mcq',
     userIds: string[] = []
   ): Promise<DraftCategory[]> {
-    const [allValid, markets] = await Promise.all([
+    const [allValid, place] = await Promise.all([
       getValidCategories(minQuestions, pool),
-      marketsService.forPlayers(userIds),
+      placeOf(userIds),
     ]);
-    return (await drawFor(allValid, count, markets)).map(toDraftCategory);
+    return drawFor(allValid, count, place).map(toDraftCategory);
   },
 
   /**
@@ -251,18 +255,18 @@ export const lobbiesService = {
     pool: FriendlyCategoryPool = 'mcq',
     userIds: string[] = []
   ): Promise<DraftCategory[]> {
-    const [allValid, markets] = await Promise.all([
+    const [allValid, place] = await Promise.all([
       getValidCategories(MIN_QUESTIONS_PER_CATEGORY, pool),
-      marketsService.forPlayers(userIds),
+      placeOf(userIds),
     ]);
     const excludeSet = new Set(excludeCategoryIds);
     const filtered = allValid.filter((row) => !excludeSet.has(row.id));
-    return (await drawFor(filtered, count, markets)).map(toDraftCategory);
+    return drawFor(filtered, count, place).map(toDraftCategory);
   },
 
   async selectRandomRankedCategories(count: number, userIds: string[] = []): Promise<DraftCategory[]> {
-    const [allRanked, markets] = await Promise.all([getRankedCategories(), marketsService.forPlayers(userIds)]);
-    return (await drawFor(allRanked, count, markets)).map(toDraftCategory);
+    const [allRanked, place] = await Promise.all([getRankedCategories(), placeOf(userIds)]);
+    return drawFor(allRanked, count, place).map(toDraftCategory);
   },
 
   /**
@@ -292,9 +296,9 @@ export const lobbiesService = {
     excludeCategoryIds?: string[];
   }): Promise<{ categories: DraftCategory[]; recentFilterApplied: boolean }> {
     const { count, userIds } = params;
-    const [allRanked, markets] = await Promise.all([getRankedCategories(), marketsService.forPlayers(userIds)]);
+    const [allRanked, place] = await Promise.all([getRankedCategories(), placeOf(userIds)]);
     const hardExcluded = new Set(params.excludeCategoryIds ?? []);
-    const pool = allRanked.filter((row) => !hardExcluded.has(row.id) && canOffer(row, markets));
+    const pool = allRanked.filter((row) => !hardExcluded.has(row.id) && canOffer(row, place.markets));
 
     let recents: RecentCategoryEntry[] = [];
     if (userIds.length > 0) {
@@ -315,16 +319,19 @@ export const lobbiesService = {
       }
     }
 
+    // What HQ set to "never" for these players is no reason to repeat or to offer it: it counts only when too little else is there.
+    const wanted = pool.filter((row) => place.levelOf(row.id) > 0);
+    const open = wanted.length >= count ? wanted : pool;
     const exclusion = buildRecentExclusionSet({
-      poolIds: pool.map((row) => row.id),
+      poolIds: open.map((row) => row.id),
       recents,
       minRemaining: count,
     });
 
-    const fresh = pool.filter((row) => !exclusion.has(row.id));
+    const fresh = open.filter((row) => !exclusion.has(row.id));
 
     return {
-      categories: (await drawFor(fresh, count, markets)).map(toDraftCategory),
+      categories: drawFor(fresh, count, place).map(toDraftCategory),
       recentFilterApplied: exclusion.size > 0,
     };
   },
@@ -334,10 +341,10 @@ export const lobbiesService = {
     excludeCategoryIds: string[],
     userIds: string[] = []
   ): Promise<DraftCategory[]> {
-    const [allRanked, markets] = await Promise.all([getRankedCategories(), marketsService.forPlayers(userIds)]);
+    const [allRanked, place] = await Promise.all([getRankedCategories(), placeOf(userIds)]);
     const excludeSet = new Set(excludeCategoryIds);
     const filtered = allRanked.filter((row) => !excludeSet.has(row.id));
-    return (await drawFor(filtered, count, markets)).map(toDraftCategory);
+    return drawFor(filtered, count, place).map(toDraftCategory);
   },
 
   /** Every category the old quiz games can offer somebody by themselves. */

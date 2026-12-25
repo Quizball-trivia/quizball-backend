@@ -141,10 +141,23 @@ describe.skipIf(!url)('plays per country, from the database', () => {
     expect(await countryCount.runDue(NOON, 0)).toBe('2027-03-02');
   });
 
+  it('leaves a day that failed twice alone until the next one, and after a failure waits for the night', async () => {
+    const tried = () => db.sql`SELECT day::text AS day, tries, counted_at IS NOT NULL AS done FROM harness.country_plays_days ORDER BY day DESC`;
+    await db.sql`ALTER TABLE free_kicks_rounds RENAME TO free_kicks_rounds_away`;
+    try {
+      expect([await countryCount.runDue(NOON, 0), await countryCount.runDue(NOON, 0), await countryCount.runDue(NOON, 0)]).toEqual([null, null, null]);
+      expect(await tried()).toEqual([{ day: DAY, tries: 2, done: false }, { day: '2027-03-02', tries: 1, done: false }]);
+    } finally { await db.sql`ALTER TABLE free_kicks_rounds_away RENAME TO free_kicks_rounds`; }
+    expect(await countryCount.runDue(EVENING, 0)).toBeNull();
+    expect(await countryCount.runDue(NOON, 0)).toBe('2027-03-02');
+    expect(await countryCount.runDue(new Date(NOON.getTime() + 86_400_000), 0)).toBe(DAY);
+    expect(await tried()).toEqual([{ day: DAY, tries: 1, done: true }, { day: '2027-03-02', tries: 2, done: true }]);
+  });
+
   it('leaves a day alone while another server counts it, and takes it over when that one stopped', async () => {
-    await db.sql`INSERT INTO harness.country_plays_days (day, claimed_at) VALUES (${DAY}, now())`;
+    await db.sql`INSERT INTO harness.country_plays_days (day, claimed_at) VALUES (${DAY}, ${NOON})`;
     expect(await countryCount.runDue(NOON, 0)).toBeNull();
-    await db.sql`UPDATE harness.country_plays_days SET claimed_at = now() - interval '1 hour'`;
+    await db.sql`UPDATE harness.country_plays_days SET claimed_at = ${NOON}::timestamptz - interval '1 hour'`;
     const both = await Promise.all([countryCount.runDue(NOON, 0), countryCount.runDue(NOON, 0)]);
     expect(both.filter((d) => d === DAY)).toHaveLength(1);
     expect((await rows()).length).toBeGreaterThan(10);

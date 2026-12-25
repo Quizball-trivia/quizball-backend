@@ -68,6 +68,24 @@ describe('levels in the old quiz games', () => {
     expect(await draft()).toHaveLength(3);
   });
 
+  it('does not offer what is set to never because the rest was played lately', async () => {
+    const never = ['c0', 'c1', 'c2'];
+    readLevels.mockResolvedValue(never.flatMap((key) => [level(key, 'never'), level(key, 'never', 'mars')]));
+    const { userRecentCategoriesRepo } = await import('../../src/modules/user-recent-categories/user-recent-categories.repo.js');
+    vi.mocked(userRecentCategoriesRepo.listRecentCategoriesForUsers).mockResolvedValue(POOL.filter((r) => !never.includes(r.id)).map((r, i) => ({ category_id: r.id, played_at: new Date(1_900_000_000_000 - i * 1000).toISOString() })) as never);
+    for (let i = 0; i < 40; i += 1) for (const id of await draft()) expect(never).not.toContain(id);
+    vi.mocked(userRecentCategoriesRepo.listRecentCategoriesForUsers).mockResolvedValue([]);
+  });
+
+  it('does not take a failed lookup of the players for "everywhere else"', async () => {
+    readLevels.mockResolvedValue(POOL.slice(1).map((r) => level(r.id, 'never', 'other')));
+    players.mockImplementation(async (_ids: string[], onUnknown?: () => void) => { onUnknown?.(); return [null, null]; });
+    expect(await share('zorb', 200)).toBeLessThan(0.6);
+    marketMixService.forget();
+    players.mockImplementation(async () => [null, null]);
+    expect(await share('zorb', 40)).toBe(1);
+  });
+
   it('puts what is set to never last, in any order of weights', () => {
     for (let i = 0; i < 30; i += 1) expect(pickForMarkets(POOL, 20, ['moon'], Math.random, (r) => (r.id === 'zorb' || r.id === 'c3' ? 0 : 1 / 3)).slice(-2).map((r) => r.id).sort()).toEqual(['c3', 'zorb']);
   });

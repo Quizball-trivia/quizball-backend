@@ -131,13 +131,11 @@ export const freeKicksRepo = {
    * eligibility rules (published + ranked_eligible + public), not just
    * "published". Candidates are validated/filtered in the service.
    *
-   * A category that is only for one market reaches only the players of it.
    * `levels` are the categories HQ set for this player's country with their
    * weights (0 = only when nothing else is left); none = as likely as each other.
    */
   async pickQuestionCandidates(
     excludeIds: string[],
-    userId: string,
     levels: ReadonlyArray<readonly [categoryId: string, weight: number]> = []
   ): Promise<QuestionWithPayload[]> {
     const order = levels.length === 0
@@ -147,7 +145,6 @@ export const freeKicksRepo = {
       SELECT q.*, qp.payload
       FROM questions q
       JOIN question_payloads qp ON qp.question_id = q.id
-      LEFT JOIN categories c ON c.id = q.category_id
       ${levels.length === 0 ? sql`` : sql`
       LEFT JOIN unnest(${levels.map((l) => l[0])}::uuid[], ${levels.map((l) => l[1])}::float8[]) AS l(category_id, weight) ON l.category_id = q.category_id`}
       WHERE q.status = 'published'
@@ -155,8 +152,6 @@ export const freeKicksRepo = {
         AND q.ranked_eligible = true
         AND q.visibility = 'public'
         AND q.id != ALL(${sql.array(excludeIds)}::uuid[])
-        AND (c.market_only IS NOT TRUE OR c.market = (
-          SELECT m.code FROM users u JOIN markets m ON upper(u.country) = ANY(m.countries) WHERE u.id = ${userId} ORDER BY m.code LIMIT 1))
       ${order}
       LIMIT ${QUESTION_CANDIDATES}
     `;

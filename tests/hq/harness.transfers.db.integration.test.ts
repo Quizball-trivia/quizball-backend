@@ -23,14 +23,18 @@ describe.skipIf(!url)('the transfers of a season', () => {
   beforeEach(async () => { await db.sql`DELETE FROM harness.transfers`; });
   afterAll(async () => { await db.sql`DELETE FROM harness.transfers`; await db.sql.end(); });
 
+  it('refuses a report from the future, which would keep out every later one', () => {
+    expect(() => report(new Date(Date.now() + 3_600_000).toISOString(), [])).toThrow(/future/);
+  });
+
   it('keeps one season as it was last sent', async () => {
     expect(await transfers.view({})).toMatchObject({ season: null, moves: [] });
-    await transfers.receive(report('2099-09-01T04:00:00Z', [move('moon-1'), move('moon-2', { name: 'Tam Orrin', state: 'missing', lacks: ['Moon League'], day: null, league: null })]));
+    await transfers.receive(report('2025-09-01T04:00:00Z', [move('moon-1'), move('moon-2', { name: 'Tam Orrin', state: 'missing', lacks: ['Moon League'], day: null, league: null })]));
     expect(await transfers.view({})).toMatchObject({ season: 2099, total: { moves: 2, counted: 1, missing: 1, newMoves: 0 }, moves: [{ id: 'moon-1', countedAt: expect.any(String) }, { id: 'moon-2', lacks: ['Moon League'], countedAt: null }] });
     // In two parts; what neither names is gone, and an older report that comes late changes nothing.
-    await transfers.receive(report('2099-09-02T04:00:00Z', [move('moon-2', { name: 'Tam Orrin', state: 'counted' })], false));
-    expect(await transfers.receive(report('2099-09-02T04:00:00Z', [move('moon-3', { name: 'Pell Ashdown', state: 'waits', games: 0 })]))).toEqual({ written: 1, gone: 1 });
-    expect(await transfers.receive(report('2099-09-01T05:00:00Z', [move('moon-3', { state: 'missing' })]))).toEqual({ written: 0, gone: 0 });
+    await transfers.receive(report('2025-09-02T04:00:00Z', [move('moon-2', { name: 'Tam Orrin', state: 'counted' })], false));
+    expect(await transfers.receive(report('2025-09-02T04:00:00Z', [move('moon-3', { name: 'Pell Ashdown', state: 'waits', games: 0 })]))).toEqual({ written: 1, gone: 1 });
+    expect(await transfers.receive(report('2025-09-01T05:00:00Z', [move('moon-3', { state: 'missing' })]))).toEqual({ written: 0, gone: 0 });
     const now = await transfers.view({});
     expect(now.moves.map((m) => [m.name, m.state])).toEqual([['Pell Ashdown', 'waits'], ['Tam Orrin', 'counted']]);
     expect((await transfers.view({ state: 'waits' })).moves).toHaveLength(1);
@@ -39,7 +43,7 @@ describe.skipIf(!url)('the transfers of a season', () => {
   });
 
   it('refuses a report that names a move twice or a wrong state', () => {
-    expect(() => report('2099-09-01T04:00:00Z', [move('moon-1'), move('moon-1')])).toThrow();
-    expect(() => report('2099-09-01T04:00:00Z', [move('moon-1', { state: 'fine' })])).toThrow();
+    expect(() => report('2025-09-01T04:00:00Z', [move('moon-1'), move('moon-1')])).toThrow();
+    expect(() => report('2025-09-01T04:00:00Z', [move('moon-1', { state: 'fine' })])).toThrow();
   });
 });

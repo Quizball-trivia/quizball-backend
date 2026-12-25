@@ -246,12 +246,6 @@ function answerKeysOf(value: Json | null | undefined): string[] {
     .filter((key): key is string => key !== null);
 }
 
-/** What HQ set to "never" for the player's country is left out while enough else remains. */
-function withoutNever<T>(items: T[], count: number, weightOf: (item: T) => number): T[] {
-  const others = items.filter((item) => weightOf(item) > 0);
-  return others.length >= count ? others : items;
-}
-
 interface PickOptions<T> {
   idOf: (item: T) => string;
   recentlyServedIds?: Set<string>;
@@ -276,7 +270,7 @@ function pickChallengeQuestions<T>(
   options: PickOptions<T>
 ): T[] {
   const { weightOf } = options;
-  const shuffled = weightOf ? weightedOrder(withoutNever(items, count, weightOf), weightOf, Math.random) : shuffle(items);
+  const shuffled = weightOf ? weightedOrder(items, weightOf, Math.random) : shuffle(items);
   // tier 0: fresh question, fresh answer; tier 1: fresh question, recently
   // served answer; tier 2: recently served question. A candidate matches on
   // ANY of its locale keys, so differing locale coverage between history and
@@ -293,26 +287,39 @@ function pickChallengeQuestions<T>(
 
   const picked: T[] = [];
   const usedAnswerKeys = new Set<string>();
-  const skipped: T[] = [];
   const remainingQuota = options.difficultyQuota ? { ...options.difficultyQuota } : null;
 
-  for (const item of ordered) {
-    if (picked.length >= count) break;
-    const answerKeys = options.answerKeysOf?.(item) ?? [];
-    if (answerKeys.some((key) => usedAnswerKeys.has(key))) {
-      skipped.push(item);
-      continue;
-    }
-    if (remainingQuota && options.difficultyOf) {
-      const difficulty = options.difficultyOf(item);
-      if ((remainingQuota[difficulty] ?? 0) <= 0) {
-        skipped.push(item);
+  // Takes what fits, in order, and answers what it left.
+  const take = (from: T[], byDifficulty: boolean): T[] => {
+    const left: T[] = [];
+    for (const item of from) {
+      const answerKeys = options.answerKeysOf?.(item) ?? [];
+      if (picked.length >= count || answerKeys.some((key) => usedAnswerKeys.has(key))) {
+        left.push(item);
         continue;
       }
-      remainingQuota[difficulty] -= 1;
+      if (byDifficulty && remainingQuota && options.difficultyOf) {
+        const difficulty = options.difficultyOf(item);
+        if ((remainingQuota[difficulty] ?? 0) <= 0) {
+          left.push(item);
+          continue;
+        }
+        remainingQuota[difficulty] -= 1;
+      }
+      answerKeys.forEach((key) => usedAnswerKeys.add(key));
+      picked.push(item);
     }
-    answerKeys.forEach((key) => usedAnswerKeys.add(key));
-    picked.push(item);
+    return left;
+  };
+
+  let skipped: T[];
+  if (weightOf) {
+    // A country's "never" weighs more than the mix of difficulties, and less than a question the player had lately.
+    const first = (item: T) => weightOf(item) > 0 && tierOf(item) === 0;
+    const left = take(take(ordered.filter(first), true), false);
+    skipped = [...take(ordered.filter((item) => !first(item)), false), ...left];
+  } else {
+    skipped = take(ordered, true);
   }
 
   for (const item of skipped) {
@@ -1472,11 +1479,10 @@ export const dailyChallengesService = {
         { limit: settings.questionCount * 5 }
       );
       // Only a shortage needs the cross-category counts and full bank scan.
-      const enough = validRows.length >= settings.questionCount ? validRows : ensureEnough(
+      const trueFalsePool = validRows.length >= settings.questionCount ? validRows : ensureEnough(
         validRows, settings.questionCount, challengeType,
         await getContentAvailabilityDetails(settings.categoryIds, 'true_false', validRows),
       );
-      const trueFalsePool = levelOf ? withoutNever(enough, settings.questionCount, levelOf) : enough;
       const recentlyServed = await history;
       // Never an all-true (or all-false) set: always pressing one side must not clear the round.
       const answerOf = ({ payload }: (typeof trueFalsePool)[number]) => payload.options[0].is_correct;
@@ -1485,7 +1491,8 @@ export const dailyChallengesService = {
         idOf: ({ row }: (typeof trueFalsePool)[number]) => row.id,
         answerOf,
         minEach,
-        rankOf: ({ row }: (typeof trueFalsePool)[number]) => (recentlyServed.ids.has(row.id) ? 1 : 0),
+        // What a country never wants comes before a statement the player had lately, after every other.
+        rankOf: (item: (typeof trueFalsePool)[number]) => (recentlyServed.ids.has(item.row.id) ? 2 : 0) + (levelOf && levelOf(item) <= 0 ? 1 : 0),
       };
       let trueFalseSet = rebalanceBinaryAnswers(
         pick(
@@ -1508,10 +1515,9 @@ export const dailyChallengesService = {
           { limit: settings.questionCount * 5, firstOptionCorrect: missingAnswer }
         );
         const poolIds = new Set(trueFalsePool.map(({ row }) => row.id));
-        const extra = extraRows.filter(({ row }) => !poolIds.has(row.id));
         trueFalseSet = rebalanceBinaryAnswers(
           trueFalseSet,
-          [...trueFalsePool, ...(levelOf ? withoutNever(extra, minEach, levelOf) : extra)],
+          [...trueFalsePool, ...extraRows.filter(({ row }) => !poolIds.has(row.id))],
           rebalanceOptions
         );
       }

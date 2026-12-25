@@ -19,21 +19,31 @@ export function brokenStep(issues: unknown): string | null {
   const first = Array.isArray(issues) ? (issues[0] as { code?: unknown; path?: unknown } | undefined) : undefined;
   return first?.code === 'job-failed' && typeof first.path === 'string' ? first.path : null;
 }
-/** Pure: where a question goes to have that step done again. Unknown: both checks, which lead to every later step. */
-export function wayBack(step: string | null): { to: string; jobs: Array<{ kind: string; agent_slug: string; input?: { attempt: number } }> } {
-  if (step === 'localize') return { to: 'verified', jobs: [{ kind: 'localize', agent_slug: 'localizer', input: { attempt: 1 } }] };
-  if (step === 'locale_check') return { to: 'localized', jobs: [{ kind: 'locale_check', agent_slug: 'locale-checker', input: { attempt: 1 } }] };
-  return { to: 'validated', jobs: CHECKS };
+type Job = { kind: string; agent_slug: string; input?: Record<string, unknown> };
+/**
+ * Pure: where a question goes to have that step done again, with what the broken job was told (`input`): the objections a
+ * rewrite answers, the languages already accepted, the number of the attempt. Null: a rewrite nobody knows the reason of
+ * cannot be repeated; the text as it stands was turned down.
+ */
+export function wayBack(step: string | null, input: Record<string, unknown> | null): { to: string; issues: unknown[]; jobs: Job[] } | null {
+  const issues = Array.isArray(input?.issues) ? input.issues : [];
+  if (step === 'make') return input ? { to: 'draft', issues, jobs: [{ kind: 'make', agent_slug: 'question-maker', input }] } : null;
+  if (step === 'localize') return { to: 'verified', issues, jobs: [{ kind: 'localize', agent_slug: 'localizer', input: input ?? { attempt: 1 } }] };
+  if (step === 'locale_check') return { to: 'localized', issues, jobs: [{ kind: 'locale_check', agent_slug: 'locale-checker', input: input ?? { attempt: 1 } }] };
+  return { to: 'validated', issues: [], jobs: CHECKS };
 }
 
-/** Sends one stuck question back to its step; false when it moved meanwhile. */
+/** Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. */
 export async function sendAgain(tx: Tx, item: Stuck, by: string): Promise<string | null> {
   const step = brokenStep(item.last_issues);
-  const { to, jobs } = wayBack(step);
-  const moved = await tx`SELECT id FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${to}, ${tx.json({ last_issues: [] })}, ${tx.json(jobs as never)})`;
+  const [broken] = step ? await tx<Array<{ input: Record<string, unknown> }>>`
+    SELECT input FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1` : [];
+  const way = wayBack(step, broken?.input ?? null);
+  if (!way) return null;
+  const moved = await tx`SELECT id FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
   if (moved.length !== 1) return null;
   await tx`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', ${`${by}: check again`}, ${item.id}, ${tx.json({ action: 'again', by, step })})`;
-  return to;
+  return way.to;
 }
 
 export const tryAgain = {
@@ -46,6 +56,8 @@ export const tryAgain = {
         SELECT i.id, i.version, i.last_issues FROM harness.items i
          WHERE i.stage = 'escalated' AND i.last_issues -> 0 ->> 'code' = 'job-failed' AND i.updated_at < now() - interval '1 hour'
            AND NOT (SELECT paused FROM harness.settings WHERE id)
+           -- A rewrite needs the objections it was to answer: they are in its broken job.
+           AND (i.last_issues -> 0 ->> 'path' <> 'make' OR EXISTS (SELECT 1 FROM harness.jobs j WHERE j.item_id = i.id AND j.kind = 'make' AND j.status = 'failed'))
            AND (SELECT count(*) FROM harness.events e WHERE e.item_id = i.id AND e.data ->> 'action' = 'again' AND e.data ->> 'by' = 'HQ') < ${MOST_TRIES}
          ORDER BY i.updated_at LIMIT ${AT_ONCE} FOR UPDATE OF i SKIP LOCKED`;
       let sent = 0;

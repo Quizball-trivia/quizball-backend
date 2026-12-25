@@ -20,6 +20,7 @@ COMMENT ON TABLE harness.country_plays IS 'Plays per Georgia day, country and ga
 CREATE TABLE harness.country_plays_days (
   day         date PRIMARY KEY,
   claimed_at  timestamptz,              -- a server is counting it; one that stopped halfway is taken over
+  tries       smallint NOT NULL DEFAULT 0, -- since the last good night's rest: after two a day is left alone until the next day
   counted_at  timestamptz
 );
 

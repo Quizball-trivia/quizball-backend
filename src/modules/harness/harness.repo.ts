@@ -303,7 +303,7 @@ export const harnessRepo = {
         CROSS JOIN LATERAL (SELECT count(*) AS made, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out,
                                    count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving FROM harness.items WHERE brief_id = b.id) i
        WHERE b.order_id IS NOT NULL AND (${market}::text IS NULL OR b.market = ${market}) AND (${orderId}::uuid IS NULL OR b.order_id = ${orderId})
-         AND (b.status = 'open' OR b.created_at > now() - interval '90 days')
+         AND (${orderId}::uuid IS NOT NULL OR b.status = 'open' OR b.created_at > now() - interval '90 days')
        GROUP BY b.order_id, b.market ORDER BY at DESC, id LIMIT 200`;
   },
 
@@ -346,7 +346,7 @@ export const harnessRepo = {
       if (it.stage !== from || it.version !== a.version) return { ok: false as const, reason: 'moved' };
       if (a.action === 'again') {
         const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by);
-        return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'moved' };
+        return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'cannot_repeat' };
       }
       const issue = [{ field: 'editor', problem: a.note || a.action, by: a.by }];
       // Approving vouches for the English. An item stuck before translation still

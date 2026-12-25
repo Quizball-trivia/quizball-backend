@@ -66,6 +66,22 @@ describe('levels in the daily challenges', () => {
     expect(await set(1)).toHaveLength(6);
   });
 
+  it('brings no question again to avoid what is set to never, and keeps the never ones behind every fresh one', async () => {
+    // 12 of the 60 are in "cup"; all of those were served lately, or all but two.
+    const cupIds = POOL.filter((q) => q.category_id === 'cup').map((q) => q.id);
+    readLevels.mockResolvedValue([level('clubs', 'never')]);
+    repo.listRecentlyServedQuestions.mockResolvedValue(cupIds.map((id) => ({ question_id: id, answer_keys: [] })) as never);
+    for (let seed = 0; seed < 20; seed += 1) for (const q of await set(seed)) expect(cupIds).not.toContain(q.id);
+    repo.listRecentlyServedQuestions.mockResolvedValue(cupIds.slice(2).map((id) => ({ question_id: id, answer_keys: [] })) as never);
+    for (let seed = 0; seed < 20; seed += 1) {
+      const ids = (await set(seed)).map((q) => q.id);
+      expect(ids).toHaveLength(6);
+      for (const id of cupIds.slice(0, 2)) expect(ids).toContain(id);
+      for (const id of cupIds.slice(2)) expect(ids).not.toContain(id);
+    }
+    repo.listRecentlyServedQuestions.mockResolvedValue([]);
+  });
+
   it('knows which question types are drawn from more than one category', async () => {
     const config = (challenge_type: string, categoryIds: string[]) => ({ challenge_type, is_active: true, settings: { categoryIds } });
     repo.listConfigs.mockResolvedValue([config('moneyDrop', []), config('careerPath', ['one']), config('clues', ['a', 'b']), config('statSniper', []), config('cardDetective', [])]);

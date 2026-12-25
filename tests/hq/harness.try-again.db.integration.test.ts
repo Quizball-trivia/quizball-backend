@@ -18,8 +18,15 @@ describe('where a question goes back to', () => {
     expect([brokenStep([{ code: 'duplicate', path: 'prompt' }]), brokenStep([]), brokenStep(null), brokenStep('x')]).toEqual([null, null, null, null]);
   });
   it('repeats the step that broke off, and both checks where that is not known', () => {
-    expect([wayBack('localize').to, wayBack('locale_check').to]).toEqual(['verified', 'localized']);
-    for (const step of ['make', 'fact_check', 'quality_judge', null]) expect(wayBack(step)).toMatchObject({ to: 'validated', jobs: [{ kind: 'fact_check' }, { kind: 'quality_judge' }] });
+    for (const step of ['fact_check', 'quality_judge', null]) expect(wayBack(step, null)).toMatchObject({ to: 'validated', jobs: [{ kind: 'fact_check' }, { kind: 'quality_judge' }] });
+    expect(wayBack('localize', null)).toMatchObject({ to: 'verified', jobs: [{ kind: 'localize', input: { attempt: 1 } }] });
+  });
+  it('tells the step what the broken one was told: objections, accepted languages, the attempt', () => {
+    const issues = [{ code: 'wrong', path: 'prompt', message: 'another year' }];
+    expect(wayBack('make', { revise: true, issues })).toEqual({ to: 'draft', issues, jobs: [{ kind: 'make', agent_slug: 'question-maker', input: { revise: true, issues } }] });
+    expect(wayBack('locale_check', { attempt: 2, checking: ['ka'] })).toMatchObject({ to: 'localized', jobs: [{ input: { attempt: 2, checking: ['ka'] } }] });
+    // A rewrite without its reason would send a text that was turned down to the checkers as it stands.
+    expect(wayBack('make', null)).toBeNull();
   });
 });
 
@@ -45,7 +52,7 @@ describe.skipIf(!url)('questions whose check broke off, in the database', () => 
     await db.sql`UPDATE harness.settings SET paused = false`;
     ids.length = 0;
   };
-  const agents = ['fact-checker', 'quality-judge', 'localizer', 'locale-checker'];
+  const agents = ['question-maker', 'fact-checker', 'quality-judge', 'localizer', 'locale-checker'];
   beforeAll(async () => {
     await db.sql`INSERT INTO harness.settings (id, paused) VALUES (true, false) ON CONFLICT (id) DO UPDATE SET paused = false`;
     await db.sql`INSERT INTO harness.contracts (mode, version, body) VALUES ('moon', 1, '{}') ON CONFLICT DO NOTHING`;
@@ -67,6 +74,18 @@ describe.skipIf(!url)('questions whose check broke off, in the database', () => 
     expect(await now(words)).toEqual(['verified', 6, 'localize']);
     expect(await now(language)).toEqual(['localized', 6, 'locale_check']);
     expect([(await now(judged))[0], (await now(fresh))[0]]).toEqual(['escalated', 'escalated']);
+  });
+
+  it('rewrites what was to be rewritten, and leaves it to a person when nobody knows why', async () => {
+    const [known, unknown] = [await stuck('make'), await stuck('make')];
+    const issues = [{ code: 'wrong', path: 'prompt', message: 'another year' }];
+    await db.sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, item_version, status, finished_at, input) VALUES ('make', 'question-maker', ${known}, 4, 'failed', now(), ${db.sql.json({ revise: true, issues })})`;
+    expect(await tryAgain.runDue()).toBe(1);
+    expect(await now(known)).toEqual(['draft', 6, 'make']);
+    expect(await db.sql`SELECT input FROM harness.jobs WHERE item_id = ${known} AND status = 'queued'`).toEqual([{ input: { revise: true, issues } }]);
+    expect(await db.sql`SELECT last_issues FROM harness.items WHERE id = ${known}`).toEqual([{ last_issues: issues }]);
+    expect((await now(unknown))[0]).toBe('escalated');
+    expect(await harnessRepo.itemAction({ itemId: unknown, version: 5, action: 'again', note: '', by: 'Tester' })).toEqual({ ok: false, reason: 'cannot_repeat' });
   });
 
   it('stops after three tries, and starts nothing while the agents are paused', async () => {

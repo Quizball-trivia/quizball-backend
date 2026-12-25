@@ -692,7 +692,8 @@ export function ownNameFirst(directory: Directory, text: string, released: strin
   const compact = (name: string) => normalizeLatin(name).replaceAll(' ', '');
   const surname = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => ending.length < words.length && normalizeLatin(ending.join(' ')) === key));
   const owns = (eid: string) => names(eid).some((words) => normalizeLatin(words.join(' ')) === key) || surname(eid);
-  const reads = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => compact(ending.join('')) === compact(text) || (words.length > 1 && ending.length === 1 && normalizeLatin(ending[0]).split(' ').includes(key))));
+  const reads = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => compact(ending.join('')) === compact(text))
+    || words.slice(1).some((word) => normalizeLatin(word).split(' ').includes(key)));
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   if (reads(released)) return released;
   const first = names(released).some((words) => words.length > 1 && normalizeLatin(words[0]) === key);

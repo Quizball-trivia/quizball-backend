@@ -2186,3 +2186,24 @@ export const dailyChallengesService = {
     };
   },
 };
+
+/** HQ tries a name on one step of the chain, by the rules judgePassChainLink plays by. Nothing is noted down. */
+export const passChainTrial = {
+  async players(): Promise<Array<{ id: string; name: string }>> {
+    return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en') }));
+  },
+  async linked(fromId: string): Promise<string[]> {
+    const { byId, players } = await loadPassChainUniverse();
+    const from = byId.get(fromId);
+    return from ? players.filter((row) => row.id !== from.id && sharedClub(from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
+  },
+  async judge(fromId: string, text: string): Promise<{ status: 'unknown' | 'noLink' | 'linked'; name: string | null; via: string | null }> {
+    const { byId, players } = await loadPassChainUniverse();
+    const from = byId.get(fromId);
+    if (!from) throw new NotFoundError('Player not found');
+    const { row } = resolvePassChainPlayer(players, text, { ...passChainStep(from, from), reaches: undefined });
+    if (!row) return { status: 'unknown', name: null, via: null };
+    const via = row.id === from.id ? null : sharedClub(from, row);
+    return { status: via ? 'linked' : 'noLink', name: getLocalizedText(row.name, 'Player', 'en'), via: via && getLocalizedText(via as unknown as Json, 'Club', 'en') };
+  },
+};

@@ -1,0 +1,401 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+
+/** The second half is opt-in, on real PostgreSQL with every migration: ANSWER_TESTER_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_answers */
+const member = vi.hoisted(() => ({ now: { id: 'm1', name: 'Tester', kind: 'human', status: 'active' } }));
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => member.now } }));
+// Two invented games: one keeps its answers in a question of the bank, the other works them out from facts.
+const trial = vi.hoisted(() => ({ games: [] as unknown[] }));
+vi.mock('../../src/modules/harness/harness.answer-trial.games.js', () => ({ get TRIAL_GAMES() { return trial.games; } }));
+const url = process.env.ANSWER_TESTER_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+
+const { answerTester, causeOf, nextGames, verdictOf } = await import('../../src/modules/harness/harness.answer-tester.js');
+const { answerAdds, bankList, edit } = await import('../../src/modules/harness/harness.answer-adds.js');
+type Change = import('../../src/modules/harness/harness.answer-adds.js').Change;
+type ToAdd = import('../../src/modules/harness/harness.answer-adds.js').ToAdd;
+type Trial = import('../../src/modules/harness/harness.answer-trial.js').Trial;
+
+const yes = (means: string | null = 'Zed Vexor'): Trial => ({ verdict: 'accepted', means, note: '' });
+const no = (means: string | null = null): Trial => ({ verdict: 'refused', means, note: '' });
+const unclear: Trial = { verdict: 'unclear', means: null, note: '' };
+
+describe('what a refusal means', () => {
+  const form = (typed: string, said: Trial) => ({ typed, said });
+  it('is nothing when the game takes every way of writing it, or asks for the full name', () => {
+    expect(causeOf('many', yes(), [form('Vexor', yes()), form('Zed', unclear)])).toBeNull();
+    expect(causeOf('many', unclear, [])).toBeNull();
+  });
+  it('is a spelling when the game takes the answer another way', () => {
+    expect(causeOf('one', yes(), [form('Vexxor', no()), form('Vexor', yes())])).toEqual({ cause: 'spelling', forms: ['Vexxor'], means: 'Zed Vexor' });
+  });
+  it('is not a spelling when only a part of the name is taken: that part may be another man', () => {
+    const marco = [form('Brindle', yes('Teo Brindle')), form('M. Brindle', no()), form('Marko Brindle', no())];
+    expect(causeOf('one', no(), marco)).toEqual({ cause: 'other_answer', forms: [], means: null });
+    expect(causeOf('closed', no(), [form('Vexor', yes())])?.cause).toBe('not_on_list');
+    expect(causeOf('many', unclear, marco)).toBeNull();
+  });
+  it('is told apart by the kind of question and by whether the game knows the name', () => {
+    expect(causeOf('one', no(), [])?.cause).toBe('other_answer');
+    expect(causeOf('closed', no('Pell'), [])?.cause).toBe('not_on_list');
+    expect(causeOf('many', no('Pell'), [form('Pell', no())])).toEqual({ cause: 'missing', forms: [], means: 'Pell' });
+    expect(causeOf('many', no(), [])?.cause).toBe('unknown_name');
+    expect(causeOf('many', { ...no(), known: true }, [])?.cause).toBe('missing');
+    expect(causeOf('many', { verdict: 'no_data', means: 'Pell', note: '' }, [])?.cause).toBe('no_data');
+  });
+});
+
+describe('what the checker’s word makes of it', () => {
+  const said = (over: object) => ({ n: 1, fits: 'yes' as const, forms: [], proved: true, page: 'https://moon.example/pell' as string | null, quote: null, why: '', ...over });
+  it('takes an answer only with a page our code has read', () => {
+    expect(verdictOf({ forms: [] }, said({})).verdict).toBe('right');
+    expect(verdictOf({ forms: [] }, said({ proved: false })).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [] }, said({ fits: 'no' })).verdict).toBe('wrong');
+    expect(verdictOf({ forms: [] }, undefined).verdict).toBe('unsure');
+  });
+  it('keeps the spellings it knows, and never one it was not asked about', () => {
+    expect(verdictOf({ forms: ['Vexxor', 'Wexor'] }, said({ forms: ['Wexor', 'Pell'], proved: false }))).toEqual({ verdict: 'right', forms: ['Wexor'] });
+    expect(verdictOf({ forms: ['Vexxor'] }, said({ forms: [] })).verdict).toBe('wrong');
+    expect(verdictOf({ forms: ['Vexxor'] }, said({ fits: 'no', forms: ['Vexxor'] })).verdict).toBe('wrong');
+    expect(verdictOf({ forms: [] }, said({ page: null })).verdict).toBe('unsure');
+  });
+});
+
+it('gives each game one turn a day, the longest untouched first', () => {
+  const midnight = new Date('2030-01-02T20:00:00Z');
+  const last = new Map([['a', new Date('2030-01-02T21:00:00Z')], ['b', new Date('2030-01-02T10:00:00Z')], ['c', new Date('2030-01-01T10:00:00Z')]]);
+  expect(nextGames(['a', 'b', 'c', 'd'], last, midnight)).toEqual(['d', 'c', 'b']);
+});
+
+it('puts a text in a list once and takes out exactly what it put in', () => {
+  const payload = { accepted_answers: ['Zed'], slots: [{ id: 's1', accepted_answers: ['Pell'] }], answer_groups: [{ id: 'g:1', accepted_answers: ['Dru'] }] };
+  const items = bankList(payload, 'answer')!;
+  expect(edit(items, ['Zed', 'Vexxor'], 'add')).toEqual(['Vexxor']);
+  expect(payload.accepted_answers).toEqual(['Zed', 'Vexxor']);
+  expect(edit(items, ['Vexxor'], 'remove')).toEqual(['Vexxor']);
+  expect(payload.accepted_answers).toEqual(['Zed']);
+  expect(bankList(payload, 'slot:s1')).toEqual(['Pell']);
+  expect(bankList(payload, 'group:g:1')).toEqual(['Dru']);
+  expect([bankList(payload, 'slot:s2'), bankList(payload, 'elsewhere')]).toEqual([null, null]);
+});
+
+describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
+  const Q = '11111111-1111-4111-8111-111111111111';
+  // 10:00 in Tbilisi.
+  const NOW = new Date(new Date().toISOString().slice(0, 10) + 'T06:00:00Z');
+  const rule = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${`answer_tester.${key}`}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  const accepted = async () => (await db.sql<Array<{ a: string[] }>>`SELECT payload -> 'accepted_answers' AS a FROM question_payloads WHERE question_id = ${Q}`)[0]!.a;
+  const hunts = () => db.sql<Array<{ game: string; step: string; result: object | null; error: string | null }>>`SELECT game, step, result, error FROM harness.answer_hunts ORDER BY number`;
+  const finds = () => db.sql<Array<{ id: string; answer: string; forms: string[]; cause: string; verdict: string; state: string; note: string }>>`SELECT id, answer, forms, cause, verdict, state, note FROM harness.answer_finds ORDER BY answer`;
+  const waiting = async () => (await db.sql<Array<{ id: string; agent_slug: string; input: Record<string, unknown> }>>`SELECT id, agent_slug, input FROM harness.jobs WHERE kind = 'answer_hunt' AND status = 'queued' ORDER BY created_at`);
+  /** The worker takes the job, asks its model and saves the answer. */
+  const answer = async (id: string, items: object[], over: { token?: string; status?: string } = {}) => {
+    const [job] = await db.sql<Array<{ token: string; agent_slug: string }>>`UPDATE harness.jobs SET status = 'running', started_at = now() - interval '1 minute', lease_owner = 'w', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes' WHERE id = ${id} RETURNING lease_token AS token, agent_slug`;
+    const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, account_id, worker, status, started_at) VALUES (${id}, ${job!.agent_slug}, 'claude', 'invented-model', 'v1', 'a', 'w', ${over.status ?? 'succeeded'}, now()) RETURNING id`;
+    const [r] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.answer_hunt_done(${id}, ${over.token ?? job!.token}, ${run!.id}, ${db.sql.json(items as never)}) AS ok`;
+    if (r!.ok) await db.sql`UPDATE harness.jobs SET status = 'done', lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${id}`;
+    return r!.ok;
+  };
+  const bankGame = (take = true) => ({
+    id: 'career-path', name: 'Pebble Path', about: 'Name the pebble.', people: false,
+    list: async () => [{ id: `${Q}:answer`, day: null, title: 'Zed Vexor' }],
+    open: async () => ({ id: `${Q}:answer`, day: null, title: 'Zed Vexor', kind: 'one', ask: 'Which pebble rolled from Moon to Mars?', total: 1, answers: await accepted(), judge: async (t: string) => (take && (await accepted()).includes(t) ? yes() : t === 'Zed Vexor' ? yes() : no()) }),
+  });
+  const factGame = { id: 'tic-tac-toe', name: 'Moon Grid', about: 'Two conditions.', people: false, list: async () => [{ id: 'b:1', day: null, title: 'Moon and Mars' }], open: async () => ({ id: 'b:1', day: null, title: 'Moon and Mars', kind: 'many', ask: 'Name who was on both.', total: 1, answers: ['Dru'], judge: (t: string) => (t === 'Dru' ? yes('Dru') : no(t === 'Pell' ? 'Pell' : null)) }) };
+
+  beforeAll(() => { db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never }); });
+  const clean = async () => {
+    await db.sql`DELETE FROM harness.runs WHERE agent_slug IN ('answer-tester', 'answer-tester-check')`;
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'answer_hunt'`;
+    await db.sql`DELETE FROM harness.answer_finds`;
+    await db.sql`DELETE FROM harness.answer_hunts`;
+    await db.sql`DELETE FROM question_payloads WHERE question_id = ${Q}`;
+    await rule('on', false);
+    await rule('add', false);
+  };
+  afterAll(async () => { if (!db.sql) return; await clean(); await db.sql.end(); });
+  beforeEach(async () => {
+    await clean();
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${Q}, ${db.sql.json({ accepted_answers: ['Zed Vexor'], display_answer: { en: 'Zed Vexor' } })})`;
+    await rule('on', true);
+    await rule('add', true);
+    await rule('add_per_day', 60);
+    trial.games = [bankGame()];
+  });
+
+  const hunted = [{ n: 1, answer: 'Zed Vexor', forms: ['Vexxor', 'Wexor'], page: 'https://moon.example/zed' }];
+  const run = async (check: object[]) => {
+    await answerTester.runDue(NOW);
+    expect(await answer((await waiting())[0]!.id, hunted)).toBe(true);
+    await answerTester.runDue(NOW);
+    expect(await answer((await waiting())[0]!.id, check)).toBe(true);
+    await answerTester.runDue(NOW);
+  };
+  /** The writing alone, without a find. */
+  const adds = {
+    async add(what: ToAdd): Promise<Change | null> {
+      const plan = await answerAdds.plan(what);
+      const added = plan && (await db.sql.begin((tx) => answerAdds.write(tx as never, plan, 'add')) as string[] | null);
+      return added ? { ...plan, added } : null;
+    },
+    undo: async (change: Change) => (await db.sql.begin((tx) => answerAdds.write(tx as never, change, 'remove'))) !== null,
+  };
+  const ok = { n: 1, fits: 'yes', forms: ['Vexxor'], proved: false, page: null, quote: null, why: '' };
+
+  it('does nothing while it is off, in the evening, or without its two agents', async () => {
+    await rule('on', false);
+    expect(await answerTester.runDue(NOW)).toBeNull();
+    await rule('on', true);
+    expect(await answerTester.runDue(new Date(NOW.getTime() + 12 * 3_600_000))).toBeNull();
+    await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'answer-tester-check'`;
+    try { expect(await answerTester.runDue(NOW)).toBeNull(); } finally { await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = 'answer-tester-check'`; }
+    expect(await hunts()).toEqual([]);
+  });
+
+  it('asks without our answer, checks what was refused, adds it, tries it, and can take it out again', async () => {
+    expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);
+    expect(await answerTester.runDue(NOW)).toBeNull();
+    const [first] = await waiting();
+    expect(first).toMatchObject({ agent_slug: 'answer-tester', input: { step: 'hunt', game: 'daily-challenges', name: 'Pebble Path', questions: [{ n: 1, kind: 'one' }] } });
+    expect(JSON.stringify(first!.input)).not.toContain('Vexor');
+    expect(await answer(first!.id, hunted, { token: '00000000-0000-4000-8000-000000000000' })).toBe(false);
+    expect(await answer(first!.id, hunted, { status: 'failed' })).toBe(false);
+    expect(await answer(first!.id, hunted)).toBe(true);
+    await answerTester.runDue(NOW);
+    const [second] = await waiting();
+    expect(second).toMatchObject({ agent_slug: 'answer-tester-check', input: { step: 'check', claims: [{ n: 1, question: 1, answer: 'Zed Vexor', forms: ['Vexxor', 'Wexor'] }] } });
+    expect(JSON.stringify(second!.input)).not.toMatch(/refus|spelling/);
+    expect(await answer(second!.id, [ok])).toBe(true);
+    await answerTester.runDue(NOW);
+    expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    expect(await hunts()).toMatchObject([{ step: 'done', result: { answers: 1, accepted: 1, refused: 1, right: 1, added: 1 } }]);
+    const [find] = await finds();
+    expect(find).toMatchObject({ answer: 'Zed Vexor', forms: ['Vexxor'], cause: 'spelling', verdict: 'right', state: 'added' });
+    // Nothing HQ's log says may tell an answer.
+    expect(JSON.stringify(await db.sql`SELECT message FROM harness.events WHERE type = 'answer_tester'`)).not.toMatch(/Vex/);
+
+    // Somebody else's change in between stays.
+    await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{accepted_answers}', payload -> 'accepted_answers' || '["Zeddy"]') WHERE question_id = ${Q}`;
+    expect(await answerTester.decide(find!.id, { action: 'undo' }, 'u')).toMatchObject({ state: 'undone' });
+    expect(await accepted()).toEqual(['Zed Vexor', 'Zeddy']);
+    await expect(answerTester.decide(find!.id, { action: 'undo' }, 'u')).rejects.toThrow(/not in the game/);
+    expect(await answerTester.decide(find!.id, { action: 'add' }, 'u')).toMatchObject({ state: 'added' });
+    expect(await accepted()).toEqual(['Zed Vexor', 'Zeddy', 'Vexxor']);
+    // The game had its turn today.
+    expect(await answerTester.runDue(NOW)).toBeNull();
+  });
+
+  it('says who works on what, on which account, and what today brought', async () => {
+    await answerTester.runDue(NOW);
+    expect(await answerTester.overview(NOW)).toMatchObject({ atOnce: 2, agents: [{ slug: 'answer-tester', active: true, workingOn: null, queued: 1, runsToday: 0 }, { slug: 'answer-tester-check', queued: 0 }], today: { games: 1, answers: 0 } });
+    const [job] = await waiting();
+    await db.sql`UPDATE harness.jobs SET status = 'running', started_at = now(), lease_owner = 'w', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes' WHERE id = ${job!.id}`;
+    const [account] = await db.sql<Array<{ id: string; label: string }>>`SELECT id, label FROM harness.accounts WHERE provider = 'claude' ORDER BY id DESC LIMIT 1`;
+    const went = (status: string, ago: string) => db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, account_id, worker, status, started_at) VALUES (${job!.id}, 'answer-tester', 'claude', 'm', 'v1', ${account!.id}, 'w', ${status}, now() - ${ago}::interval)`;
+    await went('running', '20 minutes');
+    expect((await answerTester.overview(NOW)).agents[0]).toMatchObject({ workingOn: null, since: null });
+    await went('failed', '10 minutes');
+    await went('running', '1 minute');
+    const [hunter] = (await answerTester.overview(new Date())).agents;
+    expect(hunter).toMatchObject({ workingOn: 'Pebble Path', account: account!.label, since: expect.any(String), queued: 0 });
+    expect(JSON.stringify(hunter)).not.toMatch(/@|TOKEN/);
+  });
+
+  it('gives a game with nothing new to ask its turn for today, and goes on to the next', async () => {
+    trial.games = [{ ...factGame, list: async () => [] }, bankGame()];
+    expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);
+    expect(await hunts()).toMatchObject([{ game: 'tic-tac-toe', step: 'done', result: { answers: 0 } }, { game: 'career-path', step: 'hunt' }]);
+    expect((await answerTester.overview(NOW)).today.games).toBe(2);
+  });
+
+  it('stops adding at once when it is switched off in the middle of a round', async () => {
+    const write = vi.spyOn(answerAdds, 'plan').mockImplementationOnce(async (what) => { await rule('add', false); write.mockRestore(); return answerAdds.plan(what); });
+    await run([ok]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    expect((await finds())[0]).toMatchObject({ state: 'waiting', note: expect.stringContaining('switched off') });
+  });
+
+  it('takes an answer out again when the game still refuses it', async () => {
+    trial.games = [bankGame(false)];
+    await run([ok]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    expect((await finds())[0]).toMatchObject({ state: 'waiting', note: expect.stringContaining('still refuses') });
+  });
+
+  it('adds nothing by itself while adding is off or the day is full, and a person can', async () => {
+    await rule('add', false);
+    await run([ok]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    const [find] = await finds();
+    expect(find!.state).toBe('waiting');
+    expect(await answerTester.decide(find!.id, { action: 'hold' }, 'u')).toMatchObject({ state: 'held' });
+    await answerTester.decide(find!.id, { action: 'add' }, 'u');
+    expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    const seen = await answerTester.overview();
+    expect(seen).toMatchObject({ on: true, adds: false, counts: { added: 1 } });
+    expect(await answerTester.finds({ state: 'added', limit: 30 })).toMatchObject({ total: 1, finds: [{ state: 'added', by: 'Tester' }] });
+    expect(await answerTester.finds({ state: 'added', game: 'sky-shot', limit: 30 })).toEqual({ total: 0, finds: [] });
+    expect((await answerTester.finds({ state: 'waiting', limit: 30 })).total).toBe(0);
+  });
+
+  it('puts a spelling where each game keeps it, and leaves a day that has begun alone', async () => {
+    const add = (game: string, questionId: string, over: object = {}) => adds.add({ game, questionId, answer: 'Zed Vexor', forms: ['Vexxor'], means: 'Zed Vexor', source: null, model: 'm', ...over });
+    await db.sql`UPDATE question_payloads SET payload = ${db.sql.json({ slots: [{ id: 's1', accepted_answers: ['Vexor'] }], answer_groups: [{ id: 'g1', display: { en: 'Zed Vexor' }, accepted_answers: ['Vexor'] }, { id: 'g2', display: { en: 'Dru Pell' }, accepted_answers: ['Pell'] }] })} WHERE question_id = ${Q}`;
+    const slot = await add('missing-xi', `${Q}:s1`);
+    expect(slot).toMatchObject({ at: 'slot:s1', added: ['Vexxor'] });
+    expect(await add('missing-xi', `${Q}:s1`)).toBeNull();
+    expect(await add('countdown', `${Q}:list`)).toMatchObject({ at: 'group:g1' });
+    // Another answer than ours, or a new entry of a list, is not for a program.
+    expect(await add('countdown', `${Q}:list`, { forms: [] })).toBeNull();
+    expect(await add('missing-xi', `${Q}:s1`, { forms: [] })).toBeNull();
+    expect(await add('tic-tac-toe', 'b:1')).toBeNull();
+    expect(await adds.undo(slot!)).toBe(true);
+    const [row] = await db.sql<Array<{ payload: { slots: object[]; answer_groups: object[] } }>>`SELECT payload FROM question_payloads WHERE question_id = ${Q}`;
+    expect(row!.payload.slots).toEqual([{ id: 's1', accepted_answers: ['Vexor'] }]);
+    expect(row!.payload.answer_groups[0]).toMatchObject({ accepted_answers: ['Vexor', 'Vexxor'] });
+
+    const words = (en: string) => ({ es: en, en, ka: en, tr: en });
+    const { CONTENT_START, addDays, dayNumber } = await import('../../src/modules/pistas/pistas.days.js');
+    const { contentHash } = await import('../../src/modules/pistas/pistas.seed.js');
+    const { CLUES_PER_ROUND, ROUNDS_PER_DAY } = await import('../../src/modules/pistas/pistas.constants.js');
+    const day = (n: number) => Array.from({ length: ROUNDS_PER_DAY }, (_, i) => ({ id: `r${n}-${i}`, difficulty: 'easy', clues: Array.from({ length: CLUES_PER_ROUND }, (_x, j) => ({ kind: 'other', icon: null, text: words(`Pebble number ${j}`) })), answer: { display: words(`Moon ${'abcdefghijkl'[i]}`), accepted: [`Moon ${'abcdefghijkl'[i]}`] } }));
+    const { CLUE_KINDS } = await import('../../src/modules/pistas/pistas.types.js');
+    const rounds = day(1).map((r) => ({ ...r, clues: r.clues.map((c) => ({ ...c, kind: CLUE_KINDS[0] })) }));
+    const today = new Date().toISOString().slice(0, 10);
+    const [past, coming] = [addDays(today, -2), addDays(today, 5)];
+    expect(past > CONTENT_START).toBe(true);
+    await db.sql`DELETE FROM pistas_days WHERE day IN (${past}, ${coming})`;
+    for (const d of [past, coming]) await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds) VALUES (${d}, ${dayNumber(d)}, ${contentHash(rounds as never)}, ${db.sql.json(rounds as never)})`;
+    expect(await add('who-am-i', `${coming}:0`)).toMatchObject({ table: 'pistas_days', key: coming, at: '0' });
+    expect(await add('who-am-i', `${past}:0`)).toBeNull();
+    // A clue says this word, so it cannot become an answer.
+    await expect(add('who-am-i', `${coming}:1`, { forms: ['Pebble'] })).rejects.toThrow(/names an accepted answer/);
+    const stored = await db.sql<Array<{ day: string; v: string; rounds: typeof rounds }>>`SELECT day::text AS day, content_version AS v, rounds FROM pistas_days WHERE day IN (${past}, ${coming}) ORDER BY day`;
+    expect(stored.map((r) => r.rounds[0]!.answer.accepted.length)).toEqual([1, 2]);
+    expect(Number(stored[1]!.v)).toBe(contentHash(stored[1]!.rounds as never));
+    await db.sql`DELETE FROM pistas_days WHERE day IN (${past}, ${coming})`;
+  });
+
+  it('gives Sky Shot a verdict on every spelling, changes none that is there, and leaves a day that has begun alone', async () => {
+    const { skyShotContent } = await import('../../src/modules/sky-shot/sky-shot.service.js');
+    const { buildMatcher } = await import('../../src/modules/sky-shot/sky-shot.match.js');
+    const id = 'pebble-clubs';
+    const answers = [{ id: 'a1', name: { en: 'Mossford' }, tier: 1 }];
+    const day = (open: boolean) => ({ prompts: [{ id, open, answers }], matchers: [buildMatcher(answers, false)] });
+    const [past, coming, full] = [-2, 5, 6].map((n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10)) as [string, string, string];
+    vi.spyOn(skyShotContent, 'get').mockResolvedValue(new Map([[past, day(true)], [coming, day(true)], [full, day(false)]]) as never);
+    const clear = async () => { await db.sql`DELETE FROM sky_shot_judgements WHERE question_id = ${id}`; await db.sql`DELETE FROM sky_shot_runs WHERE day IN (${past}, ${coming}, ${full})`; await db.sql`DELETE FROM sky_shot_days WHERE day IN (${past}, ${coming}, ${full})`; };
+    const verdicts = async () => (await db.sql<Array<{ typed: string; name: string; fits: boolean; answer_id: string | null }>>`SELECT typed, name, fits, answer_id FROM sky_shot_judgements WHERE question_id = ${id} ORDER BY typed`).map((r) => `${r.typed} ${r.name} ${r.fits} ${r.answer_id}`);
+    const add = (d: string, over: object = {}) => adds.add({ game: 'sky-shot', questionId: `${d}:0`, answer: 'Mossford', forms: ['Mossies', 'Green Vale', 'The Moss'], means: 'Mossford', source: null, model: 'm', ...over });
+    await clear();
+    try {
+      for (const [i, d] of [past, coming, full].entries()) await db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES (${d}, ${900 + i}, 1, ${db.sql.json({ prompts: [] })})`;
+      await db.sql`INSERT INTO sky_shot_judgements (question_id, key, typed, fits, name, model, unsure) VALUES (${id}, 'themoss', 'The Moss', false, 'The Moss', 'a model', false), (${id}, 'moss', 'Moss', false, 'Mossford', 'a model', false)`;
+      const before = ['Moss Mossford false null', 'The Moss The Moss false null'];
+      const change = await add(coming);
+      expect(change).toMatchObject({ key: id, at: coming, added: ['Mossies', 'Green Vale'] });
+      expect(await verdicts()).toEqual(['Green Vale Mossford true a1', before[0], 'Mossies Mossford true a1', before[1]]);
+      expect(await add(past)).toBeNull();
+      // Somebody plays the day by now: neither in nor out.
+      await db.sql`INSERT INTO sky_shot_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), ${coming}, 1, '{}', now() + interval '9 days')`;
+      expect(await adds.undo(change!)).toBe(false);
+      await db.sql`DELETE FROM sky_shot_runs WHERE day = ${coming}`;
+      expect(await adds.undo(change!)).toBe(true);
+      expect(await verdicts()).toEqual(before);
+      // A new answer counts only where the list is open.
+      expect(await add(full, { answer: 'Vale', forms: [], means: null })).toBeNull();
+      expect(await add(coming, { answer: 'Vale', forms: [], means: null })).toMatchObject({ added: ['Vale'], as: { name: 'Vale', answerId: null } });
+      // A person has said no to it.
+      await db.sql`DELETE FROM sky_shot_judgements WHERE question_id = ${id}`;
+      await db.sql`INSERT INTO sky_shot_judgements (question_id, key, typed, fits, name, model, review) VALUES (${id}, 'valee', 'Valee', false, 'Vale', 'a model', 'confirmed')`;
+      expect(await add(coming, { answer: 'Vale', forms: [], means: null })).toBeNull();
+    } finally { await clear(); }
+  });
+
+  it('adds nothing when its own record cannot be written, and keeps a record of what it cannot take out', async () => {
+    await rule('add', false);
+    await run([ok]);
+    const [find] = await finds();
+    // Kept out by a person at the very moment it is being added.
+    const plan = vi.spyOn(answerAdds, 'plan').mockImplementationOnce(async () => { await db.sql`UPDATE harness.answer_finds SET state = 'held' WHERE id = ${find!.id}`; return { table: 'question_payloads', key: Q, at: 'answer', added: ['Vexxor'] }; });
+    await expect(answerTester.decide(find!.id, { action: 'add' }, 'u')).rejects.toThrow(/decided it meanwhile/);
+    plan.mockRestore();
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    await answerTester.decide(find!.id, { action: 'add' }, 'u');
+    // The day has begun, say: it stays in, and stays recorded.
+    const write = vi.spyOn(answerAdds, 'write').mockResolvedValueOnce(null);
+    await expect(answerTester.decide(find!.id, { action: 'undo' }, 'u')).rejects.toThrow(/could not be taken out/);
+    write.mockRestore();
+    expect((await finds())[0]!.state).toBe('added');
+    // A person rewrote the list since: nothing of ours is in it, so it is out.
+    await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{accepted_answers}', '["Zed Vexor"]') WHERE question_id = ${Q}`;
+    expect(await answerTester.decide(find!.id, { action: 'undo' }, 'u')).toMatchObject({ state: 'undone' });
+    expect(await accepted()).toEqual(['Zed Vexor']);
+  });
+
+  it('says that an answer is in when it is, also when it could not be tried afterwards', async () => {
+    await rule('add', false);
+    await run([ok]);
+    const [find] = await finds();
+    const game = bankGame();
+    let opened = 0;
+    trial.games = [{ ...game, open: async () => { if ((opened += 1) > 1) throw new Error('no connection'); return game.open(); } }];
+    expect(await answerTester.decide(find!.id, { action: 'add' }, 'u')).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });
+    expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    expect((await finds())[0]).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });
+  });
+
+  it('stops at the most a day, and lets only active people decide', async () => {
+    await rule('add_per_day', 0);
+    await run([ok]);
+    const [find] = await finds();
+    expect(find).toMatchObject({ state: 'waiting', note: expect.stringContaining('added tomorrow') });
+    member.now = { ...member.now, status: 'archived' };
+    try { await expect(answerTester.decide(find!.id, { action: 'add' }, 'u')).rejects.toThrow(/active team members/); } finally { member.now = { ...member.now, status: 'active' }; }
+    await answerTester.runDue(NOW);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    // The next day there is room again.
+    await rule('add_per_day', 60);
+    await answerTester.runDue(NOW);
+    expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    expect((await finds())[0]).toMatchObject({ state: 'added', note: '' });
+  });
+
+  it('waits while the names load, gives up when they never do, and leaves a hunt another server holds', async () => {
+    const loading = bankGame();
+    trial.games = [{ ...loading, open: async () => ({ ...(await loading.open()), judge: () => ({ verdict: 'not_ready', means: null, note: '' }) }) }];
+    await answerTester.runDue(NOW);
+    await answer((await waiting())[0]!.id, hunted);
+    await db.sql`UPDATE harness.answer_hunts SET held_until = now() + interval '5 minutes', created_at = now() - interval '9 hours'`;
+    await answerTester.runDue(NOW);
+    expect((await hunts())[0]!.step).toBe('hunt');
+    await db.sql`UPDATE harness.answer_hunts SET held_until = NULL, created_at = now()`;
+    await answerTester.runDue(NOW);
+    expect((await hunts())[0]!.step).toBe('hunt');
+    await db.sql`UPDATE harness.answer_hunts SET created_at = now() - interval '9 hours'`;
+    await answerTester.runDue(NOW);
+    expect(await hunts()).toMatchObject([{ step: 'failed', error: 'the names did not load' }]);
+  });
+
+  it('leaves a game that works from facts alone, and says so', async () => {
+    trial.games = [factGame];
+    await answerTester.runDue(NOW);
+    await answer((await waiting())[0]!.id, [{ n: 1, answer: 'Dru', forms: [], page: null }, { n: 1, answer: 'Pell', forms: ['pell'], page: null }, { n: 1, answer: 'Ool', forms: [], page: null }]);
+    await answerTester.runDue(NOW);
+    const [check] = await waiting();
+    expect((check!.input.claims as unknown[]).length).toBe(2);
+    await answer(check!.id, [{ ...ok, forms: [], proved: true, page: 'https://moon.example/pell', quote: 'Pell was on both of them once' }, { ...ok, n: 2, fits: 'no', forms: [] }]);
+    await answerTester.runDue(NOW);
+    expect(await finds()).toMatchObject([{ answer: 'Ool', verdict: 'wrong', state: 'closed', cause: 'unknown_name' }, { answer: 'Pell', verdict: 'right', state: 'waiting', cause: 'missing', note: expect.stringContaining('no list') }]);
+  });
+
+  it('gives a hunt up when its agent failed, and tries the game again tomorrow', async () => {
+    await answerTester.runDue(NOW);
+    await db.sql`UPDATE harness.jobs SET status = 'failed' WHERE kind = 'answer_hunt'`;
+    expect(await answerTester.runDue(NOW)).toBeNull();
+    expect(await hunts()).toMatchObject([{ step: 'failed', error: 'the agent could not finish' }]);
+  });
+});

@@ -406,6 +406,8 @@ async function tick(): Promise<void> {
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
     await feedbackInbox.importDue().catch((err: unknown) => logger.warn({ err }, 'Past feedback emails not brought in'));
     await feedbackInbox.runDue().catch((err: unknown) => logger.warn({ err }, 'Feedback read not started'));
+    // The Answer Tester: answers of its own tried in every game where players type. Last: it can take minutes.
+    await (await import('./harness.answer-tester.js')).answerTester.runDue().catch((err: unknown) => logger.warn({ err }, 'Answer Tester not started'));
   } catch (err) {
     logger.warn({ err }, 'Reports tick skipped');
   } finally {

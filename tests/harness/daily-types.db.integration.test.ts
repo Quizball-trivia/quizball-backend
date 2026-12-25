@@ -64,7 +64,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${`model-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
       const [{ ok }] = await s()<[{ ok: boolean }]>`SELECT harness.types_done(${job.id}, ${job.lease_token}, ${run!.id}, ${s().json(items as never)}) AS ok`;
       expect(ok).toBe(true);
-      await s()`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_token = NULL WHERE id = ${job.id}`;
+      await s()`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_token = NULL, result = ${s().json({ saved: true, answered: items.length })} WHERE id = ${job.id}`;
     }
     return jobs.map((j) => j.kind.slice(6) as Step);
   }
@@ -96,7 +96,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
   });
 
   it('does nothing while its switch is off, which is how it comes', async () => {
-    const migration = await (await import('node:fs/promises')).readFile('supabase/migrations/20261226140000_harness_type_drafts.sql', 'utf8');
+    const migration = await (await import('node:fs/promises')).readFile('supabase/migrations/20261226190000_harness_type_drafts.sql', 'utf8');
     expect(migration).toMatch(/\('types\.on', 'false'::jsonb/); expect(migration).toMatch(/\('types\.partner', 'false'::jsonb/);
     const id = await add(statement());
     await set('types.on', false);
@@ -369,6 +369,27 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await qualityReader.onPage('daily-challenges', 'types', page)).items[0]!.quality).toMatchObject({ verdict: 'good', right: 55 });
     expect(await SHELVES.stopped.groups('daily-challenges')).toMatchObject([{ key: 'clue_chain', name: 'Who Am I?', off: 1 }]);
     expect((await SHELVES.stopped.items('daily-challenges', { page: 0, group: 'clue_chain' })).items).toMatchObject([{ id: no, live: false, note: 'Unfair as it is: Two men fit all clues', tags: ['medium', 'Who Am I?', 'turned down'] }]);
+  });
+
+  it('shows them among the day’s questions, and with the agent that had them', async () => {
+    const [{ madeToday }, { agentWork }] = [await import('../../src/modules/harness/harness.made.js'), await import('../../src/modules/harness/harness.agent-work.js')];
+    const [good, no, person, twin] = [await add(statement()), await add(clues()), await add(countdown()), await add(statement(), { age: 48 })];
+    await through((step, item) => (step === 'facts' && item.question.startsWith('Who am I') ? { problem: 'Two men fit all clues' } : undefined));
+    await dailyTypes.undo({ ids: [person] }, 'Bo');
+    const view = await madeToday.view({ page: 0, game: 'daily-challenges' });
+    // The same statement again was stopped by our program: no agent saw it, so it is not in the day's list.
+    expect((await line(twin)).said).toEqual({ code: true });
+    expect(view.counts).toEqual({ all: 3, moving: 0, live: 1, out: 2, person: 0 });
+    expect(view.games.find((g) => g.key === 'daily-challenges')).toMatchObject({ n: 3, live: 1 });
+    expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'rule', n: 1 }]));
+    const byId = new Map(view.items.map((i) => [i.item.id, i]));
+    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
+    expect(byId.get(no)).toMatchObject({ state: 'out', shelf: 'stopped' });
+    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'out', 'done', 'next', 'next']);
+    expect(byId.get(person)!.steps[4]).toMatchObject({ state: 'out', says: 'Taken out: Bo' });
+    const { outputs } = await agentWork.latest('fact-checker');
+    expect(outputs.map((o) => [o.item.id, o.verdict]).sort()).toEqual([[good, 'Passed'], [no, 'Thrown out'], [person, 'Passed']].sort());
+    expect((await agentWork.view()).agents.find((a) => a.agent === 'fact-checker')!.made).toEqual([{ sort: 'check', n: 3, word: 'questions checked' }]);
   });
 
   it('counts what waits, is checked, is live and was refused, by kind', async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(vi.fn(), { json: (v: unknown) => v }) }));
-const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf } = await import('../../src/modules/harness/harness.made.js');
+const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
 type Track = Parameters<typeof stepsOf>[0];
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 25, 8, minutes));
@@ -47,6 +47,29 @@ describe('the steps of a question', () => {
 
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
+  });
+});
+
+describe('the steps of a draft for the Daily Challenges', () => {
+  const draft = (over: Partial<Parameters<typeof typesSteps>[0]> = {}) => typesSteps({
+    id: 'd', question_id: 'q', kind: 'true_false', state: 'judge', before: {}, after: {}, said: {}, reason: '', undone_by: null, running: false, written_at: at(0), updated_at: at(20), published_at: null, ...over }, (slug) => slug);
+  const read = (over: Partial<Parameters<typeof typesSteps>[0]>) => draft(over).map((s) => s.state).join(' ');
+  const judge = { why: 'A nice one', model: 'opus' };
+
+  it('is read before its facts are looked up', () => {
+    expect(read({})).toBe('done next waits next next');
+    expect(read({ state: 'answer', running: true, said: { judge } })).toBe('done now done next next');
+    expect(read({ state: 'read', said: { judge, answer: {}, facts: {}, write: {} } })).toBe('done done done waits next');
+    expect(read({ state: 'ready' })).toBe('done done done done waits');
+    expect(read({ state: 'published', published_at: at(30) })).toBe('done done done done done');
+  });
+
+  it('names who did it and says why it went out', () => {
+    const [, facts, quality, languages] = draft({ state: 'refused', reason: 'No page says so', said: { judge, answer: { model: 'opus' }, facts: { model: 'sol' }, ended: 'facts' } });
+    expect(facts).toMatchObject({ state: 'out', who: 'fact-checker', model: 'sol', says: 'No page says so', at: at(20).toISOString() });
+    expect(quality).toMatchObject({ state: 'done', who: 'quality-reader', model: 'opus', says: 'A nice one' });
+    expect(languages).toMatchObject({ state: 'next', who: '' });
+    expect(draft({ state: 'undone', undone_by: 'Bo called it bad' })[4]).toMatchObject({ state: 'out', says: 'Taken out: Bo called it bad' });
   });
 });
 

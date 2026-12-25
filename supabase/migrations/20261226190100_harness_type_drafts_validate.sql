@@ -1,4 +1,4 @@
--- The job rules widened NOT VALID by 20261226140000: checked here without blocking writes.
+-- The job rules widened NOT VALID by 20261226190000: checked here without blocking writes.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 

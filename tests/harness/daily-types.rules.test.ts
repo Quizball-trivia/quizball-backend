@@ -348,7 +348,17 @@ describe('from one step to the next', () => {
   });
   it('gives up on one whose jobs bring nothing, but does not call it refused', () => {
     expect(R.moved(q('facts', statement(), { lost: 1 }), null)).toMatchObject({ state: 'facts', lost: 2 });
-    expect(R.moved(q('facts', statement(), { lost: 2 }), null)).toMatchObject({ state: 'dropped' });
+    expect(R.moved(q('facts', statement(), { lost: 2 }), null)).toMatchObject({ state: 'dropped', said: { ended: 'facts' } });
+  });
+  it('knows of every one that went out at which step it did, and what came of the steps before and after', () => {
+    const words = (r: { state: string; said: unknown }) => R.STEPS.map((step) => R.wordOn(step, r)).join(' ');
+    expect(words(R.moved(q('judge', statement()), { ...good, verdict: 'bad' }))).toBe('out back back back back');
+    expect(words(R.moved(q('answer', statement(), { tries: 1 }), { answer: '', verdict: 'unsure', note: 'No page' }))).toBe('passed out back back back');
+    expect(words(R.moved(q('read', inEvery(clues())), { fixes: [], cannot: 'A pun', model: 'r' }))).toBe('passed passed passed passed out');
+    // Not settled yet, and sent back by a later step.
+    expect(words({ state: 'facts', said: {} })).toBe('passed passed again back back');
+    // Through all of them: live, taken out later, or changed by somebody before it went live.
+    for (const r of [{ state: 'published', said: {} }, { state: 'undone', said: {} }, { state: 'dropped', said: { ended: 'ready' } }]) expect([R.placeOf(r), words(r)]).toEqual([5, 'passed passed passed passed passed']);
   });
   it('has a weak translation written again instead of dropping the question', () => {
     const d = statement();

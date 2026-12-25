@@ -8,7 +8,7 @@ import { evidenceUrl } from '../room/content-checks.js';
 import { sameText } from '../room/room.languages.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { needsPicture } from './harness.content-care.js';
-import { questionLines, questionTitle, type ShelfItem } from './harness.game-shelves.js';
+import { DAILY_MAKER, questionLines, questionTitle, type ShelfItem } from './harness.game-shelves.js';
 import { readText } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 
@@ -756,6 +756,31 @@ const fixedOf = (said: J): Fixed | null => { const f = obj(said.fixed); return a
 export const writersOf = (said: J): string[] => { const f = fixedOf(said); return f ? [f.by] : list(said.wrote); };
 const plus = (models: unknown, model: unknown) => [...new Set([...list(models), ...list([model])])];
 
+/** Whose step each is. */
+export const STEP_AGENT: Readonly<Record<Step, string>> = { judge: 'quality-reader', answer: 'answer-checker-claude', facts: 'fact-checker', write: 'localizer', read: 'locale-checker' };
+/** A row of harness.type_drafts as HQ shows it. */
+export interface DraftRow { id: string; question_id: string; kind: TypeKind; state: string; before: unknown; after: unknown; said: unknown; reason: string; undone_by: string | null }
+const OUT = ['refused', 'dropped', 'undone'];
+/** Pure: how far a question came: 0 to 4 for its step, or the one that ended it; 5 when it is through all of them. */
+export function placeOf(r: Pick<DraftRow, 'state' | 'said'>): number {
+  const at = STEPS.indexOf((OUT.includes(r.state) ? obj(r.said).ended : r.state) as Step);
+  return at >= 0 ? at : STEPS.length;
+}
+/** Pure: what came of one step of a question, from where it stands now. `back`: a later step sent it here again. */
+export function wordOn(step: Step, r: Pick<DraftRow, 'state' | 'said'>): 'passed' | 'out' | 'again' | 'back' {
+  const [at, mine] = [placeOf(r), STEPS.indexOf(step)];
+  return at > mine ? 'passed' : at < mine ? 'back' : OUT.includes(r.state) ? 'out' : 'again';
+}
+/** Pure: the question as HQ lists it, as it reads now, and the list where the team can mark it. */
+export function draftItem(r: DraftRow): { shelf: 'types' | 'stopped' | null; item: ShelfItem } {
+  const text = obj(r.after ?? r.before);
+  const live = r.state === 'published';
+  return {
+    shelf: live ? 'types' : OUT.includes(r.state) ? 'stopped' : null,
+    item: { id: r.question_id, ...asItem({ kind: r.kind, difficulty: String(obj(r.before).difficulty ?? ''), prompt: text.prompt, payload: text.payload }), missing: [], madeBy: DAILY_MAKER, madeAt: null, live, sources: list(obj(r.said).sources), note: '' },
+  };
+}
+
 /** Pure: the order a blind checker saw a question in, the same when it is asked as when its answer is read. */
 export const saltOf = (q: Pick<OnItsWay, 'id' | 'tries'>) => `${q.id}:${q.tries}`;
 /** Pure: what this step asks its agent about one question. (The judge is asked about all of them together: judgeInput.) */
@@ -786,11 +811,12 @@ export function moved(q: OnItsWay, answer: J | null): Move {
   const stay = { draft, said: q.said, tries: q.tries, lost: q.lost };
   if (!answer) {
     const lost = q.lost + 1;
-    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', lost, reason: `No answer came in the step “${q.step}”, ${ASKED.lost} times` };
+    return lost < ASKED.lost ? { ...stay, state: q.step, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...q.said, ended: q.step }, lost, reason: `No answer came in the step “${q.step}”, ${ASKED.lost} times` };
   }
   const said: J = { ...q.said, [q.step]: answer };
+  const ended = { ended: q.step };
   const on = (state: Move['state'], more: J = {}, next = draft): Move => ({ state, draft: next, said: { ...said, ...more }, tries: 0, lost: 0, reason: '' });
-  const no = (reason: string, more: J = {}): Move => ({ ...stay, state: 'refused', said: { ...said, ...more }, reason });
+  const no = (reason: string, more: J = {}): Move => ({ ...stay, state: 'refused', said: { ...said, ...more, ...ended }, reason });
   const again = (reason: string, more: J = {}): Move => (q.tries + 1 < ASKED.facts ? { ...stay, state: q.step, said: { ...said, ...more }, tries: q.tries + 1, reason: '' } : no(reason, more));
   // A question in every language already goes straight to its reader.
   const languages = (next: TypeDraft, more: J = {}) => on(toWrite(next) ? 'write' : 'read', more, next);
@@ -819,7 +845,7 @@ export function moved(q: OnItsWay, answer: J | null): Move {
       const tries = q.tries + 1;
       const move = { ...stay, draft: next, said: { ...said, ...wrote }, tries };
       return tries < ASKED.write ? { ...move, state: 'write', reason: '' }
-        : { ...move, state: 'dropped', reason: `Its translations could not be put right: ${faults.slice(0, 4).map((f) => `${f.lang}: ${f.why}`).join('; ')}`.slice(0, 400) };
+        : { ...move, state: 'dropped', said: { ...move.said, ...ended }, reason: `Its translations could not be put right: ${faults.slice(0, 4).map((f) => `${f.lang}: ${f.why}`).join('; ')}`.slice(0, 400) };
     }
     case 'read': {
       const cannot = typeof answer.cannot === 'string' ? answer.cannot.trim() : '';
@@ -831,10 +857,10 @@ export function moved(q: OnItsWay, answer: J | null): Move {
         // Its own words went live unread once: one correction turned "won" into "lost".
         const reads = Number(q.said.reads ?? 0) + 1;
         const more = { ...wrote, reads, fixed: { by: String(answer.model ?? ''), texts: fixed } };
-        return reads < ASKED.read ? on('read', more, next) : { ...stay, state: 'dropped', said: { ...said, ...more }, reason: `The readers do not agree on its words: ${fixed.slice(0, 4).map(([k, l]) => `${k} ${l}`).join(', ')}` };
+        return reads < ASKED.read ? on('read', more, next) : { ...stay, state: 'dropped', said: { ...said, ...more, ...ended }, reason: `The readers do not agree on its words: ${fixed.slice(0, 4).map(([k, l]) => `${k} ${l}`).join(', ')}` };
       }
       const back = Number(q.said.back ?? 0) + 1;
-      return back < ASKED.back ? on('write', { ...wrote, back, fixed: null }, next) : { ...stay, state: 'dropped', said: { ...said, back }, reason: 'The language check and the translator did not come to an end' };
+      return back < ASKED.back ? on('write', { ...wrote, back, fixed: null }, next) : { ...stay, state: 'dropped', said: { ...said, back, ...ended }, reason: 'The language check and the translator did not come to an end' };
     }
   }
 }

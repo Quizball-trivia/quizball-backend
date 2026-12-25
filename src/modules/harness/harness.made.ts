@@ -4,6 +4,7 @@ import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
 import { poolIdOf } from './harness.content-care.js';
+import { draftItem, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
 import { agentsNow } from './harness.flow.js';
 import { issueText, kickoffItem, roundItem, SHELF_PAGE, SHELVES, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { GAMES } from './harness.games.js';
@@ -43,7 +44,7 @@ export const madeQuerySchema = z.object({
 });
 export type MadeQuery = z.infer<typeof madeQuerySchema>;
 
-type Source = 'bank' | 'round' | 'kickoff' | 'sky';
+type Source = 'bank' | 'round' | 'kickoff' | 'sky' | 'types';
 interface Listed { source: Source; id: string; game: string; state: MadeState; at: Date }
 interface JobRow { id: string; kind: string; status: string; agent: string; item_id: string | null; brief_id: string | null; day_round_id: string | null; at: Date | null }
 interface VerdictRow { item_id: string; job_id: string | null; kind: 'fact' | 'quality' | 'locale'; decision: 'pass' | 'revise' | 'reject'; score: string | number | null; issues: unknown; at: Date }
@@ -56,6 +57,8 @@ const bounds = (day: string) => { const from = new Date(`${day}T00:00:00+04:00`)
 /** Where a question of the bank is, by its stage: what is done, and whose turn it is. */
 const BANK_TURN: Readonly<Record<string, StepKey[]>> = { draft: ['write'], validated: ['facts', 'quality'], verified: ['languages'], localized: ['languages'], approved: ['game'] };
 const ROUND_TURN: Readonly<Record<string, StepKey[]>> = { planned: ['write'], written: ['facts'], checked: ['languages'], localized: ['languages'], ready: ['game'] };
+/** The Daily questions maker reads a waiting draft first and looks up its facts after that. */
+const TYPES_TURN: Readonly<Record<string, StepKey[]>> = { judge: ['quality'], answer: ['facts'], facts: ['facts'], write: ['languages'], read: ['languages'], ready: ['game'] };
 const STEP_OF: Readonly<Record<string, StepKey>> = {
   make: 'write', fact_check: 'facts', quality_judge: 'quality', localize: 'languages', locale_check: 'languages',
   round_write: 'write', round_check: 'facts', round_localize: 'languages', round_locale_check: 'languages',
@@ -112,6 +115,8 @@ export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (jo
   return steps;
 }
 
+/** What our own program stopped before any agent saw it is listed on the game's page, not here. (Of `harness.type_drafts`.) */
+const looked = () => sql`NOT said ? 'code'`;
 /** The day's work of every kind in one list. `at`: when something last happened to it. */
 const listOf = (from: Date, to: Date) => sql`
   SELECT 'bank' AS source, id::text AS id, 'ranked' AS game, updated_at AS at,
@@ -120,7 +125,9 @@ const listOf = (from: Date, to: Date) => sql`
   UNION ALL SELECT 'round', id::text, game, updated_at, CASE status WHEN 'used' THEN 'live' WHEN 'dropped' THEN 'out' ELSE 'moving' END FROM harness.day_rounds WHERE created_at >= ${from} AND created_at < ${to}
   UNION ALL SELECT 'kickoff', item_id, 'zone-match', coalesce(decided_at, created_at), CASE status WHEN 'added' THEN 'live' WHEN 'turned_down' THEN 'out' ELSE 'moving' END
     FROM harness.content_write_items WHERE game = 'zone_match' AND created_at >= ${from} AND created_at < ${to}
-  UNION ALL SELECT 'sky', id::text, 'sky-shot', created_at, CASE status WHEN 'ready' THEN 'live' WHEN 'dropped' THEN 'out' ELSE 'person' END FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${from} AND created_at < ${to}`;
+  UNION ALL SELECT 'sky', id::text, 'sky-shot', created_at, CASE status WHEN 'ready' THEN 'live' WHEN 'dropped' THEN 'out' ELSE 'person' END FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${from} AND created_at < ${to}
+  UNION ALL SELECT 'types', id::text, 'daily-challenges', updated_at, CASE WHEN state = 'published' THEN 'live' WHEN state IN ('refused', 'dropped', 'undone') THEN 'out' ELSE 'moving' END
+    FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to}`;
 
 async function bankItems(ids: string[], jobs: readonly JobRow[], names: Names): Promise<Map<string, Pick<MadeItem, 'shelf' | 'item' | 'steps'>>> {
   if (!ids.length) return new Map();
@@ -177,11 +184,46 @@ async function skyItems(ids: string[]): Promise<Map<string, Pick<MadeItem, 'shel
   }));
 }
 
+export interface TypesRow extends DraftRow { running: boolean; written_at: Date | null; updated_at: Date; published_at: Date | null }
+const TYPE_PARTS = { quality: ['judge'], facts: ['answer', 'facts'], languages: ['write', 'read'] } as const satisfies Partial<Record<StepKey, readonly Step[]>>;
+/** Pure: the five steps of a draft the Daily questions maker took: the two checks of its facts are one step here, and so are its translator and its reader. */
+export function typesSteps(r: TypesRow, nameOf: (slug: string) => string): MadeStep[] {
+  const place = placeOf(r);
+  const out = r.state === 'refused' || r.state === 'dropped' || r.state === 'undone';
+  const spoke = (r.said ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const changes = (Array.isArray(spoke.changes) ? spoke.changes : []).filter((c): c is string => typeof c === 'string');
+  const step = (key: keyof typeof TYPE_PARTS): MadeStep => {
+    const parts: readonly Step[] = TYPE_PARTS[key];
+    const places = parts.map((p) => TYPE_STEPS.indexOf(p));
+    const here = places.includes(place);
+    const by = here ? TYPE_STEPS[place]! : [...parts].reverse().find((p) => spoke[p]);
+    const base = { key, who: by ? nameOf(STEP_AGENT[by]) : '', model: by && !(here && !out) ? String(spoke[by]?.model ?? '') : '', at: null, says: '' };
+    if (here) return out ? { ...base, state: 'out', at: r.updated_at.toISOString(), says: r.reason } : { ...base, state: r.running ? 'now' : 'waits' };
+    if (place < places[0]!) return { ...base, state: 'next' };
+    return { ...base, state: 'done', says: key === 'quality' ? String(spoke.judge?.why ?? '') : key === 'facts' && changes.length ? `Put right: ${changes.join('; ')}` : '' };
+  };
+  const through = place === TYPE_STEPS.length;
+  return [
+    { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('facts'), step('quality'), step('languages'),
+    { key: 'game', state: r.state === 'published' ? 'done' : !through ? 'next' : out ? 'out' : 'waits', who: '', model: '', at: r.published_at?.toISOString() ?? null, says: through && out ? (r.undone_by ? `Taken out: ${r.undone_by}` : r.reason) : '' },
+  ];
+}
+
+async function typesItems(ids: string[], names: Names): Promise<Map<string, Pick<MadeItem, 'shelf' | 'item' | 'steps'>>> {
+  if (!ids.length) return new Map();
+  const rows = await sql<TypesRow[]>`
+    SELECT d.id, d.question_id, d.kind, d.state, d.before, d.after, d.said, d.reason, d.undone_by, d.updated_at, d.published_at, q.created_at AS written_at,
+           EXISTS (SELECT 1 FROM harness.jobs j WHERE j.id = d.job_id AND j.status = 'running' AND j.lease_until > now()) AS running
+      FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id WHERE d.id = ANY(${ids}::uuid[])`;
+  return new Map(rows.map((r) => [r.id, { ...draftItem(r), steps: typesSteps(r, names.agent) }]));
+}
+
+const TURNS: Readonly<Record<string, Readonly<Record<string, StepKey[]>>>> = { bank: BANK_TURN, round: ROUND_TURN, types: TYPES_TURN };
 const turnOf = (turns: Readonly<Record<string, StepKey[]>>, stage: string): StepKey => turns[stage]?.[0] ?? 'write';
 /** Pure: how many are at each step. A question waits for its facts and its quality at once: it is counted at the first. */
 export function lineOf(rows: ReadonlyArray<{ source: string; stage: string; n: number }>): Record<StepKey, number> {
   const line = Object.fromEntries(STEPS.map((k) => [k, 0])) as Record<StepKey, number>;
-  for (const r of rows) line[turnOf(r.source === 'bank' ? BANK_TURN : ROUND_TURN, r.stage)] += r.n;
+  for (const r of rows) line[turnOf(TURNS[r.source] ?? {}, r.stage)] += r.n;
   return line;
 }
 const WEEKS_DAYS = 14;
@@ -193,7 +235,8 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
   const [line, out, days] = await boundedAll([
     () => sql<Array<{ source: string; stage: string; n: number }>>`
       SELECT 'bank' AS source, stage, count(*)::int AS n FROM harness.items WHERE stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
-      UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2`,
+      UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2
+      UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2`,
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
       SELECT v.kind AS by, count(*)::int AS n FROM harness.items i
@@ -202,7 +245,9 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
           SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass'
              AND item_version = (SELECT max(item_version) FROM harness.verdicts WHERE item_id = i.id)
            ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
-       WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1`,
+       WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1
+      UNION ALL SELECT CASE WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
+        FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to} AND state IN ('refused', 'dropped', 'undone') GROUP BY 1`,
     () => sql<MadeView['days']>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (
         SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*) AS n, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out
@@ -210,10 +255,13 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'used'), count(*) FILTER (WHERE status = 'dropped') FROM harness.day_rounds WHERE created_at >= ${since} GROUP BY 1
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'added'), count(*) FILTER (WHERE status = 'turned_down') FROM harness.content_write_items WHERE created_at >= ${since} GROUP BY 1
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'ready'), count(*) FILTER (WHERE status = 'dropped') FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${since} GROUP BY 1
+        UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE state = 'published'), count(*) FILTER (WHERE state IN ('refused', 'dropped', 'undone')) FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${since} GROUP BY 1
       ) d GROUP BY 1 ORDER BY 1 DESC`,
   ], 2);
   const by = { fact: 'facts', quality: 'quality', locale: 'languages' } as const;
-  return { line: lineOf(line), out: out.map((o) => ({ by: by[o.by as keyof typeof by] ?? ('rule' as const), n: o.n })).sort((a, b) => b.n - a.n), days: [...days] };
+  const threw = new Map<MadeView['out'][number]['by'], number>();
+  for (const o of out) { const who = by[o.by as keyof typeof by] ?? 'rule'; threw.set(who, (threw.get(who) ?? 0) + o.n); }
+  return { line: lineOf(line), out: [...threw].map(([who, n]) => ({ by: who, n })).sort((a, b) => b.n - a.n), days: [...days] };
 });
 
 interface Names { agent: (slug: string) => string; model: (job: string) => string }
@@ -251,9 +299,9 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { jobs, models } = await jobsOn(ids('bank'), ids('round'), from);
   const nameOf = new Map(agents.map((a) => [a.slug, a.name]));
   const names: Names = { agent: (slug) => nameOf.get(slug) ?? slug, model: (job) => models.get(job) ?? '' };
-  const parts = await boundedAll([() => bankItems(ids('bank'), jobs, names), () => roundItems(ids('round'), jobs, names), () => kickoffItems(ids('kickoff')), () => skyItems(ids('sky'))], 2);
-  const [bank, round, kickoff, sky] = parts;
-  const found = { bank, round, kickoff, sky };
+  const parts = await boundedAll([() => bankItems(ids('bank'), jobs, names), () => roundItems(ids('round'), jobs, names), () => kickoffItems(ids('kickoff')), () => skyItems(ids('sky')), () => typesItems(ids('types'), names)], 2);
+  const [bank, round, kickoff, sky, types] = parts;
+  const found = { bank, round, kickoff, sky, types };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
   const gameName = (k: string) => GAMES.find((g) => g.key === k)?.name ?? k;

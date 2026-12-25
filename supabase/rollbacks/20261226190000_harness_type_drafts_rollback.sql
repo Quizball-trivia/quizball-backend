@@ -1,4 +1,4 @@
--- Undoes 20261226140000_harness_type_drafts.sql (and its validation). Roll the server and the agents back first.
+-- Undoes 20261226190000_harness_type_drafts.sql (and its validation). Roll the server and the agents back first.
 -- Questions the line published stay published, and what is needed to put them back goes with the table: to take them out
 -- too, undo them in HQ before this (POST /api/v1/admin/daily-questions/undo with {"all": true}).
 BEGIN;
@@ -24,7 +24,7 @@ END $$;
 DELETE FROM harness.policies WHERE key IN ('types.on', 'types.per_day', 'types.partner');
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20261226140000', '20261226140100');
+    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20261226190000', '20261226190100');
   END IF;
 END $$;
 COMMIT;

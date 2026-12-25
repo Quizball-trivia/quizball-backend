@@ -111,7 +111,7 @@ async function work(now: Date): Promise<AgentsWork> {
 const SHOWN = 10;
 const JOBS = 12;
 /** What these did is told by what they were given, which is long and read only for the jobs that are shown. */
-const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt'];
+const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt', 'types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read'];
 
 async function doneJobs(agent: string): Promise<DoneJob[]> {
   const rows = await sql<Array<Omit<DoneJob, 'input'>>>`
@@ -158,6 +158,8 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
     async () => { const i = ids('idea_id'); found.ideas = await read([...i, ...scouted], () => sql<Found['ideas']>`SELECT id, job_id, title, detail, status FROM harness.ideas WHERE id = ANY(${i}::uuid[]) OR job_id = ANY(${scouted}::uuid[]) ORDER BY created_at DESC LIMIT 40`); },
     async () => { const a = ids('ask_id'); found.asks = await read(a, () => sql<Found['asks']>`SELECT id, message, reply FROM harness.asks WHERE id = ANY(${a}::uuid[])`); },
     async () => { const h = of('answer_hunt').map((j) => text(j, 'hunt')); found.hunts = await read(h, () => sql<Found['hunts']>`SELECT id, answers, refused, checked FROM harness.answer_hunts WHERE id::text = ANY(${h}::text[])`); },
+    async () => { const d = jobs.filter((j) => j.kind.startsWith('types_')).flatMap((j) => ((j.input as { items?: Array<{ id: string }> } | null)?.items ?? []).map((i) => i.id)); found.drafts = await read(d, () => sql<Found['drafts']>`
+      SELECT id, question_id, kind, state, before, after, said, reason, undone_by FROM harness.type_drafts WHERE id::text = ANY(${d}::text[])`); },
     async () => { const r = of('day_judge').map((j) => text(j, 'reading')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.readings = await read(r, () => sql<Found['readings']>`SELECT id, answer FROM harness.day_readings WHERE id = ANY(${r}::uuid[])`); },
     async () => {
       for (const j of of('quality_read')) {

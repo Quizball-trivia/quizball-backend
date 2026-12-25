@@ -37,7 +37,7 @@ CREATE INDEX harness_type_drafts_state ON harness.type_drafts (state, updated_at
 CREATE INDEX harness_type_drafts_job ON harness.type_drafts (job_id) WHERE job_id IS NOT NULL;
 ALTER TABLE harness.type_drafts ENABLE ROW LEVEL SECURITY;
 
--- As in 20261225120000: the rules only get wider, and 20261226140100 validates them.
+-- As in 20261225120000: the rules only get wider, and 20261226190100 validates them.
 DO $$
 DECLARE
   kinds text := (SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conrelid = 'harness.jobs'::regclass AND conname = 'harness_jobs_kind');

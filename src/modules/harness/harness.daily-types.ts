@@ -5,7 +5,7 @@ import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../p
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
-import { KINDS, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -14,14 +14,8 @@ import { KINDS, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, day
 
 type Db = typeof sql;
 type J = Record<string, unknown>;
-/** Each step's agent and how much one call takes: light questions many, those that need web pages few, and of those no more claims than a checker can look up. */
-const JOBS: Record<Step, { agent: string } & CallSize> = {
-  judge: { agent: 'quality-reader', size: 20 },
-  answer: { agent: 'answer-checker-claude', size: 10 },
-  facts: { agent: 'fact-checker', size: 5, claims: 30 },
-  write: { agent: 'localizer', size: 5 },
-  read: { agent: 'locale-checker', size: 8 },
-};
+/** How much one call takes: light questions many, those that need web pages few, and of those no more claims than a checker can look up. */
+const SIZES: Record<Step, CallSize> = { judge: { size: 20 }, answer: { size: 10 }, facts: { size: 5, claims: 30 }, write: { size: 5 }, read: { size: 8 } };
 /** Behind the games' own work: a day of these can wait an hour. */
 const PRIORITY = 6;
 /** A few questions wait for more of them, so that a call is full, but not longer than this. */
@@ -190,7 +184,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
   const why = no ?? (open!.yes ? null : { state: 'dropped' as const, reason: 'No daily asks questions of its category now' });
   if (why) {
-    await tx`UPDATE harness.type_drafts SET state = ${why.state}, reason = ${why.reason}, updated_at = now() WHERE id = ${id}`;
+    await tx`UPDATE harness.type_drafts SET state = ${why.state}, said = said || '{"ended": "ready"}', reason = ${why.reason}, updated_at = now() WHERE id = ${id}`;
     return { kind: row.kind, out: true };
   }
   await tx`UPDATE question_payloads SET payload = ${json(tx, next.payload)} WHERE question_id = ${row.question_id}`;
@@ -245,7 +239,7 @@ export const dailyTypes = {
       for (const r of rows) {
         const by = bad.get(r.question_id)!;
         if ((r.state as string) === 'published') await takeBack(tx, r, `${by} called it bad`);
-        else await tx`UPDATE harness.type_drafts SET state = 'refused', reason = ${`${by} called it bad`}, job_id = NULL, answer = NULL, updated_at = now() WHERE id = ${r.id}`;
+        else await tx`UPDATE harness.type_drafts SET state = 'refused', said = said || jsonb_build_object('ended', state), reason = ${`${by} called it bad`}, job_id = NULL, answer = NULL, updated_at = now() WHERE id = ${r.id}`;
       }
       if (rows.length) await event(tx, 'info', `Daily Challenges: ${rows.length} out because somebody called them bad`);
       return rows.length;
@@ -355,15 +349,14 @@ export const dailyTypes = {
       let jobs = 0;
       let live: Before[] | null = null;
       for (const [i, step] of STEPS.entries()) {
-        const { agent, ...size } = JOBS[step];
         const mine = rows.filter((r) => r.state === step && !r.job_id);
         const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && r.job_id));
-        for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), size)) {
+        for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), SIZES[step])) {
           if (!full && coming && !waiting.some((r) => r.waited)) continue;
           // The judge sees the closest live ones with each, to catch the same thing in quite other words.
           if (step === 'judge') live ??= await beforeOf(tx, tx`q.status = 'published' AND q.type = ANY(${[...new Set(mine.map((r) => r.kind))]}::text[])`);
           const input = inputFor(step, waiting, live ?? []);
-          const [job] = await tx<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES (${`types_${step}`}, ${agent}, ${PRIORITY}, 2, ${json(tx, input)}) RETURNING id`;
+          const [job] = await tx<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES (${`types_${step}`}, ${STEP_AGENT[step]}, ${PRIORITY}, 2, ${json(tx, input)}) RETURNING id`;
           await tx`UPDATE harness.type_drafts SET job_id = ${job!.id}, answer = NULL WHERE id = ANY(${waiting.map((r) => r.id)}::uuid[])`;
           jobs += 1;
         }

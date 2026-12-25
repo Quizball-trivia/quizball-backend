@@ -353,11 +353,11 @@ function bySpelling(list: NameList, names: FootballerNames, text: string): numbe
   if (own.length === 0) return [];
   const entries = listedAs(list, names, text);
   // A nickname may be a lesser man's too, his whole name never is.
-  // (Only the Latin name is known to be all of it; in other letters any name of several words is taken for one.)
+  // (Only the Latin name is known to be all of it; in other letters any name of several words, and no surname with its particle, is taken for one.)
   const typed = normalizeAnswer(text);
   const whole = holdersOfText(names, text).some((pid) => {
     const name = normalizeAnswer(names.player?.(pid)?.name ?? '');
-    return name.includes(' ') && (compact(name) === compact(typed) || sorted(name) === sorted(typed) || (typed.includes(' ') && scriptOf(text) !== 'latin'));
+    return name.includes(' ') && (compact(name) === compact(typed) || sorted(name) === sorted(typed) || (scriptOf(text) !== 'latin' && isLong(text)));
   });
   return [...new Set(own.flatMap((pid) => entries.get(pid) ?? []))].filter((i) => !anotherMan(names, text, list.entries[i], true, false, whole ? NAME_RULES.heardOf : NAME_RULES.household, true));
 }
@@ -556,7 +556,7 @@ export function readName(list: NameList, input: string, names: FootballerNames |
     const turned = words.length < 4 ? [...new Set([[words[words.length - 1], ...words.slice(0, -1)].join(' '), [...words.slice(1), words[0]].join(' ')])] : [];
     for (const order of turned) { const again = found(order, true); if (again) return again; }
     // His country beside his name, unless it is a man's own ("Varnik Jordan" of a Jordan Varnik).
-    const again = countryKeys().has(words[words.length - 1]) && !turned.some((order) => names.holders(order).length > 0) ? found(words.slice(0, -1).join(' '), false) : null;
+    const again = countryKeys().has(words[words.length - 1]) && names.holders([words[words.length - 1], ...words.slice(0, -1)].join(' ')).length === 0 ? found(words.slice(0, -1).join(' '), false) : null;
     if (again) return again;
   }
   const far = farOff(list, typed, names);
@@ -695,6 +695,8 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   const near = new Set<number>();
   const forms = new Set<string>();
   const spelled = people && names?.spellingsOf ? spelledForms(list, names, text) : null;
+  // Listed just so and refused above: another listed spelling near it does not bring them back.
+  const listed = spelled?.get(key.length)?.find((form) => form.key === key)?.who ?? [];
   for (const byLength of [...index.slips, ...(spelled ? [spelled] : [])]) {
     if (near.size > 0) break;
     for (let length = key.length - 3; length <= key.length + 3; length += 1) {
@@ -703,13 +705,12 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
         if ((single && form.words[1] === ' ') || (sameWords && !asManyWords(form.words, typed))) continue;
         const slips = farApart(letters, form.letters) ? null : slipsFrom(key, form.key, people && !!names?.near);
         if (!slips || slips.distance > distance || !wordByWord(typed, form.words)) continue;
-        // Just as it is listed it was refused above.
-        if (byLength === spelled && slips.distance === 0) continue;
         // A misspelling misspelt again opens the same at least.
         if (byLength === spelled && slips.distance > 0 && form.key[0] !== key[0] && !ALIKE.has(key[0] + form.key[0])) continue;
         // A bare first name takes no slip, but for the man it is all the name of.
         const bareFirst = people && !index.whole.has(form.key) ? index.first.get(form.words) : undefined;
-        const meant = bareFirst ? form.who.filter((i) => !bareFirst.includes(i) || (names && knownByFirstName(names, form.words, list.entries[i]))) : form.who;
+        const who = byLength === spelled ? form.who.filter((i) => !listed.includes(i)) : form.who;
+        const meant = bareFirst ? who.filter((i) => !bareFirst.includes(i) || (names && knownByFirstName(names, form.words, list.entries[i]))) : who;
         if (meant.length === 0) continue;
         if (slips.distance < distance) { near.clear(); forms.clear(); careful = false; }
         distance = slips.distance;

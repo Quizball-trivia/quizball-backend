@@ -45,6 +45,11 @@ import {
   categoryParamSchema,
   createRequestBodySchema,
   contentDayParamSchema,
+  countryDaysQuerySchema,
+  countryGameParamSchema,
+  countryOrderParamSchema,
+  countryParamSchema,
+  createCountryOrderBodySchema,
   contentMapQuerySchema,
   gameItemsParamSchema,
   gameItemsQuerySchema,
@@ -56,6 +61,7 @@ import {
   marksQuerySchema,
   setMarkBodySchema,
   setMarketMixBodySchema,
+  setCountryLevelsBodySchema,
   settleMarkBodySchema,
   setPolicyBodySchema,
   seatParamSchema,
@@ -104,6 +110,12 @@ router.get('/content/marks', validate({ query: marksQuerySchema }), harnessContr
 router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body: settleMarkBodySchema }), harnessController.settleMark);
 router.get('/market-mix', harnessController.marketMix);
 router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
+router.get('/countries', validate({ query: countryDaysQuerySchema }), harnessController.countries);
+router.get('/countries/:market', validate({ params: countryParamSchema, query: countryDaysQuerySchema }), harnessController.country);
+router.get('/countries/:market/games/:game', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema }), harnessController.countryGame);
+router.put('/countries/:market/games/:game/levels', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema, body: setCountryLevelsBodySchema }), harnessController.setCountryLevels);
+router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);
+router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);

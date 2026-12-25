@@ -5,7 +5,7 @@ import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
-import { harnessRepo, missing } from './harness.repo.js';
+import { forPlayersIn, harnessRepo, missing } from './harness.repo.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
@@ -411,11 +411,13 @@ export const harnessService = {
     return { direction };
   },
 
-  async createRequest(body: CreateRequestBody, userId: string | null | undefined) {
+  /** `market`: the country the questions are for; the writers are told so in the topic. */
+  async createRequest(body: CreateRequestBody, userId: string | null | undefined, market: MarketOrAll = 'all') {
     const me = await steeringMember(userId, 'order questions');
     if (!(await harnessRepo.categoryExists(body.categoryId))) throw new NotFoundError('Category not found');
     if (body.deadline && !isCalendarDate(body.deadline)) throw new ValidationError('Invalid deadline', { field: 'deadline' });
-    const id = await harnessRepo.createRequest({ ...body, deadline: body.deadline ?? null, by: who(me) });
+    const forCountry = market === 'all' ? {} : { market, topic: forPlayersIn(MARKET_NAMES[market], body.topic) };
+    const id = await harnessRepo.createRequest({ ...body, ...forCountry, deadline: body.deadline ?? null, by: who(me) });
     return { id };
   },
 
@@ -685,7 +687,7 @@ export const harnessService = {
           if (a.categoryId) await this.setSteering(a.categoryId, { direction: a.text }, userId);
           else await this.setDirection(a.text, userId);
         } else if (a.type === 'order')
-          await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId);
+          await this.createRequest({ categoryId: a.categoryId, difficulty: a.difficulty, count: a.count, topic: a.topic, deadline: a.deadline ?? null }, userId, market);
         else if (a.type === 'category') await harnessRepo.createProposal({ name: a.name, why: a.why, target: a.target, market, by: who(me) });
         else if (a.type === 'engineering') await engineering.create({ title: a.title, what: a.what, brief: a.prompt, by: who(me) }, idea);
         else await this.placeEvent({ ...a, market }, who(me));

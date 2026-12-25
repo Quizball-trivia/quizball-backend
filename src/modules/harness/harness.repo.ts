@@ -174,6 +174,13 @@ export const harnessRepo = {
       SELECT id AS category_id, market, market_only FROM public.categories WHERE market IS NOT NULL`;
   },
 
+  /** The categories of one country with what players can meet of them, the fullest first. */
+  async homeCategories(market: string) {
+    return sql<Array<{ id: string; name: string; questions: number }>>`
+      SELECT c.id, trim(coalesce(c.name ->> 'en', c.slug)) AS name, (SELECT count(*)::int FROM public.questions q WHERE q.category_id = c.id AND q.status = 'published') AS questions
+        FROM public.categories c WHERE c.market = ${market} AND c.is_active ORDER BY 3 DESC, 2`;
+  },
+
   /**
    * Changes a category's home market, whether it is market-only, or both, in one statement so two people changing
    * different halves cannot undo each other. `market` 'all' = for all markets again (and then never market-only);
@@ -264,20 +271,46 @@ export const harnessRepo = {
   },
 
   /** A person's order: the brief and its planning job land together. Deadlines go first. */
-  async createRequest(r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string }) {
+  async createRequest(r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
-      if (!contract) throw new Error('no active classic contract');
-      const [brief] = await tx<Array<{ id: string }>>`
-        INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by)
-        VALUES ('classic', ${contract.version}, ${r.categoryId}, ${r.difficulty}, ${r.count},
-                ${`ordered by ${r.by}: ${r.topic}`}, 'request', ${r.topic}, ${r.deadline}, ${r.by})
-        RETURNING id`;
-      const [agent] = await tx<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
-      await tx`INSERT INTO harness.jobs (kind, agent_slug, brief_id, priority) VALUES ('plan', ${agent?.slug ?? 'content-planner'}, ${brief.id}, ${r.deadline ? 0 : 1})`;
-      await tx`INSERT INTO harness.events (type, message, data) VALUES ('request', ${`${r.by} ordered ${r.count} ${r.difficulty} questions: ${r.topic}`}, ${tx.json({ brief: brief.id })})`;
-      return brief.id;
+      const id = await placeBrief(tx, r);
+      await tx`INSERT INTO harness.events (type, message, data) VALUES ('request', ${`${r.by} ordered ${r.count} ${r.difficulty} questions: ${r.topic}`}, ${tx.json({ brief: id })})`;
+      return id;
+    });
+  },
+
+  /** An order for one country: its briefs land together or not at all. */
+  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string; forGame: string; by: string }): Promise<string> {
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      const [{ id: orderId }] = await tx<[{ id: string }]>`SELECT gen_random_uuid() AS id`;
+      for (const [difficulty, count] of r.parts) await placeBrief(tx, { ...r, difficulty, count, deadline: null, orderId });
+      return orderId;
+    });
+  },
+
+  /** The orders of one country, or of all of them: the open ones and what was ordered in the last three months, the newest first. */
+  async orders(market: string | null, orderId: string | null = null) {
+    return sql<Array<{ id: string; market: string; game: string; topic: string; category: string | null; wanted: number; briefs: number; open: number; cancelled: number; made: number; live: number; out: number; moving: number; by: string | null; at: Date }>>`
+      SELECT b.order_id AS id, b.market, min(b.for_game) AS game, min(b.topic) AS topic, min(trim(coalesce(c.name ->> 'en', c.slug))) AS category, sum(b.count)::int AS wanted, count(*)::int AS briefs,
+             (count(*) FILTER (WHERE b.status = 'open'))::int AS open, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS cancelled,
+             sum(i.made)::int AS made, sum(i.live)::int AS live, sum(i.out)::int AS out, sum(i.moving)::int AS moving, min(b.requested_by) AS by, min(b.created_at) AS at
+        FROM harness.briefs b LEFT JOIN public.categories c ON c.id = b.category_id
+        CROSS JOIN LATERAL (SELECT count(*) AS made, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out,
+                                   count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving FROM harness.items WHERE brief_id = b.id) i
+       WHERE b.order_id IS NOT NULL AND (${market}::text IS NULL OR b.market = ${market}) AND (${orderId}::uuid IS NULL OR b.order_id = ${orderId})
+         AND (b.status = 'open' OR b.created_at > now() - interval '90 days')
+       GROUP BY b.order_id, b.market ORDER BY at DESC, id LIMIT 200`;
+  },
+
+  async cancelOrder(orderId: string, by: string): Promise<boolean> {
+    return sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      // Jobs, then briefs: the same order as the worker's finish path.
+      await tx`SELECT j.id FROM harness.jobs j JOIN harness.briefs b ON b.id = j.brief_id
+                WHERE b.order_id = ${orderId} AND j.status IN ('queued', 'running') ORDER BY j.id FOR UPDATE OF j`;
+      return (await cancelBriefs(tx, sql`order_id = ${orderId}`, by)) > 0;
     });
   },
 
@@ -527,6 +560,9 @@ export function splitCount(total: number, difficulty: string): Array<[string, nu
   return ([['easy', easy], ['medium', medium], ['hard', hard]] as Array<[string, number]>).filter(([, n]) => n > 0);
 }
 
+/** Pure: what the writers read for questions meant for one country: they see the topic of a brief, not its market. */
+export const forPlayersIn = (country: string, about: string): string => `For players in ${country}: ${about}`;
+
 export function slugify(name: string): string {
   return name
     .normalize('NFKD')
@@ -543,10 +579,25 @@ export function slugify(name: string): string {
  * are made for them. Questions already written finish their checks and are
  * published as usual; they are valid questions either way.
  */
-async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string) {
+async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): Promise<number> {
   const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' RETURNING id`;
   const ids = briefs.map((b) => b.id);
   if (ids.length)
     await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`cancelled by ${by}`}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
               WHERE brief_id = ANY(${ids}::uuid[]) AND status IN ('queued', 'running')`;
+  return ids.length;
+}
+
+/** One brief a person asked for, with its planning job. */
+async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string }): Promise<string> {
+  const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
+  if (!contract) throw new Error('no active classic contract');
+  const [brief] = await tx<Array<{ id: string }>>`
+    INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, market, for_game, order_id)
+    VALUES ('classic', ${contract.version}, ${r.categoryId}, ${r.difficulty}, ${r.count}, ${`ordered by ${r.by}: ${r.topic}`}, 'request', ${r.topic}, ${r.deadline}, ${r.by},
+            ${r.market ?? null}, ${r.forGame ?? null}, ${r.orderId ?? null})
+    RETURNING id`;
+  const [agent] = await tx<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
+  await tx`INSERT INTO harness.jobs (kind, agent_slug, brief_id, priority) VALUES ('plan', ${agent?.slug ?? 'content-planner'}, ${brief.id}, ${r.deadline ? 0 : 1})`;
+  return brief.id;
 }

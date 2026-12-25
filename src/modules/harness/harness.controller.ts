@@ -19,10 +19,18 @@ import { madeToday, type MadeQuery } from './harness.made.js';
 import { agentWork } from './harness.agent-work.js';
 import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
+import { countries } from './harness.countries.js';
+import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
+  CountryDaysQuery,
+  CountryGameParam,
+  CountryOrderParam,
+  CountryParam,
+  CreateCountryOrderBody,
+  SetCountryLevelsBody,
   CreateGameChangeBody,
   AcceptIdeaBody,
   CreateIdeaBody,
@@ -114,6 +122,28 @@ export const harnessController = {
   },
   async setMarketMix(req: Request, res: Response): Promise<void> {
     res.json(await marketMix.set(req.validated.body as SetMarketMixBody, userId(req)));
+  },
+  /** What the people of each country play, and what a person can change there. */
+  async countries(req: Request, res: Response): Promise<void> {
+    res.json(await countries.list((req.validated.query as CountryDaysQuery).days));
+  },
+  async country(req: Request, res: Response): Promise<void> {
+    res.json(await countries.view((req.validated.params as CountryParam).market, (req.validated.query as CountryDaysQuery).days));
+  },
+  async countryGame(req: Request, res: Response): Promise<void> {
+    const { market, game } = req.validated.params as CountryGameParam;
+    res.json(await countries.game(market, game, (req.validated.query as CountryDaysQuery).days));
+  },
+  async setCountryLevels(req: Request, res: Response): Promise<void> {
+    const { market, game } = req.validated.params as CountryGameParam;
+    res.json(await countries.setLevels(market, game, req.validated.body as SetCountryLevelsBody, (req.validated.query as CountryDaysQuery).days, userId(req)));
+  },
+  async createCountryOrder(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await countryOrders.create((req.validated.params as CountryParam).market, req.validated.body as CreateCountryOrderBody, userId(req)));
+  },
+  async cancelCountryOrder(req: Request, res: Response): Promise<void> {
+    const { market, id } = req.validated.params as CountryOrderParam;
+    res.json(await countryOrders.cancel(market, id, userId(req)));
   },
   /** Every game: who makes what it asks, whether that works, and how much was made lately. */
   async gameLines(_req: Request, res: Response): Promise<void> {

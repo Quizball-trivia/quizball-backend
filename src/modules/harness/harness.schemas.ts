@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MIX_LEVELS } from '../markets/market-mix.logic.js';
 
 export const updateHarnessSettingsBodySchema = z
   .object({
@@ -128,6 +129,27 @@ export const createRequestBodySchema = z.object({
   deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 export type CreateRequestBody = z.infer<typeof createRequestBodySchema>;
+
+const marketCode = z.string().regex(/^[a-z]{2,8}$/);
+/** HQ → Content → Countries. */
+export const countryParamSchema = z.object({ market: marketCode });
+export const countryGameParamSchema = z.object({ market: marketCode, game: z.string().regex(/^[a-z0-9_-]{1,40}$/) });
+export const countryOrderParamSchema = z.object({ market: marketCode, id: z.string().uuid() });
+export const countryDaysQuerySchema = z.object({ days: z.enum(['7', '28']).default('28').transform(Number) });
+export const setCountryLevelsBodySchema = z.object({ keys: z.array(z.string().uuid()).min(1).max(200), level: z.enum(MIX_LEVELS) });
+export const createCountryOrderBodySchema = z.object({
+  about: z.string().trim().min(3).max(300),
+  game: z.enum(['kick-off', 'quiz']),
+  categoryId: z.string().uuid().optional(),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+  count: z.number().int().min(1).max(40),
+});
+export type CountryParam = z.infer<typeof countryParamSchema>;
+export type CountryGameParam = z.infer<typeof countryGameParamSchema>;
+export type CountryOrderParam = z.infer<typeof countryOrderParamSchema>;
+export type CountryDaysQuery = z.infer<typeof countryDaysQuerySchema>;
+export type SetCountryLevelsBody = z.infer<typeof setCountryLevelsBodySchema>;
+export type CreateCountryOrderBody = z.infer<typeof createCountryOrderBodySchema>;
 
 export const briefParamSchema = z.object({ briefId: z.string().uuid() });
 export type BriefParam = z.infer<typeof briefParamSchema>;

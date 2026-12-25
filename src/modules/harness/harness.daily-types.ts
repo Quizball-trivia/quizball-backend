@@ -371,7 +371,7 @@ export const dailyTypes = {
       let live: Before[] | null = null;
       for (const [i, step] of STEPS.entries()) {
         const mine = rows.filter((r) => r.state === step && !r.job_id && (lost || r.lost === 0));
-        const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && r.job_id));
+        const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && (r.job_id || (!lost && r.lost > 0))));
         for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), SIZES[step])) {
           if (!full && coming && !waiting.some((r) => r.waited)) continue;
           // The judge sees the closest live ones with each, to catch the same thing in quite other words.

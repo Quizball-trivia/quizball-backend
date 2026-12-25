@@ -125,6 +125,21 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect(await work()).toEqual(['judge']);
   });
 
+  it('keeps the others back for one that is asked again at the half-hour round, so that they go together', async () => {
+    const ids = [await add(career()), await add(clues('Quillon Astra'), { age: 1 })];
+    await dailyTypes.runDue(late());
+    const [first] = await s()<J[]>`SELECT id FROM harness.type_drafts WHERE question_id = ${ids[0]!}`;
+    await work((_, item) => (item.id === first!.id ? null : undefined));
+    await dailyTypes.settle();
+    // The other one stands at the same step again, without a loss of its own.
+    await s()`UPDATE harness.type_drafts SET state = 'judge', job_id = NULL, lost = 0 WHERE question_id = ${ids[1]!}`;
+    expect((await line(ids[0]!)).lost).toBe(1);
+    expect(await dailyTypes.give(false)).toBe(0);
+    await dailyTypes.runDue(late());
+    const [job] = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge' AND status = 'queued'`;
+    expect(job!.input.items).toHaveLength(2);
+  });
+
   it('takes one of each kind through every step into the game, in twelve languages', async () => {
     const ids: string[] = [];
     for (const d of Object.values(ONE_OF_EACH)) ids.push(await add(d, { category: d.kind === 'career_path' ? CLOSED : OPEN }));

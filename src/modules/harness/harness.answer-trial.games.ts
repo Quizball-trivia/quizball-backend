@@ -25,7 +25,7 @@ import { sharedPlayerItemSchema, type SharedPlayerItem } from '../room/games/sha
 import { sharedPlayerDailyContent } from '../shared-player-daily/shared-player-daily.service.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { answerKey } from '../sky-shot/sky-shot.match.js';
-import { storedVerdict, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
+import { knownVerdict, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
 import { TIER_POINTS } from '../sky-shot/sky-shot.rules.js';
 import { skyShotContent } from '../sky-shot/sky-shot.service.js';
 import { squadSpinRepo } from '../squad-spin/squad-spin.repo.js';
@@ -262,12 +262,13 @@ const skyShot = stored<SkyItem, SkyDay>({
       kind: prompt.open ? 'many' : 'closed', total: prompt.answers.length, answers: prompt.answers.slice(0, 200).map((a) => a.name.en),
       ask: [prompt.question.en, prompt.rule && `What counts: ${prompt.rule}`].filter(Boolean).join('\n'),
       async judge(typed) {
-        // As the game reads it (sky-shot.service answer): the list, then a verdict given earlier; a slip counts only while no AI check runs.
+        // As the game reads it (sky-shot.service answer): the list, what HQ decided, the shared reader, an earlier check; any other slip counts only while no AI check runs.
         const listed = (at: number) => plain(true, prompt.answers[at]!.name.en, `Worth ${TIER_POINTS[prompt.answers[at]!.tier]} points.`);
         const at = matcher.exact(typed);
         if (at !== null) return listed(at);
-        const [row] = await sql<StoredJudgement[]>`SELECT fits, unsure, name, tier, answer_id AS "answerId" FROM sky_shot_judgements WHERE question_id = ${prompt.id} AND key = ${answerKey(typed)}`;
-        const said = row ? storedVerdict(prompt, matcher, row) : null;
+        const [row] = await sql<StoredJudgement[]>`SELECT fits, unsure, name, tier, answer_id AS "answerId", review = 'pending' AS pending FROM sky_shot_judgements WHERE question_id = ${prompt.id} AND key = ${answerKey(typed)}`;
+        const said = knownVerdict(prompt, matcher, typed, row ?? null);
+        if (said?.fits && said.answer !== null && !row?.fits) return listed(said.answer);
         if (said) return plain(said.fits, row!.name, said.fits ? 'It was checked before and counts.' : 'It was checked before and does not count.');
         const live = checksEnabled();
         const slip = live ? null : matcher.find(typed);

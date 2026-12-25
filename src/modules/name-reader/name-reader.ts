@@ -83,6 +83,7 @@ export interface NameList {
   entries: readonly NameEntry[];
   people?: boolean;
   anyWords: boolean;
+  wholeAliases: boolean;
   index?: NameIndex;
   detected?: { names: FootballerNames; people: boolean };
   /** Which entries each footballer is, per script the names are read in. */
@@ -153,11 +154,12 @@ const surnamesOf = (words: readonly string[]): string[] => {
  * The names a text is read against; keep it as long as the content lives, its index is built once. `people`: every entry
  * is a person (true) or none is (false); left out, the release decides (`ofPeople`). `anyWords`: on a list that is not
  * of people, any words of a name in a row are enough ("Rovers"), which also takes another club's name for a listed one.
+ * `wholeAliases`: an alias may hold more than his name ("Tomas Varnik Rovers"), so none is cut into surnames.
  */
-export const nameList = (entries: readonly NameEntry[], { people, anyWords = false }: { people?: boolean; anyWords?: boolean } = {}): NameList =>
-  ({ entries, anyWords, ...(people === undefined ? {} : { people }) });
+export const nameList = (entries: readonly NameEntry[], { people, anyWords = false, wholeAliases = false }: { people?: boolean; anyWords?: boolean; wholeAliases?: boolean } = {}): NameList =>
+  ({ entries, anyWords, wholeAliases, ...(people === undefined ? {} : { people }) });
 
-function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex {
+function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boolean): NameIndex {
   const index: NameIndex = {
     people, whole: new Map(), endings: new Map(), aliasEndings: new Map(), order: new Map(), runs: new Map(), first: new Map(), middle: new Map(), trusted: [], slips: [],
   };
@@ -187,6 +189,7 @@ function buildIndex({ entries, anyWords }: NameList, people: boolean): NameIndex
       const endings = ofAlias ? index.aliasEndings : index.endings;
       const last = words[words.length - 1];
       put(index.order, sorted(words.join(' ')), i);
+      if (ofAlias && wholeAliases) continue;
       if (people && words.length > 2) {
         addForm(endings, `${words[0]} ${last}`, i);
         put(index.order, sorted(`${words[0]} ${last}`), i);
@@ -291,7 +294,7 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
   if (slip && own.length === 0) own = names.spelled?.(text) ?? [];
   // A slip away from him, but the surname first of somebody else ("Varnik Olo" for "Varnik Ola").
   if (loose && own.length === 0) own = holdersTurned(names, text);
-  const surnamed = loose && !normalizeAnswer(text).includes(' ') ? names.surnamed?.(text) ?? [] : [];
+  const surnamed = loose && !isLong(text) ? names.surnamed?.(text) ?? [] : [];
   if (own.length === 0 && surnamed.length === 0) return false;
   const meant = identity(names, text, entry);
   if (meant.size === 0) return people && (own.length > 0 || fameOf(names, [...own, ...surnamed]) >= wellKnown);
@@ -301,6 +304,22 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
   const others = [...own, ...surnamed].filter((pid) => !his?.has(lastWord(names, pid)) || compact(normalizeAnswer(names.player?.(pid)?.name ?? '')) === compact(normalizeAnswer(text)));
   const known = fameOf(names, others);
   return others.length > 0 && (known >= wellKnown || known * 2 > fameOf(names, meant));
+}
+
+/**
+ * One word cut from another way of writing him ("Orlen" of "Tomas Varnik Orlen", a mother's surname, say) that is no spelling of
+ * what people call him, while somebody known is called that.
+ */
+function lesserName(names: FootballerNames, word: string, entry: NameEntry): boolean {
+  if (word.includes(' ')) return false;
+  const meant = identity(names, word, entry);
+  if (meant.size === 0) return false;
+  const sound = earFor(word);
+  const his = [...meant].some((pid) => {
+    const man = names.player?.(pid);
+    return !man || normalizeAnswer(`${man.name} ${man.game}`).split(' ').some((part) => part === word || slipsFrom(word, part) !== null || (sound !== null && heardAsName(sound, part) !== null));
+  });
+  return !his && fameOf(names, [...names.holders(word), ...names.surnamed?.(word) ?? []].filter((pid) => !meant.has(pid))) >= NAME_RULES.wellKnown;
 }
 
 /** Whose name of two words it is with the surname first. */
@@ -432,6 +451,8 @@ function byEar(list: NameList, index: NameIndex, typed: string, sound: Typed, na
   for (const forms of whole ? [index.whole] : [index.whole, index.endings, index.aliasEndings]) {
     for (const form of forms.values()) {
       if (whole && form.words.includes(' ')) continue;
+      // Two letters sound like too much ("TV").
+      if (sound.ear.table.latin && form.key.length < 3) continue;
       // A bare first name typed by ear in Latin letters is a slip of it, not his name.
       if (sound.ear.table.latin && !index.whole.has(form.key) && index.first.has(form.words)) continue;
       form.sounds ??= new Map();
@@ -454,6 +475,7 @@ function byEar(list: NameList, index: NameIndex, typed: string, sound: Typed, na
     found = found.filter(({ i, latin }) => {
       const entry = list.entries[i];
       const person = latin.includes(' ');
+      if (!person && cutFromAlias(index, latin) && lesserName(names, latin, entry)) return false;
       // A shortened name that is somebody else's own ("Luto Perrano" of "Luto Carlo Perrano"), as in Latin.
       if (person && !index.trusted[i].has(latin) && anotherMan(names, latin, entry, true, false, opensName(latin, entry) ? undefined : NAME_RULES.heardOf)) return false;
       const who = identity(names, latin, entry);
@@ -529,6 +551,12 @@ function wordByWord(typed: string, form: string): boolean {
   });
 }
 
+/** Found only by cutting an alias: a name nobody vouches for. */
+const cutFromAlias = (index: NameIndex, words: string): boolean => {
+  const key = compact(words);
+  return index.aliasEndings.has(key) && !index.whole.has(key) && !index.endings.has(key);
+};
+
 const asManyWords = (a: string, b: string): boolean => a.split(' ').length === b.split(' ').length;
 
 const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'): Reading =>
@@ -542,7 +570,9 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
  */
-export function readName(list: NameList, input: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
+export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
+  // An initial and a surname typed as one ("TVarnik").
+  const input = given.normalize('NFKC').replace(/^\s*\p{Lu}(?=\p{Lu}\p{Ll}{3})/u, '$& ');
   const read = readAsTyped(list, input, names);
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
@@ -622,6 +652,14 @@ function eachWordNear(names: FootballerNames, typed: string, form: string): bool
   });
 }
 
+/** A letter alone before a surname is of one of his names ("T. Varnik" of a Tomas Varnik, never "J. Varnik"). */
+function hisInitial(typed: string, form: string, entry: NameEntry): boolean {
+  const letter = /^\p{L}(?= )/u.exec(typed)?.[0];
+  if (!letter || form.split(' ').includes(letter)) return true;
+  const words = [...entry.names, ...(entry.aliases ?? [])].filter((name) => scriptOf(name) === scriptOf(typed)).flatMap((name) => normalizeAnswer(name).split(' '));
+  return words.length === 0 || words.some((word) => word[0] === letter || ALIKE.has(word[0] + letter));
+}
+
 /** `sameWords`: a slip only of a name of as many words. */
 function readAsTyped(list: NameList, input: string, names: FootballerNames | null, sameWords = false): Reading {
   const text = input.normalize('NFKC');
@@ -638,7 +676,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   let refused = false;
   for (const ending of [index.endings.get(key), index.whole.get(bare), index.endings.get(bare), ...(names ? [index.aliasEndings.get(key), index.aliasEndings.get(bare)] : [])]) {
     if (!ending) continue;
-    const mine = ending.who.filter((i) => index.trusted[i].has(ending.words) || !anotherMan(names, ending.words, list.entries[i], people, !ending.words.includes(' '), opensName(ending.words, list.entries[i]) ? undefined : NAME_RULES.heardOf));
+    const mine = ending.who.filter((i) => index.trusted[i].has(ending.words) || !(people && names && cutFromAlias(index, ending.words) && lesserName(names, ending.words, list.entries[i])) && !anotherMan(names, ending.words, list.entries[i], people, !ending.words.includes(' '), opensName(ending.words, list.entries[i]) ? undefined : NAME_RULES.heardOf));
     if (mine.length > 0) return pick(mine, 'surname');
     refused = true;
   }
@@ -713,8 +751,10 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
         if (byLength === spelled && slips.distance > 0 && form.key[0] !== key[0] && !ALIKE.has(key[0] + form.key[0])) continue;
         // A bare first name takes no slip, but for the man it is all the name of.
         const bareFirst = people && !index.whole.has(form.key) ? index.first.get(form.words) : undefined;
-        const who = byLength === spelled ? form.who.filter((i) => !listed.includes(i)) : form.who;
-        const meant = bareFirst ? who.filter((i) => !bareFirst.includes(i) || (names && knownByFirstName(names, form.words, list.entries[i]))) : who;
+        const cut = people && names && cutFromAlias(index, form.words) ? names : null;
+        const who = byLength === spelled ? form.who.filter((i) => !listed.includes(i)) : cut ? form.who.filter((i) => !lesserName(cut, form.words, list.entries[i])) : form.who;
+        let meant = bareFirst ? who.filter((i) => !bareFirst.includes(i) || (names && knownByFirstName(names, form.words, list.entries[i]))) : who;
+        if (people && slips.distance > 0) meant = meant.filter((i) => hisInitial(typed, form.words, list.entries[i]));
         if (meant.length === 0) continue;
         if (slips.distance < distance) { near.clear(); forms.clear(); careful = false; }
         distance = slips.distance;
@@ -731,7 +771,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const meant = people && names ? nearestMan(names, text) : null;
     const listed = meant && wordByWord(typed, meant.words) && (!sameWords || asManyWords(meant.words, typed)) ? listedAs(list, names!, text).get(meant.pid) : undefined;
     if (!listed) return { kind: 'unknown' };
-    const his = listed.filter((i) => !anotherMan(names, text, list.entries[i], people, true));
+    const his = listed.filter((i) => hisInitial(typed, meant!.words, list.entries[i]) && !anotherMan(names, text, list.entries[i], people, true));
     return his.length > 0 ? pick(his, 'typo') : { kind: 'other' };
   }
   // Two slips, or one in the first letter ("Dakar" for "Sakar"), are taken for anybody people have heard of first; a text
@@ -746,10 +786,15 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const heard = [...names.near(text), ...(/^\S+ \S+$/u.test(typed) ? names.near(typed.split(' ').reverse().join(' ')) : [])];
     // The release may spell the listed man closer than the list does.
     const mineAt = Math.min(distance, ...heard.filter((man) => meant.has(man.pid)).map((man) => man.distance));
+    // As near to a man everybody knows as to him, it means that man.
+    const star = Math.max(NAME_RULES.household, fameOf(names, meant) * 2);
     // Somebody with the very same surname is no rival: the right spelling would be read as the listed one too.
     const nearer = heard.some((man) => !meant.has(man.pid) && !forms.has(man.form) && fameOf(names, [man.pid]) >= least
-      && (man.distance < mineAt || (careful && man.distance === mineAt)));
+      && (man.distance < mineAt || (man.distance === mineAt && (careful || fameOf(names, [man.pid]) >= star))));
     if (nearer) return { kind: 'other' };
+    // Nor in other letters when it is just how somebody else's name sounds, and not his.
+    const spoken = sound ? names.heard?.(typed).filter((man) => man.whole && man.cost === 0) ?? [] : [];
+    if (spoken.some((man) => !meant.has(man.pid) && fameOf(names, [man.pid]) >= least) && !spoken.some((man) => meant.has(man.pid))) return { kind: 'other' };
   }
   return pick(mine, 'typo');
 }

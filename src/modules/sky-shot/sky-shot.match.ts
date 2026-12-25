@@ -24,6 +24,8 @@ export interface Matcher {
    * or a typo, so a name the model gives for something else is never read as a listed answer.
    */
   identify(name: string): number | null;
+  /** The listed person the reader every game shares takes it for; null on a list that is not of people, and while the names load. */
+  read(typed: string): number | null;
 }
 
 const wordsOf = (text: string): string[] => normalizeAnswer(text).split(' ').filter(Boolean);
@@ -122,13 +124,16 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
   });
   const whole = new Map(exact);
   // Persons are also read by the reader the games share: by sound, by the spelling list, and never for another known man.
-  const list = people ? nameList(answers.map((answer) => ({ names: Object.values(answer.name).filter((text): text is string => typeof text === 'string').map((text) => text.replace(/\s*[([（][^)\]）]*[)\]）]/g, ' ')), aliases: answer.alt ?? [] })), { people: true }) : null;
-  const shared = (typed: string): number | null => {
+  const list = people ? nameList(answers.map((answer) => ({ names: Object.values(answer.name).filter((text): text is string => typeof text === 'string').map((text) => text.replace(/\s*[([（][^)\]）]*[)\]）]/g, ' ')), aliases: answer.alt ?? [] })), { people: true, wholeAliases: true }) : null;
+  const shared = (typed: string): number | 'somebody else' | null => {
     const names = list && currentFootballerNames();
-    const read = names ? readName(list, typed, names) : null;
-    if (read?.kind === 'one') return read.index;
-    return read?.kind === 'several' && read.how !== 'typo' ? read.indexes.reduce(better) : null;
+    if (!names || countryKeys().has(answerKey(typed))) return null;
+    const read = readName(list, typed, names);
+    if (read.kind === 'one') return read.index;
+    if (read.kind === 'several' && read.how !== 'typo') return read.indexes.reduce(better);
+    return read.kind === 'other' ? 'somebody else' : null;
   };
+  const listed = (read: number | 'somebody else' | null): number | null => (typeof read === 'number' ? read : null);
   // A full spelling always wins over a surname: "Orlo" typed in full is that answer, not another one's surname.
   for (const [key, index] of surnames) if (!exact.has(key)) exact.set(key, index);
 
@@ -137,6 +142,7 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
     identify(name: string): number | null {
       return whole.get(answerKey(name)) ?? null;
     },
+    read: (typed: string): number | null => listed(shared(typed)),
     exact(typed: string): number | null {
       const key = answerKey(typed);
       return key ? exact.get(key) ?? asClub(typed) ?? null : null;
@@ -155,10 +161,12 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
         if (!isTypoOf(words, stored)) continue;
         const index = exact.get(candidate)!;
         // A typo that could be two different answers is nobody's: the judge (or the player) settles it.
-        if (found !== null && found !== index) return shared(typed);
+        if (found !== null && found !== index) return listed(shared(typed));
         found = index;
       }
-      return found ?? shared(typed);
+      // Nor is one that is another known footballer's name.
+      const read = shared(typed);
+      return read === 'somebody else' ? null : found ?? read;
     },
   };
 }

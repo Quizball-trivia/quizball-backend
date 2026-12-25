@@ -171,6 +171,18 @@ export function storedVerdict(prompt: SkyShotPrompt, matcher: Matcher, row: Stor
   return prompt.open ? { fits: true, answer: null, name: row.name, tier: row.tier ?? 2 } : { fits: false };
 }
 
+/**
+ * What answers without a model: what a person in HQ decided, then the listed person the shared reader takes the text for,
+ * then an earlier check. The reader is not asked about a text a check read as somebody else, who may be no footballer at all.
+ */
+export function knownVerdict(prompt: SkyShotPrompt, matcher: Matcher, typed: string, row: StoredJudgement | null): Verdict | null {
+  const decided = row !== null && (row.pending === false || row.fits);
+  const somebodyElse = !!row?.name && matcher.identify(row.name) === null;
+  const read = decided || somebodyElse ? null : matcher.read(typed);
+  if (read !== null) return { fits: true, answer: read, name: prompt.answers[read].name.en ?? typed, tier: prompt.answers[read].tier };
+  return row ? storedVerdict(prompt, matcher, row) : null;
+}
+
 const inFlight = new Map<string, Promise<Verdict | null>>();
 /**
  * `ran`: the search was admitted (its pool had one left, in time); one turned away decides nothing for anyone else.
@@ -190,6 +202,8 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   if (!key) return { fits: false };
   // A stored verdict answers everyone, whatever their wait, their allowance or anything else in flight.
   const known = await deps.store.get(prompt.id, key);
+  const sure = knownVerdict(prompt, matcher, typed, known);
+  if (sure?.fits) return sure;
   const left = () => opts.waitMs - (Date.now() - started);
   const deadline = started + opts.waitMs;
   const flight = `${prompt.id}|${key}`;

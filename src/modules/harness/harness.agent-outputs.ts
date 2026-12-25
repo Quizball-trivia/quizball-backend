@@ -1,0 +1,283 @@
+import { judge, type Answer, type Asked } from './harness.content-care.js';
+import { dayText, issueText, kickoffItem, questionLines, questionTitle, roundItem, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
+import { SAME_AS } from './harness.games.js';
+
+// What an agent's job is in plain words: what it made, how many, what it is on now, and each thing it made as a person
+// reads it (HQ → Content → Agents). Pure; harness.agent-work.ts reads the database.
+//
+// A new kind of job needs one line in WORK, a sentence in `doing` and, when its work can be shown, a case in `outputsOf`.
+
+type J = Record<string, unknown>;
+const obj = (v: unknown): J => (v && typeof v === 'object' && !Array.isArray(v) ? (v as J) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en) || str(Object.values(obj(v))[0]));
+const count = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+export type WorkSort = 'plan' | 'write' | 'check' | 'translate';
+interface Work {
+  sort: WorkSort;
+  /** What is counted, one and many. */
+  unit: [string, string];
+  /** Where the job says how many; left out: a job is one. */
+  field?: string;
+}
+/** The jobs of content agents. Others (investors, players' messages, HQ's own reports) are not content and never shown here. */
+export const WORK: Readonly<Record<string, Work>> = {
+  plan: { sort: 'plan', unit: ['plan made', 'plans made'] },
+  idea_plan: { sort: 'plan', unit: ['idea worked out', 'ideas worked out'] },
+  idea_scout: { sort: 'plan', unit: ['idea found', 'ideas found'], field: 'saved' },
+  ask: { sort: 'plan', unit: ['request answered', 'requests answered'] },
+  round_plan: { sort: 'plan', unit: ['puzzle planned', 'puzzles planned'], field: 'saved' },
+  make: { sort: 'write', unit: ['question written', 'questions written'], field: 'accepted' },
+  content_write: { sort: 'write', unit: ['question written', 'questions written'], field: 'kept' },
+  round_write: { sort: 'write', unit: ['puzzle written', 'puzzles written'] },
+  content_repair: { sort: 'write', unit: ['question fixed', 'questions fixed'], field: 'fixed' },
+  fact_check: { sort: 'check', unit: ['question checked', 'questions checked'] },
+  quality_judge: { sort: 'check', unit: ['question judged', 'questions judged'] },
+  content_check: { sort: 'check', unit: ['question checked', 'questions checked'], field: 'checked' },
+  show_check: { sort: 'check', unit: ['show question checked', 'show questions checked'], field: 'checked' },
+  round_check: { sort: 'check', unit: ['puzzle checked', 'puzzles checked'] },
+  day_judge: { sort: 'check', unit: ['puzzle read', 'puzzles read'], field: 'read' },
+  quality_read: { sort: 'check', unit: ['question read', 'questions read'], field: 'read' },
+  locale_check: { sort: 'check', unit: ['translation checked', 'translations checked'] },
+  round_locale_check: { sort: 'check', unit: ['translated puzzle checked', 'translated puzzles checked'] },
+  localize: { sort: 'translate', unit: ['question translated', 'questions translated'] },
+  round_localize: { sort: 'translate', unit: ['puzzle translated', 'puzzles translated'] },
+};
+export const WORK_KINDS = Object.keys(WORK);
+/** kind → the field of its result that says how many, for the database to add up. */
+export const COUNTED: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(WORK).flatMap(([kind, w]) => (w.field ? [[kind, w.field]] : [])));
+
+export interface MadeCount { sort: WorkSort; n: number; word: string }
+/** Pure: what an agent made, the most first; two kinds of job that make the same thing are one number. */
+export function madeOf(rows: ReadonlyArray<{ kind: string; n: number }>): MadeCount[] {
+  const by = new Map<string, { sort: WorkSort; n: number; unit: [string, string] }>();
+  for (const { kind, n } of rows) {
+    const w = WORK[kind];
+    if (!w) continue;
+    const had = by.get(w.unit[0]);
+    by.set(w.unit[0], { sort: w.sort, unit: w.unit, n: (had?.n ?? 0) + n });
+  }
+  return [...by.values()].filter((m) => m.n > 0).sort((a, b) => b.n - a.n).map(({ sort, n, unit }) => ({ sort, n, word: unit[n === 1 ? 0 : 1] }));
+}
+
+/** HQ's key of a game, from what a job calls it. */
+export const gameKey = (game: string | null | undefined): string | null => (game ? SAME_AS[game] ?? game.replace(/_/g, '-') : null);
+
+export interface OpenJob { kind: string; game: string | null; /** A category, a player, the name of a list. */ about: string | null; level: string | null; n: number | null; again: boolean; line: string | null }
+/** Pure: what a running job is doing, as one short sentence. */
+export function doing({ kind, about, level, n, again, line }: OpenJob): string {
+  const on = about ? ` about ${about}` : '';
+  const many = (one: string, more?: string) => (n ? count(n, one, more) : more ?? `${one}s`);
+  switch (kind) {
+    case 'plan': return `Planning new questions${on}`;
+    case 'idea_plan': return 'Working out an idea from the team';
+    case 'idea_scout': return 'Looking for new ideas on the web';
+    case 'ask': return 'Answering a request from the team';
+    case 'make': return again ? `Fixing a question${on}` : `Writing ${n ? count(n, `${level ? `${level} ` : ''}question`) : 'questions'}${on}`;
+    case 'fact_check': return `Checking the facts of a question${on}`;
+    case 'quality_judge': return `Judging how good a question is${on}`;
+    case 'localize': return `Translating a question${on}`;
+    case 'locale_check': return `Reading the translations of a question${on}`;
+    case 'content_write': return `Writing Kick Off questions${on}`;
+    case 'content_check': return `Answering ${many('question')} from ${line === 'bank' ? 'the question bank' : 'Kick Off'}, without seeing our answers`;
+    case 'content_repair': return `Fixing ${many('question')} that the checkers took off`;
+    case 'show_check': return `Checking ${many('question')} for the Monday show`;
+    case 'day_judge': return `Reading ${many('new puzzle')} before players get them`;
+    case 'quality_read': return `Reading ${n ? `${n} things` : 'things'} players are asked${about ? ` in ${about}` : ''}`;
+    case 'round_plan': return 'Choosing what the next days are about';
+    case 'round_write': return `Writing a puzzle${on}`;
+    case 'round_check': return `Checking the facts of a puzzle${on}`;
+    case 'round_localize': return `Translating a puzzle${on}`;
+    case 'round_locale_check': return `Reading the translations of a puzzle${on}`;
+    default: return 'Working';
+  }
+}
+
+export type OutputTone = 'good' | 'warn' | 'bad' | 'plain';
+export interface AgentOutput {
+  id: string;
+  at: string;
+  game: string | null;
+  /** Where Good and Bad are kept for it; null: it is in no list of a game (yet). */
+  shelf: ShelfKey | null;
+  verdict: string;
+  tone: OutputTone;
+  why: string;
+  item: ShelfItem;
+}
+type Said = Pick<AgentOutput, 'verdict' | 'tone'> & { why?: string };
+const said = (verdict: string, tone: OutputTone, why = ''): Said => ({ verdict, tone, why });
+
+const DECISION: Readonly<Record<string, Said>> = { pass: said('Passed', 'good'), revise: said('Sent back to be fixed', 'warn'), reject: said('Thrown out', 'bad') };
+/** Where a written question is by now. */
+const STAGE: Readonly<Record<string, Said>> = {
+  live: said('In the game now', 'good'), resting: said('In the game now', 'good'), retired: said('Taken out later', 'plain'),
+  rejected: said('Thrown out by a checker', 'bad'), escalated: said('Waits for a person', 'warn'),
+};
+/** What a blind answer means next to ours. */
+const ANSWERED: Readonly<Record<string, Said>> = {
+  ok: said('Same answer as ours', 'good'), unsure: said('Not sure', 'plain'), other_answer: said('Gave another answer', 'bad'), wrong: said('Says it is wrong', 'bad'),
+  ambiguous: said('Sees two right answers', 'bad'), stale: said('Says it is out of date', 'bad'), off_category: said('Says it is in the wrong category', 'bad'),
+  weak: said('Says it gives itself away', 'bad'), translation: said('Found a wrong translation', 'bad'),
+};
+const WRITTEN: Readonly<Record<string, Said>> = { added: said('In the game now', 'good'), turned_down: said('Turned down by a checker', 'bad') };
+const REPAIRED: Readonly<Record<string, Said>> = { back: said('Fixed, back in the game', 'good'), proposed: said('Fixed, checkers read it again', 'plain'), failed: said('Could not be fixed', 'bad') };
+const READ: Readonly<Record<string, Said>> = { good: said('Good', 'good'), medium: said('So-so', 'plain'), ok: said('Fine', 'plain'), bad: said('Weak', 'bad'), weak: said('Weak', 'bad') };
+const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
+
+const plainItem = (id: string, title: string, lines: string[] = [], tags: string[] = []): ShelfItem =>
+  ({ id, title, lines: lines.filter(Boolean).slice(0, 20).map((text) => ({ text, mark: null })), tags: tags.filter(Boolean), missing: [], madeBy: '', madeAt: null, live: false, sources: [], note: '' });
+
+export interface DoneJob {
+  id: string;
+  kind: string;
+  result: unknown;
+  /** Only for the kinds whose work is told by what they were given. */
+  input: unknown;
+  item_id: string | null;
+  brief_id: string | null;
+  day_round_id: string | null;
+  content_round_id: string | null;
+  write_request_id: string | null;
+  show_pack_id: string | null;
+  idea_id: string | null;
+  ask_id: string | null;
+  at: Date;
+}
+export interface QuestionRow { id: string; brief_id: string | null; stage: string; difficulty: string; category: string | null; payload: unknown; question_id: string | null; created_at: Date }
+/** What the database knows about the things those jobs worked on. */
+export interface Found {
+  items: QuestionRow[];
+  verdicts: Array<{ job_id: string | null; decision: string; score: string | number | null; issues: unknown }>;
+  briefs: Array<{ id: string; difficulty: string; count: number; plan: unknown; category: string | null }>;
+  rounds: Array<Parameters<typeof roundItem>[0] & { game: string; plan_job_id: string | null }>;
+  answers: Array<{ round_id: string; checker: string; asked: Array<Asked & { test?: boolean }>; items: Answer[] }>;
+  written: Array<{ request_id: string; item_id: string; status: string; note: string | null; difficulty: string; payload: unknown; created_at: Date; enabled: boolean | null }>;
+  repairs: Array<{ round_id: string | null; question_id: string; state: string; before: unknown; after: unknown; note: string | null }>;
+  packs: Array<{ id: string; day: string; questions: unknown }>;
+  ideas: Array<{ id: string; job_id: string | null; title: string; detail: string; status: string }>;
+  asks: Array<{ id: string; message: string; reply: string | null }>;
+  readings: Array<{ id: string; answer: unknown }>;
+  read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
+}
+export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], read: [] };
+
+function question(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'> {
+  const live = r.stage === 'live' && r.question_id !== null;
+  const item: ShelfItem = {
+    ...plainItem(live ? r.question_id! : r.id, questionTitle('mcq_single', obj(r.payload).prompt, r.payload), [], [r.difficulty, r.category ?? '']),
+    lines: questionLines('mcq_single', r.payload), madeBy: 'HQ agents', madeAt: r.created_at.toISOString(), live,
+  };
+  return { shelf: live ? 'bank' : ['rejected', 'escalated'].includes(r.stage) ? 'refused' : null, item };
+}
+
+const LETTERS = 'ABCD';
+/** A question as a checker got it, with our answer marked beside it. */
+function asked(q: J, a: Asked): ShelfItem {
+  const options = obj(q.options);
+  const lines = a.order ? a.order.map((o, i) => ({ text: str(options[LETTERS[i]!]), mark: o === a.correctIndex ? 'right' as const : 'wrong' as const })) : [{ text: `${a.value ?? ''} ${str(q.unit)}`.trim(), mark: 'right' as const }];
+  return { ...plainItem(a.id, (str(q.question) || str(q.numberQuestion)).slice(0, 400), [], [str(q.category)]), lines: lines.filter((l) => l.text), live: !a.candidate };
+}
+
+const wording = (id: string, w: J): ShelfItem => ({
+  ...plainItem(id, en(w.prompt).slice(0, 400)), lines: arr(w.options).map((o, i) => ({ text: en(o), mark: i === Number(w.correctIndex) ? 'right' as const : 'wrong' as const })), madeBy: 'HQ agents',
+});
+
+/** Pure: a puzzle as the Day Judge got it ("[hard] The claim | fit: … | mines: …", a board as "A: … || B: …"), as a title and lines. */
+export function puzzle(id: string, text: string): ShelfItem {
+  const plain = text.replace(/^\[[^\]]*\]\s*/, '');
+  const groups = plain.split(' || ');
+  const [title = '', ...lines] = groups.length > 1 ? [`A board of ${groups.length} groups`, ...groups] : plain.split(' | ');
+  return plainItem(id, title.trim().slice(0, 400), lines.map((l) => l.trim()), [`day of ${dayText(id.slice(0, 10))}`]);
+}
+
+/** Reasons and what looks untrue, for a reader's word. What looks untrue matters more than how good it is. */
+const reader = (v: { verdict: string; reasons: unknown; doubt: string; why: string }): Said => {
+  const why = [v.doubt, v.why || arr(v.reasons).map(str).join(', ')].filter(Boolean).join(' ');
+  return v.doubt ? said('Something looks untrue', 'bad', why) : { ...(READ[v.verdict] ?? said(v.verdict, 'plain')), why };
+};
+
+/** Pure: everything one finished job made. */
+export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
+  const at = job.at.toISOString();
+  const result = obj(job.result);
+  const input = obj(job.input);
+  const out = (item: ShelfItem, s: Said, game: string | null, shelf: ShelfKey | null = null): AgentOutput => ({ id: `${job.id}:${item.id}`, at, game, shelf, verdict: s.verdict, tone: s.tone, why: (s.why ?? '').trim().slice(0, 600), item });
+  const round = found.rounds.find((r) => r.id === job.day_round_id);
+  const onRound = (s: Said) => (round ? [out(roundItem(round), s, round.game, round.game === 'minuto' ? null : 'rounds')] : []);
+  const dropped = str(result.dropped);
+  const about = (s: Said) => found.items.filter((i) => i.id === job.item_id).map((i) => { const q = question(i); return out(q.item, s, 'ranked', q.shelf); });
+
+  switch (job.kind) {
+    case 'plan':
+      return found.briefs.filter((b) => b.id === job.brief_id).map((b) => out(plainItem(b.id, `${count(b.count, `${b.difficulty} question`)}${b.category ? ` about ${b.category}` : ''}`, arr(obj(b.plan).angles).map(obj).map((a) => str(a.subtopic))), said('Planned', 'plain'), 'ranked'));
+    case 'make':
+      if (job.item_id) return about(said('Fixed and sent back to the checkers', 'plain'));
+      return found.items.filter((i) => i.brief_id && i.brief_id === job.brief_id).map((i) => { const q = question(i); return out(q.item, STAGE[i.stage] ?? said('The checkers are on it', 'plain'), 'ranked', q.shelf); });
+    case 'fact_check': case 'quality_judge': case 'locale_check': {
+      const v = found.verdicts.find((x) => x.job_id === job.id);
+      const score = job.kind === 'quality_judge' && v?.score != null ? `${Number(v.score)} of 10.` : '';
+      return about(v ? { ...(DECISION[v.decision] ?? said(v.decision, 'plain')), why: [score, issueText(v.issues)].filter(Boolean).join(' ') } : said('Checked', 'plain'));
+    }
+    case 'localize': return about(said('Translated', 'plain'));
+    case 'content_check': {
+      const a = found.answers.find((x) => x.round_id === job.content_round_id && x.checker === str(input.checker));
+      const given = new Map(arr(input.questions).map(obj).map((q) => [str(q.id), q]));
+      const bank = input.line === 'bank';
+      // The planted ones are wrong on purpose: shown here they would look like questions of ours.
+      return (a?.asked ?? []).filter((x) => !x.test && given.has(x.id)).map((x) => {
+        const j = judge(x, a!.items.find((i) => i.id === x.id));
+        return out(asked(given.get(x.id)!, x), { ...(ANSWERED[j.verdict] ?? said(j.verdict, 'plain')), why: j.verdict === 'ok' ? '' : j.note ?? '' }, bank ? 'ranked' : 'zone-match', x.candidate ? null : bank ? 'bank' : 'kickoff');
+      });
+    }
+    case 'content_write':
+      return found.written.filter((w) => w.request_id === job.write_request_id).map((w) => {
+        const on = w.status === 'added' && w.enabled === true;
+        const s = w.status === 'added' && !on ? said('Switched off later', 'plain') : WRITTEN[w.status] ?? said('Waits for the two checkers', 'plain');
+        return out(kickoffItem({ ...w, enabled: on }), { ...s, why: w.status === 'turned_down' ? w.note ?? '' : '' }, 'zone-match', w.enabled === null ? null : 'kickoff');
+      });
+    case 'content_repair':
+      return found.repairs.filter((r) => r.round_id === job.content_round_id && REPAIRED[r.state]).map((r) => out(wording(r.question_id, obj(r.after ?? r.before)), { ...REPAIRED[r.state]!, why: r.note ?? '' }, 'ranked', r.state === 'back' ? 'bank' : null));
+    case 'round_plan':
+      return found.rounds.filter((r) => r.plan_job_id === job.id).map((r) => out(roundItem(r), said('Planned', 'plain'), r.game));
+    case 'round_write': return onRound(dropped ? said('Could not be written', 'bad', whyFailed(dropped)) : said('Written', 'plain'));
+    case 'round_check': {
+      const fixed = [Number(result.changed) > 0 && `${Number(result.changed)} corrected`, Number(result.removed) > 0 && `${Number(result.removed)} taken out`].filter(Boolean).join(', ');
+      return onRound(dropped ? said('Thrown out', 'bad', whyFailed(dropped)) : fixed ? said('Passed after changes', 'good', `Facts: ${fixed}.`) : said('Passed', 'good'));
+    }
+    case 'round_localize': return onRound(dropped ? said('Could not be translated', 'bad', whyFailed(dropped)) : said('Translated', 'plain'));
+    case 'round_locale_check': return onRound(Number(result.fixed) > 0 ? said('Passed after changes', 'good', `${count(Number(result.fixed), 'translation')} corrected.`) : said('Passed', 'good'));
+    case 'show_check': {
+      const pack = found.packs.find((p) => p.id === job.show_pack_id);
+      const which = arr(input.indexes).map(Number);
+      return arr(pack?.questions).map(obj).flatMap((q, i) => {
+        if (!which.includes(i) || q.check === 'unchecked') return [];
+        const view = obj(q.view);
+        const lines = arr(view.options).map(obj).map((o) => ({ text: en(o.text), mark: o.correct === true ? 'right' as const : 'wrong' as const }));
+        const item = { ...plainItem(`${pack!.day}:${i}`, en(view.prompt) || arr(view.lines).map(en).join(' → ').slice(0, 400), [], [`show of ${dayText(pack!.day)}`]), lines: lines.length ? lines : [{ text: en(view.answer), mark: 'right' as const }].filter((l) => l.text) };
+        return [out(item, q.check === 'flagged' ? said('A person has to look', 'bad', str(q.note)) : said('Passed', 'good'), 'orshabatoba')];
+      });
+    }
+    case 'idea_plan': case 'idea_scout':
+      return found.ideas.filter((i) => i.id === job.idea_id || i.job_id === job.id).map((i) => out(plainItem(i.id, i.title, [i.detail]), IDEA[i.status] ?? said('Being worked out', 'plain'), null));
+    case 'ask':
+      return found.asks.filter((a) => a.id === job.ask_id).map((a) => out(plainItem(a.id, a.message.slice(0, 400), [a.reply ?? '']), said('Answered', 'plain'), null));
+    case 'day_judge': {
+      const game = str(input.game);
+      const answer = arr(found.readings.find((r) => r.id === str(input.reading))?.answer).map(obj);
+      return arr(input.items).map(obj).flatMap((i) => {
+        const v = answer.find((a) => a.id === i.id);
+        if (!v) return [];
+        return [out(puzzle(str(i.id), str(i.text)), reader({ verdict: str(v.verdict), reasons: v.reasons, doubt: str(v.doubt), why: str(v.why) }), gameKey(game))];
+      });
+    }
+    case 'quality_read': {
+      const ids = new Set(arr(input.items).map((i) => str(obj(i).id)));
+      return found.read.filter((r) => r.game === input.game && r.shelf === input.shelf && ids.has(r.item_id)).map((r) =>
+        out({ ...plainItem(r.item_id, r.title, [], r.tags), lines: r.lines, madeBy: r.made_by, live: true }, reader(r), gameKey(r.game), r.shelf as ShelfKey));
+    }
+    default: return [];
+  }
+}

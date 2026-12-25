@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+
+const { doing, gameKey, madeOf, NOTHING, outputsOf, puzzle, WORK } = await import('../../src/modules/harness/harness.agent-outputs.js');
+const { gameOf, workOf } = await import('../../src/modules/harness/harness.agent-work.js');
+const { MAKERS } = await import('../../src/modules/harness/harness.flow.js');
+type Done = Parameters<typeof outputsOf>[0];
+type Found = typeof NOTHING;
+
+const at = new Date('2026-12-25T06:00:00Z');
+const job = (over: Partial<Done>): Done => ({ id: 'j1', kind: 'fact_check', result: null, input: null, item_id: null, brief_id: null, day_round_id: null, content_round_id: null, write_request_id: null, show_pack_id: null, idea_id: null, ask_id: null, at, ...over });
+const found = (over: Partial<Found>): Found => ({ ...NOTHING, ...over });
+const moon = (over: object = {}) => ({ id: 'i1', brief_id: 'b1', stage: 'validated', difficulty: 'hard', category: 'Moons', question_id: null, created_at: at, payload: { prompt: { en: 'Which moon is green?' }, options: [{ text: { en: 'Zorb' }, is_correct: true }, { text: { en: 'Blip' }, is_correct: false }] }, ...over });
+const open = (over: object = {}) => ({ kind: 'fact_check', game: null, about: null, level: null, n: null, again: false, line: null, ...over });
+
+describe('what the agents made', () => {
+  it('knows every job of the live map, and no job about investors or players', () => {
+    for (const kind of MAKERS.flatMap((m) => m.steps.flatMap((s) => s.kinds))) expect(WORK[kind], kind).toBeDefined();
+    expect(Object.keys(WORK).filter((k) => /outreach|feedback|report|game_plan/.test(k))).toEqual([]);
+    for (const kind of Object.keys(WORK)) expect(doing(open({ kind })), kind).not.toBe('Working');
+  });
+
+  it('adds up what is the same thing, the most first, and leaves out nothing made', () => {
+    expect(madeOf([{ kind: 'round_check', n: 1 }, { kind: 'fact_check', n: 40 }, { kind: 'content_check', n: 2 }, { kind: 'make', n: 0 }, { kind: 'outreach_find', n: 9 }]))
+      .toEqual([{ sort: 'check', n: 42, word: 'questions checked' }, { sort: 'check', n: 1, word: 'puzzle checked' }]);
+  });
+
+  it('says in one sentence what a job is on', () => {
+    expect(doing(open({ kind: 'make', about: 'Moons', level: 'hard', n: 10 }))).toBe('Writing 10 hard questions about Moons');
+    expect(doing(open({ kind: 'make', about: 'Moons', again: true }))).toBe('Fixing a question about Moons');
+    expect(doing(open({ kind: 'content_check', line: 'bank', n: 20 }))).toBe('Answering 20 questions from the question bank, without seeing our answers');
+    expect(doing(open({ kind: 'day_judge', n: 1 }))).toBe('Reading 1 new puzzle before players get them');
+  });
+
+  it('names the game a job is for as HQ does', () => {
+    expect([gameKey('zone_match'), gameKey('friendly'), gameKey(null)]).toEqual(['zone-match', 'ranked', null]);
+    expect([gameOf(open({ kind: 'content_check' })), gameOf(open({ kind: 'content_check', line: 'bank' })), gameOf(open({ kind: 'round_write', game: 'pistas' })), gameOf(open())]).toEqual(['zone-match', 'ranked', 'pistas', 'ranked']);
+  });
+});
+
+describe('one line per agent', () => {
+  const agents = [{ slug: 'fact-checker', model: 'gpt-9-sol', used: 'claude-opus-9' }, { slug: 'idle', model: 'gpt-9-sol', used: null }];
+  const row = (over: object) => ({ agent: 'fact-checker', kind: 'fact_check', status: 'done' as const, jobs: 3, n: 3, last: at, error: null, ...over });
+
+  it('counts, names a stand-in, and leaves out who did nothing', () => {
+    const [line, ...rest] = workOf(agents, [row({}), row({ status: 'failed', jobs: 1, n: 0, last: new Date(at.getTime() - 1000), error: 'timed out' })], [{ ...open(), id: 'x', agent: 'fact-checker', since: at }], [{ agent: 'fact-checker', n: 4 }]);
+    expect(rest).toEqual([]);
+    expect(line).toMatchObject({ agent: 'fact-checker', model: 'claude-opus-9', standIn: true, queued: 4, failed: 1, failing: null, lastAt: at.toISOString(), made: [{ n: 3, word: 'questions checked' }], now: [{ doing: 'Checking the facts of a question', game: 'ranked' }] });
+  });
+
+  it('says why when the latest one failed', () => {
+    expect(workOf(agents, [row({}), row({ status: 'failed', jobs: 2, n: 0, last: new Date(at.getTime() + 1000), error: 'usage limit' })], [], [])[0]).toMatchObject({ failed: 2, failing: 'The AI account had reached its limit' });
+  });
+});
+
+describe('its latest work, readable', () => {
+  it('shows a checked question with the word on it', () => {
+    const [o] = outputsOf(job({ item_id: 'i1' }), found({ items: [moon()], verdicts: [{ job_id: 'other', decision: 'pass', score: null, issues: [] }, { job_id: 'j1', decision: 'reject', score: null, issues: [{ problem: 'No page says so' }] }] }));
+    expect(o).toMatchObject({ game: 'ranked', shelf: null, verdict: 'Thrown out', tone: 'bad', why: 'No page says so', item: { title: 'Which moon is green?', tags: ['hard', 'Moons'], lines: [{ text: 'Zorb', mark: 'right' }, { text: 'Blip', mark: 'wrong' }] } });
+  });
+
+  it('puts a question that is in the game on the list where it is marked', () => {
+    const [live, out] = outputsOf(job({ kind: 'make', brief_id: 'b1' }), found({ items: [moon({ stage: 'live', question_id: 'q9' }), moon({ id: 'i2', stage: 'rejected' }), moon({ id: 'i3', brief_id: 'b2' })] }));
+    expect(live).toMatchObject({ shelf: 'bank', verdict: 'In the game now', item: { id: 'q9' } });
+    expect(out).toMatchObject({ shelf: 'refused', verdict: 'Thrown out by a checker', item: { id: 'i2' } });
+  });
+
+  it('never shows the planted questions of a blind round', () => {
+    const asked = (id: string, over: object = {}) => ({ id, hash: '', order: [1, 0], correctIndex: 0, ...over });
+    const answer = (id: string, letter: string) => ({ id, answer: letter, verdict: 'ok', how: 'known', note: null, url: null, translations: [] });
+    const q = (id: string) => ({ id, category: 'Moons', question: `Moon ${id}?`, options: { A: 'Blip', B: 'Zorb' } });
+    const outputs = outputsOf(job({ kind: 'content_check', content_round_id: 'r1', input: { line: 'bank', checker: 'codex', questions: [q('a'), q('b'), q('t')] } }),
+      found({ answers: [{ round_id: 'r1', checker: 'claude', asked: [], items: [] }, { round_id: 'r1', checker: 'codex', asked: [asked('a'), asked('b'), asked('t', { test: true })], items: [answer('a', 'B'), answer('b', 'A'), answer('t', 'A')] }] }));
+    expect(outputs.map((o) => [o.item.id, o.verdict, o.shelf])).toEqual([['a', 'Same answer as ours', 'bank'], ['b', 'Gave another answer', 'bank']]);
+    expect(outputs[0]!.item.lines).toEqual([{ text: 'Blip', mark: 'wrong' }, { text: 'Zorb', mark: 'right' }]);
+  });
+
+  it('shows what looks untrue before how good it is', () => {
+    const read = { game: 'dato-falso', shelf: 'days', title: 'Zorb', lines: [], tags: [], made_by: 'A script', verdict: 'good', reasons: [], why: 'Fun.' };
+    const outputs = outputsOf(job({ kind: 'quality_read', input: { game: 'dato-falso', shelf: 'days', items: [{ id: 'a' }, { id: 'b' }] } }), found({ read: [{ ...read, item_id: 'a', doubt: '' }, { ...read, item_id: 'b', doubt: 'He never was there.' }, { ...read, item_id: 'c', doubt: '' }] }));
+    expect(outputs.map((o) => [o.verdict, o.tone, o.why])).toEqual([['Good', 'good', 'Fun.'], ['Something looks untrue', 'bad', 'He never was there. Fun.']]);
+  });
+
+  it('reads a puzzle of the Day Judge as a title and lines', () => {
+    expect(puzzle('2026-12-28:1', '[hard] Orbits twice | fit: Zorb, Blip | mines: Krill')).toMatchObject({ title: 'Orbits twice', lines: [{ text: 'fit: Zorb, Blip' }, { text: 'mines: Krill' }], tags: [expect.stringMatching(/^day of Mon.* 28 Dec$/)] });
+    expect(puzzle('2026-12-28:0', 'Green: a, b || Blue: c, d')).toMatchObject({ title: 'A board of 2 groups', lines: [{ text: 'Green: a, b' }, { text: 'Blue: c, d' }] });
+    const [o] = outputsOf(job({ kind: 'day_judge', input: { reading: 'r', game: 'buscaminas', items: [{ id: '2026-12-28:1', text: 'Orbits twice | fit: Zorb' }, { id: '2026-12-28:2', text: 'x' }] } }), found({ readings: [{ id: 'r', answer: [{ id: '2026-12-28:1', verdict: 'weak', reasons: ['too easy'], doubt: '', why: '' }] }] }));
+    expect(o).toMatchObject({ game: 'buscaminas', shelf: null, verdict: 'Weak', why: 'too easy' });
+  });
+
+  it('tells a dropped puzzle from a corrected one', () => {
+    const round = { id: 'd1', game: 'pistas', plan_job_id: null, status: 'checked', difficulty: 'easy', subject: 'Zorb', hint: null, note: null, draft: {}, checked: {}, used_on: null, created_at: at };
+    const of = (result: object) => outputsOf(job({ kind: 'round_check', day_round_id: 'd1', result }), found({ rounds: [round] }))[0]!;
+    expect(of({ dropped: 'Two moons fit' })).toMatchObject({ verdict: 'Thrown out', why: 'Two moons fit', shelf: 'rounds' });
+    expect(of({ saved: true, changed: 2, removed: 1 })).toMatchObject({ verdict: 'Passed after changes', why: 'Facts: 2 corrected, 1 taken out.' });
+    expect(of({ saved: true, changed: 0, removed: 0 }).verdict).toBe('Passed');
+  });
+});

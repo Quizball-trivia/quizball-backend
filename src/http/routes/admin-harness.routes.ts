@@ -103,6 +103,8 @@ router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessCon
 router.get('/makers', harnessController.makers);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);
+router.get('/agents/work', harnessController.agentsWork);
+router.get('/agents/:slug/work', validate({ params: agentSlugParamSchema }), harnessController.agentLatest);
 router.put('/agents/:slug/on', validate({ params: agentSlugParamSchema, body: switchMakerBodySchema }), harnessController.switchAgent);
 router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
 router.get('/days', harnessController.days);

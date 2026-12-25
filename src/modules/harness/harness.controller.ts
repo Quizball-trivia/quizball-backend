@@ -15,6 +15,7 @@ import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
+import { agentWork } from './harness.agent-work.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
@@ -127,6 +128,14 @@ export const harnessController = {
   async gameItems(req: Request, res: Response): Promise<void> {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
     res.json(await said(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
+  },
+  /** What every content agent does now, and what it made in the last 24 hours. */
+  async agentsWork(_req: Request, res: Response): Promise<void> {
+    res.json(withAge(await agentWork.view()));
+  },
+  /** The latest things one agent made. */
+  async agentLatest(req: Request, res: Response): Promise<void> {
+    res.json(await agentWork.latest((req.validated.params as { slug: string }).slug, userId(req)));
   },
   /** Good or bad, and why: one person's word on one item. */
   async setMark(req: Request, res: Response): Promise<void> {

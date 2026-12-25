@@ -25,6 +25,7 @@ import {
 import { routes } from './http/routes/index.js';
 import { analyticsRelayRoutes } from './http/routes/analytics-relay.routes.js';
 import { appTelemetryRoutes } from './http/routes/app-telemetry.routes.js';
+import { adsDeliveryRoutes } from './http/routes/ads-delivery.routes.js';
 import { mountRouteBodyParsers } from './http/route-body-parsers.js';
 
 export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
@@ -155,6 +156,10 @@ export function createApp(observe?: import("express").RequestHandler): Express {
 
   // Mobile app telemetry: like the relay, its own limits and its own 96 kB parser.
   app.use('/api/v1/app/telemetry', appTelemetryRoutes);
+
+  // QuizBall Ads serving and delivery reports: asked and sent by every match, so their own limits and 16 kB parser too.
+  // Everything else under /api/v1/ads falls through to the routes below.
+  app.use('/api/v1/ads', adsDeliveryRoutes);
 
   // Rate Limiting (disabled in development)
   if (process.env.NODE_ENV !== 'development') {

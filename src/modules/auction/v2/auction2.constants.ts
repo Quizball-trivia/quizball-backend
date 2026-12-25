@@ -45,7 +45,7 @@ export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
 export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 2_600 } as const;
 
 /**
- * The silent auction (owner 2026-12-25): one lot a match on which every manager writes one number, unseen by the
+ * The silent auction (owner 2026-12-25): two lots a match, never of the same line, on which every manager writes one number, unseen by the
  * others; all are shown at once and the highest takes the player for what he wrote.
  */
 export const AUCTION2_SILENT = {
@@ -57,14 +57,23 @@ export const AUCTION2_SILENT = {
   writeMs: 15_000,
   /** The settled lot stays longer: the numbers turn over, then the winner, then the hammer. */
   resultMs: 6_500,
+  /** How many a match has. */
+  perMatch: 2,
   /**
-   * When it comes: once this share of the outfield signings has been made (drawn between the two for each match),
-   * on the next player who is good enough. So never the first lots and never the last ones.
+   * When: each is drawn for a line of its own (defenders, midfielders or forwards), at a random point between these
+   * shares of that line's signings; it then waits for the next good player. Early among the forwards, so there is an
+   * auction left after it.
    */
-  from: 0.08,
-  to: 0.7,
-  /** Signings that must still be to come after it. */
-  lotsAfter: 3,
+  lines: { DEF: { from: 0.05, to: 0.7 }, MID: { from: 0, to: 0.7 }, FWD: { from: 0, to: 0.35 } },
+  /** Among the forwards it is not held at all once this share of them has been signed. */
+  forwardsUntil: 0.5,
+  /** Lots between one and the next, at the least. */
+  apart: 8,
+  /** It is held only while three managers (all of a smaller table) need the player and can still put this share of the starting money on him. */
+  rivals: 3,
+  /** From this share of a line's signings on, two such managers are enough. */
+  lastCall: { DEF: 0.7, MID: 0.6, FWD: 0.35 },
+  rivalMoney: 0.05,
 } as const;
 
 /** Breathing room between "match found" and the first lot. */

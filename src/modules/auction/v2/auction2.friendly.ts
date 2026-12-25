@@ -20,7 +20,7 @@ export const auction2FriendlyOptionsSchema = z.object({
   clock: oneOf(AUCTION2_FRIENDLY_CLOCKS_S).optional(),
   /** Whether managers are auctioned after the players. */
   managers: z.boolean().optional(),
-  /** One silent auction in the match, as ranked always has. Off unless the host turns it on (owner 2026-12-25). */
+  /** Silent auctions in the match, as ranked always has. Off unless the host turns it on (owner 2026-12-25). */
   silent: z.boolean().optional(),
   /** The league once or home and away. Absent: the default for the table's size (home and away up to six). */
   rounds: z.union([z.literal(1), z.literal(2)]).optional(),

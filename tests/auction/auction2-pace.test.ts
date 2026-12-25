@@ -298,28 +298,41 @@ describe('auction 2.0: the silent auction', () => {
     return state;
   };
 
-  it('comes exactly once, on a player rated 84 or more, never a goalkeeper, never first or last', () => {
-    const lines = new Set<string>();
-    for (let n = 0; n < 60; n++) {
+  it('comes twice, on players rated 84 or more, in two different lines and never close together', () => {
+    const pairs = new Set<string>();
+    for (let n = 0; n < 80; n++) {
       const { ctx, state: start } = silentTable(n);
-      const state = toSilent(start, ctx);
-      expect(state.phase).toBe('bidding');
-      const lot = state.currentLot!;
-      expect(lot.footballer.rating).toBeGreaterThanOrEqual(AUCTION2_SILENT.minRating);
-      expect(['DEF', 'MID', 'FWD']).toContain(lot.positionGroup);
-      lines.add(lot.positionGroup);
-      const signed = state.seats.reduce((sum, seat) => sum + seat.team.slots.DEF.length + seat.team.slots.MID.length + seat.team.slots.FWD.length, 0);
-      expect(signed).toBeGreaterThan(0);
-      expect(40 - signed).toBeGreaterThan(AUCTION2_SILENT.lotsAfter);
-      expect(lot.eligibleSeatIds.length).toBeGreaterThanOrEqual(2);
-      // Not again after it.
-      let after = applyBid(state, lot.eligibleSeatIds[0], 5 * M, ctx);
-      for (const seatId of lot.eligibleSeatIds.slice(1)) after = applyOut(after, seatId, ctx);
-      expect(after.phase).toBe('lot_result');
-      expect(toSilent(after, ctx).phase).toBe('tactics');
+      let state = toSilent(start, ctx);
+      const held: { line: string; lotIndex: number }[] = [];
+      while (state.phase === 'bidding') {
+        const lot = state.currentLot!;
+        expect(lot.footballer.rating).toBeGreaterThanOrEqual(AUCTION2_SILENT.minRating);
+        expect(lot.eligibleSeatIds.length).toBeGreaterThanOrEqual(2);
+        const line = lot.positionGroup as 'DEF' | 'MID' | 'FWD';
+        const signed = (of: 'DEF' | 'MID' | 'FWD') => state.seats.reduce((sum, seat) => sum + seat.team.slots[of].length, 0);
+        // Never the first outfield lot; among the forwards only early.
+        expect(signed('DEF')).toBeGreaterThan(0);
+        if (line === 'FWD') expect(signed('FWD')).toBeLessThan(6);
+        held.push({ line, lotIndex: lot.lotIndex });
+        let after = applyBid(state, lot.eligibleSeatIds[0], 5 * M, ctx);
+        for (const seatId of lot.eligibleSeatIds.slice(1)) after = applyOut(after, seatId, ctx);
+        expect(after.phase).toBe('lot_result');
+        state = toSilent(after, ctx);
+      }
+      expect(state.phase).toBe('tactics');
+      expect(held).toHaveLength(2);
+      expect(['DEF', 'MID', 'FWD']).toEqual(expect.arrayContaining(held.map((one) => one.line)));
+      expect(held[0].line).not.toBe(held[1].line);
+      expect(held[1].lotIndex - held[0].lotIndex).toBeGreaterThan(AUCTION2_SILENT.apart);
+      pairs.add(held.map((one) => one.line).join('+'));
     }
-    // Defenders at one table, midfielders or forwards at another.
-    expect(lines.size).toBeGreaterThanOrEqual(2);
+    // Which two lines is a draw of its own at every table.
+    expect([...pairs].sort()).toEqual(['DEF+FWD', 'DEF+MID', 'MID+FWD']);
+  });
+
+  it('plays on a match from before there were two, without another one', () => {
+    const { ctx, state: start } = silentTable(4);
+    expect(toSilent({ ...start, silent: { share: 0.2 } } as unknown as Auction2MatchState, ctx).phase).toBe('tactics');
   });
 
   it('is not held where nobody asked for one', () => {
@@ -386,7 +399,7 @@ describe('auction 2.0: the silent auction', () => {
     const { ctx, state: start } = silentTable(7);
     let state = toSilent(start, ctx);
     const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
-    state = applyForfeit(applyBid(state, a, 40 * M, ctx), a, ctx);
+    state = applyForfeit(applyBid(state, a, 120 * M, ctx), a, ctx);
     state = { ...state, seats: state.seats.map((seat) => (seat.seatId === b ? { ...seat, awaySince: ctx.now().toISOString() } : seat)) };
     state = applyForfeit(state, b, ctx);
     expect(state.phase).toBe('bidding');
@@ -395,7 +408,7 @@ describe('auction 2.0: the silent auction', () => {
     expect(decision.action).not.toBe('wait');
     state = decision.action === 'bid' ? applyBid(state, b, decision.amount, ctx) : applyOut(state, b, ctx);
     for (const seatId of rest) state = applyOut(state, seatId, ctx);
-    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: a, winningBid: 40 * M });
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: a, winningBid: 120 * M });
   });
 
   it('has every bot write once, after the announcement, inside its money and not all the same', () => {

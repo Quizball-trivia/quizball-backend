@@ -110,6 +110,16 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     expect(await duelPoolOverlap(db.sql as never, rounds(['Gamma']))).toHaveLength(1);
   });
 
+  it('a claim is read once, however many days asked it, and not while it rests', async () => {
+    await minesDay('2026-11-19', 1, ['Alpha', 'Beta', 'Gamma']);
+    await minesDay('2026-11-20', 2, ['Alpha', 'Beta']);
+    await minesDay('2026-12-30', 3, ['Beta']);
+    await duelDays.bringIn(TODAY);
+    expect(await duelDays.unread('buscaminas', 10, TODAY)).toEqual(['buscaminas:d20261120-1', 'buscaminas:d20261119-3']);
+    await say('duels', 'duel', 'buscaminas:d20261119-1', await shown('buscaminas:d20261119-1'), 'bad');
+    expect(await duelDays.unread('buscaminas', 10, TODAY)).toEqual(['buscaminas:d20261119-3']);
+  });
+
   it('a round somebody called bad on its day is not asked, whatever the reader says', async () => {
     await pistasDay('2026-11-20', 1, ['Berko Tarn', 'Kelvo Umbrio']);
     await duelDays.bringIn(TODAY);

@@ -4,8 +4,8 @@ import { AUCTION2_FREE_REACTIONS, AUCTION2_REACTIONS, type Auction2Reaction } fr
 const READ_MS = 1_500;
 
 /**
- * What a manager may send to the auction room. Three faces are everybody's; the word emotes and the Dark Arts come
- * from the store (owner 2026-12-25; not on sale yet). Nothing needs changing here when they are: see boughtEmotes.
+ * What a manager may send to the auction room. Three faces and the two words ("Steal!", "Overpaid!") are everybody's
+ * (owner 2026-12-25); the Toxic Cards emotes come from the store (see boughtEmotes).
  */
 export async function ownedAuctionEmotes(userIds: readonly string[]): Promise<Map<string, Auction2Reaction[]>> {
   let timer: NodeJS.Timeout | undefined;
@@ -15,7 +15,7 @@ export async function ownedAuctionEmotes(userIds: readonly string[]): Promise<Ma
 }
 
 async function readOwned(userIds: readonly string[]): Promise<Map<string, Auction2Reaction[]>> {
-  // The faces are left to everybody; a table never waits or fails for an emote.
+  // The free ones are left to everybody; a table never waits or fails for an emote.
   const bought = await boughtEmotesOrNone(userIds);
   return new Map([...bought].map(([userId, names]) => [userId, AUCTION2_REACTIONS.filter((kind) => names.includes(kind))]));
 }

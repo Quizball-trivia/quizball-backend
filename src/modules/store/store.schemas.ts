@@ -242,6 +242,8 @@ export const realMoneyOffersResponseSchema = z.object({
       itemId: z.string().nullable(),
       rarity: z.string().nullable(),
     })).nullable(),
+    /** The quote's price is a launch price until then; afterwards it costs `thenPriceCents` in this tier. */
+    launch: z.object({ until: z.string().datetime(), thenPriceCents: z.number().int().positive() }).optional(),
     /** The Fan Kit's shirts for this buyer; a choice's slug joins the picked version of each shirt that has several with '+'. */
     fanKit: z.object({
       kind: z.enum(['full', 'club', 'nation', 'classics']),

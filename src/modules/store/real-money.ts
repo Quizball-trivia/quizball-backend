@@ -82,7 +82,7 @@ export const chestMetadataSchema = z.object({
   reducedPriceCents: reducedPriceSchema,
   /** 'account': one ever; 'season': one per season; 'club': one per favourite club (Fan Kit). A refunded one still counts (store_chest_claims). */
   limit: z.enum(['account', 'season', 'club']).optional(),
-  contents: z.array(z.object({ slug: slugSchema, quantity: z.literal(1) })).max(10),
+  contents: z.array(z.object({ slug: slugSchema, quantity: z.literal(1) })).max(40),
   /** The buyer picks exactly one of these at checkout (a choice, never chance). */
   choice: z.object({ options: z.array(slugSchema).min(2).max(6) }).optional(),
   /** The Season Pass (owner 12-03): grants every Season Road item of `season`; no contents, coins or pick of its own. */
@@ -92,6 +92,10 @@ export const chestMetadataSchema = z.object({
    * a signed-out visitor sees; a quote never reads them.
    */
   fanKit: z.literal(true).optional(),
+  /** Toxic Cards (owner 12-25): what the buyer already owns is left out, never paid as coins; owning all of it, it is not sold. */
+  skipOwned: z.literal(true).optional(),
+  /** A lower price until this moment, then `price_cents` / `reducedPriceCents`. */
+  launch: z.object({ priceCents: reducedPriceSchema, reducedPriceCents: reducedPriceSchema, until: z.string().datetime() }).optional(),
 });
 
 export type Season3CoinPackMetadata = z.infer<typeof season3CoinPackMetadataSchema>;
@@ -301,6 +305,7 @@ export function parseChest(product: StoreProductRow): ChestMetadata {
   const data = parsed.data;
   if (data.pass && (data.contents.length > 0 || data.choice || data.coins !== 0 || data.limit !== 'season')) throw invalid(product, 'season pass metadata');
   if ((data.fanKit === true) !== (data.limit === 'club') || (data.fanKit && (data.pass || data.choice))) throw invalid(product, 'fan kit metadata');
+  if (data.skipOwned && (data.pass || data.choice || data.fanKit || data.coins !== 0)) throw invalid(product, 'pack metadata');
   return data;
 }
 
@@ -326,6 +331,17 @@ export function limitOf(product: Pick<StoreProductRow, 'type' | 'metadata'>): 'a
   return parsed.success ? parsed.data.limit ?? null : null;
 }
 
+/** A bundle's launch price while it lasts, and what it costs afterwards. */
+export function launchOf(product: StoreProductRow, tier: PriceTier, now = Date.now()): { priceCents: number; thenPriceCents: number; until: string } | null {
+  if (product.type !== 'chest' || product.slug === FREEZE_PACK) return null;
+  const { launch, reducedPriceCents } = parseChest(product);
+  if (!launch || now >= Date.parse(launch.until)) return null;
+  const priceCents = tier === 'standard' ? launch.priceCents : launch.reducedPriceCents;
+  const thenPriceCents = tier === 'standard' ? product.price_cents : reducedPriceCents;
+  if (priceCents >= thenPriceCents || launch.reducedPriceCents >= launch.priceCents) throw invalid(product, 'launch price');
+  return { priceCents, thenPriceCents, until: launch.until };
+}
+
 /** This product's price in a tier (USD cents); the reduced price must sit below the standard one. */
 export function tierPriceCents(product: StoreProductRow, tier: PriceTier): number {
   if (!Number.isSafeInteger(product.price_cents) || product.price_cents <= 0) throw invalid(product, 'price');
@@ -341,6 +357,8 @@ export function tierPriceCents(product: StoreProductRow, tier: PriceTier): numbe
     if (reduced >= standard) throw invalid(product, 'reduced price');
     return tier === 'standard' ? standard : reduced;
   }
+  const launch = launchOf(product, tier);
+  if (launch) return launch.priceCents;
   if (tier === 'standard') return product.price_cents;
   const reduced = product.type === 'chest' ? parseChest(product).reducedPriceCents : parseSeason3CoinPack(product).reducedPriceCents;
   if (reduced >= product.price_cents) throw invalid(product, 'reduced price');
@@ -390,7 +408,7 @@ export function buildAuctionPackQuote(product: StoreProductRow): RealMoneyQuote 
 
 /**
  * A bundle's quote for this user now: every content line (and the picked option) must be an active cosmetic or avatar
- * jersey; one the user owns becomes coins at 75% of its current store price. A bundle with a choice needs `choice` to be one of its
+ * jersey; one the user owns becomes coins at 75% of its current store price (`skipOwned`: is left out). A bundle with a choice needs `choice` to be one of its
  * options. Read in the caller's transaction (FOR SHARE on the products, so the catalogue can't change underneath).
  */
 export async function buildChestQuoteInTx(
@@ -449,9 +467,11 @@ export async function buildChestQuoteInTx(
   const owned = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, granted.map((row) => row.id)) : new Map<string, number>();
   for (const row of granted) {
     if (owned.has(row.id)) {
-      quote.converted.push({ slug: row.slug, productId: row.id, coins: ownedConversionCoins(row.price_cents) });
+      if (!metadata.skipOwned) quote.converted.push({ slug: row.slug, productId: row.id, coins: ownedConversionCoins(row.price_cents) });
     } else {
-      quote.items.push({ slug: row.slug, productId: row.id, type: row.type === 'avatar' ? 'avatar' : 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug, value: ownedConversionCoins(row.price_cents) });
+      quote.items.push({ slug: row.slug, productId: row.id, type: row.type === 'avatar' ? 'avatar' : 'cosmetic', quantity: 1, from: row.slug === quote.choice ? 'choice' : row.slug,
+        // (0: bought for coins while the payment was open, it is left out then too.)
+        value: metadata.skipOwned ? 0 : ownedConversionCoins(row.price_cents) });
     }
   }
   quote.totalCoins = quote.coins + quote.converted.reduce((sum, entry) => sum + entry.coins, 0);
@@ -536,9 +556,18 @@ export async function buildSeasonPassQuoteInTx(tx: TransactionSql, userId: strin
   return quote;
 }
 
-/** The coin value of a bundle at today's store prices: its coins, its fixed items and the dearest option on offer. */
-export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProductRow, available?: string[]): Promise<number> {
+/** The quote gives nothing: a pack whose every item the buyer owns already. */
+export const nothingInside = (quote: Pick<RealMoneyQuote, 'kind' | 'items' | 'totalCoins'>): boolean => quote.kind === 'chest' && quote.items.length === 0 && quote.totalCoins === 0;
+
+/**
+ * The coin value of a bundle at today's store prices: its coins, its fixed items and the dearest option on offer. One
+ * that leaves out what the buyer owns is worth what it still gives (`quote`).
+ */
+export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProductRow, available?: string[], quote?: RealMoneyQuote): Promise<number> {
   const metadata = parseChest(product);
+  if (metadata.skipOwned && quote) {
+    return (await storeRepo.getProductsBySlugsInTx(tx, quote.items.map((item) => item.slug))).reduce((sum, row) => sum + row.price_cents, 0);
+  }
   const options = (metadata.choice?.options ?? []).filter((slug) => !available || available.includes(slug));
   const rows = await storeRepo.getProductsBySlugsInTx(tx, [...metadata.contents.map((line) => line.slug), ...options]);
   const price = new Map(rows.map((row) => [row.slug, row.price_cents]));

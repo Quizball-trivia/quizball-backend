@@ -217,6 +217,8 @@ export async function fanKitStockInTx(tx: TransactionSql, userId: string | null)
   const extras = (await tx.unsafe<StoreProductRow[]>(
     `SELECT * FROM store_products
      WHERE type = 'cosmetic' AND is_active AND currency = 'coins' AND metadata->>'slot' IN ('celebration', 'card_animation')
+       -- Never one of the Toxic Cards: that pack is its own thing to buy, and not everybody's taste.
+       AND metadata->>'pack' IS NULL
      ORDER BY id`
   )).filter((row) => coinBuyable(itemMetaOf(row.metadata)));
   const held = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, [...shirts, ...extras].map((row) => row.id)) : new Map<string, number>();

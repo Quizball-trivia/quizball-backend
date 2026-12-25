@@ -112,8 +112,9 @@ export const freeKicksRepo = {
   },
 
   /** Recently served question ids for this user (repeat avoidance). */
-  async getRecentQuestionIds(userId: string): Promise<string[]> {
-    const rows = await sql<Array<{ question_id: string }>>`
+  /** In the caller's transaction: a second connection there would wait for one the others hold. */
+  async getRecentQuestionIds(tx: TransactionSql, userId: string): Promise<string[]> {
+    const rows = await exec(tx)<Array<{ question_id: string }>>`
       SELECT DISTINCT question_id
       FROM (
         SELECT question_id
@@ -130,18 +131,30 @@ export const freeKicksRepo = {
    * Bounded random sample of eligible questions. Uses the production
    * eligibility rules (published + ranked_eligible + public), not just
    * "published". Candidates are validated/filtered in the service.
+   *
+   * `levels` are the categories HQ set for this player's country with their
+   * weights (0 = only when nothing else is left); none = as likely as each other.
    */
-  async pickQuestionCandidates(excludeIds: string[]): Promise<QuestionWithPayload[]> {
-    return sql<QuestionWithPayload[]>`
+  async pickQuestionCandidates(
+    tx: TransactionSql,
+    excludeIds: string[],
+    levels: ReadonlyArray<readonly [categoryId: string, weight: number]> = []
+  ): Promise<QuestionWithPayload[]> {
+    const order = levels.length === 0
+      ? sql`ORDER BY random()`
+      : sql`ORDER BY coalesce(l.weight, 1) <= 0, -ln(1 - random()) / CASE WHEN l.weight > 0 THEN l.weight ELSE 1 END`;
+    return exec(tx)<QuestionWithPayload[]>`
       SELECT q.*, qp.payload
       FROM questions q
       JOIN question_payloads qp ON qp.question_id = q.id
+      ${levels.length === 0 ? sql`` : sql`
+      LEFT JOIN unnest(${levels.map((l) => l[0])}::uuid[], ${levels.map((l) => l[1])}::float8[]) AS l(category_id, weight) ON l.category_id = q.category_id`}
       WHERE q.status = 'published'
         AND q.type = 'mcq_single'
         AND q.ranked_eligible = true
         AND q.visibility = 'public'
         AND q.id != ALL(${sql.array(excludeIds)}::uuid[])
-      ORDER BY random()
+      ${order}
       LIMIT ${QUESTION_CANDIDATES}
     `;
   },

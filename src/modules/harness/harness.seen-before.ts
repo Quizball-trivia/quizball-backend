@@ -95,7 +95,7 @@ async function measure(tx: Db, game: string): Promise<Array<Omit<Row, 'game'>>> 
       FROM now_dealt d LEFT JOIN had h ON h.user_id = d.user_id AND h.item = d.item GROUP BY 1`;
 }
 
-const georgia = (now: Date) => {
+export const georgia = (now: Date) => {
   const at = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now);
   const part = (type: string) => at.find((p) => p.type === type)!.value;
   return { day: `${part('year')}-${part('month')}-${part('day')}`, hour: Number(part('hour')) };

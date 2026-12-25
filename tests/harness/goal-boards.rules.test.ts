@@ -23,6 +23,9 @@ describe('a goal on its way', () => {
   it('stops where the clip does not show the goal', () => {
     expect(R.goalMoved(row(), goal(), { no_footage: 'Only photographs' })).toMatchObject({ state: 'no_clip', reason: 'Only photographs', said: { ended: 'draw' } });
     expect(R.goalMoved(row({ state: 'check' }), goal(), { footage_problems: 'It is another match', pass: false })).toMatchObject({ state: 'no_clip' });
+    // A remark about the clip under a good comparison, or the word "None", stops nothing.
+    expect(R.goalMoved(row({ state: 'check' }), goal(), { footage_problems: 'A replay follows after the goal', pass: true })).toMatchObject({ state: 'facts' });
+    expect(R.goalMoved(row({ state: 'check', rounds: 1 }), goal(), { footage_problems: 'None.', pass: false, fixes: [{ problem: 'The pass goes to the wrong man', fix: '' }] })).toMatchObject({ state: 'draw' });
   });
   it('is drawn again with what was wrong, three times at most', () => {
     const wrong = { pass: false, fixes: [{ row_s: 3.2, problem: 'The keeper is too far left', fix: 'Two metres to the right' }], model: 'checker' };
@@ -61,13 +64,16 @@ describe('the texts of a goal', () => {
     const blind = { items: [{ claims: [1, 2, 3].map((c) => ({ c, verdict: 'true', is: '', url: 'https://x.org', seen: null })) }] };
     expect(R.goalMoved(row({ state: 'facts', lost: 1 }), goal(), blind)).toMatchObject({ state: 'waiting', said: { leave: [{ about: 'fun_fact' }, { about: 'bonus' }] } });
   });
-  it('knows which languages are missing, and that a name may stay as it is', () => {
+  it('knows which languages are missing', () => {
     expect(R.languagesMissing(goal())).toEqual([]);
-    const { ka: _ka, ...noGeorgian } = all('Vexo Lunardi'); const { tr: _tr, ...noTurkish } = all('Vexo Lunardi'); const { de: _de, ...sentence } = all('He won it, in 2041.');
-    const with1 = (text: J) => { const g = goal(); return { ...g, options: (g.options as J[]).map((o, i) => (i ? o : { ...o, text })) }; };
-    expect(R.languagesMissing(with1(noGeorgian))).toEqual(['ka']);
-    expect(R.languagesMissing(with1(noTurkish))).toEqual([]);
-    expect(R.languagesMissing(goal({ fun_fact: sentence }))).toEqual(['de']);
+    const { ka: _ka, ...noGeorgian } = all('Vexo Lunardi'); const { de: _de, ...noGerman } = all('He won it');
+    const g = goal();
+    expect(R.languagesMissing({ ...g, options: (g.options as J[]).map((o, i) => (i ? o : { ...o, text: noGeorgian })) })).toEqual(['ka']);
+    expect(R.languagesMissing(goal({ fun_fact: noGerman }))).toEqual(['de']);
+  });
+  it('knows a goal no drawing can put right', () => {
+    expect(R.ownFaults(goal())).toEqual([]);
+    expect(R.ownFaults(goal({ video_url: 'not an address' }))).toHaveLength(1);
   });
   it('asks for the goal, the fact and the bonus as claims a page can settle', () => {
     const claims = R.goalClaims(goal({ goal_ordinal: 2 }));

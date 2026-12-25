@@ -12,7 +12,7 @@ const router = Router();
 router.use(authMiddleware, requireRole('admin'));
 
 const idSchema = z.object({ id: z.string().uuid() });
-export const decideSchema = z.object({ action: z.enum(['publish', 'again', 'refuse']), note: z.string().trim().max(1000).optional() }).strict();
+export const decideSchema = z.object({ action: z.enum(['publish', 'again', 'refuse']), at: z.string().datetime(), note: z.string().trim().max(1000).optional() }).strict();
 
 /** Who is acting. Whatever changes what players get needs a founder. */
 async function acting(userId: string | undefined, what: string, founder: boolean): Promise<string> {

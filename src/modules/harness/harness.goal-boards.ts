@@ -1,7 +1,7 @@
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { GOAL_AGENT, GOAL_STEPS, drawnSchema, fitted, goalCard, goalInput, goalMoved, languagesMissing, textsKept, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow } from './harness.goal-boards.rules.js';
+import { GOAL_AGENT, GOAL_STEPS, drawnSchema, fitted, goalCard, goalInput, goalMoved, languagesMissing, ownFaults, textsKept, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow } from './harness.goal-boards.rules.js';
 
 // The Goal maker: every day a few goals of Guess the Goal are drawn from their video clips, compared with them, and their
 // texts checked. What an answer means is decided in harness.goal-boards.rules.ts; this file keeps the books
@@ -47,16 +47,19 @@ const undrawn = (db: Db) => db`
         AND NOT (b.state = 'dropped' AND b.updated_at < now() - make_interval(days => ${REST_DAYS}) AND (SELECT count(*) FROM harness.goal_boards o WHERE o.goal_id = g.id AND o.clip = g.mirrored_url AND o.state = 'dropped') < ${MOST_DROPS}))))
   AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'guess-the-goal' AND m.item_id = g.id::text AND m.mark = 'bad')`;
 
-/** The goal as it was before this board. What a person changed since is kept, and the goal leaves the game all the same. */
+/** Out of the game, with the board it had before; that one may be drawn from memory, so it does not come back to players. What a person changed since is kept. */
 async function takeBack(tx: Db, row: { id: string; goal_id: string; game: unknown; before: Before }, by: string): Promise<void> {
   const put = drawnSchema.safeParse(row.game);
   const [now] = await tx<Array<{ status: string; ours: boolean }>>`
     SELECT status, ${put.success ? tx`players = ${json(tx, put.data.players)}::jsonb AND steps = ${json(tx, put.data.steps)}::jsonb` : tx`false`} AS ours FROM goal_choreographies WHERE id = ${row.goal_id} FOR UPDATE`;
   if (now?.ours) await tx`
-    UPDATE goal_choreographies SET players = ${json(tx, row.before.players)}, steps = ${json(tx, row.before.steps)}, fun_fact = ${orNull(tx, row.before.fun_fact)}, bonus = ${orNull(tx, row.before.bonus)}, status = ${row.before.status}, updated_at = now() WHERE id = ${row.goal_id}`;
-  else if (now?.status === 'published') await tx`UPDATE goal_choreographies SET status = 'draft', updated_at = now() WHERE id = ${row.goal_id}`;
+    UPDATE goal_choreographies SET players = ${json(tx, row.before.players)}, steps = ${json(tx, row.before.steps)}, fun_fact = coalesce(fun_fact, ${orNull(tx, row.before.fun_fact)}::jsonb), bonus = coalesce(bonus, ${orNull(tx, row.before.bonus)}::jsonb) WHERE id = ${row.goal_id}`;
+  if (now && now.status !== 'archived') await tx`UPDATE goal_choreographies SET status = 'draft', updated_at = now() WHERE id = ${row.goal_id}`;
   await tx`UPDATE harness.goal_boards SET state = 'undone', decided_by = ${by}, decided_at = now(), updated_at = now() WHERE id = ${row.id}`;
 }
+
+/** A goal the game would take today with a good board in it. */
+const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFaults(g).length === 0;
 
 /** The day this server last found too little to draw, and how many it was asked for. */
 let looked = '';
@@ -111,7 +114,7 @@ export const goalBoards = {
       // Too many wait for a person now; that can change today.
       if (left <= 0) return n!.today >= perDay ? 0 : null;
       const goals = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE ${undrawn(tx)} ORDER BY (g.status = 'draft') DESC, (g.source = 'seed') DESC, g.featured_rank NULLS LAST, g.created_at, g.id`;
-      const mine = goals.filter((g) => languagesMissing(g).length === 0).slice(0, left);
+      const mine = goals.filter(ready).slice(0, left);
       for (const g of mine) await tx`INSERT INTO harness.goal_boards (goal_id, clip) VALUES (${g.id}, ${g.mirrored_url})`;
       if (mine.length) await event(tx, `Guess the Goal: ${mine.length} goals are drawn from their clips today`);
       return mine.length;
@@ -120,10 +123,10 @@ export const goalBoards = {
     return taken ?? 0;
   },
 
-  /** A job for every goal whose turn it is: a clip takes an agent's whole attention. */
-  async give(): Promise<number> {
+  /** A job for every goal whose turn it is: a clip takes an agent's whole attention. `lost`: also for those whose last job came to nothing. */
+  async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
-      const rows = await tx<Row[]>`SELECT * FROM harness.goal_boards WHERE state = ANY(${[...GOAL_STEPS]}::text[]) AND job_id IS NULL ORDER BY created_at, id FOR UPDATE`;
+      const rows = await tx<Row[]>`SELECT * FROM harness.goal_boards WHERE state = ANY(${[...GOAL_STEPS]}::text[]) AND job_id IS NULL AND (${lost} OR lost = 0) ORDER BY created_at, id FOR UPDATE`;
       for (const row of rows) {
         const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id}`;
         const [job] = await tx<Array<{ id: string }>>`
@@ -145,25 +148,26 @@ export const goalBoards = {
     return { settled, taken, jobs };
   },
 
-  /** What an agent brought back, or a person sent back, goes to its next step at once; new goals wait for the half-hour round. */
+  /** What an agent brought back, or a person sent back, goes to its next step at once. New goals, and those whose job came to nothing, wait for the half-hour round: a short outage must not use up their tries. */
   async moveOn(): Promise<number> {
     if (!(await rulesNow()).on) return 0;
     await goalBoards.settle();
-    return goalBoards.give();
+    return goalBoards.give(false);
   },
 
-  /** A person's word on a goal: into the game, drawn again with a note, or not at all. */
-  async decide(id: string, what: { action: 'publish' | 'again' | 'refuse'; note?: string }, by: string): Promise<{ state: string }> {
+  /** A person's word on a goal: into the game, drawn again with a note, or not at all. `at`: the drawing they looked at (GoalCard.at). */
+  async decide(id: string, what: { action: 'publish' | 'again' | 'refuse'; at: string; note?: string }, by: string): Promise<{ state: string }> {
     const note = what.note?.trim() ?? '';
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
+      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
       if (!row) throw new NotFoundError('This goal is not here any more.');
+      if (row.updated_at.toISOString() !== new Date(what.at).toISOString()) throw new ConflictError('Something changed on this goal since you opened it. Look at it once more.');
       const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
       const name = `${goal!.scorer}, ${goal!.match_label}`;
       const decided = tx`decided_by = ${by}, decided_at = now(), updated_at = now()`;
       if (what.action === 'again') {
-        if (!['waiting', 'refused', 'dropped', 'undone'].includes(row.state)) throw new ConflictError('It cannot be drawn again now.');
+        if (!['waiting', 'refused', 'no_clip', 'dropped', 'undone'].includes(row.state)) throw new ConflictError('It cannot be drawn again now.');
         if (note.length < 5) throw new BadRequestError('Say what is not right, so that it can be put right.');
         const [other] = await tx`SELECT 1 FROM harness.goal_boards WHERE goal_id = ${row.goal_id} AND id <> ${id} AND state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[])`;
         if (other) throw new ConflictError('This goal is already on its way.');
@@ -212,15 +216,14 @@ export const goalBoards = {
                (SELECT j.status FROM harness.jobs j WHERE j.id = b.job_id) AS job
           FROM (SELECT DISTINCT ON (goal_id) * FROM harness.goal_boards ORDER BY goal_id, created_at DESC) b JOIN goal_choreographies g ON g.id = b.goal_id
          ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 200`,
-      sql<Array<Pick<Goal, 'id' | 'status' | 'title' | 'options' | 'fun_fact' | 'bonus' | 'mirrored_url'> & { undrawn: boolean }>>`
-        SELECT g.id, g.status, g.title, g.options, g.fun_fact, g.bonus, g.mirrored_url, (${undrawn(sql)}) AS undrawn FROM goal_choreographies g WHERE g.status <> 'archived'`,
+      sql<Array<Goal & { undrawn: boolean }>>`SELECT ${goalOf(sql)}, (${undrawn(sql)}) AS undrawn FROM goal_choreographies g WHERE g.status <> 'archived'`,
     ]);
     const next = goals.filter((g) => g.undrawn);
-    const ready = next.filter((g) => languagesMissing(g).length === 0).length;
+    const can = next.filter(ready).length;
     return {
       cards: cards.map(goalCard),
       stock: {
-        live: goals.filter((g) => g.status === 'published').length, fromClips: cards.filter((c) => c.state === 'live').length, next: ready, noLanguages: next.length - ready,
+        live: goals.filter((g) => g.status === 'published').length, fromClips: cards.filter((c) => c.state === 'live').length, next: can, notReady: next.length - can,
         noClip: goals.filter((g) => !g.mirrored_url).length + cards.filter((c) => c.state === 'no_clip').length,
       },
     };
@@ -229,6 +232,6 @@ export const goalBoards = {
 
 export interface GoalsView {
   cards: GoalCard[];
-  /** `fromClips`: of those in the game, drawn by this line. `next`: ready to be drawn. `noClip`: no clip at all, or one that does not show the goal. */
-  stock: { live: number; fromClips: number; next: number; noLanguages: number; noClip: number };
+  /** `fromClips`: of those in the game, drawn by this line. `next`: ready to be drawn. `notReady`: a language or a detail is missing. `noClip`: no clip at all, or one that does not show the goal. */
+  stock: { live: number; fromClips: number; next: number; notReady: number; noClip: number };
 }

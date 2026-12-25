@@ -51,12 +51,19 @@ export function fitted(goal: Goal, drawn: DrawnGoal): { players: J[]; steps: J[]
   return { players, steps, faults: read.success ? [] : read.error.issues.map((i) => i.message).slice(0, 6) };
 }
 
+/** A board the game takes, so that whatever it still says is about the goal itself. */
+const PLAIN: DrawnGoal = {
+  players: [{ id: 'a', team: 'attack', at: [34, 80] }, { id: 'k', team: 'keeper', at: [34, 104] }],
+  steps: [{ kind: 'carry', player: 'a', to: [34, 90], duration: 2 }, { kind: 'shot', player: 'a', to: [34, 105], duration: 1.5 }], start: 0, goal: 2, pace: 1.6,
+};
+/** Pure: what the game would say against this goal whatever is drawn. Such a goal is not drawn: no drawing puts it right. */
+export const ownFaults = (goal: Goal): string[] => fitted(goal, PLAIN).faults;
+
 /** Pure: the languages in which something of this goal is missing. */
 export function languagesMissing(goal: Pick<Goal, 'title' | 'options' | 'fun_fact' | 'bonus'>): string[] {
   const bonus = obj(goal.bonus);
   const texts = [goal.title, ...arr(goal.options).map((o) => obj(o).text), ...(goal.fun_fact ? [goal.fun_fact] : []), ...(goal.bonus ? [bonus.question, ...arr(bonus.options).map((o) => obj(o).text)] : [])];
-  // An option that is a name written alike everywhere may say so by leaving a language out; a sentence may not.
-  return ROOM_LOCALES.filter((l) => texts.some((t) => !str(obj(t)[l]) && !(['es', 'tr', 'pt', 'de', 'fr', 'it', 'id'].includes(l) && /^[\p{L}\p{M}' .-]{2,40}$/u.test(en(t)))));
+  return ROOM_LOCALES.filter((l) => texts.some((t) => !str(obj(t)[l])));
 }
 
 const rightOption = (options: unknown): string => en(obj(arr(options).map(obj).find((o) => o.is_correct === true)).text);
@@ -87,7 +94,7 @@ export function goalInput(row: GoalRow, goal: Goal): J {
   const clip = { board: row.id, clip: goal.mirrored_url, facts };
   if (row.state === 'check') return { ...clip, drawn: row.board };
   const fixes = arr(row.said.fixes);
-  return { ...clip, ...(row.board && fixes.length ? { before: row.board, fixes } : {}) };
+  return { ...clip, ...(fixes.length ? { fixes, ...(row.board ? { before: row.board } : {}) } : {}) };
 }
 
 const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean).map((t) => t.slice(0, 400)).slice(0, most);
@@ -111,9 +118,10 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove 
     return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...said, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
   }
   if (row.state === 'check') {
-    if (str(answer.footage_problems)) return no('no_clip', str(answer.footage_problems));
     if (typeof answer.pass !== 'boolean') return goalMoved(row, goal, null);
     if (answer.pass) return { ...stay, state: 'facts', said, lost: 0, reason: '' };
+    const footage = str(answer.footage_problems);
+    if (footage && !/^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(footage)) return no('no_clip', footage);
     const fixes = arr(answer.fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
     // "Not right" without a word on what is wrong helps nobody.
     if (fixes.length === 0) return goalMoved(row, goal, null);

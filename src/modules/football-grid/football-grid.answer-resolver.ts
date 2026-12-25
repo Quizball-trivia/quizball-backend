@@ -1,5 +1,7 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
-import { boundedTypoDistance } from '../name-reader/name-text.js';
+import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
+import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
+import { boundedTypoDistance, PARTICLES } from '../name-reader/name-text.js';
 import type {
   FootballGridAliasRecord,
   FootballGridResolvedAnswer,
@@ -566,6 +568,8 @@ interface FootballGridAnswerInput {
   squareDecidesSlips?: boolean;
   /** Internal: a re-reading of a shortened text never forgives typos on top. */
   exactOnly?: boolean;
+  /** Every footballer as the shared reader knows them (readAsWellKnown); the process's own when left out, null for none. */
+  names?: FootballerNames | null;
 }
 
 /** What one text found on the board: read twice, looked for once. */
@@ -581,6 +585,12 @@ interface Found {
  * little-known footballer's whole name still stands as typed.
  */
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
+  const read = readAsListed(input);
+  const names = input.names === undefined ? currentFootballerNames() : input.names;
+  return read.outcome === 'wrong' && read.normalizedInput && names ? readAsWellKnown(input, read, names) : read;
+}
+
+function readAsListed(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const found: Found = {};
   const read = readAnswer(input, found, false);
   if (read.outcome === 'correct' || read.outcome === 'already_used' || !input.renown || read.diagnostics.candidateCount === 0) return read;
@@ -588,6 +598,64 @@ export function resolveFootballGridAnswer(input: FootballGridAnswerInput): Footb
   // The right answer played already: he is said to be, and one more right answer of that name asks for more, as ever.
   const played = past.outcome === 'already_used' || past.diagnostics.reason === 'multiple_cell_candidates';
   return past.outcome === 'correct' || (read.outcome === 'wrong' && played) ? past : read;
+}
+
+/** Words that open a surname and are also first names ("Ben", "Van"). */
+const PARTICLES_AND_FIRST_NAMES = new Set('ben bin al el san mac di le do den da van ვან ван βαν فان ლე დო დენ და ле до ден да λε ντο ντεν ντα لو دو دن دا ბენ ბინ ალ ელ სან მაკ დი бен бин аль эль сан мак ди μπεν μπιν αλ ελ σαν μακ ντι بن سان ماك'.split(' '));
+
+/**
+ * A refused text read once more by the reader the other games share (name-reader.ts), which also compares names by their
+ * sound: the well-known footballers it is near are looked up among all, and those right for the square are its list. That
+ * reader keeps the text from them when it is a known footballer's name or nearer to one.
+ */
+function readAsWellKnown(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
+  const { renown, universe } = input;
+  const text = input.submittedText.normalize('NFKC');
+  if (!renown || !universe || input.exactOnly || universe.pending?.() || !names.player || namesPending(names, text)) return read;
+  const known = (id: string): number => renown.get(id) ?? 0;
+  const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));
+  const spelledSo = (id: string): Set<string> => new Set((universe.spellingsOf?.(id) ?? []).map((alias) => footballGridMatchKey(alias.normalizedAlias)));
+  const matchKey = footballGridMatchKey(read.normalizedInput);
+  const valid = new Set(input.validPlayerIds);
+
+  // The well-known men right for the square it is near, by the name the release has for them: a nickname two men share links nobody.
+  const pidOf = new Map<string, string>();
+  for (const { pid } of [...names.heard?.(text) ?? [], ...names.near?.(text) ?? []]) {
+    const key = keyOf(names.player(pid)?.name ?? '');
+    for (const { playerId } of key ? universe.holders(key) : []) {
+      if (valid.has(playerId) && known(playerId) > LITTLE_KNOWN && !pidOf.has(playerId)) pidOf.set(playerId, pid);
+    }
+  }
+  if (pidOf.size === 0) return read;
+
+  // A first name and surname that are somebody's, also typed as one word, are his however little known he is; they name
+  // others only of his very name.
+  const words = matchKey.split(' ');
+  // Too long to be looked for as a joined name: whose it is cannot be told.
+  if (words.length === 1 && matchKey.length > MAX_RESPACED_LETTERS) return read;
+  const whole = words.length > 1 && (!PARTICLES.has(words[0]) || PARTICLES_AND_FIRST_NAMES.has(words[0]));
+  const called = whole ? [matchKey, ...(words.length <= 3 ? otherWordOrders(matchKey) : [])].flatMap((key) => universe.holders(key)).filter((holder) => !valid.has(holder.playerId)) : [];
+  const owners = whole || (words.length === 1 && universe.holders(matchKey).length === 0 && names.holders(text).length === 0) ? holdersOfText(names, text) : [];
+  const calledKeys = new Set([...called.flatMap((holder) => [...spelledSo(holder.playerId)]), ...owners.map((pid) => keyOf(names.player!(pid)?.name ?? ''))]);
+  // Anybody else it names as typed gives way only to a man twice as well known, and never when he is well known himself.
+  const outside = read.diagnostics.reason === 'recognized_not_in_cell' ? Math.max(0, ...(read.namesakeIds ?? read.diagnostics.candidatePlayerIds).map(known)) : 0;
+  if (outside >= NAME_RULES.wellKnown) return read;
+
+  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => pidOf.has(player.playerId) && outside * 2 <= known(player.playerId)
+    && ((called.length === 0 && owners.length === 0) || ownNames(player).some((name) => name.includes(' ') && calledKeys.has(name))));
+  if (men.length === 0) return read;
+  const entries = men.map((player): NameEntry => {
+    const own = [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr].filter((name): name is string => !!name);
+    return { pid: pidOf.get(player.playerId)!, names: own, aliases: withoutFirstNames(own, (universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)) };
+  });
+  const reading = readName(nameList(entries, { people: true }), text, names);
+  const meant = reading.kind === 'one' ? [reading.index] : reading.kind === 'several' ? reading.indexes : [];
+  if (meant.length === 0) return read;
+  return classifyCandidates({
+    candidates: meant.map((i) => universeRecord({ playerId: men[i].playerId, raw: read.normalizedInput })),
+    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
+    method: 'safe_typo', players: men, renown,
+  });
 }
 
 function readAnswer(input: FootballGridAnswerInput, found: Found, pastLittleKnown: boolean): FootballGridResolvedAnswer {

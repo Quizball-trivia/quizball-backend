@@ -98,6 +98,7 @@ describe('a statement, and what a repairer hands in', () => {
 });
 
 describe.skipIf(!url)('the Question Checker on real Postgres', () => {
+  let codexModel = 'gpt-6.3-astra';
   afterAll(async () => { await db.sql?.end(); });
   const ids: string[] = [];
   const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[] } = {}) => {
@@ -134,7 +135,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
         const right = a.order.indexOf(a.correctIndex);
         return { id: q.id, answer: 'ABCD'[said?.wrong ? (right + 1) % a.order.length : right], value: null, verdict: said?.verdict ?? 'ok', how: 'web', note: said?.note ?? null, url: 'https://stats.moonleague.org/proof', translations: [] };
       });
-      const model = job.input.checker === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-5';
+      const model = job.input.checker === 'codex' ? codexModel : 'claude-opus-5-5';
       const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
       const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_check_done(${job.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job.id}::uuid), ${run!.id}::uuid, ${db.sql.json(items)}) AS ok`;
       expect(ok).toBe(true);
@@ -155,6 +156,17 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(jobs[0]!.input.questions.map((q) => q.id).filter((id) => !planted.includes(id)).sort()).toEqual([...ids].sort());
     expect(jobs[0]!.input.questions[0]!.category).toBe('Moon League');
     expect(JSON.stringify(jobs[0]!.input)).not.toMatch(/correctIndex|"order"|"test"|is_correct/);
+  });
+
+  it('takes nothing off when a second Claude model stood in for Codex, and asks about it again', async () => {
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 11, switchedOff: 0, secondLook: 1 } });
+    expect(await statusOf(ids[0]!)).toBe('published');
   });
 
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {

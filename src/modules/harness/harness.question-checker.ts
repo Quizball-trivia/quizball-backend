@@ -5,7 +5,7 @@ import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { TIMES, canFollow, closeRepair, closedQuestion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
-import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
+import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
 // The same two agents and the same rules as Kick Off's daily check (harness.content-care.ts): both answer without
@@ -321,7 +321,7 @@ async function settle(round: Round): Promise<void> {
       // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same.
       if (!r) { await noteTurn(tx, a.id, a.seen!, null); continue; }
       const { doubts } = (await tx<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${a.id}::uuid`)[0] ?? { doubts: 0 };
-      if (r.outcome === 'switchedOff' && (left === 0 || !enough)) r.outcome = 'secondLook';
+      if (r.outcome === 'switchedOff' && (left === 0 || !enough || standsIn(answers))) r.outcome = 'secondLook';
       const doubt = r.outcome === 'secondLook' && r.judged.some((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
       await noteTurn(tx, a.id, a.seen!, doubt ? Math.min(doubts + 1, 100) : 0);
       await keep(a, r.judged);

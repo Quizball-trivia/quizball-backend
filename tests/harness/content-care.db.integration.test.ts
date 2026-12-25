@@ -1067,7 +1067,20 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     }
   });
 
-  it('changes nothing when both checkers ran on one model family', async () => {
+  it('takes a second Claude model while Codex is away: it confirms, but switches nothing off', async () => {
+    await contentCare.runDue();
+    const real = model;
+    model = (checker) => (checker === 'codex' ? 'claude-sonnet-5-6' : 'claude-opus-5-6');
+    try {
+      await answer((_checker, q) => (q.id === 'live-1' ? { wrong: true } : undefined));
+      await contentCare.runDue();
+    } finally { model = real; }
+    expect(await last()).toMatchObject({ status: 'done', result: expect.objectContaining({ switchedOff: 0, secondLook: 1 }) });
+    expect((await last()).result.confirmed).toBeGreaterThan(0);
+    expect(await isOn('live-1')).toBe(true);
+  });
+
+  it('changes nothing when both checkers ran on one model', async () => {
     await contentCare.runDue();
     const real = model;
     model = () => 'claude-opus-5-5';

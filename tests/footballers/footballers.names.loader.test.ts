@@ -85,6 +85,19 @@ describe('footballer names loader', () => {
     expect(installed).toEqual(['r1+loading', 'r1+el-1']);
   });
 
+  it('does not wait for a spelling list that is slow, and reads with it once it is there', async () => {
+    const { startFootballerNamesLoader } = await loader();
+    let finish!: () => void;
+    newestRelease.mockResolvedValue('r1');
+    activeSpellings.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ version: 's1' }); }));
+    startFootballerNamesLoader();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(installed).toEqual(['r1']);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(installed).toEqual(['r1', 'r1+s1']);
+  });
+
   it('reads with the active spelling list, takes a newer one at the next refresh, and does without one it cannot read until it can', async () => {
     const { startFootballerNamesLoader, FOOTBALLER_NAMES_REFRESH_MS, FOOTBALLER_NAMES_RETRY_MS } = await loader();
     newestRelease.mockResolvedValue('r1');

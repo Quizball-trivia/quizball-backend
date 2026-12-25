@@ -16,6 +16,8 @@ const MEN = [
   man('quell', 'Oleg Quellbrook', 70), man('quellb', 'Pim Quellbrock', 45), man('varnik', 'Tomas Varnik', 80), man('varnak', 'Olo Varnak', 60),
   man('teddo', 'Teddo', 90), man('teddok', 'Teddok Olm', 40), man('dule', 'Bako Dule', 60), man('nobody', 'Kverna Tskeli', 3),
   man('moss', 'Arlan Moss', 50), man('moss2', 'Teo Moss', 30), man('vollen', 'Rud Vollen', 40), man('fullen', 'Rik Fullen', 60),
+  man('junko', 'Junko Tavaka', 29), man('ao', 'Ao Tavaka', 32), man('pelim', 'Thorvik Pelim', 45, ['Thorvik']), man('zand', 'Thorvik Zand', 44),
+  man('gusto', 'Gustavik Orlen', 90, ['Gustavik']), man('gusto2', 'Gustavik Prell', 21), man('sarkand', 'Sarkandor', 40), man('nadek', 'Ivo Nadek', 39), man('lon', 'Zed Amari Lon', 60), man('rilon', 'Ama Rilon', 11),
 ];
 const UNIVERSE = buildUniverse('shared', MEN);
 const RUSSIAN = buildRussianIndex('ru-1', [man('varnik', 'Томас Варник', 80), man('varnak', 'Оло Варнак', 60)]);
@@ -24,7 +26,7 @@ const ARABIC = buildArabicIndex('ar-1', [man('varnik', 'توماس فارنيك'
 const LIST = spellingsOf('sp-1', [
   { pid: 'kvern', spellings: ['zoltinho', 'კვერნა', 'кверна', 'kvernadona'] },
   { pid: 'varnik', spellings: ['the varnish', 'varnoush'] },
-  { pid: 'dule', spellings: ['dulinho'] }, { pid: 'moss', spellings: ['dulinho'] },
+  { pid: 'dule', spellings: ['dulinho'] }, { pid: 'moss', spellings: ['dulinho'] }, { pid: 'sarkand', spellings: ['pelimba'] },
 ]);
 const NAMES = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: LIST });
 const PLAIN = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC });
@@ -62,6 +64,22 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     expect(right('Teo Moss', 'moss')).toBe(false);
   });
 
+  it('a slip of a namesake is not his because the words were turned', () => {
+    for (const text of ['Ao Tavka', 'Ao Tavaka', 'Tavka Ao']) expect(right(text, 'junko'), text).toBe(false);
+    for (const text of ['Ao Tavka', 'Tavka Ao']) expect(right(text, 'ao'), text).toBe(true);
+    expect(right('Tavka Junko', 'junko')).toBe(true);
+  });
+
+  it('a first name alone is his only when nobody called that comes near him', () => {
+    expect(right('Thorvik', 'pelim')).toBe(false);
+    expect(right('Gustavik', 'gusto')).toBe(true);
+    expect(right('Gustavik', 'gusto2')).toBe(false);
+  });
+
+  it('his own name with other spaces in it than somebody else’s', () => {
+    expect(right('Amari Lon', 'lon')).toBe(true);
+  });
+
   it('is nobody for an answer that is no footballer, a text that is empty or while the names are loading', () => {
     expect(namesFootballer('varnic rovers', ['Varnik Rovers'], NAMES)).toBe(false);
     for (const text of ['', ' ', '?', '7']) expect(right(text, 'varnik'), text).toBe(false);
@@ -91,9 +109,23 @@ describe('the spelling list', () => {
     expect(readName(both, 'dulinho', NAMES)).toMatchObject({ kind: 'several', indexes: [0, 1] });
   });
 
+  it('a one-word footballer is read with it too, a country he is called like is not', () => {
+    for (const text of ['Sarkandorr', 'pelimba']) expect(namesFootballer(text, ['Sarkandor'], NAMES), text).toBe(true);
+    const namesake = footballerNamesOf(buildUniverse('land', [man('land', 'Portugal', 60)]), null, { spellings: spellingsOf('sp-3', [{ pid: 'land', spellings: ['pelimba'] }]) });
+    expect(namesFootballer('pelimba', ['Portugal'], namesake)).toBe(false);
+  });
+
+  it('a spelling listed for somebody else is not taken by its sound, nor as a badly misspelt name', () => {
+    const theirs = footballerNamesOf(UNIVERSE, GREEK, { spellings: spellingsOf('sp-4', [{ pid: 'dule', spellings: ['shmarvaiger', 'zoltik kvernatzkl'] }]) });
+    expect(right('shmarvaiger', 'schmar', theirs)).toBe(false);
+    expect(right('shmarvaiger', 'schmar')).toBe(true);
+    expect(right('Zoltik Kvernatzkl', 'kvern', theirs)).toBe(false);
+    expect(right('Zoltik Kvernatzkl', 'kvern')).toBe(true);
+  });
+
   it('never gives away a household name that was listed for somebody else by mistake', () => {
-    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak'] }]) });
-    for (const text of ['olo varnak', 'olovarnak', 'varnak']) expect(right(text, 'varnik', wrong), text).toBe(false);
+    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik'] }]) });
+    for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo']) expect(right(text, 'varnik', wrong), text).toBe(false);
   });
 });
 

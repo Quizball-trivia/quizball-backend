@@ -1,6 +1,6 @@
 import type { FootballerNames } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName } from './name-reader.js';
-import { normalizeAnswer } from './name-text.js';
+import { compact, countryKeys, normalizeAnswer } from './name-text.js';
 
 /** The accepted names are one footballer's: his whole name is among them and he is known, or two of them are his. */
 function isFootballer(accepted: readonly string[], names: FootballerNames): boolean {
@@ -12,8 +12,11 @@ function isFootballer(accepted: readonly string[], names: FootballerNames): bool
       const man = names.player(pid);
       if (!man) continue;
       const whole = key === normalizeAnswer(man.name);
-      if (whole && man.fame >= (key.includes(' ') ? NAME_RULES.heardOf : NAME_RULES.wellKnown)) return true;
-      if (!key.includes(' ')) continue;
+      if (!key.includes(' ')) {
+        if (whole && man.fame >= NAME_RULES.wellKnown && !countryKeys().has(compact(key))) return true;
+        continue;
+      }
+      if (whole && man.fame >= NAME_RULES.heardOf) return true;
       const his = held.get(pid) ?? new Set();
       held.set(pid, his.add(key));
       if (his.size > 1) return true;

@@ -75,13 +75,15 @@ async function spellingList(): Promise<{ list: Spellings | null; ok: boolean }> 
   }
 }
 
-/** Names of one script, loaded on the first text in it: a process may never see one. */
+/** Names of one script, loaded on the first text in it (a process may never see one) and from then on kept up to date. */
+const wanted = new Set<() => Promise<unknown>>();
 function onFirstText(script: string, { held, load }: { held: (release: Universe) => Universe | null; load: () => Promise<unknown> }): (release: Universe) => Universe | null {
   let askedAt = 0;
   return (release) => {
     const view = held(release);
     if (!view && Date.now() - askedAt > FOOTBALLER_NAMES_STEP_MS) {
       askedAt = Date.now();
+      wanted.add(load);
       void load().catch((error: unknown) => logger.warn({ err: error }, `${script} footballer names could not be loaded`));
     }
     return view;
@@ -109,14 +111,21 @@ async function refresh(): Promise<boolean> {
       return true;
     }
     const universe = await within(footballersService.universe(releaseId), 'Footballer release');
-    const [greek, spellings] = await Promise.all([greekNames(universe), spellingList()]);
+    for (const load of wanted) void load().catch((error: unknown) => logger.warn({ err: error }, 'Footballer names of a script could not be refreshed'));
+    let waiting = true;
+    const reading = spellingList().finally(() => { waiting = false; });
+    const greek = await greekNames(universe);
+    const namesWith = (list: Spellings | null) => footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil, russian: () => russianNames(universe), arabic: () => arabicNames(universe), spellings: list });
+    // The first names of a process do not wait for the spelling list.
+    if (waiting && installedBy === 0) installFootballerNames(namesWith(heldSpellings()));
+    const spellings = await reading;
     const version = spellings.list?.version ?? null;
     const pilot = config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on';
     if (!pilot && greek.ok && loaded?.release === releaseId && loaded.greek === greek.version && loaded.spellings === version) return spellings.ok;
     // A failed Greek refresh keeps the complete install of this release (and is retried).
     if (!greek.ok && loaded?.release === releaseId) return false;
     if (seq < installedBy) return true;
-    let names = footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil, russian: () => russianNames(universe), arabic: () => arabicNames(universe), spellings: spellings.list });
+    let names = namesWith(spellings.list);
     if (pilot) {
       const { sql } = await import('../../db/index.js');
       const rows = await within(careerSpellings(sql), 'Career spellings').catch(() => []);

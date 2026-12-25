@@ -129,7 +129,7 @@ export const MAKERS: readonly MakerDef[] = [
   },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
-  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe and Squad Spin, once our records prove them.', steps: [] },
+  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin and Played for Both, once our records prove them.', steps: [] },
   {
     key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
     switches: ['answer_tester.on'],
@@ -167,6 +167,9 @@ const pool = (...routes: FlowRoute[]): GameRoutes => ({ store: 'pools', routes }
 /** A game whose lists the Answer Tester may add to (harness.answer-adds.ts), once that is switched on. */
 const tested = (g: GameRoutes): GameRoutes => ({ ...g, routes: [...g.routes, { maker: 'tester', reads: ['pages', 'memory'], when: 'answer_tester.add' }] });
 
+/** A game whose stored lists get every footballer the football database proves since. */
+const keptUp = (g: GameRoutes): GameRoutes => ({ ...g, routes: [...g.routes, { maker: 'answerer', reads: ['facts', 'answers'] }] });
+
 /** Who makes each game's content, and from what. A test holds this list to the games HQ lists. */
 export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   ranked: BANK,
@@ -192,7 +195,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   darts501: day('hand', 'matchdata'),
   conexiones: madeDay('conexiones', 'answers', 'answers', 'matchdata'),
   'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
-  'shared-player': tested(madeDay('shared-player', 'answers', 'answers', 'matchdata')),
+  'shared-player': tested(keptUp(madeDay('shared-player', 'answers', 'answers', 'matchdata'))),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),

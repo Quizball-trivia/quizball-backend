@@ -15,7 +15,9 @@ import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
+import { madeToday, type MadeQuery } from './harness.made.js';
 import { agentWork } from './harness.agent-work.js';
+import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { harnessService } from './harness.service.js';
@@ -129,6 +131,10 @@ export const harnessController = {
     const { game, shelf } = req.validated.params as { game: string; shelf: string };
     res.json(await said(game, shelf, await gameLines.items(game, shelf, req.validated.query as GameItemsQuery), userId(req)));
   },
+  /** What the agents wrote on a day, question by question, with every step each one took. */
+  async made(req: Request, res: Response): Promise<void> {
+    res.json(await madeToday.view(req.validated.query as MadeQuery, userId(req)));
+  },
   /** What every content agent does now, and what it made in the last 24 hours. */
   async agentsWork(_req: Request, res: Response): Promise<void> {
     res.json(withAge(await agentWork.view()));
@@ -196,6 +202,14 @@ export const harnessController = {
   async receiveRefused(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
+  },
+  /** A machine: who joined which club this season, from the Transfer Watcher. */
+  async receiveTransfers(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
+    res.json(await transfers.receive(req.validated.body as TransfersReport));
+  },
+  async transfers(req: Request, res: Response): Promise<void> {
+    res.json(await transfers.view(req.validated.query as TransfersQuery));
   },
   /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
   async refused(req: Request, res: Response): Promise<void> {

@@ -9,7 +9,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: member } }));
 
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
-if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { agentWork } = await import('../../src/modules/harness/harness.agent-work.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
 
@@ -23,7 +23,7 @@ async function ran(agent: string, kind: string, over: { status?: string; result?
   const [{ id }] = await db.sql<Array<{ id: string }>>`
     INSERT INTO harness.jobs (kind, agent_slug, item_id, status, input, result, error, started_at, finished_at, lease_token, lease_until)
     VALUES (${kind}, ${agent}, ${item}, ${status}, ${db.sql.json(input as never)}, ${result ? db.sql.json(result as never) : null}, ${error}, ${at}, ${running ? null : at}, ${TOKEN}, now() + interval '5 minutes') RETURNING id`;
-  await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${id!}, ${agent}, 'codex', ${model}, 'v', 'w', ${running ? 'running' : status === 'failed' ? 'failed' : 'succeeded'}, ${at})`;
+  await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${id!}, ${agent}, ${model.startsWith('claude') ? 'claude' : 'codex'}, ${model}, 'v', 'w', ${running ? 'running' : status === 'failed' ? 'failed' : 'succeeded'}, ${at})`;
   return id!;
 }
 
@@ -69,8 +69,22 @@ describe.skipIf(!url)('what the agents made, from the database', () => {
     await ran('quality-reader', 'quality_read', { input: { items: [] }, result: { saved: true } });
     const view = await agentWork.view();
     expect(view.agents.find((a) => a.agent === 'fact-checker')).toMatchObject({ made: [{ n: 1, word: 'question checked' }], failed: 1, failing: null, model: 'claude-opus-9', standIn: true, now: [{ doing: 'Checking the facts of a question', game: 'ranked' }] });
+    await ran('fact-checker', 'make', { item, result: { revised: item, issues: 0, duplicate: false } });
+    await ran('fact-checker', 'answer_hunt', { input: { hunt: 'h1', step: 'hunt', questions: [{}] }, result: { answers: 7 } });
+    await ran('fact-checker', 'answer_hunt', { input: { hunt: 'h1', step: 'check', claims: [{}, {}] }, result: { answers: 2 } });
+    agentWork.clearCache();
+    expect((await agentWork.view()).agents.find((a) => a.agent === 'fact-checker')!.made).toEqual([{ sort: 'check', n: 7, word: 'answers tried' }, { sort: 'check', n: 2, word: 'refused answers checked' }, { sort: 'check', n: 1, word: 'question checked' }, { sort: 'write', n: 1, word: 'question fixed' }]);
     expect(view.agents.find((a) => a.agent === 'quality-reader')).toMatchObject({ made: [{ n: 20, word: 'questions read' }], now: [] });
     expect(view).toMatchObject({ made: { write: 0, check: 21 }, failed: 1 });
+  });
+
+  it('remembers a failure until a job goes well again, however long ago it was', async () => {
+    await ran('fact-checker', 'fact_check', { item, hours: 90 });
+    await ran('fact-checker', 'fact_check', { item, status: 'failed', result: null, error: 'timed out', hours: 80 });
+    const of = async () => { agentWork.clearCache(); return (await agentWork.view()).agents.find((a) => a.agent === 'fact-checker'); };
+    expect(await of()).toMatchObject({ made: [], failed: 0, failing: expect.any(String) });
+    await ran('fact-checker', 'fact_check', { item, hours: 70 });
+    expect(await of()).toMatchObject({ made: [], failing: null });
   });
 
   it('shows no work about investors', async () => {

@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
-import { agentsNow, modelNow } from './harness.flow.js';
+import { agentsNow, modelNow, type AgentNow } from './harness.flow.js';
 import { SHELVES, whyFailed, type ShelfItem } from './harness.game-shelves.js';
 import { isAbout } from './harness.days.judge.js';
 import { asOne } from './harness.quality.js';
@@ -12,8 +12,7 @@ import { COUNTED, doing, gameKey, madeOf, NOTHING, outputsOf, WORK_KINDS, type A
 
 // HQ → Content → Agents: what every content agent does now, what it made in the last 24 hours, and its latest work.
 //
-// harness.jobs has no index by agent or by end. Every try of a job leaves a run, and harness.runs is indexed by start
-// and by agent, so both reads go from the runs to their jobs by primary key.
+// Both reads go agent by agent through harness_jobs_agent_finished (20261226150000).
 
 export interface AgentWork {
   agent: string;
@@ -25,12 +24,14 @@ export interface AgentWork {
   made: MadeCount[];
   failed: number;
   lastAt: string | null;
-  /** Its latest job failed, and why. Null when the latest one went well. */
+  /** Its latest job failed, however long ago, and why. Null when the latest one went well. */
   failing: string | null;
 }
 export interface AgentsWork { at: string; hours: 24; made: Record<WorkSort, number>; failed: number; agents: AgentWork[] }
 
-interface EndedRow { agent: string; kind: string; status: 'done' | 'failed'; jobs: number; n: number; last: Date; error: string | null }
+interface EndedRow { agent: string; kind: string; status: 'done' | 'failed'; jobs: number; n: number }
+/** The latest job an agent finished, of any age. */
+interface LastRow { agent: string; status: 'done' | 'failed'; at: Date; error: string | null }
 interface NowRow extends OpenJob { id: string; agent: string; since: Date }
 
 const BANK_KINDS = new Set(['plan', 'make', 'fact_check', 'quality_judge', 'localize', 'locale_check', 'content_repair']);
@@ -39,52 +40,59 @@ export const gameOf = (j: Pick<OpenJob, 'kind' | 'game' | 'line'>): string | nul
   BANK_KINDS.has(j.kind) || j.line === 'bank' ? 'ranked' : j.kind === 'content_check' || j.kind === 'content_write' ? 'zone-match' : j.kind === 'show_check' ? 'orshabatoba' : gameKey(j.game);
 
 /** Pure: the counted rows as one line per agent. */
-export function workOf(agents: ReadonlyArray<{ slug: string; model: string; used: string | null }>, ended: readonly EndedRow[], open: readonly NowRow[], queued: ReadonlyArray<{ agent: string; n: number }>): AgentWork[] {
+export function workOf(agents: ReadonlyArray<Pick<AgentNow, 'slug' | 'provider' | 'model' | 'used' | 'usedProvider'>>, ended: readonly EndedRow[], lasts: readonly LastRow[], open: readonly NowRow[], queued: ReadonlyArray<{ agent: string; n: number }>): AgentWork[] {
   return agents.flatMap((a): AgentWork[] => {
     const mine = ended.filter((r) => r.agent === a.slug);
     const now = open.filter((j) => j.agent === a.slug);
     const waits = queued.find((q) => q.agent === a.slug)?.n ?? 0;
-    if (!mine.length && !now.length && !waits) return [];
-    const failed = mine.filter((r) => r.status === 'failed');
-    const newest = (rows: readonly EndedRow[]) => rows.reduce<EndedRow | null>((x, r) => (!x || r.last > x.last ? r : x), null);
-    const last = newest(mine);
+    const last = lasts.find((r) => r.agent === a.slug);
+    if (!mine.length && !now.length && !waits && !last) return [];
     return [{
       agent: a.slug, ...modelNow(a), queued: waits,
       now: now.map((j) => ({ id: j.id, doing: doing(j), game: gameOf(j), since: j.since.toISOString() })),
-      made: madeOf(mine.filter((r) => r.status === 'done')), failed: failed.reduce((t, r) => t + r.jobs, 0),
-      lastAt: last?.last.toISOString() ?? null, failing: last?.status === 'failed' ? whyFailed(last.error) || 'No reason was kept' : null,
+      made: madeOf(mine.filter((r) => r.status === 'done')), failed: mine.filter((r) => r.status === 'failed').reduce((t, r) => t + r.jobs, 0),
+      lastAt: last?.at.toISOString() ?? null, failing: last?.status === 'failed' ? whyFailed(last.error) || 'No reason was kept' : null,
     }];
   });
 }
 
-const endedCache = ttlCache<'day', EndedRow[]>(30_000);
+const endedCache = ttlCache<'day', { ended: EndedRow[]; lasts: LastRow[] }>(30_000);
 const openCache = ttlCache<'now', AgentsWork>(5_000);
 const latestCache = ttlCache<string, AgentOutput[]>(30_000);
 
-/**
- * What ended in the last day, added up by the database: one row per agent, kind and outcome. OFFSET 0 keeps it to one
- * look-up by key per job of that day: left to itself, Postgres reads the whole table of jobs instead.
- */
-const lastDay = async (): Promise<EndedRow[]> => sql<EndedRow[]>`
-  WITH ran AS (SELECT DISTINCT job_id FROM harness.runs WHERE started_at > now() - interval '24 hours' AND job_id IS NOT NULL)
-  SELECT j.agent_slug AS agent, j.kind, j.status, count(*)::int AS jobs, max(j.finished_at) AS last,
-         coalesce(sum(CASE
-           WHEN j.status <> 'done' OR j.result ? 'dropped' AND j.kind IN ('round_write', 'round_localize') THEN 0
-           WHEN jsonb_typeof(j.result -> (${sql.json(COUNTED)}::jsonb ->> j.kind)) = 'number' THEN (j.result ->> (${sql.json(COUNTED)}::jsonb ->> j.kind))::numeric
-           WHEN ${sql.json(COUNTED)}::jsonb ? j.kind AND NOT j.result ? 'revised' THEN 0
-           ELSE 1 END), 0)::int AS n,
-         (array_agg(left(j.error, 2000) ORDER BY j.finished_at DESC) FILTER (WHERE j.status = 'failed'))[1] AS error
-    FROM ran CROSS JOIN LATERAL (SELECT * FROM harness.jobs WHERE id = ran.job_id OFFSET 0) j
-   WHERE j.kind = ANY(${WORK_KINDS}) AND j.status IN ('done', 'failed') AND j.finished_at IS NOT NULL
-     AND NOT coalesce(j.result ?| ARRAY['skipped', 'stale'], false)
-   GROUP BY 1, 2, 3`;
+/** A job that did something: not one that found its work already done or changed. */
+const did = () => sql`j.kind = ANY(${WORK_KINDS}) AND j.status IN ('done', 'failed') AND j.finished_at IS NOT NULL AND NOT coalesce(j.result ?| ARRAY['skipped', 'stale'], false)`;
+
+/** What ended in the last day, added up by the database: one row per agent, kind and outcome; and the latest job of each agent. */
+async function lastDay(): Promise<{ ended: EndedRow[]; lasts: LastRow[] }> {
+  const counted = sql.json(COUNTED);
+  const [ended, lasts] = await boundedAll([
+    () => sql<EndedRow[]>`
+      SELECT agent, kind, status, count(*)::int AS jobs,
+             coalesce(sum(CASE
+               WHEN status <> 'done' OR (result ? 'dropped' AND kind IN ('round_write', 'round_localize')) THEN 0
+               WHEN NOT ${counted}::jsonb ? kind THEN 1
+               WHEN jsonb_typeof(result -> (${counted}::jsonb ->> kind)) = 'number' THEN (result ->> (${counted}::jsonb ->> kind))::numeric
+               WHEN jsonb_typeof(result -> (${counted}::jsonb ->> kind)) = 'array' THEN jsonb_array_length(result -> (${counted}::jsonb ->> kind))
+               ELSE 0 END), 0)::int AS n
+        FROM (SELECT a.slug AS agent, j.status, j.result,
+                     CASE WHEN j.kind = 'make' AND j.item_id IS NOT NULL THEN 'rewrite' WHEN j.kind <> 'answer_hunt' THEN j.kind WHEN j.input ->> 'step' = 'check' THEN 'hunt_check' ELSE 'hunt' END AS kind
+                FROM harness.agents a JOIN harness.jobs j ON j.agent_slug = a.slug
+               WHERE j.finished_at > now() - interval '24 hours' AND ${did()}) d
+       GROUP BY 1, 2, 3`,
+    () => sql<LastRow[]>`
+      SELECT a.slug AS agent, l.status, l.finished_at AS at, CASE WHEN l.status = 'failed' THEN left(l.error, 2000) END AS error FROM harness.agents a CROSS JOIN LATERAL (
+        SELECT j.status, j.finished_at, j.error FROM harness.jobs j WHERE j.agent_slug = a.slug AND ${did()} ORDER BY j.finished_at DESC LIMIT 1) l`,
+  ], 2);
+  return { ended: [...ended], lasts: [...lasts] };
+}
 
 async function work(now: Date): Promise<AgentsWork> {
-  const [ended, open, queued, agents] = await boundedAll([
+  const [{ ended, lasts }, open, queued, agents] = await boundedAll([
     () => endedCache.get('day', lastDay),
     // A job whose lease ran out has no worker any more, whatever its row says.
     () => sql<NowRow[]>`
-      SELECT j.id, j.agent_slug AS agent, j.kind, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS since, j.input ->> 'line' AS line,
+      SELECT j.id, j.agent_slug AS agent, j.kind, coalesce(d.game, j.input ->> 'game') AS game, coalesce(j.started_at, j.created_at) AS since, coalesce(j.input ->> 'step', j.input ->> 'line') AS line,
              coalesce(d.subject, c.name ->> 'en', j.input -> 'category' -> 'name' ->> 'en', CASE WHEN j.kind = 'quality_read' THEN j.input ->> 'name' END) AS about,
              coalesce(b.difficulty, i.difficulty) AS level, j.item_id IS NOT NULL AS again,
              CASE WHEN j.kind = 'make' THEN b.count ELSE (SELECT jsonb_array_length(l) FROM unnest(ARRAY[j.input -> 'questions', j.input -> 'items', j.input -> 'indexes']) l WHERE jsonb_typeof(l) = 'array' LIMIT 1) END AS n
@@ -94,7 +102,7 @@ async function work(now: Date): Promise<AgentsWork> {
     () => sql<Array<{ agent: string; n: number }>>`SELECT agent_slug AS agent, count(*)::int AS n FROM harness.jobs WHERE status = 'queued' AND kind = ANY(${WORK_KINDS}) GROUP BY 1`,
     agentsNow,
   ], 2);
-  const list = workOf(agents, ended, open, queued);
+  const list = workOf(agents, ended, lasts, open, queued);
   const total = (sort: WorkSort) => list.reduce((t, a) => t + a.made.filter((m) => m.sort === sort).reduce((n, m) => n + m.n, 0), 0);
   return { at: now.toISOString(), hours: 24, made: { plan: total('plan'), write: total('write'), check: total('check'), translate: total('translate') }, failed: list.reduce((t, a) => t + a.failed, 0), agents: list };
 }
@@ -102,23 +110,21 @@ async function work(now: Date): Promise<AgentsWork> {
 /** How many are shown, and how many jobs are looked through for them: a job makes one thing or some twenty. */
 const SHOWN = 10;
 const JOBS = 12;
-const TRIES = 60;
 /** What these did is told by what they were given, which is long and read only for the jobs that are shown. */
-const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read'];
+const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt'];
 
 async function doneJobs(agent: string): Promise<DoneJob[]> {
   const rows = await sql<Array<Omit<DoneJob, 'input'>>>`
-    WITH ran AS (SELECT DISTINCT job_id FROM (SELECT job_id FROM harness.runs WHERE agent_slug = ${agent} AND started_at > now() - interval '60 days' AND job_id IS NOT NULL ORDER BY started_at DESC LIMIT ${TRIES}) r)
     SELECT j.id, j.kind, j.result, j.item_id, j.brief_id, j.day_round_id, j.content_round_id, j.write_request_id, j.show_pack_id, j.idea_id, j.ask_id, j.finished_at AS at
-      FROM ran JOIN harness.jobs j ON j.id = ran.job_id
-     WHERE j.status = 'done' AND j.finished_at IS NOT NULL AND j.kind = ANY(${WORK_KINDS}) AND NOT coalesce(j.result ?| ARRAY['skipped', 'stale'], false)
+      FROM harness.jobs j WHERE j.agent_slug = ${agent} AND j.finished_at > now() - interval '60 days' AND j.status = 'done' AND ${did()}
      ORDER BY j.finished_at DESC LIMIT ${JOBS}`;
   const told: string[] = [];
   let shown = 0;
   for (const r of rows) {
     if (shown >= SHOWN) break;
     if (TOLD_BY_INPUT.includes(r.kind)) told.push(r.id);
-    const n = Number((r.result as Record<string, unknown> | null)?.[COUNTED[r.kind] ?? ''] ?? 1);
+    const said = (r.result as Record<string, unknown> | null)?.[r.kind === 'answer_hunt' ? 'answers' : COUNTED[r.kind] ?? ''];
+    const n = Array.isArray(said) ? said.length : Number(said ?? 1);
     shown += Number.isFinite(n) ? n : 0;
   }
   const inputs = new Map(told.length ? (await sql<Array<{ id: string; input: unknown }>>`SELECT id, input FROM harness.jobs WHERE id = ANY(${told}::uuid[])`).map((r) => [r.id, r.input]) : []);
@@ -137,7 +143,7 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
   const found: Found = { ...NOTHING };
   await boundedAll([
     async () => { found.items = await read([...items, ...made], () => sql<Found['items']>`
-      SELECT i.id, i.brief_id, i.stage, i.difficulty, i.payload, i.question_id, i.created_at, c.name ->> 'en' AS category FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
+      SELECT i.id, i.brief_id, i.stage, i.difficulty, i.payload, i.question_id, i.created_at, i.revise_count, c.name ->> 'en' AS category FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
        WHERE i.id = ANY(${items}::uuid[]) ${made.length ? sql`OR i.brief_id = ANY(${made}::uuid[])` : sql``} ORDER BY i.created_at DESC LIMIT 60`); },
     async () => { found.verdicts = await read(items, () => sql<Found['verdicts']>`SELECT job_id, decision, score, issues FROM harness.verdicts WHERE item_id = ANY(${items}::uuid[])`); },
     async () => { found.briefs = await read(plans, () => sql<Found['briefs']>`SELECT b.id, b.difficulty, b.count, b.plan, c.name ->> 'en' AS category FROM harness.briefs b LEFT JOIN categories c ON c.id = b.category_id WHERE b.id = ANY(${plans}::uuid[])`); },
@@ -151,6 +157,7 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
     async () => { const p = ids('show_pack_id'); found.packs = await read(p, () => sql<Found['packs']>`SELECT id, event_date::text AS day, questions FROM harness.show_packs WHERE id = ANY(${p}::uuid[])`); },
     async () => { const i = ids('idea_id'); found.ideas = await read([...i, ...scouted], () => sql<Found['ideas']>`SELECT id, job_id, title, detail, status FROM harness.ideas WHERE id = ANY(${i}::uuid[]) OR job_id = ANY(${scouted}::uuid[]) ORDER BY created_at DESC LIMIT 40`); },
     async () => { const a = ids('ask_id'); found.asks = await read(a, () => sql<Found['asks']>`SELECT id, message, reply FROM harness.asks WHERE id = ANY(${a}::uuid[])`); },
+    async () => { const h = of('answer_hunt').map((j) => text(j, 'hunt')); found.hunts = await read(h, () => sql<Found['hunts']>`SELECT id, answers, refused, checked FROM harness.answer_hunts WHERE id::text = ANY(${h}::text[])`); },
     async () => { const r = of('day_judge').map((j) => text(j, 'reading')).filter((x) => /^[0-9a-f-]{36}$/.test(x)); found.readings = await read(r, () => sql<Found['readings']>`SELECT id, answer FROM harness.day_readings WHERE id = ANY(${r}::uuid[])`); },
     async () => {
       for (const j of of('quality_read')) {

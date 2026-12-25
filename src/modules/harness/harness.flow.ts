@@ -269,8 +269,11 @@ export interface KindCount {
 export interface AgentNow {
   slug: string;
   name: string;
+  provider: string;
   model: string;
+  /** The AI of its latest run in the last day, and whose it is; null: it did not run. */
   used: string | null;
+  usedProvider: string | null;
   status: string;
 }
 type JobRow = { id: string; kind: string; status: string; agent_slug: string; model: string | null; game: string | null; at: Date };
@@ -282,11 +285,9 @@ export interface Report { running: boolean; doing: string }
 /** Pure: heard from lately, and with something in hand: "Idle", "Started", "Stopped" and a finished day are not work. */
 const atWork = (r: Report | null): boolean => Boolean(r?.running) && !/^(idle|started|stopped|day built)\b/i.test(r!.doing);
 
-/** Pure: an AI without its version: claude-opus-5-5 and claude-opus-5-6 are both claude-opus. */
-const modelLine = (model: string): string => model.replace(/-\d[\d.-]*$/, '');
-/** Pure: the AI an agent works on now, and whether that is another one than it is set to (a newer version of the same one is not another). */
-export function modelNow(a: Pick<AgentNow, 'model' | 'used'> | undefined): { model: string; standIn: boolean } {
-  const standIn = Boolean(a?.used && modelLine(a.used) !== modelLine(a.model));
+/** Pure: the AI an agent works on now. A stand-in is another company's: a run on an older AI of its own only means that its setting changed since. */
+export function modelNow(a: Pick<AgentNow, 'provider' | 'model' | 'used' | 'usedProvider'> | undefined): { model: string; standIn: boolean } {
+  const standIn = Boolean(a?.used && a.usedProvider !== a.provider);
   return { model: standIn ? a!.used! : a?.model ?? '', standIn };
 }
 
@@ -327,9 +328,9 @@ const storedCache = ttlCache<'stored', { added: Map<string, string>; changed: Ma
 
 /** Every agent with the AI of its latest run in the last 24 hours (`used`). */
 export const agentsNow = () => sql<AgentNow[]>`
-  SELECT a.slug, a.name, a.model, a.status,
-         (SELECT r.model FROM harness.runs r WHERE r.agent_slug = a.slug AND r.status IN ('running', 'succeeded') AND r.started_at > now() - interval '24 hours' ORDER BY r.started_at DESC LIMIT 1) AS used
-    FROM harness.agents a`;
+  SELECT a.slug, a.name, a.provider, a.model, a.status, r.model AS used, r.provider AS "usedProvider"
+    FROM harness.agents a LEFT JOIN LATERAL (
+      SELECT model, provider FROM harness.runs WHERE agent_slug = a.slug AND status IN ('running', 'succeeded') AND started_at > now() - interval '24 hours' ORDER BY started_at DESC LIMIT 1) r ON true`;
 
 /** The Question Checker's rounds use the same job kind as Kick Off's check and are not its work. */
 const notBank = () => sql`(j.input ->> 'line') IS DISTINCT FROM 'bank'`;

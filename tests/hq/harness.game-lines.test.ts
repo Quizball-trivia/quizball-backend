@@ -143,7 +143,8 @@ describe('each game', () => {
 
   it('calls another AI a stand-in, not a newer version of the same one', () => {
     const line = MAKERS.find((m) => m.key === 'questions')!;
-    const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', model, used, status: 'active' }]]), () => false, null, now).steps[0]!;
+    const by = (m: string) => (m.startsWith('gpt') ? 'codex' : 'claude');
+    const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', provider: by(model), model, used, usedProvider: used && by(used), status: 'active' }]]), () => false, null, now).steps[0]!;
     expect(step('claude-sonnet-5-6', 'claude-sonnet-5-5')).toMatchObject({ standIn: false, model: 'claude-sonnet-5-6' });
     expect(step('gpt-6.1-sol', 'claude-sonnet-5-6')).toMatchObject({ standIn: true, model: 'claude-sonnet-5-6' });
     expect(step('gpt-6.1-sol', null)).toMatchObject({ standIn: false, model: 'gpt-6.1-sol' });

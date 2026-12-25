@@ -7,6 +7,7 @@ import {
   agentSlugParamSchema,
   footballClubParamSchema,
   footballPeopleQuerySchema,
+  madeQuerySchema,
   makerParamSchema,
   switchMakerBodySchema,
   decideRefusedBodySchema,
@@ -15,6 +16,7 @@ import {
   findsQuerySchema,
   refusedParamSchema,
   refusedQuerySchema,
+  transfersQuerySchema,
   tryAnswerBodySchema,
   trialBodySchema,
   trialGameParamSchema,
@@ -79,6 +81,7 @@ router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), ha
 router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessController.contentMap);
 router.get('/content/flow', harnessController.contentFlow);
 router.get('/content/games', harnessController.gameLines);
+router.get('/content/made', validate({ query: madeQuerySchema }), harnessController.made);
 router.get('/content/games/:game', validate({ params: dayGameParamSchema }), harnessController.gameLine);
 router.get('/content/games/:game/:shelf', validate({ params: gameItemsParamSchema, query: gameItemsQuerySchema }), harnessController.gameItems);
 router.get('/answer-checks', harnessController.answerChecks);
@@ -89,6 +92,7 @@ router.post('/answer-checks/games/:game/try', validate({ params: trialGameParamS
 router.get('/answer-tester', harnessController.answerTester);
 router.get('/answer-tester/finds', validate({ query: findsQuerySchema }), harnessController.answerFinds);
 router.post('/answer-tester/finds/:id', validate({ params: findParamSchema, body: decideFindBodySchema }), harnessController.decideFind);
+router.get('/transfers', validate({ query: transfersQuerySchema }), harnessController.transfers);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);

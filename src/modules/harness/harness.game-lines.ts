@@ -155,7 +155,9 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
   if (running.length || makers.some((m) => m.doing)) return { tone: 'working', label: 'Working now', says: running.length ? [...new Set(running.map((s) => `${s.agentName}: ${s.name.toLowerCase()}`))].join('. ') : makers.find((m) => m.doing)!.doing! };
   if (byHand) return { tone: 'hand', label: 'By hand', says: lastMade(lastMadeAt, now) };
   const left = daysLeft === null ? '' : `${count(daysLeft, ['day', 'days'])} ready`;
-  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, lower(lastMade(lastMadeAt, now))].filter(Boolean).join('; ') };
+  // What only adds answers keeps no game going.
+  const main = machines.some((m) => !m.onlyAnswers) ? machines.filter((m) => !m.onlyAnswers) : machines;
+  if (main.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${main.map((m) => m.name).join(' and ')} ${main.length > 1 ? 'make' : 'makes'} nothing for it`, left, lower(lastMade(lastMadeAt, now))].filter(Boolean).join('; ') };
   if (made > 0) return { tone: 'ok', label: 'Works', says: lastMadeAt ? `Last new one ${ago(lastMadeAt, now)}` : `${count(made, unit)} in 14 days` };
   if (daysLeft !== null && daysLeft >= FULL_DAYS) return { tone: 'ok', label: 'Full', says: `${left}, so there is nothing to add` };
   return { tone: 'quiet', label: 'Nothing new', says: `No new ${unit[1]} in 14 days${daysLeft !== null ? `, ${count(daysLeft, ['day', 'days'])} are ready` : ''}` };

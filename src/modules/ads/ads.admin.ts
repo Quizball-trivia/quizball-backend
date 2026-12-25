@@ -8,7 +8,7 @@ import { advertiserView } from './ads.accounts.js';
 import { proposalView, settleTopupInTx, topupView } from './ads.billing.js';
 import { adsSiteUrl } from './ads.config.js';
 import { adsEmails } from './ads.emails.js';
-import { grantCredit, lockAdvertiser } from './ads.money.js';
+import { grantCredit, lockAdvertiser, pilotCreditCents } from './ads.money.js';
 import { soldUnits } from './ads.campaigns.js';
 import { clearRateCardCache, getRateCard, inTx, loadRateCard, SETTING_KEYS } from './ads.rate-card.js';
 import type { CreateInviteBody, CreateProposalBody, PutRateCardBody } from './ads.schemas.js';
@@ -63,8 +63,8 @@ export const adsAdmin = {
 
   async advertisers() {
     const card = await getRateCard();
-    const rows = await sql<Array<AdvertiserRow & { invite_market: string | null; booked: number; cash: number; credit: number; owner_email: string | null }>>`
-      SELECT ${advertiserColumns(sql)}, i.market AS invite_market,
+    const rows = await sql<Array<AdvertiserRow & { invite_market: string | null; invite_credit: number | null; booked: number; cash: number; credit: number; owner_email: string | null }>>`
+      SELECT ${advertiserColumns(sql)}, i.market AS invite_market, i.credit_cents AS invite_credit,
              (SELECT coalesce(sum(c.price_cents), 0) FROM ads.campaigns c
                WHERE c.advertiser_id = a.id AND c.status = ANY(${[...BOOKED_STATUSES]}::text[]))::int AS booked,
              (SELECT coalesce(sum(l.cash_cents), 0) FROM ads.ledger l WHERE l.advertiser_id = a.id)::int AS cash,
@@ -80,6 +80,8 @@ export const adsAdmin = {
         ownerEmail: r.owner_email,
         bookedCents: r.booked,
         balance: { cashCents: r.cash, creditCents: r.credit },
+        // What passing the business check will release (the same amount `verify` grants); 0 once it is done.
+        pendingPilotCreditCents: r.status === 'pending' ? (r.invite_credit ?? card.settings.credits.pilotDefaultCents) : 0,
       })),
     };
   },
@@ -96,11 +98,7 @@ export const adsAdmin = {
       await tx`
         UPDATE ads.advertisers SET status = 'active', verified_at = coalesce(verified_at, ${now}), verified_by = coalesce(verified_by, ${staffId})
          WHERE id = ${advertiserId}`;
-      let amount = card.settings.credits.pilotDefaultCents;
-      if (advertiser.invite_id) {
-        const [invite] = await tx<Array<{ credit_cents: number }>>`SELECT credit_cents FROM ads.invites WHERE id = ${advertiser.invite_id}`;
-        if (invite) amount = invite.credit_cents;
-      }
+      const amount = await pilotCreditCents(tx, advertiser.invite_id, card.settings.credits.pilotDefaultCents);
       const granted = await grantCredit(tx, {
         advertiserId, kind: 'pilot_credit', amountCents: amount, note: 'Welcome credit', createdBy: staffId,
       }, adsToday(now), card.settings.credits.validDays);

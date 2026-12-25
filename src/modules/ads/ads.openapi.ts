@@ -133,7 +133,7 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
   add({ method: 'post', path: '/api/v1/ads/advertisers', summary: 'Create a company (pending until verified); the caller becomes its owner', security: bearer, body: s.createAdvertiserBodySchema,
     responses: { 201: { description: 'Advertiser', schema: Advertiser }, ...errors(401, 403, 409, 422) } });
   member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}', summary: 'A company, the caller\'s role and the wallet', pathParams: s.aidParamSchema,
-    responses: { 200: { description: 'Advertiser', schema: z.object({ advertiser: Advertiser, role: z.enum(MEMBER_ROLES), wallet: Wallet }) } } });
+    responses: { 200: { description: 'Advertiser', schema: z.object({ advertiser: Advertiser, role: z.enum(MEMBER_ROLES), wallet: Wallet, pendingPilotCreditCents: cents.describe('The credit the business check will add; 0 once the company is checked') }) } } });
   member({ method: 'patch', path: '/api/v1/ads/advertisers/{aid}', summary: 'Edit a company (owner)', pathParams: s.aidParamSchema, body: s.patchAdvertiserBodySchema,
     responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(422) } });
   member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/creatives', summary: 'List creatives', pathParams: s.aidParamSchema,
@@ -174,6 +174,10 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     responses: { 204: { description: 'Removed' }, ...errors(409) } });
   member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/proposals', summary: 'Proposals sent to this company', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Proposals', schema: z.object({ proposals: z.array(Proposal) }) } } });
+  member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/leads', summary: 'This company\'s custom-deal requests', pathParams: s.aidParamSchema,
+    responses: { 200: { description: 'Requests', schema: z.object({ leads: z.array(z.object({ id: z.string().uuid(), company: z.string(), email: z.string(), wants: z.array(z.string()), budget: z.string(), notes: z.string(), stage: z.enum(['new', 'proposal', 'won', 'lost']), createdAt: z.string() })) }) } } });
+  member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/leads', summary: 'Ask for a custom deal as this company', pathParams: s.aidParamSchema, body: s.leadBodySchema,
+    responses: { 201: { description: 'Request', schema: z.object({ id: z.string().uuid() }) }, ...errors(409, 422) } });
   member({ method: 'post', path: '/api/v1/ads/proposals/{pid}/accept', summary: 'Accept a proposal and pay it from the balance', pathParams: s.pidParamSchema,
     responses: { 200: { description: 'Proposal', schema: Proposal }, ...errors(409) } });
 

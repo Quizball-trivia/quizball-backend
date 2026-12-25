@@ -11,6 +11,7 @@ import { sql } from '../../db/index.js';
 import { stripe } from '../store/stripe.js';
 import { assertNotBlocked, assertVerified, requireMember } from './ads.access.js';
 import { adsSiteUrl } from './ads.config.js';
+import { adsEmails } from './ads.emails.js';
 import { balanceOf, grantCredit, lockAdvertiser, walletOf, writeLedger } from './ads.money.js';
 import { splitPayment } from './ads.pricing.js';
 import { getRateCard, inTx, loadRateCard, type Db } from './ads.rate-card.js';
@@ -154,7 +155,11 @@ export const adsBilling = {
         RETURNING ${topupColumns(tx)}`;
       return row;
     });
-    if (body.method === 'bank' || !client) return { topup: topupView(topup) };
+    if (body.method === 'bank' || !client) {
+      // Nothing is charged by a bank top-up: staff send the invoice by hand, so they must hear about it.
+      adsEmails.staffBankTopup({ id: topup.id, advertiserName: advertiser.name, amountCents: topup.amount_cents, reference: topup.reference, requestedBy: user.email });
+      return { topup: topupView(topup) };
+    }
 
     const metadata = { kind: ADS_TOPUP_KIND, topupId: topup.id, advertiserId };
     const params: Stripe.Checkout.SessionCreateParams = {
@@ -172,8 +177,8 @@ export const adsBilling = {
       metadata,
       payment_intent_data: { metadata, ...(user.email ? { receipt_email: user.email } : {}) },
       ...(user.email ? { customer_email: user.email } : {}),
-      success_url: `${adsSiteUrl()}/billing?topup=success&ref=${topup.reference}`,
-      cancel_url: `${adsSiteUrl()}/billing?topup=cancelled&ref=${topup.reference}`,
+      success_url: `${adsSiteUrl()}/app/billing?topup=success&ref=${topup.reference}`,
+      cancel_url: `${adsSiteUrl()}/app/billing?topup=cancelled&ref=${topup.reference}`,
     };
     const create = () => client.checkout.sessions.create(params, { idempotencyKey: `qb-ads-topup-${topup.id}` });
     try {

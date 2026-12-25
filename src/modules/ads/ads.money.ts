@@ -109,6 +109,13 @@ export async function releaseHold(
   }
 }
 
+/** The pilot credit the business check releases: the invite's amount, or the default for a company that came without one. */
+export async function pilotCreditCents(db: Db, inviteId: string | null, defaultCents: number): Promise<number> {
+  if (!inviteId) return defaultCents;
+  const [invite] = await db<Array<{ credit_cents: number }>>`SELECT credit_cents FROM ads.invites WHERE id = ${inviteId}`;
+  return invite ? invite.credit_cents : defaultCents;
+}
+
 export interface Wallet extends Balance {
   creditExpiresOn: string | null;
   matchCapCents: number;

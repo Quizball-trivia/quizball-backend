@@ -14,7 +14,7 @@ import '../setup.js';
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 const mail = vi.hoisted(() => ({
-  campaignApproved: vi.fn(), campaignRejected: vi.fn(), advertiserVerified: vi.fn(), memberInvite: vi.fn(), staffNewOrder: vi.fn(), staffNewLead: vi.fn(),
+  campaignApproved: vi.fn(), campaignRejected: vi.fn(), advertiserVerified: vi.fn(), memberInvite: vi.fn(), staffNewOrder: vi.fn(), staffNewLead: vi.fn(), staffBankTopup: vi.fn(),
 }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/ads/ads.emails.js', () => ({ adsEmails: mail, usd: (c: number) => `$${c / 100}` }));
@@ -456,6 +456,30 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(view.ledger).toHaveLength(4);
     });
 
+    it('tells staff about a bank transfer to invoice, and shows a waiting company the pilot credit it will get', async () => {
+      const owner = await user();
+      const { slug } = await adsAdmin.createInvite(staffId, { company: 'Invited Co', market: 'tr', creditCents: 25000 });
+      const invited = await adsAccounts.create(owner.id, { name: 'Invited Co', country: 'TR', industry: 'retail', inviteSlug: slug });
+      const plain = await advertiser({ verify: false });
+      // Before the business check: the amount that is coming, nothing in the wallet yet.
+      expect(await adsAccounts.get(owner.id, invited.id)).toMatchObject({ pendingPilotCreditCents: 25000, wallet: { creditCents: 0 } });
+      expect((await adsAccounts.get(plain.owner.id, plain.id)).pendingPilotCreditCents).toBe(10000);
+      // Staff see the same amount before they pass the check.
+      const waiting = (await adsAdmin.advertisers()).advertisers;
+      expect(waiting.find((x) => x.id === invited.id)).toMatchObject({ status: 'pending', pendingPilotCreditCents: 25000, market: 'tr' });
+      expect(waiting.find((x) => x.id === plain.id)?.pendingPilotCreditCents).toBe(10000);
+      await adsAdmin.verify(staffId, invited.id);
+      expect(await adsAccounts.get(owner.id, invited.id)).toMatchObject({ pendingPilotCreditCents: 0, wallet: { creditCents: 25000 } });
+      expect((await adsAdmin.advertisers()).advertisers.find((x) => x.id === invited.id)).toMatchObject({ status: 'active', pendingPilotCreditCents: 0, balance: { cashCents: 0, creditCents: 25000 } });
+
+      const { topup } = await adsBilling.createTopup(owner, invited.id, { amountCents: 40000, method: 'bank' }, null);
+      expect(mail.staffBankTopup).toHaveBeenCalledTimes(1);
+      expect(mail.staffBankTopup).toHaveBeenCalledWith({ id: topup.id, advertiserName: 'Invited Co', amountCents: 40000, reference: topup.reference, requestedBy: owner.email });
+      // A card top-up that cannot start asks nobody to send an invoice.
+      expect(await code(adsBilling.createTopup(owner, invited.id, { amountCents: 40000, method: 'card' }, null))).toBe('503:CARD_UNAVAILABLE');
+      expect(mail.staffBankTopup).toHaveBeenCalledTimes(1);
+    });
+
     it('answers CARD_UNAVAILABLE without Stripe, and credits a Stripe session once however often its event arrives', async () => {
       const a = await advertiser();
       expect(await code(adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'card' }, null))).toBe('503:CARD_UNAVAILABLE');
@@ -541,6 +565,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
         adsCampaigns.pause(intruder, cb.id), adsCampaigns.resume(intruder, cb.id), adsCampaigns.cancel(intruder, cb.id), adsCampaigns.report(intruder, cb.id),
         adsBilling.view(intruder, b.id), adsBilling.createTopup(a.owner, b.id, { amountCents: 5000, method: 'bank' }, null),
         adsBilling.listProposals(intruder, b.id), adsBilling.acceptProposal(intruder, pb.id),
+        adsAccounts.listOwnLeads(intruder, b.id), adsAccounts.createOwnLead(intruder, b.id, { company: 'x', email: 'x@example.com', wants: [], budget: '', notes: '' }),
       ];
       expect(await Promise.all(attempts.map(code))).toEqual(attempts.map(() => '404:NOT_FOUND'));
       // Nor can A attach B's creative to its own campaign.
@@ -600,6 +625,26 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await code(adsCampaigns.patch(a.owner.id, c.id, { name: 'x' }))).toBe('403:ADVERTISER_BLOCKED');
       expect(await code(adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'bank' }, null))).toBe('403:ADVERTISER_BLOCKED');
       expect(await code(adsBilling.view(a.owner.id, a.id))).toBe('ok');
+    });
+  });
+
+  describe('custom deals', () => {
+    it('keeps a signed-in company\'s requests with its account, and a proposal moves the request along', async () => {
+      const [a, b] = [await advertiser({ cashCents: 100000 }), await advertiser()];
+      const lead = await adsAccounts.createOwnLead(a.owner.id, a.id, { company: 'Co', email: a.owner.email, wants: ['cup'], budget: '$1,000 to $5,000', notes: 'A weekend cup' });
+      await adsAccounts.createLead({ company: 'Stranger', email: 'stranger@example.com', wants: [], budget: '', notes: '' });
+      expect(mail.staffNewLead).toHaveBeenCalledTimes(2);
+      expect((await adsAccounts.listOwnLeads(a.owner.id, a.id)).leads).toMatchObject([{ id: lead.id, wants: ['cup'], stage: 'new', notes: 'A weekend cup' }]);
+      expect((await adsAccounts.listOwnLeads(b.owner.id, b.id)).leads).toEqual([]);
+      expect((await adsAdmin.leads()).leads.find((l) => l.id === lead.id)).toMatchObject({ advertiserId: a.id, stage: 'new' });
+
+      // Sending the proposal is what moves the lead: no second call is needed.
+      const proposal = await adsAdmin.createProposal(staffId, { leadId: lead.id, advertiserId: a.id, title: 'Co Cup', items: ['A weekend knockout'], priceCents: 30000 });
+      expect((await adsAccounts.listOwnLeads(a.owner.id, a.id)).leads[0].stage).toBe('proposal');
+      await adsBilling.acceptProposal(a.owner.id, proposal.id);
+      expect((await adsAccounts.listOwnLeads(a.owner.id, a.id)).leads[0].stage).toBe('won');
+      // Credit first ($100 pilot + $250 match), cash untouched.
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 5000 });
     });
   });
 

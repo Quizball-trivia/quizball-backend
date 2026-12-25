@@ -52,7 +52,7 @@ export const adsEmails = {
     void toOwners(c.advertiserId, `Approved: ${c.name}`, layout('Your campaign is approved', [
       `<strong>${esc(c.name)}</strong> passed our review${c.startsOn ? ` and runs from ${esc(c.startsOn)} to ${esc(c.endsOn ?? c.startsOn)}` : ''}.`,
       'You can follow people reached and viewable impressions in your report from the first day.',
-    ], { label: 'Open the campaign', url: `${adsSiteUrl()}/campaigns/${c.id}` }), `ads-approved:${c.id}`);
+    ], { label: 'Open the campaign', url: `${adsSiteUrl()}/app/campaigns/${c.id}` }), `ads-approved:${c.id}`);
   },
 
   campaignRejected(c: { id: string; advertiserId: string; name: string; reason: string; reviewedAt: Date }): void {
@@ -60,14 +60,14 @@ export const adsEmails = {
       `We could not approve <strong>${esc(c.name)}</strong> as it is.`,
       `Our note: ${esc(c.reason)}`,
       'Nothing was charged: the full amount is back in your balance. Edit the campaign and send it again.',
-    ], { label: 'Edit the campaign', url: `${adsSiteUrl()}/campaigns/${c.id}` }), `ads-rejected:${c.id}:${c.reviewedAt.getTime()}`);
+    ], { label: 'Edit the campaign', url: `${adsSiteUrl()}/app/campaigns/${c.id}` }), `ads-rejected:${c.id}:${c.reviewedAt.getTime()}`);
   },
 
   advertiserVerified(a: { id: string; name: string; creditCents: number; validDays: number }): void {
     void toOwners(a.id, 'Your QuizBall Ads account is ready', layout('Your account is ready', [
       `${esc(a.name)} passed our business check. You can book placements now.`,
       ...(a.creditCents > 0 ? [`We added a welcome credit of ${usd(a.creditCents)}. It is valid for ${a.validDays} days.`] : []),
-    ], { label: 'Plan a campaign', url: adsSiteUrl() }), `ads-verified:${a.id}`);
+    ], { label: 'Plan a campaign', url: `${adsSiteUrl()}/app` }), `ads-verified:${a.id}`);
   },
 
   memberInvite(i: { id: string; email: string; advertiserName: string; role: string; token: string }): void {
@@ -82,6 +82,16 @@ export const adsEmails = {
       `<strong>${esc(c.advertiserName)}</strong> sent <strong>${esc(c.name)}</strong> for review.`,
       `Price: ${usd(c.priceCents)}. The money is held from their balance until you approve or reject it in the CMS.`,
     ]), `ads-order:${c.id}:${c.submittedAt.getTime()}`);
+  },
+
+  /** A bank transfer was asked for: someone has to send the invoice with the bank details. */
+  staffBankTopup(t: { id: string; advertiserName: string; amountCents: number; reference: string; requestedBy: string | null }): void {
+    send(adsNotifyEmail(), `Ads bank transfer to invoice: ${t.advertiserName} · ${usd(t.amountCents)}`, layout('Send an invoice for a bank transfer', [
+      `<strong>${esc(t.advertiserName)}</strong> asked to add <strong>${usd(t.amountCents)}</strong> by bank transfer.`,
+      `Reference to put on the invoice: <strong>${esc(t.reference)}</strong>`,
+      `Send the invoice with our bank details to ${esc(t.requestedBy ?? 'the account owner')} within one working day.`,
+      'When the money arrives, mark the top-up paid in the CMS (Partners, Ads, Top-ups): that adds the balance.',
+    ]), `ads-bank-topup:${t.id}`);
   },
 
   staffNewLead(l: { id: string; company: string; email: string; wants: string[]; budget: string; notes: string }): void {

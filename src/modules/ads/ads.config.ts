@@ -2,10 +2,11 @@
 import { createHmac } from 'node:crypto';
 import { config } from '../../core/config.js';
 
+// Not `ads.`: ad blockers refuse pages on a host that starts with it. Locally the web dev server serves the site under /ads-site.
 const SITE_BY_ENV = {
-  prod: 'https://ads.quizball.io',
-  staging: 'https://staging-ads.quizball.io',
-  local: 'http://localhost:3000',
+  prod: 'https://adsmanager.quizball.io',
+  staging: 'https://staging-adsmanager.quizball.io',
+  local: 'http://localhost:3000/ads-site',
 } as const;
 
 function clean(value: string | undefined): string | null {
@@ -18,7 +19,7 @@ export function adsSiteUrl(env: NodeJS.ProcessEnv = process.env): string {
   return (clean(env.ADS_SITE_URL) ?? SITE_BY_ENV[config.NODE_ENV]).replace(/\/+$/, '');
 }
 
-/** Where staff notices (a new order in review, a new lead) are sent. */
+/** Where staff notices (a new order in review, a new lead, a bank transfer to invoice) are sent. */
 export function adsNotifyEmail(env: NodeJS.ProcessEnv = process.env): string {
   return clean(env.ADS_NOTIFY_EMAIL) ?? 'partners@quizball.io';
 }

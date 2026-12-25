@@ -6,7 +6,7 @@ import { sql } from '../../db/index.js';
 import { advertiserColumns, requireMember, assertNotBlocked, type AdvertiserRow } from './ads.access.js';
 import { creativeView, type CreativeRow } from './ads.campaigns.js';
 import { adsEmails } from './ads.emails.js';
-import { walletOf } from './ads.money.js';
+import { pilotCreditCents, walletOf } from './ads.money.js';
 import { getRateCard, inTx } from './ads.rate-card.js';
 import type { CreateAdvertiserBody, CreateCreativeBody, LeadBody, PatchAdvertiserBody } from './ads.schemas.js';
 import { uploadCreativeImage } from './ads.storage.js';
@@ -17,6 +17,7 @@ const MAX_CREATIVES = 300;
 const MAX_MEMBERS = 50;
 const MAX_OPEN_INVITES = 20;
 const INVITE_DAYS = 7;
+const MAX_OPEN_LEADS = 10;
 
 export function advertiserView(a: AdvertiserRow) {
   return {
@@ -75,7 +76,15 @@ export const adsAccounts = {
   async get(userId: string, advertiserId: string) {
     const { advertiser, role } = await requireMember(sql, userId, advertiserId);
     const card = await getRateCard();
-    return { advertiser: advertiserView(advertiser), role, wallet: await walletOf(sql, advertiser, card.settings.credits.matchCapCents) };
+    return {
+      advertiser: advertiserView(advertiser),
+      role,
+      wallet: await walletOf(sql, advertiser, card.settings.credits.matchCapCents),
+      // What the business check will add. Zero once it has been done: the credit is then in the wallet (or was spent).
+      pendingPilotCreditCents: advertiser.status === 'pending'
+        ? await pilotCreditCents(sql, advertiser.invite_id, card.settings.credits.pilotDefaultCents)
+        : 0,
+    };
   },
 
   async patch(userId: string, advertiserId: string, body: PatchAdvertiserBody) {
@@ -204,6 +213,25 @@ export const adsAccounts = {
       RETURNING company, market, credit_cents, brand`;
     if (!row) throw new NotFoundError('Invite not found');
     return { company: row.company, market: row.market, creditCents: row.credit_cents, brand: row.brand ?? {} };
+  },
+
+  /** A custom-deal request from a signed-in company: the same lead as the public form, tied to the advertiser. */
+  async createOwnLead(userId: string, advertiserId: string, body: LeadBody) {
+    const { advertiser } = await requireMember(sql, userId, advertiserId);
+    assertNotBlocked(advertiser);
+    const [{ open }] = await sql<Array<{ open: number }>>`
+      SELECT count(*)::int AS open FROM ads.leads WHERE advertiser_id = ${advertiserId} AND stage = 'new'`;
+    if (open >= MAX_OPEN_LEADS) throw new ConflictError('You have several requests waiting for an answer. We will come back to those first.');
+    return adsAccounts.createLead(body, advertiserId);
+  },
+
+  /** The company's own custom-deal requests, newest first, with where each one stands. */
+  async listOwnLeads(userId: string, advertiserId: string) {
+    await requireMember(sql, userId, advertiserId);
+    const rows = await sql<Array<{ id: string; company: string; email: string; wants: string[]; budget: string; notes: string; stage: string; created_at: Date }>>`
+      SELECT id, company, email, wants, budget, notes, stage, created_at
+        FROM ads.leads WHERE advertiser_id = ${advertiserId} ORDER BY created_at DESC LIMIT 100`;
+    return { leads: rows.map((r) => ({ id: r.id, company: r.company, email: r.email, wants: r.wants, budget: r.budget, notes: r.notes, stage: r.stage, createdAt: r.created_at })) };
   },
 
   async createLead(body: LeadBody, advertiserId: string | null = null) {

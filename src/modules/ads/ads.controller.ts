@@ -137,6 +137,12 @@ export const adsController = {
   async listProposals(req: Request, res: Response): Promise<void> {
     res.json(await adsBilling.listProposals(req.user!.id, params(req, s.aidParamSchema).aid));
   },
+  async listLeads(req: Request, res: Response): Promise<void> {
+    res.json(await adsAccounts.listOwnLeads(req.user!.id, params(req, s.aidParamSchema).aid));
+  },
+  async createLead(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await adsAccounts.createOwnLead(req.user!.id, params(req, s.aidParamSchema).aid, body(req, s.leadBodySchema)));
+  },
   async acceptProposal(req: Request, res: Response): Promise<void> {
     res.json(await adsBilling.acceptProposal(req.user!.id, params(req, s.pidParamSchema).pid));
   },

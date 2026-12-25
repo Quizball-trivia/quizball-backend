@@ -69,6 +69,9 @@ router.post('/member-invites/accept', limited(10 * 60_000, 30, 'Too many request
 router.delete('/advertisers/:aid/members/:userId', validate({ params: s.memberParamSchema }), adsController.removeMember);
 
 router.get('/advertisers/:aid/proposals', validate({ params: s.aidParamSchema }), adsController.listProposals);
+// A signed-in company's custom-deal requests: the public lead form, tied to its account so it can follow them.
+router.get('/advertisers/:aid/leads', validate({ params: s.aidParamSchema }), adsController.listLeads);
+router.post('/advertisers/:aid/leads', limited(10 * 60_000, 5, 'Too many requests, please try again later'), validate({ params: s.aidParamSchema, body: s.leadBodySchema }), adsController.createLead);
 router.post('/proposals/:pid/accept', validate({ params: s.pidParamSchema }), adsController.acceptProposal);
 
 export const adsRoutes = router;

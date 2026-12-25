@@ -56,6 +56,14 @@ export const harnessRepo = {
         FROM harness.accounts a ORDER BY a.reserved_for_people, a.id`;
   },
 
+  /** Live answer checks of today (UTC, as they are counted), over all games. */
+  async liveChecksToday(): Promise<{ memory: number; searches: number }> {
+    const [row] = await sql<Array<{ memory: number; searches: number }>>`
+      SELECT coalesce(sum(used) FILTER (WHERE step = 'recall'), 0)::int AS memory, coalesce(sum(used) FILTER (WHERE step = 'search'), 0)::int AS searches
+        FROM open_answer_checks WHERE day = (now() AT TIME ZONE 'UTC')::date`;
+    return row;
+  },
+
   async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {
     const [row] = await sql<Array<{ id: string; email: string | null }>>`
       UPDATE harness.accounts SET email = ${email} WHERE id = ${id} RETURNING id, email`;

@@ -27,6 +27,7 @@ import { labelGaps, playerNameGaps } from '../src/modules/football-grid/football
 import { DEALS_CHECKED_BOARDS_ONLY } from '../src/modules/football-grid/football-grid-dealing.js';
 import { ROOM_LOCALES } from '../src/modules/room/room.types.js';
 import {
+  COPY_PARTS,
   certifyBoard,
   decideBindings,
   normalizedAliasOf,
@@ -987,24 +988,32 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   `;
   const log = (message: string) => console.log(message);
   log(`Version ${args.label} (${version.id}) building from ${args.extend}`);
-  const tables: Record<string, string> = {
-    football_grid_criterion_bindings: 'criterion_id, definition_id, status, reason',
-    football_grid_criterion_players: 'definition_id, football_player_id, proof_ref',
-    football_grid_judge_players: 'football_player_id, rank_score, name_en, name_ka, name_ru, name_el',
-    football_grid_judge_player_identities: 'stub_player_id, canonical_player_id',
-    football_grid_judge_aliases: 'football_player_id, alias, normalized_alias, locale, alias_type, acceptance_policy, source_ref',
-    football_grid_judge_namesakes: 'football_player_id, normalized_name',
-    football_grid_judge_board_hints: 'board_id, cell_index, football_player_id, is_sample, recognizable_rank',
-  };
-  for (const [table, columns] of Object.entries(tables)) {
-    const copied = await sql.begin(async (transaction) => {
-      const tx = transaction as unknown as postgres.Sql;
-      await tx`SET LOCAL statement_timeout = '900s'`;
-      // Left out of the copy, not deleted from it: a deletion checks every claim ever made for each name.
-      const wanted = table === 'football_grid_judge_aliases' && wrongAliasIds.length > 0;
-      return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${wanted ? ' AND NOT EXISTS (SELECT 1 FROM unnest($3::uuid[]) AS wrong(id) WHERE wrong.id = base.id)' : ''}`,
-        wanted ? [version.id, base.id, wrongAliasIds] : [version.id, base.id])).count;
-    });
+  const tables: Array<{ table: string; columns: string; parts?: string }> = [
+    { table: 'football_grid_criterion_bindings', columns: 'criterion_id, definition_id, status, reason' },
+    { table: 'football_grid_criterion_players', columns: 'definition_id, football_player_id, proof_ref', parts: 'definition_id' },
+    { table: 'football_grid_judge_players', columns: 'football_player_id, rank_score, name_en, name_ka, name_ru, name_el' },
+    { table: 'football_grid_judge_player_identities', columns: 'stub_player_id, canonical_player_id' },
+    { table: 'football_grid_judge_aliases', columns: 'football_player_id, alias, normalized_alias, locale, alias_type, acceptance_policy, source_ref', parts: 'football_player_id' },
+    { table: 'football_grid_judge_namesakes', columns: 'football_player_id, normalized_name', parts: 'football_player_id' },
+    { table: 'football_grid_judge_board_hints', columns: 'board_id, cell_index, football_player_id, is_sample, recognizable_rank', parts: 'board_id' },
+  ];
+  for (const { table, columns, parts } of tables) {
+    // Left out of the copy, not deleted from it: a deletion checks every claim ever made for each name.
+    const wanted = table === 'football_grid_judge_aliases' && wrongAliasIds.length > 0;
+    let copied = 0;
+    // In parts, each its own transaction: a list of every footballer is too long for one statement on a small database.
+    for (const [from, to] of parts ? COPY_PARTS : [[null, null] as const]) {
+      const range = [...(from ? [`base.${parts} >= '${from}'::uuid`] : []), ...(to ? [`base.${parts} < '${to}'::uuid`] : [])].map((part) => ` AND ${part}`).join('');
+      copied += await sql.begin(async (transaction) => {
+        const tx = transaction as unknown as postgres.Sql;
+        await tx`SET LOCAL statement_timeout = '900s'`;
+        return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${range}${wanted ? ' AND NOT EXISTS (SELECT 1 FROM unnest($3::uuid[]) AS wrong(id) WHERE wrong.id = base.id)' : ''}`,
+          wanted ? [version.id, base.id, wrongAliasIds] : [version.id, base.id])).count;
+      });
+    }
+    const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} WHERE judge_version_id = $1::uuid`, [base.id]);
+    const wrong = wanted ? new Set(wrongAliasIds).size : 0;
+    if (copied !== there!.n - wrong) throw new Error(`${table}: ${copied} rows copied, ${there!.n - wrong} expected`);
     log(`${table}: ${copied} copied`);
   }
   for (let i = 0; i < joining.length; i += 500) {

@@ -530,7 +530,7 @@ export const roomService = {
     const locales = [...new Set(humans.flatMap((p) => (p.locale ? [p.locale] : [])))];
     const unknownLocale = humans.some((p) => !p.locale);
     const dealt = await engine.deal(
-      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool'),
+      (wanted, tag, opts) => roomRepo.pickPool(input.game, opts?.history === false ? [] : humans.map((p) => p.userId), wanted, tag ?? null, opts?.audience ?? null, opts?.categories ?? null, opts?.source ?? 'pool', input.origin !== 'queue'),
       options, input.players.length, {
         locales, unknownLocale, players: input.players.map((p) => ({ userId: p.userId, isGuest: p.isGuest, isBot: !!p.isBot, ...(p.skill !== undefined ? { skill: p.skill } : {}) })),
         ...(input.maxVersion !== undefined ? { maxVersion: input.maxVersion } : {}),

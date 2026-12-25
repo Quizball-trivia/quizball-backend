@@ -271,7 +271,7 @@ const refused: ShelfDef = {
 
 // ── the pools games draw from ──
 
-interface PoolRow { game: string; item_id: string; difficulty: string; enabled: boolean; payload: unknown; tags: string[]; created_at: Date; total: number }
+export interface PoolRow { game: string; item_id: string; difficulty: string; enabled: boolean; payload: unknown; tags: string[]; created_at: Date; total: number; day_part?: string | null; held?: string | null }
 const ROOM_GAME: Readonly<Record<string, string>> = { 'zone-match': 'zone_match', 'shared-player': 'shared_player', 'dato-falso': 'dato_falso', 'football-race': 'football_race', 'name-chain': 'name_chain' };
 const roomGame = (game: string) => ROOM_GAME[game] ?? game;
 
@@ -321,14 +321,14 @@ const AS_DAY: Readonly<Record<string, (p: J) => { payload: J; extra?: J }>> = {
 const READER_OF: Readonly<Record<string, string>> = { dato_falso: 'dato-falso', shared_player: 'shared-player' };
 
 type Reading = { reader: DayReader; payload: J; extra: J } | null;
-function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
+export function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
   const reader = DAY_READERS[READER_OF[r.game] ?? r.game];
   const wrapped = AS_DAY[r.game]?.(obj(r.payload));
   return reader && r.game !== 'codenames' ? { reader, payload: wrapped?.payload ?? obj(r.payload), extra: wrapped?.extra ?? {} } : null;
 }
 
 /** A page of stored sets. The names of all of them are read at once, one read per directory. */
-async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
+export async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   const readings = rows.map(readingOf);
   const placeOf = (payload: J) => { const from = directoryOf(payload); return `${from.kind}|${from.release}`; };
   const wanted = new Map<string, { kind: string; release: string; ids: string[] }>();
@@ -343,10 +343,13 @@ async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   return rows.map((r, i) => { const x = readings[i] ?? null; return poolItem(r, x, x ? names.get(placeOf(x.payload)) : undefined); });
 }
 
+/** Why what came from a past day is not asked with friends. */
+const HELD: Readonly<Record<string, string>> = { '': 'Asked only when the Quality Reader calls it good', language: 'Not there in every language yet', repeat: 'Duels have the same one already' };
+
 /** Pure: one stored set, read by the reader of the same game's days. */
 export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string, string> = new Map()): ShelfItem {
   const p = obj(r.payload);
-  const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : 'Switched off' };
+  const base = { id: `${r.game}:${r.item_id}`, tags: [r.difficulty].filter(Boolean), madeBy: r.day_part ? `From the day of ${dayText(r.day_part.slice(0, 10))}` : 'Loaded by a person', madeAt: iso(r.created_at), live: r.enabled, sources: [], note: r.enabled ? '' : r.day_part ? HELD[r.held ?? ''] ?? HELD['']! : 'Switched off' };
   if (r.game === 'aproximado') return { ...base, ...(r.tags?.includes('kick-off') ? { madeBy: 'Taken from Kick Off' } : {}), title: en(p.prompt), lines: [right(`${str(p.value)} ${en(p.unit)}`.trim())], missing: missingIn(p.prompt) };
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
   if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
@@ -398,7 +401,7 @@ const room: ShelfDef = {
     const all = game === 'codenames' ? sql`AND payload ->> 'lang' IS NOT NULL` : sql``;
     const where = !group ? all : game === 'aproximado' ? sql`AND coalesce(payload ->> 'kind', 'other') = ${group}` : game === 'codenames' ? sql`AND payload ->> 'lang' = ${group}` : sql`AND difficulty = ${group}`;
     const rows = await sql<PoolRow[]>`
-      SELECT game, item_id, difficulty, enabled, payload, tags, created_at, count(*) OVER ()::int AS total FROM room_pool
+      SELECT game, item_id, difficulty, enabled, payload, tags, created_at, (SELECT substr(t, 5) FROM unnest(tags) t WHERE t LIKE 'day:%' LIMIT 1) AS day_part, count(*) OVER ()::int AS total FROM room_pool
        WHERE game = ${roomGame(game)} ${where} ${only(sql`game || ':' || item_id`, ids)} ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };
   },
@@ -418,7 +421,7 @@ const duel: ShelfDef = {
   items: async (game, { group, page, ids }) => {
     const own = game !== 'duels';
     const rows = await sql<PoolRow[]>`
-      SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, count(*) OVER ()::int AS total FROM duel_pool
+      SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, day_part, held, count(*) OVER ()::int AS total FROM duel_pool
        WHERE ${own ? sql`game = ${game}` : sql`true`} ${group ? (own ? sql`AND difficulty = ${group}` : sql`AND game = ${group}`) : sql``} ${only(sql`game || ':' || item_id`, ids)}
        ORDER BY enabled DESC, created_at DESC, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return { total: rows[0]?.total ?? 0, items: await poolItems(rows) };

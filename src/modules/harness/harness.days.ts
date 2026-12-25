@@ -230,7 +230,7 @@ async function takenPlayers(db: Db): Promise<Answer[]> {
     SELECT r->'answer' AS answer FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r`;
   const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
   const duel = pool?.present
-    ? await db<Array<{ answer: { display?: Record<string, string>; accepted?: string[] } }>>`SELECT payload->'answer' AS answer FROM public.duel_pool WHERE game = 'pistas' AND enabled`
+    ? await db<Array<{ answer: { display?: Record<string, string>; accepted?: string[] } }>>`SELECT payload->'answer' AS answer FROM public.duel_pool WHERE game = 'pistas' AND enabled AND day_part IS NULL`
     : [];
   return [...stored, ...duel].map((r) => ({ display: Object.values(r.answer?.display ?? {}), accepted: r.answer?.accepted ?? [] }));
 }

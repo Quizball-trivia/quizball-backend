@@ -21,7 +21,7 @@ type Mark = keyof typeof MARK_REASONS;
 
 /** Longer text is cut, never refused: some answers are sixty names in one line. */
 const text = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
-const TITLE = 600;
+export const TITLE = 600;
 export const setMarkBodySchema = z.object({
   itemId: z.string().min(1).max(200),
   /** Null takes the person's own mark back. */

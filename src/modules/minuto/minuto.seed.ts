@@ -110,7 +110,7 @@ const keyOf = (goal: Pick<MinutoGoal, 'id' | 'fingerprint'>): GoalKey => ({ id: 
 export async function publishedKeys(tx: Sql, side: ContentSide): Promise<GoalKey[]> {
   const ledger = await tx<GoalKey[]>`SELECT goal_id AS id, fingerprint, day::text AS day FROM minuto_content_ledger WHERE side = ${side}`;
   if (side === 'pool') {
-    const pool = await tx<Array<{ payload: unknown }>>`SELECT payload FROM duel_pool WHERE game = 'minuto'`;
+    const pool = await tx<Array<{ payload: unknown }>>`SELECT payload FROM duel_pool WHERE game = 'minuto' AND day_part IS NULL`;
     return [...ledger, ...pool.map((r) => goalSchema.safeParse(r.payload)).flatMap((p) => (p.success ? [keyOf(p.data)] : []))];
   }
   const days = await tx<Array<{ day: string; goals: unknown[] }>>`SELECT day::text AS day, goals FROM minuto_days`;

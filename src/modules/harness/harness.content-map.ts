@@ -43,7 +43,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
   tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead (off until its switch is turned on)', shares: ['Tenable rooms', 'the footballer data'] },
-  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person', shares: ['Darts 501 rooms'] },
+  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person. Friends and online play a set of their own; for friends HQ adds the boards of days played more than a month ago that the Quality Reader calls good (off until its switch is turned on)', shares: ['Darts 501 rooms'] },
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
@@ -56,7 +56,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about football', madeIn: 'hand', how: 'HQ takes the good, checked number questions of Kick Off by itself (off until its switch is turned on), beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
-  duels: { content: 'The daily games’ rounds, kept apart from the daily calendar', madeIn: 'hand', how: 'A pool per game', shares: ['Minesweeper', 'What Minute?', 'Who Am I?'], pool: 'A pool per game' },
+  duels: { content: 'Rounds of the daily games', madeIn: 'hand', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good (off until its switch is turned on), beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
   'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   'squad-spin': { content: 'A file of squads', madeIn: 'hand', how: 'One content file loaded by a person', shares: [], pool: 'Fixed content' },
   'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hand', how: 'Loaded by a person', shares: [], pool: 'Fixed content' },
@@ -281,7 +281,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
       const goal = (g: J): DaySection => {
         const minute = obj(g.minute);
         const added = Number(minute.added) > 0 ? `+${str(minute.added)}` : '';
-        return { title: `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}`, lines: [`Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`] };
+        return { title: `${en(obj(g.scorer).name)}: ${en(obj(g.home).name)} v ${en(obj(g.away).name)}, ${str(g.date)}`, lines: clean([
+          `Minute ${str(minute.base)}${added}${g.tier ? ` (${str(g.tier)})` : ''}`,
+          // The player sees both: who scored twice is told apart by them.
+          Array.isArray(g.scoreAfter) && Array.isArray(g.score) ? `It made it ${arr(g.scoreAfter).map(str).join('–')}, the match ended ${arr(g.score).map(str).join('–')}` : '',
+        ]) };
       };
       return { languages: langs(obj(goals[0]?.scorer).name), sections: goals.map(goal) };
     },

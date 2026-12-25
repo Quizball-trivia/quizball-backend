@@ -24,6 +24,7 @@ import {
   AUCTION2_BID_CLOCK_MS,
   AUCTION2_DUEL_CLOCK_MS,
   AUCTION2_RAISE_CLOCK_MS,
+  AUCTION2_FREE_REACTIONS,
   AUCTION2_REACTION_EVERY_MS,
   auction2TimelineOf,
   type Auction2Reaction,
@@ -63,7 +64,11 @@ import {
 } from '../../modules/auction/v2/auction2.public.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
+import { firstTimeSaid } from '../../modules/emotes/emotes.service.js';
 import { emotesOf, ownedAuctionEmotes } from '../../modules/auction/v2/auction2.emotes.js';
+import { everyoneTests } from '../../modules/moments/dark-arts-testers.js';
+import { AUCTION_MOMENTS } from '../../modules/moments/moments.constants.js';
+import { momentsService } from '../../modules/moments/moments.service.js';
 import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import {
   cancelRealtimeTimer,
@@ -703,8 +708,19 @@ export async function startAuction2MatchForHumans(
       context,
     });
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
-    const emotes = await ownedAuctionEmotes(input.humanPlayers.filter((player) => !player.isGuest).map((player) => player.userId));
-    const seated = emotes.size === 0 ? dealt : { ...dealt, seats: dealt.seats.map((seat) => (!seat.isBot && seat.userId && emotes.get(seat.userId)?.length ? { ...seat, emotes: emotes.get(seat.userId) } : seat)) };
+    const guests = new Set(input.humanPlayers.filter((player) => player.isGuest).map((player) => player.userId));
+    const [emotes, moments] = await Promise.all([
+      ownedAuctionEmotes(input.humanPlayers.filter((player) => everyoneTests || !player.isGuest).map((player) => player.userId)),
+      momentsService.forSeats(dealt.seats.map((seat) => ({ userId: seat.userId ?? seat.seatId, bot: seat.isBot, guest: guests.has(seat.userId ?? '') })), AUCTION_MOMENTS),
+    ]);
+    const seated = {
+      ...dealt,
+      seats: dealt.seats.map((seat) => {
+        const own = seat.isBot || !seat.userId ? undefined : emotes.get(seat.userId);
+        const plays = moments.get(seat.userId ?? seat.seatId);
+        return own?.length || plays ? { ...seat, ...(own?.length ? { emotes: own } : {}), ...(plays ? { moments: plays } : {}) } : seat;
+      }),
+    };
     const initial: Auction2MatchState = rated ? { ...seated, rated: true } : seated;
     if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
@@ -1093,8 +1109,10 @@ export async function handleAuction2React(io: QuizballServer, socket: QuizballSo
     if (state.phase === 'finished') return;
     const seat = requireSeat(state, userId);
     // An emote he has not got: the screen shows it locked, so nothing is said.
-    if (!emotesOf(seat).includes(input.kind as Auction2Reaction)) return;
-    io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
+    if (!emotesOf(seat).includes(input.kind as Auction2Reaction) || !firstTimeSaid(state.matchId, userId, input.kind, now)) return;
+    const kind = input.kind as Auction2Reaction;
+    // A page loaded before the emotes existed breaks on a kind it does not know: they come under a name of their own, which it does not listen to.
+    io.to(room(state.matchId)).emit(AUCTION2_FREE_REACTIONS.includes(kind) ? 'auction2:reaction' : 'auction2:emote', { matchId: state.matchId, seatId: seat.seatId, kind, at: new Date(now).toISOString() });
   } catch (error) {
     emitError(socket, error);
   }

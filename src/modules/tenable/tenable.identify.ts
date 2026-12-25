@@ -2,7 +2,7 @@ import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
-import { EarIndex, isGeorgian } from '../name-reader/georgian-ear.js';
+import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -212,7 +212,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     else if (top.length < SUGGEST_LIMIT) top.push(i);
   };
   // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
-  const ear = new EarIndex();
+  // (A wrong answer costs a life or a dart: only Georgian is read by ear here.)
+  const ear = new EarIndex((text) => (isGeorgian(text) ? earFor(text) : null));
   // The Georgian first names (every word of a person's name but the last): such a word is not the sound of a surname.
   const given = new Set<string>();
   const other = new Set<string>();

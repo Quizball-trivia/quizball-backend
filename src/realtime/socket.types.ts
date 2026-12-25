@@ -1,3 +1,5 @@
+import type { SeatMoments } from '../modules/moments/moments.constants.js';
+import type { MatchEmote } from '../modules/emotes/emotes.constants.js';
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
@@ -162,7 +164,7 @@ export interface DraftResumePayload {
 export interface OpponentInfo {
   ballId?: string;
   /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
-  items?: { ball?: string; celebration?: string; tifo?: string };
+  items?: { ball?: string; celebration?: string; tifo?: string; moments?: SeatMoments };
   /** Season 3 Tic Tac Toe: the frame, title, badges and stadium the opponent wears. */
   flair?: Flair;
   id: string;
@@ -840,6 +842,8 @@ export interface FootballGridMatchFoundPayload {
     canAddFriend: boolean;
     canChallenge: boolean;
   };
+  /** What the player himself plays when he takes a square, his rival misses or he wins the board (absent: none). */
+  moments?: SeatMoments;
   serverNow: string;
 }
 
@@ -1760,6 +1764,9 @@ export interface ClientToServerEvents {
   'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
+  /** The emotes the asker may send in this ranked match: answered with match:emotes. */
+  'match:emotes_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
+  'match:emote_send': (data: { source: 'room' | 'grid'; matchId: string; kind: MatchEmote }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -2011,6 +2018,8 @@ export interface ServerToClientEvents {
   'auction2:state': (data: Auction2StatePayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
   'auction2:reaction': (data: Auction2ReactionPayload) => void;
+  /** A Toxic Cards emote at the table: apart from the reactions, which older pages take for ones they know. */
+  'auction2:emote': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;
@@ -2059,6 +2068,9 @@ export interface ServerToClientEvents {
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
   'karma:state': (data: KarmaMatchView) => void;
+  'match:emotes': (data: { source: 'room' | 'grid'; matchId: string; owned: MatchEmote[] }) => void;
+  /** One player's emote, sent to everybody at the table (him included). */
+  'match:emote': (data: { source: 'room' | 'grid'; matchId: string; userId: string; kind: MatchEmote; at: string }) => void;
   /** A vote moved: ask again. */
   'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;

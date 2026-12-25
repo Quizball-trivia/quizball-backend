@@ -3800,6 +3800,50 @@
           "grants"
         ]
       },
+      "MomentSlotsResponse": {
+        "type": "object",
+        "properties": {
+          "moments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "moment": {
+                  "type": "string",
+                  "enum": [
+                    "kickoffSave",
+                    "kickoffWon",
+                    "auctionWon",
+                    "auctionGoal",
+                    "auctionTitle",
+                    "gridSquare",
+                    "gridMiss",
+                    "gridWon"
+                  ]
+                },
+                "owned": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "pick": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "moment",
+                "owned",
+                "pick"
+              ]
+            }
+          }
+        },
+        "required": [
+          "moments"
+        ]
+      },
       "CardAnimationLockerResponse": {
         "type": "object",
         "properties": {
@@ -27747,6 +27791,24 @@
                               ]
                             }
                           },
+                          "launch": {
+                            "type": "object",
+                            "properties": {
+                              "until": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "thenPriceCents": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true
+                              }
+                            },
+                            "required": [
+                              "until",
+                              "thenPriceCents"
+                            ]
+                          },
                           "fanKit": {
                             "type": "object",
                             "properties": {
@@ -32656,6 +32718,222 @@
           },
           "409": {
             "description": "A bundle item is off sale (item_unavailable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/moments": {
+      "get": {
+        "summary": "The caller's celebrations for the moments of the ranked games: owned and equipped, per moment",
+        "tags": [
+          "Moments"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every moment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "moments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "moment": {
+                            "type": "string",
+                            "enum": [
+                              "kickoffSave",
+                              "kickoffWon",
+                              "auctionWon",
+                              "auctionGoal",
+                              "auctionTitle",
+                              "gridSquare",
+                              "gridMiss",
+                              "gridWon"
+                            ]
+                          },
+                          "owned": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "pick": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "moment",
+                          "owned",
+                          "pick"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "moments"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member account (CAPABILITY_REQUIRED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Equip a celebration for one moment (null: everything owned for it takes turns)",
+        "tags": [
+          "Moments"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "moment": {
+                    "type": "string",
+                    "enum": [
+                      "kickoffSave",
+                      "kickoffWon",
+                      "auctionWon",
+                      "auctionGoal",
+                      "auctionTitle",
+                      "gridSquare",
+                      "gridMiss",
+                      "gridWon"
+                    ]
+                  },
+                  "pick": {
+                    "type": "string",
+                    "nullable": true,
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "moment",
+                  "pick"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Every moment after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "moments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "moment": {
+                            "type": "string",
+                            "enum": [
+                              "kickoffSave",
+                              "kickoffWon",
+                              "auctionWon",
+                              "auctionGoal",
+                              "auctionTitle",
+                              "gridSquare",
+                              "gridMiss",
+                              "gridWon"
+                            ]
+                          },
+                          "owned": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "pick": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "moment",
+                          "owned",
+                          "pick"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "moments"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not owned (not_owned) or invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member account (CAPABILITY_REQUIRED)",
             "content": {
               "application/json": {
                 "schema": {

@@ -5,11 +5,14 @@ import { logger } from '../../core/logger.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { allowDuelOperation, type DuelOperation } from '../services/duel-rate-limit.service.js';
 import { roomRealtimeService } from '../services/room-realtime.service.js';
+import { ALL_FREE_WORDS, EMOTES } from '../../modules/emotes/emotes.constants.js';
+import { matchEmotesRealtimeService } from '../services/match-emotes-realtime.service.js';
 import { karmaRealtimeService } from '../services/karma-realtime.service.js';
 import { onlineQueueService } from '../services/online-queue.service.js';
 
 const matchId = z.string().uuid();
 const ratedSource = z.enum(['room', 'grid', 'auction']);
+const emoteSource = z.enum(['room', 'grid']);
 const locale = z.string().max(8).optional();
 /** The room games this client can draw. */
 // (The same bound as the handshake's declaration: a list one entry longer than this refuses every room event.)
@@ -65,5 +68,7 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
   on('karma:get', z.object({ source: ratedSource, matchId }), 'sync', (data) => karmaRealtimeService.handleGet(socket, data));
   on('karma:vote_start', z.object({ source: ratedSource, matchId }), 'command', (data) => karmaRealtimeService.handleAnswer(io, socket, data, { start: true }));
   on('karma:vote', z.object({ source: ratedSource, matchId, yes: z.boolean() }), 'command', (data) => karmaRealtimeService.handleAnswer(io, socket, data, { yes: data.yes }));
+  on('match:emotes_get', z.object({ source: emoteSource, matchId }), 'sync', (data) => matchEmotesRealtimeService.handleGet(socket, data));
+  on('match:emote_send', z.object({ source: emoteSource, matchId, kind: z.enum([...ALL_FREE_WORDS, ...EMOTES]) }), 'command', (data) => matchEmotesRealtimeService.handleSend(io, socket, data));
   on('room:pointer', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => roomRealtimeService.handlePointer(socket));
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { FORMATIONS } from '../../modules/auction/auction.constants.js';
+import { AUCTION2_REACTIONS } from '../../modules/auction/v2/auction2.constants.js';
 
 const formationNames = FORMATIONS.map((formation) => formation.name) as [
   (typeof FORMATIONS)[number]['name'],
@@ -127,7 +128,7 @@ export const auction2GuessSchema = z.object({
 
 export const auction2ReactSchema = z.object({
   matchId: z.string().min(1).max(64),
-  kind: z.enum(['applause', 'laugh', 'shock', 'overpaid', 'steal']),
+  kind: z.enum(AUCTION2_REACTIONS),
 });
 
 /** A friendly table's host: how fast the league plays. */

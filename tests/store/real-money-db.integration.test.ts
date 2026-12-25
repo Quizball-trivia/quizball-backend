@@ -70,6 +70,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     config.STORE_CARD_COUNTRY_CHECK_ENABLED = true;
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    // The Fan Kit's launch price ends by the calendar: these run at its lasting one, and one test below at the other.
+    await db.sql`UPDATE store_products SET metadata = metadata - 'launch' WHERE slug = 's3_fan_kit'`;
     cashBundlesActive = await db.sql<Array<{ slug: string; is_active: boolean }>>`SELECT slug, is_active FROM store_products WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
     await db.sql`UPDATE store_products SET is_active = true WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
   });
@@ -202,10 +204,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const us = await realMoneyService.listOffers(me.id, US);
       expect(us.tier).toBe('standard');
       const price = (list: typeof us) => Object.fromEntries(list.offers.map((o) => [o.slug, o.quote.priceCents]));
-      expect(price(us)).toEqual({ s3_fan_kit: 499, s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
+      expect(price(us)).toEqual({ s3_toxic_cards: 599, s3_fan_kit: 499, s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
       const ge = await realMoneyService.listOffers(me.id, GE);
       expect(ge.tier).toBe('reduced');
-      expect(price(ge)).toEqual({ s3_fan_kit: 299, s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
+      expect(price(ge)).toEqual({ s3_toxic_cards: 349, s3_fan_kit: 299, s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
       expect(ge.offers.every((o) => o.quote.tier === 'reduced' && o.standardPriceCents > o.quote.priceCents)).toBe(true);
       expect(price(await realMoneyService.listOffers(me.id, { country: 'GE', standard: true }))).toEqual(price(us));
       expect((await realMoneyService.listOffers(me.id, { country: null })).tier).toBe('standard');
@@ -1571,12 +1573,114 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await offer(me.id, KIT, GE)).toMatchObject({ claimed: true, claimRefunded: true });
     });
 
+    it('has a launch price until its day, then the lasting one; a checkout opened before pays what it showed', async () => {
+      const launch = async (until: string) => db.sql`UPDATE store_products SET metadata = metadata || ${db.sql.json({ launch: { priceCents: 299, reducedPriceCents: 199, until } })} WHERE slug = ${KIT}`;
+      try {
+        const me = await fan('Juventus', 'GE');
+        const until = new Date(Date.now() + 60_000).toISOString();
+        await launch(until);
+        expect(await offer(me.id, KIT)).toMatchObject({ quote: { priceCents: 299 }, standardPriceCents: 299, launch: { until, thenPriceCents: 499 } });
+        expect(await offer(me.id, KIT, GE)).toMatchObject({ quote: { priceCents: 199 }, launch: { thenPriceCents: 299 } });
+        const seen = await offer(me.id, KIT);
+        const { sessionId } = await buy(me);
+        await launch(new Date(Date.now() - 1_000).toISOString());
+        await fulfil(stripe.paid(sessionId));
+        expect(await coins(me.id)).toBe(10_000);
+        const other = await fan('Juventus', 'GE');
+        const late = await offer(other.id, KIT);
+        expect(late.quote.priceCents).toBe(499);
+        expect(late.launch).toBeUndefined();
+        await expect(realMoneyService.createCheckout(me, KIT, seen.quoteHash, { ...US, choice: seen.quote.choice })).rejects.toMatchObject({ statusCode: 409 });
+      } finally {
+        await db.sql`UPDATE store_products SET metadata = metadata - 'launch' WHERE slug = ${KIT}`;
+      }
+    });
+
+    it('never holds one of the Toxic Cards', async () => {
+      const me = await fan('Celtic', 'NG');
+      await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products WHERE type = 'cosmetic' AND metadata->>'slot' = 'celebration' AND is_active AND metadata->>'pack' IS NULL`;
+      const kit = await offer(me.id, KIT);
+      expect(kit.contents!.some((line) => /^zm_cel_(binday|funeral|selfie|nap|clown)$/.test(line.slug))).toBe(false);
+      expect(kit.quote.converted).toHaveLength(1);
+    });
+
     it('someone who owns every celebration is paid coins for the one inside', async () => {
       const me = await fan('Celtic', 'NG');
       await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products WHERE type = 'cosmetic' AND metadata->>'slot' = 'celebration' AND is_active`;
       const { quote } = await offer(me.id, KIT);
       expect(quote.converted).toHaveLength(1);
       expect(quote.totalCoins).toBe(10_000 + quote.converted[0]!.coins);
+    });
+  });
+
+  describe('Toxic Cards (owner 12-25: 29 celebrations and 29 emotes, once per account, what is owned left out)', () => {
+    const PACK = 's3_toxic_cards';
+    const packed = async () => (await db.sql<Array<{ slug: string }>>`SELECT slug FROM store_products WHERE metadata->>'pack' = 'toxic_cards' ORDER BY slug`).map((row) => row.slug);
+
+    it('gives all of it: every celebration for its moment, every emote', async () => {
+      const { momentsRepo } = await import('../../src/modules/moments/moments.repo.js');
+      const { MOMENTS, DARK_ART_GOALS } = await import('../../src/modules/moments/moments.constants.js');
+      const { boughtEmotes } = await import('../../src/modules/emotes/emotes.service.js');
+      const { EMOTES, EMOTE_SETS } = await import('../../src/modules/emotes/emotes.constants.js');
+      expect(Object.values(EMOTE_SETS).flat().sort()).toEqual([...EMOTES].sort());
+      const me = await user(500);
+      const pack = await offer(me.id, PACK);
+      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: 199_000, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
+      expect(pack.contents).toHaveLength(33);
+      expect((await offer(me.id, PACK, GE)).quote.priceCents).toBe(349);
+      const { sessionId } = await checkout(me, PACK);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      expect(await coins(me.id)).toBe(500);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      const owned = new Set((await momentsRepo.owned([me.id])).flatMap((row) => row.ids));
+      expect([...new Set([...Object.values(MOMENTS).flat(), ...DARK_ART_GOALS])].filter((id) => !owned.has(id))).toEqual([]);
+      expect([...(await boughtEmotes([me.id])).get(me.id)!].sort()).toEqual([...EMOTES].sort());
+      expect((await offer(me.id, PACK)).claimed).toBe(true);
+      // A full refund takes it all back.
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+      expect(await coins(me.id)).toBe(500);
+    });
+
+    it('leaves out what is owned, also what was bought while paying, and never pays coins for it', async () => {
+      const me = await user();
+      await grant(me.id, 'zm_cel_funeral');
+      const pack = await offer(me.id, PACK);
+      expect(pack.storeValue).toBe(191_000);
+      expect(pack.quote.items.map((item) => item.slug)).not.toContain('zm_cel_funeral');
+      expect(pack.quote.converted).toEqual([]);
+      const { sessionId } = await checkout(me, PACK);
+      await grant(me.id, 'toxic_emotes_faces');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(0);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ totalCoins: 0, skipped: ['toxic_emotes_faces'] });
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+    });
+
+    it('is not sold to someone who owns everything in it; paid all the same, the money goes back', async () => {
+      const me = await user();
+      const { sessionId, quoteHash } = await checkout(me, PACK);
+      for (const slug of await packed()) await grant(me.id, slug);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ nothingLeft: true, items: [], totalCoins: 0 });
+      expect(stripe.refunds.get(session.payment_intent as string)).toHaveLength(1);
+      const all = await offer(me.id, PACK);
+      expect(all).toMatchObject({ claimed: true, storeValue: 0 });
+      await expect(realMoneyService.createCheckout(me, PACK, all.quoteHash, US)).rejects.toMatchObject({ statusCode: 409, code: 'already_owned' });
+      expect(quoteHash).not.toBe(all.quoteHash);
+    });
+
+    it('sells its items one by one for coins', async () => {
+      const me = await user(13_000);
+      for (const [slug, price] of [['zm_cel_binday', 8_000], ['toxic_emotes_match', 5_000]] as const) {
+        const before = await coins(me.id);
+        await storeService.purchaseWithCoins(me.id, slug, { requestId: randomUUID() });
+        expect(before - (await coins(me.id))).toBe(price);
+      }
     });
   });
 

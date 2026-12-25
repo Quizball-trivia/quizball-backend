@@ -55,6 +55,11 @@ describe('each game', () => {
     expect(status({ makers: [maker({ run: 'person' })], daysLeft: 10 }).tone).toBe('short');
     expect(status({ makers: [maker({ run: 'person' })] }).tone).toBe('hand');
     expect(status({ makers: [maker({ state: 'off' })] }).tone).toBe('off');
+    // The answers it still gets make no new day.
+    const answers = maker({ key: 'answerer', name: 'Nightly answer update', run: 'outside', onlyAnswers: true }, []);
+    expect(status({ makers: [maker({ state: 'off' }), answers], made: 2, daysLeft: 20 })).toMatchObject({ label: 'Switched off', says: 'Day Builder makes nothing for it; 20 days ready; nothing made that we can see' });
+    expect(status({ makers: [maker(), answers], made: 2 }).tone).toBe('ok');
+    expect(status({ makers: [{ ...answers, state: 'off' } as Maker] }).tone).toBe('off');
     expect(status({ made: 2 }).tone).toBe('ok');
     expect(status({ daysLeft: 90 }).label).toBe('Full');
     expect(status({ missing: true }).label).toBe('Not live yet');

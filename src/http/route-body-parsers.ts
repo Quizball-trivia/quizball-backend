@@ -61,6 +61,10 @@ export function mountRouteBodyParsers(app: Express): void {
   // Up to 50 texts of 20,000 characters each, 3 bytes each in UTF-8.
   app.post('/api/v1/admin/translation/translate', ...adminOnly, express.json({ limit: '3mb' }));
 
+  // QuizBall Ads. (Its delivery reports have their own parser: ads-delivery.routes.ts, mounted ahead of these.)
+  // A creative with one image data URL of up to 2 MB (about 2.8M characters).
+  app.post('/api/v1/ads/advertisers/:aid/creatives', authMiddleware, express.json({ limit: '4mb' }));
+
   // HTML and text of up to 500,000 characters each, 3 bytes each in UTF-8.
   app.post('/api/v1/internal/ops/daily-report', requireOpsToken, express.json({ limit: '3mb' }));
 }

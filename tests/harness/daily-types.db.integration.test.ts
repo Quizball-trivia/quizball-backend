@@ -381,7 +381,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await line(twin)).said).toEqual({ code: true });
     expect(view.counts).toEqual({ all: 3, moving: 0, live: 1, out: 2, person: 0 });
     expect(view.games.find((g) => g.key === 'daily-challenges')).toMatchObject({ n: 3, live: 1 });
-    expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'rule', n: 1 }]));
+    expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'person', n: 1 }]));
     const byId = new Map(view.items.map((i) => [i.item.id, i]));
     expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
     expect(byId.get(no)).toMatchObject({ state: 'out', shelf: 'stopped' });

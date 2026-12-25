@@ -205,3 +205,55 @@ describe('Store Webhook', () => {
     });
   });
 });
+
+vi.mock('../../src/modules/ads/ads.billing.js', () => ({
+  ADS_TOPUP_KIND: 'ads_topup',
+  adsBilling: { handleStripeEvent: vi.fn() },
+}));
+
+describe('Store Webhook: QuizBall Ads top-ups share the endpoint', () => {
+  const adsSession = { id: 'cs_ads_1', object: 'checkout.session', mode: 'payment', payment_status: 'paid', metadata: { kind: 'ads_topup', topupId: 't1' } };
+  const send = (event: object) => {
+    const client = { webhooks: { constructEvent: vi.fn(() => ({ livemode: false, ...event })) } } as unknown as Stripe;
+    return request(createTestApp(client)).post('/api/v1/store/webhook').set('stripe-signature', 'sig').set('Content-Type', 'application/json').send('{}');
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('routes a session marked kind=ads_topup to the ads module and never to player fulfilment', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired', 'checkout.session.async_payment_failed']) {
+      const response = await send({ id: `evt_${type}`, type, data: { object: adsSession } });
+      expect([response.status, response.body]).toEqual([200, { received: true }]);
+    }
+    expect(adsBilling.handleStripeEvent).toHaveBeenCalledTimes(4);
+    expect(adsBilling.handleStripeEvent).toHaveBeenCalledWith(expect.objectContaining({ id: 'evt_checkout.session.completed' }), adsSession);
+    expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
+    expect(storeService.logWebhookReceived).not.toHaveBeenCalled();
+    expect(realMoneyService.closeUnpaidCheckout).not.toHaveBeenCalled();
+    expect(realMoneyService.settleReducedTier).not.toHaveBeenCalled();
+  });
+
+  it('asks Stripe to retry when the ads module fails', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    (adsBilling.handleStripeEvent as Mock).mockRejectedValueOnce(new Error('db down'));
+    const response = await send({ id: 'evt_fail', type: 'checkout.session.completed', data: { object: adsSession } });
+    expect([response.status, response.body]).toEqual([500, { code: 'WEBHOOK_PROCESSING_FAILED' }]);
+    expect(storeService.fulfillCheckout).not.toHaveBeenCalled();
+  });
+
+  it('leaves every player purchase on its old path, whatever else its metadata says', async () => {
+    const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
+    const player = { id: 'cs_player_1', object: 'checkout.session', mode: 'payment', payment_status: 'paid', payment_intent: 'pi_1', metadata: { purchaseId: 'p1', kind: 'coins' } };
+    expect((await send({ id: 'evt_player', type: 'checkout.session.completed', data: { object: player } })).status).toBe(200);
+    expect((await send({ id: 'evt_player_2', type: 'checkout.session.completed', data: { object: { ...player, metadata: null } } })).status).toBe(200);
+    // A refund carries no Checkout session: never the ads branch, even with ads-looking metadata.
+    expect((await send({ id: 'evt_refund', type: 'charge.refunded', data: { object: { object: 'charge', payment_intent: 'pi_1', captured: true, metadata: { kind: 'ads_topup' } } } })).status).toBe(200);
+    expect(adsBilling.handleStripeEvent).not.toHaveBeenCalled();
+    expect(storeService.fulfillCheckout).toHaveBeenCalledTimes(2);
+    expect(storeService.logWebhookReceived).toHaveBeenCalledTimes(3);
+    expect(realMoneyService.reconcileReversals).toHaveBeenCalledTimes(1);
+  });
+});

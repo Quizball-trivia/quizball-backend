@@ -1,0 +1,199 @@
+import { z } from 'zod';
+import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
+import { ROOM_LOCALES } from '../room/room.types.js';
+import type { ShelfItem } from './harness.game-shelves.js';
+
+// The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
+// texts checked → a person looks), what each step is asked, and what an answer means.
+
+type J = Record<string, unknown>;
+const obj = (v: unknown): J => (v && typeof v === 'object' && !Array.isArray(v) ? (v as J) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const en = (v: unknown): string => str(obj(v).en);
+
+export const GOAL_STEPS = ['draw', 'check', 'facts'] as const;
+export type GoalStep = (typeof GOAL_STEPS)[number];
+export type GoalState = GoalStep | 'waiting' | 'live' | 'refused' | 'no_clip' | 'dropped' | 'undone';
+export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker' };
+/** Drawn this often at most before it is given up; a job that brought no answer is asked this often. */
+const MOST = { rounds: 3, lost: 3 };
+
+/** The goal as the game stores it. */
+export interface Goal {
+  id: string; slug: string; status: string; difficulty: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown;
+  players: unknown; steps: unknown; scorer: string; match_label: string; year: number; goal_ordinal: number; schema_version: number;
+  video_url: string | null; mirrored_url: string | null; clip_start_s: number | null; clip_end_s: number | null;
+}
+
+const point = z.tuple([z.number(), z.number()]);
+const player = z.object({ id: z.string().min(1).max(32), team: z.enum(['attack', 'defense', 'keeper']), at: point });
+const step = z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string().min(1).max(32), to: point, via: point.optional(), loft: z.number().optional(), withPrev: z.boolean().optional(), duration: z.number().positive() });
+/** The board at the pace of the game, and where in the clip it begins and ends. The worker makes both from one drawing. */
+export const drawnSchema = z.object({
+  players: z.array(player).min(2).max(22), steps: z.array(step).min(2).max(60),
+  /** Seconds of the clip. */
+  start: z.number().min(0), goal: z.number().positive(),
+  /** How much slower than life the board plays. */
+  pace: z.number().min(1).max(12),
+}).refine((g) => g.goal > g.start, { message: 'the goal comes before the start' });
+export type DrawnGoal = z.infer<typeof drawnSchema>;
+
+/** Pure: the goal with this drawing in it, as the game would take it, and what is wrong with that. */
+export function fitted(goal: Goal, drawn: DrawnGoal): { players: J[]; steps: J[]; faults: string[] } {
+  const players = drawn.players as unknown as J[];
+  const steps = drawn.steps as unknown as J[];
+  const read = choreographyContentSchema.safeParse({
+    slug: goal.slug, difficulty: goal.difficulty, title: goal.title, options: goal.options, fun_fact: goal.fun_fact ?? null, bonus: goal.bonus ?? null, players, steps,
+    scorer: goal.scorer, match_label: goal.match_label, year: goal.year, goal_ordinal: goal.goal_ordinal, schema_version: goal.schema_version,
+    video_url: goal.video_url, clip_start_s: goal.clip_start_s, clip_end_s: goal.clip_end_s,
+  });
+  return { players, steps, faults: read.success ? [] : read.error.issues.map((i) => i.message).slice(0, 6) };
+}
+
+/** Pure: the languages in which something of this goal is missing. */
+export function languagesMissing(goal: Pick<Goal, 'title' | 'options' | 'fun_fact' | 'bonus'>): string[] {
+  const bonus = obj(goal.bonus);
+  const texts = [goal.title, ...arr(goal.options).map((o) => obj(o).text), ...(goal.fun_fact ? [goal.fun_fact] : []), ...(goal.bonus ? [bonus.question, ...arr(bonus.options).map((o) => obj(o).text)] : [])];
+  // An option that is a name written alike everywhere may say so by leaving a language out; a sentence may not.
+  return ROOM_LOCALES.filter((l) => texts.some((t) => !str(obj(t)[l]) && !(['es', 'tr', 'pt', 'de', 'fr', 'it', 'id'].includes(l) && /^[\p{L}\p{M}' .-]{2,40}$/u.test(en(t)))));
+}
+
+const rightOption = (options: unknown): string => en(obj(arr(options).map(obj).find((o) => o.is_correct === true)).text);
+/** Pure: what has to be true for the goal's texts to be right. `about` says what goes when it is not: the whole goal, or only that line. */
+export function goalClaims(goal: Goal): Array<{ about: 'goal' | 'fun_fact' | 'bonus'; text: string; must: string[][]; need: number }> {
+  const surname = goal.scorer.split(/\s+/).pop()!;
+  const must = [[goal.scorer, ...(surname.length >= 4 ? [surname] : [])]];
+  const nth = goal.goal_ordinal > 1 ? ` This is his goal number ${goal.goal_ordinal} of that match.` : '';
+  return [
+    { about: 'goal', must, need: 1, text: `${goal.scorer} scored in ${goal.match_label} (${goal.year}).${nth} The game calls this goal: “${en(goal.title)}”.` },
+    ...(en(goal.fun_fact) ? [{ about: 'fun_fact' as const, must, need: 1, text: `Every part of this is true: “${en(goal.fun_fact)}”` }] : []),
+    ...(goal.bonus ? [{ about: 'bonus' as const, must, need: 1, text: `Asked “${en(obj(goal.bonus).question)}” about this goal, the one right answer is “${rightOption(obj(goal.bonus).options)}”, and none of these is right: ${arr(obj(goal.bonus).options).map(obj).filter((o) => o.is_correct !== true).map((o) => `“${en(o.text)}”`).join(', ')}.` }] : []),
+  ];
+}
+
+/** A goal on its way. */
+export interface GoalRow { id: string; state: GoalStep; board: J | null; game: J | null; said: J; rounds: number; lost: number }
+export interface GoalMove { state: GoalState; board: J | null; game: J | null; said: J; rounds: number; lost: number; reason: string }
+
+/** Pure: what the agent of a step gets. */
+export function goalInput(row: GoalRow, goal: Goal): J {
+  // Goal number 1 is what a goal gets when nobody said which one it was, so only a higher number is told.
+  const facts = {
+    scorer: goal.scorer, match: goal.match_label, year: goal.year, title: en(goal.title), ...(goal.goal_ordinal > 1 ? { goal_number_of_the_scorer_in_the_match: goal.goal_ordinal } : {}),
+    ...(en(goal.fun_fact) ? { our_text_about_it: en(goal.fun_fact) } : {}),
+  };
+  if (row.state === 'facts') return { board: row.id, items: [{ id: row.id, question: en(goal.title), claims: goalClaims(goal) }] };
+  const clip = { board: row.id, clip: goal.mirrored_url, facts };
+  if (row.state === 'check') return { ...clip, drawn: row.board };
+  const fixes = arr(row.said.fixes);
+  return { ...clip, ...(row.board && fixes.length ? { before: row.board, fixes } : {}) };
+}
+
+const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean).map((t) => t.slice(0, 400)).slice(0, most);
+/** Pure: where a goal goes with the answer of its step, or without one. A person always has the last word, so nothing in here says "live". */
+export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove {
+  const stay = { board: row.board, game: row.game, said: row.said, rounds: row.rounds, lost: row.lost };
+  if (!answer) {
+    const lost = row.lost + 1;
+    return lost < MOST.lost ? { ...stay, state: row.state, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...row.said, ended: row.state, silent: true }, lost, reason: `No answer came in the step “${row.state}”, ${MOST.lost} times` };
+  }
+  const said: J = { ...row.said, [row.state]: { ...answer, board: undefined, game: undefined } };
+  const no = (state: GoalState, reason: string): GoalMove => ({ ...stay, state, said: { ...said, ended: row.state }, reason: reason.slice(0, 600) });
+  if (row.state === 'draw') {
+    if (str(answer.no_footage)) return no('no_clip', str(answer.no_footage));
+    const drawn = drawnSchema.safeParse(answer.game);
+    if (!drawn.success || !Object.keys(obj(answer.board)).length) return goalMoved(row, goal, null);
+    const faults = [...list(answer.faults), ...fitted(goal, drawn.data).faults];
+    const rounds = row.rounds + 1;
+    const next = { board: obj(answer.board), game: drawn.data as unknown as J, rounds, lost: 0 };
+    if (faults.length === 0) return { ...next, state: 'check', said: { ...said, fixes: [] }, reason: '' };
+    return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...said, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
+  }
+  if (row.state === 'check') {
+    if (str(answer.footage_problems)) return no('no_clip', str(answer.footage_problems));
+    if (typeof answer.pass !== 'boolean') return goalMoved(row, goal, null);
+    if (answer.pass) return { ...stay, state: 'facts', said, lost: 0, reason: '' };
+    const fixes = arr(answer.fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
+    // "Not right" without a word on what is wrong helps nobody.
+    if (fixes.length === 0) return goalMoved(row, goal, null);
+    return row.rounds < MOST.rounds ? { ...stay, state: 'draw', said: { ...said, fixes }, lost: 0, reason: '' } : no('refused', `After ${MOST.rounds} drawings it still does not match its clip: ${fixes.slice(0, 2).join(' ')}`);
+  }
+  const claims = goalClaims(goal);
+  const checked = arr(obj(arr(answer.items)[0]).claims).map(obj);
+  const wordOf = (i: number) => { const c = checked.find((x) => x.c === i + 1); return c && c.seen === true && (c.verdict === 'true' || c.verdict === 'false') ? { word: c.verdict, is: str(c.is), url: str(c.url) } : { word: 'unsure', is: '', url: '' }; };
+  if (checked.length === 0) return goalMoved(row, goal, null);
+  if (wordOf(0).word === 'false') return no('refused', `The goal itself is told wrong: ${wordOf(0).is || 'a page says otherwise'}`);
+  // Once more when no page settled the goal itself; after that a person decides, and is told.
+  if (wordOf(0).word === 'unsure' && row.lost === 0) return { ...stay, state: 'facts', said, lost: 1, reason: '' };
+  // A line under the goal that no page bears out is left away; the goal is played all the same.
+  const out = claims.flatMap((c, i) => (i > 0 && wordOf(i).word !== 'true' ? [{ about: c.about, why: wordOf(i).word === 'false' ? wordOf(i).is || 'a page says otherwise' : 'no page says so' }] : []));
+  const doubt = wordOf(0).word === 'unsure' ? 'No page was found that settles who scored this and where.' : '';
+  return { ...stay, state: 'waiting', lost: 0, reason: '', said: { ...said, leave: out, doubt, sources: [...new Set(claims.map((_, i) => wordOf(i).url).filter(Boolean))] } };
+}
+
+/** Pure: the texts of a goal without the lines nobody could prove. */
+export function textsKept(goal: Goal, said: J): Pick<Goal, 'fun_fact' | 'bonus'> {
+  const out = new Set(arr(said.leave).map((l) => str(obj(l).about)));
+  return { fun_fact: out.has('fun_fact') ? null : goal.fun_fact ?? null, bonus: out.has('bonus') ? null : goal.bonus ?? null };
+}
+
+/** A row with its goal, as the page reads it. */
+export interface GoalCardRow {
+  id: string; goal_id: string; state: GoalState; clip: string; game: unknown; said: unknown; rounds: number; reason: string; decided_by: string | null; updated_at: Date; job: string | null;
+  scorer: string; match_label: string; year: number; difficulty: string; goal_status: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown;
+}
+export interface GoalCard {
+  id: string; goalId: string; state: GoalState; /** An agent is on it this minute. */ busy: boolean;
+  title: string; scorer: string; match: string; year: number; difficulty: string;
+  clip: string;
+  /** The board at the pace of the game, and the seconds of the clip it shows. */
+  board: DrawnGoal | null;
+  /** 0 to 10, as the one who drew it and the one who checked it put it. */
+  close: { drawn: number | null; checked: number | null };
+  /** What a person should know before deciding. */
+  notes: string[];
+  options: Array<{ text: string; right: boolean }>; funFact: string; bonus: string;
+  /** Lines under the goal that nobody could prove: they are left out when it goes into the game. */
+  leftOut: Array<{ about: string; why: string }>;
+  sources: string[]; rounds: number; reason: string; by: string; at: string;
+}
+const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
+/** Pure: a goal on its way as HQ shows it. */
+export function goalCard(r: GoalCardRow): GoalCard {
+  const said = obj(r.said);
+  const [draw, check] = [obj(said.draw), obj(said.check)];
+  const board = drawnSchema.safeParse(r.game);
+  const bonus = obj(r.bonus);
+  return {
+    id: r.id, goalId: r.goal_id, state: r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
+    board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
+    notes: [str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
+    options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
+    leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
+    rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: r.updated_at.toISOString(),
+  };
+}
+
+/** What an agent or the day's list needs of a goal on its way. */
+export type GoalLine = Pick<GoalCardRow, 'id' | 'goal_id' | 'state' | 'said' | 'reason' | 'rounds' | 'decided_by' | 'updated_at' | 'scorer' | 'match_label' | 'year' | 'difficulty' | 'goal_status' | 'title' | 'options'> & { job_id: string | null };
+/** Pure: the goal as the lists of HQ show it. */
+export const goalItem = (r: Pick<GoalLine, 'goal_id' | 'title' | 'options' | 'difficulty' | 'goal_status' | 'said'>): ShelfItem => ({
+  id: r.goal_id, title: en(r.title), lines: arr(r.options).map(obj).map((o) => ({ text: en(o.text), mark: o.is_correct === true ? 'right' as const : 'wrong' as const })), tags: [r.difficulty].filter(Boolean),
+  missing: [], madeBy: GOAL_MAKER, madeAt: null, live: r.goal_status === 'published', sources: arr(obj(r.said).sources).map(str).filter((u) => /^https?:/.test(u)), note: '',
+});
+export const GOAL_MAKER = 'Goal maker, from the clip';
+const GOAL_OUT: readonly GoalState[] = ['refused', 'no_clip', 'dropped', 'undone'];
+/** Pure: how far a goal came: 0 to 2 for its step, or the one that ended it; 3 when it is through all of them. */
+export function goalPlace(r: Pick<GoalLine, 'state' | 'said'>): number {
+  const said = obj(r.said);
+  const at = GOAL_STEPS.indexOf((GOAL_OUT.includes(r.state) && !said.person ? said.ended : r.state) as GoalStep);
+  return at >= 0 ? at : GOAL_STEPS.length;
+}
+/** Pure: what came of one step of a goal, from where it stands now. `soon`: the answer is in and the server has not read it. */
+export function goalWord(step: GoalStep, r: Pick<GoalLine, 'state' | 'said' | 'job_id'>, job?: string): 'passed' | 'out' | 'clip' | 'again' | 'back' | 'soon' | 'none' {
+  if (job && r.job_id === job) return 'soon';
+  const [at, mine] = [goalPlace(r), GOAL_STEPS.indexOf(step)];
+  if (at !== mine) return at > mine ? 'passed' : 'back';
+  return !GOAL_OUT.includes(r.state) ? 'again' : r.state === 'no_clip' ? 'clip' : obj(r.said).silent ? 'none' : 'out';
+}

@@ -399,6 +399,14 @@ export const dailyTypes = {
     return { settled, live, taken, jobs };
   },
 
+  /** What an agent brought back goes to its next step at once; new drafts wait for the half-hour round. */
+  async moveOn(): Promise<number> {
+    if (!(await rulesNow()).on) return 0;
+    const settled = await dailyTypes.settle();
+    if (settled > 0) { await dailyTypes.publish(); await dailyTypes.give(); }
+    return settled;
+  },
+
   /**
    * Takes published ones out in one step and puts the drafts back as they were. None of them is offered again. Out of the
    * partner games only: those not shared yet stay out of them too (`heldBack`). `note`: what a person has to know after it.

@@ -104,6 +104,17 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect(await line(id)).toBeUndefined();
   });
 
+  it('goes on to its next step between two rounds, and into the game, but no new draft is taken then', async () => {
+    const id = await add(statement());
+    expect(await dailyTypes.moveOn()).toBe(0);
+    expect(await line(id)).toBeUndefined();
+    await dailyTypes.runDue(late());
+    const steps: Step[] = [];
+    for (let i = 0; i < 8; i += 1) { steps.push(...await work()); await dailyTypes.moveOn(); }
+    expect(steps).toEqual(['judge', 'answer', 'facts', 'write', 'read']);
+    expect((await line(id)).state).toBe('published');
+  });
+
   it('takes one of each kind through every step into the game, in twelve languages', async () => {
     const ids: string[] = [];
     for (const d of Object.values(ONE_OF_EACH)) ids.push(await add(d, { category: d.kind === 'career_path' ? CLOSED : OPEN }));

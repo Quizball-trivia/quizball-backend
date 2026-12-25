@@ -10,6 +10,7 @@ import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
+import { GOAL_MAKER } from './harness.goal-boards.rules.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -677,7 +678,7 @@ const spins: ShelfDef = {
 };
 
 const goals: ShelfDef = {
-  title: 'Goals', group: ['state', 'states'], item: ['goal', 'goals'],
+  title: 'Goals', href: '/hq/content?tab=goals', group: ['state', 'states'], item: ['goal', 'goals'],
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT status AS key, CASE status WHEN 'published' THEN 'In the game' WHEN 'draft' THEN 'Drafts, not in the game' ELSE status END AS name, difficulty AS split, count(*) FILTER (WHERE status = 'published')::int AS live,
@@ -685,14 +686,14 @@ const goals: ShelfDef = {
     return groupsOf(rows).sort(byStock);
   },
   items: async (_game, { group, page, ids }) => {
-    const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; total: number }>>`
-      SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, count(*) OVER ()::int AS total FROM goal_choreographies
+    const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; drawn: boolean; total: number }>>`
+      SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = goal_choreographies.id AND b.state = 'live') AS drawn, count(*) OVER ()::int AS total FROM goal_choreographies
        WHERE ${group ? sql`status = ${group}` : sql`true`} ${only(sql`id::text`, ids)} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
         id: r.id, title: en(r.title), lines: [right([r.scorer, r.match_label, r.year].filter(Boolean).join(', '))], tags: [r.difficulty].filter(Boolean), missing: missingIn(r.title),
-        madeBy: 'A person', madeAt: iso(r.created_at), live: r.status === 'published', sources: r.video_url && /^https?:/.test(r.video_url) ? [r.video_url] : [], note: r.status === 'published' ? '' : 'A draft',
+        madeBy: r.drawn ? GOAL_MAKER : 'A person', madeAt: iso(r.created_at), live: r.status === 'published', sources: r.video_url && /^https?:/.test(r.video_url) ? [r.video_url] : [], note: r.status === 'published' ? '' : 'A draft',
       })),
     };
   },

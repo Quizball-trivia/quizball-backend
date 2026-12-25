@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -96,6 +96,15 @@ export const MAKERS: readonly MakerDef[] = [
       { kinds: ['types_facts'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['types_write'], name: 'Translate', agent: 'localizer' },
       { kinds: ['types_read'], name: 'Check languages', agent: 'locale-checker' },
+    ],
+  },
+  {
+    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game.',
+    switches: ['goals.on'],
+    steps: [
+      { kinds: ['goal_draw'], name: 'Draw from the clip', agent: 'goal-analyst' },
+      { kinds: ['goal_check'], name: 'Compare with the clip', agent: 'goal-checker' },
+      { kinds: ['goal_facts'], name: 'Check facts', agent: 'fact-checker' },
     ],
   },
   { key: 'oldline', name: 'Older question loads', run: 'person', store: 'bank', what: 'Questions loaded in bulk before HQ took over.', steps: [] },
@@ -190,7 +199,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
   duels: pool({ maker: 'share', reads: ['own'], when: 'duels.past_days' }, { maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
-  'guess-the-goal': pool({ maker: 'hand', reads: ['pictures'] }),
+  'guess-the-goal': pool({ maker: 'goals', reads: ['pictures', 'pages'], when: 'goals.on' }, { maker: 'hand', reads: ['pictures'], unless: 'goals.on' }),
 };
 
 /** Pure: the routes that reach a game now: one whose switch is off brings it nothing. */

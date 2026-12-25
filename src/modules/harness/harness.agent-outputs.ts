@@ -1,5 +1,6 @@
 import { judge, type Answer, type Asked } from './harness.content-care.js';
 import { draftItem, wordOn, type DraftRow, type Step } from './harness.daily-types.rules.js';
+import { goalItem, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
 import { dayText, issueText, kickoffItem, questionLines, questionTitle, roundItem, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { SAME_AS } from './harness.games.js';
 
@@ -49,6 +50,9 @@ export const WORK: Readonly<Record<string, Work>> = {
   types_facts: { sort: 'check', unit: ['question checked', 'questions checked'], field: 'answered' },
   types_write: { sort: 'translate', unit: ['question translated', 'questions translated'], field: 'answered' },
   types_read: { sort: 'check', unit: ['translation checked', 'translations checked'], field: 'answered' },
+  goal_draw: { sort: 'write', unit: ['goal drawn', 'goals drawn'], field: 'done' },
+  goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
+  goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
   round_localize: { sort: 'translate', unit: ['puzzle translated', 'puzzles translated'] },
   // Not kinds of their own (`workKind`): a make job for a question that exists fixes it, and the Answer Tester's work has two steps.
   rewrite: { sort: 'write', unit: ['question fixed', 'questions fixed'] },
@@ -107,6 +111,9 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'types_facts': return `Checking the facts of ${many('question')} for the Daily Challenges`;
     case 'types_write': return `Translating ${many('question')} for the Daily Challenges`;
     case 'types_read': return `Reading the translations of ${many('question')} for the Daily Challenges`;
+    case 'goal_draw': return 'Drawing a famous goal from its clip';
+    case 'goal_check': return 'Comparing a drawn goal with its clip';
+    case 'goal_facts': return 'Checking who scored a goal, and where';
     case 'answer_hunt': return line === 'check' ? 'Checking the answers a game refused' : `Answering ${many('question')} to see which right answers a game refuses`;
     default: return 'Working';
   }
@@ -153,6 +160,12 @@ const TYPED: Readonly<Record<Step, Record<ReturnType<typeof wordOn>, Said>>> = {
   write: { passed: said('Translated', 'plain'), out: said('Could not be translated', 'bad'), again: said('Some texts are written again', 'warn'), back: said('Written again', 'plain'), ...NOTHING_YET },
   read: { passed: said('Passed', 'good'), out: said('Thrown out', 'bad'), again: said('Corrected, another AI reads it', 'warn'), back: said('Sent back to the translator', 'warn'), ...NOTHING_YET },
 };
+/** What came of each step of the Goal maker. */
+const DRAWN: Readonly<Record<GoalStep, Record<ReturnType<typeof goalWord>, Said>>> = {
+  draw: { passed: said('Drawn', 'good'), out: said('Could not be drawn', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Drawn again', 'plain'), back: said('Drawn again', 'plain'), ...NOTHING_YET },
+  check: { passed: said('Matches the clip', 'good'), out: said('Does not match the clip', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Compared again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
+  facts: { passed: said('Passed', 'good'), out: said('Told wrong', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain'), ...NOTHING_YET },
+};
 const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
 
 const plainItem = (id: string, title: string, lines: string[] = [], tags: string[] = []): ShelfItem =>
@@ -190,9 +203,10 @@ export interface Found {
   readings: Array<{ id: string; answer: unknown }>;
   hunts: Array<{ id: string; answers: unknown; refused: unknown; checked: unknown }>;
   drafts: Array<DraftRow & { job_id: string | null }>;
+  goals: GoalLine[];
   read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
 }
-export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], read: [] };
+export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], read: [] };
 
 export function questionItem(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'> {
   const live = r.stage === 'live' && r.question_id !== null;
@@ -320,6 +334,14 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
         const changes = step === 'facts' && word === 'passed' ? arr(spoke.changes).map(str).filter(Boolean) : [];
         const s = changes.length ? said('Passed after changes', 'good', `Put right: ${changes.join('; ')}`) : TYPED[step][word];
         return out(item, { ...s, why: word === 'out' || word === 'none' ? d.reason : step === 'judge' ? str(obj(spoke.judge).why) : s.why }, 'daily-challenges', shelf);
+      });
+    }
+    case 'goal_draw': case 'goal_check': case 'goal_facts': {
+      const step = job.kind.slice('goal_'.length) as GoalStep;
+      return found.goals.filter((g) => g.id === str(input.board)).map((g) => {
+        const word = goalWord(step, g, job.id);
+        const why = str(obj(obj(g.said)[step]).why);
+        return out(goalItem(g), { ...DRAWN[step][word], why: ['out', 'clip', 'none'].includes(word) ? g.reason : why }, 'guess-the-goal', 'goals');
       });
     }
     case 'answer_hunt': {

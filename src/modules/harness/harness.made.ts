@@ -26,7 +26,8 @@ export interface MadeView {
   /** What is at each step this minute, whatever day it was written. */
   line: Record<StepKey, number>;
   /** The day's questions that went out, by the checker that threw them out. `rule`: by our own program. */
-  out: Array<{ by: 'facts' | 'quality' | 'languages' | 'rule'; n: number }>;
+  /** `person`: a team member threw it out. `rule`: our own code, a repeat or broken. */
+  out: Array<{ by: 'facts' | 'quality' | 'languages' | 'person' | 'rule'; n: number }>;
   /** The last two weeks, newest first. */
   days: Array<{ day: string; n: number; live: number; out: number }>;
   games: Array<{ key: string; name: string; n: number; live: number }>;
@@ -196,7 +197,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
       UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2`,
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
-      SELECT v.kind AS by, count(*)::int AS n FROM harness.items i
+      SELECT CASE WHEN EXISTS (SELECT 1 FROM harness.events e WHERE e.item_id = i.id AND e.type = 'editor' AND e.data ->> 'action' IN ('reject', 'flag')) THEN 'person' ELSE v.kind END AS by, count(*)::int AS n FROM harness.items i
         -- Only what was said of its last checked version: an objection that was answered did not throw it out.
         LEFT JOIN LATERAL (
           SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass'
@@ -212,7 +213,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'ready'), count(*) FILTER (WHERE status = 'dropped') FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${since} GROUP BY 1
       ) d GROUP BY 1 ORDER BY 1 DESC`,
   ], 2);
-  const by = { fact: 'facts', quality: 'quality', locale: 'languages' } as const;
+  const by = { fact: 'facts', quality: 'quality', locale: 'languages', person: 'person' } as const;
   return { line: lineOf(line), out: out.map((o) => ({ by: by[o.by as keyof typeof by] ?? ('rule' as const), n: o.n })).sort((a, b) => b.n - a.n), days: [...days] };
 });
 
@@ -256,7 +257,8 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const found = { bank, round, kickoff, sky };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
-  const gameName = (k: string) => GAMES.find((g) => g.key === k)?.name ?? k;
+  // The bank belongs to several games; it is filed under the oldest of them.
+  const gameName = (k: string) => (k === 'ranked' ? 'Question bank' : GAMES.find((g) => g.key === k)?.name ?? k);
   const key = (game: string) => gameKey(game) ?? game;
   const byGame = new Map<string, { n: number; live: number }>();
   const counts: MadeView['counts'] = { all: 0, moving: 0, live: 0, out: 0, person: 0 };

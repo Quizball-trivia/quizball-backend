@@ -4,6 +4,8 @@ import { logger } from '../../core/logger.js';
 import { db, lockRankSubject } from './rank.db.js';
 import { PLACEMENT_GAMES } from './rank.formula.js';
 import { rankRepo } from './rank.repo.js';
+import { besideTx } from '../../db/beside.js';
+import { karmaService } from '../karma/karma.service.js';
 import { creditRankedCoins, moveRankedDays } from './rank.payout.js';
 import type { GameRatingRow } from './rank.types.js';
 
@@ -81,6 +83,9 @@ export async function claimGuestRankTx(tx: TransactionSql, guestUserId: string, 
       await moveRankedDays(sp, guestUserId, memberUserId);
       const coins = await rankRepo.payGuestCoins(sp, guestUserId, null);
       if (coins) await creditRankedCoins(sp, memberUserId, coins.paid);
+      await besideTx(sp, (inner) => karmaService.claimTx(inner, guestUserId, memberUserId), (error) => {
+        logger.warn({ err: error, guestUserId, memberUserId }, 'Guest karma could not be carried over');
+      });
       return true;
     });
   } catch (error) {

@@ -1,4 +1,6 @@
 import { dressAuctionBots, withSeatCards } from './auction-card-balls.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
+import { isComputerRun } from '../../modules/auction/v2/auction2.rules.js';
 import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
@@ -235,7 +237,7 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   // re-plans the others, and that must not make them start thinking all over again.
   const since = Date.parse(lot.bids[lot.bids.length - 1]?.placedAt ?? lot.startedAt);
   const from = Number.isFinite(since) ? since : now.getTime();
-  await Promise.all(state.seats.filter((seat) => seat.isBot).map(async (seat) => {
+  await Promise.all(state.seats.filter(isComputerRun).map(async (seat) => {
     const decision = decideAuction2Bot(state, seat.seatId, BOT_TIMING);
     if (decision.action === 'wait') return;
     const dueAt = Math.max(now.getTime() + 20, Math.min(from + decision.delayMs, latest));
@@ -1303,6 +1305,9 @@ export async function forfeitAuction2Seat(
     return;
   }
   logger.info({ matchId, userId, seatId: result.seatId, reason }, 'Auction 2.0 seat forfeited');
+  // The table never waits for it: the timers below
+  // belong to this save, and a bid made meanwhile would lose its computer replies to them.
+  const karma = result.saved.rated ? karmaService.leftAuction(matchId, userId, reason === 'quit' ? 'quit' : 'away') : null;
 
   await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);
   try {
@@ -1317,7 +1322,10 @@ export async function forfeitAuction2Seat(
   tellSeatGone(io, matchId, userId, reason === 'quit' ? 'quit' : 'forfeited');
 
   const humansLeft = result.saved.seats.some((seat) => !seat.isBot && !seat.forfeited);
-  if (!humansLeft && !auctionPlaysOn(result.saved)) {
+  const abandoned = !humansLeft && !auctionPlaysOn(result.saved);
+  // Settling now: whether it was a quit has to be noted before.
+  if (abandoned || result.saved.phase === 'finished') await karma;
+  if (abandoned) {
     // Nobody is watching: there is no one to play the league for. The rank still counts who left (before the state goes).
     // Not written: the state stays, the rank layer's reconciler writes it from there.
     if (await finishAuctionRank(result.saved)) await auction2StateStore.delete(matchId).catch((error) => {
@@ -1337,6 +1345,7 @@ export async function forfeitAuction2Seat(
     return;
   }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'forfeit', seatId: result.seatId }));
+  await karma;
 }
 
 export async function handleAuction2Forfeit(io: QuizballServer, socket: QuizballSocket, matchId: string): Promise<void> {

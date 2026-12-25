@@ -365,19 +365,37 @@ describe('auction 2.0: the silent auction', () => {
     expect(state.currentLot!.penalties.map((penalty) => penalty.amount)).toEqual(state.currentLot!.eligibleSeatIds.map(() => 3 * M));
   });
 
-  it('does not wait for a manager who has left, and his number leaves with him', () => {
+  it('at a friendly table does not wait for a manager who has left, and his number leaves with him', () => {
+    // Nobody plays an empty seat on among friends.
+    const lobby = (state: Auction2MatchState): Auction2MatchState => ({ ...state, origin: 'lobby' });
     const { ctx, state: start } = silentTable(7);
-    let state = toSilent(start, ctx);
+    let state = lobby(toSilent(start, ctx));
     const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
     state = applyBid(applyBid(state, a, 40 * M, ctx), b, 12 * M, ctx);
     for (const seatId of rest) state = applyForfeit(state, seatId, ctx);
     if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
     expect(state.currentLot).toMatchObject({ winnerSeatId: a, winningBid: 40 * M });
-    let again = toSilent(silentTable(7).state, silentTable(7).ctx);
+    let again = lobby(toSilent(silentTable(7).state, silentTable(7).ctx));
     const seats = again.currentLot!.eligibleSeatIds;
     again = applyForfeit(applyBid(applyBid(again, seats[0], 40 * M, ctx), seats[1], 12 * M, ctx), seats[0], ctx);
     if (again.phase === 'bidding') again = applyClockExpiry(again, ctx);
     expect(again.currentLot).toMatchObject({ winnerSeatId: seats[1], winningBid: 12 * M });
+  });
+
+  it('elsewhere a bot takes the seat: the number written stands, and one still to come is the bot\'s, even for a manager who was away', () => {
+    const { ctx, state: start } = silentTable(7);
+    let state = toSilent(start, ctx);
+    const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
+    state = applyForfeit(applyBid(state, a, 40 * M, ctx), a, ctx);
+    state = { ...state, seats: state.seats.map((seat) => (seat.seatId === b ? { ...seat, awaySince: ctx.now().toISOString() } : seat)) };
+    state = applyForfeit(state, b, ctx);
+    expect(state.phase).toBe('bidding');
+    expect(state.seats.find((seat) => seat.seatId === b)!.awaySince).toBeUndefined();
+    const decision = decideAuction2Bot(state, b);
+    expect(decision.action).not.toBe('wait');
+    state = decision.action === 'bid' ? applyBid(state, b, decision.amount, ctx) : applyOut(state, b, ctx);
+    for (const seatId of rest) state = applyOut(state, seatId, ctx);
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: a, winningBid: 40 * M });
   });
 
   it('has every bot write once, after the announcement, inside its money and not all the same', () => {

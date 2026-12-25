@@ -351,8 +351,11 @@ export interface Auction2MatchState {
    * are not shown.
    */
   market?: Auction2Market;
-  /** One silent auction in this match (ranked always, a friendly table if its host wants one). `share`: how much of the outfield signings comes first; `lotId`: it has been. */
-  silent?: { share: number; lotId?: string };
+  /**
+   * The silent auctions of this match (ranked always, a friendly table if its host wants them). `plan`: the lines they
+   * were drawn for and how far into each (a share of its signings); `held`: those that have been.
+   */
+  silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

@@ -226,6 +226,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     if (i > 0 && i % 256 === 0) yield;
     ear.add(i, [p.name, p.game].map(normalizeName), [surnameOf(p.name)]);
   }
+  yield* ear.ready();
 
   type Member = ((pid: string) => boolean) | null;
   const isIn = (member: Member, i: number) => member === null || member(players[i].pid);

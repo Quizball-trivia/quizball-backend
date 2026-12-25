@@ -1,3 +1,4 @@
+import { finishIndex } from '../../core/index-build.js';
 import { EAR_TABLES, LATIN_BY_EAR, type EarTable } from './ear-tables.js';
 
 /**
@@ -130,7 +131,7 @@ export interface Heard {
 /** Latin names to be found by a text in another script; holders come in best known first. */
 export class EarIndex {
   private readonly held: Array<Omit<Heard, 'cost'>> = [];
-  /** Per script, built when the first text in it is typed. */
+  /** Per script, built when the first text in it is typed unless `ready` was run. */
   private readonly byLetter = new Map<Ear, Map<string, Array<Omit<Heard, 'cost'>>>>();
 
   constructor(private readonly earOf: (text: string) => Typed | null = (text) => earFor(text) ?? latinEar(text)) {}
@@ -141,16 +142,23 @@ export class EarIndex {
     for (const form of new Set([...whole, ...others])) if (LATIN.test(form)) this.held.push({ form, whole: whole.has(form), i });
   }
 
-  private lettersOf(ear: Ear): Map<string, Array<Omit<Heard, 'cost'>>> {
-    let byLetter = this.byLetter.get(ear);
-    if (byLetter) return byLetter;
-    this.byLetter.set(ear, (byLetter = new Map()));
-    for (const held of this.held) for (const letter of firstSounds(ear, held.form)) {
-      const list = byLetter.get(letter);
-      if (list) list.push(held);
-      else byLetter.set(letter, [held]);
+  private *build(ear: Ear): Generator<void, Map<string, Array<Omit<Heard, 'cost'>>>> {
+    const byLetter = new Map<string, Array<Omit<Heard, 'cost'>>>();
+    for (const [n, held] of this.held.entries()) {
+      if (n % 1_000 === 999) yield;
+      for (const letter of firstSounds(ear, held.form)) {
+        const list = byLetter.get(letter);
+        if (list) list.push(held);
+        else byLetter.set(letter, [held]);
+      }
     }
+    this.byLetter.set(ear, byLetter);
     return byLetter;
+  }
+
+  /** Builds every script in slices, so no text waits for it. */
+  *ready(): Generator<void, void> {
+    if (this.held.length > 0) for (const ear of [...EARS, BY_EAR]) yield* this.build(ear);
   }
 
   /** Whose name the text (without marks or capitals) sounds like, nearest first, then best known; each holder once. */
@@ -158,7 +166,7 @@ export class EarIndex {
     const typed = maybeName(text) ? this.earOf(text) : null;
     if (!typed) return [];
     const found = new Map<number, Heard>();
-    for (const held of this.lettersOf(typed.ear).get(typed.text[0]) ?? []) {
+    for (const held of (this.byLetter.get(typed.ear) ?? finishIndex(this.build(typed.ear))).get(typed.text[0]) ?? []) {
       // No sound is more than a few letters, none makes many.
       if (held.form.length < typed.text.length - 4 || held.form.length > typed.text.length * 2 + 2 || !isIn(held.i)) continue;
       const cost = heardAsName(typed, held.form);

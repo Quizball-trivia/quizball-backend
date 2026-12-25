@@ -1,10 +1,13 @@
+import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { sql } from '../../db/index.js';
 import { compact, normalizeAnswer } from '../name-reader/name-text.js';
+import { createVersionCache } from './footballers.overlay.js';
 
 /**
  * Every way people write a footballer's name, in every language: spellings by ear, habitual misspellings, nicknames. One
  * list for every game, read by the shared reader (name-reader.ts) beside the names the content and the release have. It is
- * content: written by scripts/footballer-spellings-seed.ts, never in code.
+ * content: written by scripts/footballer-spellings-seed.ts, never in code. A man called just what a club is called is left
+ * out of it: his nicknames would be the club's too.
  */
 export interface Spellings {
   version: string;
@@ -15,11 +18,15 @@ export interface Spellings {
 
 const NOBODY: readonly string[] = [];
 
-export function spellingsOf(version: string, rows: Iterable<{ pid: string; spellings: readonly string[] }>): Spellings {
+type Rows = Iterable<{ pid: string; spellings: readonly string[] }>;
+export const spellingsOf = (version: string, rows: Rows): Spellings => finishIndex(buildSpellings(version, rows));
+
+function* buildSpellings(version: string, rows: Rows): Generator<void, Spellings> {
   const byPid = new Map<string, readonly string[]>();
   // Nearly every spelling is one man's, so a single id is kept without a list around it.
   const byKey = new Map<string, string | string[]>();
   for (const { pid, spellings } of rows) {
+    if (byPid.size % 100 === 99) yield;
     byPid.set(pid, spellings);
     for (const spelling of spellings) {
       const key = compact(normalizeAnswer(spelling));
@@ -40,7 +47,8 @@ export function spellingsOf(version: string, rows: Iterable<{ pid: string; spell
 const PAGE = 1_000;
 let held: Spellings | null = null;
 
-async function load(version: string, players: number): Promise<Spellings> {
+async function load(version: string): Promise<Spellings> {
+  const [meta] = await sql<Array<{ players: number }>>`SELECT players FROM footballer_spelling_versions WHERE version = ${version}`;
   const rows: Array<{ pid: string; spellings: string[] }> = [];
   for (let after = ''; ;) {
     const page = await sql<Array<{ pid: string; spellings: string[] }>>`
@@ -49,17 +57,21 @@ async function load(version: string, players: number): Promise<Spellings> {
     if (page.length < PAGE) break;
     after = page[page.length - 1].pid;
   }
-  if (rows.length !== players) throw new Error('footballer_spellings_incomplete');
-  return spellingsOf(version, rows);
+  if (rows.length !== meta?.players) throw new Error('footballer_spellings_incomplete');
+  return loadIndex(buildSpellings(version, rows));
 }
+const cache = createVersionCache(load, 1);
+let reads = 0;
 
 /** The active list, read again only when another version is active; null when there is none (or no table yet). */
 export async function activeSpellings(): Promise<Spellings | null> {
+  const read = ++reads;
   try {
-    const [active] = await sql<Array<{ version: string; players: number }>>`SELECT version, players FROM footballer_spelling_versions WHERE active LIMIT 1`;
-    if (!active) held = null;
-    else if (held?.version !== active.version) held = await load(active.version, active.players);
-    return held;
+    const [active] = await sql<Array<{ version: string }>>`SELECT version FROM footballer_spelling_versions WHERE active LIMIT 1`;
+    const list = active ? await cache.get(active.version) : null;
+    // A slow older read never brings back a list that was switched off since.
+    if (read === reads) held = list;
+    return list;
   } catch (error) {
     if ((error as { code?: string }).code === '42P01') return null;
     throw error;

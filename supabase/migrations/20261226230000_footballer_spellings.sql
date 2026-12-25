@@ -54,3 +54,5 @@ ALTER TABLE public.footballer_spelling_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.footballer_spellings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.footballer_spelling_versions, public.footballer_spellings FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.footballer_spelling_versions, public.footballer_spellings TO service_role;
+-- The row triggers do not see a TRUNCATE.
+REVOKE TRUNCATE ON public.footballer_spelling_versions, public.footballer_spellings FROM service_role;

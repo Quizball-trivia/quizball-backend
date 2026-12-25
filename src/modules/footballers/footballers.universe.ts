@@ -5,9 +5,9 @@ import {
   surnameOf, surnameOfCyrillic, surnameOfGreek, TYPO_MIN_LENGTH, withinOneEdit,
 } from './footballers.text.js';
 import { farApart, lettersOf, NAME_RULES, nameList, readName, slipsFrom, withoutFirstNames, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { EarIndex, type Heard } from '../name-reader/georgian-ear.js';
-import { compact } from '../name-reader/name-text.js';
-import type { FootballerNames } from './footballers.names.js';
+import { EarIndex, type Heard } from '../name-reader/name-ear.js';
+import { boundedTypoDistance, compact, normalizeAnswer } from '../name-reader/name-text.js';
+import { scriptOf, type FootballerNames } from './footballers.names.js';
 
 /**
  * The build of the names' own indexes (what `normalizeName` makes of a name, what a release's snapshot holds): a release
@@ -61,12 +61,15 @@ export interface Universe {
   surnamed(text: string): readonly string[];
   /** The footballers people have heard of (NAME_RULES.heardOf) a slip away from this text, nearest first (distance 0: only the spaces differ), then best known. */
   near(text: string): readonly NearName[];
-  /** The well-known footballers whose Latin name a Georgian text sounds like, nearest first, then best known. */
+  /** The footballers people have heard of with a name at most `limit` letters away from this text, whatever its first letter. */
+  rivals(text: string, limit: number): readonly Rival[];
+  /** The well-known footballers whose Latin name a text sounds like, nearest first, then best known. */
   heard(text: string): readonly HeardName[];
   /** The well-known footballers whose first name is this word, best known first. */
   firstNamed(word: string): readonly string[];
 }
 export interface HeardName extends Omit<Heard, 'i'> { pid: string }
+export type Rival = Pick<NearName, 'pid' | 'distance' | 'form'>;
 export interface NearName {
   pid: string;
   distance: number;
@@ -82,7 +85,7 @@ export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
 /** One view of the index as the reader takes it. */
 const namesOf = (universe: Universe): FootballerNames => ({
-  holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
+  holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
 interface Alphabet {
@@ -193,6 +196,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
 
   // Footballers people have heard of: every spelling without spaces, by first letter and length. Well-known ones: their first names.
   const heardOf = new Map<string, Array<{ form: string; words: string; letters: number; i: number }>>();
+  const byLength = new Map<number, Array<{ form: string; letters: number; i: number }>>();
   const firstNames = new NameHolders();
   for (const [i, p] of players.entries()) {
     if (p.fame < NAME_RULES.heardOf) break;
@@ -209,10 +213,13 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       const held = { form, words, letters: lettersOf(form), i };
       if (bucket) bucket.push(held);
       else heardOf.set(id, [held]);
+      const same = byLength.get(form.length);
+      if (same) same.push(held);
+      else byLength.set(form.length, [held]);
     }
   }
 
-  // Well-known footballers' Latin names, for a Georgian text.
+  // Well-known footballers' Latin names, for a text in another script.
   const ear = new EarIndex();
   if (alphabet === LATIN) for (const [i, p] of players.entries()) {
     if (p.fame < NAME_RULES.wellKnown) break;
@@ -256,8 +263,22 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     return [...found].sort(([a, x], [b, y]) => x.distance - y.distance || a - b).map(([i, slips]) => ({ pid: pidOf(i), ...slips }));
   };
 
+  const rivalsIn = (text: string, limit: number, member: Member): Rival[] => {
+    const key = compact(normalizeName(text));
+    const letters = lettersOf(key);
+    const found = new Map<number, Rival>();
+    for (let length = key.length - limit; length <= key.length + limit; length += 1) {
+      for (const { form, letters: held, i } of byLength.get(length) ?? []) {
+        if (farApart(letters, held, limit * 2)) continue;
+        const distance = boundedTypoDistance(key, form, limit);
+        if (distance <= limit && distance < (found.get(i)?.distance ?? Infinity) && isIn(member, i)) found.set(i, { pid: pidOf(i), distance, form });
+      }
+    }
+    return [...found.values()];
+  };
+
   const heardIn = (text: string, member: Member): HeardName[] =>
-    ear.hear(normalizeName(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
+    ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
   const understoodIn = (text: string, member: Member): string[] => {
     const key = normalizeName(text);
@@ -268,7 +289,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       .map((list) => list?.filter((i) => isIn(member, i))).find((list) => list?.length);
     if (holders) return holders.map(pidOf);
     const heard = heardIn(text, member);
-    const just = heard.filter((man) => man.whole && man.cost === 0);
+    const just = heard.filter((man) => man.whole && man.cost === 0 && scriptOf(text) !== 'latin');
     if (just.length > 0) return just.map((man) => man.pid);
     if (words.length === 1 && firstNames.get(key)) return [];
     // Read against every footballer, a short text or a far slip is too many people: only a household name is meant, and
@@ -281,7 +302,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const nearest = near.filter((man) => man.distance === near[0].distance);
     const found = new Set([...nearest.map((man) => man.pid), ...(near[0]?.distance === 0 ? [] : resolveIn(text, member))].map((pid) => indexOf.get(pid)!));
     // Nobody is spelt so: whoever it sounds like.
-    if (found.size === 0) return heard.filter((man) => man.cost === heard[0].cost).map((man) => man.pid);
+    if (found.size === 0) return heard.filter((man) => man.cost === heard[0].cost && (scriptOf(text) !== 'latin' || man.form.length >= NAME_RULES.minForm)).map((man) => man.pid);
     return [...found].sort((a, b) => a - b).map(pidOf);
   };
 
@@ -323,6 +344,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
         return [exact, surnames, otherSurnames].flatMap((held) => held.get(key) ?? []).filter((i) => isIn(member, i)).map(pidOf);
       },
       near: (text) => nearIn(text, member),
+      rivals: (text, limit) => rivalsIn(text, limit, member),
       heard: (text) => heardIn(text, member),
       firstNamed: (word) => (firstNames.get(normalizeName(word)) ?? []).filter((i) => isIn(member, i)).map(pidOf),
     };

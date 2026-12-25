@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import { namesFootballer } from '../../src/modules/name-reader/accepted-answer.js';
+import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { footballerNamesOf } from '../../src/modules/footballers/footballers.names.js';
+import { spellingsOf } from '../../src/modules/footballers/footballers.spellings.js';
+import { buildArabicIndex, buildGreekIndex, buildRussianIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { matchAnswerV2 } from '../../src/realtime/possession-answer-matching.js';
+import { fuzzyMatchesAnswer } from '../../src/modules/daily-challenges/verified/answer-matching.js';
+import { installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
+import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+
+// Invented names only (the repository is public).
+const man = (pid: string, name: string, fame: number, aliases: string[] = []): UniversePlayer => ({ pid, name, game: name.split(' ').at(-1)!, fame, aliases });
+const MEN = [
+  man('kvern', 'Zoltik Kvernatskel', 90), man('schmar', 'Bastor Schmarveiger', 80), man('jorvin', 'Jubo Jorvingham', 85),
+  man('quell', 'Oleg Quellbrook', 70), man('quellb', 'Pim Quellbrock', 45), man('varnik', 'Tomas Varnik', 80), man('varnak', 'Olo Varnak', 60),
+  man('teddo', 'Teddo', 90), man('teddok', 'Teddok Olm', 40), man('dule', 'Bako Dule', 60), man('nobody', 'Kverna Tskeli', 3),
+  man('moss', 'Arlan Moss', 50), man('moss2', 'Teo Moss', 30), man('vollen', 'Rud Vollen', 40), man('fullen', 'Rik Fullen', 60),
+];
+const UNIVERSE = buildUniverse('shared', MEN);
+const RUSSIAN = buildRussianIndex('ru-1', [man('varnik', 'Томас Варник', 80), man('varnak', 'Оло Варнак', 60)]);
+const GREEK = buildGreekIndex('el-1', [man('varnik', 'Τόμας Βάρνικ', 80)]);
+const ARABIC = buildArabicIndex('ar-1', [man('varnik', 'توماس فارنيك', 80)]);
+const LIST = spellingsOf('sp-1', [
+  { pid: 'kvern', spellings: ['zoltinho', 'კვერნა', 'кверна', 'kvernadona'] },
+  { pid: 'varnik', spellings: ['the varnish', 'varnoush'] },
+  { pid: 'dule', spellings: ['dulinho'] }, { pid: 'moss', spellings: ['dulinho'] },
+]);
+const NAMES = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: LIST });
+const PLAIN = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC });
+const answer = (pid: string): string[] => { const name = UNIVERSE.player(pid)!.name; return [...new Set([name, name.split(' ').at(-1)!])]; };
+const right = (text: string, pid: string, names = NAMES): boolean => namesFootballer(text, answer(pid), names);
+
+describe('one footballer’s accepted names, read with every footballer’s', () => {
+  it('a name typed by ear is his, in every alphabet', () => {
+    for (const text of ['kvernackel', 'kvernatskeli', 'კვერნაცკელ', 'კვერნაცკელი', 'квернацкель', 'κβερνατσκελ', 'كفيرناتسكيل']) expect(right(text, 'kvern'), text).toBe(true);
+    for (const text of ['shmarvaiger', 'შმარვაიგერი', 'шмарвайгер']) expect(right(text, 'schmar'), text).toBe(true);
+    for (const text of ['jorvingem', 'ჯორვინგემი', 'джорвингем']) expect(right(text, 'jorvin'), text).toBe(true);
+  });
+
+  it('a badly misspelt long name is his while nobody else known is as near', () => {
+    for (const text of ['Kverntaskl', 'Schmarvegier', 'Jorwinghan', 'Zoltik Kvernatzkl']) expect(right(text, 'kvern') || right(text, 'schmar') || right(text, 'jorvin'), text).toBe(true);
+    for (const text of ['Quelbrock', 'Quellbroc']) expect(right(text, 'quell'), text).toBe(false);
+    for (const text of ['Kvelbo', 'Smarge', 'Jorah']) for (const pid of ['kvern', 'schmar', 'jorvin']) expect(right(text, pid), text).toBe(false);
+  });
+
+  it('a title, a digit under the finger, the surname first and misspelt, his country beside it', () => {
+    for (const text of ['sir Tomas Varnik', 'сэр Варник', 'Varnik7', 'Vamrik Tomas', 'Varnik Spain']) expect(right(text, 'varnik'), text).toBe(true);
+    expect(right('Varnik Olo', 'varnik')).toBe(false);
+  });
+
+  it('another known man’s name is never his, however it is typed', () => {
+    for (const text of ['Varnak', 'Olo Varnak', 'Варнак', 'ვარნაკ', 'olovarnak']) expect(right(text, 'varnik'), text).toBe(false);
+    expect(right('Vollen', 'fullen')).toBe(false);
+    expect(right('Quellbrock', 'quell')).toBe(false);
+  });
+
+  it('a one-word name does not take a longer man’s, nor a surname his namesake’s first name', () => {
+    expect(right('Tedo', 'teddo')).toBe(true);
+    for (const text of ['Teddok', 'Teddok Olm']) expect(right(text, 'teddo'), text).toBe(false);
+    expect(right('Moss', 'moss')).toBe(true);
+    expect(right('Teo Moss', 'moss')).toBe(false);
+  });
+
+  it('is nobody for an answer that is no footballer, a text that is empty or while the names are loading', () => {
+    expect(namesFootballer('varnic rovers', ['Varnik Rovers'], NAMES)).toBe(false);
+    for (const text of ['', ' ', '?', '7']) expect(right(text, 'varnik'), text).toBe(false);
+    expect(namesFootballer('Varnyk', answer('varnik'), null)).toBe(false);
+    expect(namesFootballer('Varnyk', answer('varnik'), { ...NAMES, pending: () => true })).toBe(false);
+  });
+});
+
+describe('the spelling list', () => {
+  it('a listed nickname or habitual misspelling is his in any game, spaces and accents ignored', () => {
+    for (const text of ['zoltinho', 'Zoltinhó', 'კვერნა', 'Кверна', 'kverna dona']) {
+      expect(right(text, 'kvern', PLAIN), `${text} without the list`).toBe(false);
+      expect(right(text, 'kvern'), text).toBe(true);
+    }
+  });
+
+  it('a slip in a listed spelling opens the same', () => {
+    expect(right('varnouch', 'varnik')).toBe(true);
+    expect(right('zoltinno', 'kvern')).toBe(true);
+    expect(right('moltinho', 'kvern')).toBe(false);
+  });
+
+  it('a spelling of two men names either where only one is an answer, and both where both are', () => {
+    expect(right('dulinho', 'dule')).toBe(true);
+    expect(right('dulinho', 'moss')).toBe(true);
+    const both = nameList(['dule', 'moss'].map((pid) => ({ names: [UNIVERSE.player(pid)!.name], pid })), { people: true });
+    expect(readName(both, 'dulinho', NAMES)).toMatchObject({ kind: 'several', indexes: [0, 1] });
+  });
+
+  it('never gives away a household name that was listed for somebody else by mistake', () => {
+    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak'] }]) });
+    for (const text of ['olo varnak', 'olovarnak', 'varnak']) expect(right(text, 'varnik', wrong), text).toBe(false);
+  });
+});
+
+describe('the games read with it', () => {
+  const texts: Array<[string, boolean]> = [['კვერნაცკელი', true], ['Kverntaskl', true], ['zoltinho', true], ['Varnak', false], ['Kvelbo', false]];
+
+  it('Quiz Match and the daily games take what their own rules refuse, and say so', () => {
+    for (const [text, taken] of texts) {
+      expect(fuzzyMatchesAnswer(text, answer('kvern'), { names: NAMES }), text).toBe(taken);
+      expect(matchAnswerV2(text, answer('kvern'), NAMES) !== null, text).toBe(taken);
+    }
+    expect(matchAnswerV2('კვერნაცკელი', answer('kvern'), null)).toBeNull();
+    expect(matchAnswerV2('კვერნაცკელი', answer('kvern'), NAMES)?.kind).toBe('reader');
+    expect(matchAnswerV2('Kvernatskel', answer('kvern'), NAMES)?.kind).not.toBe('reader');
+  });
+
+  it('Sky Shot takes them for the listed man, and never on a list that is not of people', () => {
+    installFootballerNames(NAMES);
+    try {
+      const answers = ['varnak', 'kvern'].map((pid) => ({ name: { en: UNIVERSE.player(pid)!.name }, alt: [], tier: 1 }));
+      const people = buildMatcher(answers as never, true);
+      for (const [text, taken] of texts) if (text !== 'Varnak') expect(people.find(text), text).toBe(taken ? 1 : null);
+      expect(people.find('Varnak')).toBe(0);
+      expect(buildMatcher(answers as never, false).find('zoltinho')).toBeNull();
+    } finally { installFootballerNames(null); }
+  });
+});

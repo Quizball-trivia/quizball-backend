@@ -620,7 +620,7 @@ function readAsWellKnown(input: FootballGridAnswerInput, read: FootballGridResol
 
   // The well-known men right for the square it is near, by the name the release has for them: a nickname two men share links nobody.
   const pidOf = new Map<string, string>();
-  for (const { pid } of [...names.heard?.(text) ?? [], ...names.near?.(text) ?? []]) {
+  for (const pid of [...names.spelled?.(text) ?? [], ...(names.heard?.(text) ?? []).map((man) => man.pid), ...(names.near?.(text) ?? []).map((man) => man.pid)]) {
     const key = keyOf(names.player(pid)?.name ?? '');
     for (const { playerId } of key ? universe.holders(key) : []) {
       if (valid.has(playerId) && known(playerId) > LITTLE_KNOWN && !pidOf.has(playerId)) pidOf.set(playerId, pid);

@@ -60,6 +60,7 @@ import type {
 import { buildFifaFaceUrl } from './fifa-face-url.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
+import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
 import { resolvePassChainPlayer, type PassChainStep } from './pass-chain.resolve.js';
@@ -227,6 +228,9 @@ function pickRandom<T>(items: T[], count: number): T[] {
 
 const RECENTLY_SERVED_WINDOW_DAYS = 14;
 
+/** Rows read for one set when a country has levels: enough to find a small category in, few enough to stay quick. */
+const LEVELED_SAMPLE_MAX = 160;
+
 // Owner decision 2026-09-05: a Football Logic round is 60% easy, 20% medium,
 // 20% hard (3-1-1 at five questions); rounding leftovers go to easy.
 function footballLogicDifficultyQuota(count: number): Record<string, number> {
@@ -242,6 +246,25 @@ function answerKeysOf(value: Json | null | undefined): string[] {
     .filter((key): key is string => key !== null);
 }
 
+/** What HQ set to "never" for the player's country is left out while enough else remains. */
+function withoutNever<T>(items: T[], count: number, weightOf: (item: T) => number): T[] {
+  const others = items.filter((item) => weightOf(item) > 0);
+  return others.length >= count ? others : items;
+}
+
+interface PickOptions<T> {
+  idOf: (item: T) => string;
+  recentlyServedIds?: Set<string>;
+  recentlyServedAnswerKeys?: Set<string>;
+  answerKeysOf?: (item: T) => string[];
+  // Per-difficulty quota (e.g. 4 easy / 3 medium / 3 hard). Soft: when a
+  // tier runs dry the remaining slots are filled from whatever is left.
+  difficultyQuota?: Record<string, number>;
+  difficultyOf?: (item: T) => string;
+  /** How likely each item is for this player's country; left out: all the same. */
+  weightOf?: (item: T) => number;
+}
+
 // Random pick that (a) prefers questions the user hasn't been served recently —
 // by question id AND by answer, so "Zidane again under a different question id"
 // counts as seen — and (b) avoids serving two questions with the same answer in
@@ -250,18 +273,10 @@ function answerKeysOf(value: Json | null | undefined): string[] {
 function pickChallengeQuestions<T>(
   items: T[],
   count: number,
-  options: {
-    idOf: (item: T) => string;
-    recentlyServedIds?: Set<string>;
-    recentlyServedAnswerKeys?: Set<string>;
-    answerKeysOf?: (item: T) => string[];
-    // Per-difficulty quota (e.g. 4 easy / 3 medium / 3 hard). Soft: when a
-    // tier runs dry the remaining slots are filled from whatever is left.
-    difficultyQuota?: Record<string, number>;
-    difficultyOf?: (item: T) => string;
-  }
+  options: PickOptions<T>
 ): T[] {
-  const shuffled = shuffle(items);
+  const { weightOf } = options;
+  const shuffled = weightOf ? weightedOrder(withoutNever(items, count, weightOf), weightOf, Math.random) : shuffle(items);
   // tier 0: fresh question, fresh answer; tier 1: fresh question, recently
   // served answer; tier 2: recently served question. A candidate matches on
   // ANY of its locale keys, so differing locale coverage between history and
@@ -1082,7 +1097,21 @@ async function getContentAvailabilityDetails<TType extends QuestionPayloadType>(
   };
 }
 
+/** Everybody gets the same cards of the day in these: nothing in them is drawn for one player. */
+const SAME_FOR_ALL: ReadonlySet<DailyChallengeType> = new Set(['statSniper', 'fifaCards', 'cardDetective']);
+
 export const dailyChallengesService = {
+  /** The question types a member's own set is drawn from, where there is more than one category to draw from (no ids: all of them). */
+  async drawnQuestionTypes(): Promise<Array<{ type: QuestionType; categoryIds: string[] }>> {
+    const configs = await dailyChallengesRepo.listConfigs(true);
+    return configs.flatMap((row) => {
+      const type = SAME_FOR_ALL.has(row.challenge_type) ? null : getQuestionTypeForChallenge(row.challenge_type);
+      const ids = (row.settings as { categoryIds?: unknown } | null)?.categoryIds;
+      const categoryIds = Array.isArray(ids) ? ids.map(String) : [];
+      return type && categoryIds.length !== 1 ? [{ type, categoryIds }] : [];
+    });
+  },
+
   async listActiveChallenges(userId: string, locale?: string) {
     const day = getDailyChallengeDay();
     const [configs, completions] = await Promise.all([
@@ -1354,9 +1383,18 @@ export const dailyChallengesService = {
 
     // Seeded sets never consult player history. For the remaining games the
     // history read can overlap loading settings and the first questions.
-    const history = options.guest || challengeType === 'statSniper' || challengeType === 'fifaCards' || challengeType === 'cardDetective'
-      ? Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>() })
-      : loadRecentlyServed(userId);
+    const ownSet = !options.guest && !SAME_FOR_ALL.has(challengeType);
+    const history = ownSet
+      ? loadRecentlyServed(userId)
+      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>() });
+    // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
+    const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
+    const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
+    // A wider sample, or a small category that is wanted more would seldom be in it at all.
+    const sample: typeof listTypedQuestionRows = (categoryIds, type, wanted) => listTypedQuestionRows(categoryIds, type,
+      levelOf && wanted?.limit ? { ...wanted, limit: Math.max(wanted.limit, Math.min(wanted.limit * 4, LEVELED_SAMPLE_MAX)) } : wanted);
+    const pick = <T extends { row: QuestionContentRow }>(items: T[], count: number, wanted: PickOptions<T>) =>
+      pickChallengeQuestions(items, count, levelOf ? { ...wanted, weightOf: levelOf } : wanted);
     const markQuestionsServed = options.guest
       ? async () => undefined
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
@@ -1375,7 +1413,7 @@ export const dailyChallengesService = {
       // a belt-and-braces guard for cached rows.
       // A wider sample than the other dailies: the difficulty curve below needs
       // enough medium and hard rows to draw from, not just the easy majority.
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'mcq_single',
         { limit: settings.questionCount * 8, excludeImagePayloads: true }
@@ -1389,7 +1427,7 @@ export const dailyChallengesService = {
       // A deliberate difficulty curve: a mix of tiers, played easy → hard, so the
       // run opens with a warm-up and the bank is tested hardest at the end.
       const selected = orderByDifficultyAscending(
-        pickChallengeQuestions(
+        pick(
           ensureEnough(validQuestions, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
           settings.questionCount,
           {
@@ -1428,16 +1466,17 @@ export const dailyChallengesService = {
       const settings = trueFalseSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'true_false',
         { limit: settings.questionCount * 5 }
       );
       // Only a shortage needs the cross-category counts and full bank scan.
-      const trueFalsePool = validRows.length >= settings.questionCount ? validRows : ensureEnough(
+      const enough = validRows.length >= settings.questionCount ? validRows : ensureEnough(
         validRows, settings.questionCount, challengeType,
         await getContentAvailabilityDetails(settings.categoryIds, 'true_false', validRows),
       );
+      const trueFalsePool = levelOf ? withoutNever(enough, settings.questionCount, levelOf) : enough;
       const recentlyServed = await history;
       // Never an all-true (or all-false) set: always pressing one side must not clear the round.
       const answerOf = ({ payload }: (typeof trueFalsePool)[number]) => payload.options[0].is_correct;
@@ -1449,7 +1488,7 @@ export const dailyChallengesService = {
         rankOf: ({ row }: (typeof trueFalsePool)[number]) => (recentlyServed.ids.has(row.id) ? 1 : 0),
       };
       let trueFalseSet = rebalanceBinaryAnswers(
-        pickChallengeQuestions(
+        pick(
           trueFalsePool,
           settings.questionCount,
           { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
@@ -1463,15 +1502,16 @@ export const dailyChallengesService = {
         (answer) => trueFalseSet.filter((item) => answerOf(item) === answer).length < minEach
       );
       if (missingAnswer !== undefined) {
-        const extraRows = await listTypedQuestionRows(
+        const extraRows = await sample(
           settings.categoryIds,
           'true_false',
           { limit: settings.questionCount * 5, firstOptionCorrect: missingAnswer }
         );
         const poolIds = new Set(trueFalsePool.map(({ row }) => row.id));
+        const extra = extraRows.filter(({ row }) => !poolIds.has(row.id));
         trueFalseSet = rebalanceBinaryAnswers(
           trueFalseSet,
-          [...trueFalsePool, ...extraRows.filter(({ row }) => !poolIds.has(row.id))],
+          [...trueFalsePool, ...(levelOf ? withoutNever(extra, minEach, levelOf) : extra)],
           rebalanceOptions
         );
       }
@@ -1499,12 +1539,12 @@ export const dailyChallengesService = {
     if (challengeType === 'missingXi') {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
-      const validRows = (await listTypedQuestionRows(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
+      const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
         // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
         .filter(({ payload }) => Boolean(payload.verified));
       markGameplay('poolLoaded');
       const recentlyServed = await history;
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRows, settings.squadCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.squadCount,
         {
@@ -1565,12 +1605,12 @@ export const dailyChallengesService = {
       const personalBestPromise = options.guest ? Promise.resolve(undefined) : loadPersonalBest(userId, challengeType, day);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'countdown_list',
         { limit: settings.roundCount * 5 }
       );
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRows, settings.roundCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.roundCount,
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
@@ -1602,14 +1642,14 @@ export const dailyChallengesService = {
       const settings = cluesSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'clue_chain',
         // 20x: the pool holds many questions per player, so a 5x random sample
         // can be crowded by duplicated answers before tiering ever runs
         { limit: settings.questionCount * 20 }
       );
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRows, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.questionCount,
         {
@@ -1645,13 +1685,13 @@ export const dailyChallengesService = {
       const settings = putInOrderSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'put_in_order',
         { limit: settings.roundCount * 5 }
       );
       const validRounds = validRows.filter(({ payload }) => payload.items.length >= settings.itemsPerRound);
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRounds, settings.roundCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.roundCount,
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
@@ -1687,13 +1727,13 @@ export const dailyChallengesService = {
       const settings = imposterSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'imposter_multi_select',
         { limit: settings.questionCount * 5 }
       );
       const validQuestions = validRows.filter(({ row }) => getOptionalQuestionPrompt(row, locale) !== null);
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validQuestions, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.questionCount,
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
@@ -1724,12 +1764,12 @@ export const dailyChallengesService = {
       const settings = careerPathSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'career_path',
         { limit: settings.questionCount * 20 }
       );
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRows, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.questionCount,
         {
@@ -1768,12 +1808,12 @@ export const dailyChallengesService = {
       const settings = highLowSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-      const validRows = await listTypedQuestionRows(
+      const validRows = await sample(
         settings.categoryIds,
         'high_low',
         { limit: settings.roundCount * 5 }
       );
-      const selected = pickChallengeQuestions(
+      const selected = pick(
         ensureEnough(validRows, settings.roundCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.roundCount,
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
@@ -1840,8 +1880,8 @@ export const dailyChallengesService = {
     if (challengeType === 'passChain') {
       const settings = passChainSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
-      const validRows = await listTypedQuestionRows(settings.categoryIds, 'pass_chain', { limit: settings.puzzleCount * 20 });
-      const selected = pickChallengeQuestions(
+      const validRows = await sample(settings.categoryIds, 'pass_chain', { limit: settings.puzzleCount * 20 });
+      const selected = pick(
         ensureEnough(validRows, settings.puzzleCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.puzzleCount,
         {
@@ -1960,12 +2000,12 @@ export const dailyChallengesService = {
     const settings = footballLogicSettingsSchema.parse(config.settings);
     await ensureActiveCategories(config.challenge_type, settings.categoryIds);
 
-    const validRows = await listTypedQuestionRows(
+    const validRows = await sample(
       settings.categoryIds,
       'football_logic',
       { limit: settings.questionCount * 20 }
     );
-    const selected = pickChallengeQuestions(
+    const selected = pick(
       ensureEnough(validRows, settings.questionCount, challengeType, { categoryIds: settings.categoryIds }),
       settings.questionCount,
       {

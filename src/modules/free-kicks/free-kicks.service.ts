@@ -26,6 +26,7 @@ import { BASE_ANSWER_MS, answerTimeMsForQuestion, questionWindowMs } from './fre
 import type { DealtQuestionSnapshot, FreeKicksRoundRow } from './free-kicks.types.js';
 import { AppError, BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { marketMixService } from '../markets/index.js';
 import { createLiveStats, type LiveStats } from '../synthetic-bots/live-stats.js';
 import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import type { I18nField } from '../../db/types.js';
@@ -289,8 +290,8 @@ async function resolveExpiredQuestionForUser(userId: string): Promise<void> {
  * question arrives in the same response as the transition that earned it.
  */
 async function dealQuestionIntoRound(tx: TransactionSql, row: FreeKicksRoundRow): Promise<FreeKicksRoundRow> {
-  const recent = await freeKicksRepo.getRecentQuestionIds(row.user_id);
-  const candidates = await freeKicksRepo.pickQuestionCandidates(recent);
+  const [recent, mix] = await Promise.all([freeKicksRepo.getRecentQuestionIds(row.user_id), marketMixService.forMatch('free_kicks', [row.user_id])]);
+  const candidates = await freeKicksRepo.pickQuestionCandidates(recent, row.user_id, mix.leveled.map((id) => [id, mix.category(id)] as const));
   let picked: { id: string; prompt: I18nField; options: McqOptionShape[] } | null = null;
   for (const candidate of candidates) {
     const options = parseMcqOptions(candidate.payload);

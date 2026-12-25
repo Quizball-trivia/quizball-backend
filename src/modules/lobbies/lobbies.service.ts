@@ -18,7 +18,7 @@ import {
 import { buildRecentExclusionSet, type RecentCategoryEntry } from './recent-category-filter.js';
 import { lobbyCapacityForGameMode } from './lobby-capacity.js';
 import { MIN_QUESTIONS_PER_CATEGORY } from './lobbies.constants.js';
-import { canOffer, marketsService, pickForMarkets } from '../markets/index.js';
+import { canOffer, marketMixService, marketsService, pickForMarkets } from '../markets/index.js';
 
 export { MIN_QUESTIONS_PER_CATEGORY } from './lobbies.constants.js';
 
@@ -134,6 +134,12 @@ async function getRankedCategories(): Promise<PoolCategoryRow[]> {
   return rows;
 }
 
+/** The old quiz games share their levels in HQ (market_mix, game `quiz`). */
+async function drawFor(rows: readonly PoolCategoryRow[], count: number, markets: Array<string | null>): Promise<PoolCategoryRow[]> {
+  const levelOf = await marketMixService.forMarkets('quiz', markets);
+  return pickForMarkets(rows, count, markets, getRandom, (row) => levelOf(row.id));
+}
+
 /** Invalidate the category cache (e.g., after question import). */
 export function invalidateCategoryCache(): void {
   categoryCacheGeneration++;
@@ -203,8 +209,8 @@ export const lobbiesService = {
    * Every random selector below takes the match's players (`userIds`): a
    * category that is only for one market is offered only when every real
    * player is in it, and a player's home-market categories are drawn more
-   * often (see modules/markets). Without players, only content for all
-   * markets is drawn.
+   * often (see modules/markets), as is what HQ set for the player's market.
+   * Without players, only content for all markets is drawn.
    */
   async selectRandomCategories(
     count: number,
@@ -216,7 +222,7 @@ export const lobbiesService = {
       getValidCategories(minQuestions, pool),
       marketsService.forPlayers(userIds),
     ]);
-    return pickForMarkets(allValid, count, markets, getRandom).map(toDraftCategory);
+    return (await drawFor(allValid, count, markets)).map(toDraftCategory);
   },
 
   /**
@@ -251,12 +257,12 @@ export const lobbiesService = {
     ]);
     const excludeSet = new Set(excludeCategoryIds);
     const filtered = allValid.filter((row) => !excludeSet.has(row.id));
-    return pickForMarkets(filtered, count, markets, getRandom).map(toDraftCategory);
+    return (await drawFor(filtered, count, markets)).map(toDraftCategory);
   },
 
   async selectRandomRankedCategories(count: number, userIds: string[] = []): Promise<DraftCategory[]> {
     const [allRanked, markets] = await Promise.all([getRankedCategories(), marketsService.forPlayers(userIds)]);
-    return pickForMarkets(allRanked, count, markets, getRandom).map(toDraftCategory);
+    return (await drawFor(allRanked, count, markets)).map(toDraftCategory);
   },
 
   /**
@@ -318,7 +324,7 @@ export const lobbiesService = {
     const fresh = pool.filter((row) => !exclusion.has(row.id));
 
     return {
-      categories: pickForMarkets(fresh, count, markets, getRandom).map(toDraftCategory),
+      categories: (await drawFor(fresh, count, markets)).map(toDraftCategory),
       recentFilterApplied: exclusion.size > 0,
     };
   },
@@ -331,7 +337,17 @@ export const lobbiesService = {
     const [allRanked, markets] = await Promise.all([getRankedCategories(), marketsService.forPlayers(userIds)]);
     const excludeSet = new Set(excludeCategoryIds);
     const filtered = allRanked.filter((row) => !excludeSet.has(row.id));
-    return pickForMarkets(filtered, count, markets, getRandom).map(toDraftCategory);
+    return (await drawFor(filtered, count, markets)).map(toDraftCategory);
+  },
+
+  /** Every category the old quiz games can offer somebody by themselves. */
+  async listOfferedCategoryIds(): Promise<string[]> {
+    const pools = await Promise.all([
+      getRankedCategories(),
+      getValidCategories(MIN_QUESTIONS_PER_CATEGORY, 'mcq'),
+      getValidCategories(MIN_QUESTIONS_PER_CATEGORY, 'possession'),
+    ]);
+    return [...new Set(pools.flat().map((row) => row.id))];
   },
 
   /**

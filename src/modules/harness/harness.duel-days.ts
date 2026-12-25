@@ -8,7 +8,7 @@ import type { UltimoCategory } from '../ultimo/ultimo.match.js';
 import { keysOf, sameKeys, type CategoryKeys } from '../ultimo/ultimo.seed.js';
 import { LANGS, pacer } from './harness.days.facts.js';
 import { SHELF_PAGE, SHELVES, type PoolRow as StoredRow } from './harness.game-shelves.js';
-import { alone, DAYS_AGO, daysToLookAt, forget, letIn, lookedAt, readOtherwise, wordsOf, type Came, type Db, type Moved } from './harness.past-days.js';
+import { alone, DAYS_AGO, daysToLookAt, forget, letIn, lookedAt, readOtherwise, withoutBad, wordsOf, type Came, type Db, type Moved } from './harness.past-days.js';
 import { readWords } from './harness.quality.js';
 
 // Friend duels play the rounds of the daily games. A person loaded a small set of their own, so people who play often
@@ -147,7 +147,7 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
   const { table, column, answers } = DAYS[game];
   const days = await daysToLookAt<Day>(tx, {
     game, table, columns: `d.${column} AS content, ${answers ? 'd.answers' : 'NULL::jsonb'} AS answers`,
-    loaded: `SELECT concat_ws('.', count(*), extract(epoch FROM max(updated_at))) FROM duel_pool WHERE game = '${game}' AND day_part IS NULL`,
+    loaded: { table: 'duel_pool', where: 'day_part IS NULL' },
   }, today, AT_ONCE);
   if (days.length === 0) return 0;
   const taken = days.map((d) => d.day);
@@ -192,29 +192,23 @@ async function orNone<T>(what: string, work: Promise<T | null>): Promise<T | nul
 
 /** Who of a game's rounds of past days is asked. */
 async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string): Promise<Moved> {
-  // Called bad anywhere: here, on its day, or where the agents wrote it (which the day tells by the number, or the name).
+  const rowsOf = (ids: string[]) => tx<StoredRow[]>`
+    SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND item_id = ANY(${ids}::text[])`;
+  // Called bad on its day, or where the agents wrote it, which the day tells by the number or the name. (Here: marks.)
   const came = await tx<Came[]>`
     SELECT d.item_id AS id, d.enabled, d.held, d.twins, coalesce(q.verdict = 'good' AND q.doubt = '', false)
-        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game
-          AND ((m.shelf = 'duel' AND m.item_id = d.game || ':' || d.item_id) OR (m.shelf = 'days' AND m.item_id = d.day_part)
-            OR (m.shelf = 'rounds' AND EXISTS (SELECT 1 FROM harness.day_rounds r WHERE r.id::text = m.item_id AND r.game = d.game AND r.used_on::text = split_part(d.day_part, ':', 1)
-              AND (d.item_id LIKE 'hq' || r.number || '-%' OR d.payload -> 'answer' -> 'display' ->> 'en' = r.subject)))))
+        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'days' AND m.item_id = d.day_part)
+        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m JOIN harness.day_rounds r ON r.id::text = m.item_id AND r.game = d.game AND r.used_on::text = split_part(d.day_part, ':', 1)
+          WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'rounds' AND (d.item_id LIKE 'hq' || r.number || '-%' OR d.payload -> 'answer' -> 'display' ->> 'en' = r.subject))
         -- A claim that a day of Minesweeper asks again rests until that day is old too.
         AND NOT (d.game = 'buscaminas' AND EXISTS (
           SELECT 1 FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r
-           WHERE b.day >= ${today}::date - ${DAYS_AGO}::int AND r -> 'prompt' ->> 'es' = d.payload -> 'prompt' ->> 'es')) AS good
+           WHERE b.day >= ${today}::date - ${DAYS_AGO}::int AND r -> 'prompt' ->> 'es' = d.payload -> 'prompt' ->> 'es')) AS good,
+        (SELECT array_agg(m.title) FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'duel' AND m.item_id = d.game || ':' || d.item_id) AS marks
       FROM duel_pool d LEFT JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.game || ':' || d.item_id
      WHERE d.game = ${game} AND d.day_part IS NOT NULL ORDER BY d.day_part DESC`;
   const loaded = await tx<Array<{ item_id: string }>>`SELECT item_id FROM duel_pool WHERE game = ${game} AND day_part IS NULL AND enabled`;
-  return letIn([...came], loaded.map((r) => r.item_id), on, async (ids) => {
-    const other = new Set<string>();
-    for (let i = 0; i < ids.length; i += SHELF_PAGE) {
-      const rows = await tx<StoredRow[]>`
-        SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND item_id = ANY(${ids.slice(i, i + SHELF_PAGE)}::text[])`;
-      for (const item of await readOtherwise(tx, PLACE, rows)) other.add(item);
-    }
-    return other;
-  }, (changed) => tx`
+  return letIn(await withoutBad(came, rowsOf), loaded.map((r) => r.item_id), on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
     UPDATE duel_pool p SET enabled = c.enabled, held = c.held FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean, held text)
      WHERE p.game = ${game} AND p.item_id = c.id AND p.day_part IS NOT NULL`);
 }

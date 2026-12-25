@@ -75,7 +75,7 @@ describe.skipIf(!url)('Darts 501 rooms take the good boards of past days', () =>
     expect(await roomDays.settle(true)).toEqual({ asked: 1, out: 0 });
     expect((await pool()).map((r) => r[2])).toEqual([true, false, false]);
     expect(await roomDays.unread(10)).toEqual([]);
-    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, made_by, member, member_id) VALUES ('darts501', 'room', 'darts501:xx1-1-apps', 'bad', '{boring}', '', 't', '[]', '', 'm', 'm1')`;
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, made_by, member, member_id) VALUES ('darts501', 'room', 'darts501:xx1-1-apps', 'bad', '{boring}', '', ${(await SHELVES.room.items('darts501', { page: 0, ids: ['darts501:xx1-1-apps'] })).items[0]!.title}, '[]', '', 'm', 'm1')`;
     expect(await roomDays.settle(true)).toEqual({ asked: 0, out: 1 });
   });
 

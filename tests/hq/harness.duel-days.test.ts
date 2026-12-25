@@ -82,9 +82,16 @@ describe('who of the rounds of past days is asked', () => {
     const written: unknown[] = [];
     const asked: string[][] = [];
     const rows = [came('a'), came('b', { twins: ['a'] }), came('c', { enabled: true, good: false })];
-    const moved = await letIn(rows, [], true, async (ids) => { asked.push(ids); return new Set(['a']); }, async (c) => void written.push(...c));
+    const moved = await letIn(rows, [], true, async (ids) => { asked.push(ids); return ['a']; }, async (c) => void written.push(...c));
     expect(asked).toEqual([['a'], ['b']]);
     expect(moved).toEqual({ asked: 1, out: 1 });
     expect(written).toMatchObject([{ id: 'a', enabled: false, held: 'repeat' }, { id: 'b', enabled: true, held: null }, { id: 'c', enabled: false }]);
+  });
+
+  it('reads a page of them at a time, however many there are', async () => {
+    const pages: number[] = [];
+    const rows = Array.from({ length: 65 }, (_, i) => came(`r${i}`));
+    expect(await letIn(rows, [], true, async (ids) => { pages.push(ids.length); return []; }, async () => undefined)).toEqual({ asked: 65, out: 0 });
+    expect(pages).toEqual([30, 30, 5]);
   });
 });

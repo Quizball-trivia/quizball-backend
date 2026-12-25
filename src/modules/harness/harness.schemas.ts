@@ -64,7 +64,7 @@ export const EDITABLE_POLICIES = {
   'closest_wins.kick_off': z.boolean(),
   // Friend duels take the good rounds of days played long ago (harness.duel-days.ts).
   'duels.past_days': z.boolean(),
-  // Darts 501 with friends and online takes the good boards of days played long ago (harness.room-days.ts).
+  // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
   'rooms.past_days': z.boolean(),
   // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
   'comedian.name': z.string().trim().max(40),

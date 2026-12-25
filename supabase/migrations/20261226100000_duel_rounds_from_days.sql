@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS harness.past_days (
   looked_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (game, day)
 );
+ALTER TABLE harness.past_days ENABLE ROW LEVEL SECURITY;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT ALL ON harness.past_days TO service_role;
+  END IF;
+END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('duels.past_days', 'false'::jsonb, 'Friend duels: whether they take the rounds of daily games played more than a month ago that the Quality Reader calls good.')

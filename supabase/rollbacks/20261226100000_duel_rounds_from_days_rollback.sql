@@ -2,6 +2,8 @@
 -- a person loaded stay. Turn `duels.past_days` off first. Run this BEFORE an older server is put up: that one counts
 -- every round of the pool, switched off or not, as taken when it makes a new day. Matches being played keep their copy.
 -- The columns and the table of days stay: the server that still runs reads them, and an older one does not look at them.
+-- Run this BEFORE an older server is put up, and wait until nothing of it is asked: an older one does not know these
+-- rounds and would deal them in ranked matches too, and anybody can open an old day with its answers.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';

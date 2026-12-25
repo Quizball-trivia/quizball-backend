@@ -20,6 +20,7 @@ const MEN = [
   man('gusto', 'Gustavik Orlen', 90, ['Gustavik']), man('gusto2', 'Gustavik Prell', 21), man('sarkand', 'Sarkandor', 40), man('nadek', 'Ivo Nadek', 39), man('lon', 'Zed Amari Lon', 60), man('rilon', 'Ama Rilon', 11),
   man('dorin', 'Dorin Velmar', 28), man('jordan', 'Jordan Velmar', 46), man('selka', 'Branko Selkarov', 47), man('selko', 'Brusto Selkarov', 13), man('lesser', 'Ivo Prandtl', 15),
   man('zandro', 'Zandro Kelmar', 50), man('zandro2', 'Zandro', 4, ['Zandro Kelmar']), man('zandro3', 'Zandro Pellix', 100),
+  man('develk', 'Tomas de Velk', 80), man('develk2', 'Ruben de Velk', 12, ['დე ველკ']), man('dorin2', 'Dorin van der Zelmar', 28), man('jordan2', 'Jordan van der Zelmar', 46),
 ];
 const UNIVERSE = buildUniverse('shared', MEN);
 const RUSSIAN = buildRussianIndex('ru-1', [man('varnik', 'Томас Варник', 80), man('varnak', 'Оло Варнак', 60)]);
@@ -28,7 +29,7 @@ const ARABIC = buildArabicIndex('ar-1', [man('varnik', 'توماس فارنيك'
 const LIST = spellingsOf('sp-1', [
   { pid: 'kvern', spellings: ['zoltinho', 'კვერნა', 'кверна', 'kvernadona'] },
   { pid: 'varnik', spellings: ['the varnish', 'varnoush'] },
-  { pid: 'dule', spellings: ['dulinho'] }, { pid: 'moss', spellings: ['dulinho'] }, { pid: 'sarkand', spellings: ['pelimba'] },
+  { pid: 'dule', spellings: ['dulinho'] }, { pid: 'moss', spellings: ['dulinho'] }, { pid: 'sarkand', spellings: ['pelimba'] }, { pid: 'develk', spellings: ['დე ველკ'] },
 ]);
 const NAMES = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: LIST });
 const PLAIN = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC });
@@ -56,6 +57,7 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
   it('a first name that is a country’s is not taken for his country', () => {
     expect(right('Velmar Jordan', 'dorin')).toBe(false);
     expect(right('Velmar Jordan', 'jordan')).toBe(true);
+    expect(right('van der Zelmar Jordan', 'dorin2')).toBe(false);
     expect(right('Dorin Velmar Jordan', 'dorin')).toBe(true);
   });
 
@@ -106,6 +108,10 @@ describe('the spelling list', () => {
     }
   });
 
+  it('a surname with its particle stays his, though a lesser man has it too', () => {
+    expect(right('დე ველკ', 'develk')).toBe(true);
+  });
+
   it('a slip in a listed spelling opens the same', () => {
     expect(right('varnouch', 'varnik')).toBe(true);
     expect(right('zoltinno', 'kvern')).toBe(true);
@@ -134,7 +140,7 @@ describe('the spelling list', () => {
   });
 
   it('never gives away a household name that was listed for somebody else by mistake', () => {
-    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik', 'ivo prandtl'] }]) });
+    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik', 'ivo prandtl', 'ivo prandl'] }]) });
     for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo', 'ivo prandtl', 'ivoprandtl']) expect(right(text, 'varnik', wrong), text).toBe(false);
   });
 });

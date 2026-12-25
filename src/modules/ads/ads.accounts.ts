@@ -49,7 +49,7 @@ export const adsAccounts = {
   async create(userId: string, body: CreateAdvertiserBody) {
     const card = await getRateCard();
     if (card.settings.blockedIndustries.includes(body.industry)) {
-      throw new AppError('We cannot run advertising for this industry in the self-serve tool. Write to partners@quizball.io and we will tell you what is possible.', 422, ErrorCode.ADS_INDUSTRY_BLOCKED);
+      throw new AppError('We cannot run advertising for this industry in the self-serve tool. Write to nika@quizball.io and we will tell you what is possible.', 422, ErrorCode.ADS_INDUSTRY_BLOCKED);
     }
     return inTx(async (tx) => {
       const [{ n }] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM ads.advertisers WHERE created_by = ${userId}`;

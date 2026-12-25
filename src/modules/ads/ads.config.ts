@@ -21,7 +21,7 @@ export function adsSiteUrl(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Where staff notices (a new order in review, a new lead, a bank transfer to invoice) are sent. */
 export function adsNotifyEmail(env: NodeJS.ProcessEnv = process.env): string {
-  return clean(env.ADS_NOTIFY_EMAIL) ?? 'partners@quizball.io';
+  return clean(env.ADS_NOTIFY_EMAIL) ?? 'nika@quizball.io';
 }
 
 /** The hourly settlement job runs unless ADS_SETTLEMENT_ENABLED is 'false'. */

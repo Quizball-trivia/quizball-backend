@@ -8,6 +8,8 @@ import type { PoolRow } from './harness.game-shelves.js';
 export type Db = typeof sql;
 /** A round is asked elsewhere this long after its day, when nobody plays that day for the table any more. */
 export const DAYS_AGO = 30;
+/** Sets read at a time: a page of names is no longer than that (entityNames). */
+const PAGE = 30;
 /** With a new number every day is looked at again: for when what may come in, or how two alike are told, has changed. */
 const RULES = 1;
 
@@ -22,12 +24,12 @@ export async function alone<T>(game: string, work: (tx: Db) => Promise<T>): Prom
 
 /**
  * The days that are old enough and were not looked at as they are now, the newest first. Whatever changes a day gives its
- * row a new xmin, whoever wrote it and however long that took. `loaded` is SQL that says how what a person loaded stands:
- * with that another round may be a repeat. (The names and pieces of SQL are the callers' own.)
+ * row a new xmin, whoever wrote it and however long that took. `loaded` is the table with what a person loaded, and which
+ * rows those are: with other ones another round may be a repeat. (The names and pieces of SQL are the callers' own.)
  */
-export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: string }, today: string, most: number): Promise<Array<T & { day: string; version: string }>> {
+export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: { table: string; where: string } }, today: string, most: number): Promise<Array<T & { day: string; version: string }>> {
   return tx.unsafe<Array<T & { day: string; version: string }>>(`
-    WITH l AS MATERIALIZED (SELECT concat_ws(':', ${RULES}, (${from.loaded})) AS loaded)
+    WITH l AS MATERIALIZED (SELECT concat_ws(':', ${RULES}, (SELECT concat_ws('.', count(*), sum(xmin::text::numeric)) FROM public.${from.loaded.table} WHERE game = $1 AND ${from.loaded.where})) AS loaded)
     SELECT d.day::text AS day, l.loaded || ':' || d.xmin AS version, ${from.columns} FROM public.${from.table} d CROSS JOIN l
       LEFT JOIN harness.past_days p ON p.game = $1 AND p.day = d.day
      WHERE d.day < $2::date - ${DAYS_AGO} AND p.version IS DISTINCT FROM l.loaded || ':' || d.xmin
@@ -40,8 +42,8 @@ export async function lookedAt(tx: Db, game: string, days: ReadonlyArray<{ day: 
     ON CONFLICT (game, day) DO UPDATE SET version = excluded.version, looked_at = now()`;
 }
 
-/** What came in from a past day. `good`: read and called good, without a doubt, and nothing else speaks against it. */
-export interface Came { id: string; enabled: boolean; held: string | null; good: boolean; twins: readonly string[] }
+/** What came in from a past day. `good`: read and called good, without a doubt, and nothing else speaks against it. `marks`: the titles of what was called bad in its place. */
+export interface Came { id: string; enabled: boolean; held: string | null; good: boolean; twins: readonly string[]; marks?: readonly string[] | null }
 export interface Standing { enabled: boolean; held: string | null }
 
 /**
@@ -61,13 +63,13 @@ export function whoIsAsked(came: readonly Came[], loaded: Iterable<string>, on: 
 export interface Moved { asked: number; out: number }
 
 /** Sets who is asked. One that is not asked yet is only let in when `reworded` does not name it: what was said of it was said of these very words. */
-export async function letIn(came: Came[], loaded: Iterable<string>, on: boolean, reworded: (ids: string[]) => Promise<ReadonlySet<string>>, write: (changed: Array<Standing & { id: string }>) => Promise<unknown>): Promise<Moved> {
+export async function letIn(came: Came[], loaded: Iterable<string>, on: boolean, reworded: (ids: string[]) => Promise<readonly string[]>, write: (changed: Array<Standing & { id: string }>) => Promise<unknown>): Promise<Moved> {
   const sure = new Set(came.filter((r) => r.enabled).map((r) => r.id));
   let now = whoIsAsked(came, loaded, on);
   for (;;) {
     const unsure = [...now].filter(([id, s]) => s.enabled && !sure.has(id)).map(([id]) => id);
     if (unsure.length === 0) break;
-    const other = await reworded(unsure);
+    const other = new Set(await inPages(unsure, reworded));
     for (const id of unsure) sure.add(id);
     for (const r of came) if (other.has(r.id)) r.good = false;
     now = whoIsAsked(came, loaded, on);
@@ -77,11 +79,29 @@ export async function letIn(came: Came[], loaded: Iterable<string>, on: boolean,
   return { asked: changed.filter((c) => c.enabled && !c.was).length, out: changed.filter((c) => !c.enabled && c.was).length };
 }
 
+async function inPages<T>(all: readonly T[], work: (page: T[]) => Promise<readonly string[]>): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < all.length; i += PAGE) out.push(...(await work(all.slice(i, i + PAGE))));
+  return out;
+}
+
 /** What the reader reads of stored sets, by id. */
 export async function wordsOf(rows: readonly PoolRow[]): Promise<Map<string, string>> {
   const [{ poolItems }, { readWords }] = await Promise.all([import('./harness.game-shelves.js'), import('./harness.quality.js')]);
-  const items = await poolItems(rows);
-  return new Map(rows.map((r, i) => [r.item_id, readWords(items[i]!)]));
+  const out = new Map<string, string>();
+  await inPages(rows, async (page) => { (await poolItems(page)).forEach((item, i) => out.set(page[i]!.item_id, readWords(item))); return []; });
+  return out;
+}
+
+/** What was called bad in its own place is not asked. A mark is about what the person read: with another title there is none, as HQ shows it. */
+export async function withoutBad(came: Came[], rowsOf: (ids: string[]) => Promise<readonly PoolRow[]>): Promise<Came[]> {
+  const [{ poolItems }, { TITLE }] = await Promise.all([import('./harness.game-shelves.js'), import('./harness.marks.js')]);
+  const marked = new Map(came.filter((r) => r.good && r.marks?.length).map((r) => [r.id, new Set(r.marks)]));
+  const bad = new Set(await inPages([...marked.keys()], async (ids) => {
+    const rows = await rowsOf(ids);
+    return (await poolItems(rows)).flatMap((item, i) => { const id = rows[i]!.item_id; return marked.get(id)!.has(item.title.trim().slice(0, TITLE)) ? [id] : []; });
+  }));
+  return came.map((r) => (bad.has(r.id) ? { ...r, good: false } : { ...r }));
 }
 
 /** Those of these sets whose reading is of other words than they have now. It goes, so they are read again. */

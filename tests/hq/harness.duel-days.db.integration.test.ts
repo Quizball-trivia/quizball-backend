@@ -48,8 +48,8 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     db.sql`INSERT INTO buscaminas_days (day, number, content_version, board, answers) VALUES (${day}, ${number}, 1, ${db.sql.json({ rounds: claims.map((c, i) => mines(`r${i}`, c)) } as never)}, ${db.sql.json(Object.fromEntries(claims.map((_, i) => [`r${i}`, twelve])) as never)})`;
   const say = async (game: string, shelf: string, itemId: string, item: { title: string; lines: unknown }, verdict: string, doubt = '') =>
     db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, doubt, why, model) VALUES (${game}, ${shelf}, ${itemId}, '', ${item.title}, ${db.sql.json(item.lines as never)}, '{}', '', ${verdict}, '{}', ${doubt}, '', 'test')`;
-  const bad = (game: string, shelf: string, itemId: string) =>
-    db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES (${game}, ${shelf}, ${itemId}, 'bad', '{}', '', 'x', '[]', '{}', '', 'Ann', 'm1')`;
+  const bad = (game: string, shelf: string, itemId: string, title = 'x') =>
+    db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES (${game}, ${shelf}, ${itemId}, 'bad', '{}', '', ${title}, '[]', '{}', '', 'Ann', 'm1')`;
   const pool = async () => (await db.sql<Array<{ id: string; enabled: boolean; day_part: string | null; held: string | null }>>`SELECT game || ':' || item_id AS id, enabled, day_part, held FROM duel_pool ORDER BY 1`)
     .map((r) => [r.id, r.day_part, r.held, r.enabled]);
   const shown = async (id: string) => (await SHELVES.duel.items('duels', { page: 0, ids: [id] })).items[0]!;
@@ -88,8 +88,10 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     expect((await shown('pistas:d20261120-1')).madeBy).toMatch(/^From the day of .*20 Nov$/);
     // Somebody calls it bad: out it goes, and the switch takes everything out.
     await say('duels', 'duel', 'pistas:d20261120-4', await shown('pistas:d20261120-4'), 'good');
-    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES ('pistas', 'duel', 'pistas:d20261120-1', 'bad', '{}', '', 'x', '[]', '{}', '', 'Ann', 'm1')`;
-    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 1, out: 1 });
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES ('pistas', 'duel', 'pistas:d20261120-1', 'bad', '{}', '', 'Its old words', '[]', '{}', '', 'Ann', 'm1')`;
+    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 1, out: 0 });
+    await db.sql`UPDATE harness.content_marks SET title = ${(await shown('pistas:d20261120-1')).title} WHERE item_id = 'pistas:d20261120-1'`;
+    expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 0, out: 1 });
     await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'duels.past_days'`;
     expect(await duelDays.runDue()).toEqual({ added: 0, asked: 0, out: 1 });
     expect(await duelDays.unread('pistas', 10)).toEqual([]);
@@ -201,7 +203,7 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await duelDays.bringIn(TODAY);
     await say('duels', 'duel', 'pistas:d20261120-1', await shown('pistas:d20261120-1'), 'good');
     await duelDays.settle(true, TODAY);
-    await bad('pistas', 'duel', 'pistas:d20261120-1');
+    await bad('pistas', 'duel', 'pistas:d20261120-1', (await shown('pistas:d20261120-1')).title);
     await db.sql`INSERT INTO buscaminas_days (day, number, content_version, board, answers) VALUES ('2026-11-21', 1, 1, '{"rounds": [null, 7]}', '{}')`;
     await db.sql`ALTER TABLE pistas_days RENAME TO pistas_days_away`;
     try {

@@ -5,7 +5,7 @@ import { versionOf } from '../darts501/darts501.seed.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { inEveryLanguage } from './harness.duel-days.js';
 import type { PoolRow as StoredRow } from './harness.game-shelves.js';
-import { alone, daysToLookAt, forget, letIn, lookedAt, readOtherwise, wordsOf, type Came, type Moved } from './harness.past-days.js';
+import { alone, daysToLookAt, forget, letIn, lookedAt, readOtherwise, withoutBad, wordsOf, type Came, type Moved } from './harness.past-days.js';
 
 // Friends and online play boards of their own, apart from the calendar. A person loaded thirty for Darts 501, so people
 // who play often met the same ones again. The boards of days played more than a month ago come in too: anybody can open
@@ -34,7 +34,7 @@ export const roomDays = {
     return (await alone(GAME, async (tx) => {
       const days = await daysToLookAt<{ category: unknown }>(tx, {
         game: GAME, table: 'darts501_days', columns: 'd.category',
-        loaded: `SELECT concat_ws('.', count(*), extract(epoch FROM max(updated_at))) FROM room_pool WHERE game = '${GAME}' AND NOT EXISTS (SELECT 1 FROM unnest(tags) t WHERE t LIKE '${DAY_TAG}%')`,
+        loaded: { table: 'room_pool', where: `NOT EXISTS (SELECT 1 FROM unnest(tags) t WHERE t LIKE '${DAY_TAG}%')` },
       }, today, AT_ONCE);
       if (days.length === 0) return 0;
       const tags = days.map((d) => `${DAY_TAG}${d.day}`);
@@ -74,14 +74,14 @@ export const roomDays = {
   /** Asked are the good ones: called good, with no doubt whether they are true, and called bad by nobody, here or on their day. */
   async settle(on: boolean): Promise<Moved> {
     return (await alone(GAME, async (tx) => {
+      const rowsOf = (ids: string[]) => tx<StoredRow[]>`SELECT game, item_id, difficulty, enabled, payload, tags, created_at, 1 AS total FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`;
       const came = await tx<Came[]>`
         SELECT d.item_id AS id, d.enabled, NULL AS held, '{}'::text[] AS twins, coalesce(q.verdict = 'good' AND q.doubt = '', false)
-            AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = ${GAME}
-              AND ((m.shelf = 'room' AND m.item_id = d.game || ':' || d.item_id) OR (m.shelf = 'days' AND split_part(m.item_id, ':', 1) = substr(t, ${DAY_TAG.length + 1}::int)))) AS good
+              AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = ${GAME} AND m.shelf = 'days' AND split_part(m.item_id, ':', 1) = substr(t, ${DAY_TAG.length + 1}::int)) AS good,
+            (SELECT array_agg(m.title) FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = ${GAME} AND m.shelf = 'room' AND m.item_id = d.game || ':' || d.item_id) AS marks
           FROM room_pool d CROSS JOIN unnest(d.tags) t LEFT JOIN harness.quality_readings q ON q.game = ${GAME} AND q.shelf = 'room' AND q.item_id = d.game || ':' || d.item_id
          WHERE d.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`} ORDER BY t DESC`;
-      return letIn([...came], [], on, async (ids) => new Set(await readOtherwise(tx, PLACE, await tx<StoredRow[]>`
-        SELECT game, item_id, difficulty, enabled, payload, tags, created_at, 1 AS total FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`)), (changed) => tx`
+      return letIn(await withoutBad(came, rowsOf), [], on, async (ids) => readOtherwise(tx, PLACE, await rowsOf(ids)), (changed) => tx`
         UPDATE room_pool p SET enabled = c.enabled FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean) WHERE p.game = ${GAME} AND p.item_id = c.id`);
     })) ?? { asked: 0, out: 0 };
   },

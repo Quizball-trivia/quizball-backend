@@ -1,4 +1,4 @@
--- Undoes 20261225160000_duel_rounds_from_days.sql and takes the rounds of past days out of friend duels again; the ones
+-- Undoes 20261226100000_duel_rounds_from_days.sql and takes the rounds of past days out of friend duels again; the ones
 -- a person loaded stay. Turn `duels.past_days` off first. Run this BEFORE an older server is put up: that one counts
 -- every round of the pool, switched off or not, as taken when it makes a new day. Matches being played keep their copy.
 -- The two columns stay: the server that still runs reads them, and an older one does not look at them.
@@ -10,7 +10,7 @@ DELETE FROM harness.quality_readings q USING public.duel_pool p WHERE p.day_part
 DELETE FROM public.duel_pool WHERE day_part IS NOT NULL;
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261225160000';
+    DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261226100000';
   END IF;
 END $$;
 COMMIT;

@@ -69,7 +69,7 @@ interface Spell { name: string; club: string; from: number; to: number; now: boo
 
 /** What is left of "2018-2020 Lumen (the club Lumen F.C.) (loan) [22 league games, about 11 a season]" without its end. */
 const LINE = /^(\d{4})(?:-(\d{4}|now))? (.+?)(?: \(the club (.+)\))?$/;
-/** Unlike `plain`, what stands in brackets and accents stay: "Lumen (youth)" is not Lumen, Guaraní is not Guarani. "F.C." is FC, not a C team. */
+/** Unlike `plain`, what stands in brackets and accents stay: "Lumen (youth)" is not Lumen, Lumení is not Lumeni. "F.C." is FC, not a C team. */
 const clubName = (name: string): string => name.normalize('NFC').replace(/\./g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 /** Not a first team, or no club at all. */
 const RESERVES = /(^|-)(b|c|ii|iii|[2-4]|u-?\d\d|under-\d\d|jong|reserves?|youth|academy|juniors?|amateure?s?|castilla|mestalla|atlètic|futuro|next-gen|primavera|assistant|unnamed)(-|$)/;
@@ -100,7 +100,7 @@ const REGULAR = 20;
 const regular = (spell: Spell): boolean => spell.games >= REGULAR * Math.max(1, spell.to - spell.from);
 /** At the club today and in its team, not only on its books. */
 const active = (spell: Spell, all: readonly Spell[], played: boolean): boolean =>
-  spell.now && !all.some((other) => other !== spell && other.loan && (other.now || other.to > thisYear())) && (!played || spell.games >= Math.max(5, 10 * (spell.to - spell.from)));
+  spell.now && !all.some((other) => other !== spell && other.loan && (other.now || other.to >= thisYear())) && (!played || spell.games >= Math.max(5, 10 * (spell.to - spell.from)));
 /** The first year he counts for the first team: a spell can begin in the club's academy. */
 const grownFrom = (sheet: Record<string, unknown>): number => (Number(String(sheet.born ?? '').slice(0, 4)) || 0) + 18;
 /** A manager's page writes only the short name, which can be another club's: it has to be all there is to the full one. */

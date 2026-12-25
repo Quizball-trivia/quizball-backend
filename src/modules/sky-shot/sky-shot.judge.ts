@@ -5,6 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.js';
 import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
+import { onSeat } from '../open-answers/open-answers.seat.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { answerKey, looksLike, misspells, type Matcher } from './sky-shot.match.js';
@@ -155,6 +156,8 @@ const live: JudgeDeps = {
 const SEARCH_MS = 25_000;
 /** Less time than this is not worth waiting for a search. */
 const MIN_WAIT_MS = 250;
+/** A search on the subscription takes about 9 seconds: with less than this left it goes on without the player, for whoever types the answer next. */
+const SEAT_SEARCH_MS = 7_000;
 /** Less time than this and the model is not asked at all. */
 const MIN_ASK_MS = 1_500;
 
@@ -179,6 +182,8 @@ const inFlight = new Map<string, Promise<Verdict | null>>();
 type Searched = { ran: boolean; verdict: Verdict | null; joined?: boolean };
 const searching = new Map<string, Promise<Searched>>();
 const NOT_RUN: Searched = { ran: false, verdict: null };
+/** How long a player waits for a search: not at all for one that cannot end in time, unless it is already under way. */
+const searchWait = (flight: string, left: number): number => (onSeat() && left < SEAT_SEARCH_MS && !searching.has(flight) ? 0 : left);
 
 /**
  * The verdict on a typed answer the stored list does not know; null when nobody could settle it in time. The question
@@ -207,9 +212,10 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
     const tryOwn = left() >= MIN_ASK_MS && deps.enabled();
     if (!tryOwn && !searching.has(flight)) return fallback;
     const reading: Reading = { verdict: 'unsure', name: known.name ?? '', rarity: 2, source: null };
+    const wait = searchWait(flight, left());
     const found = shareSearch(flight, tryOwn ? () => deps.take('search', opts.pool) : null, deadline, opts.admitted,
       () => searchAndSave(prompt, matcher, typed, key, reading, deps, true, true));
-    return within(found.then((r) => (r.ran ? r.verdict : fallback)), left());
+    return within(found.then((r) => (r.ran ? r.verdict : fallback)), wait);
   }
   // Someone's search for this answer is running: its verdict, if it was admitted (else this player asks as usual).
   const other = searching.get(flight);
@@ -258,6 +264,7 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   if (said.verdict !== 'unsure' || !prompt.open) return save(said, false);
   // One search for this answer at a time (another player's, if one runs). None admitted in time: the model's doubt is
   // stored, so the learner looks it up later. A search that outlasts the wait stores what it finds.
+  const wait = searchWait(flight, left());
   const settled = shareSearch(flight, () => deps.take('search', pool), deadline, undefined,
     () => searchAndSave(prompt, matcher, typed, key, said, deps, false, false))
     .then(async (r): Promise<Verdict | null> => {
@@ -265,7 +272,7 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
       if (r.joined) void deps.store.touch(prompt.id, key).catch(() => undefined);
       return r.verdict;
     });
-  return within(settled, left());
+  return within(settled, wait);
 }
 
 /** Shorter than this, one letter off is as often another word or surname ("Castro", "Castor") as a slip. */
@@ -356,7 +363,10 @@ function searchAndSave(prompt: SkyShotPrompt, matcher: Matcher, typed: string, k
 
 /** The result of `work` if it comes within `ms`; null otherwise (the work goes on). */
 async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  if (ms < MIN_WAIT_MS) return null;
+  if (ms < MIN_WAIT_MS) {
+    void work.catch(() => undefined);
+    return null;
+  }
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));

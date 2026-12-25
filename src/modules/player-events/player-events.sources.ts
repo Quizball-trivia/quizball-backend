@@ -71,15 +71,16 @@ const lastedLongEnough = (tx: Tx, m: 'm' | 'd') => tx`${tx(m)}.ended_at - ${tx(m
 
 /** Rooms the rewards never see: with friends, and unrated online tables. Whoever walked out, or was taken out for idling, did not finish. */
 async function unratedRooms(tx: Tx, w: Window): Promise<PlayedRow[]> {
+  // A leaver can still share their team's first place, so only a first place that stayed needs no closer look.
   const rows = await tx<Array<PlayedRow & { version: number; seat: number; place: number | null; withdrawn: boolean; state: unknown }>>`
     SELECT s.user_id, m.id::text AS ref, m.ended_at AS at, m.game AS game_key, u.created_at AS signed_up,
            CASE WHEN m.origin = 'queue' THEN 'online' ELSE 'friends' END AS mode, NULL::boolean AS good,
-           m.engine_version AS version, s.seat, s.place, CASE WHEN s.place IS DISTINCT FROM 1 THEN m.state END AS state,
-           COALESCE(m.result->'standings' @> jsonb_build_array(jsonb_build_object('userId', s.user_id, 'withdrawn', true)), false) AS withdrawn
+           m.engine_version AS version, s.seat, s.place, CASE WHEN s.place IS DISTINCT FROM 1 OR l.withdrawn THEN m.state END AS state, l.withdrawn
       FROM room_matches m JOIN room_seats s ON s.match_id = m.id AND s.admitted JOIN users u ON u.id = s.user_id
+     CROSS JOIN LATERAL (SELECT COALESCE(m.result->'standings' @> jsonb_build_array(jsonb_build_object('userId', s.user_id, 'withdrawn', true)), false) AS withdrawn) l
      WHERE m.ended_at >= ${w.from} AND m.ended_at < ${w.to} AND m.status = 'completed' AND ${lastedLongEnough(tx, 'm')} AND ${isMember(tx)}
        AND NOT EXISTS (SELECT 1 FROM rated_admissions a WHERE a.source = 'room' AND a.match_id = m.id)`;
-  return rows.filter((r) => r.place === 1 || !(quitOf(r.game_key, r.version, r.state, r.seat) ?? r.withdrawn));
+  return rows.filter((r) => (r.place === 1 && !r.withdrawn) || !(quitOf(r.game_key, r.version, r.state, r.seat) ?? r.withdrawn));
 }
 
 const duels = (tx: Tx, w: Window) => tx<PlayedRow[]>`
@@ -90,7 +91,7 @@ const duels = (tx: Tx, w: Window) => tx<PlayedRow[]>`
 
 /** The older match table: Tic Tac Toe with friends, Party Quiz, and the old Quiz Match the phone app still plays. */
 const olderMatches = (tx: Tx, w: Window) => tx<PlayedRow[]>`
-  -- A friends' best of 3, 5 or 7 is one game: its last board stands for it. A rematch reopens the same series at game 1.
+  -- A friends' best of 3, 5 or 7 is one game: its last board stands for it. A rematch is a new series.
   SELECT p.user_id, m.id::text AS ref, m.ended_at AS at,
          CASE m.game_variant WHEN 'football_grid' THEN 'football_grid' WHEN 'friendly_party_quiz' THEN 'party_quiz' ELSE 'quiz_match' END AS game_key,
          CASE WHEN m.mode = 'ranked' THEN 'ranked' ELSE 'friends' END AS mode,
@@ -101,8 +102,8 @@ const olderMatches = (tx: Tx, w: Window) => tx<PlayedRow[]>`
    -- There is no index by end; no match lasts two hours.
    WHERE m.started_at >= ${w.from}::timestamptz - interval '2 hours' AND m.started_at < ${w.to} AND m.ended_at >= ${w.from} AND m.ended_at < ${w.to}
      AND m.status = 'completed' AND NOT m.is_dev AND m.partner_pool IS NULL AND m.mode <> 'auction' AND ${isMember(tx)}
-     AND CASE WHEN COALESCE(s.format, 'single') = 'single' THEN ${lastedLongEnough(tx, 'm')}
-              ELSE s.last_advanced_match_id = m.id AND (s.closed_at IS NOT NULL OR s.game_index = 1) END
+     AND (COALESCE(s.format, 'single') = 'single' OR (s.closed_at IS NOT NULL AND s.last_advanced_match_id = m.id))
+     AND (s.game_index > 1 OR ${lastedLongEnough(tx, 'm')})
      AND (m.game_variant <> 'football_grid' OR (g.origin <> 'random' AND NOT (g.status = 'cancelled' AND m.winner_user_id IS NULL)))
      AND NOT (m.winner_user_id IS DISTINCT FROM p.user_id
        AND (g.status IS NOT DISTINCT FROM 'forfeited' OR (g.match_id IS NULL AND m.state_payload->>'winnerDecisionMethod' IS NOT DISTINCT FROM 'forfeit')))

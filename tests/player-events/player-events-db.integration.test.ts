@@ -241,6 +241,15 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     expect(await gamesOf(lateLeaver)).toHaveLength(1);
   });
 
+  it('leaving a team that then wins is not finishing', async () => {
+    const [stayed, left] = [await newUser(), await newUser()];
+    await roomMatch(plus(2), [{ id: left, withdrawn: true }, { id: stayed }], { game: 'conexiones', engine_version: 99, state: db.sql.json({}) });
+    await db.sql`UPDATE room_seats SET place = 1 WHERE user_id = ${stayed}`;
+    await runPlayerEvents(plus(5));
+    expect(await gamesOf(stayed)).toHaveLength(1);
+    expect(await gamesOf(left)).toEqual([]);
+  });
+
   it('a match someone left in its first seconds is no game', async () => {
     const [a, b] = [await newUser(), await newUser()];
     await roomMatch(plus(2), [{ id: a }, { id: b, withdrawn: true }], { started_at: new Date(plus(2).getTime() - 10_000) });
@@ -274,15 +283,18 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     await runPlayerEvents(plus(2));
     for (const u of [a, b, queued]) expect(await gamesOf(u)).toEqual([]);
 
-    const last = await board(3, a, [a, b]);
-    // Reopened for a rematch before the worker looked.
-    await advance(last, 1, null);
+    await advance(await board(3, a, [a, b]), 2, plus(3));
     await runPlayerEvents(plus(5));
     for (const u of [a, b]) expect(await gamesOf(u)).toEqual([{ event: 'game_finished', game: 'tic_tac_toe', mode: 'friends' }]);
 
-    // The rematch: b walks out of its first board.
-    await advance(await board(7, a, [a, b], { status: 'forfeited' }), 1, plus(7));
-    await runPlayerEvents(plus(9));
+    // The rematch is a series of its own: b walks out of its first board. In the next one, seconds after it began.
+    for (const [minute, seconds] of [[7, 300], [8, 5]] as const) {
+      const rematch = randomUUID();
+      const id = await board(minute, a, [a, b], { status: 'forfeited', series_id: rematch });
+      await db.sql`UPDATE matches SET started_at = ${new Date(plus(minute).getTime() - seconds * 1000)} WHERE id = ${id}`;
+      await withoutContent((tx) => tx`INSERT INTO football_grid_series ${tx({ id: rematch, origin: 'code', format: 'bo3', next_opener_seat: 1, last_advanced_match_id: id, game_index: 1, closed_at: plus(minute) })}`);
+    }
+    await runPlayerEvents(plus(10));
     expect(await gamesOf(a)).toHaveLength(2);
     expect(await gamesOf(b)).toHaveLength(1);
     expect(await gamesOf(queued)).toEqual([]);

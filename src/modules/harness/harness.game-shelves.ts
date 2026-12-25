@@ -271,7 +271,7 @@ const refused: ShelfDef = {
 
 // ── the pools games draw from ──
 
-interface PoolRow { game: string; item_id: string; difficulty: string; enabled: boolean; payload: unknown; tags: string[]; created_at: Date; total: number; day_part?: string | null; held?: string | null }
+export interface PoolRow { game: string; item_id: string; difficulty: string; enabled: boolean; payload: unknown; tags: string[]; created_at: Date; total: number; day_part?: string | null; held?: string | null }
 const ROOM_GAME: Readonly<Record<string, string>> = { 'zone-match': 'zone_match', 'shared-player': 'shared_player', 'dato-falso': 'dato_falso', 'football-race': 'football_race', 'name-chain': 'name_chain' };
 const roomGame = (game: string) => ROOM_GAME[game] ?? game;
 
@@ -328,7 +328,7 @@ export function readingOf(r: Pick<PoolRow, 'game' | 'payload'>): Reading {
 }
 
 /** A page of stored sets. The names of all of them are read at once, one read per directory. */
-async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
+export async function poolItems(rows: readonly PoolRow[]): Promise<ShelfItem[]> {
   const readings = rows.map(readingOf);
   const placeOf = (payload: J) => { const from = directoryOf(payload); return `${from.kind}|${from.release}`; };
   const wanted = new Map<string, { kind: string; release: string; ids: string[] }>();

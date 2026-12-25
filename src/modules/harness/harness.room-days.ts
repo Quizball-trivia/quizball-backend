@@ -4,6 +4,8 @@ import { d501CategorySchema, type D501Category } from '../darts501/darts501.cont
 import { versionOf } from '../darts501/darts501.seed.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { inEveryLanguage } from './harness.duel-days.js';
+import type { PoolRow as StoredRow } from './harness.game-shelves.js';
+import { alone, daysToLookAt, forget, letIn, lookedAt, readOtherwise, wordsOf, type Came, type Moved } from './harness.past-days.js';
 
 // Friends and online play boards of their own, apart from the calendar. A person loaded thirty for Darts 501, so people
 // who play often met the same ones again. The boards of days played more than a month ago come in too: anybody can open
@@ -12,7 +14,6 @@ import { inEveryLanguage } from './harness.duel-days.js';
 
 /** Set on a board that came from a day: "day:2026-10-24". */
 export const DAY_TAG = 'day:';
-const DAYS_AGO = 30;
 const GAME = 'darts501';
 
 export interface PastBoard { itemId: string; difficulty: string; fingerprint: string; payload: D501Category; day: string }
@@ -24,52 +25,69 @@ export function boardOfDay(day: string, category: unknown): PastBoard | null {
   return { itemId: parsed.data.id, difficulty: parsed.data.tier, fingerprint: String(versionOf(parsed.data)), payload: parsed.data, day };
 }
 
-export interface BoardsMoved { added: number; asked: number; out: number }
+const PLACE = { game: GAME, shelf: 'room' } as const;
+const AT_ONCE = 30;
 
 export const roomDays = {
-  /** The boards of days that became old enough, and again those corrected since. They wait, switched off, until the reader has called them good. */
+  /** The boards of days that became old enough, and again those of days changed since. They wait, switched off, until the reader has called them good. */
   async bringIn(today: string = releaseDay(new Date())): Promise<number> {
-    const days = await sql<Array<{ day: string; category: unknown }>>`
-      SELECT d.day::text AS day, d.category FROM darts501_days d LEFT JOIN room_pool p ON p.game = ${GAME} AND p.item_id = d.category ->> 'id'
-       WHERE d.day < ${today}::date - ${DAYS_AGO}::int AND (p.item_id IS NULL OR (p.tags @> ARRAY[${DAY_TAG} || d.day::text] AND d.updated_at > p.updated_at))
-       ORDER BY d.day DESC LIMIT 10`;
-    const boards = days.flatMap((d) => boardOfDay(d.day, d.category) ?? []);
-    if (boards.length === 0) return 0;
-    const [done] = await sql<Array<{ added: number }>>`
-      WITH s AS MATERIALIZED (
-        SELECT * FROM jsonb_to_recordset(${sql.json(boards.map((b) => ({ item_id: b.itemId, difficulty: b.difficulty, fingerprint: b.fingerprint, payload: b.payload, day: b.day })) as never)}::jsonb)
-          AS s(item_id text, difficulty text, fingerprint text, payload jsonb, day text)
-      ), had AS MATERIALIZED (
-        SELECT p.item_id, p.payload IS DISTINCT FROM s.payload AS other FROM room_pool p JOIN s USING (item_id) WHERE p.game = ${GAME}
-      ), unsaid AS (
-        -- What was said of a board was about its old words and numbers.
-        DELETE FROM harness.quality_readings q USING had WHERE q.game = ${GAME} AND q.shelf = 'room' AND q.item_id = ${GAME} || ':' || had.item_id AND had.other
-      ), kept AS (
+    return (await alone(GAME, async (tx) => {
+      const days = await daysToLookAt<{ category: unknown }>(tx, {
+        game: GAME, table: 'darts501_days', columns: 'd.category',
+        loaded: `SELECT concat_ws('.', count(*), extract(epoch FROM max(updated_at))) FROM room_pool WHERE game = '${GAME}' AND NOT EXISTS (SELECT 1 FROM unnest(tags) t WHERE t LIKE '${DAY_TAG}%')`,
+      }, today, AT_ONCE);
+      if (days.length === 0) return 0;
+      const tags = days.map((d) => `${DAY_TAG}${d.day}`);
+      const boards = days.flatMap((d) => boardOfDay(d.day, d.category) ?? []);
+      const there = await tx<Array<StoredRow & { fingerprint: string }>>`
+        SELECT game, item_id, difficulty, enabled, payload, tags, created_at, 1 AS total, fingerprint FROM room_pool
+         WHERE game = ${GAME} AND (item_id = ANY(${boards.map((b) => b.itemId)}::text[]) OR fingerprint = ANY(${boards.map((b) => b.fingerprint)}::text[]) OR tags && ${tags}::text[])`;
+      const had = there.filter((r) => r.tags.some((t) => tags.includes(t)));
+      // Every board once: what is there from elsewhere stays, and of two days with the same board the newer one gives it.
+      const others = there.filter((r) => !had.includes(r));
+      const seen = new Set(others.flatMap((r) => [r.item_id, `#${r.fingerprint}`]));
+      const come = boards.filter((b) => !seen.has(b.itemId) && !seen.has(`#${b.fingerprint}`) && seen.add(b.itemId) && seen.add(`#${b.fingerprint}`));
+      const [before, after] = [await wordsOf(had), await wordsOf(come.map((b) => ({ game: GAME, item_id: b.itemId, difficulty: b.difficulty, enabled: false, payload: b.payload, tags: [], created_at: new Date(), total: 1 })))];
+      const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);
+      const other = had.filter((r) => after.has(r.item_id) && after.get(r.item_id) !== before.get(r.item_id)).map((r) => r.item_id);
+      await forget(tx, PLACE, [...gone, ...other].map((id) => `${GAME}:${id}`));
+      if (gone.length > 0) {
+        await tx`DELETE FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${gone}::text[]) AND tags && ${tags}::text[]`;
+        // Another day may have the board that left, and give it now.
+        await tx`DELETE FROM harness.past_days p USING darts501_days d WHERE p.game = ${GAME} AND p.day = d.day AND d.category ->> 'id' = ANY(${gone}::text[])`;
+      }
+      // Out of the way first: two boards may have changed places.
+      const kept = had.filter((r) => after.has(r.item_id)).map((r) => r.item_id);
+      if (kept.length > 0) await tx`UPDATE room_pool SET fingerprint = 'again:' || item_id WHERE game = ${GAME} AND item_id = ANY(${kept}::text[])`;
+      await tx`
         INSERT INTO room_pool AS p (game, item_id, difficulty, fingerprint, payload, enabled, tags)
-        SELECT ${GAME}, item_id, difficulty, fingerprint, payload, false, ARRAY[${DAY_TAG} || day] FROM s
-        ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, payload = excluded.payload, updated_at = now()
-          WHERE p.tags @> excluded.tags
-        RETURNING p.item_id
-      ) SELECT count(*) FILTER (WHERE item_id NOT IN (SELECT item_id FROM had))::int AS added FROM kept`;
-    return done!.added;
+        SELECT ${GAME}, item_id, difficulty, fingerprint, payload, false, ARRAY[${DAY_TAG} || day]
+          FROM jsonb_to_recordset(${tx.json(come.map((b) => ({ item_id: b.itemId, difficulty: b.difficulty, fingerprint: b.fingerprint, payload: b.payload, day: b.day })) as never)}::jsonb) AS s(item_id text, difficulty text, fingerprint text, payload jsonb, day text)
+        ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, payload = excluded.payload, tags = excluded.tags,
+          enabled = p.enabled AND NOT (p.item_id = ANY(${other}::text[])), updated_at = now()
+          WHERE p.tags && ${tags}::text[]`;
+      await lookedAt(tx, GAME, days);
+      return come.length - kept.length;
+    })) ?? 0;
   },
 
-  /** Asked are the good ones: called good, with no doubt whether they are true, and called bad by nobody, here or on their day. (updated_at stays: it says when a board was taken from its day.) */
-  async settle(on: boolean): Promise<Pick<BoardsMoved, 'asked' | 'out'>> {
-    const moved = await sql<Array<{ enabled: boolean }>>`
-      UPDATE room_pool p SET enabled = w.ok FROM (
-        SELECT d.item_id, ${on} AND coalesce(q.verdict = 'good' AND q.doubt = '', false)
+  /** Asked are the good ones: called good, with no doubt whether they are true, and called bad by nobody, here or on their day. */
+  async settle(on: boolean): Promise<Moved> {
+    return (await alone(GAME, async (tx) => {
+      const came = await tx<Came[]>`
+        SELECT d.item_id AS id, d.enabled, NULL AS held, '{}'::text[] AS twins, coalesce(q.verdict = 'good' AND q.doubt = '', false)
             AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = ${GAME}
-              AND ((m.shelf = 'room' AND m.item_id = d.game || ':' || d.item_id) OR (m.shelf = 'days' AND split_part(m.item_id, ':', 1) = substr(t, ${DAY_TAG.length + 1}::int)))) AS ok
+              AND ((m.shelf = 'room' AND m.item_id = d.game || ':' || d.item_id) OR (m.shelf = 'days' AND split_part(m.item_id, ':', 1) = substr(t, ${DAY_TAG.length + 1}::int)))) AS good
           FROM room_pool d CROSS JOIN unnest(d.tags) t LEFT JOIN harness.quality_readings q ON q.game = ${GAME} AND q.shelf = 'room' AND q.item_id = d.game || ':' || d.item_id
-         WHERE d.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`}) w
-       WHERE p.game = ${GAME} AND p.item_id = w.item_id AND p.enabled <> w.ok
-      RETURNING p.enabled`;
-    return { asked: moved.filter((m) => m.enabled).length, out: moved.filter((m) => !m.enabled).length };
+         WHERE d.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`} ORDER BY t DESC`;
+      return letIn([...came], [], on, async (ids) => new Set(await readOtherwise(tx, PLACE, await tx<StoredRow[]>`
+        SELECT game, item_id, difficulty, enabled, payload, tags, created_at, 1 AS total FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`)), (changed) => tx`
+        UPDATE room_pool p SET enabled = c.enabled FROM jsonb_to_recordset(${tx.json(changed as never)}::jsonb) AS c(id text, enabled boolean) WHERE p.game = ${GAME} AND p.item_id = c.id`);
+    })) ?? { asked: 0, out: 0 };
   },
 
   /** The loop's round. With the switch off none of them is asked, and none comes in. */
-  async runDue(): Promise<BoardsMoved> {
+  async runDue(): Promise<Moved & { added: number }> {
     const [rules] = await sql<Array<{ on: boolean }>>`SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'rooms.past_days'), false) AS on`;
     const on = rules?.on ?? false;
     // A board called bad must leave whatever else is wrong.
@@ -79,11 +97,11 @@ export const roomDays = {
     return moved;
   },
 
-  /** Boards that wait for the reader's word, the newest day first. */
+  /** Boards that wait for the reader's word, the newest day first. None while they are not wanted. */
   async unread(limit: number): Promise<string[]> {
     const rows = await sql<Array<{ id: string }>>`
       SELECT p.game || ':' || p.item_id AS id FROM room_pool p, unnest(p.tags) t
-       WHERE p.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`} AND NOT p.enabled
+       WHERE p.game = ${GAME} AND t LIKE ${`${DAY_TAG}%`} AND NOT p.enabled AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'rooms.past_days' AND value = 'true'::jsonb)
          AND NOT EXISTS (SELECT 1 FROM harness.quality_readings q WHERE q.game = ${GAME} AND q.shelf = 'room' AND q.item_id = p.game || ':' || p.item_id)
        ORDER BY t DESC LIMIT ${limit}`;
     return rows.map((r) => r.id);

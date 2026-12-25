@@ -16,3 +16,4 @@ export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refuse
 export { startMakerSwitches } from './harness.maker-switches.js';
 export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
 export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';
+export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';

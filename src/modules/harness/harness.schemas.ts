@@ -159,7 +159,7 @@ export type ItemParam = z.infer<typeof itemParamSchema>;
 
 export const itemActionBodySchema = z
   .object({
-    action: z.enum(['flag', 'approve', 'reject', 'send_back']),
+    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again']),
     version: z.number().int().min(0),
     note: z.string().trim().max(500).default(''),
   })

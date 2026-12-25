@@ -12,7 +12,7 @@ import { startAnalyticsBoardWarmer, stopAnalyticsBoardWarmer } from './modules/a
 import { startAudienceWorker, stopAudienceWorker } from './modules/audience/index.js';
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
-import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop } from './modules/harness/index.js';
+import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
@@ -143,6 +143,8 @@ startMakerSwitches();
 for (const game of ['zone_match', 'quiz', 'free_kicks', 'daily_challenges']) marketMixService.warm(game);
 startReportsLoop();
 startCountryPlaysLoop();
+// Questions whose check broke off go through it again.
+startTryAgainLoop();
 startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
@@ -309,6 +311,7 @@ const shutdown = async (signal: string) => {
   stopShowPackLoop();
   stopReportsLoop();
   stopCountryPlaysLoop();
+  stopTryAgainLoop();
   stopGameBuildLoop();
   const workersStopped = allOf([
     stopAiFriendResponder(),

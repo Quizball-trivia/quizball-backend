@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
+import { sendAgain } from './harness.try-again.js';
 
 type Db = typeof sql;
 
@@ -247,10 +248,12 @@ export const harnessRepo = {
     return Number(row?.n ?? 0);
   },
 
+  /** `tries`: how often HQ sent it through its broken step again by itself. */
   async needsYou(limit = 30) {
-    return sql<Array<{ id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; revise_count: number; version: number; updated_at: Date }>>`
-      SELECT id, category_id, difficulty, payload, last_issues, revise_count, version, updated_at
-        FROM harness.items WHERE stage = 'escalated' ORDER BY updated_at DESC LIMIT ${limit}`;
+    return sql<Array<{ id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; revise_count: number; version: number; updated_at: Date; tries: number }>>`
+      SELECT i.id, i.category_id, i.difficulty, i.payload, i.last_issues, i.revise_count, i.version, i.updated_at,
+             (SELECT count(*)::int FROM harness.events e WHERE e.item_id = i.id AND e.data ->> 'action' = 'again' AND e.data ->> 'by' = 'HQ') AS tries
+        FROM harness.items i WHERE i.stage = 'escalated' ORDER BY i.updated_at DESC LIMIT ${limit}`;
   },
 
   async recentLive(limit = 20) {
@@ -333,14 +336,18 @@ export const harnessRepo = {
    * transition the agents use: a stale screen can never move an item twice.
    * Returns null when the item moved since it was read.
    */
-  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back'; note: string; by: string }) {
+  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again'; note: string; by: string }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null }>>`
-        SELECT stage, version, question_id FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
+      const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null; last_issues: unknown }>>`
+        SELECT stage, version, question_id, last_issues FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
       if (!it) return { ok: false as const, reason: 'not_found' };
       const from = a.action === 'flag' ? 'live' : 'escalated';
       if (it.stage !== from || it.version !== a.version) return { ok: false as const, reason: 'moved' };
+      if (a.action === 'again') {
+        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by);
+        return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'moved' };
+      }
       const issue = [{ field: 'editor', problem: a.note || a.action, by: a.by }];
       // Approving vouches for the English. An item stuck before translation still
       // goes through the translators; a translated one is ready to release.

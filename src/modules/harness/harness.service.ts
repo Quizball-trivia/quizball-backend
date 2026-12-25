@@ -19,6 +19,7 @@ import { outreach, type DecideReplyBody, type OutreachSettings, type SetInvestor
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
+import { brokenStep } from './harness.try-again.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
@@ -241,7 +242,9 @@ export const harnessService = {
         category: catName(i.category_id),
         difficulty: i.difficulty,
         question: questionView(i.payload),
-        issues: issuesView(i.last_issues),
+        // The step first: "locale_check: …".
+        issues: brokenStep(i.last_issues) ? issuesView(i.last_issues).map((x) => `${brokenStep(i.last_issues)}: ${x}`) : issuesView(i.last_issues),
+        tries: i.tries,
         updatedAt: iso(i.updated_at),
       })),
       recentLive: recentLive.map((i) => ({

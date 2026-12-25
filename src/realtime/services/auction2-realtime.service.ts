@@ -24,6 +24,7 @@ import {
   AUCTION2_BID_CLOCK_MS,
   AUCTION2_DUEL_CLOCK_MS,
   AUCTION2_RAISE_CLOCK_MS,
+  AUCTION2_FREE_REACTIONS,
   AUCTION2_REACTION_EVERY_MS,
   auction2TimelineOf,
   type Auction2Reaction,
@@ -1109,7 +1110,9 @@ export async function handleAuction2React(io: QuizballServer, socket: QuizballSo
     const seat = requireSeat(state, userId);
     // An emote he has not got: the screen shows it locked, so nothing is said.
     if (!emotesOf(seat).includes(input.kind as Auction2Reaction) || !firstTimeSaid(state.matchId, userId, input.kind, now)) return;
-    io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
+    const kind = input.kind as Auction2Reaction;
+    // A page loaded before the emotes existed breaks on a kind it does not know: they come under a name of their own, which it does not listen to.
+    io.to(room(state.matchId)).emit(AUCTION2_FREE_REACTIONS.includes(kind) ? 'auction2:reaction' : 'auction2:emote', { matchId: state.matchId, seatId: seat.seatId, kind, at: new Date(now).toISOString() });
   } catch (error) {
     emitError(socket, error);
   }

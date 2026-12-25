@@ -1152,7 +1152,7 @@ describe('auction 2.0 realtime', () => {
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     raw.data.matchId = started.matchId;
     await service.handleAuction2React(io, socket, { matchId: started.matchId, kind: 'clown' });
-    expect(emitted.some((entry) => entry.event === 'auction2:reaction')).toBe(false);
+    expect(emitted.some((entry) => entry.event === 'auction2:reaction' || entry.event === 'auction2:emote')).toBe(false);
     // "Overpaid!" and "Steal!" are everybody's.
     const anyone = makeSocket('u6');
     connected.set('u6', [anyone.raw]);
@@ -1167,14 +1167,14 @@ describe('auction 2.0 realtime', () => {
     emotes.owned = new Map();
     expect(emitted.find((entry) => entry.target === 'user:u7' && (entry.payload as any).own)?.payload).toMatchObject({ own: { emotes: ['applause', 'laugh', 'shock', 'overpaid', 'steal', 'clown'] } });
     await service.handleAuction2React(io, buyer.socket, { matchId: bought.matchId, kind: 'clown' });
-    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:reaction', payload: { kind: 'clown' } });
+    expect(emitted.at(-1)).toMatchObject({ event: 'auction2:emote', payload: { kind: 'clown' } });
     // A Dark Arts line is said once per match.
     emotes.owned = new Map([['u8', ['robbed']]]);
     const toxic = makeSocket('u8');
     connected.set('u8', [toxic.raw]);
     const third = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u8'), locale: 'en' });
     emotes.owned = new Map();
-    const said = () => emitted.filter((entry) => entry.event === 'auction2:reaction' && (entry.payload as any).kind === 'robbed');
+    const said = () => emitted.filter((entry) => entry.event === 'auction2:emote' && (entry.payload as any).kind === 'robbed');
     await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });
     vi.setSystemTime(Date.now() + 2_000);
     await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });

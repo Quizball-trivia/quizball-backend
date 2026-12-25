@@ -2018,6 +2018,8 @@ export interface ServerToClientEvents {
   'auction2:state': (data: Auction2StatePayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
   'auction2:reaction': (data: Auction2ReactionPayload) => void;
+  /** A Toxic Cards emote at the table: apart from the reactions, which older pages take for ones they know. */
+  'auction2:emote': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;

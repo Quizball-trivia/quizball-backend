@@ -27,7 +27,9 @@ beforeEach(async () => {
   reply(state());
   await readSeat();
 });
+const env = config.NODE_ENV;
 afterEach(() => {
+  config.NODE_ENV = env;
   expect(create).not.toHaveBeenCalled();
   net.mockReset(); db.mockClear(); vi.unstubAllGlobals(); vi.useRealTimers();
   Object.assign(config, { ANSWER_CHECKER_URL: undefined, ANSWER_CHECKER_KEY: undefined });
@@ -71,25 +73,32 @@ it('a checker that is gone switches the check off, never on to the paid key', as
   config.ANTHROPIC_API_KEY = 'paid';
   net.mockRejectedValueOnce(new Error('ECONNREFUSED'));
   expect(await recall(question, 'ivo', 2_000)).toBeNull();
+  expect(checksEnabled()).toBe(false);
+  reply(state());
+  await readSeat();
+  expect(checksEnabled()).toBe(true);
   vi.useFakeTimers({ now: Date.now() + 71_000 });
   expect(checksEnabled()).toBe(false);
   config.ANTHROPIC_API_KEY = undefined;
 });
 it('writes the allowance on the HQ card only when it changed', async () => {
+  config.NODE_ENV = 'prod';
+  reply(state()); await readSeat();
   db.mockClear();
   reply(state()); await readSeat();
   expect(db).not.toHaveBeenCalled();
   reply(state({ windows: { five_hour: { ...windows.five_hour, utilization: 0.2 } } })); await readSeat();
   expect(db.mock.calls[0]).toContain('seat-1');
 });
-it('staging checks answers too, and leaves the cards in HQ alone', async () => {
-  const env = config.NODE_ENV;
-  config.NODE_ENV = 'staging';
+it.each(['staging', 'local'] as const)('%s checks answers too, and leaves the cards in HQ alone', async (where) => {
+  config.NODE_ENV = where;
   db.mockClear();
   reply(state({ windows: { five_hour: { ...windows.five_hour, utilization: 0.3 } } }));
-  try { await readSeat(); expect(cardOfSeat()).toBeNull(); } finally { config.NODE_ENV = env; }
+  await readSeat();
+  expect(cardOfSeat()).toBeNull();
   expect(db).not.toHaveBeenCalled();
   expect(checksEnabled()).toBe(true);
+  config.NODE_ENV = 'prod';
   expect(cardOfSeat()).toBe('seat-1');
 });
 it('finds the JSON of a reply', () => { expect([jsonIn('```json\n{"a":1}\n```'), jsonIn('none'), jsonIn('{"a":')]).toEqual([{ a: 1 }, null, null]); });

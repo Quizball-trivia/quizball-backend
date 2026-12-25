@@ -27,8 +27,8 @@ let last: { state: SeatState; at: number } | null = null;
 
 /** Its address alone decides: without the key every check is refused, and none falls back to the paid key. */
 export const onSeat = (): boolean => Boolean(config.ANSWER_CHECKER_URL);
-/** The subscription whose HQ card tells about the checks. HQ lives on production only: staging leaves its cards alone. */
-export const cardOfSeat = (): string | null => (config.NODE_ENV === 'staging' ? null : last?.state.account ?? null);
+/** The subscription whose HQ card tells about the checks. HQ lives on production only: nothing else touches its cards. */
+export const cardOfSeat = (): string | null => (config.NODE_ENV === 'prod' ? last?.state.account ?? null : null);
 export function seatOpen(now = Date.now()): boolean {
   if (!last || now - last.at > STALE_MS) return false;
   return last.state.open || Boolean(last.state.until && Date.parse(last.state.until) <= now);
@@ -47,7 +47,12 @@ export async function askSeat(ask: { system: string; user: string; schema: Recor
   const said = await call<Said & { state: SeatState }>('/ask', ask.timeoutMs, {
     system: `${ask.system}\n\nReply with one JSON object and nothing else. It has exactly these fields: ${JSON.stringify(ask.schema)}`,
     user: ask.user, model: config.ANSWER_CHECK_MODEL, search: ask.search ?? false, timeoutMs: Math.max(500, Math.round(ask.timeoutMs) - 100),
-  }).catch((error: unknown) => { throw new SeatRefusal((error as Error).name === 'TimeoutError' ? 'timeout' : 'away'); });
+  }).catch((error: unknown) => {
+    if ((error as Error).name === 'TimeoutError') throw new SeatRefusal('timeout');
+    // Our lists decide alone at once; the next reading of its state brings it back.
+    if (last) last = { ...last, at: 0 };
+    throw new SeatRefusal('away');
+  });
   last = { state: said.state, at: Date.now() };
   if (!said.ok) throw new SeatRefusal(said.why);
   const { input, output, searches } = said.usage;

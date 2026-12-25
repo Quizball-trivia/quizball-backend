@@ -7,6 +7,7 @@ import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { nextBuildDay, planDays, promptOf } from '../../src/modules/sky-shot/sky-shot.seed.js';
 import { streakOf } from '../../src/modules/sky-shot/sky-shot.streak.js';
+import { config } from '../../src/core/config.js';
 import { readingOf, searchedReading, type Check, type Reading } from '../../src/modules/open-answers/open-answers.check.js';
 import { ANSWER_GRACE_MS } from '../../src/modules/wordgame-daily/wordgame-daily.shared.js';
 
@@ -386,6 +387,22 @@ describe('sky shot judge', () => {
     const { rows, deps } = fixture({ recall: says('unsure'), search: async () => ({ verdict: 'yes', name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' }) });
     expect(await judge(prompt(0, true), matcher, 'brenmoor', WAIT, deps)).toMatchObject({ fits: true, tier: 4 });
     expect(rows.get('clubs-0|brenmoor')).toMatchObject({ searched: true, source: 'https://example.test/a' });
+  });
+
+  it('on the subscription nobody waits for a search that cannot end in time: it goes on, and whoever types the answer next has it', async () => {
+    config.ANSWER_CHECKER_URL = 'http://checker.test';
+    let end = (_: Reading) => {};
+    const search = vi.fn(() => new Promise<Reading>((resolve) => { end = resolve; }));
+    const { deps } = fixture({ recall: says('unsure'), search });
+    try {
+      const began = Date.now();
+      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000 }, deps)).toBeNull();
+      expect(Date.now() - began).toBeLessThan(1_000);
+      const next = judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000 }, deps);
+      setTimeout(() => end({ verdict: 'yes', name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' }), 50);
+      expect(await next).toMatchObject({ fits: true, tier: 4 });
+      expect(search).toHaveBeenCalledTimes(1);
+    } finally { config.ANSWER_CHECKER_URL = undefined; }
   });
 
   it('what nobody could settle stays unsettled for the next player, without asking again', async () => {

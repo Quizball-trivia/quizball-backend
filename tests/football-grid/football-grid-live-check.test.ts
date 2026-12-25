@@ -697,6 +697,7 @@ describe('Tic Tac Toe live check: one move', () => {
         ['a young team', ['2010-2013 Jong Lumen [70 league games]'], ['2010-2015 Jong Lumen [120 league games]'], false],
         ['a club without a name', ['2010-2013 unnamed club [70 league games]'], ['2010-2015 unnamed club [120 league games]'], false],
         ['there today, out until next summer', [`${new Date().getUTCFullYear() - 1}-now Lumen [90 league games]`, `${new Date().getUTCFullYear()}-${new Date().getUTCFullYear() + 1} Vesper (loan) [9 league games]`], ['2023-now Lumen [120 league games]'], false],
+        ['there today, out for a part of this year', [`${new Date().getUTCFullYear()}-now Lumen [12 league games]`, `${new Date().getUTCFullYear()} Vesper (loan) [14 league games]`], [`${new Date().getUTCFullYear()}-now Lumen [11 league games]`], false],
         ['the other one out on loan', ['2012-2013 Lumen (loan) [25 league games]'], ['2010-2015 Lumen [120 league games]', '2012-2013 Vesper (loan) [30 league games]'], false],
         ['academy years', ['2010-2013 Lumen [70 league games]'], ['2010-2020 Lumen [150 league games, about 15 a season]'], false],
         ['a club that shares its name', ['2010-2013 Lumen (the club Lumen S.C.) [70 league games]'], ['2010-2015 Lumen (the club Lumen FC) [120 league games]'], false],

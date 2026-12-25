@@ -39,6 +39,8 @@ export interface LearnDeps {
   sql: Db;
   search: Check;
   take: () => Promise<boolean>;
+  /** Whether checks run now: the subscription can reach its limit in the middle of a run. */
+  open: () => boolean;
   /** Puts the judged answer (or spelling) into the question's list; false when HQ was faster; throws when it cannot. */
   takeIn: (judgementId: string, answer: { name: string; tier: number; source: string | null; answerId?: string }, basis: Basis) => Promise<boolean>;
   now: () => Date;
@@ -76,9 +78,11 @@ async function learnOne(row: Row, content: QuestionContent, deps: LearnDeps): Pr
     await deps.sql`UPDATE sky_shot_judgements SET learn_tries = ${TRIES} WHERE id = ${row.id}`;
     return null;
   }
-  if (!(await deps.take())) return 'spent';
+  if (!deps.open() || !(await deps.take())) return 'spent';
   const question: OpenQuestion = { question: content.question.en, rule: content.rule, kind: content.kind };
   const said = await deps.search(question, row.typed, SEARCH_MS);
+  // Nothing was looked up: not one of its tries.
+  if (!said && !deps.open()) return 'spent';
   await deps.sql`UPDATE sky_shot_judgements SET learn_tries = learn_tries + 1 WHERE id = ${row.id}`;
   // Only a verdict the search found a page for settles anything.
   if (!said || said.verdict === 'unsure' || !said.source) return null;
@@ -137,7 +141,7 @@ export async function learn(deps: LearnDeps): Promise<Learned> {
     try {
       const did = await learnOne(row, content.data, deps);
       if (did === 'spent') {
-        // Today's searches are used up: what was claimed and not looked at is first in line next time.
+        // Today's searches are used up, or the check has closed: what was claimed and not looked at is first in line next time.
         await deps.sql`UPDATE sky_shot_judgements SET learned_at = NULL WHERE id = ANY(${rows.slice(rows.indexOf(row)).map((r) => r.id)})`;
         out.looked -= 1;
         out.spent = true;
@@ -163,10 +167,10 @@ export function startSkyShotLearner(): void {
       return;
     }
     running = true;
-    learn({ sql: sql as unknown as Db, search, take: () => takeFrom('learning', 'search'), takeIn: skyShotHq.learned, now: () => new Date() })
+    learn({ sql: sql as unknown as Db, search, open: checksEnabled, take: () => takeFrom('learning', 'search'), takeIn: skyShotHq.learned, now: () => new Date() })
       .then((out) => {
         if (out.looked) logger.info({ ...out }, 'Sky Shot learned from players');
-        makerRan('sky-shot-learner', 'ok', out.looked ? `Looked at ${out.looked}: ${out.answers} new answers, ${out.spellings} spellings` : out.spent ? "Today's searches are used up; it goes on tomorrow" : 'No new answers to look at');
+        makerRan('sky-shot-learner', 'ok', out.looked ? `Looked at ${out.looked}: ${out.answers} new answers, ${out.spellings} spellings` : out.spent ? "No search left for now; it goes on when there is" : 'No new answers to look at');
       })
       .catch((error: unknown) => {
         logger.warn({ err: error }, 'Sky Shot learning failed');

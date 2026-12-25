@@ -1,5 +1,6 @@
 import { withinEdits } from '../footballers/footballers.text.js';
-import { NAME_RULES } from '../name-reader/name-reader.js';
+import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { NAME_RULES, nameList, readName } from '../name-reader/name-reader.js';
 import { boundedTypoDistance, countryKeys, normalizeAnswer } from '../name-reader/name-text.js';
 
 /**
@@ -120,6 +121,14 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
     }
   });
   const whole = new Map(exact);
+  // Persons are also read by the reader the games share: by sound, by the spelling list, and never for another known man.
+  const list = people ? nameList(answers.map((answer) => ({ names: Object.values(answer.name).filter((text): text is string => typeof text === 'string').map((text) => text.replace(/\s*[([（][^)\]）]*[)\]）]/g, ' ')), aliases: answer.alt ?? [] })), { people: true }) : null;
+  const shared = (typed: string): number | null => {
+    const names = list && currentFootballerNames();
+    const read = names ? readName(list, typed, names) : null;
+    if (read?.kind === 'one') return read.index;
+    return read?.kind === 'several' && read.how !== 'typo' ? read.indexes.reduce(better) : null;
+  };
   // A full spelling always wins over a surname: "Orlo" typed in full is that answer, not another one's surname.
   for (const [key, index] of surnames) if (!exact.has(key)) exact.set(key, index);
 
@@ -146,10 +155,10 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
         if (!isTypoOf(words, stored)) continue;
         const index = exact.get(candidate)!;
         // A typo that could be two different answers is nobody's: the judge (or the player) settles it.
-        if (found !== null && found !== index) return null;
+        if (found !== null && found !== index) return shared(typed);
         found = index;
       }
-      return found;
+      return found ?? shared(typed);
     },
   };
 }

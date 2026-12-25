@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { newestRelease, universe, activeGreekVersion, greekIndex, installed, awaited, stopped } = vi.hoisted(() => ({
+const { newestRelease, universe, activeGreekVersion, greekIndex, activeSpellings, installed, awaited, stopped } = vi.hoisted(() => ({
+  activeSpellings: vi.fn<() => Promise<{ version: string } | null>>(),
   newestRelease: vi.fn<() => Promise<string | null>>(),
   universe: vi.fn<(releaseId: string) => Promise<{ named: () => string[] }>>(),
   activeGreekVersion: vi.fn<() => Promise<string | null>>(),
@@ -15,10 +16,11 @@ vi.mock('../../src/modules/footballers/footballers.service.js', () => ({ footbal
 vi.mock('../../src/modules/footballers/footballers.greek.js', () => ({
   activeGreekVersion, greekIndex, greekView: (_u: unknown, index: { named: () => string[] }) => index,
 }));
+vi.mock('../../src/modules/footballers/footballers.spellings.js', () => ({ activeSpellings, heldSpellings: () => null }));
 vi.mock('../../src/modules/footballers/footballers.names.js', () => ({
-  // Records "<release>" or "<release>+<greek>" (or "+loading"): what the matchers would read with.
-  footballerNamesOf: (u: { named: () => string[] }, greek: { named: () => string[] } | 'loading' | null) => {
-    return { holders: () => [[u.named()[0], greek === 'loading' ? 'loading' : greek?.named()[0]].filter(Boolean).join('+')] };
+  // Records "<release>" or "<release>+<greek>+<spellings>" (or "+loading"): what the matchers would read with.
+  footballerNamesOf: (u: { named: () => string[] }, greek: { named: () => string[] } | 'loading' | null, { spellings }: { spellings?: { version: string } | null } = {}) => {
+    return { holders: () => [[u.named()[0], greek === 'loading' ? 'loading' : greek?.named()[0], spellings?.version].filter(Boolean).join('+')] };
   },
   installFootballerNames: (names: { holders: () => string[] } | null) => { installed.push(names ? names.holders()[0] : null); },
   awaitFootballerNames: () => { awaited.count += 1; },
@@ -37,6 +39,7 @@ beforeEach(() => {
   universe.mockImplementation(async (id) => ({ named: () => [id] }));
   greekIndex.mockImplementation(async (version) => ({ named: () => [version] }));
   activeGreekVersion.mockResolvedValue(null);
+  activeSpellings.mockReset().mockResolvedValue(null);
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -80,6 +83,25 @@ describe('footballer names loader', () => {
     expect(installed).toEqual(['r1+loading']);
     await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_RETRY_MS[0]);
     expect(installed).toEqual(['r1+loading', 'r1+el-1']);
+  });
+
+  it('reads with the active spelling list, takes a newer one at the next refresh, and does without one it cannot read until it can', async () => {
+    const { startFootballerNamesLoader, FOOTBALLER_NAMES_REFRESH_MS, FOOTBALLER_NAMES_RETRY_MS } = await loader();
+    newestRelease.mockResolvedValue('r1');
+    activeSpellings.mockRejectedValueOnce(new Error('db blip')).mockResolvedValue({ version: 'sp-1' });
+    startFootballerNamesLoader();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(installed).toEqual(['r1']);
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_RETRY_MS[0]);
+    expect(installed).toEqual(['r1', 'r1+sp-1']);
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
+    expect(installed).toHaveLength(2);
+    activeSpellings.mockResolvedValue({ version: 'sp-2' });
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
+    expect(installed).toEqual(['r1', 'r1+sp-1', 'r1+sp-2']);
+    activeSpellings.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
+    expect(installed.at(-1)).toBe('r1');
   });
 
   it('a load that never settles holds typos back for the gate only, then the matchers judge without the veto', async () => {

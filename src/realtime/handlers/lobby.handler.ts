@@ -316,7 +316,7 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
     }
 
     try {
-      const result = await lobbyRealtimeService.leaveLobby(io, socket, correlationId);
+      const result = await lobbyRealtimeService.leaveLobby(io, socket, correlationId, parsed.data.lobbyId);
       if (result.ok && result.lobbyId) {
         trackLobbyLeft(socket.data.user.id, result.lobbyId, result.closed ? 'closed' : 'left');
       }

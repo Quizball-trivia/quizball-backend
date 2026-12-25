@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { INPUTS, MAKERS, ROUTES, SOURCES, STORES, makerView } = await import('../../src/modules/harness/harness.flow.js');
+const { INPUTS, MAKERS, ROUTES, SOURCES, STORES, makerView, routesNow } = await import('../../src/modules/harness/harness.flow.js');
 const { DAY_GAMES } = await import('../../src/modules/harness/harness.days.js');
 const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.content-map.js');
 
@@ -70,6 +70,15 @@ describe('live map', () => {
     const kick = MAKERS.find((m) => m.key === 'kickoff')!;
     const pausedOne = new Map(['kickoff-writer', 'answer-checker-codex', 'answer-checker-claude'].map((slug) => [slug, { slug, name: slug, model: 'gpt', used: null, status: slug === 'answer-checker-claude' ? 'paused' : 'active' }]));
     expect(makerView(kick, [], pausedOne, () => true, null, now).steps.map((s) => s.off)).toEqual([false, true]);
+  });
+
+  it('draws the Answer Tester into the games it may add to, once adding is switched on', () => {
+    const feeds = (on: boolean) => Object.keys(ROUTES).filter((g) => routesNow(g, (k) => on && k === 'answer_tester.add').some((r) => r.maker === 'tester'));
+    expect(feeds(false)).toEqual([]);
+    expect(feeds(true)).toEqual(expect.arrayContaining(['daily-challenges', 'shared-player', 'sky-shot']));
+    const tester = MAKERS.find((m) => m.key === 'tester')!;
+    expect(makerView(tester, [], agents, () => false, null, now).state).toBe('off');
+    expect(makerView(tester, [count('answer_hunt', 'done', 2, '2026-12-23T09:00:00Z')], agents, () => true, null, now)).toMatchObject({ state: 'today', done24h: 2 });
   });
 
   it('is off when all its agents are, or its own program is', () => {

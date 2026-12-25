@@ -162,7 +162,7 @@ const MIN_ASK_MS = 1_500;
  * A stored verdict as the rules take it: against the list as it is now (a merged answer is found by its id or its
  * name). Null for one nobody could settle: every player hears the same, "could not be confirmed".
  */
-function verdictOf(prompt: SkyShotPrompt, matcher: Matcher, row: StoredJudgement): Verdict | null {
+export function storedVerdict(prompt: SkyShotPrompt, matcher: Matcher, row: StoredJudgement): Verdict | null {
   if (row.unsure && prompt.open) return null;
   if (!row.fits || !row.name) return { fits: false };
   const byId = row.answerId ? prompt.answers.findIndex((a) => a.id === row.answerId) : -1;
@@ -195,7 +195,7 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   const flight = `${prompt.id}|${key}`;
   // The model's doubt, stored when another pool had no search left, may still be searched (by this player's pool).
   const doubt = known && known.unsure && known.searched === false && known.pending !== false && prompt.open;
-  if (known && !doubt) return verdictOf(prompt, matcher, known);
+  if (known && !doubt) return storedVerdict(prompt, matcher, known);
   if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
       left() >= MIN_WAIT_MS && matcher.find(typed) === null) {
     const fact = await within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left()));
@@ -203,7 +203,7 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   }
   if (known) {
     // This player was counted when the doubt was read.
-    const fallback = verdictOf(prompt, matcher, known);
+    const fallback = storedVerdict(prompt, matcher, known);
     const tryOwn = left() >= MIN_ASK_MS && deps.enabled();
     if (!tryOwn && !searching.has(flight)) return fallback;
     const reading: Reading = { verdict: 'unsure', name: known.name ?? '', rarity: 2, source: null };
@@ -336,7 +336,7 @@ const questionOf = (prompt: SkyShotPrompt): OpenQuestion => ({ question: prompt.
 async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, said: Reading, searched: boolean, counted: boolean, deps: JudgeDeps, listed: number | null = null): Promise<Verdict | null> {
   const fits = said.verdict === 'yes';
   const index = listed ?? (fits ? matcher.identify(said.name) : null);
-  return verdictOf(prompt, matcher, await deps.store.put(prompt.id, key, {
+  return storedVerdict(prompt, matcher, await deps.store.put(prompt.id, key, {
     fits, name: said.name || null, tier: fits ? said.rarity : null, answerId: index !== null ? prompt.answers[index].id : null,
     typed: typed.trim().slice(0, 60), refused: fits && index === null && !prompt.open, unsure: said.verdict === 'unsure', searched, source: said.source, model: config.ANSWER_CHECK_MODEL, counted,
   }));

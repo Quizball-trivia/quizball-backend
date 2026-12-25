@@ -48,7 +48,9 @@ import {
   sealedToCome,
   cardKeyOf,
   isBidAmountValid,
+  isComputerRun,
   isLiveBidder,
+  isVacant,
   isOfferedBand,
   needsManager,
   noBidPenaltyFor,
@@ -223,7 +225,7 @@ const outfieldSlots = (seats: readonly AuctionPlayer[]): number => seats.reduce(
  */
 function silentDue(state: Auction2MatchState, position: PositionGroup, needers: readonly AuctionPlayer[]): boolean {
   if (!state.silent || state.silent.lotId || position === 'GK') return false;
-  const table = state.seats.filter((seat) => !seat.forfeited);
+  const table = state.seats.filter((seat) => !isVacant(seat));
   const total = outfieldSlots(table);
   const signed = table.reduce((sum, seat) => sum + OUTFIELD.reduce((n, line) => n + seat.team.slots[line].length, 0), 0);
   if (signed < Math.max(1, Math.round(total * state.silent.share)) || total - signed <= AUCTION2_SILENT.lotsAfter) return false;
@@ -233,7 +235,7 @@ function silentDue(state: Auction2MatchState, position: PositionGroup, needers: 
 
 /** Seats still building a squad. A manager who quit stops buying; the rest never run out of money. */
 function buyers(state: Auction2MatchState): AuctionPlayer[] {
-  return state.seats.filter((seat) => !seat.forfeited && (!isTeamComplete(seat.team) || needsManager(seat)));
+  return state.seats.filter((seat) => !isVacant(seat) && (!isTeamComplete(seat.team) || needsManager(seat)));
 }
 
 /** How many of the reserve's next cards the draw chooses between once a line's deck is spent. */
@@ -612,7 +614,8 @@ export function applyClockExpiry(
 }
 
 /**
- * A seat left the match (quit or disconnect timeout). It stops buying; if it
+ * A seat left the match (quit or disconnect timeout). At a ranked or practice
+ * table a bot plays it on. At a friendly one it stops buying; if it
  * was leading the open lot its bid is void and the lot carries on between the
  * others, from the best bid still standing.
  */
@@ -623,14 +626,23 @@ export function applyForfeit(
   quit = false,
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
+  // A friendly table is its people and nobody else; every other table plays on with a bot in the empty seat.
+  const takeover = (state.origin ?? 'queue') !== 'lobby';
   const seats = state.seats.map((seat) => (
-    seat.seatId === seatId ? { ...seat, forfeited: true, isEliminated: true, ...(quit ? { quit: true } : {}) } : seat
+    seat.seatId === seatId ? {
+      ...seat, forfeited: true, isEliminated: true, ...(quit ? { quit: true } : {}),
+      // (Not away any more: an absent manager's seat folds, a bot's plays.)
+      ...(takeover ? { botTakeover: true as const, awaySince: undefined } : {}),
+      // Left before settling on a tactic: the bot picks one.
+      ...(takeover && state.phase === 'tactics' && !seat.tacticReady ? { tactic: botOpeningTactic(state.matchId, seat) } : {}),
+    } : seat
   ));
   const next = { ...state, seats };
   const lot = state.currentLot;
   // Nobody left to wait for: the league starts.
   if (state.phase === 'tactics' && everyoneReady(seats)) return startTournament(next, context);
-  if (state.phase !== 'bidding' || !lot || !lot.eligibleSeatIds.includes(seatId)) {
+  // The bot carries on from here: a bid already made stands.
+  if (takeover || state.phase !== 'bidding' || !lot || !lot.eligibleSeatIds.includes(seatId)) {
     return touch(next, context);
   }
 
@@ -812,7 +824,7 @@ export function reviseTournament(
   const seats = state.seats.map((seat): AuctionPlayer => {
     const { nextTactic, ...rest } = seat;
     // A bot reads the tactic its opponent played last (never the one he has just picked, which nobody has seen).
-    if (seat.isBot) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), nextOpponent(seat.seatId)) };
+    if (isComputerRun(seat)) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), nextOpponent(seat.seatId)) };
     return nextTactic ? { ...rest, tactic: nextTactic } : rest;
   });
   return touch({
@@ -872,7 +884,7 @@ function settleWithoutBid(
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
   const needers = state.seats.filter((seat) => (
-    lot.eligibleSeatIds.includes(seat.seatId) && !seat.forfeited && seatNeeds(seat, lot.positionGroup)
+    lot.eligibleSeatIds.includes(seat.seatId) && !isVacant(seat) && seatNeeds(seat, lot.positionGroup)
   ));
   // Passing on a player costs every manager who needed him the no-bid penalty. A manager who can no
   // longer pay it has nothing left to pass with: the player is his, for the minimum price, out of the
@@ -998,7 +1010,7 @@ function startTactics(
   state: Auction2MatchState,
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
-  const seats = state.seats.map((seat): AuctionPlayer => (seat.isBot
+  const seats = state.seats.map((seat): AuctionPlayer => (isComputerRun(seat)
     // A bot that paid for a manager mostly plays his way; the others let their squad decide.
     ? { ...seat, tactic: botOpeningTactic(state.matchId, seat), tacticReady: true }
     : { ...seat, tactic: seat.tactic ?? 'balanced', tacticReady: false }));
@@ -1048,7 +1060,7 @@ function requireOpenLot(state: Auction2MatchState): Auction2LotState {
 
 function requireLiveBidder(state: Auction2MatchState, lot: Auction2LotState, seatId: string): AuctionPlayer {
   const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || !lot.eligibleSeatIds.includes(seatId) || seat.forfeited || !seatNeeds(seat, lot.positionGroup)) {
+  if (!seat || !lot.eligibleSeatIds.includes(seatId) || isVacant(seat) || !seatNeeds(seat, lot.positionGroup)) {
     throw new AuctionInvalidActionError('Seat cannot bid on this lot');
   }
   if (lot.outSeatIds.includes(seatId)) {

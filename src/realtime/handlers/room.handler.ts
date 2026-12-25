@@ -5,6 +5,7 @@ import { logger } from '../../core/logger.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { allowDuelOperation, type DuelOperation } from '../services/duel-rate-limit.service.js';
 import { roomRealtimeService } from '../services/room-realtime.service.js';
+import { karmaRealtimeService } from '../services/karma-realtime.service.js';
 import { onlineQueueService } from '../services/online-queue.service.js';
 
 const matchId = z.string().uuid();
@@ -61,5 +62,8 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
   });
   on('rank:result_get', z.object({ source: ratedSource, matchId }), 'sync', (data) => onlineQueueService.handleResultGet(socket, data));
   on('rank:stakes_get', z.object({ source: ratedSource, matchId }), 'sync', (data) => onlineQueueService.handleStakesGet(socket, data));
+  on('karma:get', z.object({ source: ratedSource, matchId }), 'sync', (data) => karmaRealtimeService.handleGet(socket, data));
+  on('karma:vote_start', z.object({ source: ratedSource, matchId }), 'command', (data) => karmaRealtimeService.handleAnswer(io, socket, data, { start: true }));
+  on('karma:vote', z.object({ source: ratedSource, matchId, yes: z.boolean() }), 'command', (data) => karmaRealtimeService.handleAnswer(io, socket, data, { yes: data.yes }));
   on('room:pointer', z.object({}).strict().optional() as z.ZodType<unknown>, 'sync', () => roomRealtimeService.handlePointer(socket));
 }

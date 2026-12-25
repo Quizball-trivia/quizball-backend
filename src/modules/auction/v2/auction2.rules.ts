@@ -45,11 +45,17 @@ export function isBidAmountValid(seat: AuctionPlayer, lot: Auction2LotState, amo
   return amount >= minBidFor(lot) && amount <= maxBidFor(seat);
 }
 
+/** The computer decides for this seat: a bot from the start, or one that took over from a manager who left. */
+export const isComputerRun = (seat: Pick<AuctionPlayer, 'isBot' | 'botTakeover'>): boolean => seat.isBot || seat.botTakeover === true;
+
+/** Its manager left and nobody plays it on: it buys nothing more. */
+export const isVacant = (seat: Pick<AuctionPlayer, 'forfeited' | 'botTakeover'>): boolean => seat.forfeited === true && seat.botTakeover !== true;
+
 /** Still in the fight for this lot: needed the position, has not dropped out, has not left the match. */
 export function isLiveBidder(seat: AuctionPlayer, lot: Auction2LotState): boolean {
   return lot.eligibleSeatIds.includes(seat.seatId)
     && !lot.outSeatIds.includes(seat.seatId)
-    && !seat.forfeited
+    && !isVacant(seat)
     && seatNeeds(seat, lot.positionGroup);
 }
 

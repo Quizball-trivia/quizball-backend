@@ -1,4 +1,5 @@
 import { flairOrNull, withFlair } from '../badges/badges.flair.js';
+import { karmaService } from '../karma/karma.service.js';
 import type { BoardFilter } from '../leaderboards/board-filter.js';
 import { drawStake, PLACEMENT_GAMES, shownStakes, tierBands, tierOf } from './rank.formula.js';
 import { RANKED_GAMES, rankedGamesOn } from './rank.games.js';
@@ -54,6 +55,8 @@ export interface RankResult {
   pendingCoins?: number;
   provisional?: boolean;
   guestCoins?: number;
+  /** What this match did to the player's karma (absent: karma is off, or nobody's moved here). */
+  karma?: { delta: number; score: number };
   bands?: Array<{ tier: string; minRp: number }>;
   /** Everybody's change at a table of more than two (Auction), best place first. */
   table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
@@ -144,6 +147,7 @@ export const rankService = {
     // still being worked out, never a guessed count.
     const live = receiptPlaced ? null : await placementNow(userId, change, matchId).catch(() => undefined);
     if (live === undefined) return { ...base, state: 'pending' };
+    const karma = await karmaService.changeIn(userId, source, matchId).catch(() => null);
     const placed = receiptPlaced || live?.placed === true;
     // A table of more than two (Auction): what it did to everybody, as each of them reads it. A computer player's receipt
     // is like anybody's; a rank still hidden behind placement games stays hidden, only the change is told.
@@ -161,6 +165,7 @@ export const rankService = {
       deltaRp: change.delta_rp,
       ...(table.length > 0 ? { table } : {}),
       ...(wasPlaced ? { previousTier: tierOf(change.game_key, change.old_rp) } : {}),
+      ...(karma ? { karma } : {}),
       coins: change.coins,
       // Why no coins when there are none: the day's limit (rank still counts), too little of the match played, a walk-out.
       ...(change.coins === 0 && change.held_coins === 0 && change.coin_rule && change.coin_rule !== 'paid' ? { coinsNote: change.coin_rule } : {}),

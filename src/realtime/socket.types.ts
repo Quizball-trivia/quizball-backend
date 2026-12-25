@@ -1,3 +1,4 @@
+import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
 import type { AvatarCustomization } from '../modules/users/avatar-customization.js';
@@ -803,6 +804,7 @@ export interface RankResultPayload {
   provisional?: boolean;
   /** A guest: the coins signing up would pay (held from its ranked matches, capped). */
   guestCoins?: number;
+  karma?: { delta: number; score: number };
   bands?: Array<{ tier: string; minRp: number }>;
   /** Everybody's Elo after a table of more than two (Auction), best place first. `rp` once their placement games are played. */
   table?: Array<{ userId: string; place: number; deltaRp: number; rp?: number; tier?: string }>;
@@ -1748,6 +1750,9 @@ export interface ClientToServerEvents {
   /** The asker's own result of a rated match: answered with rank:result. */
   'rank:result_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** What a rated match is worth to the asker, for the versus screen: answered with rank:stakes. */
+  'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
+  'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
+  'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -2044,6 +2049,9 @@ export interface ServerToClientEvents {
   'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
+  'karma:state': (data: KarmaMatchView) => void;
+  /** A vote moved: ask again. */
+  'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;
   'room:command_result': (data: { matchId: string; commandId: string; ok: boolean; code?: string }) => void;
   'room:error': (data: ErrorPayload & { matchId?: string }) => void;

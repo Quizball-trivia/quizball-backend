@@ -1,4 +1,8 @@
 import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
+import { rankLayerKnown } from '../../modules/rank/rank.db.js';
+import { rankRepo } from '../../modules/rank/rank.repo.js';
+import { rankSettleService } from '../../modules/rank/rank.settle.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -293,6 +297,11 @@ async function processTerminalDeliveries(
     );
   }
   const rewards = await footballGridSettlementService.settleMatch(state.matchId);
+  // The rank and the karma now, not at the reconciler's next pass.
+  if (rankLayerKnown()) {
+    await rankRepo.gridContest(state.matchId).then((contest) => rankSettleService.settle('grid', contest))
+      .catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Tic Tac Toe rank waits for the reconciler'));
+  }
   const humanDeliveries = deliveries.filter((delivery) =>
     state.players.some((player) => player.userId === delivery.user_id && !player.isBot));
   if (humanDeliveries.some((delivery) => !rewards.has(delivery.user_id))) {
@@ -1266,6 +1275,7 @@ export const footballGridRealtimeService = {
       if (state) await applyAndBroadcast(io, async () => state);
       return;
     }
+    await karmaService.markQuit('grid', input.matchId, socket.data.user.id);
     const state = await applyAndBroadcast(io, () => footballGridService.forfeit({
       matchId: input.matchId,
       userId: socket.data.user.id,

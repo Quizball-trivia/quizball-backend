@@ -1201,11 +1201,12 @@ describe('lobby realtime socket integration', () => {
       cancel.mockClear();
       vi.mocked(lobbiesRepo.removeMemberAsHost).mockImplementationOnce(async () => {
         store.members.set(lobby.id, listMembers(lobby.id).filter((member) => member.user_id !== GUEST));
-        // The mode check right after the removal is the step that fails.
-        vi.mocked(lobbiesRepo.listMembersWithUser).mockRejectedValueOnce(new Error('connection lost'));
+        // Counting the members is the first read of the mode step, and nothing before it counts them.
+        vi.mocked(lobbiesRepo.countMembers).mockClear().mockRejectedValueOnce(new Error('connection lost'));
         return 'removed';
       });
       expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toEqual({ ok: true });
+      await expect(vi.mocked(lobbiesRepo.countMembers).mock.results[0]?.value).rejects.toThrow('connection lost');
       expect(cancel).toHaveBeenCalledWith(lobby.id, GUEST);
     });
 

@@ -1,3 +1,4 @@
+import { DUEL_GAMES } from '../duel/duel.types.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
@@ -119,6 +120,8 @@ export interface StatusInput {
   /** Its days have no place in this database: the game's new version is not released. */
   missing?: boolean;
   repeats?: Repeats | null;
+  /** Friend duels are played with its rounds. */
+  inDuels?: boolean;
 }
 
 const ago = (at: string, now: Date): string => {
@@ -130,12 +133,14 @@ const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const count = (n: number, [one, more]: [string, string]) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
 
 /** Pure: how a game's line is doing, the worst thing first. */
-export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false, repeats = null }: StatusInput): LineStatus {
+export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false, repeats = null, inDuels = false }: StatusInput): LineStatus {
   const steps = makers.flatMap((m) => m.steps);
   const running = steps.filter((s) => s.running > 0);
   const machines = makers.filter((m) => m.run !== 'person');
   const byHand = machines.length === 0;
   const open = steps.some((s) => s.running > 0 || s.queued > 0);
+  // Off the Play page is not out of the game: duels with friends still ask what is made for it.
+  if (state === 'retired' && inDuels && (open || made > 0)) return { tone: 'ok', label: 'For friend duels', says: `Off the Play page; friend duels still use it. ${lastMadeAt ? `Last new one ${ago(lastMadeAt, now)}` : `${count(made, unit)} in 14 days`}` };
   if (state === 'retired') {
     return open || made > 0
       ? { tone: 'waste', label: 'Made for nothing', says: `Players cannot open this game any more, but the agents still make it: ${count(made, unit)} in 14 days` }
@@ -263,7 +268,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
-    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats }),
+    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
 
@@ -276,7 +281,7 @@ async function read(now: Date): Promise<GameLines> {
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
-    .filter((g) => g.status.tone === 'waste');
+    .filter((g) => g.status.tone !== 'off');
   return { at: now.toISOString(), paused: parts.flow.paused, games: [...listed, ...left] };
 }
 /** Kept a week in Redis, so the pages also open at once after a new server started. */

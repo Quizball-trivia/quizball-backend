@@ -47,6 +47,7 @@ describe('each game', () => {
 
   it('puts the worst thing first', () => {
     expect(status({ state: 'retired', made: 3 }).tone).toBe('waste');
+    expect(status({ state: 'retired', made: 3, inDuels: true, lastMadeAt: now.toISOString() })).toEqual({ tone: 'ok', label: 'For friend duels', says: 'Off the Play page; friend duels still use it. Last new one in the last 24 hours' });
     expect(status({ state: 'retired' }).tone).toBe('off');
     expect(status({ daysLeft: 2, makers: [maker({}, [{ name: 'Check facts', stuck: 'no seat' }])] })).toMatchObject({ tone: 'short', says: '2 days left, and check facts is stuck' });
     expect(status({ makers: [maker({}, [{ stuck: 'no seat', running: 1 }])] }).tone).toBe('stuck');

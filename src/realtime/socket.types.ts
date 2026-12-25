@@ -1,3 +1,4 @@
+import type { Emote } from '../modules/emotes/emotes.constants.js';
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
@@ -1760,6 +1761,9 @@ export interface ClientToServerEvents {
   'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
+  /** The emotes the asker may send in this ranked match: answered with match:emotes. */
+  'match:emotes_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
+  'match:emote_send': (data: { source: 'room' | 'grid'; matchId: string; kind: Emote }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -2059,6 +2063,9 @@ export interface ServerToClientEvents {
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
   'karma:state': (data: KarmaMatchView) => void;
+  'match:emotes': (data: { source: 'room' | 'grid'; matchId: string; owned: Emote[] }) => void;
+  /** One player's emote, sent to everybody at the table (him included). */
+  'match:emote': (data: { source: 'room' | 'grid'; matchId: string; userId: string; kind: Emote; at: string }) => void;
   /** A vote moved: ask again. */
   'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;

@@ -1162,6 +1162,18 @@ describe('auction 2.0 realtime', () => {
     expect(emitted.find((entry) => entry.target === 'user:u7' && (entry.payload as any).own)?.payload).toMatchObject({ own: { emotes: ['applause', 'laugh', 'shock', 'overpaid'] } });
     await service.handleAuction2React(io, buyer.socket, { matchId: bought.matchId, kind: 'overpaid' });
     expect(emitted.at(-1)).toMatchObject({ event: 'auction2:reaction', payload: { kind: 'overpaid' } });
+    // A Dark Arts line is said once per match.
+    emotes.owned = new Map([['u8', ['robbed']]]);
+    const toxic = makeSocket('u8');
+    connected.set('u8', [toxic.raw]);
+    const third = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u8'), locale: 'en' });
+    emotes.owned = new Map();
+    const said = () => emitted.filter((entry) => entry.event === 'auction2:reaction' && (entry.payload as any).kind === 'robbed');
+    await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });
+    vi.setSystemTime(Date.now() + 2_000);
+    await service.handleAuction2React(io, toxic.socket, { matchId: third.matchId, kind: 'robbed' });
+    expect(said()).toHaveLength(1);
+    timers.pending.delete(`auction2_disconnect:${third.matchId}:u8`);
     timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
     const league = await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
     await service.handleAuction2Speed(io, socket, { matchId: started.matchId, speed: 3 });

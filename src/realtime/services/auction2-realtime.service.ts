@@ -63,6 +63,7 @@ import {
 } from '../../modules/auction/v2/auction2.public.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
+import { firstTimeSaid } from '../../modules/emotes/emotes.service.js';
 import { emotesOf, ownedAuctionEmotes } from '../../modules/auction/v2/auction2.emotes.js';
 import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import {
@@ -1093,7 +1094,7 @@ export async function handleAuction2React(io: QuizballServer, socket: QuizballSo
     if (state.phase === 'finished') return;
     const seat = requireSeat(state, userId);
     // An emote he has not got: the screen shows it locked, so nothing is said.
-    if (!emotesOf(seat).includes(input.kind as Auction2Reaction)) return;
+    if (!emotesOf(seat).includes(input.kind as Auction2Reaction) || !firstTimeSaid(state.matchId, userId, input.kind, now)) return;
     io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
   } catch (error) {
     emitError(socket, error);

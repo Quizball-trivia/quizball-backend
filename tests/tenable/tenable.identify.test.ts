@@ -124,14 +124,15 @@ describe('a name two people of one list hold goes to the one whose own name it i
     const found = new Set([0]);
     expect(judge(named, ['allvo', 'jon'], found, 'Alvo')).toEqual(judge(named, ['allvo', 'zim'], found, 'Alvo'));
   });
-  it('takes no nickname for a surname, and knows a surname with Junior, a hyphen or no space', () => {
+  it('takes no nickname for a surname, and knows a surname with Junior, a hyphen, no space or a second surname', () => {
     const odd = buildDirectory('player', 'r', [
       E('tavo', 'Tavo Bressan', 'Tavo Bressan', 80, ['Kun']), E('dal', 'Dal Mo-kun', 'Dal Mo-kun', 30), E('mvi', "Remo M'Vilar", "Remo M'Vilar", 30), E('villar', 'Tavo Villar', 'Tavo Villar', 60, ['Vilar']),
       E('jr', 'Teo Varnik Junior', 'Teo Varnik Junior', 80, ['Varnik']), E('olo', 'Olo Varnik', 'Olo Varnik', 30), E('pim', 'Pim van Farran', 'Pim van Farran', 80, ['Vanfarran']), E('ovan', 'Olo Vanfarran', 'Olo Vanfarran', 30),
       E('hyph', 'Rodo Pinnel-Zorka', 'Rodo Pinnel-Zorka', 80, ['Zorka']), E('zorka', 'Ilo Zorka', 'Ilo Zorka', 30),
+      E('two', 'Tomo Brask Orlen', 'Tomo Brask Orlen', 80, ['Brask']), E('brask', 'Olo Brask', 'Olo Brask', 30),
     ]);
-    const slots = ['tavo', 'dal', 'mvi', 'villar', 'jr', 'olo', 'pim', 'ovan', 'hyph', 'zorka'];
-    for (const [text, eid] of [['Kun', 'tavo'], ['Vilar', 'villar'], ['Varnik', 'jr'], ['Vanfarran', 'pim'], ['Zorka', 'hyph']]) expect(judge(odd, slots, new Set(), text), text).toMatchObject({ kind: 'right', eid });
+    const slots = ['tavo', 'dal', 'mvi', 'villar', 'jr', 'olo', 'pim', 'ovan', 'hyph', 'zorka', 'two', 'brask'];
+    for (const [text, eid] of [['Kun', 'tavo'], ['Vilar', 'villar'], ['Varnik', 'jr'], ['Vanfarran', 'pim'], ['Zorka', 'hyph'], ['Brask', 'two']]) expect(judge(odd, slots, new Set(), text), text).toMatchObject({ kind: 'right', eid });
   });
   it('a man hardly anybody knows does not take it', () => {
     expect(judge(named, ['allvo', 'nobody'], new Set(), 'Alvo')).toMatchObject({ kind: 'right', eid: 'allvo' });

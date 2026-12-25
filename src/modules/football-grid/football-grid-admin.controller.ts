@@ -115,7 +115,8 @@ export const footballGridAdminController = {
   },
   async applyDifficulty(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as { boardIds?: string[]; basis?: 'measured' | 'predicted' };
-    res.json(await footballGridDifficultyService.applySuggested({ ...body, actor: `user:${req.user!.id}` }));
+    const { applied } = await footballGridDifficultyService.applySuggested({ ...body, actor: `user:${req.user!.id}` });
+    res.json({ applied });
   },
   async renamePlayer(req: Request, res: Response): Promise<void> {
     const { playerId } = req.validated.params as { playerId: string };

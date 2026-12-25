@@ -80,7 +80,7 @@ export const MAKERS: readonly MakerDef[] = [
     ],
   },
   {
-    key: 'kickoff', name: 'Kick Off line', run: 'agents', store: 'pools', what: 'Writes new Kick Off questions every day. Two checkers from different AI makers answer each one blind before it goes live. Number questions are counted outside HQ and leave no jobs here.',
+    key: 'kickoff', name: 'Kick Off line', run: 'agents', store: 'pools', what: 'Writes new Kick Off questions every day. Two checkers from different AI makers answer each one blind before it goes live. Number questions are counted outside HQ and leave no jobs here. Every night the answers people gave correct easy, medium and hard.',
     switches: ['content_write.zone_match.on', 'content_check.zone_match.on'],
     steps: [
       { kinds: ['content_write'], name: 'Write', agent: 'kickoff-writer' },

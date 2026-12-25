@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { NotFoundError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
+import { ROOM_LOCALES } from '../room/room.types.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
@@ -8,7 +10,7 @@ import { draftItem, endedBy, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type Draf
 import { agentsNow } from './harness.flow.js';
 import { GOAL_AGENT, GOAL_STEPS, goalItem, goalPlace, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
 import { issueText, kickoffItem, roundItem, SHELF_PAGE, SHELVES, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
-import { GAMES } from './harness.games.js';
+import { GAMES, shownAs } from './harness.games.js';
 import { contentMarks } from './harness.marks.js';
 
 // HQ → Content → Now and Questions: every question and puzzle HQ's agents wrote on a day (Georgia), how far each one is,
@@ -86,6 +88,7 @@ export interface Track {
 /** Pure: the five steps of one question, from the jobs and verdicts it left behind. */
 export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (job: string) => string): MadeStep[] {
   const reached = t.turn.length ? STEPS.indexOf(t.turn[0]!) : t.state === 'live' ? STEPS.length : -1;
+  const passed = (kind: VerdictRow['kind']) => [...(t.verdicts ?? [])].filter((v) => v.kind === kind).sort((x, y) => x.at.getTime() - y.at.getTime()).at(-1)?.decision === 'pass';
   const steps = STEPS.map((key, i): MadeStep => {
     if (t.without?.includes(key)) return { key, state: 'none', who: '', model: '', at: null, says: '' };
     const jobs = t.jobs.filter((j) => STEP_OF[j.kind] === key);
@@ -105,6 +108,11 @@ export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (jo
     if (t.state === 'out') {
       const threw = word?.decision === 'reject' || (word?.decision === 'revise' && said.length > 0);
       return { ...base, state: threw ? 'out' : word || last || key === 'write' ? 'done' : 'next', says };
+    }
+    // Stopped until a person says what now: at a checker's word against it, or where a check never came back.
+    if (t.state === 'person' && key !== 'write') {
+      const checked = key !== 'languages' || (passed('fact') && passed('quality'));
+      return word ? { ...base, state: word.decision === 'pass' ? 'done' : 'out', says } : { ...base, state: checked ? 'waits' : 'next', says: checked ? whyFailed(t.note ?? '') : '' };
     }
     // Facts and quality are asked at the same time: one may be back while the other waits.
     if (t.turn.includes(key) && (open.length > 0 || !word || word.decision !== 'pass')) return { ...base, state: 'waits', says };
@@ -327,7 +335,8 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
 
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
-  const gameIs = query.game ? sql`AND game = ANY(${[query.game, query.game.replace(/-/g, '_')]}::text[])` : sql``;
+  const only = query.game && shownAs(query.game);
+  const gameIs = only ? sql`AND game = ANY(${[only, only.replace(/-/g, '_'), ...(only === shownAs('ranked') ? ['ranked'] : [])]}::text[])` : sql``;
   const [counted, listed, agents, frame] = await boundedAll([
     () => sql<Array<{ game: string; state: MadeState; n: number }>>`SELECT game, state, count(*)::int AS n FROM (${listOf(from, to)}) l GROUP BY 1, 2`,
     () => sql<Listed[]>`SELECT source, id, game, state, at FROM (${listOf(from, to)}) l WHERE true ${query.state ? sql`AND state = ${query.state}` : sql``} ${gameIs} ORDER BY at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${query.page * SHELF_PAGE}`,
@@ -343,23 +352,40 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const found = { bank, round, kickoff, sky, types, goals };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
-  // The bank belongs to several games; it is filed under the oldest of them.
-  const gameName = (k: string) => (k === 'ranked' ? 'Question bank' : GAMES.find((g) => g.key === k)?.name ?? k);
   const key = (game: string) => gameKey(game) ?? game;
+  // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
+  const shown = (game: string) => shownAs(key(game));
+  const gameName = (game: string) => GAMES.find((g) => g.key === shown(game))?.name ?? shown(game);
   const byGame = new Map<string, { n: number; live: number }>();
   const counts: MadeView['counts'] = { all: 0, moving: 0, live: 0, out: 0, person: 0 };
   for (const c of counted) {
-    const had = byGame.get(key(c.game)) ?? { n: 0, live: 0 };
-    byGame.set(key(c.game), { n: had.n + c.n, live: had.live + (c.state === 'live' ? c.n : 0) });
-    if (query.game && key(c.game) !== query.game) continue;
+    const had = byGame.get(shown(c.game)) ?? { n: 0, live: 0 };
+    byGame.set(shown(c.game), { n: had.n + c.n, live: had.live + (c.state === 'live' ? c.n : 0) });
+    if (only && shown(c.game) !== only) continue;
     counts[c.state] += c.n;
     counts.all += c.n;
   }
   return {
     at: new Date().toISOString(), day: query.day, counts, ...frame, page: query.page, total: query.state ? counts[query.state] : counts.all,
     games: [...byGame].map(([k, v]) => ({ key: k, name: gameName(k), ...v })).sort((a, b) => b.n - a.n),
-    items: listed.flatMap((l) => { const x = found[l.source].get(l.id); return x ? [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(key(l.game)), inKickOff: l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id)), state: l.state, at: l.at.toISOString(), ...x }] : []; }),
+    items: listed.flatMap((l) => {
+      const x = found[l.source].get(l.id);
+      if (!x) return [];
+      const inIt = l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id));
+      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, says: 'In the question bank, but not in Kick Off (yet)' } : s)) : x.steps;
+      return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: inIt, state: l.state, at: l.at.toISOString(), ...x, steps }];
+    }),
   };
+}
+
+/** A question as players of one language read it. The answers stand in the order of the English ones. */
+export interface MadeText { title: string; lines: ShelfItem['lines']; note: string }
+/** Pure: a question of the bank in every language it is written in. */
+export function textsOf(payload: unknown): Record<string, MadeText> {
+  const { prompt, options, explanation } = (payload ?? {}) as { prompt?: Record<string, string>; options?: Array<{ text?: Record<string, string>; is_correct?: boolean }>; explanation?: Record<string, string> };
+  return Object.fromEntries(ROOM_LOCALES.filter((l) => prompt?.[l]?.trim()).map((l) => [l, {
+    title: prompt![l]!, lines: (options ?? []).map((o) => ({ text: o.text?.[l] ?? '', mark: o.is_correct === true ? 'right' as const : 'wrong' as const })), note: explanation?.[l] ?? '',
+  }]));
 }
 
 const cache = ttlCache<string, MadeView>(15_000);
@@ -377,6 +403,11 @@ export const madeToday = {
       list.forEach((i, n) => marked.set(i.id, page.items[n]!));
     }
     return { ...view, items: view.items.map((i) => ({ ...i, item: marked.get(i.id) ?? i.item })) };
+  },
+  async texts(id: string): Promise<{ texts: Record<string, MadeText> }> {
+    const [item] = await sql<Array<{ payload: unknown }>>`SELECT payload FROM harness.items WHERE id = ${id}`;
+    if (!item) throw new NotFoundError('No such question');
+    return { texts: textsOf(item.payload) };
   },
   clearCache: (): void => { cache.clear(); frameCache.clear(); },
 };

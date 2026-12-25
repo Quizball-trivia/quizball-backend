@@ -319,7 +319,11 @@ function lesserName(names: FootballerNames, word: string, entry: NameEntry): boo
     const man = names.player?.(pid);
     return !man || normalizeAnswer(`${man.name} ${man.game}`).split(' ').some((part) => part === word || slipsFrom(word, part) !== null || (sound !== null && heardAsName(sound, part) !== null));
   });
-  return !his && fameOf(names, [...names.holders(word), ...names.surnamed?.(word) ?? []].filter((pid) => !meant.has(pid))) >= NAME_RULES.wellKnown;
+  if (his) return false;
+  // A namesake's own way of writing the surname they share is as much his.
+  const surnames = new Set([...meant].map((pid) => lastWord(names, pid)));
+  const others = [...names.holders(word), ...names.surnamed?.(word) ?? []].filter((pid) => !meant.has(pid) && !surnames.has(lastWord(names, pid)));
+  return fameOf(names, others) >= NAME_RULES.wellKnown;
 }
 
 /** Whose name of two words it is with the surname first. */
@@ -571,8 +575,9 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
  */
 export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
-  // An initial and a surname typed as one ("TVarnik").
-  const input = given.normalize('NFKC').replace(/^\s*\p{Lu}(?=\p{Lu}\p{Ll}{3})/u, '$& ');
+  // An initial and a surname typed as one ("TVarnik"); a club may be called so ("ACmilvan").
+  const split = given.normalize('NFKC').replace(/^\s*\p{Lu}(?=\p{Lu}\p{Ll}{3})/u, '$& ');
+  const input = split.length !== given.length && ofPeople(list, names) ? split : given;
   const read = readAsTyped(list, input, names);
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
@@ -652,12 +657,14 @@ function eachWordNear(names: FootballerNames, typed: string, form: string): bool
   });
 }
 
-/** A letter alone before a surname is of one of his names ("T. Varnik" of a Tomas Varnik, never "J. Varnik"). */
-function hisInitial(typed: string, form: string, entry: NameEntry): boolean {
+/** A letter alone before a surname is of one of his names ("T. Varnik" of a Tomas Varnik, never "J. Varnik"); any will do while only his surname is known. */
+function hisInitial(names: FootballerNames | null, typed: string, form: string, entry: NameEntry): boolean {
   const letter = /^\p{L}(?= )/u.exec(typed)?.[0];
   if (!letter || form.split(' ').includes(letter)) return true;
-  const words = [...entry.names, ...(entry.aliases ?? [])].filter((name) => scriptOf(name) === scriptOf(typed)).flatMap((name) => normalizeAnswer(name).split(' '));
-  return words.length === 0 || words.some((word) => word[0] === letter || ALIKE.has(word[0] + letter));
+  const script = scriptOf(typed);
+  const known = names && script === 'latin' ? [...identity(names, typed, entry)].map((pid) => names.player?.(pid)?.name ?? '') : [];
+  const words = [...entry.names, ...(entry.aliases ?? []), ...known].filter((name) => scriptOf(name) === script).map((name) => normalizeAnswer(name).split(' '));
+  return !words.some((name) => name.length > 1) || words.flat().some((word) => word[0] === letter || ALIKE.has(word[0] + letter));
 }
 
 /** `sameWords`: a slip only of a name of as many words. */
@@ -754,7 +761,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
         const cut = people && names && cutFromAlias(index, form.words) ? names : null;
         const who = byLength === spelled ? form.who.filter((i) => !listed.includes(i)) : cut ? form.who.filter((i) => !lesserName(cut, form.words, list.entries[i])) : form.who;
         let meant = bareFirst ? who.filter((i) => !bareFirst.includes(i) || (names && knownByFirstName(names, form.words, list.entries[i]))) : who;
-        if (people && slips.distance > 0) meant = meant.filter((i) => hisInitial(typed, form.words, list.entries[i]));
+        if (people && slips.distance > 0) meant = meant.filter((i) => hisInitial(names, typed, form.words, list.entries[i]));
         if (meant.length === 0) continue;
         if (slips.distance < distance) { near.clear(); forms.clear(); careful = false; }
         distance = slips.distance;
@@ -771,7 +778,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const meant = people && names ? nearestMan(names, text) : null;
     const listed = meant && wordByWord(typed, meant.words) && (!sameWords || asManyWords(meant.words, typed)) ? listedAs(list, names!, text).get(meant.pid) : undefined;
     if (!listed) return { kind: 'unknown' };
-    const his = listed.filter((i) => hisInitial(typed, meant!.words, list.entries[i]) && !anotherMan(names, text, list.entries[i], people, true));
+    const his = listed.filter((i) => hisInitial(names, typed, meant!.words, list.entries[i]) && !anotherMan(names, text, list.entries[i], people, true));
     return his.length > 0 ? pick(his, 'typo') : { kind: 'other' };
   }
   // Two slips, or one in the first letter ("Dakar" for "Sakar"), are taken for anybody people have heard of first; a text

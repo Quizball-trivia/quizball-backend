@@ -1,5 +1,5 @@
 import { botFormation, botOpeningTactic, botTalkTactic, botUnit } from './auction2.bot.js';
-import { AUCTION2_DECK_RULE, deckBandOf } from './auction2.packs.js';
+import { AUCTION2_DECK_RULE, deckBandOf, packLevelOf, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
   resolveAuctionContext,
@@ -37,6 +37,9 @@ import {
   auction2ChangeWindows,
   AUCTION2_LEAGUE_SPEEDS,
   AUCTION2_SILENT,
+  AUCTION2_LAST_BUYER_STAR_CHANCE,
+  AUCTION2_LATE_STAR_CHANCE,
+  AUCTION2_SQUAD_SIZE,
   auction2ElapsedAt,
   auction2TimelineAtSpeed,
   auction2TimelineOf,
@@ -262,6 +265,10 @@ function buyers(state: Auction2MatchState): AuctionPlayer[] {
   return state.seats.filter((seat) => !isVacant(seat) && (!isTeamComplete(seat.team) || needsManager(seat)));
 }
 
+/** One of the best players of this match's pack: an 89 where the pack is of full strength. */
+const isStarHere = (state: Auction2MatchState, card: AuctionFootballer) =>
+  ['superstar', 'star'].includes(deckBandOf(ratingInPack(card.rating ?? 0, state.packLevel)));
+
 /** How many of the reserve's next cards the draw chooses between once a line's deck is spent. */
 const RESERVE_WINDOW = 3;
 
@@ -344,6 +351,12 @@ export function openNextLotOrFinish(
     };
   }
 
+  // What the bots take for a good player is read once, from the deck as it was dealt.
+  if (next.completedLots.length === 0 && !next.packLevel) {
+    const level = packLevelOf(cards, next.seats.length * AUCTION2_SQUAD_SIZE);
+    if (level) next = { ...next, packLevel: level };
+  }
+
   const active = buyers(next);
   if (active.length === 0) return startTactics(next, context);
 
@@ -370,7 +383,19 @@ export function openNextLotOrFinish(
   // A silent auction is held over a good player: once one is due, the draw is made among those still in the pack.
   const worthy = !lone && silentDue(next, position, needers) ? options.filter((card) => (card.rating ?? 0) >= AUCTION2_SILENT.minRating) : [];
   const draw = worthy.length > 0 ? worthy : options;
-  const footballer = draw[Math.floor(context.random() * draw.length)];
+  const pickOf = (from: readonly AuctionFootballer[]) => from[Math.floor(context.random() * from.length)];
+  let footballer = pickOf(draw);
+  // The line is nearly bought and the deck still holds stars: they come up while there is someone to fight for them.
+  const slotsLeft = needers.reduce((sum, seat) => sum + seat.team.formation.required[position] - seat.team.slots[position].length, 0);
+  if (!lone && slotsLeft <= next.seats.length && !isStarHere(next, footballer) && context.random() < AUCTION2_LATE_STAR_CHANCE) {
+    const stars = draw.filter((card) => isStarHere(next, card));
+    if (stars.length > 0) footballer = pickOf(stars);
+  }
+  // A star for the minimum price is a stroke of luck, not the rule: mostly another player comes up for the last buyer.
+  if (lone && isStarHere(next, footballer) && context.random() >= AUCTION2_LAST_BUYER_STAR_CHANCE) {
+    const others = draw.filter((card) => !isStarHere(next, card));
+    if (others.length > 0) footballer = pickOf(others);
+  }
   const lot = openLot(next, position, footballer, needers, now, context);
   const drawn: Auction2MatchState = {
     ...next,

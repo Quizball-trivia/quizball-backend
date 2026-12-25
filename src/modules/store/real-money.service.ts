@@ -1638,6 +1638,7 @@ export async function nativeQuote(tx: TransactionSql, userId: string, slug: stri
   if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Pack unavailable');
   const quote = await quoteInTx(tx, userId, product, 'standard', choice, sale);
   if (quote.kit && await realMoneyRepo.getChestClaimInTx(tx, userId, quote.kit.claim)) throw alreadyClaimed(product);
+  if (nothingInside(quote)) throw alreadyClaimed(product);
   if (quote.kind === 'freeze_pack') {
     const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
     if (!room) throw new ConflictError('Freezes full');

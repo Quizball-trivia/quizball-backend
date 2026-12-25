@@ -167,7 +167,7 @@ export const goalBoards = {
     const note = what.note?.trim() ?? '';
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
+      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; decided_at: Date | null; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
       if (!row) throw new NotFoundError('This goal is not here any more.');
       if (row.updated_at.toISOString() !== new Date(what.at).toISOString()) throw new ConflictError(CHANGED);
       const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
@@ -189,12 +189,12 @@ export const goalBoards = {
       }
       if (goal!.status === 'archived') throw new ConflictError('This goal was taken out for good.');
       if (goal!.mirrored_url !== row.clip) throw new ConflictError('The goal has another clip since it was drawn.');
-      const [bad] = await tx<Array<{ member: string }>>`SELECT member FROM harness.content_marks WHERE game = 'guess-the-goal' AND item_id = ${row.goal_id} AND mark = 'bad' AND marked_at > ${row.created_at} ORDER BY marked_at DESC LIMIT 1`;
+      const [bad] = await tx<Array<{ member: string }>>`SELECT member FROM harness.content_marks WHERE game = 'guess-the-goal' AND item_id = ${row.goal_id} AND mark = 'bad' AND settled_at IS NULL AND marked_at > ${row.decided_at ?? row.created_at} ORDER BY marked_at DESC LIMIT 1`;
       if (bad) throw new ConflictError(`${bad.member} called this goal bad while it waited here. Take that mark back first, or have it drawn again.`);
       const texts = textsKept(goal!, row.said);
       const missing = languagesMissing({ ...goal!, ...texts });
       if (missing.length) throw new ConflictError(`Its texts are missing in: ${missing.join(', ')}.`);
-      if (!sameWords(goal!, row.said.claims)) throw new ConflictError('Its texts changed after they were checked. They are checked once more, then it comes back here.');
+      if (!sameWords(goal!, row.said.claims)) throw new ConflictError('Its texts changed after they were checked. The Goal maker checks them once more while it is on, then it comes back here.');
       const drawn = drawnSchema.safeParse(row.game);
       const faults = drawn.success ? fitted({ ...goal!, ...texts }, drawn.data).faults : ['the board cannot be read'];
       if (!drawn.success || faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);

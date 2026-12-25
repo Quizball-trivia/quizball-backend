@@ -244,7 +244,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const { id: row } = await line(id);
     const words = (en: string) => s()`UPDATE goal_choreographies SET fun_fact = fun_fact || ${s().json({ en })} WHERE id = ${id}`;
     await words('The ball is still on the moon.');
-    await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow('checked once more');
+    await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow('checks them once more');
     expect((await goalNow(id)).status).toBe('draft');
     expect(await goalBoards.moveOn()).toBe(1);
     expect(await line(id)).toMatchObject({ state: 'facts', lost: 0 });
@@ -266,8 +266,22 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const { id: row } = await line(id);
     await callBad(id);
     await expect(decide(row, { action: 'publish' }, 'Another editor')).rejects.toThrow('Moon editor called this goal bad');
-    await s()`DELETE FROM harness.content_marks WHERE item_id = ${id}`;
+    await s()`UPDATE harness.content_marks SET settled_at = now() WHERE item_id = ${id}`;
     expect(await decide(row, { action: 'publish' }, 'Another editor')).toEqual({ state: 'live' });
+  });
+
+  it('comes back into the game after somebody called it bad, once it is drawn again', async () => {
+    const id = await add();
+    await through();
+    const { id: row } = await line(id);
+    await decide(row, { action: 'publish' }, 'Moon editor');
+    await callBad(id);
+    await goalBoards.tidy();
+    expect((await goalNow(id)).status).toBe('draft');
+    await decide(row, { action: 'again', note: 'The keeper dives the other way' }, 'Another editor');
+    await through();
+    expect(await decide(row, { action: 'publish' }, 'Another editor')).toEqual({ state: 'live' });
+    expect(await goalBoards.tidy()).toBe(0);
   });
 
   it('forgets why it was turned down when it is drawn again', async () => {

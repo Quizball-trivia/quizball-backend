@@ -15,3 +15,4 @@ export { decideFindBodySchema, findParamSchema, findsQuerySchema } from './harne
 export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refusedReportSchema } from './harness.refused.js';
 export { startMakerSwitches } from './harness.maker-switches.js';
 export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
+export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';

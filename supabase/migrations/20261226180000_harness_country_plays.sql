@@ -4,7 +4,7 @@ SET LOCAL lock_timeout = '3s';
 CREATE TABLE harness.country_plays (
   day       date NOT NULL,
   market    text NOT NULL,              -- markets.code, or 'other'
-  game      text NOT NULL,              -- the game's key in HQ
+  game      text NOT NULL,              -- the game's key in HQ; 'quiz' for the categories of the three old quiz games
   key       text NOT NULL DEFAULT '',   -- '' the whole game, else a category id or the name of a pack
   people    integer NOT NULL DEFAULT 0 CHECK (people >= 0),
   plays     integer NOT NULL DEFAULT 0 CHECK (plays >= 0),
@@ -26,7 +26,7 @@ CREATE TABLE harness.country_plays_days (
 -- People cannot be added up over days: the same person comes back. One line per person and game says when they last played.
 CREATE TABLE harness.country_people (
   who       bigint NOT NULL,            -- a hash of the person, never the person
-  game      text NOT NULL,              -- '' any game
+  game      text NOT NULL,              -- '' any game, 'quiz' any of the three old quiz games
   market    text NOT NULL,
   last_day  date NOT NULL,
   PRIMARY KEY (who, game)

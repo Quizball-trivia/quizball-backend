@@ -82,7 +82,7 @@ export const READ_PLACES: readonly ReadPlace[] = [
 /** Shelves nobody reads this way, and why. */
 export const NOT_READ: Readonly<Record<string, string>> = {
   'zone-match:kickoff': 'Kick Off has a judge of its own: a question gets in only when he calls it good (content_quality)',
-  'ranked:refused': 'Not in the game',
+  'ranked:refused': 'Not in the game', 'daily-challenges:stopped': 'Not in the game',
   'daily-challenges:types:football_logic': 'The question is in its pictures, which a reader of text does not see',
   'pistas:rounds': 'Read by two checkers before it becomes a day',
   'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels',

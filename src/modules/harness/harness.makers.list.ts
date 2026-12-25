@@ -65,7 +65,7 @@ export const OUTSIDE_MAKERS: readonly MakerInfo[] = [
   {
     id: 'old-question-line', name: 'Old question line', host: 'server', on: 'oldline', games: 'Daily challenges, old ranked bank', when: 'Every day at 05:00', every: DAY, live: false, control: 'own', canRun: false,
     what: 'Writes, checks and translates question drafts and puts them in a review queue.', why: 'It was the first question factory, before HQ.',
-    writes: 'Question drafts in the live database.', ai: 'On a subscription we already pay for.', offFor: 'As long as you like: a draft reaches no player by itself.',
+    writes: 'Question drafts in the live database. The Daily questions maker, when it is on, checks some of them each day.', ai: 'On a subscription we already pay for.', offFor: 'As long as you like: a draft reaches no player until agents have checked it.',
   },
   {
     id: 'auction-values-monthly', name: 'Monthly footballer import', host: 'server', on: 'matchdata', games: 'Auction', when: 'The 1st of each month at 07:00', every: 31 * DAY, live: false, control: 'switch', canRun: true,

@@ -53,7 +53,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder on the HQ server writes questions and answers (Opus), two separate reviews check each one (Opus: facts; Astra 6.3: players and languages), approved ones go into the library, days of seven are built from it; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
-  'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hand', how: 'The old nightly pipeline, outside HQ', shares: [BANK], pool: 'Drawn on the day from the question bank' },
+  'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves (off until its switch is turned on). Closest Wins, Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about football', madeIn: 'hand', how: 'HQ takes the good, checked number questions of Kick Off by itself (off until its switch is turned on), beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   duels: { content: 'Rounds of the daily games', madeIn: 'hand', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good (off until its switch is turned on), beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
@@ -62,7 +62,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hand', how: 'Loaded by a person', shares: [], pool: 'Fixed content' },
   orshabatoba: { content: 'A pack of questions for each show', madeIn: 'hq', how: 'Built from the question bank, Show Checker, then a person approves', shares: [BANK] },
   'weekend-league': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: [BANK], pool: 'Drawn from the question bank' },
-  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
+  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Kickoff uses the question bank. The daily games draw from a set of their own: HQ adds the new Daily Challenges questions that fit them (off until its switch is turned on), beside what a person copied', shares: ['Old Kickoff (phone app)', 'Daily challenges'], pool: 'Drawn from the question bank' },
 };
 
 /** Games that play questions out of the question bank. */

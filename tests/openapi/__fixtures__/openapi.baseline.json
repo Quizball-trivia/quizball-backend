@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8000",
+      "url": "http://localhost:8001",
       "description": "Local development"
     }
   ],
@@ -1709,6 +1709,27 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "kit": {
+                "type": "object",
+                "properties": {
+                  "claim": {
+                    "type": "string"
+                  },
+                  "club": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "country": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                },
+                "required": [
+                  "claim",
+                  "club",
+                  "country"
+                ]
               }
             },
             "required": [
@@ -25590,7 +25611,7 @@
                   "choice": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 120
+                    "maxLength": 160
                   },
                   "locale": {
                     "type": "string",
@@ -25765,6 +25786,27 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "kit": {
+                          "type": "object",
+                          "properties": {
+                            "claim": {
+                              "type": "string"
+                            },
+                            "club": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "country": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "claim",
+                            "club",
+                            "country"
+                          ]
                         }
                       },
                       "required": [
@@ -26031,6 +26073,27 @@
                                 "items": {
                                   "type": "string"
                                 }
+                              },
+                              "kit": {
+                                "type": "object",
+                                "properties": {
+                                  "claim": {
+                                    "type": "string"
+                                  },
+                                  "club": {
+                                    "type": "string",
+                                    "nullable": true
+                                  },
+                                  "country": {
+                                    "type": "string",
+                                    "nullable": true
+                                  }
+                                },
+                                "required": [
+                                  "claim",
+                                  "club",
+                                  "country"
+                                ]
                               }
                             },
                             "required": [
@@ -26071,7 +26134,8 @@
                             "nullable": true,
                             "enum": [
                               "account",
-                              "season"
+                              "season",
+                              "club"
                             ]
                           },
                           "claimed": {
@@ -26214,6 +26278,27 @@
                                       "items": {
                                         "type": "string"
                                       }
+                                    },
+                                    "kit": {
+                                      "type": "object",
+                                      "properties": {
+                                        "claim": {
+                                          "type": "string"
+                                        },
+                                        "club": {
+                                          "type": "string",
+                                          "nullable": true
+                                        },
+                                        "country": {
+                                          "type": "string",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "claim",
+                                        "club",
+                                        "country"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -26295,6 +26380,90 @@
                                 "rarity"
                               ]
                             }
+                          },
+                          "fanKit": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "full",
+                                  "club",
+                                  "nation",
+                                  "classics"
+                                ]
+                              },
+                              "club": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "country": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "slots": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "club",
+                                        "nation",
+                                        "classic"
+                                      ]
+                                    },
+                                    "code": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "options": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "era": {
+                                            "type": "string",
+                                            "enum": [
+                                              "current",
+                                              "alt",
+                                              "retro"
+                                            ]
+                                          },
+                                          "slug": {
+                                            "type": "string"
+                                          },
+                                          "owned": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "required": [
+                                          "era",
+                                          "slug",
+                                          "owned"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "kind",
+                                    "code",
+                                    "options"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "club",
+                              "country",
+                              "slots"
+                            ]
                           }
                         },
                         "required": [
@@ -26536,6 +26705,27 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "kit": {
+                          "type": "object",
+                          "properties": {
+                            "claim": {
+                              "type": "string"
+                            },
+                            "club": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "country": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "claim",
+                            "club",
+                            "country"
+                          ]
                         }
                       },
                       "required": [

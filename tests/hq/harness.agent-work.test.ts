@@ -119,6 +119,19 @@ describe('its latest work, readable', () => {
     expect(outputs.map((o) => [o.verdict, o.tone, o.why])).toEqual([['Passed', 'good', ''], ['Not checked', 'warn', 'No checker could be asked'], ['A person has to look', 'bad', 'Two fit']]);
   });
 
+  it('shows the questions of the Daily questions maker with what each step said', () => {
+    const draft = (id: string, state: string, saidOf: object = {}, reason = '') => ({ id, question_id: `q-${id}`, kind: 'true_false' as const, state, reason, undone_by: null, said: saidOf,
+      before: { difficulty: 'easy', prompt: { en: `Is Zorb ${id}?` }, payload: {} }, after: { prompt: { en: `Is Zorb ${id} now?` }, payload: { options: [{ text: { en: 'True' }, is_correct: true }, { text: { en: 'False' }, is_correct: false }] } } });
+    const drafts = [draft('a', 'published', { judge: { why: 'A nice one' }, changes: ['3 is now 4'] }), draft('b', 'refused', { ended: 'facts' }, 'No page says so'), draft('c', 'facts'), draft('x', 'judge')];
+    const ran = (kind: string) => outputsOf(job({ kind, input: { game: 'daily-challenges', items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }, result: { answered: 3 } }), found({ drafts })).map((o) => [o.item.id, o.shelf, o.verdict, o.tone, o.why]);
+    expect(ran('types_facts')).toEqual([['q-a', 'types', 'Passed after changes', 'good', 'Put right: 3 is now 4'], ['q-b', 'stopped', 'Thrown out', 'bad', 'No page says so'], ['q-c', null, 'Not proven yet, looked up again', 'plain', '']]);
+    expect(ran('types_judge')).toEqual([['q-a', 'types', 'Good', 'good', 'A nice one'], ['q-b', 'stopped', 'Good', 'good', ''], ['q-c', null, 'Good', 'good', '']]);
+    const [o] = outputsOf(job({ kind: 'types_read', input: { items: [{ id: 'a' }] } }), found({ drafts }));
+    expect(o).toMatchObject({ game: 'daily-challenges', verdict: 'Passed', item: { title: 'Is Zorb a now?', live: true, lines: [{ text: 'True', mark: 'right' }, { text: 'False', mark: 'wrong' }] } });
+    expect(doing(open({ kind: 'types_facts', n: 5 }))).toBe('Checking the facts of 5 questions for the Daily Challenges');
+    expect(madeOf([{ kind: 'types_answer', n: 10 }, { kind: 'fact_check', n: 1 }])).toEqual([{ sort: 'check', n: 11, word: 'questions checked' }]);
+  });
+
   it('shows which answers the Answer Tester tried, and what was said of the refused ones', () => {
     const questions = [{ n: 1, ask: 'played for Mossford AND Quillby' }, { n: 2, ask: 'born on Zorb' }, { n: 3, ask: 'nobody answered' }];
     const hunts = [{ id: 'h1', answers: [{ n: 1, answer: 'Ollo Brindle' }, { n: 1, answer: 'Tam Wick' }, { n: 2, answer: 'Zed Quill' }], refused: [{ n: 1, question: 0, answer: 'Ollo Brindle' }], checked: [{ n: 1, fits: 'yes', page: 'https://zorb.example/ollo', why: 'Both squads name him' }] }];

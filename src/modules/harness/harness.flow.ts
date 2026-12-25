@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -87,6 +87,17 @@ export const MAKERS: readonly MakerDef[] = [
       { kinds: ['content_check'], name: 'Answer blind', agent: 'answer-checker-codex', with: ['answer-checker-claude'] },
     ],
   },
+  {
+    key: 'types', name: 'Daily questions maker', run: 'agents', store: 'bank', what: 'Takes some of the waiting drafts for the Daily Challenges each day, checks them and puts the good ones in the game by itself.',
+    switches: ['types.on'],
+    steps: [
+      { kinds: ['types_judge'], name: 'Judge quality', agent: 'quality-reader' },
+      { kinds: ['types_answer'], name: 'Answer blind', agent: 'answer-checker-claude' },
+      { kinds: ['types_facts'], name: 'Check facts', agent: 'fact-checker' },
+      { kinds: ['types_write'], name: 'Translate', agent: 'localizer' },
+      { kinds: ['types_read'], name: 'Check languages', agent: 'locale-checker' },
+    ],
+  },
   { key: 'oldline', name: 'Older question loads', run: 'person', store: 'bank', what: 'Questions loaded in bulk before HQ took over.', steps: [] },
   {
     key: 'show', name: 'Monday show pack', run: 'agents', store: 'show', what: 'HQ picks the questions, the Show Checker checks every one, and a person approves the pack.',
@@ -155,8 +166,9 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'party-quiz': BANK,
   'free-kicks': BANK,
   'weekend-league': BANK,
-  'partner-games': { store: 'bank', routes: [{ maker: 'hand', reads: ['own'] }] },
-  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'oldline', reads: ['memory'] }] }),
+  'partner-games': { store: 'bank', routes: [{ maker: 'share', reads: ['own'], when: 'types.partner' }, { maker: 'hand', reads: ['own'] }] },
+  // It takes drafts that wait and opens web pages for every claim in them.
+  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] }),
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
   'sky-shot': tested(day('longshot', 'pages', 'memory')),
   pistas: tested(day('days', 'pages')),

@@ -190,6 +190,11 @@ async function orNone<T>(what: string, work: Promise<T | null>): Promise<T | nul
   }
 }
 
+/** The days of Minesweeper ask their claims again and again: one that a later day asks too rests until that day is old. (Of `duel_pool d`.) */
+const rests = (db: Db, today: string) => db`(d.game = 'buscaminas' AND EXISTS (
+          SELECT 1 FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r
+           WHERE b.day >= ${today}::date - ${DAYS_AGO}::int AND r -> 'prompt' ->> 'es' = d.payload -> 'prompt' ->> 'es'))`;
+
 /** Who of a game's rounds of past days is asked. */
 async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string): Promise<Moved> {
   const rowsOf = (ids: string[]) => tx<StoredRow[]>`
@@ -200,10 +205,7 @@ async function settleGame(tx: Db, game: DuelGameId, on: boolean, today: string):
         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'days' AND m.item_id = d.day_part)
         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m JOIN harness.day_rounds r ON r.id::text = m.item_id AND r.game = d.game AND r.used_on::text = split_part(d.day_part, ':', 1)
           WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'rounds' AND (d.item_id LIKE 'hq' || r.number || '-%' OR d.payload -> 'answer' -> 'display' ->> 'en' = r.subject))
-        -- A claim that a day of Minesweeper asks again rests until that day is old too.
-        AND NOT (d.game = 'buscaminas' AND EXISTS (
-          SELECT 1 FROM buscaminas_days b, jsonb_array_elements(b.board -> 'rounds') r
-           WHERE b.day >= ${today}::date - ${DAYS_AGO}::int AND r -> 'prompt' ->> 'es' = d.payload -> 'prompt' ->> 'es')) AS good,
+        AND NOT ${rests(tx, today)} AS good,
         (SELECT array_agg(m.title) FROM harness.content_marks m WHERE m.mark = 'bad' AND m.game = d.game AND m.shelf = 'duel' AND m.item_id = d.game || ':' || d.item_id) AS marks
       FROM duel_pool d LEFT JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.game || ':' || d.item_id
      WHERE d.game = ${game} AND d.day_part IS NOT NULL ORDER BY d.day_part DESC`;
@@ -266,14 +268,17 @@ export const duelDays = {
     return moved;
   },
 
-  /** Rounds that wait for the reader's word, the newest day first. None while they are not wanted. */
-  async unread(game: string, limit: number): Promise<string[]> {
+  /** Rounds that wait for the reader's word, the newest day first. None while they are not wanted. A claim of Minesweeper is read once, however many days asked it, and not while it rests. */
+  async unread(game: string, limit: number, today: string = releaseDay(new Date())): Promise<string[]> {
     const rows = await sql<Array<{ id: string }>>`
-      SELECT p.game || ':' || p.item_id AS id FROM duel_pool p
-       WHERE p.game = ${game} AND p.day_part IS NOT NULL AND p.held IS NULL AND NOT p.enabled
+      WITH d AS (
+        SELECT game, item_id, day_part, held, enabled, payload, game || ':' || item_id AS id, CASE WHEN game = 'buscaminas' THEN payload -> 'prompt' ->> 'es' ELSE item_id END AS asks
+          FROM duel_pool WHERE game = ${game} AND day_part IS NOT NULL),
+      read AS (SELECT d.asks FROM d JOIN harness.quality_readings q ON q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = d.id)
+      SELECT (array_agg(d.id ORDER BY d.day_part DESC))[1] AS id FROM d
+       WHERE d.held IS NULL AND NOT d.enabled AND NOT ${rests(sql, today)} AND NOT EXISTS (SELECT 1 FROM read r WHERE r.asks = d.asks)
          AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'duels.past_days' AND value = 'true'::jsonb)
-         AND NOT EXISTS (SELECT 1 FROM harness.quality_readings q WHERE q.game = 'duels' AND q.shelf = 'duel' AND q.item_id = p.game || ':' || p.item_id)
-       ORDER BY p.day_part DESC LIMIT ${limit}`;
+       GROUP BY d.asks ORDER BY max(d.day_part) DESC LIMIT ${limit}`;
     return rows.map((r) => r.id);
   },
 };

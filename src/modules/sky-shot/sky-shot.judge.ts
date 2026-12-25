@@ -213,8 +213,11 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
     if (!tryOwn && !searching.has(flight)) return fallback;
     const reading: Reading = { verdict: 'unsure', name: known.name ?? '', rarity: 2, source: null };
     const wait = searchWait(flight, left());
-    const found = shareSearch(flight, tryOwn ? () => deps.take('search', opts.pool) : null, deadline, opts.admitted,
+    let allowance: Promise<unknown> = Promise.resolve();
+    const found = shareSearch(flight, tryOwn ? () => { const took = deps.take('search', opts.pool); allowance = took; return took; } : null, deadline, opts.admitted,
       () => searchAndSave(prompt, matcher, typed, key, reading, deps, true, true));
+    // Whether this kick used a check is known before the player goes on without the search.
+    if (!wait) await within(allowance.catch(() => undefined), left());
     return within(found.then((r) => (r.ran ? r.verdict : fallback)), wait);
   }
   // Someone's search for this answer is running: its verdict, if it was admitted (else this player asks as usual).

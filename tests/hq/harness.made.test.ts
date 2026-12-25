@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(vi.fn(), { json: (v: unknown) => v }) }));
-const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
+const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf, textsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
 type Track = Parameters<typeof stepsOf>[0];
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 25, 8, minutes));
@@ -45,6 +45,15 @@ describe('the steps of a question', () => {
     expect(facts).toMatchObject({ state: 'done', says: 'Sent back once and fixed.' });
   });
 
+  it('shows where a question stopped that waits for a person', () => {
+    // The judge said no and the fact check never came back: neither of them is a green tick.
+    const stopped = steps({ state: 'person', note: 'timeout after 240000 ms', jobs: [job('a', 'make')], verdicts: [verdict('quality', 'reject', 6, { score: 3, issues: [{ problem: 'Asked before' }] })] });
+    expect(stopped.map((s) => s.state)).toEqual(['done', 'waits', 'out', 'next', 'next']);
+    expect(stopped[1]!.says).not.toBe('');
+    expect(stopped[2]!.says).toBe('3 of 10. Asked before');
+    expect(states({ state: 'person', verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'pass', 6)] })).toBe('done done done waits next');
+  });
+
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
   });
@@ -85,5 +94,15 @@ describe('the day of the list', () => {
     expect([dayInGeorgia(new Date('2026-12-24T19:59:00Z')), dayInGeorgia(new Date('2026-12-24T20:01:00Z'))]).toEqual(['2026-12-24', '2026-12-25']);
     expect(madeQuerySchema.safeParse({ day: '2026-13-40' }).success).toBe(false);
     expect(madeQuerySchema.parse({})).toEqual({ page: 0 });
+  });
+});
+
+describe('a question in its languages', () => {
+  it('has only those it is written in, with the right answer marked', () => {
+    const payload = { prompt: { en: 'Which moon is green?', ka: 'რომელი მთვარეა მწვანე?', es: ' ' }, options: [{ text: { en: 'Blip', ka: 'ბლიპი' } }, { text: { en: 'Zorb', ka: 'ზორბი' }, is_correct: true }], explanation: { en: 'It is.' } };
+    const texts = textsOf(payload);
+    expect(Object.keys(texts)).toEqual(['en', 'ka']);
+    expect(texts.ka).toEqual({ title: 'რომელი მთვარეა მწვანე?', lines: [{ text: 'ბლიპი', mark: 'wrong' }, { text: 'ზორბი', mark: 'right' }], note: '' });
+    expect([textsOf(null), textsOf({})]).toEqual([{}, {}]);
   });
 });

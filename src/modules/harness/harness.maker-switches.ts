@@ -30,10 +30,10 @@ export type MakerReport =
 const KEEP_RUNS_DAYS = 60;
 
 /** Writes down what a maker says. Every time is ours: a machine only says how long ago a run ended. */
-export async function reportMaker(id: string, r: MakerReport, now: Date): Promise<void> {
+export async function reportMaker(id: string, r: MakerReport, now: Date, db: typeof sql = sql): Promise<void> {
   if (r.event !== 'end') {
     const started = r.event === 'start' ? now : null;
-    await sql`
+    await db`
       INSERT INTO harness.makers AS m (id, seen_at, started_at, run_key, says) VALUES (${id}, ${now}, ${started}, ${r.run ?? null}, ${r.says})
       ON CONFLICT (id) DO UPDATE SET seen_at = greatest(m.seen_at, excluded.seen_at), started_at = coalesce(excluded.started_at, m.started_at),
         run_key = CASE WHEN excluded.started_at IS NULL THEN m.run_key ELSE excluded.run_key END,
@@ -43,15 +43,15 @@ export async function reportMaker(id: string, r: MakerReport, now: Date): Promis
   const finished = new Date(now.getTime() - (r.secondsAgo ?? 0) * 1_000);
   const key = r.run ?? null;
   // An end that came late does not replace a newer one, and does not end the run that started since.
-  await sql`
+  await db`
     INSERT INTO harness.makers AS m (id, seen_at, finished_at, result, last_ok_at, says) VALUES (${id}, ${now}, ${finished}, ${r.result}, ${r.result === 'ok' ? finished : null}, ${r.says})
     ON CONFLICT (id) DO UPDATE SET seen_at = greatest(m.seen_at, excluded.seen_at), result = excluded.result, says = excluded.says, last_ok_at = greatest(m.last_ok_at, excluded.last_ok_at),
       finished_at = CASE WHEN m.run_key = ${key} THEN greatest(excluded.finished_at, m.started_at)
         WHEN ${key}::text IS NOT NULL AND m.run_key IS NOT NULL AND m.started_at > coalesce(m.finished_at, '-infinity') THEN least(excluded.finished_at, m.started_at - interval '1 millisecond')
         ELSE excluded.finished_at END
       WHERE m.finished_at IS NULL OR m.finished_at < excluded.finished_at OR m.run_key = ${key}`;
-  await sql`INSERT INTO harness.maker_runs (maker_id, run_key, finished_at, result, says) VALUES (${id}, ${key}, ${finished}, ${r.result}, ${r.says}) ON CONFLICT DO NOTHING`;
-  await sql`DELETE FROM harness.maker_runs WHERE maker_id = ${id} AND finished_at < now() - make_interval(days => ${KEEP_RUNS_DAYS})`;
+  await db`INSERT INTO harness.maker_runs (maker_id, run_key, finished_at, result, says) VALUES (${id}, ${key}, ${finished}, ${r.result}, ${r.says}) ON CONFLICT DO NOTHING`;
+  await db`DELETE FROM harness.maker_runs WHERE maker_id = ${id} AND finished_at < now() - make_interval(days => ${KEEP_RUNS_DAYS})`;
 }
 
 const tell = (id: string, r: MakerReport): void =>

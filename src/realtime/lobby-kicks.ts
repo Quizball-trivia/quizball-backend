@@ -27,16 +27,15 @@ export async function markKicked(lobbyId: string, userId: string): Promise<boole
 /** The removal did not happen, or the host invited the player again. */
 export async function clearKicked(lobbyId: string, userId: string): Promise<void> {
   const redis = getRedisClient();
-  if (redis?.isOpen) {
-    await redis.sRem(keyOf(lobbyId), userId);
-    return;
-  }
+  // Both: a kick written here while Redis was away must not outlive its undoing.
   local.get(lobbyId)?.users.delete(userId);
+  if (redis?.isOpen) await redis.sRem(keyOf(lobbyId), userId);
 }
 
 export async function wasKicked(lobbyId: string, userId: string): Promise<boolean> {
-  const redis = getRedisClient();
-  if (redis?.isOpen) return Boolean(await redis.sIsMember(keyOf(lobbyId), userId));
+  // A kick made while Redis was reconnecting is only here: it still counts once Redis is back.
   const entry = local.get(lobbyId);
-  return entry !== undefined && entry.expiresAt > Date.now() && entry.users.has(userId);
+  if (entry !== undefined && entry.expiresAt > Date.now() && entry.users.has(userId)) return true;
+  const redis = getRedisClient();
+  return redis?.isOpen ? Boolean(await redis.sIsMember(keyOf(lobbyId), userId)) : false;
 }

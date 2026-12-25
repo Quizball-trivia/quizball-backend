@@ -39,6 +39,9 @@ const fakeRedisStore: FakeRedisStore = {
 
 const fakeRedis = {
   isOpen: false,
+  async sIsMember(): Promise<boolean> {
+    return false;
+  },
   async set(key: string, value: string, options?: { EX?: number; PX?: number; NX?: boolean }): Promise<'OK' | null> {
     if (options?.NX && fakeRedisStore.values.has(key)) {
       return null;

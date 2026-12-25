@@ -594,6 +594,36 @@ export const lobbiesRepo = {
     return outcome;
   },
 
+  /**
+   * The host removes another member of their waiting room. Same member→room lock order as Ready/start/hand-over: a
+   * start or a hand-over that committed first refuses it.
+   *
+   * A guest gets a new identity just by reopening the link, so barring theirs is not enough: a private room then takes
+   * `newInviteCode`. A public room keeps its code (the list shows it anyway).
+   */
+  async removeMemberAsHost(lobbyId: string, hostUserId: string, targetUserId: string, newInviteCode: string): Promise<'removed' | 'not_member' | 'not_host' | 'not_waiting'> {
+    const outcome = await sql.begin(async (transaction) => {
+      const tx = transaction as unknown as typeof sql;
+      const members = await tx<Array<{ user_id: string }>>`
+        SELECT user_id FROM lobby_members WHERE lobby_id = ${lobbyId} ORDER BY user_id FOR UPDATE
+      `;
+      const [lobby] = await tx<Array<{ host_user_id: string; status: string }>>`
+        SELECT host_user_id, status FROM lobbies WHERE id = ${lobbyId} FOR UPDATE
+      `;
+      if (!lobby || lobby.status !== 'waiting') return 'not_waiting' as const;
+      if (lobby.host_user_id !== hostUserId || targetUserId === hostUserId) return 'not_host' as const;
+      if (!members.some((member) => member.user_id === targetUserId)) return 'not_member' as const;
+      await tx`DELETE FROM lobby_members WHERE lobby_id = ${lobbyId} AND user_id = ${targetUserId}`;
+      await tx`
+        UPDATE lobbies SET invite_code = ${newInviteCode}, updated_at = NOW()
+        WHERE id = ${lobbyId} AND NOT is_public AND EXISTS (SELECT 1 FROM users u WHERE u.id = ${targetUserId} AND u.is_guest)
+      `;
+      return 'removed' as const;
+    }) as 'removed' | 'not_member' | 'not_host' | 'not_waiting';
+    if (outcome === 'removed') recordRoomLifecycle('member_left', { id: lobbyId }, { userId: targetUserId, reason: 'removed_by_host' });
+    return outcome;
+  },
+
   async reserveWaitingDisconnect(
     lobbyId: string, userId: string, token: string, graceMs: number,
   ): Promise<WaitingLobbyDisconnect | null> {

@@ -491,8 +491,9 @@ async function main(): Promise<void> {
       if (attempt.actor_is_bot) { bump('skipped:bot'); continue; }
       const used = (claims.get(attempt.match_id) ?? []).filter((claim) => claim.turn < attempt.turn_number).map((claim) => claim.playerId);
       const picked = attempt.answer_mode === 'choice' ? attempt.option_player_id : null;
+      const suggested = attempt.answer_mode === 'choice' ? null : attempt.option_player_id;
       const judge = (content: Content): Promise<FootballGridResolvedAnswer> =>
-        footballGridJudgeAnswer(content, attempt.cell_index, attempt.submitted_text, picked, async () => used);
+        footballGridJudgeAnswer(content, attempt.cell_index, attempt.submitted_text, picked, async () => used, suggested);
       const recorded = { outcome: attempt.outcome, playerId: attempt.resolved_player_id };
       const legacy = await judge(await legacyContent(attempt));
       const shared = sharedContent(attempt.board_id);

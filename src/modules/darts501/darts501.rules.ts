@@ -1,4 +1,4 @@
-import { boardNamesake, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
@@ -106,7 +106,9 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
   if (holders.some((eid) => !board.coverage.has(eid) && (board.directory.entity(eid)?.fame ?? 0) >= top)) return null;
   const typo = isTypoReading(board.directory, text);
   const candidates = typo ? onlyOne(holders.filter((eid) => board.entries.has(eid))) : holders;
-  const inside = (typo ? famousNamesake(board, used, text, holders) : null) ?? candidates.find((eid) => board.entries.has(eid) && !used.has(eid));
+  const isOpen = (eid: string) => board.entries.has(eid) && !used.has(eid);
+  const best = (typo ? famousNamesake(board, used, text, holders) : null) ?? candidates.find(isOpen);
+  const inside = best && !typo ? ownNameFirst(board.directory, text, best, isOpen) : best;
   if (inside) {
     const value = board.entries.get(inside) ?? null;
     return { free: false, eid: inside, value, ...scoreDart(remaining, value, pro) };
@@ -342,6 +344,8 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
   let eid = identity.eid;
+  const isOpen = (e: string) => board.entries.has(e) && board.coverage.has(e) && !used.has(e);
+  if (!byPick && isOpen(eid)) eid = ownNameFirst(board.directory, text, eid, isOpen);
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   if (!board.coverage.has(eid)) return { free: true, verdict: 'uncovered', eid };
   // Only a dart that would miss is ever read as a namesake in the category, and only one not thrown yet: a failed

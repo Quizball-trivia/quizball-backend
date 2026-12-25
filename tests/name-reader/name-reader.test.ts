@@ -50,6 +50,16 @@ describe('the shared name reader', () => {
     for (const text of ['Bako Vule', 'Bako Vula']) expect(dule(text), text).not.toBe('one');
   });
 
+  it('reads a double letter written once, though it is somebody\'s first name, only for a well-known man of the list', () => {
+    const names = footballerNamesOf(buildUniverse('double', [man('merrol', 'Rodo Merrol', 60), man('merol', 'Merol Zanko', 90), man('vallor', 'Teo Vallor', 18), man('valor', 'Valor Pinsk', 30), man('zellan', 'Teo Zellan', 30), man('zelan', 'Zelan Pinsk', 95)]));
+    const reads = (pid: string, name: string, text: string): string => readName(nameList([{ names: [name], pid }], { people: true }), text, names).kind;
+    expect(reads('merrol', 'Rodo Merrol', 'Merol')).toBe('one');
+    expect(reads('vallor', 'Teo Vallor', 'Valor')).toBe('unknown');
+    expect(reads('zellan', 'Teo Zellan', 'Zelan')).toBe('unknown');
+    const both = nameList([{ names: ['Rodo Merrol'], pid: 'merrol' }, { names: ['Merol Zanko'], pid: 'merol' }], { people: true });
+    expect(readName(both, 'Merol', names)).toMatchObject({ kind: 'one', index: 1 });
+  });
+
   it('forgives a first letter written for another of the same sound, in every alphabet, never one of another sound', () => {
     const reads = (name: string, text: string): string => readName(nameList([{ names: [name] }], { people: true }), text, null).kind;
     for (const [name, text] of [['Cato Bravel', 'Kato Bravel'], ['Olo Vask', 'Olo Wask'], ['Olo Zelk', 'Olo Selk'], ['ქატო ბრაველი', 'კატო ბრაველი'], ['Χάτο Μπράβελ', 'Κάτο Μπράβελ'], ['Гато Бравел', 'Хато Бравел']]) expect(reads(name, text), text).toBe('one');

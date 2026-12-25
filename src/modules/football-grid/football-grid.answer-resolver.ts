@@ -1,5 +1,5 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
-import { currentFootballerNames, holdersOfText, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
+import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
 import { boundedTypoDistance, PARTICLES } from '../name-reader/name-text.js';
 import type {
@@ -600,8 +600,8 @@ function readAsListed(input: FootballGridAnswerInput): FootballGridResolvedAnswe
   return past.outcome === 'correct' || (read.outcome === 'wrong' && played) ? past : read;
 }
 
-/** Words that open a surname and are also first names ("Ben", "Al"). */
-const PARTICLES_AND_FIRST_NAMES = new Set('ben bin al el san mac di le do den da ლე დო დენ და ле до ден да λε ντο ντεν ντα لو دو دن دا ბენ ბინ ალ ელ სან მაკ დი бен бин аль эль сан мак ди μπεν μπιν αλ ελ σαν μακ ντι بن سان ماك'.split(' '));
+/** Words that open a surname and are also first names ("Ben", "Van"). */
+const PARTICLES_AND_FIRST_NAMES = new Set('ben bin al el san mac di le do den da van ვან ван βαν فان ლე დო დენ და ле до ден да λε ντο ντεν ντα لو دو دن دا ბენ ბინ ალ ელ სან მაკ დი бен бин аль эль сан мак ди μπεν μπιν αλ ελ σαν μακ ντι بن سان ماك'.split(' '));
 
 /**
  * A refused text read once more by the reader the other games share (name-reader.ts), which also compares names by their
@@ -631,6 +631,8 @@ function readAsWellKnown(input: FootballGridAnswerInput, read: FootballGridResol
   // A first name and surname that are somebody's, also typed as one word, are his however little known he is; they name
   // others only of his very name.
   const words = matchKey.split(' ');
+  // Too long to be looked for as a joined name: whose it is cannot be told.
+  if (words.length === 1 && matchKey.length > MAX_RESPACED_LETTERS) return read;
   const whole = words.length > 1 && (!PARTICLES.has(words[0]) || PARTICLES_AND_FIRST_NAMES.has(words[0]));
   const called = whole ? [matchKey, ...(words.length <= 3 ? otherWordOrders(matchKey) : [])].flatMap((key) => universe.holders(key)).filter((holder) => !valid.has(holder.playerId)) : [];
   const owners = whole || (words.length === 1 && universe.holders(matchKey).length === 0 && names.holders(text).length === 0) ? holdersOfText(names, text) : [];

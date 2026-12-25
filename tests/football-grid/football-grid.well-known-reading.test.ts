@@ -24,6 +24,10 @@ const MEN: Man[] = [
   { id: 'benlittle', name: 'Ben Karsolt', ka: 'ბენ კარსოლტი', fame: 1, renown: 2 },
   { id: 'lestar', name: 'Le Vaarnholt', ka: 'ლე ვაარნჰოლტი', fame: 90, renown: 50 },
   { id: 'lelittle', name: 'Le Varnolt', ka: 'ლე ვარნოლტი', fame: 1, renown: 2 },
+  { id: 'vanstar', name: 'Van Kaarsholt', ka: 'ვან კაარსჰოლტი', fame: 90, renown: 50 },
+  { id: 'vanlittle', name: 'Van Karsolt', ka: 'ვან კარსოლტი', fame: 1, renown: 2 },
+  { id: 'longstar', name: 'Aleksander Kaarsholtstrandberg', ka: 'ალექსანდერ კაარსჰოლტსტრანდბერგი', fame: 90, renown: 50 },
+  { id: 'longlittle', name: 'Aleksander Karsoltstrandberg', ka: 'ალექსანდერ კარსოლტსტრანდბერგი', fame: 1, renown: 2 },
   { id: 'twin', name: 'Orvin Vaarland', ka: 'ორვინ ვორლანდი', fame: 2, renown: 2 },
 ];
 const record = (playerId: string, text: string): FootballGridAliasRecord =>
@@ -82,6 +86,8 @@ describe('a refused text read once more for a well-known right answer', () => {
   it('a full name stands though it opens with a word like "Ben", or is typed as one word', () => {
     for (const text of ['Ben Karsolt', 'ბენ კარსოლტი', 'BenKarsolt', 'ბენკარსოლტი']) refused(text, ['benstar']);
     for (const text of ['Le Varnolt', 'ლე ვარნოლტი']) refused(text, ['lestar']);
+    for (const text of ['Van Karsolt', 'ვან კარსოლტი']) refused(text, ['vanstar']);
+    for (const text of ['ალექსანდერ კარსოლტსტრანდბერგი', 'ალექსანდერკარსოლტსტრანდბერგი']) refused(text, ['longstar']);
     for (const text of ['KristoVarland', 'კრისტოვარლანდი']) refused(text, ['star']);
   });
 

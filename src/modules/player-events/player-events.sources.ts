@@ -3,7 +3,9 @@
  * exclusive); windows overlap, so a source must give the same thing the same key every time. Members only.
  */
 import { sql } from '../../db/index.js';
+import { quitOf } from '../play/play.history.repo.js';
 import { TIER_NAMES, tierOf } from '../rank/rank.formula.js';
+import { MIN_PLAY_MS } from '../rewards/rewards.rules.js';
 import { isCelebration, repairCoins } from '../rewards/streak.rules.js';
 import { streakRule } from '../rewards/streak.service.js';
 import { MIN_STREAK, streakMoments } from './streak-moments.js';
@@ -44,40 +46,52 @@ async function accounts(tx: Tx, w: Window): Promise<PlayerEvent[]> {
   }));
 }
 
-/** `ref`: the match or run, unique over every game. `good` is null among friends, where not every game says who won. */
+/** `ref`: the match or run, unique over every game. `good` is null where not every game says who won. */
 interface PlayedRow { user_id: string; ref: string; at: Date; game_key: string; mode: 'friends' | 'ranked' | 'online' | 'daily' | 'solo'; good: boolean | null; signed_up: Date }
 
-/** Everything the rewards count: daily and solo games, and every queue match. */
+/** Everything the rewards count: daily and solo games, and every rated match. */
 const countedGames = (tx: Tx, w: Window) => tx<PlayedRow[]>`
   WITH picked AS (SELECT DISTINCT user_id, ref FROM reward_finishes WHERE created_at >= ${w.from} AND created_at < ${w.to})
   -- One match can be recorded by its game and, seconds later, by its rank: the window finds the match, then all its rows are read.
   SELECT p.user_id, p.ref, max(f.finished_at) AS at, (array_agg(f.game_key ORDER BY f.source))[1] AS game_key, u.created_at AS signed_up,
-         CASE WHEN bool_or(f.reason IS NOT DISTINCT FROM 'friend_room') THEN 'friends' WHEN bool_or(f.kind = 'ranked') THEN 'ranked'
+         CASE WHEN bool_or(f.reason IS NOT DISTINCT FROM 'friend_room') THEN 'friends' WHEN bool_or(f.kind = 'ranked' OR a.match_id IS NOT NULL) THEN 'ranked'
               WHEN bool_or(f.source IN ('ttt', 'auction')) THEN 'online' WHEN bool_or(f.kind = 'daily' OR f.source = 'buscaminas') THEN 'daily' ELSE 'solo' END AS mode,
          CASE WHEN NOT bool_or(f.reason IS NOT DISTINCT FROM 'friend_room') THEN bool_or(f.good) END AS good
     FROM picked p
     JOIN reward_finishes f ON f.user_id = p.user_id AND f.ref = p.ref AND f.created_at >= ${w.from}::timestamptz - interval '1 hour'
     JOIN users u ON u.id = p.user_id
+    -- A rated Auction is known as such even when its rank is settled late.
+    LEFT JOIN rated_admissions a ON a.source = 'auction' AND a.match_id = CASE WHEN f.source = 'auction' THEN f.ref::uuid END
    WHERE ${isMember(tx)}
    GROUP BY p.user_id, p.ref, u.created_at
   HAVING bool_or(${wasPlayed(tx)})`;
 
-/** Friend rooms of the room games and duels, which the rewards never see. A player who walked out did not finish. */
-const friendRooms = (tx: Tx, w: Window) => tx<PlayedRow[]>`
-  SELECT s.user_id, m.id::text AS ref, m.ended_at AS at, m.game AS game_key, 'friends' AS mode, NULL::boolean AS good, u.created_at AS signed_up
-    FROM room_matches m JOIN room_seats s ON s.match_id = m.id AND s.admitted JOIN users u ON u.id = s.user_id
-   WHERE m.ended_at >= ${w.from} AND m.ended_at < ${w.to} AND m.status = 'completed' AND m.origin IS DISTINCT FROM 'queue' AND ${isMember(tx)}
-     AND NOT COALESCE(m.result->'standings' @> jsonb_build_array(jsonb_build_object('userId', s.user_id, 'withdrawn', true)), false)
-  UNION ALL
-  SELECT p.user_id, d.id::text, d.ended_at, d.game, 'friends', NULL, u.created_at
+/** Someone leaving in the first seconds is no game for the one who stayed, as the rewards see it too. */
+const lastedLongEnough = (tx: Tx, m: 'm' | 'd') => tx`${tx(m)}.ended_at - ${tx(m)}.started_at >= ${MIN_PLAY_MS} * interval '1 millisecond'`;
+
+/** Rooms the rewards never see: with friends, and unrated online tables. Whoever walked out, or was taken out for idling, did not finish. */
+async function unratedRooms(tx: Tx, w: Window): Promise<PlayedRow[]> {
+  const rows = await tx<Array<PlayedRow & { version: number; seat: number; place: number | null; withdrawn: boolean; state: unknown }>>`
+    SELECT s.user_id, m.id::text AS ref, m.ended_at AS at, m.game AS game_key, u.created_at AS signed_up,
+           CASE WHEN m.origin = 'queue' THEN 'online' ELSE 'friends' END AS mode, NULL::boolean AS good,
+           m.engine_version AS version, s.seat, s.place, CASE WHEN s.place IS DISTINCT FROM 1 THEN m.state END AS state,
+           COALESCE(m.result->'standings' @> jsonb_build_array(jsonb_build_object('userId', s.user_id, 'withdrawn', true)), false) AS withdrawn
+      FROM room_matches m JOIN room_seats s ON s.match_id = m.id AND s.admitted JOIN users u ON u.id = s.user_id
+     WHERE m.ended_at >= ${w.from} AND m.ended_at < ${w.to} AND m.status = 'completed' AND ${lastedLongEnough(tx, 'm')} AND ${isMember(tx)}
+       AND NOT EXISTS (SELECT 1 FROM rated_admissions a WHERE a.source = 'room' AND a.match_id = m.id)`;
+  return rows.filter((r) => r.place === 1 || !(quitOf(r.game_key, r.version, r.state, r.seat) ?? r.withdrawn));
+}
+
+const duels = (tx: Tx, w: Window) => tx<PlayedRow[]>`
+  SELECT p.user_id, d.id::text AS ref, d.ended_at AS at, d.game AS game_key, 'friends' AS mode, NULL::boolean AS good, u.created_at AS signed_up
     FROM duel_matches d JOIN duel_participants p ON p.match_id = d.id JOIN users u ON u.id = p.user_id
-   WHERE d.ended_at >= ${w.from} AND d.ended_at < ${w.to} AND d.status = 'completed' AND ${isMember(tx)}
+   WHERE d.ended_at >= ${w.from} AND d.ended_at < ${w.to} AND d.status = 'completed' AND ${lastedLongEnough(tx, 'd')} AND ${isMember(tx)}
      AND (d.result->>'leftSeat') IS DISTINCT FROM p.seat::text`;
 
 /** The older match table: Tic Tac Toe with friends, Party Quiz, and the old Quiz Match the phone app still plays. */
 const olderMatches = (tx: Tx, w: Window) => tx<PlayedRow[]>`
-  -- A friends' best of 3, 5 or 7 is one game, told once its first board is over.
-  SELECT p.user_id, CASE WHEN s.format <> 'single' THEN s.id ELSE m.id END::text AS ref, m.ended_at AS at,
+  -- A friends' best of 3, 5 or 7 is one game: its last board stands for it. A rematch reopens the same series at game 1.
+  SELECT p.user_id, m.id::text AS ref, m.ended_at AS at,
          CASE m.game_variant WHEN 'football_grid' THEN 'football_grid' WHEN 'friendly_party_quiz' THEN 'party_quiz' ELSE 'quiz_match' END AS game_key,
          CASE WHEN m.mode = 'ranked' THEN 'ranked' ELSE 'friends' END AS mode,
          CASE WHEN m.mode = 'ranked' THEN COALESCE(m.winner_user_id = p.user_id, false) END AS good, u.created_at AS signed_up
@@ -87,13 +101,15 @@ const olderMatches = (tx: Tx, w: Window) => tx<PlayedRow[]>`
    -- There is no index by end; no match lasts two hours.
    WHERE m.started_at >= ${w.from}::timestamptz - interval '2 hours' AND m.started_at < ${w.to} AND m.ended_at >= ${w.from} AND m.ended_at < ${w.to}
      AND m.status = 'completed' AND NOT m.is_dev AND m.partner_pool IS NULL AND m.mode <> 'auction' AND ${isMember(tx)}
+     AND CASE WHEN COALESCE(s.format, 'single') = 'single' THEN ${lastedLongEnough(tx, 'm')}
+              ELSE s.last_advanced_match_id = m.id AND (s.closed_at IS NOT NULL OR s.game_index = 1) END
      AND (m.game_variant <> 'football_grid' OR (g.origin <> 'random' AND NOT (g.status = 'cancelled' AND m.winner_user_id IS NULL)))
      AND NOT (m.winner_user_id IS DISTINCT FROM p.user_id
        AND (g.status IS NOT DISTINCT FROM 'forfeited' OR (g.match_id IS NULL AND m.state_payload->>'winnerDecisionMethod' IS NOT DISTINCT FROM 'forfeit')))
      AND NOT COALESCE(m.state_payload->'droppedUserIds' ? p.user_id::text, false)`;
 
 async function games(tx: Tx, w: Window): Promise<PlayerEvent[]> {
-  const rows = [...await countedGames(tx, w), ...await friendRooms(tx, w), ...await olderMatches(tx, w)].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const rows = [...await countedGames(tx, w), ...await unratedRooms(tx, w), ...await duels(tx, w), ...await olderMatches(tx, w)].sort((a, b) => a.at.getTime() - b.at.getTime());
   const started = new Set<string>();
   return rows.flatMap((r): PlayerEvent[] => {
     const props = { game: gameName(r.game_key), mode: r.mode, ...(r.good === null ? {} : { good_result: r.good }) };
@@ -158,7 +174,7 @@ async function friendRequests(tx: Tx, w: Window): Promise<PlayerEvent[]> {
     SELECT r.sender_user_id AS sender, r.receiver_user_id AS user_id, r.created_at AS at
       FROM friend_requests r JOIN users u ON u.id = r.receiver_user_id
      WHERE r.created_at >= ${w.from} AND r.created_at < ${w.to} AND r.status = 'pending' AND ${isMember(tx)}`;
-  // Once a day per sender, however often the request is taken back and sent again.
+  // A request already answered needs no telling. Once a day per sender, however often the request is taken back and sent again.
   return rows.map((r) => ({
     key: `friend_request_received:${r.user_id}:${r.sender}:${r.at.toISOString().slice(0, 10)}`,
     userId: r.user_id, event: 'friend_request_received', occurredAt: r.at, props: {},

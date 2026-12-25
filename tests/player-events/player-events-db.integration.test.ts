@@ -45,8 +45,9 @@ const streakProfile = (userId: string, freezes: number, over: Record<string, unk
 const roomMatch = async (at: Date, players: Array<{ id: string; withdrawn?: boolean }>, over: Record<string, unknown> = {}) => {
   const id = randomUUID();
   const standings = players.map((p, i) => ({ seat: i, userId: p.id, points: 3 - i, roundWins: 0, place: i + 1, withdrawn: p.withdrawn ?? false }));
-  await db.sql`INSERT INTO room_matches ${db.sql({ id, game: 'zone_match', engine_version: 1, status: 'completed', result: db.sql.json({ standings }), started_at: at, ended_at: at, ...over })}`;
-  for (const [i, p] of players.entries()) await db.sql`INSERT INTO room_seats ${db.sql({ match_id: id, user_id: p.id, slot: i, seat: i, admitted: true, active: false })}`;
+  await db.sql`INSERT INTO room_matches ${db.sql({ id, game: 'zone_match', engine_version: 1, status: 'completed', result: db.sql.json({ standings }), started_at: new Date(at.getTime() - 300_000), ended_at: at, ...over })}`;
+  for (const [i, p] of players.entries()) await db.sql`INSERT INTO room_seats ${db.sql({ match_id: id, user_id: p.id, slot: i, seat: i, admitted: true, active: false, place: i + 1 })}`;
+  return id;
 };
 const olderMatch = async (at: Date, winner: string | null, players: string[], over: Record<string, unknown> = {}) => {
   const id = randomUUID();
@@ -165,6 +166,19 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     expect(await gamesOf(u)).toEqual([{ event: 'game_finished', game: 'auction', mode: 'ranked', good_result: true }]);
   });
 
+  it('a rated Auction is ranked even before its rank is settled', async () => {
+    const u = await newUser();
+    const ref = randomUUID();
+    await db.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`INSERT INTO rated_admissions ${tx({ source: 'auction', match_id: ref, game_key: 'auction', season_id: 1, ruleset: 'x', formula_version: 1, seats: tx.json([]), seat_user_ids: [u] })}`;
+    });
+    await finish(u, plus(1), { source: 'auction', ref, game_key: 'auction', kind: 'game' });
+    await finish(u, plus(2), { source: 'auction', game_key: 'auction', kind: 'game' });
+    await runPlayerEvents(plus(5));
+    expect((await gamesOf(u)).map((e) => (e as { mode?: string }).mode)).toEqual(['ranked', 'online']);
+  });
+
   it('an unrated queue match is an online game, not a solo one', async () => {
     const u = await newUser();
     await finish(u, plus(1), { source: 'ttt', game_key: 'tic_tac_toe', kind: 'game' });
@@ -172,11 +186,10 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     expect(await gamesOf(u)).toEqual([{ event: 'game_finished', game: 'tic_tac_toe', mode: 'online', good_result: true }]);
   });
 
-  it('games with friends count, also as the first one; queue rooms are left to the rewards; walking out is not finishing', async () => {
-    const [a, b, left, queued] = [await newUser({ created_at: plus(1) }), await newUser(), await newUser(), await newUser()];
+  it('games with friends count, also as the first one; a cancelled one does not; walking out is not finishing', async () => {
+    const [a, b, left, cancelled] = [await newUser({ created_at: plus(1) }), await newUser(), await newUser(), await newUser()];
     await roomMatch(plus(2), [{ id: a }, { id: b }, { id: left, withdrawn: true }]);
-    await roomMatch(plus(2), [{ id: queued }], { origin: 'queue' });
-    await roomMatch(plus(2), [{ id: queued }], { status: 'cancelled' });
+    await roomMatch(plus(2), [{ id: cancelled }], { status: 'cancelled' });
     await finish(a, plus(3));
     await runPlayerEvents(plus(5));
     expect(await eventsOf(a)).toEqual([
@@ -186,13 +199,13 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
       { event: 'game_finished', game: 'tenable', mode: 'daily', good_result: true },
     ]);
     expect(await eventsOf(b)).toEqual([{ event: 'game_finished', game: 'quiz_match', mode: 'friends' }]);
-    for (const u of [left, queued]) expect(await eventsOf(u)).toEqual([]);
+    for (const u of [left, cancelled]) expect(await eventsOf(u)).toEqual([]);
   });
 
   it('duels, Party Quiz and the old Quiz Match count; whoever dropped out did not finish', async () => {
     const [a, b] = [await newUser(), await newUser()];
     const duel = randomUUID();
-    await db.sql`INSERT INTO duel_matches ${db.sql({ id: duel, game: 'pistas', engine_version: 1, status: 'completed', result: db.sql.json({ leftSeat: 1 }), started_at: plus(1), ended_at: plus(1) })}`;
+    await db.sql`INSERT INTO duel_matches ${db.sql({ id: duel, game: 'pistas', engine_version: 1, status: 'completed', result: db.sql.json({ leftSeat: 1 }), started_at: plus(0), ended_at: plus(1) })}`;
     for (const [seat, u] of [a, b].entries()) await db.sql`INSERT INTO duel_participants ${db.sql({ match_id: duel, seat, user_id: u, active: false })}`;
     await olderMatch(plus(2), a, [a, b], { state_payload: db.sql.json({ droppedUserIds: [b] }) });
     await olderMatch(plus(3), a, [a, b], { mode: 'ranked', game_variant: 'ranked_sim' });
@@ -205,25 +218,73 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     expect(await gamesOf(b)).toEqual([{ event: 'game_finished', game: 'quiz_match', mode: 'ranked', good_result: false }]);
   });
 
-  it('Tic Tac Toe with friends: a best of three is one game, the queue is left to the rewards', async () => {
-    const [a, b, queued] = [await newUser(), await newUser(), await newUser()];
-    const series = randomUUID();
-    const boards = [await olderMatch(plus(1), a, [a, b], { game_variant: 'football_grid' }), await olderMatch(plus(3), b, [a, b], { game_variant: 'football_grid' }),
-      await olderMatch(plus(1), queued, [queued], { game_variant: 'football_grid' })];
-    // The boards' content is not read here.
+  it('an online table without a rating counts too; a rated one is left to its rank', async () => {
+    const [unrated, rated] = [await newUser(), await newUser()];
+    await roomMatch(plus(2), [{ id: unrated }], { origin: 'queue', game: 'buscaminas' });
+    const id = await roomMatch(plus(2), [{ id: rated }], { origin: 'queue' });
     await db.sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
-      await tx`INSERT INTO football_grid_series ${tx({ id: series, origin: 'code', format: 'bo3', next_opener_seat: 1 })}`;
-      for (const [i, id] of boards.entries()) {
-        await tx`INSERT INTO football_grid_matches ${tx({
-          match_id: id, pairing_token: randomUUID(), board_id: randomUUID(), content_release_id: randomUUID(), alias_release_id: randomUUID(), resolver_policy_version: 1,
-          board_checksum: 'x', status: 'completed', phase: 'terminal', origin: i === 2 ? 'random' : 'code', opener_user_id: a, series_id: i === 2 ? null : series,
-        })}`;
-      }
+      await tx`INSERT INTO rated_admissions ${tx({ source: 'room', match_id: id, game_key: 'zone_match', season_id: 1, ruleset: 'x', formula_version: 1, seats: tx.json([]), seat_user_ids: [rated] })}`;
     });
+    await runPlayerEvents(plus(5));
+    expect(await gamesOf(unrated)).toEqual([{ event: 'game_finished', game: 'buscaminas', mode: 'online' }]);
+    expect(await gamesOf(rated)).toEqual([]);
+  });
+
+  it('the game decides who quit: idling out is not finishing, leaving once it is decided is', async () => {
+    const [winner, idler, lateLeaver] = [await newUser(), await newUser(), await newUser()];
+    await roomMatch(plus(2), [{ id: winner }, { id: idler }], { game: 'conexiones', engine_version: 99, state: db.sql.json({ quit: [false, true] }) });
+    await roomMatch(plus(2), [{ id: winner }, { id: lateLeaver, withdrawn: true }], { game: 'conexiones', engine_version: 99, state: db.sql.json({ quit: [false, false] }) });
+    await runPlayerEvents(plus(5));
+    expect(await gamesOf(winner)).toHaveLength(2);
+    expect(await gamesOf(idler)).toEqual([]);
+    expect(await gamesOf(lateLeaver)).toHaveLength(1);
+  });
+
+  it('a match someone left in its first seconds is no game', async () => {
+    const [a, b] = [await newUser(), await newUser()];
+    await roomMatch(plus(2), [{ id: a }, { id: b, withdrawn: true }], { started_at: new Date(plus(2).getTime() - 10_000) });
+    await olderMatch(plus(2), a, [a, b], { started_at: new Date(plus(2).getTime() - 10_000) });
+    await runPlayerEvents(plus(5));
+    for (const u of [a, b]) expect(await eventsOf(u)).toEqual([]);
+  });
+
+  it('Tic Tac Toe with friends: a best of three is one game once it is over, its rematch another; the queue is left to the rewards', async () => {
+    const [a, b, queued] = [await newUser(), await newUser(), await newUser()];
+    const series = randomUUID();
+    // The boards' content is not read here.
+    const withoutContent = (run: (tx: typeof db.sql) => Promise<unknown>) => db.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await run(tx as unknown as typeof db.sql);
+    });
+    const board = async (minute: number, winner: string, players: string[], over: Record<string, unknown> = {}) => {
+      const id = await olderMatch(plus(minute), winner, players, { game_variant: 'football_grid' });
+      await withoutContent((tx) => tx`INSERT INTO football_grid_matches ${tx({
+        match_id: id, pairing_token: randomUUID(), board_id: randomUUID(), content_release_id: randomUUID(), alias_release_id: randomUUID(), resolver_policy_version: 1,
+        board_checksum: 'x', status: 'completed', phase: 'terminal', origin: 'code', opener_user_id: a, series_id: series, ...over,
+      })}`);
+      return id;
+    };
+    await withoutContent((tx) => tx`INSERT INTO football_grid_series ${tx({ id: series, origin: 'code', format: 'bo3', next_opener_seat: 1 })}`);
+    const advance = (last: string, gameIndex: number, closedAt: Date | null) => withoutContent((tx) => tx`
+      UPDATE football_grid_series SET last_advanced_match_id = ${last}, game_index = ${gameIndex}, closed_at = ${closedAt} WHERE id = ${series}`);
+
+    await board(1, queued, [queued], { origin: 'random', series_id: null });
+    await advance(await board(1, a, [a, b]), 2, null);
     await runPlayerEvents(plus(2));
+    for (const u of [a, b, queued]) expect(await gamesOf(u)).toEqual([]);
+
+    const last = await board(3, a, [a, b]);
+    // Reopened for a rematch before the worker looked.
+    await advance(last, 1, null);
     await runPlayerEvents(plus(5));
     for (const u of [a, b]) expect(await gamesOf(u)).toEqual([{ event: 'game_finished', game: 'tic_tac_toe', mode: 'friends' }]);
+
+    // The rematch: b walks out of its first board.
+    await advance(await board(7, a, [a, b], { status: 'forfeited' }), 1, plus(7));
+    await runPlayerEvents(plus(9));
+    expect(await gamesOf(a)).toHaveLength(2);
+    expect(await gamesOf(b)).toHaveLength(1);
     expect(await gamesOf(queued)).toEqual([]);
   });
 
@@ -378,6 +439,13 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     expect(await eventsOf(b)).toEqual([{ event: 'friend_request_received' }]);
   });
 
+  it('a request answered before the worker looked is not told', async () => {
+    const [a, b] = [await newUser(), await newUser()];
+    await db.sql`INSERT INTO friend_requests (sender_user_id, receiver_user_id, status, created_at) VALUES (${a}, ${b}, 'accepted', ${plus(1)})`;
+    await runPlayerEvents(plus(5));
+    expect(await eventsOf(b)).toEqual([]);
+  });
+
   it('friends again: only this time decides who asked', async () => {
     const [a, b] = [await newUser(), await newUser()];
     await db.sql`INSERT INTO friend_requests (sender_user_id, receiver_user_id, status, created_at) VALUES (${a}, ${b}, 'accepted', ${plus(-9000)}), (${b}, ${a}, 'accepted', ${plus(1)})`;
@@ -434,6 +502,13 @@ describe.skipIf(!url)('player events on real Postgres', { timeout: 30_000 }, () 
     // An hour at a time.
     for (let i = 0; i < 12; i += 1) await Promise.all([runPlayerEvents(plus(600 + 2 * i)), runPlayerEvents(plus(600 + 2 * i))]);
     expect((await eventsOf(u)).filter((e) => e.event === 'game_finished')).toHaveLength(2);
+  });
+
+  it('an event written while its account was being closed is removed, however late', async () => {
+    const u = await newUser({ is_deleted: true });
+    await db.sql`INSERT INTO analytics.player_events (id, user_id, event, occurred_at, created_at) VALUES (${randomUUID()}, ${u}, 'game_finished', ${plus(1)}, ${plus(1)})`;
+    await runPlayerEvents(plus(600));
+    expect(await eventsOf(u)).toEqual([]);
   });
 
   it('a deleted account keeps none', async () => {

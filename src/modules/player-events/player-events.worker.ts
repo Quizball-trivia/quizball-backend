@@ -81,14 +81,14 @@ export async function runPlayerEvents(now?: Date): Promise<Record<string, number
   };
   for (const name of Object.keys(SOURCES) as SourceName[]) await run(name, EVERY_MS, SOURCES[name]);
   await run('standings', STANDINGS_EVERY_MS, (tx, { since }, at) => streakStandings(tx, since, at));
-  await run('retention', 60 * 60_000, async (tx) => {
+  await run('retention', 60 * 60_000, async (tx, w) => {
     await tx`
       DELETE FROM analytics.player_events WHERE id = ANY(ARRAY(
         SELECT id FROM analytics.player_events WHERE created_at < now() - make_interval(days => ${KEEP_DAYS}) ORDER BY created_at LIMIT 5000))`;
     // An account closed in the instant its events were being written.
     await tx`
       DELETE FROM analytics.player_events e USING users u
-       WHERE e.created_at >= now() - interval '2 hours' AND u.id = e.user_id AND u.is_deleted`;
+       WHERE e.created_at >= ${w.from} AND e.created_at < ${w.to} AND u.id = e.user_id AND u.is_deleted`;
     return [];
   });
   return added;

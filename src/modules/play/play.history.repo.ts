@@ -52,7 +52,7 @@ async function readOnly<T>(fn: (tx: typeof sql) => Promise<T>): Promise<T> {
  * The engine's word on whether a seat that left quit while the match was open (rank.outcome reads it the same way). A
  * friend-room adapter without the hook (Name Chain, Darts) still keeps the engine's own `quit` flags in its state.
  */
-function quitOf(game: string, version: number, state: unknown, seat: number | null): boolean | null {
+export function quitOf(game: string, version: number, state: unknown, seat: number | null): boolean | null {
   if (state == null || seat === null) return null;
   try {
     const engine = roomEngineFor(game, version);

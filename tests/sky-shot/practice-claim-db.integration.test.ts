@@ -85,12 +85,35 @@ describe.skipIf(!url)('A practice Longshot starts a new account’s streak', { t
     expect(await streakDays(member)).toHaveLength(1);
   });
 
-  it('a perfect practice run is recorded as a good finish', async () => {
+  it('a perfect practice run counts as played, never as a good result (it could have been replayed)', async () => {
     const member = await newMember();
     const session = await newSession();
     await practiceRun(session.id, { points: [10, 20, 30, 40, 50, 60, 70] });
     expect(await claimPracticeLongshot(member, session.hash)).not.toBeNull();
-    expect((await finishes(member))[0]?.good).toBe(true);
+    expect((await finishes(member))[0]).toMatchObject({ outcome: 'counted', good: false });
+  });
+
+  it('a database failure is an error, not a "nothing to add"', async () => {
+    const member = await newMember();
+    const session = await newSession();
+    await practiceRun(session.id);
+    // Somebody else holds the account row for longer than the claim will wait for it.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM users WHERE id = ${member} FOR UPDATE`;
+      locked();
+      await held;
+    });
+    await isLocked;
+    await expect(claimPracticeLongshot(member, session.hash)).rejects.toThrow(/lock timeout/);
+    release();
+    await holder;
+    // Nothing was written, so the same ask succeeds afterwards.
+    expect(await finishes(member)).toHaveLength(0);
+    expect(await claimPracticeLongshot(member, session.hash)).not.toBeNull();
   });
 
   it('one practice run goes to one account only', async () => {

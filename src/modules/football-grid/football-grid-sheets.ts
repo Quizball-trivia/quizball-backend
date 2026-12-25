@@ -87,7 +87,7 @@ function spellsOf(list: unknown): Spell[] | null {
     return { name: clubName(name), club: clubName(club ?? name), from: Number(from), to: now ? thisYear() : Number(to ?? from), now,
       loan: /\bloan\b/i.test(line), games: Number(/\[(\d+) league games?\b/.exec(line)?.[1] ?? 0) };
   });
-  return spells.every((spell) => spell !== null) ? spells : null;
+  return spells.every((spell) => spell !== null && spell.from <= spell.to) ? spells as Spell[] : null;
 }
 
 const away = (spell: Spell, all: readonly Spell[], from: number, to: number): boolean =>

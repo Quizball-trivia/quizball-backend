@@ -405,6 +405,20 @@ describe('sky shot judge', () => {
     } finally { config.ANSWER_CHECKER_URL = undefined; }
   });
 
+  it('on the subscription the check is charged to the kick before the player goes on without the search', async () => {
+    config.ANSWER_CHECKER_URL = 'http://checker.test';
+    const admitted = vi.fn();
+    let end = (_: null) => {};
+    const { rows, deps } = fixture({ search: () => new Promise<null>((resolve) => { end = resolve; }), take: () => new Promise((resolve) => { setTimeout(() => resolve(true), 30); }) });
+    rows.set('clubs-0|brenmoor', { typed: 'brenmoor', fits: false, name: 'Brenmoor', tier: null, answerId: null, unsure: true, searched: false, refused: false, source: null, model: 'test' });
+    try {
+      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000, admitted }, deps)).toBeNull();
+      expect(admitted).toHaveBeenCalledTimes(1);
+      end(null);
+      await vi.waitFor(() => expect(rows.get('clubs-0|brenmoor')).toMatchObject({ searched: true }));
+    } finally { config.ANSWER_CHECKER_URL = undefined; }
+  });
+
   it('what nobody could settle stays unsettled for the next player, without asking again', async () => {
     const search = vi.fn(says('unsure'));
     const { rows, deps } = fixture({ recall: says('unsure'), search });

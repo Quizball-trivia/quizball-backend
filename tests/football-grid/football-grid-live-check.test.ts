@@ -705,6 +705,7 @@ describe('Tic Tac Toe live check: one move', () => {
         ['both there today', [`${new Date().getUTCFullYear() - 1}-now Lumen [28 league games]`], [`${new Date().getUTCFullYear()}-now Lumen [6 league games]`], true],
         ['there today, but out on loan', ['2025-now Lumen [28 league games]', '2026-now Vesper (loan) [9 league games]'], ['2026-now Lumen [6 league games]'], false],
         ['there today, hardly in the team', ['2024-now Lumen [1 league games, about 0 a season]'], ['2023-now Lumen [90 league games]'], false],
+        ['years written the wrong way round', ['2014-2012 Lumen [25 league games]'], ['2010-2015 Lumen [120 league games]'], false],
         ['a line that cannot be read', ['2010-2013 Lumen [70 league games]', '2010, 2012 Vesper (loan) [9 league games]'], ['2010-2015 Lumen [120 league games]'], false],
       ])('teammate: %s', (_case, own, his, proven) => {
         expect(provenTogether('teammate', clubs(...own), clubs(...his))).toBe(proven);

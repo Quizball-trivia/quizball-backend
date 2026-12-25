@@ -290,7 +290,7 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
   let own = loose ? holdersOfText(names, text) : names.holders(text);
   if (slip && own.length === 0) own = names.spelled?.(text) ?? [];
   // A slip away from him, but the surname first of somebody else ("Varnik Olo" for "Varnik Ola").
-  if (slip && own.length === 0 && /^\S+ \S+$/u.test(text.trim())) own = names.holders(text.trim().split(' ').reverse().join(' '));
+  if (loose && own.length === 0) own = holdersTurned(names, text);
   const surnamed = loose && !normalizeAnswer(text).includes(' ') ? names.surnamed?.(text) ?? [] : [];
   if (own.length === 0 && surnamed.length === 0) return false;
   const meant = identity(names, text, entry);
@@ -302,6 +302,10 @@ function anotherMan(names: FootballerNames | null, text: string, entry: NameEntr
   const known = fameOf(names, others);
   return others.length > 0 && (known >= wellKnown || known * 2 > fameOf(names, meant));
 }
+
+/** Whose name of two words it is with the surname first. */
+const holdersTurned = (names: FootballerNames, text: string): readonly string[] =>
+  (/^\S+ \S+$/u.test(text.trim()) ? names.holders(text.trim().split(' ').reverse().join(' ')) : []);
 
 const lastWord = (names: FootballerNames, pid: string): string => normalizeAnswer(names.player?.(pid)?.name ?? pid).split(' ').at(-1)!;
 
@@ -355,7 +359,7 @@ function bySpelling(list: NameList, names: FootballerNames, text: string): numbe
   // A nickname may be a lesser man's too, his whole name never is.
   // (Only the Latin name is known to be all of it; in other letters any name of several words, and no surname with its particle, is taken for one.)
   const typed = normalizeAnswer(text);
-  const whole = holdersOfText(names, text).some((pid) => {
+  const whole = [...holdersOfText(names, text), ...holdersTurned(names, text)].some((pid) => {
     const name = normalizeAnswer(names.player?.(pid)?.name ?? '');
     return name.includes(' ') && (compact(name) === compact(typed) || sorted(name) === sorted(typed) || (scriptOf(text) !== 'latin' && isLong(text)));
   });

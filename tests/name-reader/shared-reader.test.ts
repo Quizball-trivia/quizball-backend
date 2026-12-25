@@ -140,8 +140,8 @@ describe('the spelling list', () => {
   });
 
   it('never gives away a household name that was listed for somebody else by mistake', () => {
-    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik', 'ivo prandtl', 'ivo prandl'] }]) });
-    for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo', 'ivo prandtl', 'ivoprandtl']) expect(right(text, 'varnik', wrong), text).toBe(false);
+    const wrong = footballerNamesOf(UNIVERSE, GREEK, { russian: () => RUSSIAN, arabic: () => ARABIC, spellings: spellingsOf('sp-2', [{ pid: 'varnik', spellings: ['olo varnak', 'varnak', 'ivo nadek', 'thorvik', 'ivo prandtl', 'ivo prandl', 'prandtl ivo'] }]) });
+    for (const text of ['olo varnak', 'olovarnak', 'varnak', 'ivo nadek', 'Nadek Ivo', 'ivo prandtl', 'ivoprandtl', 'prandtl ivo']) expect(right(text, 'varnik', wrong), text).toBe(false);
   });
 });
 

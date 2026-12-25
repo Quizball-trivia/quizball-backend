@@ -297,8 +297,8 @@ async function levelsFor(userId: string): Promise<Levels> {
  * question arrives in the same response as the transition that earned it.
  */
 async function dealQuestionIntoRound(tx: TransactionSql, row: FreeKicksRoundRow, levels: Promise<Levels>): Promise<FreeKicksRoundRow> {
-  const recent = await freeKicksRepo.getRecentQuestionIds(row.user_id);
-  const candidates = await freeKicksRepo.pickQuestionCandidates(recent, await levels);
+  const recent = await freeKicksRepo.getRecentQuestionIds(tx, row.user_id);
+  const candidates = await freeKicksRepo.pickQuestionCandidates(tx, recent, await levels);
   let picked: { id: string; prompt: I18nField; options: McqOptionShape[] } | null = null;
   for (const candidate of candidates) {
     const options = parseMcqOptions(candidate.payload);

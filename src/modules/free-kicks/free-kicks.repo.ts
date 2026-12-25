@@ -112,8 +112,9 @@ export const freeKicksRepo = {
   },
 
   /** Recently served question ids for this user (repeat avoidance). */
-  async getRecentQuestionIds(userId: string): Promise<string[]> {
-    const rows = await sql<Array<{ question_id: string }>>`
+  /** In the caller's transaction: a second connection there would wait for one the others hold. */
+  async getRecentQuestionIds(tx: TransactionSql, userId: string): Promise<string[]> {
+    const rows = await (tx as unknown as typeof sql)<Array<{ question_id: string }>>`
       SELECT DISTINCT question_id
       FROM (
         SELECT question_id
@@ -135,13 +136,14 @@ export const freeKicksRepo = {
    * weights (0 = only when nothing else is left); none = as likely as each other.
    */
   async pickQuestionCandidates(
+    tx: TransactionSql,
     excludeIds: string[],
     levels: ReadonlyArray<readonly [categoryId: string, weight: number]> = []
   ): Promise<QuestionWithPayload[]> {
     const order = levels.length === 0
       ? sql`ORDER BY random()`
       : sql`ORDER BY coalesce(l.weight, 1) <= 0, -ln(1 - random()) / CASE WHEN l.weight > 0 THEN l.weight ELSE 1 END`;
-    return sql<QuestionWithPayload[]>`
+    return (tx as unknown as typeof sql)<QuestionWithPayload[]>`
       SELECT q.*, qp.payload
       FROM questions q
       JOIN question_payloads qp ON qp.question_id = q.id

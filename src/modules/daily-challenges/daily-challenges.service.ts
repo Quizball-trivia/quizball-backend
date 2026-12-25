@@ -313,11 +313,12 @@ function pickChallengeQuestions<T>(
   };
 
   let skipped: T[];
-  if (weightOf) {
+  if (weightOf && items.some((item) => !(weightOf(item) > 0))) {
     // A country's "never" weighs more than the mix of difficulties, and less than a question the player had lately.
     const first = (item: T) => weightOf(item) > 0 && tierOf(item) === 0;
     const left = take(take(ordered.filter(first), true), false);
-    skipped = [...take(ordered.filter((item) => !first(item)), false), ...left];
+    const rest = take(ordered.filter((item) => !first(item)), false);
+    skipped = [...left, ...rest];
   } else {
     skipped = take(ordered, true);
   }

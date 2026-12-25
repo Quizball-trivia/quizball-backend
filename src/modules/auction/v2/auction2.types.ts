@@ -52,6 +52,21 @@ export interface Auction2LotState {
   highestBid: number;
   /** Deadline of the open clock; null once the lot is settled. */
   clockEndsAt: string | null;
+  /** How long the clock now running was when it started (the opening clock, the raise clock or the duel clock). */
+  clockMs?: number;
+  /** Seats out of the lot because the price passed what they may bid, not because they folded. */
+  pricedOutSeatIds?: string[];
+  /**
+   * "Guess the price": what the managers who cannot bid on this lot think he will go for, by seat. Kept from the
+   * table until the hammer falls. A band is [min, max); `max` null is "or more".
+   */
+  guesses?: Record<string, { min: number; max: number | null }>;
+  /** Set when the lot settles: the seats whose guess was right. */
+  scoutHits?: string[];
+  /** The silent auction: when the announcement is over and the numbers can be written. */
+  silentFrom?: string;
+  /** The number each manager has written, by seat (0: he wants no part of it). Never leaves the server while the lot is open. */
+  sealed?: Record<string, { amount: number; at: string }>;
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
@@ -303,6 +318,8 @@ export interface Auction2MatchState {
   avoidCardKeys?: string[];
   /** The rule its deck is dealt by (`AUCTION2_DECK_RULE` when it was made). Absent: a match from before the rules were numbered, rule 1. */
   deckRule?: import('./auction2.packs.js').Auction2DeckRule;
+  /** How good its players are, where the pack is weaker than most; written with the first lot, read by the bots only. */
+  packLevel?: import('./auction2.packs.js').Auction2PackLevel;
   phase: Auction2Phase;
   formation: FormationName;
   seats: AuctionPlayer[];
@@ -325,6 +342,24 @@ export interface Auction2MatchState {
   format?: { rounds: 1 | 2; semis: boolean };
   /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
   raiseClockMs?: number;
+  /** The clock once only two managers are left in a lot. Absent (friendly tables, matches from before 2026-12-24): the raise clock. */
+  duelClockMs?: number;
+  /** The timetable this match's league is shown to, written when the league starts. Absent: see auction2TimelineOf. */
+  timeline?: import('./auction2.constants.js').Auction2Timeline;
+  /** Scout points: right "guess the price" answers so far, by seat. */
+  scout?: Record<string, number>;
+  /**
+   * What the table can see of the pack: how many players of each line have not been put up yet. The lots to come
+   * are not shown.
+   */
+  market?: Auction2Market;
+  /**
+   * The silent auctions of this match (ranked always, a friendly table if its host wants them). `plan`: the lines they
+   * were drawn for and how far into each (a share of its signings); `held`: those that have been.
+   */
+  silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
+  /** A friendly table's host: he sets how fast the league plays. */
+  hostUserId?: string;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;
@@ -341,6 +376,14 @@ export interface Auction2MatchState {
   rankings: Auction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Auction2Market {
+  left: Record<PositionGroup, number>;
+  /** Always empty: the lots to come are not shown. Kept so a client that reads it does not break. */
+  nextUp: { name: string; positionGroup: PositionGroup; position: string | null; imageUrl: string | null }[];
+  /** The line that follows once this one is bought ('MGR': the managers); null when nothing follows. */
+  nextLine: Auction2LotPosition | null;
 }
 
 export type Auction2CardPool = Partial<Record<PositionGroup, readonly AuctionFootballer[]>> & {

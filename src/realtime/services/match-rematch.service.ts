@@ -12,6 +12,7 @@ import {
   syncFriendlyLobbyModeForMemberCount,
 } from '../lobby-utils.js';
 import { acquireLock, releaseLock } from '../locks.js';
+import { wasKicked } from '../lobby-kicks.js';
 import { userSessionGuardService } from './user-session-guard.service.js';
 import type { MatchPlayAgainPayload } from '../schemas/match.schemas.js';
 
@@ -135,6 +136,9 @@ async function createOrJoinFriendlyRematchLobby(
   }
 
   let rematchLobbyId = await getWaitingRematchLobbyId(matchId);
+  // Before the player's current room is given up. Someone still seated is let through, as when joining by code.
+  if (rematchLobbyId && await wasKicked(rematchLobbyId, userId)
+    && !(await lobbiesRepo.listMembersWithUser(rematchLobbyId)).some((member) => member.user_id === userId)) return null;
   const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
     ...(rematchLobbyId ? { keepWaitingLobbyId: rematchLobbyId } : {}),
   });
@@ -183,6 +187,7 @@ async function createOrJoinFriendlyRematchLobby(
   const members = await lobbiesRepo.listMembersWithUser(rematchLobbyId);
   const alreadyMember = members.some((member) => member.user_id === userId);
   if (!alreadyMember) {
+    if (await wasKicked(rematchLobbyId, userId)) return null;
     await lobbiesRepo.addMember(rematchLobbyId, userId, false);
     await syncFriendlyLobbyModeForMemberCount(rematchLobbyId, {
       clearReadyOnPartyTransition: members.length <= 2,

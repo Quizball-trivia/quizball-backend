@@ -98,6 +98,7 @@ describe('a statement, and what a repairer hands in', () => {
 });
 
 describe.skipIf(!url)('the Question Checker on real Postgres', () => {
+  let codexModel = 'gpt-6.3-astra';
   afterAll(async () => { await db.sql?.end(); });
   const ids: string[] = [];
   const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[] } = {}) => {
@@ -134,7 +135,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
         const right = a.order.indexOf(a.correctIndex);
         return { id: q.id, answer: 'ABCD'[said?.wrong ? (right + 1) % a.order.length : right], value: null, verdict: said?.verdict ?? 'ok', how: 'web', note: said?.note ?? null, url: 'https://stats.moonleague.org/proof', translations: [] };
       });
-      const model = job.input.checker === 'codex' ? 'gpt-6.3-astra' : 'claude-opus-5-5';
+      const model = job.input.checker === 'codex' ? codexModel : 'claude-opus-5-5';
       const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
       const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_check_done(${job.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job.id}::uuid), ${run!.id}::uuid, ${db.sql.json(items)}) AS ok`;
       expect(ok).toBe(true);
@@ -155,6 +156,36 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(jobs[0]!.input.questions.map((q) => q.id).filter((id) => !planted.includes(id)).sort()).toEqual([...ids].sort());
     expect(jobs[0]!.input.questions[0]!.category).toBe('Moon League');
     expect(JSON.stringify(jobs[0]!.input)).not.toMatch(/correctIndex|"order"|"test"|is_correct/);
+  });
+
+  it('takes nothing off when a second Claude model stood in for Codex, and asks about it again', async () => {
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 11, switchedOff: 0, secondLook: 1 } });
+    expect(await statusOf(ids[0]!)).toBe('published');
+  });
+
+  it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {
+    const watched = async (id: string) => (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]?.doubts;
+    const said = () => db.sql`SELECT model, verdict FROM content_checks WHERE game = 'bank' AND item_id = ${ids[1]!} AND checker = 'codex'`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((checker, q) => (q.id === ids[1] && checker === 'codex' ? { verdict: 'ambiguous', note: 'two clubs fit' } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await watched(ids[1]!)).toBe(1);
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      for (let n = 0; n < 4; n += 1) {
+        await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+        await questionChecker.runDue(MIDNIGHT);
+      }
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect([await watched(ids[0]!), await watched(ids[1]!)]).toEqual([2, 1]);
+    expect(await said()).toMatchObject([{ model: 'gpt-6.3-astra', verdict: 'ambiguous' }]);
+    expect((await questionChecker.status()).doubts).toEqual([]);
   });
 
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {
@@ -361,6 +392,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       // Not repaired a second time while it stays off.
       await questionChecker.runDue(MIDNIGHT);
       expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status = 'queued'`).toHaveLength(0);
+    });
+
+    it('waits for Codex with a new text: two Claudes neither bring it back nor turn it down', async () => {
+      await repaired(2, (id) => fix(id));
+      const proposed = { [ids[0]!]: 'proposed', [ids[1]!]: 'proposed' };
+      codexModel = 'claude-sonnet-5-5';
+      try { await answer((_c, q) => (q.id === ids[1] ? { verdict: 'ambiguous', note: 'two clubs' } : undefined)); await questionChecker.runDue(MIDNIGHT); } finally { codexModel = 'gpt-6.3-astra'; }
+      expect(await last()).toMatchObject({ status: 'done', result: { repaired: 0, stayOff: 0 } });
+      expect(await states()).toEqual(proposed);
+      // The next round carries them again.
+      expect((await round())!.asked.filter((a) => 'repair' in a)).toHaveLength(2);
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'back', [ids[1]!]: 'back' });
     });
 
     it('leaves alone what a person put back or changed meanwhile', async () => {

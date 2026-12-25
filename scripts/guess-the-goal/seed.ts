@@ -107,8 +107,11 @@ try {
   const status = asDraft ? 'draft' : 'published';
   let inserted = 0;
   let updated = 0;
+  let kept = 0;
   await sql.begin(async (sql) => {
     for (const goal of validGoals) {
+      // HQ may be publishing this very goal: wait for it, so that the check below sees it.
+      await sql`SELECT 1 FROM goal_choreographies WHERE slug = ${goal.slug} FOR UPDATE`;
       const rows = await sql`
         INSERT INTO goal_choreographies (
           slug, status, difficulty, title, options, fun_fact, bonus,
@@ -140,14 +143,17 @@ try {
           video_url = EXCLUDED.video_url,
           clip_start_s = EXCLUDED.clip_start_s,
           clip_end_s = EXCLUDED.clip_end_s
+        -- One drawn from its clip in HQ is newer than the one in this file.
+        WHERE NOT EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = goal_choreographies.id AND b.state = 'live')
         RETURNING (xmax = 0) AS inserted
       `;
-      if (rows[0]?.inserted) inserted += 1;
+      if (!rows[0]) kept += 1;
+      else if (rows[0].inserted) inserted += 1;
       else updated += 1;
     }
   });
   console.log(
-    `Done: ${inserted} inserted (status='${status}'), ${updated} updated (existing status preserved).`
+    `Done: ${inserted} inserted (status='${status}'), ${updated} updated (existing status preserved), ${kept} left alone (drawn from their clip in HQ).`
   );
 } finally {
   await sql.end();

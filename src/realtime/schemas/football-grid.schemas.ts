@@ -47,6 +47,11 @@ export const footballGridSubmitAnswerSchema = footballGridVersionedCommandSchema
   locale: z.enum(['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']),
   /** Pick-from-four: the footballer picked. Ignored in a match that is typed only. */
   optionPlayerId: z.string().uuid().optional(),
+  /**
+   * Typed matches: the footballer whose line was tapped in the name suggestions. Says which of two footballers of one
+   * name is meant; the typed text is still what is judged.
+   */
+  suggestedPlayerId: z.string().uuid().optional(),
 });
 
 export const footballGridOptionsRequestSchema = z.object({

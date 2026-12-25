@@ -1,3 +1,4 @@
+import { DUEL_GAMES } from '../duel/duel.types.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
@@ -119,22 +120,27 @@ export interface StatusInput {
   /** Its days have no place in this database: the game's new version is not released. */
   missing?: boolean;
   repeats?: Repeats | null;
+  /** Friend duels are played with its rounds. */
+  inDuels?: boolean;
 }
 
-const agoText = (at: string | null, now: Date): string => {
-  if (!at) return 'nothing made that we can see';
+const ago = (at: string, now: Date): string => {
   const days = Math.floor((now.getTime() - Date.parse(at)) / DAY_MS);
-  return days < 1 ? 'last made in the last 24 hours' : days === 1 ? 'last made yesterday' : `last made ${days} days ago`;
+  return days < 1 ? 'in the last 24 hours' : days === 1 ? 'yesterday' : `${days} days ago`;
 };
+const lastMade = (at: string | null, now: Date): string => (at ? `Last made ${ago(at, now)}` : 'Nothing made that we can see');
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const count = (n: number, [one, more]: [string, string]) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
 
 /** Pure: how a game's line is doing, the worst thing first. */
-export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false, repeats = null }: StatusInput): LineStatus {
+export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, now, missing = false, repeats = null, inDuels = false }: StatusInput): LineStatus {
   const steps = makers.flatMap((m) => m.steps);
   const running = steps.filter((s) => s.running > 0);
   const machines = makers.filter((m) => m.run !== 'person');
   const byHand = machines.length === 0;
   const open = steps.some((s) => s.running > 0 || s.queued > 0);
+  // Off the Play page is not out of the game: duels with friends still ask what is made for it.
+  if (state === 'retired' && inDuels && (open || made > 0)) return { tone: 'ok', label: 'For friend duels', says: `Off the Play page; friend duels still use it. ${lastMadeAt ? `Last new one ${ago(lastMadeAt, now)}` : `${count(made, unit)} in 14 days`}` };
   if (state === 'retired') {
     return open || made > 0
       ? { tone: 'waste', label: 'Made for nothing', says: `Players cannot open this game any more, but the agents still make it: ${count(made, unit)} in 14 days` }
@@ -147,10 +153,10 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
   if (byHand && daysLeft !== null && daysLeft < SHORT_DAYS.hand) return { tone: 'short', label: 'Runs out soon', says: `${count(daysLeft, ['day', 'days'])} left, and only a person can add more` };
   if (repeats && tooMany(repeats)) return { tone: 'short', label: 'Repeats in matches', says: repeatsSay(repeats) };
   if (running.length || makers.some((m) => m.doing)) return { tone: 'working', label: 'Working now', says: running.length ? [...new Set(running.map((s) => `${s.agentName}: ${s.name.toLowerCase()}`))].join('. ') : makers.find((m) => m.doing)!.doing! };
-  if (byHand) return { tone: 'hand', label: 'By hand', says: `Nothing runs by itself; ${agoText(lastMadeAt, now)}` };
+  if (byHand) return { tone: 'hand', label: 'By hand', says: lastMade(lastMadeAt, now) };
   const left = daysLeft === null ? '' : `${count(daysLeft, ['day', 'days'])} ready`;
-  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, agoText(lastMadeAt, now)].filter(Boolean).join('; ') };
-  if (made > 0) return { tone: 'ok', label: 'Works', says: `${count(made, unit)} in 14 days; ${agoText(lastMadeAt, now)}` };
+  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, lower(lastMade(lastMadeAt, now))].filter(Boolean).join('; ') };
+  if (made > 0) return { tone: 'ok', label: 'Works', says: lastMadeAt ? `Last new one ${ago(lastMadeAt, now)}` : `${count(made, unit)} in 14 days` };
   if (daysLeft !== null && daysLeft >= FULL_DAYS) return { tone: 'ok', label: 'Full', says: `${left}, so there is nothing to add` };
   return { tone: 'quiet', label: 'Nothing new', says: `No new ${unit[1]} in 14 days${daysLeft !== null ? `, ${count(daysLeft, ['day', 'days'])} are ready` : ''}` };
 }
@@ -177,7 +183,8 @@ async function counts(): Promise<Map<string, Counted>> {
     recent: `SELECT ${key} AS key, ${day(at)} AS day, count(${each})::int AS n FROM ${from} WHERE ${live} AND ${recent(at)} GROUP BY 1, 2`,
   });
   const places = [
-    place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, 'questions', `status = 'published' AND visibility = 'public'`, `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
+    // A draft the Daily questions maker published counts on the day it went live, not the day it was written.
+    place(`CASE WHEN type = 'mcq_single' THEN 'bank' ELSE 'types' END`, `(SELECT q.type, q.category_id, coalesce(d.published_at, q.created_at) AS created_at FROM questions q LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published' WHERE q.status = 'published' AND q.visibility = 'public') m`, 'true', `CASE WHEN type = 'mcq_single' THEN category_id::text ELSE type END`),
     place(`'partner'`, 'partner_content_pool', 'active', 'game_id', 'added_at'),
     place(`'room:' || game`, 'room_pool', `enabled AND game IN ('zone_match', 'aproximado')`, `coalesce(payload -> 'category' ->> 'id', payload ->> 'kind')`),
     place(`'duel'`, 'duel_pool', 'enabled', 'game'),
@@ -192,17 +199,20 @@ async function counts(): Promise<Map<string, Counted>> {
     // Table names come from the fixed list, never from input.
     ...DAILY_GAMES.filter((g) => dated.has(g.table)).map((g) => place(`'days:${g.key}'`, `public.${g.table}`, `true${notPlayable(g.key)}`, 'day')),
   ];
-  const [totals, lately, agents] = [
+  const [totals, lately, agents, types] = [
     await sql.unsafe<Array<{ key: string; stock: number; groups: number; last: Date | null }>>(places.map((p) => p.total).join(' UNION ALL ')),
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
        WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
          AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
+    await sql.unsafe<Array<{ n: number }>>(`
+      SELECT count(*)::int AS n FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id AND q.status = 'published' AND q.visibility = 'public'
+       WHERE d.state = 'published' AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,
-    byDay: new Map(lately.filter((l) => l.key === t.key).map((l) => [l.day, l.n])), byAgents: t.key === 'bank' ? (agents[0]?.n ?? 0) : null,
+    byDay: new Map(lately.filter((l) => l.key === t.key).map((l) => [l.day, l.n])), byAgents: t.key === 'bank' ? (agents[0]?.n ?? 0) : t.key === 'types' ? (types[0]?.n ?? 0) : null,
   }]));
 }
 // The counts read every question and board: about a second and a half of work for the database, so not more often.
@@ -262,7 +272,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: SAME_AS[game.key] ?? null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
-    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats }),
+    status: lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
 
@@ -275,7 +285,7 @@ async function read(now: Date): Promise<GameLines> {
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
-    .filter((g) => g.status.tone === 'waste');
+    .filter((g) => g.status.tone !== 'off');
   return { at: now.toISOString(), paused: parts.flow.paused, games: [...listed, ...left] };
 }
 /** Kept a week in Redis, so the pages also open at once after a new server started. */

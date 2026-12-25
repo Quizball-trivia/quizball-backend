@@ -1,4 +1,8 @@
 import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
+import { karmaService } from '../../modules/karma/karma.service.js';
+import { rankLayerKnown } from '../../modules/rank/rank.db.js';
+import { rankRepo } from '../../modules/rank/rank.repo.js';
+import { rankSettleService } from '../../modules/rank/rank.settle.js';
 import { createHmac } from 'node:crypto';
 import { AppError, ConflictError } from '../../core/errors.js';
 import { config } from '../../core/config.js';
@@ -21,7 +25,7 @@ import {
   footballGridService,
   footballGridBotService,
   footballGridSettlementService,
-  FOOTBALL_GRID_COUNTDOWN_MS,
+  FOOTBALL_GRID_SERIES_COUNTDOWN_MS,
   FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS,
   type FootballGridState,
 } from '../../modules/football-grid/index.js';
@@ -36,6 +40,7 @@ import {
 } from '../realtime-timer-scheduler.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import type {
+  FootballGridAttemptedName,
   FootballGridSubmitAnswerPayload,
   FootballGridDrawRespondPayload,
   FootballGridSeriesInfo,
@@ -292,6 +297,11 @@ async function processTerminalDeliveries(
     );
   }
   const rewards = await footballGridSettlementService.settleMatch(state.matchId);
+  // The rank and the karma now, not at the reconciler's next pass.
+  if (rankLayerKnown()) {
+    await rankRepo.gridContest(state.matchId).then((contest) => rankSettleService.settle('grid', contest))
+      .catch((error) => logger.warn({ err: error, matchId: state.matchId }, 'Tic Tac Toe rank waits for the reconciler'));
+  }
   const humanDeliveries = deliveries.filter((delivery) =>
     state.players.some((player) => player.userId === delivery.user_id && !player.isBot));
   if (humanDeliveries.some((delivery) => !rewards.has(delivery.user_id))) {
@@ -422,6 +432,8 @@ function emitTurnResolved(io: QuizballServer, input: {
   outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout';
   cellIndex: number | null;
   resolvedPlayerId: string | null;
+  /** A wrong answer's footballer, for the rival to see over the square. */
+  attempted?: FootballGridAttemptedName;
 }): void {
   io.to(gridRoom(input.state.matchId)).emit('grid:turn_resolved', {
     matchId: input.state.matchId,
@@ -431,6 +443,7 @@ function emitTurnResolved(io: QuizballServer, input: {
     outcome: input.outcome,
     cellIndex: input.cellIndex,
     resolvedPlayerId: input.outcome === 'correct' ? input.resolvedPlayerId : null,
+    ...(input.outcome === 'wrong' && input.attempted ? { attempted: input.attempted } : {}),
   });
 }
 
@@ -880,7 +893,9 @@ export const footballGridRealtimeService = {
         logger.warn({ matchId: state.matchId }, 'Football Grid countdown is missing its durable analytics timestamp');
         return;
       }
-      const gameplayStartedAt = new Date(countdownDeadlineMs - FOOTBALL_GRID_COUNTDOWN_MS).toISOString();
+      // The countdown has just begun: its length differs by board, so the start is this moment, never later than
+      // the shortest countdown before its end.
+      const gameplayStartedAt = new Date(Math.min(Date.now(), countdownDeadlineMs - FOOTBALL_GRID_SERIES_COUNTDOWN_MS)).toISOString();
       for (const participant of state.players.filter((candidate) => !candidate.isBot)) {
         const opponent = state.players.find((candidate) => candidate.userId !== participant.userId);
         trackFootballGridMatchStarted({
@@ -918,6 +933,7 @@ export const footballGridRealtimeService = {
       resolvedPlayerId: result.resolvedPlayerId,
       attemptId: result.attemptId,
       duplicate: result.duplicate,
+      ...(result.wrongReason ? { reason: result.wrongReason } : {}),
     });
     await scheduleStateDeadline(result.state);
     if (!result.duplicate && result.outcome !== 'ambiguous') {
@@ -927,6 +943,7 @@ export const footballGridRealtimeService = {
         outcome: result.outcome,
         cellIndex: input.cellIndex,
         resolvedPlayerId: result.resolvedPlayerId,
+        attempted: result.attempted,
       });
     }
     await emitState(io, result.state);
@@ -1258,6 +1275,7 @@ export const footballGridRealtimeService = {
       if (state) await applyAndBroadcast(io, async () => state);
       return;
     }
+    await karmaService.markQuit('grid', input.matchId, socket.data.user.id);
     const state = await applyAndBroadcast(io, () => footballGridService.forfeit({
       matchId: input.matchId,
       userId: socket.data.user.id,
@@ -1441,6 +1459,7 @@ export const footballGridRealtimeService = {
         outcome: result.outcome,
         cellIndex: result.cellIndex,
         resolvedPlayerId: result.resolvedPlayerId,
+        attempted: result.attempted,
       });
     }
     await emitState(io, result.state);

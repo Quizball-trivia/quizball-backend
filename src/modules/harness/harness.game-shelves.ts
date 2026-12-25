@@ -10,6 +10,7 @@ import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
+import { GOAL_MAKER } from './harness.goal-boards.rules.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -129,7 +130,7 @@ export function sourceLinks(value: unknown): string[] {
   return [...new Set(found.filter((u) => /^https?:\/\//.test(u)))].slice(0, 8);
 }
 
-const issueText = (v: unknown) => arr(v).map((i) => str(i) || str(obj(i).problem) || str(obj(i).message)).filter(Boolean).join('. ').slice(0, 600);
+export const issueText = (v: unknown) => arr(v).map((i) => str(i) || str(obj(i).problem) || str(obj(i).message)).filter(Boolean).join('. ').slice(0, 600);
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
@@ -183,14 +184,28 @@ export const TYPE_NAMES: Readonly<Record<string, string>> = {
 };
 const FREECROCO_GAMES: Readonly<Record<string, string>> = { 'higher-lower': 'Higher or Lower', 'true-false': 'True or False', 'pick-em': "Pick'em", countdown: 'Countdown', 'career-path': 'Career Path' };
 
-interface QuestionRow { id: string; type: string; difficulty: string; visibility: string; prompt: unknown; payload: unknown; created_at: Date; category: string | null; total: number }
+/** Who puts drafts of the Daily Challenges into the game by itself (harness.daily-types.ts). */
+export const DAILY_MAKER = 'Daily questions maker';
+/** Players without an account share one set a day, kept until midnight UTC (daily-challenges.service.ts). Taking a question out does not reach into it. */
+export const GUESTS_TODAY = 'Players without an account may still get it until 04:00 at night (Georgia): their set of the day is already made. Everybody else stops getting it at once.';
+/** Pure: whether a question taken out at this moment may still be in the set of players without an account. */
+export const guestsMayHaveIt = (out: Date, now = new Date()): boolean => out.toISOString().slice(0, 10) === now.toISOString().slice(0, 10);
+/** A draft may have waited for months: a question that maker published is as old as the day it went live. (Of `questions q`.) */
+const fromLine = () => sql`LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published'`;
+const madeAt = () => sql`coalesce(d.published_at, q.created_at)`;
+const publishedNote = (said: unknown) => {
+  const changes = arr(obj(said).changes).map(str).filter(Boolean);
+  return `Judged, answered blind, checked on web pages and read in all languages before it went live${changes.length ? `. Put right: ${changes.join('; ')}` : ''}`.slice(0, 600);
+};
+
+interface QuestionRow { id: string; type: string; difficulty: string; visibility: string; prompt: unknown; payload: unknown; made_at: Date; category: string | null; total: number; said: unknown }
 async function questionPage(where: ReturnType<typeof sql>, page: number): Promise<ShelfPage> {
   const rows = await sql<QuestionRow[]>`
-    SELECT q.id, q.type, q.difficulty, q.visibility, q.prompt, p.payload, q.created_at, c.name ->> 'en' AS category, l.total
-      FROM (SELECT q.id, count(*) OVER ()::int AS total FROM questions q WHERE q.status = 'published' AND ${where}
-             ORDER BY q.created_at DESC, q.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}) l
-      JOIN questions q ON q.id = l.id LEFT JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
-     ORDER BY q.created_at DESC, q.id`;
+    SELECT q.id, q.type, q.difficulty, q.visibility, q.prompt, p.payload, ${madeAt()} AS made_at, d.said, c.name ->> 'en' AS category, l.total
+      FROM (SELECT q.id, count(*) OVER ()::int AS total FROM questions q ${fromLine()} WHERE q.status = 'published' AND ${where}
+             ORDER BY ${madeAt()} DESC, q.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}) l
+      JOIN questions q ON q.id = l.id ${fromLine()} LEFT JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
+     ORDER BY ${madeAt()} DESC, q.id`;
   const made = rows.length ? await sql<Array<{ question_id: string; sources: unknown }>>`SELECT question_id, sources FROM harness.items WHERE question_id = ANY(${rows.map((r) => r.id)})` : [];
   const byAgents = new Map(made.map((m) => [m.question_id, m.sources]));
   return {
@@ -198,8 +213,8 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
     items: rows.map((r) => ({
       id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
       tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
-      missing: missingIn(r.prompt), madeBy: byAgents.has(r.id) ? 'HQ agents' : 'Loaded by a person', madeAt: iso(r.created_at), live: r.visibility === 'public',
-      sources: sourceLinks(byAgents.get(r.id)), note: r.visibility === 'public' ? '' : 'Kept for a show, so players do not get it here',
+      missing: missingIn(r.prompt), madeBy: r.said ? DAILY_MAKER : byAgents.has(r.id) ? 'HQ agents' : 'Loaded by a person', madeAt: iso(r.made_at), live: r.visibility === 'public',
+      sources: sourceLinks(r.said ? obj(r.said).sources : byAgents.get(r.id)), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
     })),
   };
 }
@@ -225,11 +240,50 @@ const types: ShelfDef = {
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT q.type AS key, NULL AS name, q.difficulty AS split, count(*) FILTER (WHERE q.visibility = 'public')::int AS live, count(*) FILTER (WHERE q.visibility <> 'public')::int AS off,
-             count(*) FILTER (WHERE q.created_at > now() - interval '14 days')::int AS fresh, max(q.created_at) AS last
-        FROM questions q WHERE q.status = 'published' AND q.type = ANY(${DAILY_TYPES}) GROUP BY 1, 3`;
-    return groupsOf(rows.map((r) => ({ ...r, name: TYPE_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
+             count(*) FILTER (WHERE ${madeAt()} > now() - interval '14 days')::int AS fresh, max(${madeAt()}) AS last
+        FROM questions q ${fromLine()} WHERE q.status = 'published' AND q.type = ANY(${DAILY_TYPES}) GROUP BY 1, 3`;
+    const [{ dailyTypes }, { NO_DRAFTS }] = await Promise.all([import('./harness.daily-types.js'), import('./harness.daily-types.rules.js')]);
+    const line = await dailyTypes.byKind().catch((error: unknown) => { logger.warn({ err: error }, 'Daily Challenges: what waits could not be counted'); return null; });
+    return groupsOf(rows.map((r) => ({ ...r, name: TYPE_NAMES[r.key ?? ''] ?? r.key, note: NO_DRAFTS[r.key ?? ''] ?? lineNote(line?.get(r.key ?? '')) }))).sort(byStock);
   },
   items: (_game, { group, q, page, ids }) => questionPage(sql`q.type = ANY(${group ? [group] : DAILY_TYPES}) ${words(q, ids)}`, page),
+};
+
+/** Pure: what the maker did for a kind and what still waits, in a few words. */
+export function lineNote(n: { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null } | undefined): string {
+  if (!n) return '';
+  const by = n.live ? `${n.live} put in by the ${DAILY_MAKER}, the last on ${new Date(n.lastLive!).toLocaleDateString('en-GB', { timeZone: 'Asia/Tbilisi', day: 'numeric', month: 'long' })}` : '';
+  return [`${n.waiting.toLocaleString('en-US')} drafts wait`, n.checking ? `${n.checking} being checked` : '', by, n.refused ? `${n.refused} turned down` : ''].filter(Boolean).join(', ');
+}
+
+/** The drafts that maker did not let in, and why. */
+const STOPPED: Readonly<Record<string, string>> = { refused: 'turned down', dropped: 'may come back', undone: 'taken out' };
+const newest = () => sql`d.state = ANY(${Object.keys(STOPPED)}::text[]) AND NOT EXISTS (SELECT 1 FROM harness.type_drafts n WHERE n.question_id = d.question_id AND n.created_at > d.created_at)`;
+const stopped: ShelfDef = {
+  title: 'Drafts the checkers turned down', group: ['kind', 'kinds'], item: ['draft', 'drafts'],
+  groups: async () => {
+    const rows = await sql<Array<CountRow & { state: string }>>`
+      SELECT d.kind AS key, NULL AS name, NULL AS split, 0 AS live, count(*)::int AS off, count(*) FILTER (WHERE d.updated_at > now() - interval '14 days')::int AS fresh, max(d.updated_at) AS last
+        FROM harness.type_drafts d WHERE ${newest()} GROUP BY 1`;
+    return groupsOf(rows.map((r) => ({ ...r, name: TYPE_NAMES[r.key ?? ''] ?? r.key }))).sort(byStock);
+  },
+  items: async (_game, { group, page, ids }) => {
+    const rows = await sql<Array<{ question_id: string; kind: string; state: string; before: unknown; after: unknown; said: unknown; reason: string; undone_by: string | null; updated_at: Date; total: number }>>`
+      SELECT d.question_id, d.kind, d.state, d.before, d.after, d.said, d.reason, d.undone_by, d.updated_at, count(*) OVER ()::int AS total FROM harness.type_drafts d
+       WHERE ${newest()} ${group ? sql`AND d.kind = ${group}` : sql``} ${ids ? sql`AND d.question_id = ANY(${[...ids]}::uuid[])` : sql``} ORDER BY d.updated_at DESC, d.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    return {
+      total: rows[0]?.total ?? 0,
+      items: rows.map((r) => {
+        const text = obj(r.after ?? r.before);
+        const facts = obj(obj(r.said).facts);
+        return {
+          id: r.question_id, title: questionTitle(r.kind, text.prompt, text.payload), lines: questionLines(r.kind, text.payload), tags: [str(obj(r.before).difficulty), TYPE_NAMES[r.kind] ?? r.kind, STOPPED[r.state]!].filter(Boolean),
+          missing: [], madeBy: 'A waiting draft', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(arr(facts.claims)),
+          note: r.state === 'undone' ? `Taken out of the game: ${r.undone_by ?? 'nobody said why'}${guestsMayHaveIt(new Date(r.updated_at)) ? `. ${GUESTS_TODAY}` : ''}` : r.reason || 'No reason was kept',
+        };
+      }),
+    };
+  },
 };
 
 const partner: ShelfDef = {
@@ -430,7 +484,7 @@ const duel: ShelfDef = {
 
 // ── the calendar, and what the agents are making for it ──
 
-const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+export const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const sectionItem = (day: string, stored: string | null) => (s: DaySection, i: number): ShelfItem => ({
   id: `${day}:${i}`, title: s.title, lines: s.lines.map(markSection), tags: [], missing: [], madeBy: '', madeAt: stored, live: true, sources: [], note: '',
 });
@@ -624,7 +678,7 @@ const spins: ShelfDef = {
 };
 
 const goals: ShelfDef = {
-  title: 'Goals', group: ['state', 'states'], item: ['goal', 'goals'],
+  title: 'Goals', href: '/hq/content?tab=goals', group: ['state', 'states'], item: ['goal', 'goals'],
   groups: async () => {
     const rows = await sql<CountRow[]>`
       SELECT status AS key, CASE status WHEN 'published' THEN 'In the game' WHEN 'draft' THEN 'Drafts, not in the game' ELSE status END AS name, difficulty AS split, count(*) FILTER (WHERE status = 'published')::int AS live,
@@ -632,14 +686,14 @@ const goals: ShelfDef = {
     return groupsOf(rows).sort(byStock);
   },
   items: async (_game, { group, page, ids }) => {
-    const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; total: number }>>`
-      SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, count(*) OVER ()::int AS total FROM goal_choreographies
+    const rows = await sql<Array<{ id: string; status: string; difficulty: string; title: unknown; options: unknown; scorer: string | null; match_label: string | null; year: number | null; video_url: string | null; created_at: Date; drawn: boolean; total: number }>>`
+      SELECT id, status, difficulty, title, options, scorer, match_label, year, video_url, created_at, EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = goal_choreographies.id AND b.state = 'live') AS drawn, count(*) OVER ()::int AS total FROM goal_choreographies
        WHERE ${group ? sql`status = ${group}` : sql`true`} ${only(sql`id::text`, ids)} ORDER BY (status = 'published') DESC, created_at DESC, id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
         id: r.id, title: en(r.title), lines: [right([r.scorer, r.match_label, r.year].filter(Boolean).join(', '))], tags: [r.difficulty].filter(Boolean), missing: missingIn(r.title),
-        madeBy: 'A person', madeAt: iso(r.created_at), live: r.status === 'published', sources: r.video_url && /^https?:/.test(r.video_url) ? [r.video_url] : [], note: r.status === 'published' ? '' : 'A draft',
+        madeBy: r.drawn ? GOAL_MAKER : 'A person', madeAt: iso(r.created_at), live: r.status === 'published', sources: r.video_url && /^https?:/.test(r.video_url) ? [r.video_url] : [], note: r.status === 'published' ? '' : 'A draft',
       })),
     };
   },
@@ -800,13 +854,13 @@ const waiting: ShelfDef = {
   },
 };
 
-export const SHELVES = { bank, refused, types, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
+export const SHELVES = { bank, refused, types, stopped, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
 export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   ranked: ['bank', 'refused'], friendly: ['bank', 'refused'], 'party-quiz': ['bank', 'refused'], 'free-kicks': ['bank', 'refused'], 'weekend-league': ['bank', 'refused'],
-  'daily-challenges': ['types'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
+  'daily-challenges': ['types', 'stopped'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
   tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],

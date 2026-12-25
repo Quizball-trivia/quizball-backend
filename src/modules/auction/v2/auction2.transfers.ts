@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { isComputerRun, isVacant } from './auction2.rules.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../auction.types.js';
 import type { ClubSeason, DraftPlayer, Pos, Role } from '../../draft/draft.rules.js';
-import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2FormatOf, auction2TransferMatchday } from './auction2.constants.js';
+import { AUCTION2_MIN_PLAYER_COST, auction2ChangeWindowMs, auction2FormatOf, auction2TimelineOf, auction2TransferMatchday } from './auction2.constants.js';
 import { isAuction2Position, positionInLine, slotPenalty, type Auction2Position } from './auction2.positions.js';
 import type { Auction2MatchState } from './auction2.types.js';
 
@@ -112,7 +113,7 @@ export function transferWindowOpen(state: Auction2MatchState, nowMs: number): bo
   // The window is the talk after its matchday: it is open only while that talk is the next one to close.
   const closed = state.tournamentRevisions ?? 0;
   if (closed !== window.matchday - 1) return false;
-  const { opensMs, closesMs } = auction2ChangeWindowMs(window.matchday, window.matchday);
+  const { opensMs, closesMs } = auction2ChangeWindowMs(window.matchday, window.matchday, auction2TimelineOf(state));
   const started = Date.parse(state.tournamentStartedAt);
   return nowMs >= started + opensMs && nowMs < started + closesMs;
 }
@@ -178,7 +179,7 @@ export function dealTransferOffers(state: Auction2MatchState, market: TransferMa
   const offered = new Set<string>();
   const offers: Record<string, Auction2TransferOffer> = {};
   for (const seat of state.seats) {
-    if (seat.forfeited) continue;
+    if (isVacant(seat)) continue;
     const league = market.leagues[Math.floor(seededUnit(`${seed}|league|${seat.seatId}`) * market.leagues.length)];
     const club = market.spin(league.id, 'all', `${seed}|club|${seat.seatId}`, used);
     used.push(club.clubId);
@@ -269,9 +270,9 @@ export function closeTransferWindow(state: Auction2MatchState): Auction2MatchSta
   if (!window || window.deals) return state;
   const deals: Auction2TransferDeal[] = [];
   const seats = state.seats.map((seat): AuctionPlayer => {
-    if (seat.forfeited) return seat;
+    if (isVacant(seat)) return seat;
     const offer = window.offers?.[seat.seatId];
-    const choice = seat.isBot ? botTransferChoice(seat, offer) : window.choices?.[seat.seatId] ?? null;
+    const choice = isComputerRun(seat) ? botTransferChoice(seat, offer) : window.choices?.[seat.seatId] ?? null;
     if (!choice) return seat;
     let checked: ReturnType<typeof checkChoice>;
     try {

@@ -1,4 +1,4 @@
-import { footballGridLocalNames } from './football-grid-roster-names.js';
+import { footballGridLocalNames, type FootballGridLocalNames } from './football-grid-roster-names.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
 import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
@@ -219,6 +219,8 @@ export interface FootballGridCuratedSampleCandidate {
   imageAssetKey: string | null;
   /** Photo sourced after publication (answer rows are append-only); a full URL. */
   imageUrl?: string | null;
+  /** His name in the alphabets that are not Latin, where the judged board has them. */
+  names?: FootballGridLocalNames;
 }
 
 export interface FootballGridCuratedCellSamples {
@@ -226,6 +228,10 @@ export interface FootballGridCuratedCellSamples {
   players: Array<{
     playerId: string;
     name: string;
+    nameKa?: string;
+    nameRu?: string;
+    nameEl?: string;
+    nameAr?: string;
     imageUrl: string | null;
     imageAssetKey: string | null;
   }>;
@@ -249,7 +255,10 @@ const RESULT_PORTRAIT_WAIT_MS = 500;
 export function judgedSampleCandidates(board: Pick<FootballGridJudgedBoard, 'boardPlayers'>): FootballGridCuratedSampleCandidate[] {
   return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => players
     .slice(0, RESULT_CANDIDATES_PER_CELL)
-    .map((player) => ({ cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl })));
+    .map((player) => ({
+      cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl,
+      names: footballGridLocalNames(player.playerId, player),
+    })));
 }
 
 export function selectDiverseFootballGridSamples(
@@ -285,6 +294,7 @@ export function selectDiverseFootballGridSamples(
     players: (selectedByCell.get(cellIndex) ?? []).map((candidate) => ({
       playerId: candidate.playerId,
       name: candidate.name,
+      ...candidate.names,
       imageUrl: candidate.imageUrl ?? null,
       imageAssetKey: candidate.imageAssetKey,
     })),

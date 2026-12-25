@@ -35,9 +35,12 @@ import {
   retimeDisconnectPause,
   shortenDisconnectPause,
   startTurnAfterCountdown,
+  FOOTBALL_GRID_COUNTDOWN_MS,
   FOOTBALL_GRID_RECONNECT_MS,
+  FOOTBALL_GRID_SERIES_COUNTDOWN_MS,
   FootballGridRuleError,
 } from './football-grid.engine.js';
+import { footballGridLocalNames, footballGridRosterName, type FootballGridLocalNames } from './football-grid-roster-names.js';
 import {
   footballGridNameUniverse,
   type FootballGridNameUniverse,
@@ -83,6 +86,35 @@ export interface FootballGridCommandResult {
   resolvedPlayerId: string | null;
   attemptId: string | null;
   duplicate: boolean;
+  /** A wrong answer, for the player who gave it: no footballer of that name is known, or one is and he does not fit. */
+  wrongReason?: 'unknown_name' | 'no_fit';
+  /** A wrong answer, for the rival: the footballer it named, when the game knows him. Never the typed text. */
+  attempted?: { name: string } & FootballGridLocalNames;
+}
+
+/** Whom a refused answer named, from the game's own records. */
+function attemptedFootballer(
+  content: Pick<FootballGridBoardAnswerContent, 'playerNamesById' | 'renown'>,
+  resolution: FootballGridResolvedAnswer,
+  identified: { playerId: string; name: string } | null,
+  suggestedPlayerId: string | null = null,
+): FootballGridCommandResult['attempted'] {
+  if (identified) return { name: identified.name, ...footballGridLocalNames(identified.playerId) };
+  if (resolution.diagnostics.reason !== 'recognized_not_in_cell') return undefined;
+  const candidates = [...new Set([...resolution.diagnostics.candidatePlayerIds, ...(resolution.namesakeIds ?? [])])];
+  // Several footballers carry the name: the one he tapped, else the one clearly best known; otherwise nobody is named,
+  // rather than somebody he never meant.
+  const known = (id: string) => content.renown?.get(id) ?? 0;
+  const [first, second] = [...candidates].sort((a, b) => known(b) - known(a));
+  const meant = suggestedPlayerId && candidates.includes(suggestedPlayerId) ? suggestedPlayerId
+    : candidates.length === 1 || (first && known(first) > known(second)) ? first : null;
+  for (const playerId of meant ? [meant] : []) {
+    const onBoard = content.playerNamesById.get(playerId);
+    if (onBoard) return { name: onBoard.nameEn, ...footballGridLocalNames(playerId, onBoard) };
+    const onRoster = footballGridRosterName(playerId);
+    if (onRoster) return onRoster;
+  }
+  return undefined;
 }
 
 type FootballGridBoardAnswerContent = {
@@ -270,6 +302,7 @@ type ShadowPlan = {
     cellIndex: number;
     text: string;
     pickedPlayerId: string | null;
+    suggestedPlayerId?: string | null;
     legacy: FootballGridResolvedAnswer;
   };
 };
@@ -297,7 +330,7 @@ async function runShadow(inbox: FootballGridCommandInboxRow, plan: ShadowPlan): 
     let shadow: { outcome: string; playerId: string | null; reason: string; checksum: string };
     try {
       const board = await footballGridJudge.getJudgedBoard(input.content.boardId, versionId);
-      const verdict = await judgeAnswer(board, input.cellIndex, input.text, input.pickedPlayerId, async () => used);
+      const verdict = await judgeAnswer(board, input.cellIndex, input.text, input.pickedPlayerId, async () => used, input.suggestedPlayerId ?? null);
       shadow = { outcome: verdict.outcome, playerId: verdict.playerId, reason: verdict.diagnostics.reason, checksum: board.checksum };
     } catch (error) {
       // Counted as a comparison that could not be made, so it never silently leaves the denominator.
@@ -374,6 +407,8 @@ function toDomainError(error: unknown): Error {
     if (error.message === 'Football Grid match not found') return new NotFoundError(error.message);
     if (error.message === 'NOT_PARTICIPANT') return new AuthorizationError('Not a Football Grid participant');
     if (error.message === 'LATE_COMMAND') return new ConflictError('Turn deadline has passed', { gridCode: 'LATE_COMMAND' });
+    // Not the player's attempt, not a refused one, or the day's five reports are spent: said as such, not as a failure.
+    if (error.message === 'ATTEMPT_NOT_REPORTABLE') return new ConflictError('This answer cannot be reported', { gridCode: 'ATTEMPT_NOT_REPORTABLE' });
     if (
       error.message === 'COMMAND_IN_PROGRESS'
       || error.message === 'COMMAND_ID_REUSED'
@@ -466,6 +501,8 @@ async function liveChecked(
   resolution: FootballGridResolvedAnswer,
   usedBefore: string[] | null,
   recovering: boolean,
+  /** Filled in when the check was about one footballer the game could name. */
+  note: { identified: { playerId: string; name: string } | null },
 ): Promise<FootballGridResolvedAnswer> {
   const unsettled = nameUnsettled(resolution);
   if (!unsettled && (resolution.outcome !== 'wrong' || resolution.diagnostics.reason !== 'recognized_not_in_cell')) return resolution;
@@ -532,6 +569,7 @@ async function liveChecked(
   const checked = playerId;
   const context = await liveCheckContext(leased.match_id, checked);
   if (!context.playerName) return resolution;
+  note.identified = { playerId: checked, name: context.playerName };
   const accepted = await runFootballGridLiveCheck({
     commandInboxId: leased.id, processingFence, state, policy: context.policy, actorUserId: leased.actor_user_id,
     cellIndex, footballPlayerId: checked, judgeVersionId, playerName: context.playerName, evidence: context.evidence,
@@ -583,6 +621,8 @@ async function processInbox(
   let gap: GapObservation | null = null;
   let shadow: ShadowPlan | null = null;
   let pinnedVersionId: string | null = null;
+  let attempted: FootballGridCommandResult['attempted'];
+  const checked: { identified: { playerId: string; name: string } | null } = { identified: null };
   try {
     if (leased.command_type === 'answer') {
       if (leased.cell_index === null || !leased.locale || !leased.submitted_text) {
@@ -594,15 +634,17 @@ async function processInbox(
       // A pick names its footballer by id, so there is nothing to interpret. Only a match that offers options
       // takes one; anywhere else the name is resolved like any typed answer.
       const pickedPlayerId = content.settings.answerMode === 'choice' ? leased.option_player_id ?? null : null;
+      // A typed match stores the tapped suggestion in the same place: there it only says which namesake is meant.
+      const suggestedPlayerId = content.settings.answerMode === 'choice' ? null : leased.option_player_id ?? null;
       let usedBefore: string[] | null = null;
       resolution = await judgeAnswer(content, leased.cell_index, leased.submitted_text, pickedPlayerId, async () => {
-        usedBefore = await footballGridRepo.getClaimedPlayerIds(leased.match_id);
+        usedBefore ??= await footballGridRepo.getClaimedPlayerIds(leased.match_id);
         return usedBefore;
-      });
+      }, suggestedPlayerId);
       appMetrics.footballGridResolverDuration.record(performance.now() - resolverStartedAt);
       if (!content.judgeVersionId) {
         shadow = await planShadow(leased.id, async () => usedBefore ?? footballGridRepo.getClaimedPlayerIds(leased.match_id));
-        if (shadow) shadow.input = { content, cellIndex: leased.cell_index, text: leased.submitted_text, pickedPlayerId, legacy: resolution };
+        if (shadow) shadow.input = { content, cellIndex: leased.cell_index, text: leased.submitted_text, pickedPlayerId, suggestedPlayerId, legacy: resolution };
       }
       // Only typed answers: a picked option names its footballer by id, there is no spelling to fix.
       if (!pickedPlayerId) {
@@ -615,9 +657,10 @@ async function processInbox(
       }
       if (!pickedPlayerId && content.judgeVersionId) {
         resolution = await liveChecked(
-          leased, processingFence, content, content.judgeVersionId, resolution, usedBefore, !admittedProcessingFence,
+          leased, processingFence, content, content.judgeVersionId, resolution, usedBefore, !admittedProcessingFence, checked,
         );
       }
+      if (resolution.outcome === 'wrong') attempted = attemptedFootballer(content, resolution, checked.identified, suggestedPlayerId);
     }
 
     const result = await footballGridRepo.runInTransaction(async (tx) => {
@@ -666,7 +709,13 @@ async function processInbox(
         resolutionDiagnostics: resolution?.diagnostics ?? null,
         eventType: outcome === 'correct' ? 'cell_claimed' : `turn_${outcome}`,
       });
-      return { outcome, state: next, resolvedPlayerId: resolution?.playerId ?? null, attemptId, duplicate: false };
+      return {
+        outcome, state: next, resolvedPlayerId: resolution?.playerId ?? null, attemptId, duplicate: false,
+        ...(outcome === 'wrong' && resolution ? {
+          wrongReason: attempted || resolution.diagnostics.reason === 'recognized_not_in_cell' ? 'no_fit' as const : 'unknown_name' as const,
+          ...(attempted ? { attempted } : {}),
+        } : {}),
+      };
     });
     if (result.state.phase === 'terminal') invalidateBoardAnswerContent(inbox.match_id);
     if (gap) contentGaps.record(gap);
@@ -825,7 +874,12 @@ export const footballGridService = {
         }
         // Readiness is another two-party barrier and therefore commutes for
         // distinct participants while the match remains in `loading`.
-        const next = markReady(previous, input.userId, previous.stateVersion, nowMs);
+        // Only the acknowledgement that starts the countdown needs to know which board of the series this is.
+        const starts = previous.players.every((player) => player.ready || player.userId === input.userId);
+        const countdownMs = starts && await footballGridRepo.isLaterSeriesBoardInTx(tx, input.matchId)
+          ? FOOTBALL_GRID_SERIES_COUNTDOWN_MS
+          : FOOTBALL_GRID_COUNTDOWN_MS;
+        const next = markReady(previous, input.userId, previous.stateVersion, nowMs, countdownMs);
         await footballGridRepo.persistStateInTx(tx, previous, next, {
           eventType: 'client_ready', eventPayload: { userId: input.userId },
           readyCommand: { userId: input.userId, commandId: input.commandId },
@@ -846,9 +900,17 @@ export const footballGridService = {
     text: string;
     locale: 'en' | 'ka' | 'es' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
     optionPlayerId?: string;
+    suggestedPlayerId?: string;
   }): Promise<FootballGridCommandResult> {
     try {
       const processingFence = randomUUID();
+      // The inbox has one place for a footballer's id, and a pick-from-four match reads it as the pick. A tapped
+      // suggestion is kept only where answers are typed. Asked of the match's own row, never of the board's content:
+      // that can take a while to load, and until the answer is admitted the turn's clock is still running.
+      const suggestedPlayerId = input.suggestedPlayerId && !input.optionPlayerId
+        && await footballGridRepo.getMatchJudgePin(input.matchId).then((match) => match?.settings.answerMode === 'type', () => false)
+        ? input.suggestedPlayerId
+        : null;
       const inbox = await footballGridRepo.admitCommand({
         matchId: input.matchId,
         actorUserId: input.userId,
@@ -858,7 +920,7 @@ export const footballGridService = {
         cellIndex: input.cellIndex,
         locale: input.locale,
         submittedText: input.text,
-        optionPlayerId: input.optionPlayerId ?? null,
+        optionPlayerId: input.optionPlayerId ?? suggestedPlayerId,
         payloadHash: commandPayloadHash({
           matchId: input.matchId,
           cellIndex: input.cellIndex,
@@ -867,6 +929,7 @@ export const footballGridService = {
           expectedStateVersion: input.expectedStateVersion,
           // Absent for a typed answer, so its hash is what earlier releases computed.
           ...(input.optionPlayerId && { optionPlayerId: input.optionPlayerId }),
+          ...(input.suggestedPlayerId && { suggestedPlayerId: input.suggestedPlayerId }),
         }),
         processingFence,
       });

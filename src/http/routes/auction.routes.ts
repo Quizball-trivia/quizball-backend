@@ -12,6 +12,7 @@ import { auction2ContentService } from '../../modules/auction/v2/auction2-conten
 import { AUCTION2_FRIENDLY_BUDGETS_M, AUCTION2_FRIENDLY_CLOCKS_S } from '../../modules/auction/v2/auction2.friendly.js';
 import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET } from '../../modules/auction/v2/auction2.constants.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
+import { auction2RecordService } from '../../modules/auction/v2/auction2.record.js';
 import { config } from '../../core/config.js';
 import { NotFoundError } from '../../core/errors.js';
 import { auctionPackCatalogue, isFreeAuctionPack, usableAuctionPacks } from '../../modules/auction/v2/auction2.pack-access.js';
@@ -87,7 +88,7 @@ router.get('/friendly-options', async (_req, res, next) => {
         : null,
       budgets: AUCTION2_FRIENDLY_BUDGETS_M,
       clocks: AUCTION2_FRIENDLY_CLOCKS_S,
-      defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true },
+      defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true, silent: false },
       maxPlayers: AUCTION2_FRIENDLY_MAX_SEATS,
     });
   } catch (error) {
@@ -96,6 +97,18 @@ router.get('/friendly-options', async (_req, res, next) => {
 });
 
 router.use(authMiddleware);
+
+/**
+ * GET /api/v1/auction/record/me
+ * The member's ranked record: matches, titles, the average of his squads, and the best squad he has built.
+ */
+router.get('/record/me', async (req, res, next) => {
+  try {
+    res.json(await auction2RecordService.get(req.user!.id));
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * GET /api/v1/auction/packs/mine

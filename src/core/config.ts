@@ -79,6 +79,9 @@ const configSchema = z.object({
   // First-party event collection into analytics.events (server trackEvent mirror + web relay). On unless 'false'/'0'.
   ANALYTICS_EVENTS_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
+  // The worker that fills analytics.player_events. On unless 'false'/'0'.
+  PLAYER_EVENTS_ENABLED: z.string().optional()
+    .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
   // Mobile app telemetry (POST /api/v1/app/telemetry). On unless 'false'/'0'; off = 404 and the app stops sending.
   APP_TELEMETRY_ENABLED: z.string().optional()
     .transform((value) => !['false', '0'].includes((value ?? '').trim().toLowerCase())),
@@ -462,6 +465,11 @@ const configSchema = z.object({
    * Off = no ranked admission anywhere (the product before Season 3). Admitted matches finish and settle either way.
    */
   SEASON3_RANKED_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /** Karma: leaving a ranked match costs karma and a wait. Off = nothing is counted, shown or refused. Needs ranked Elo on. */
+  KARMA_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("false")
     .transform((val) => val === "true" || val === "1"),

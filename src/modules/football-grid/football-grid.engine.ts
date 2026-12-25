@@ -16,12 +16,24 @@ export const FOOTBALL_GRID_TURN_MS = FOOTBALL_GRID_DEFAULT_TURN_MS;
 // web client plays during this phase (owner request 2026-08-27).
 // 5 s kickoff gate + 3 s board reveal on the client before the first turn.
 export const FOOTBALL_GRID_COUNTDOWN_MS = 8_000;
+/**
+ * A later board of a series: both players are already at the table, so the kickoff gate is cut to the 2 s it takes to
+ * say whose move it is, before the same 3 s board reveal.
+ */
+export const FOOTBALL_GRID_SERIES_COUNTDOWN_MS = 5_000;
 export const FOOTBALL_GRID_HANDOFF_MS = 30_000;
 /**
- * A series' next game is dealt the moment a game ends, but announced to the players only after this long: the
- * finished board stays up with its winning line, then the score, before the next handoff replaces it.
+ * A series' next game is dealt the moment a game ends, but announced to the players only after this long. The client
+ * keeps the finished board up by itself (its winning line, then the answers its open squares would have taken), so
+ * the announcement no longer has to wait for that: the handoff and loading happen underneath.
  */
-export const FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS = 7_000;
+export const FOOTBALL_GRID_SERIES_NEXT_GAME_DELAY_MS = 3_500;
+/**
+ * An answer sends a ball at the wall, and the next player only sees where it went once it lands (2.3 s on the web
+ * stage). Their turn gets that long on top, so the clock they read starts when they can act. Skips and timeouts send
+ * no ball and get nothing.
+ */
+export const FOOTBALL_GRID_ANSWER_HANDOVER_MS = 2_500;
 /** The handoff redelivery waits this much longer than the announcement, so it is only ever the fallback. */
 export const FOOTBALL_GRID_SERIES_HANDOFF_REDELIVERY_GRACE_MS = 2_000;
 export const FOOTBALL_GRID_READY_MS = 20_000;
@@ -146,7 +158,7 @@ function resetActionTimeouts(state: FootballGridState, userId: string): void {
   if (player) player.noActionTimeouts = 0;
 }
 
-function advanceTurn(state: FootballGridState, actorUserId: string, nowMs: number): void {
+function advanceTurn(state: FootballGridState, actorUserId: string, nowMs: number, handoverMs = 0): void {
   // Evaluate the cap against the NEXT turn number without mutating state:
   // the terminal match row must keep the resolving turn's number so the
   // claim-validation trigger (which equates terminal claims with the
@@ -157,9 +169,9 @@ function advanceTurn(state: FootballGridState, actorUserId: string, nowMs: numbe
   }
   state.turnNumber += 1;
   state.currentPlayerUserId = otherPlayerId(state, actorUserId);
-  state.turnDeadlineAt = iso(nowMs + turnMs(state));
+  state.turnDeadlineAt = iso(nowMs + turnMs(state) + handoverMs);
   state.phaseDeadlineAt = state.turnDeadlineAt;
-  state.turnRemainingMs = turnMs(state);
+  state.turnRemainingMs = turnMs(state) + handoverMs;
   // An unanswered draw offer lapses with the turn it was made on.
   // An ignored offer lapses with the same lock as a declined one, so the
   // off-turn player cannot re-offer every turn.
@@ -283,6 +295,8 @@ export function markReady(
   userId: string,
   expectedStateVersion: number,
   nowMs: number,
+  /** How long the countdown runs once both are ready: shorter for a later board of a series. */
+  countdownMs: number = FOOTBALL_GRID_COUNTDOWN_MS,
 ): FootballGridState {
   assertParticipant(inputState, userId);
   assertExpectedVersion(inputState, expectedStateVersion);
@@ -298,7 +312,7 @@ export function markReady(
   if (state.players.every((candidate) => candidate.ready)) {
     state.status = 'countdown';
     state.phase = 'countdown';
-    state.phaseDeadlineAt = iso(nowMs + FOOTBALL_GRID_COUNTDOWN_MS);
+    state.phaseDeadlineAt = iso(nowMs + countdownMs);
     state.stateVersion += 1;
   }
   return state;
@@ -406,6 +420,7 @@ export function applyResolvedAnswer(
       const rival = state.players.find((player) => player.userId !== input.userId);
       if (winner === input.userId && rival?.challengeAvailable && !rival.isBot && input.challengeable !== false && state.turnNumber + 1 < FOOTBALL_GRID_MAX_TURNS) {
         advanceTurn(state, input.userId, input.nowMs);
+        // The window's own clock replaces the turn's, so no handover time is added here.
         state.turnDeadlineAt = iso(input.nowMs + FOOTBALL_GRID_CHALLENGE_WINDOW_MS);
         state.phaseDeadlineAt = state.turnDeadlineAt;
         state.turnRemainingMs = FOOTBALL_GRID_CHALLENGE_WINDOW_MS;
@@ -427,7 +442,7 @@ export function applyResolvedAnswer(
       return state;
     }
   }
-  advanceTurn(state, input.userId, input.nowMs);
+  advanceTurn(state, input.userId, input.nowMs, FOOTBALL_GRID_ANSWER_HANDOVER_MS);
   return state;
 }
 

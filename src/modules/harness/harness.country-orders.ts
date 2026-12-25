@@ -1,0 +1,118 @@
+import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { hqService } from '../hq/index.js';
+import { marketsService } from '../markets/index.js';
+import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
+import { sql } from '../../db/index.js';
+import { forPlayersIn, harnessRepo, splitCount } from './harness.repo.js';
+import type { CreateCountryOrderBody } from './harness.schemas.js';
+
+// HQ → Content → Countries: new questions ordered for the players of one country. An order is one or more ordinary
+// briefs, so the same agents plan, write, check and translate it.
+
+/** One batch from the Question Maker. */
+const BRIEF_MAX = 20;
+/** Names in one sentence. */
+const NAMED = 12;
+
+export interface CountryOrder {
+  id: string; about: string; category: string; game: string;
+  wanted: number; made: number; live: number; out: number;
+  status: 'planned' | 'writing' | 'done' | 'cancelled'; by: string | null; at: string;
+}
+export type OrderRow = Awaited<ReturnType<typeof harnessRepo.orders>>[number];
+export interface OrderCategory { id: string; name: string; home: string | null; only: boolean; questions: number; fits: boolean }
+
+/** Pure: an order cut into briefs no bigger than one batch, each of one difficulty. */
+export function partsOf(count: number, difficulty: string): Array<[string, number]> {
+  return splitCount(count, difficulty).flatMap(([level, n]) =>
+    Array.from({ length: Math.ceil(n / BRIEF_MAX) }, (_, i): [string, number] => [level, Math.min(BRIEF_MAX, n - i * BRIEF_MAX)]));
+}
+
+/** Pure: how far an order is. Questions already written finish their checks even after it was cancelled. */
+export function statusOf(o: Pick<OrderRow, 'briefs' | 'open' | 'cancelled' | 'made' | 'moving'>): CountryOrder['status'] {
+  if (o.cancelled === o.briefs) return 'cancelled';
+  if (o.open === 0 && o.moving === 0) return 'done';
+  return o.made === 0 ? 'planned' : 'writing';
+}
+
+/** Pure: an order as the page shows it, with the person's own words. */
+export const orderView = (o: OrderRow): CountryOrder => ({
+  id: o.id, about: o.topic.replace(/^For players in [^:]+: /, ''), category: o.category ?? 'A category that is gone', game: o.game,
+  wanted: o.wanted, made: o.made, live: o.live, out: o.out, status: statusOf(o), by: o.by, at: new Date(o.at).toISOString(),
+});
+
+const SAID = { 'kick-off': 'Kick Off', quiz: 'the quiz' } as const;
+
+/**
+ * Pure: the category an order goes to, or one sentence saying what can be chosen instead. Without a choice it is the
+ * country's own category with the most questions; nothing is ever guessed from what the questions are about.
+ */
+export function categoryFor(all: readonly OrderCategory[], market: { code: string; name: string }, game: keyof typeof SAID, chosen?: string): { id: string; name: string } | { sorry: string; choices: Array<{ id: string; name: string }> } {
+  const open = all.filter((c) => c.fits && (!c.only || c.home === market.code));
+  const choices = [...open].sort((a, b) => Number(b.home === market.code) - Number(a.home === market.code) || b.questions - a.questions || a.name.localeCompare(b.name)).map(({ id, name }) => ({ id, name }));
+  const names = choices.slice(0, NAMED).map((c) => c.name).join(', ');
+  const which = choices.length ? `You can choose: ${names}${choices.length > NAMED ? ` and ${choices.length - NAMED} more` : ''}.` : 'There is no category to choose yet.';
+  if (chosen) {
+    const mine = open.find((c) => c.id === chosen);
+    if (mine) return { id: mine.id, name: mine.name };
+    const known = all.find((c) => c.id === chosen);
+    return { sorry: `${!known ? 'That category is not there any more' : known.fits ? `${known.name} is only for players of another country` : `${known.name} is not in ${SAID[game]}`}. ${which}`, choices };
+  }
+  const own = choices.find((c) => open.some((o) => o.id === c.id && o.home === market.code));
+  return own ?? { sorry: `${market.name} has no category of its own in ${SAID[game]}. ${which}`, choices };
+}
+
+/** Every category in use, and whether questions written for it reach the game. */
+async function categoriesFor(game: keyof typeof SAID): Promise<OrderCategory[]> {
+  const rows = await sql<Array<Omit<OrderCategory, 'fits'> & { slug: string }>>`
+    SELECT c.id, c.slug, trim(coalesce(c.name ->> 'en', c.slug)) AS name, c.market AS home, c.market_only AS only,
+           (SELECT count(*)::int FROM public.questions q WHERE q.category_id = c.id AND q.status = 'published') AS questions
+      FROM public.categories c WHERE c.is_active`;
+  if (game === 'quiz') return rows.map((r) => ({ ...r, fits: true }));
+  const [catalog, next] = await Promise.all([
+    zoneCategoryCatalog.get(),
+    sql<Array<{ slug: string }>>`SELECT jsonb_array_elements_text(value) AS slug FROM harness.policies WHERE key = 'classic.kick_off.next' AND jsonb_typeof(value) = 'array'`,
+  ]);
+  const live = new Set(catalog.categories.map((c) => c.id));
+  const waiting = new Set(next.map((r) => r.slug));
+  return rows.map((r) => ({ ...r, fits: live.has(r.id) || waiting.has(r.slug) }));
+}
+
+async function person(userId: string | null | undefined, what: string): Promise<string> {
+  const me = await hqService.actingMember(userId);
+  if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError(`Only active team members can ${what}.`);
+  return me.name || 'a team member';
+}
+
+async function countryOf(code: string): Promise<{ code: string; name: string }> {
+  const market = (await marketsService.list()).find((m) => m.code === code);
+  // "Everywhere else" is no country: nobody could say who the questions are for.
+  if (!market) throw code === 'other' ? new ValidationError('Questions can only be ordered for one country', { field: 'market' }) : new NotFoundError('Country not found');
+  return market;
+}
+
+export const countryOrders = {
+  async list(market: string | null): Promise<Array<CountryOrder & { market: string }>> {
+    return (await harnessRepo.orders(market)).map((o) => ({ ...orderView(o), market: o.market }));
+  },
+
+  async create(code: string, body: CreateCountryOrderBody, userId: string | null | undefined): Promise<CountryOrder> {
+    const by = await person(userId, 'order questions');
+    const market = await countryOf(code);
+    const category = categoryFor(await categoriesFor(body.game), market, body.game, body.categoryId);
+    if ('sorry' in category) throw new ValidationError(category.sorry, { field: 'categoryId', categories: category.choices });
+    const id = await harnessRepo.createOrder({ categoryId: category.id, parts: partsOf(body.count, body.difficulty), topic: forPlayersIn(market.name, body.about), market: market.code, forGame: body.game, by });
+    await harnessRepo.note('steering', `${by} ordered ${body.count} ${body.count === 1 ? 'question' : 'questions'} for ${market.name} (${category.name}, for ${SAID[body.game]}): ${body.about}`).catch(() => undefined);
+    return orderView((await harnessRepo.orders(market.code, id))[0]!);
+  },
+
+  async cancel(code: string, id: string, userId: string | null | undefined): Promise<CountryOrder> {
+    const by = await person(userId, 'cancel orders');
+    const market = await countryOf(code);
+    const [order] = await harnessRepo.orders(market.code, id);
+    if (!order) throw new NotFoundError('Order not found');
+    if (!(await harnessRepo.cancelOrder(id, by))) throw new ConflictError('This order is already finished or cancelled.');
+    await harnessRepo.note('steering', `${by} cancelled an order for ${market.name}: ${orderView(order).about}`).catch(() => undefined);
+    return orderView((await harnessRepo.orders(market.code, id))[0]!);
+  },
+};

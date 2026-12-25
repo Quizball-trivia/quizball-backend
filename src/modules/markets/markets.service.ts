@@ -56,14 +56,16 @@ export const marketsService = {
   /**
    * One entry per real player in `userIds` (bots are left out): the market of
    * their profile country, else of the country they are playing from, else null.
+   * `onUnknown` hears that they could not be looked up: then null says nothing about them.
    */
-  async forPlayers(userIds: string[]): Promise<Array<string | null>> {
+  async forPlayers(userIds: string[], onUnknown?: () => void): Promise<Array<string | null>> {
     const unique = [...new Set(userIds)].filter(Boolean);
     if (unique.length === 0) return [];
     try {
       return await playerMarkets(unique);
     } catch (error) {
       logger.warn({ error, userIds: unique }, 'Market lookup failed; treating players as having no market');
+      onUnknown?.();
       return unique.map(() => null);
     }
   },

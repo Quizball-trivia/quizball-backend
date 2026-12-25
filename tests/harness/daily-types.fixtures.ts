@@ -1,0 +1,31 @@
+import type { TypeDraft, TypeKind } from '../../src/modules/harness/harness.daily-types.rules.js';
+
+// Invented football only: nothing here is, or is near, a question of the game.
+export const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
+const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
+/** A text in every language: each its own words, with the numbers of the English one kept. */
+export const inAll = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : OWN[l] ? `${OWN[l]} ${mark(en)} ${(en.match(/\d+/g) ?? []).join(' ')}`.trim() : `${l} ${en}`.slice(0, 200)]));
+/** Tells two texts apart in letters of their own. */
+const mark = (en: string) => { const n = [...en].reduce((s, c) => (s * 31 + c.charCodeAt(0)) % 9973, 7); return 'აბგდევზთიკ'[n % 10]! + 'абвгдежзик'[Math.floor(n / 10) % 10]! + 'αβγδεζηθικ'[Math.floor(n / 100) % 10]! + 'ابتثجحخدذر'[Math.floor(n / 1000) % 10]!; };
+
+const e = (en: string) => ({ en });
+export const CLUBS = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers'];
+export const career = (name = 'Vexo Lunardi', clubs = CLUBS): TypeDraft => ({ kind: 'career_path', difficulty: 'medium', prompt: e('Guess the player'), payload: { type: 'career_path', clubs: clubs.map(e), display_answer: e(name), accepted_answers: [name, name.split(' ').pop()!] } });
+export const clues = (name = 'Vexo Lunardi'): TypeDraft => ({
+  kind: 'clue_chain', difficulty: 'medium', prompt: e('Who am I?'),
+  payload: { type: 'clue_chain', display_answer: e(name), accepted_answers: [name, name.split(' ').pop()!], clues: ['I was born beside a crater.', 'I began at Dust United.', 'I won the Moon Cup in 2041.', 'I scored twice in that final.', 'I wore number 77 for Orbit Town.'].map((t) => ({ type: 'text', content: e(t) })) },
+});
+export const statement = (text = 'Dust United won the 2041 Moon Cup final.', truth = true): TypeDraft => ({ kind: 'true_false', difficulty: 'easy', prompt: e(text), payload: { type: 'true_false', options: [{ id: 'true', text: e('True'), is_correct: truth }, { id: 'false', text: e('False'), is_correct: !truth }] } });
+export const order = (items = CLUBS, task = 'Order these clubs by the year they first won the Moon Cup, earliest first.'): TypeDraft => ({
+  kind: 'put_in_order', difficulty: 'medium', prompt: e(task), payload: { type: 'put_in_order', prompt: e(task), direction: 'asc', items: items.map((label, i) => ({ id: `i${i}`, label: e(label), details: null, emoji: null, sort_value: i + 1 })) },
+});
+export const pairs = (rows: Array<[string, number, string, number]> = [['Crater City', 9, 'Dust United', 4], ['Orbit Town', 7, 'Comet Rovers', 3], ['Vega FC', 6, 'Nova SC', 2]], stat = 'Moon Cup titles through 2041'): TypeDraft => ({
+  kind: 'high_low', difficulty: 'medium', prompt: e(stat), payload: { type: 'high_low', stat_label: e(stat), matchups: rows.map(([l, lv, r, rv], i) => ({ id: `m${i}`, left_name: e(l), left_value: lv, right_name: e(r), right_value: rv })) },
+});
+export const pick = (right = ['Ada Moon', 'Bo Crater', 'Cy Dust', 'Di Orbit', 'Ed Comet', 'Fay Nova'], wrong = ['Gus Vega', 'Hal Rover', 'Ian Lune'], question = 'Which players scored in the 2041 Moon Cup final?'): TypeDraft => ({
+  kind: 'imposter_multi_select', difficulty: 'medium', prompt: e(question), payload: { type: 'imposter_multi_select', options: [...right.map((t, i) => ({ id: `r${i}`, text: e(t), is_correct: true })), ...wrong.map((t, i) => ({ id: `w${i}`, text: e(t), is_correct: false }))] },
+});
+export const countdown = (answers = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers', 'Vega FC', 'Nova SC'], question = 'Which clubs won the Moon Cup in the 2040s?'): TypeDraft => ({
+  kind: 'countdown_list', difficulty: 'medium', prompt: e(question), payload: { type: 'countdown_list', prompt: e(question), answer_groups: answers.map((t, i) => ({ id: `g${i}`, display: e(t), accepted_answers: [t] })) },
+});
+export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown() };

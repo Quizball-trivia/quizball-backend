@@ -695,6 +695,11 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       await adsCampaigns.pause(a.owner.id, c.id, during(W1, 1));
       const resumed = await adsCampaigns.resume(a.owner.id, c.id, during(W1, 6));
       expect(resumed.campaign).toMatchObject({ status: 'running', pausedAt: null, pausedSeconds: 5 * 86400 });
+      // The report holds the campaign to the same, smaller promise as settlement will.
+      const promised = resumed.campaign.promiseImpressions;
+      expect(await adsCampaigns.report(a.owner.id, c.id, during(W1, 6))).toMatchObject({
+        promiseImpressions: promised, pausedSeconds: 5 * 86400, promiseDueImpressions: Math.round(promised * (2 / 7)),
+      });
       expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 1 });
       // Nothing was delivered. Without the pause that would be the whole $240 back; it is two sevenths of it.
       expect((await ledgerOf(a.id)).filter((l) => l.kind === 'shortfall_credit')).toEqual([
@@ -993,6 +998,21 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await code(adsCampaigns.patch(a.owner.id, c.id, { name: 'x' }))).toBe('403:ADVERTISER_BLOCKED');
       expect(await code(adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'bank' }, null))).toBe('403:ADVERTISER_BLOCKED');
       expect(await code(adsBilling.view(a.owner.id, a.id))).toBe('ok');
+    });
+
+    it('refuses to approve an order of a blocked advertiser, says why, and approves it once the block is lifted', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const c = await draft(a);
+      await adsCampaigns.submit(a.owner.id, c.id);
+      await adsAdmin.block(a.id);
+      const refusal = await adsCampaigns.approve(staffId, c.id).then(() => null, (e: { statusCode?: number; message?: string }) => e);
+      expect(refusal).toMatchObject({ statusCode: 409, message: expect.stringMatching(/blocked\. Unblock it/) });
+      // Nothing moved: still in review, the money still held, no email.
+      const [row] = await db.sql`SELECT status FROM ads.campaigns WHERE id = ${c.id}`;
+      expect(row.status).toBe('review');
+      expect(mail.campaignApproved).not.toHaveBeenCalled();
+      await adsAdmin.unblock(a.id);
+      expect((await adsCampaigns.approve(staffId, c.id)).campaign.status).toBe('scheduled');
     });
   });
 

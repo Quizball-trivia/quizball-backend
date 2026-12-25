@@ -18749,6 +18749,14 @@
           "promiseImpressions": {
             "type": "integer"
           },
+          "pausedSeconds": {
+            "type": "integer",
+            "description": "Booked time the advertiser kept the campaign paused"
+          },
+          "promiseDueImpressions": {
+            "type": "integer",
+            "description": "The promise for the time it was not paused: what the shortfall credit is measured against"
+          },
           "daysElapsed": {
             "type": "integer"
           },
@@ -18862,6 +18870,8 @@
         "required": [
           "totals",
           "promiseImpressions",
+          "pausedSeconds",
+          "promiseDueImpressions",
           "daysElapsed",
           "daysTotal",
           "daily",

@@ -69,7 +69,9 @@ const serve = z.object({
 const keyed = z.array(z.object({ key: z.string(), impressions: z.number().int() }));
 const report = z.object({
   totals: z.object({ people: z.number().int(), impressions: z.number().int(), shows: z.number().int(), secondsInView: z.number().int(), clicks: z.number().int(), codeCopies: z.number().int() }),
-  promiseImpressions: z.number().int(), daysElapsed: z.number().int(), daysTotal: z.number().int(),
+  promiseImpressions: z.number().int(), pausedSeconds: z.number().int().describe('Booked time the advertiser kept the campaign paused'),
+  promiseDueImpressions: z.number().int().describe('The promise for the time it was not paused: what the shortfall credit is measured against'),
+  daysElapsed: z.number().int(), daysTotal: z.number().int(),
   daily: z.array(z.object({ day, impressions: z.number().int(), shows: z.number().int(), secondsInView: z.number().int(), clicks: z.number().int() })),
   byGame: keyed, byDevice: keyed, byMarket: keyed, byPlacement: keyed,
 });

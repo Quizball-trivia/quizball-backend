@@ -16,7 +16,7 @@ import { getRateCard, inTx, loadRateCard, refreshInventorySoon, type Db } from '
 import type { CreateCampaignBody, PatchCampaignBody, QuoteBody } from './ads.schemas.js';
 import { creativeImageUrl } from './ads.storage.js';
 import { BOOKED_STATUSES, type CampaignCard, type CampaignStatus, type CreativeSpec, type LineInput, type RateCard } from './ads.types.js';
-import { addDays, adsToday, availability, daysBetween, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, type Need, type WeekAvailability } from './ads.weeks.js';
+import { activeShare, addDays, adsToday, availability, daysBetween, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, type Need, type WeekAvailability } from './ads.weeks.js';
 
 // ── rows and wire shapes ───────────────────────────────────────────────────
 interface CampaignRow {
@@ -497,6 +497,9 @@ export const adsCampaigns = {
     const started = ['running', 'paused', 'done'].includes(campaign.status) && campaign.starts_on !== null && campaign.starts_on <= today;
     const daysElapsed = started ? Math.min(daysTotal, daysBetween(campaign.starts_on!, today) + 1) : 0;
     const sum = (pick: (r: (typeof daily)[number]) => number) => daily.reduce((a, r) => a + pick(r), 0);
+    // Time the advertiser kept it paused (a pause still open counts up to now), and the promise for the time left:
+    // the figure settlement holds the campaign to, so the report and the shortfall credit say the same thing.
+    const pausedSeconds = campaign.paused_seconds + (campaign.paused_at ? secondsInsideWeeks(campaign.weeks, campaign.paused_at, now) : 0);
     return {
       totals: {
         people,
@@ -507,6 +510,8 @@ export const adsCampaigns = {
         codeCopies: sum((r) => r.codes),
       },
       promiseImpressions: campaign.promise_impressions,
+      pausedSeconds,
+      promiseDueImpressions: Math.round(campaign.promise_impressions * activeShare(campaign.weeks, pausedSeconds)),
       daysElapsed,
       daysTotal,
       daily: daily.map((r) => ({ day: r.day, impressions: r.impressions, shows: r.shows, secondsInView: r.seconds, clicks: r.clicks })),
@@ -554,6 +559,8 @@ export const adsCampaigns = {
       if (campaign.status === 'scheduled' || campaign.status === 'running') return { row: campaign, changed: false };
       if (campaign.status !== 'review') throw new ConflictError('Only a campaign in review can be approved');
       const [advertiser] = await tx<Array<{ status: string; name: string }>>`SELECT status, name FROM ads.advertisers WHERE id = ${campaign.advertiser_id}`;
+      // A blocked company's order never goes into the game: reject it (the money goes back), or unblock the company first.
+      if (advertiser?.status === 'blocked') throw new ConflictError('This advertiser is blocked. Unblock it before approving its campaign, or send the campaign back.');
       if (advertiser?.status !== 'active') throw new ConflictError('Verify the advertiser before approving its campaign');
       const next: CampaignStatus = campaign.starts_on && campaign.starts_on <= today ? 'running' : 'scheduled';
       const [row] = await tx<CampaignRow[]>`

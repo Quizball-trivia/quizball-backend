@@ -91,6 +91,22 @@ describe.skipIf(!url)('Darts 501 rooms take the good boards of past days', () =>
     expect(await pool()).toEqual([['own', '', true], ['xx1-1-apps', 'day:2026-10-24', false]]);
   });
 
+  it('a bad board leaves although the names cannot be read, and so does everything when the switch goes off', async () => {
+    await day('2026-10-24', 1, 1);
+    await day('2026-10-25', 2, 2);
+    await roomDays.bringIn(TODAY);
+    for (const n of [1, 2]) await say(`darts501:xx1-${n}-apps`, 'good');
+    expect(await roomDays.settle(true)).toEqual({ asked: 2, out: 0 });
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, made_by, member, member_id) VALUES ('darts501', 'room', 'darts501:xx1-1-apps', 'bad', '{boring}', '', 'x', '[]', '', 'm', 'm1')`;
+    await db.sql`ALTER TABLE wordgame_players RENAME TO wordgame_players_away`;
+    try {
+      expect(await roomDays.settle(true)).toEqual({ asked: 0, out: 1 });
+      expect(await roomDays.settle(false)).toEqual({ asked: 0, out: 1 });
+    } finally {
+      await db.sql`ALTER TABLE wordgame_players_away RENAME TO wordgame_players`;
+    }
+  });
+
   it('a board somebody called bad on its day is not asked, and a corrected day is taken and read again', async () => {
     await day('2026-10-24', 1, 1);
     await day('2026-10-25', 2, 2);

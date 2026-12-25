@@ -43,9 +43,9 @@ const practiceRun = async (guestId: string, opts: { hoursAgo?: number; closesInH
     INSERT INTO sky_shot_runs (guest_id, day, ranked, content_version, state, done, score, speed, completed_at, closes_at, created_at)
     VALUES (${guestId}, ${opts.day ?? '2026-06-01'}, false, 1, ${db.sql.json({ v: 2, res, done } as never)}, ${done},
             ${done ? res.reduce((sum, kick) => sum + kick.pts, 0) : null}, ${done ? 0 : null},
-            ${done ? db.sql`now() - make_interval(hours => ${opts.hoursAgo ?? 0})` : null},
-            now() + make_interval(hours => ${opts.closesInHours ?? 6}),
-            now() - make_interval(hours => ${opts.hoursAgo ?? 0}) - interval '3 minutes')
+            ${done ? db.sql`now() - make_interval(secs => ${(opts.hoursAgo ?? 0) * 3600}) - interval '1 minute'` : null},
+            now() + make_interval(secs => ${(opts.closesInHours ?? 6) * 3600}),
+            now() - make_interval(secs => ${(opts.hoursAgo ?? 0) * 3600}) - interval '4 minutes')
     RETURNING id`;
   return row!.id;
 };
@@ -117,13 +117,33 @@ describe.skipIf(!url)('A practice Longshot starts a new account’s streak', { t
     expect(await claimPracticeLongshot(await newMember(), session.hash)).not.toBeNull();
   });
 
+  it('one account takes one run, and only a run played before the account existed', async () => {
+    const [first, second] = [await newSession(), await newSession()];
+    const older = await practiceRun(first.id, { hoursAgo: 3, day: '2026-05-31' });
+    const newer = await practiceRun(second.id, { hoursAgo: 1 });
+    const member = await newMember();
+    expect(await claimPracticeLongshot(member, second.hash)).toBe(newer);
+    // The other session's run stays where it is: the account has its Longshot.
+    expect(await claimPracticeLongshot(member, first.hash)).toBeNull();
+    expect((await finishes(member)).map((f) => f.ref)).toEqual([newer]);
+    expect(older).not.toBe(newer);
+
+    // A run played after the account was made (signed out in that tab) is not the visitor's first play.
+    const early = await newMember({ createdHoursAgo: 5 });
+    const late = await newSession();
+    await practiceRun(late.id, { hoursAgo: 1 });
+    expect(await claimPracticeLongshot(early, late.hash)).toBeNull();
+    expect(await finishes(early)).toHaveLength(0);
+  });
+
   it('only a finished run of a day that was live, played within the last day', async () => {
     const cases: Array<Parameters<typeof practiceRun>[1]> = [
       { done: false },
       { points: [10, 20, 30] },
       { hoursAgo: 30 },
-      // An archive day: it had closed before the run was finished.
+      // An archive day: it had closed before the run was finished (long before, and only just).
       { hoursAgo: 2, closesInHours: -5 },
+      { hoursAgo: 1, closesInHours: -1.05 },
     ];
     for (const opts of cases) {
       const session = await newSession();

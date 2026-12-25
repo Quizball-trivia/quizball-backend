@@ -20,7 +20,10 @@ type Run = { id: string; state: { res?: Array<{ pts?: number }> } | null; create
  * day for a place on it.
  *
  * Only: an account created within the last day with no Longshot finish of its own, and a practice run of a day that was
- * live when it was finished, completed within the last day, that no account has taken. Returns the run it counted (the
+ * live when it was finished, completed within the last day and before the account existed (the visitor who became the
+ * account, not a run played later while signed out), that no account has taken. One run per account: the newest. A run
+ * of yesterday's day counts as yesterday's, as it would have for a member. All seven kicks must have been opened, the
+ * member rule (a kick is only ever opened by the player's own move, so a run left alone never gets there). Returns the run it counted (the
  * finish's own reference, for the screen that shows what a finish earned); anything else is null, and a failure is null
  * too: sign-up never depends on this.
  */
@@ -35,8 +38,8 @@ export async function claimPracticeLongshot(memberUserId: string, guestTokenHash
         SELECT id FROM guest_sessions WHERE token_hash = ${guestTokenHash} AND last_seen_at > now() - interval '30 days'`;
       if (!session) return null;
       // The account row first (every writer of a member's rewards takes it first): two claims for one account wait here.
-      const [member] = await q<Array<{ fresh: boolean }>>`
-        SELECT created_at > now() - ${WINDOW}::interval AS fresh FROM users
+      const [member] = await q<Array<{ fresh: boolean; created_at: Date }>>`
+        SELECT created_at > now() - ${WINDOW}::interval AS fresh, created_at FROM users
         WHERE id = ${memberUserId} AND NOT is_guest AND NOT is_ai AND NOT is_seed AND NOT is_deleted
           AND deleted_at IS NULL AND pending_deletion_at IS NULL
         FOR NO KEY UPDATE`;
@@ -48,6 +51,7 @@ export async function claimPracticeLongshot(memberUserId: string, guestTokenHash
         SELECT id, state, created_at, completed_at FROM sky_shot_runs
         WHERE guest_id = ${session.id} AND done AND completed_at IS NOT NULL
           AND completed_at > now() - ${WINDOW}::interval AND completed_at <= closes_at
+          AND completed_at <= ${member.created_at}
         ORDER BY completed_at DESC LIMIT 1
         FOR UPDATE`;
       if (!run) return null;

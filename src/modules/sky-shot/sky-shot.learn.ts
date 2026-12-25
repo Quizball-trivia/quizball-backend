@@ -5,7 +5,7 @@ import { startSweepInterval } from '../../core/sweep-interval.js';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
-import { checksEnabled, search, type Check, type OpenQuestion } from '../open-answers/open-answers.check.js';
+import { checksConfigured, checksEnabled, search, type Check, type OpenQuestion } from '../open-answers/open-answers.check.js';
 import { takeFrom } from './sky-shot.judge.js';
 import { questionContentSchema, type QuestionContent } from './sky-shot.library.js';
 import { canonical } from '../pistas/pistas.seed.js';
@@ -156,7 +156,7 @@ let stop: (() => void) | null = null;
 let running = false;
 export function startSkyShotLearner(): void {
   stop ??= startSweepInterval(() => {
-    if (running || !config.ANTHROPIC_API_KEY || !config.ANSWER_LEARNING_ENABLED || !makerIsOn('sky-shot-learner')) return;
+    if (running || !checksConfigured() || !config.ANSWER_LEARNING_ENABLED || !makerIsOn('sky-shot-learner')) return;
     // It looks things up with the live answer check, so it stops with it.
     if (!checksEnabled()) {
       makerRan('sky-shot-learner', 'nothing', 'Waiting: the live answer check is switched off');

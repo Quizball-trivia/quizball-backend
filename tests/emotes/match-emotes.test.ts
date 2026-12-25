@@ -29,10 +29,10 @@ beforeEach(() => {
 });
 
 describe('match emotes', () => {
-  it('says which a player has bought, and none to a stranger or outside a ranked match', async () => {
+  it('gives the two free words and what a player has bought, and nothing to a stranger or outside a ranked match', async () => {
     const { socket, sent, asked } = setup();
     await service.handleGet(socket, asked);
-    expect(sent.at(-1)).toEqual({ to: 'self', event: 'match:emotes', payload: { ...asked, owned: ['robbed', 'yawn'] } });
+    expect(sent.at(-1)).toEqual({ to: 'self', event: 'match:emotes', payload: { ...asked, owned: ['great_save', 'too_slow', 'robbed', 'yawn'] } });
     const stranger = setup('stranger');
     db.rows = [bought('stranger', ['yawn'])];
     await service.handleGet(stranger.socket, asked);
@@ -58,6 +58,32 @@ describe('match emotes', () => {
       await service.handleSend(io, socket, { ...asked, kind: 'yawn' });
     }
     expect(sent).toHaveLength(6);
+  });
+
+  it('has two free words in each game, for that game only, as often as he likes', async () => {
+    db.rows = [];
+    const { io, socket, sent, asked } = setup();
+    for (let i = 0; i < 2; i += 1) {
+      await service.handleSend(io, socket, { ...asked, kind: 'great_save' });
+      vi.setSystemTime(Date.now() + 2_000);
+    }
+    expect(sent).toHaveLength(4);
+    await service.handleSend(io, socket, { ...asked, kind: 'my_square' });
+    expect(sent).toHaveLength(4);
+    rank.table = { game_key: 'football_grid', seats: [{ userId: 'me' }, { userId: 'rival' }] };
+    service.forget();
+    await service.handleGet(socket, { ...asked, source: 'grid' });
+    expect(sent.at(-1)!.payload.owned).toEqual(['my_square', 'so_close']);
+  });
+
+  it('tells a player opening a match about a pack bought a moment ago', async () => {
+    db.rows = [];
+    const { socket, sent, asked } = setup();
+    await service.handleGet(socket, asked);
+    db.rows = [bought('me', ['yawn'])];
+    vi.setSystemTime(Date.now() + 6_000);
+    await service.handleGet(socket, asked);
+    expect(sent.at(-1)!.payload.owned).toContain('yawn');
   });
 
   it('counts a Tic Tac Toe series as one match', async () => {
@@ -86,17 +112,20 @@ describe('match emotes', () => {
     db.fail = true;
     await service.handleGet(socket, asked);
     await service.handleSend(io, socket, { ...asked, kind: 'yawn' });
-    expect(sent).toEqual([]);
+    // The free words are his whatever happens.
+    expect(sent.map((entry) => entry.payload.owned)).toEqual([['great_save', 'too_slow']]);
+    await service.handleSend(io, socket, { ...asked, kind: 'too_slow' });
+    expect(sent.at(-1)).toMatchObject({ event: 'match:emote', payload: { kind: 'too_slow' } });
     expect(await boughtEmotesOrNone(['me'])).toEqual(new Map());
     await expect(boughtEmotes(['me'])).rejects.toThrow('down');
   });
 });
 
 describe('the Auction', () => {
-  it('unlocks the Dark Arts and its own words from what was bought', async () => {
+  it('has five for everybody and unlocks the rest from what was bought', async () => {
     db.rows = [bought('me', ['yawn']), bought('me', null, ['steal']), bought('you', 'broken')];
     const owned = await ownedAuctionEmotes(['me', 'you']);
-    expect(emotesOf({ emotes: owned.get('me') })).toEqual(['applause', 'laugh', 'shock', 'steal', 'yawn']);
-    expect(emotesOf({ emotes: owned.get('you') })).toEqual(['applause', 'laugh', 'shock']);
+    expect(emotesOf({ emotes: owned.get('me') })).toEqual(['applause', 'laugh', 'shock', 'overpaid', 'steal', 'yawn']);
+    expect(emotesOf({ emotes: owned.get('you') })).toEqual(['applause', 'laugh', 'shock', 'overpaid', 'steal']);
   });
 });

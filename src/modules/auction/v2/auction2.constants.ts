@@ -26,10 +26,10 @@ export const AUCTION2_RAISE_CLOCK_MS = 6_000;
 export const AUCTION2_DUEL_CLOCK_MS = 4_000;
 /** A manager whose connection is gone does not hold a lot up: his seat folds this soon after the lot opens (or after he drops). */
 export const AUCTION2_AWAY_FOLD_MS = 1_500;
-/** What a manager can send to the room: three faces everybody has, the word emotes and the Dark Arts (both sold in the store; see auction2.emotes.ts). */
+/** What a manager can send to the room: three faces and two words everybody has, and the Toxic Cards emotes (sold in the store; see auction2.emotes.ts). */
 export const AUCTION2_REACTIONS = ['applause', 'laugh', 'shock', 'overpaid', 'steal', ...EMOTES] as const;
 export type Auction2Reaction = (typeof AUCTION2_REACTIONS)[number];
-export const AUCTION2_FREE_REACTIONS: readonly Auction2Reaction[] = ['applause', 'laugh', 'shock'];
+export const AUCTION2_FREE_REACTIONS: readonly Auction2Reaction[] = ['applause', 'laugh', 'shock', 'overpaid', 'steal'];
 /** One reaction per manager in this long. */
 export const AUCTION2_REACTION_EVERY_MS = 2_000;
 /** A squad slot nobody could be bought for plays as a youth player. */

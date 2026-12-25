@@ -26425,6 +26425,24 @@
                               ]
                             }
                           },
+                          "launch": {
+                            "type": "object",
+                            "properties": {
+                              "until": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "thenPriceCents": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true
+                              }
+                            },
+                            "required": [
+                              "until",
+                              "thenPriceCents"
+                            ]
+                          },
                           "fanKit": {
                             "type": "object",
                             "properties": {

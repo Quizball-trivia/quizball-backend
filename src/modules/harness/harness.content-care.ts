@@ -188,12 +188,23 @@ export function trouble(live: ReadonlyArray<{ outcome: Outcome; judged: Readonly
 
 /**
  * Pure: why these answers are not two opinions, or null. Two different model families, as they actually ran (two answers
- * of one family are one opinion), each also of the family its name stands for: the seed and HQ judge stored checks by that name.
+ * of one family are one opinion), each also of the family its name stands for: the seed and HQ judge stored checks by that
+ * name. One exception (`standsIn`): while Codex cannot answer, another Claude model may take its place.
  */
 export function pairTrouble(answers: ReadonlyArray<{ checker: string; model: string | null }>): string | null {
+  if (standsIn(answers)) return null;
   const families = answers.map((a) => modelFamily(a.model));
   return families.some((f) => f === null) || new Set(families).size < CHECKERS.length || answers.some((a, i) => CHECKER_FAMILY[a.checker] !== families[i])
-    ? `the checkers must be two different model families (they ran on ${answers.map((a) => a.model ?? 'an unknown model').join(' and ')})` : null;
+    ? `the checkers must be two different model families, or two different Claude models while Codex is away (they ran on ${answers.map((a) => a.model ?? 'an unknown model').join(' and ')})` : null;
+}
+/**
+ * Pure: whether a second Claude model answered in Codex's place (owner, 25 December 2026: new questions do not wait days
+ * for one maker's limit). Such a pair lets a question in or confirms it, but never switches a live one off: two models
+ * of one maker can share a mistake, and what is live was agreed by two makers.
+ */
+export function standsIn(answers: ReadonlyArray<{ checker: string; model: string | null }>): boolean {
+  const [codex, claude] = ['codex', 'claude'].map((checker) => answers.find((a) => a.checker === checker)?.model ?? null);
+  return answers.length === CHECKERS.length && modelFamily(codex) === 'claude' && modelFamily(claude) === 'claude' && codex !== claude;
 }
 
 const SAY: Record<CheckVerdict, string> = {
@@ -718,6 +729,10 @@ async function settle(round: Round): Promise<void> {
     if (results.filter((r) => !r.asked.candidate && !r.asked.doubted).length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
+    // A second Claude neither takes a live question off nor takes back what Codex said against it.
+    const standing = standsIn(answers);
+    const heldAgainst = (id: string) => now.get(id)!.some((b) => b.checker === 'codex' && objects(b.verdict));
+    if (standing) for (const r of results) if (r.outcome === 'switchedOff' || (r.outcome === 'confirmed' && heldAgainst(r.asked.id))) r.outcome = 'secondLook';
     // Before anything goes live: every record of this version, read under the publish lock (a blind re-check or an
     // objection loaded while the round was out counts), judged by the one rule the pool load and HQ use.
     const lets = async (asked: Asked) => {
@@ -748,6 +763,7 @@ async function settle(round: Round): Promise<void> {
         // check, so it comes back as a new version.
         // "Could not confirm it" does not take back what the same checker found last time.
         if (j.verdict === 'unsure' && now.get(r.asked.id)!.some((b) => b.checker === j.checker && objects(b.verdict))) continue;
+        if (standing && j.checker === 'codex' && heldAgainst(r.asked.id)) continue;
         await tx`
           INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
           SELECT ${GAME}, ${r.asked.id}, ${j.checker}, ${j.model}, ${r.asked.hash}, ${j.verdict}, ${j.how}, ${j.note}, ${j.url}, cr.created_at,

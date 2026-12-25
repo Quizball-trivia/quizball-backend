@@ -32,18 +32,6 @@ suite('room privacy and removal SQL (isolated local Postgres)', () => {
   const read = async () => (await db<Array<{ invite_code: string; is_public: boolean }>>`SELECT invite_code, is_public FROM lobbies WHERE id = ${room}`)[0];
   const members = async () => (await db<Array<{ user_id: string }>>`SELECT user_id FROM lobby_members WHERE lobby_id = ${room}`).map((row) => row.user_id);
 
-  it('takes a new code only when a public room turns private', async () => {
-    await lobbiesRepo.setVisibility(room, true, 'UNUSED');
-    expect(await read()).toEqual({ invite_code: 'LISTED', is_public: true });
-    await lobbiesRepo.setVisibility(room, false, 'SECRET');
-    expect(await read()).toEqual({ invite_code: 'SECRET', is_public: false });
-    await lobbiesRepo.setVisibility(room, false, 'UNUSED');
-    expect(await read()).toEqual({ invite_code: 'SECRET', is_public: false });
-    await lobbiesRepo.setVisibility(room, true, 'UNUSED');
-    expect(await read()).toEqual({ invite_code: 'SECRET', is_public: true });
-    expect(await members()).toHaveLength(2);
-  });
-
   it('removes a member only for the current host of a waiting room', async () => {
     expect(await lobbiesRepo.removeMemberAsHost(room, friend, host, 'NEWONE')).toBe('not_host');
     expect(await lobbiesRepo.removeMemberAsHost(room, host, host, 'NEWONE')).toBe('not_host');

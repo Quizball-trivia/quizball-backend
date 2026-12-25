@@ -25,8 +25,9 @@ const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
 function distinctFootballers(a: FootballGridTypeaheadFacts | undefined, b: FootballGridTypeaheadFacts | undefined): boolean {
   if (!a || !b) return false;
   if (a.born !== undefined && b.born !== undefined && a.born !== b.born) return true;
-  const country = (facts: FootballGridTypeaheadFacts) => (facts.natCode ?? facts.nat)?.toLowerCase();
-  return country(a) !== undefined && country(b) !== undefined && country(a) !== country(b);
+  // Like with like: codes when both have one, else names when both have one. Nothing to compare says nothing.
+  if (a.natCode && b.natCode) return a.natCode.toLowerCase() !== b.natCode.toLowerCase();
+  return Boolean(a.nat && b.nat) && a.nat!.toLowerCase() !== b.nat!.toLowerCase();
 }
 
 /** The client's own search normalization (web lib/football-grid/typeahead.ts); keep the two in step. */

@@ -951,7 +951,9 @@ export async function updateSettings(
     }
 
     if (payload.isPublic !== undefined) {
-      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, generateInviteCode(6));
+      // The public list showed the old code to everyone: going private, the room takes a new one.
+      const goesPrivate = lobby.is_public && !payload.isPublic && lobby.invite_code !== null;
+      await lobbiesRepo.setVisibility(lobbyId, payload.isPublic, goesPrivate ? generateInviteCode(6) : null);
     }
 
     logger.debug(

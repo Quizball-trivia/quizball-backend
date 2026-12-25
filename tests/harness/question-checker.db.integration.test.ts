@@ -529,10 +529,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await whole(2, { prompt: { es: `${'es'} Who lost moon final 2?` } });
       await repairer('paused');
       await off(ids.slice(0, 3));
+      for (const item of pool) await db.sql`INSERT INTO room_item_crowd (game, item_id, picks) VALUES ('zone_match', ${item}, ${[9, 1, 0, 0]})`;
       await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', ${db.sql.json(OPTIONS.map((o, n) => ({ id: String(n), text: T(o), is_correct: n === 3 })))}) WHERE question_id = ${ids[1]!}::uuid`;
       for (const id of ids.slice(0, 3)) expect(await questionChecker.putBack(id, 'Ada')).toEqual({ id, left: null });
       expect(await copyOf(pool[0]!)).toMatchObject({ enabled: true, payload: { prompt: { en: 'Who lost moon final 0?', es: 'Mejor 0' }, correctIndex: 1 } });
       expect(await copyOf(pool[1]!)).toMatchObject({ enabled: true, payload: { prompt: { es: 'Mejor 1' }, correctIndex: 3 } });
+      // What people answered counts only while the options and the right one are the same.
+      expect((await db.sql`DELETE FROM room_item_crowd WHERE game = 'zone_match' RETURNING item_id`).map((r) => r.item_id)).toEqual([pool[0]]);
       // Their word is about the text they read: a copy that says it otherwise only when it got the text from them.
       expect(await persons(...pool, await poolId(ids[2]!))).toEqual([pool[1], await poolId(ids[2]!)].sort());
       await repairer('active');

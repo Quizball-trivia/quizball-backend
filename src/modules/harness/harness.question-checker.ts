@@ -121,7 +121,7 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
 }
 
 /** When what a player reads was last changed (a corrected option touches only the payload). In whole milliseconds, as this server keeps it. */
-const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated_at, qp.updated_at))`;
+export const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated_at, qp.updated_at))`;
 
 async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boolean }>> {
   const changed = changedAt();

@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.LABELS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { labels, undoLabels } = await import('../../src/modules/harness/harness.labels.js');
+const { correctKickOff, labels, undoLabels } = await import('../../src/modules/harness/harness.labels.js');
 const { footballGridDifficultyService } = await import('../../src/modules/football-grid/football-grid-difficulty.service.js');
 
 const poolId = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
@@ -45,6 +45,7 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     await s()`DELETE FROM harness.label_changes`;
     await s()`DELETE FROM football_grid_board_difficulty`;
     await s()`DELETE FROM harness.makers WHERE id = 'kickoff-labels'`;
+    await s()`UPDATE harness.makers SET on_switch = false, started_at = NULL, finished_at = NULL, result = NULL, last_ok_at = NULL, says = '' WHERE id = 'ttt-labels'`;
     await s()`DELETE FROM room_item_crowd WHERE game = 'zone_match'`;
     await s()`DELETE FROM room_pool WHERE game = 'zone_match'`;
     await loose((tx) => tx`DELETE FROM campaign_quiz_manual_questions WHERE quiz_slug = 'moons'`);
@@ -52,7 +53,7 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
   };
   beforeEach(async () => { vi.restoreAllMocks(); await clean(); });
   afterAll(async () => {
-    if (url) { await clean(); await s()`DELETE FROM categories WHERE id = ${category}`; await s()`UPDATE harness.makers SET on_switch = false, finished_at = NULL, result = NULL, last_ok_at = NULL, says = '' WHERE id = 'ttt-labels'`; }
+    if (url) { await clean(); await s()`DELETE FROM categories WHERE id = ${category}`; }
     await s().end();
   });
 
@@ -88,7 +89,7 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     await labels.kickOff();
     expect(await labelsOf(other)).toEqual({ pool: 'easy', bank: 'easy' });
     expect(await labelsOf(paged)).toEqual({ pool: 'easy', bank: 'hard' });
-    expect(await s().begin((t) => undoLabels(t as unknown as ReturnType<typeof postgres>, new Date(Date.now() - 60_000), new Date(Date.now() + 60_000)))).toBe(2);
+    expect(await s().begin((t) => undoLabels(t as unknown as ReturnType<typeof postgres>, new Date(Date.now() - 60_000), new Date(Date.now() + 60_000)))).toEqual({ questions: 2, boards: 0 });
     expect(await labelsOf(other)).toEqual({ pool: 'hard', bank: 'medium' });
     expect((await labelsOf(paged)).pool).toBe('hard');
   });
@@ -98,19 +99,80 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     expect(await labels.kickOff()).toMatchObject({ looked: 41, changed: 0, tooMany: true });
     expect(await s()`SELECT 1 FROM room_pool WHERE game = 'zone_match' AND difficulty <> 'hard'`).toHaveLength(0);
     expect(await maker('kickoff-labels')).toMatchObject({ result: 'failed' });
+    // Not again every half an hour; a person who looked at them may let them through.
+    expect(await labels.kickOff()).toBeNull();
+    expect(await s().begin((t) => correctKickOff(t as unknown as ReturnType<typeof postgres>, 50))).toMatchObject({ changed: 41 });
+  });
+
+  it('a question the checkers have read stays read, and one that was changed since stays unread', async () => {
+    const seen = await question('hard', [90, 4, 3, 3]), changed = await question('hard', [90, 4, 3, 3]);
+    for (const q of [seen, changed]) await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q.id}, ${s().json({})})`;
+    await s()`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${seen.id}, now(), now() + interval '1 second'), (${changed.id}, now() - interval '1 day', now() - interval '1 day')`;
+    await new Promise((done) => setTimeout(done, 1_100));
+    await labels.kickOff();
+    expect(await labelsOf(seen)).toEqual({ pool: 'easy', bank: 'easy' });
+    const read = await s()<Array<{ id: string; read: boolean }>>`SELECT w.question_id AS id, q.updated_at <= w.seen_at AS read FROM harness.question_watch w JOIN questions q ON q.id = w.question_id WHERE q.id = ANY(${[seen.id, changed.id]}::uuid[])`;
+    expect(new Map(read.map((r) => [r.id, r.read]))).toEqual(new Map([[seen.id, true], [changed.id, false]]));
+  });
+
+  it('does not wait for a question somebody is changing', async () => {
+    const q = await question('hard', [90, 4, 3, 3]);
+    await s().begin(async (t) => {
+      await t`SELECT 1 FROM questions WHERE id = ${q.id} FOR UPDATE`;
+      await expect(labels.kickOff()).rejects.toThrow(/could not obtain lock/);
+    });
+    expect(await maker('kickoff-labels')).toMatchObject({ result: 'failed' });
+    expect(await labelsOf(q)).toEqual({ pool: 'hard', bank: 'hard' });
+    expect(await labels.kickOff(true)).toMatchObject({ changed: 1 });
+  });
+
+  it('puts the label players gave on a real board, writes it down, and takes it back', async () => {
+    const release = randomUUID(), [moved, fits] = [randomUUID(), randomUUID()];
+    const three = [randomUUID(), randomUUID(), randomUUID()], sum = 'a'.repeat(40);
+    const version = 900_000 + Math.floor(Math.random() * 90_000);
+    await loose(async (tx) => {
+      await tx`INSERT INTO football_grid_content_releases (id, version, alias_version, resolver_policy_version, manifest_checksum, status, approved_by, approved_at, published_at) VALUES (${release}, ${version}, 1, 1, ${sum + release}, 'published', 'test', now(), now())`;
+      for (const [i, id] of [moved, fits].entries()) {
+        await tx`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at) VALUES (${id}, ${release}, ${i + 1}, ${three}, ${three}, 'hard', 50, ${sum + id}, 'test', now())`;
+        await tx`INSERT INTO football_grid_board_difficulty ${tx({ ...boardRow(), board_id: id, suggested: i === 0 ? 'easy' : 'hard', verdict: i === 0 ? 'move' : 'keep' })}`;
+      }
+    });
+    const applied = async () => (await s()<Array<{ applied: string | null }>>`SELECT applied FROM football_grid_board_difficulty WHERE board_id = ANY(${[moved, fits]}::uuid[]) ORDER BY board_id = ${fits}`).map((r) => r.applied);
+    try {
+      await s()`UPDATE harness.makers SET on_switch = true WHERE id = 'ttt-labels'`;
+      expect(await labels.boards()).toBe(1);
+      expect(await applied()).toEqual(['easy', null]);
+      expect(await s()`SELECT game, item_id, was, now, right_count, answers FROM harness.label_changes`).toEqual([{ game: 'football_grid', item_id: moved, was: 'hard', now: 'easy', right_count: 40, answers: 60 }]);
+      expect(await maker('ttt-labels')).toMatchObject({ result: 'ok', says: '1 board got the label players gave it.' });
+      expect(await s().begin((t) => undoLabels(t as unknown as ReturnType<typeof postgres>, new Date(Date.now() - 60_000), new Date(Date.now() + 60_000)))).toEqual({ questions: 0, boards: 1 });
+      expect(await applied()).toEqual(['hard', null]);
+    } finally {
+      await loose(async (tx) => { await tx`DELETE FROM football_grid_board_difficulty`; await tx`DELETE FROM football_grid_boards WHERE release_id = ${release}`; await tx`DELETE FROM football_grid_content_releases WHERE id = ${release}`; });
+    }
   });
 
   it('leaves the boards of Tic Tac Toe alone until a person switches it on', async () => {
-    const apply = vi.spyOn(footballGridDifficultyService, 'applySuggested').mockResolvedValue({ applied: 3 });
+    const apply = vi.spyOn(footballGridDifficultyService, 'applySuggested').mockResolvedValue({ applied: 3, changes: [] });
     await loose((tx) => tx`INSERT INTO football_grid_board_difficulty ${tx(boardRow())}`);
     expect((await maker('ttt-labels'))?.on_switch).toBe(false);
     expect(await labels.boards()).toBeNull();
     await s()`UPDATE harness.makers SET on_switch = true WHERE id = 'ttt-labels'`;
     expect(await labels.boards()).toBe(3);
-    expect(apply).toHaveBeenCalledWith({ actor: 'nightly', basis: 'measured' });
+    expect(apply).toHaveBeenCalledWith({ actor: 'nightly', basis: 'measured' }, expect.anything());
     // Again only when its own nightly count is newer than the last time.
     expect(await labels.boards()).toBeNull();
-    await s()`UPDATE football_grid_board_difficulty SET computed_at = now()`;
+    const counted = () => s()`UPDATE football_grid_board_difficulty SET computed_at = now()`;
+    const hourLater = () => s()`UPDATE harness.makers SET started_at = now() - interval '2 hours' WHERE id = 'ttt-labels'`;
+    await counted(); await hourLater();
+    // One of two servers.
+    expect((await Promise.all([labels.boards(), labels.boards()])).filter((n) => n !== null)).toEqual([3]);
+    // One that fails says so, and is done again.
+    await counted(); await hourLater();
+    apply.mockRejectedValueOnce(new Error('slow'));
+    await expect(labels.boards()).rejects.toThrow('slow');
+    expect(await maker('ttt-labels')).toMatchObject({ result: 'failed' });
+    await hourLater();
     expect(await labels.boards()).toBe(3);
+    expect(await maker('ttt-labels')).toMatchObject({ result: 'ok' });
   });
 });

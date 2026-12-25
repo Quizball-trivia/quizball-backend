@@ -3,6 +3,7 @@ import { sql } from '../../db/index.js';
 import { footballGridDifficultyService } from '../football-grid/football-grid-difficulty.service.js';
 import { ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
+import { changedAt } from './harness.question-checker.js';
 
 type Db = typeof sql;
 
@@ -10,6 +11,7 @@ type Db = typeof sql;
 // people have answered it, their answers decide. Kick Off's questions, and the boards of Tic Tac Toe.
 
 const GAME = 'zone_match';
+const BOARDS = 'football_grid';
 export const KICKOFF_LABELS = 'kickoff-labels';
 export const BOARD_LABELS = 'ttt-labels';
 
@@ -27,6 +29,8 @@ const MOST_AT_LEAST = 40;
 /** Once a day, in the quiet hours (Georgia time). */
 const HOURS = { from: 4, to: 10 };
 const AGAIN_AFTER_HOURS = 20;
+/** After a run that failed. */
+const RETRY_AFTER_HOURS = 2;
 
 const bandOf = (share: number): Label => (share >= EASY_FROM ? 'easy' : share >= MEDIUM_FROM ? 'medium' : 'hard');
 
@@ -52,8 +56,28 @@ export interface LabelRun { looked: number; changed: number; easier: number; har
 
 const ORDER: Record<Label, number> = { easy: 0, medium: 1, hard: 2 };
 
-/** Corrects Kick Off's labels in the caller's transaction: the question in the game and the one in the bank it came from. */
-export async function correctKickOff(tx: Db): Promise<LabelRun> {
+/**
+ * Writes labels on bank questions. A label is not part of what the Question Checker reads, but every change of a question
+ * looks like a new text to it: one it had read as it was stays read.
+ */
+async function relabelBank(tx: Db, rows: ReadonlyArray<{ id: string; label: string }>): Promise<void> {
+  if (rows.length === 0) return;
+  const ids = rows.map((r) => r.id);
+  const read = (await tx<Array<{ id: string }>>`
+    SELECT q.id FROM questions q JOIN question_payloads qp ON qp.question_id = q.id JOIN harness.question_watch w ON w.question_id = q.id
+     WHERE q.id = ANY(${ids}::uuid[]) AND ${changedAt()} <= w.seen_at`).map((r) => r.id);
+  await tx`UPDATE questions q SET difficulty = x.label FROM unnest(${ids}::uuid[], ${rows.map((r) => r.label)}::text[]) AS x(id, label) WHERE q.id = x.id`;
+  if (read.length) await tx`UPDATE harness.question_watch w SET seen_at = greatest(w.seen_at, q.updated_at) FROM questions q WHERE q.id = w.question_id AND q.id = ANY(${read}::uuid[])`;
+}
+
+/** Its place on a quiz page was given with its label, and the database lets only the Quiz Pages CMS change it. */
+const onQuizPage = (id: ReturnType<typeof sql>) => sql`(EXISTS (SELECT 1 FROM campaign_quiz_questions c WHERE c.question_id = ${id}) OR EXISTS (SELECT 1 FROM campaign_quiz_manual_questions m WHERE m.question_id = ${id}))`;
+
+/**
+ * Corrects Kick Off's labels in the caller's transaction: the question in the game and the one in the bank it came from.
+ * `most`: how many may change at once, when a person has looked at them.
+ */
+export async function correctKickOff(tx: Db, most?: number): Promise<LabelRun> {
   await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true)`;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
   const rows = await tx<Counted[]>`
@@ -69,23 +93,20 @@ export async function correctKickOff(tx: Db): Promise<LabelRun> {
   });
   const easier = changes.filter((c) => ORDER[c.to] < ORDER[c.difficulty]).length;
   const run = { looked: rows.length, changed: changes.length, easier, harder: changes.length - easier };
-  if (changes.length > Math.max(MOST_AT_LEAST, rows.length * MOST)) return { ...run, changed: 0, tooMany: true };
+  if (changes.length > (most ?? Math.max(MOST_AT_LEAST, rows.length * MOST))) return { ...run, changed: 0, tooMany: true };
   if (changes.length === 0) return run;
 
-  // The bank keeps the same label: Kick Off and other games draw from it again. A question on a quiz page keeps its
-  // place there, so its bank label stays as it is.
+  // The bank keeps the same label: Kick Off and other games draw from it again. It does not wait for a question somebody
+  // is changing: that one may wait for the lock held here.
   const wanted = new Map(changes.map((c) => [c.item_id, c]));
   const bank = (await tx<Array<{ id: string; difficulty: string }>>`
     SELECT q.id, q.difficulty FROM questions q
-     WHERE q.type = 'mcq_single' AND 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16) = ANY(${[...wanted.keys()]}::text[])
-       AND NOT EXISTS (SELECT 1 FROM campaign_quiz_questions c WHERE c.question_id = q.id)
-       AND NOT EXISTS (SELECT 1 FROM campaign_quiz_manual_questions m WHERE m.question_id = q.id)
-     ORDER BY q.id FOR NO KEY UPDATE OF q`)
+     WHERE q.type = 'mcq_single' AND q.status = 'published' AND 'zq-' || left(encode(sha256(convert_to(q.id::text, 'UTF8')), 'hex'), 16) = ANY(${[...wanted.keys()]}::text[])
+       AND NOT ${onQuizPage(sql`q.id`)}
+     ORDER BY q.id FOR NO KEY UPDATE OF q NOWAIT`)
     .map((q) => ({ ...q, change: wanted.get(`zq-${createHash('sha256').update(q.id).digest('hex').slice(0, 16)}`)! }))
     .filter((q) => q.difficulty !== q.change.to);
-  if (bank.length) {
-    await tx`UPDATE questions q SET difficulty = x.label FROM unnest(${bank.map((q) => q.id)}::uuid[], ${bank.map((q) => q.change.to)}::text[]) AS x(id, label) WHERE q.id = x.id`;
-  }
+  await relabelBank(tx, bank.map((q) => ({ id: q.id, label: q.change.to })));
   await tx`
     UPDATE room_pool p SET difficulty = x.label FROM unnest(${changes.map((c) => c.item_id)}::text[], ${changes.map((c) => c.to)}::text[]) AS x(id, label)
      WHERE p.game = ${GAME} AND p.item_id = x.id`;
@@ -100,15 +121,23 @@ export async function correctKickOff(tx: Db): Promise<LabelRun> {
   return run;
 }
 
-/** Puts back what one night changed, where nothing has changed it since. */
-export async function undoLabels(tx: Db, since: Date, until: Date): Promise<number> {
+/**
+ * Puts back what was changed between two moments, where nothing has changed it since. The nightly run would give the same
+ * labels again: switch it off first (scripts/labels-from-answers.ts asks for that).
+ */
+export async function undoLabels(tx: Db, since: Date, until: Date): Promise<{ questions: number; boards: number }> {
   await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
-  await tx`
-    UPDATE questions q SET difficulty = c.question_was FROM harness.label_changes c
-     WHERE c.game = ${GAME} AND c.at >= ${since} AND c.at < ${until} AND q.id = c.question_id AND q.difficulty = c.now`;
-  return (await tx`
+  const at = sql`c.at >= ${since} AND c.at < ${until}`;
+  await relabelBank(tx, await tx<Array<{ id: string; label: string }>>`
+    SELECT DISTINCT ON (q.id) q.id, c.question_was AS label FROM harness.label_changes c JOIN questions q ON q.id = c.question_id
+     WHERE c.game = ${GAME} AND ${at} AND q.difficulty = c.now AND NOT ${onQuizPage(sql`q.id`)} ORDER BY q.id, c.at DESC`);
+  const questions = (await tx`
     UPDATE room_pool p SET difficulty = c.was FROM harness.label_changes c
-     WHERE c.game = ${GAME} AND c.at >= ${since} AND c.at < ${until} AND p.game = c.game AND p.item_id = c.item_id AND p.difficulty = c.now`).count;
+     WHERE c.game = ${GAME} AND ${at} AND p.game = c.game AND p.item_id = c.item_id AND p.difficulty = c.now`).count;
+  const boards = (await tx`
+    UPDATE football_grid_board_difficulty d SET applied = c.was, applied_by = 'undo', applied_at = now() FROM harness.label_changes c
+     WHERE c.game = ${BOARDS} AND ${at} AND d.board_id = c.item_id::uuid AND d.applied = c.now`).count;
+  return { questions, boards };
 }
 
 const many = (n: number, one: string, more: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
@@ -118,9 +147,9 @@ export function sayRun(r: LabelRun): string {
   return r.changed === 0 ? `${looked}, every label fits.` : `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.`;
 }
 
-/** Whether a run went well this recently. One that failed is tried again at the next round of the clock. */
 const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Array<{ lately: boolean }>>`
-  SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id} AND last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS})) AS lately`)[0]!.lately;
+  SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id}
+    AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
 
 export const labels = {
   /** Kick Off, now. Null: another server is at it, or it was done already. */
@@ -131,8 +160,8 @@ export const labels = {
         const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${KICKOFF_LABELS})) AS got`;
         if (!lock?.got || (!again && await ranLately(tx, KICKOFF_LABELS))) return null;
         const run = await correctKickOff(tx);
-        // Said before the lock goes, so the other server finds it done.
-        await reportMaker(KICKOFF_LABELS, { event: 'end', result: run.tooMany ? 'failed' : 'ok', says: sayRun(run) }, new Date());
+        // Said together with the labels, so HQ never shows a run that was taken back, and the other server finds it done.
+        await reportMaker(KICKOFF_LABELS, { event: 'end', result: run.tooMany ? 'failed' : 'ok', says: sayRun(run) }, new Date(), tx);
         return run;
       }) as LabelRun | null;
     } catch (error) {
@@ -146,15 +175,30 @@ export const labels = {
    * from the database each time: a server that could not read it must not take that as a yes.
    */
   async boards(): Promise<number | null> {
-    const [due] = await sql<Array<{ due: boolean }>>`
-      SELECT m.on_switch AND EXISTS (
-               SELECT 1 FROM football_grid_board_difficulty WHERE computed_at > coalesce(m.finished_at, '-infinity')
-             ) AS due
-        FROM harness.makers m WHERE m.id = ${BOARD_LABELS}`;
-    if (!due?.due) return null;
-    const { applied } = await footballGridDifficultyService.applySuggested({ actor: 'nightly', basis: 'measured' });
-    await reportMaker(BOARD_LABELS, { event: 'end', result: 'ok', says: applied === 0 ? 'Every played board has the right label.' : `${many(applied, 'board', 'boards')} got the label players gave it.` }, new Date());
-    return applied;
+    // Taken by one server; one that fell over in the middle is taken up again an hour later.
+    const [mine] = await sql`
+      UPDATE harness.makers m SET started_at = now()
+       WHERE m.id = ${BOARD_LABELS} AND m.on_switch AND (m.started_at IS NULL OR m.started_at < now() - interval '1 hour')
+         AND EXISTS (SELECT 1 FROM football_grid_board_difficulty WHERE computed_at > coalesce(m.last_ok_at, '-infinity'))
+      RETURNING m.id`;
+    if (!mine) return null;
+    try {
+      return await sql.begin(async (t) => {
+        const tx = t as unknown as Db;
+        const { applied, changes } = await footballGridDifficultyService.applySuggested({ actor: 'nightly', basis: 'measured' }, tx);
+        if (changes.length) {
+          await tx`
+            INSERT INTO harness.label_changes (game, item_id, was, now, right_count, answers)
+            SELECT ${BOARDS}, x.board_id, x.was, x.now, x.correct, x.answers
+              FROM jsonb_to_recordset(${tx.json(changes as never)}::jsonb) AS x(board_id text, was text, now text, correct int, answers int)`;
+        }
+        await reportMaker(BOARD_LABELS, { event: 'end', result: 'ok', says: applied === 0 ? 'Every played board has the right label.' : `${many(applied, 'board', 'boards')} got the label players gave it.` }, new Date(), tx);
+        return applied;
+      }) as number;
+    } catch (error) {
+      await reportMaker(BOARD_LABELS, { event: 'end', result: 'failed', says: 'It stopped on an error.' }, new Date());
+      throw error;
+    }
   },
 
   async runDue(now = new Date()): Promise<void> {

@@ -65,6 +65,8 @@ interface MakerDef extends Named<FlowMaker> {
   switches?: string[];
   /** The maker of harness.makers.list.ts that does this work, for one outside HQ: off with its switch. */
   outside?: string;
+  /** It adds answers to lists that are there and never makes a day: a new day says nothing about it, and the days can stop while it works. */
+  onlyAnswers?: true;
 }
 
 export const MAKERS: readonly MakerDef[] = [
@@ -129,9 +131,9 @@ export const MAKERS: readonly MakerDef[] = [
   },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
-  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin and Played for Both, once our records prove them.', steps: [] },
+  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin and Played for Both, once our records prove them.', steps: [] },
   {
-    key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
+    key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', onlyAnswers: true, what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
     switches: ['answer_tester.on'],
     steps: [{ kinds: ['answer_hunt'], name: 'Answer and check', agent: 'answer-tester', with: ['answer-tester-check'] }],
   },
@@ -239,6 +241,7 @@ export interface FlowMakerView extends Named<FlowMaker> {
   stores: FlowStore[];
   /** What a maker outside HQ says it is doing, when it reports that. */
   doing: string | null;
+  onlyAnswers?: true;
 }
 export interface FlowGame {
   key: string;
@@ -315,7 +318,7 @@ export function modelNow(a: Pick<AgentNow, 'provider' | 'model' | 'used' | 'used
   return { model: standIn ? a!.used! : a?.model ?? '', standIn };
 }
 
-/** Pure: a maker as the map shows it. `stored`: the last time a day of one of its games was first stored, for makers with no jobs. */
+/** Pure: a maker as the map shows it. `stored`: the last time a day of one of its games was first stored, for makers of days with no jobs. */
 export function makerView(def: MakerDef, counts: readonly KindCount[], agents: ReadonlyMap<string, AgentNow>, on: (key: string) => boolean, stored: string | null, now: Date, report: Report | null = null, makerOn: (id: string) => boolean = () => true): FlowMakerView {
   const { steps: defs, switches, outside, store, ...named } = def;
   const steps = defs.map((s): FlowStep => {
@@ -332,7 +335,7 @@ export function makerView(def: MakerDef, counts: readonly KindCount[], agents: R
   const sum = (k: 'running' | 'queued' | 'done24h' | 'failed24h') => steps.reduce((t, s) => t + s[k], 0);
   // Code works without its reader too, for the games that have none.
   const code = def.run === 'code';
-  const lastAt = steps.length && !code ? latest(...steps.map((s) => s.lastAt)) : latest(stored, ...steps.map((s) => s.lastAt));
+  const lastAt = (steps.length && !code) || def.onlyAnswers ? latest(...steps.map((s) => s.lastAt)) : latest(stored, ...steps.map((s) => s.lastAt));
   const off = (switches && !switches.some(on)) || (steps.length > 0 && !code && steps.every((s) => s.off)) || (outside && !makerOn(outside));
   const state: FlowState = sum('running') > 0 || atWork(report) ? 'working'
     : off ? 'off'

@@ -371,6 +371,25 @@ describe('auction 2.0: the silent auction', () => {
     expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 20 * M });
   });
 
+  it('gives equal numbers written at the same moment, or both during the announcement, to the first written', () => {
+    const { ctx, state: start } = silentTable(5);
+    let state = toSilent(start, ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    // (The clock has not moved: both are still inside the announcement, and at the same instant.)
+    state = applyClockExpiry(applyBid(applyBid(state, b, 20 * M, ctx), a, 20 * M, ctx), ctx);
+    expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 20 * M });
+  });
+
+  it('lets a manager who wrote 0 guess the price, and not one who wrote a number', () => {
+    const { ctx, state: start } = silentTable(5);
+    let state = toSilent(start, ctx);
+    const [a, b] = state.currentLot!.eligibleSeatIds;
+    state = applyBid(applyOut(state, a, ctx), b, 20 * M, ctx);
+    const band = auction2PriceBands(0)[0];
+    expect(() => applyGuess(state, b, band, ctx)).toThrow();
+    expect(applyGuess(state, a, band, ctx).currentLot!.guesses![a]).toEqual({ min: band.min, max: band.max });
+  });
+
   it('charges everyone who needed him when nobody writes a number, like any lot without a bid', () => {
     const { ctx, state: start } = silentTable(6);
     const state = applyClockExpiry(toSilent(start, ctx), ctx);

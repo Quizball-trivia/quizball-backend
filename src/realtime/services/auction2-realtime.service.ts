@@ -65,6 +65,9 @@ import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
 import { firstTimeSaid } from '../../modules/emotes/emotes.service.js';
 import { emotesOf, ownedAuctionEmotes } from '../../modules/auction/v2/auction2.emotes.js';
+import { everyoneTests } from '../../modules/moments/dark-arts-testers.js';
+import { AUCTION_MOMENTS } from '../../modules/moments/moments.constants.js';
+import { momentsService } from '../../modules/moments/moments.service.js';
 import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import {
   cancelRealtimeTimer,
@@ -704,8 +707,19 @@ export async function startAuction2MatchForHumans(
       context,
     });
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
-    const emotes = await ownedAuctionEmotes(input.humanPlayers.filter((player) => !player.isGuest).map((player) => player.userId));
-    const seated = emotes.size === 0 ? dealt : { ...dealt, seats: dealt.seats.map((seat) => (!seat.isBot && seat.userId && emotes.get(seat.userId)?.length ? { ...seat, emotes: emotes.get(seat.userId) } : seat)) };
+    const guests = new Set(input.humanPlayers.filter((player) => player.isGuest).map((player) => player.userId));
+    const [emotes, moments] = await Promise.all([
+      ownedAuctionEmotes(input.humanPlayers.filter((player) => everyoneTests || !player.isGuest).map((player) => player.userId)),
+      momentsService.forSeats(dealt.seats.map((seat) => ({ userId: seat.userId ?? seat.seatId, bot: seat.isBot, guest: guests.has(seat.userId ?? '') })), AUCTION_MOMENTS),
+    ]);
+    const seated = {
+      ...dealt,
+      seats: dealt.seats.map((seat) => {
+        const own = seat.isBot || !seat.userId ? undefined : emotes.get(seat.userId);
+        const plays = moments.get(seat.userId ?? seat.seatId);
+        return own?.length || plays ? { ...seat, ...(own?.length ? { emotes: own } : {}), ...(plays ? { moments: plays } : {}) } : seat;
+      }),
+    };
     const initial: Auction2MatchState = rated ? { ...seated, rated: true } : seated;
     if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();

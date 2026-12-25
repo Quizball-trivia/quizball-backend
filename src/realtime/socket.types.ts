@@ -1,3 +1,4 @@
+import type { SeatMoments } from '../modules/moments/moments.constants.js';
 import type { Emote } from '../modules/emotes/emotes.constants.js';
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
@@ -163,7 +164,7 @@ export interface DraftResumePayload {
 export interface OpponentInfo {
   ballId?: string;
   /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
-  items?: { ball?: string; celebration?: string; tifo?: string };
+  items?: { ball?: string; celebration?: string; tifo?: string; moments?: SeatMoments };
   /** Season 3 Tic Tac Toe: the frame, title, badges and stadium the opponent wears. */
   flair?: Flair;
   id: string;
@@ -841,6 +842,8 @@ export interface FootballGridMatchFoundPayload {
     canAddFriend: boolean;
     canChallenge: boolean;
   };
+  /** What the player himself plays when he takes a square, his rival misses or he wins the board (absent: none). */
+  moments?: SeatMoments;
   serverNow: string;
 }
 

@@ -242,6 +242,14 @@ describe('harness service (CMS Content tab)', () => {
       expect(repo.createProposal).toHaveBeenCalledTimes(1);
     });
 
+    it('an order from an idea keeps the country it is for, and tells the writers', async () => {
+      ideasMock.claim.mockResolvedValueOnce({ number: 4, market: 'ar', actions: [{ type: 'order', categoryId: CAT, difficulty: 'easy', count: 5, topic: 'The moon league' }] });
+      repo.categoryExists.mockResolvedValue(true);
+      repo.createRequest.mockResolvedValue('b9');
+      expect((await harnessService.acceptIdea('i2', 'u1')).results).toEqual([{ index: 0, ok: true }]);
+      expect(repo.createRequest).toHaveBeenLastCalledWith({ categoryId: CAT, difficulty: 'easy', count: 5, topic: 'For players in Argentina: The moon league', market: 'ar', deadline: null, by: 'Nika' });
+    });
+
     it('an idea that needs the game changed puts a task on the Engineering list, with the idea in the team\'s own words', async () => {
       const task = { type: 'engineering', title: 'A penalty shoot-out mode', what: 'Two players take turns answering; first to miss loses.', prompt: `Goal\n${'A new mode. '.repeat(6)}` };
       ideasMock.rows.mockResolvedValueOnce([idea({ actions: [task] })]);

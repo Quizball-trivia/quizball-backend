@@ -57,12 +57,14 @@ describe('the texts of a goal', () => {
   });
   it('asks once more when no page settles the goal, then a person is told', () => {
     const once = R.goalMoved(row({ state: 'facts' }), goal(), facts(['unsure', 'true', 'true']));
-    expect(once).toMatchObject({ state: 'facts', lost: 1 });
-    expect(R.goalMoved(row({ state: 'facts', lost: 1 }), goal(), facts(['unsure', 'true', 'true']))).toMatchObject({ state: 'waiting', said: { doubt: expect.stringContaining('No page') } });
+    expect(once).toMatchObject({ state: 'facts', lost: 0, said: { twice: true } });
+    // A job that came to nothing is not that second look.
+    expect(R.goalMoved(row({ state: 'facts', lost: 1 }), goal(), facts(['unsure', 'true', 'true']))).toMatchObject({ state: 'facts' });
+    expect(R.goalMoved(row({ state: 'facts', said: { twice: true } }), goal(), facts(['unsure', 'true', 'true']))).toMatchObject({ state: 'waiting', said: { doubt: expect.stringContaining('No page') } });
   });
   it('a page nobody could open proves nothing', () => {
     const blind = { items: [{ claims: [1, 2, 3].map((c) => ({ c, verdict: 'true', is: '', url: 'https://x.org', seen: null })) }] };
-    expect(R.goalMoved(row({ state: 'facts', lost: 1 }), goal(), blind)).toMatchObject({ state: 'waiting', said: { leave: [{ about: 'fun_fact' }, { about: 'bonus' }] } });
+    expect(R.goalMoved(row({ state: 'facts', said: { twice: true } }), goal(), blind)).toMatchObject({ state: 'waiting', said: { leave: [{ about: 'fun_fact' }, { about: 'bonus' }] } });
   });
   it('knows which languages are missing', () => {
     expect(R.languagesMissing(goal())).toEqual([]);

@@ -79,6 +79,10 @@ export function goalClaims(goal: Goal): Array<{ about: 'goal' | 'fun_fact' | 'bo
   ];
 }
 
+/** Pure: the words the fact check stands on; other words are checked again. */
+export const claimTexts = (goal: Goal): string[] => goalClaims(goal).map((c) => c.text);
+export const sameWords = (goal: Goal, checked: unknown): boolean => JSON.stringify(claimTexts(goal)) === JSON.stringify(checked ?? null);
+
 /** A goal on its way. */
 export interface GoalRow { id: string; state: GoalStep; board: J | null; game: J | null; said: J; rounds: number; lost: number }
 export interface GoalMove { state: GoalState; board: J | null; game: J | null; said: J; rounds: number; lost: number; reason: string }
@@ -133,11 +137,11 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove 
   if (checked.length === 0) return goalMoved(row, goal, null);
   if (wordOf(0).word === 'false') return no('refused', `The goal itself is told wrong: ${wordOf(0).is || 'a page says otherwise'}`);
   // Once more when no page settled the goal itself; after that a person decides, and is told.
-  if (wordOf(0).word === 'unsure' && row.lost === 0) return { ...stay, state: 'facts', said, lost: 1, reason: '' };
+  if (wordOf(0).word === 'unsure' && row.said.twice !== true) return { ...stay, state: 'facts', said: { ...said, twice: true }, lost: 0, reason: '' };
   // A line under the goal that no page bears out is left away; the goal is played all the same.
   const out = claims.flatMap((c, i) => (i > 0 && wordOf(i).word !== 'true' ? [{ about: c.about, why: wordOf(i).word === 'false' ? wordOf(i).is || 'a page says otherwise' : 'no page says so' }] : []));
   const doubt = wordOf(0).word === 'unsure' ? 'No page was found that settles who scored this and where.' : '';
-  return { ...stay, state: 'waiting', lost: 0, reason: '', said: { ...said, leave: out, doubt, sources: [...new Set(claims.map((_, i) => wordOf(i).url).filter(Boolean))] } };
+  return { ...stay, state: 'waiting', lost: 0, reason: '', said: { ...said, leave: out, doubt, claims: claimTexts(goal), sources: [...new Set(claims.map((_, i) => wordOf(i).url).filter(Boolean))] } };
 }
 
 /** Pure: the texts of a goal without the lines nobody could prove. */

@@ -14,6 +14,8 @@ router.use(authMiddleware, requireRole('admin'));
 const idSchema = z.object({ id: z.string().uuid() });
 export const decideSchema = z.object({ action: z.enum(['publish', 'again', 'refuse']), at: z.string().datetime(), note: z.string().trim().max(1000).optional() }).strict();
 
+export const undoSchema = decideSchema.pick({ at: true });
+
 /** Who is acting. Whatever changes what players get needs a founder. */
 async function acting(userId: string | undefined, what: string, founder: boolean): Promise<string> {
   const me = await hqService.actingMember(userId);
@@ -28,9 +30,9 @@ router.post('/:id/decide', validate({ params: idSchema, body: decideSchema }), a
   const by = await acting(req.user?.id, body.action === 'publish' ? 'put goals in the game' : 'send goals back', body.action === 'publish');
   res.json(await goalBoards.decide(id, body, by));
 });
-router.post('/:id/undo', validate({ params: idSchema }), async (req, res) => {
+router.post('/:id/undo', validate({ params: idSchema, body: undoSchema }), async (req, res) => {
   const by = await acting(req.user?.id, 'take goals out of the game', true);
-  res.json(await goalBoards.undo((req.validated.params as z.infer<typeof idSchema>).id, by));
+  res.json(await goalBoards.undo((req.validated.params as z.infer<typeof idSchema>).id, (req.validated.body as z.infer<typeof undoSchema>).at, by));
 });
 
 export const adminGoalBoardsRoutes = router;

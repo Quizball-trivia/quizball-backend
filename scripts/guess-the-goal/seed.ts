@@ -110,6 +110,8 @@ try {
   let kept = 0;
   await sql.begin(async (sql) => {
     for (const goal of validGoals) {
+      // HQ may be publishing this very goal: wait for it, so that the check below sees it.
+      await sql`SELECT 1 FROM goal_choreographies WHERE slug = ${goal.slug} FOR UPDATE`;
       const rows = await sql`
         INSERT INTO goal_choreographies (
           slug, status, difficulty, title, options, fun_fact, bonus,

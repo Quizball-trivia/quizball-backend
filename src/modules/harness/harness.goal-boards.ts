@@ -1,7 +1,7 @@
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { GOAL_AGENT, GOAL_STEPS, drawnSchema, fitted, goalCard, goalInput, goalMoved, languagesMissing, ownFaults, textsKept, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow } from './harness.goal-boards.rules.js';
+import { GOAL_AGENT, GOAL_STEPS, drawnSchema, fitted, goalCard, goalInput, goalMoved, languagesMissing, ownFaults, sameWords, textsKept, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow } from './harness.goal-boards.rules.js';
 
 // The Goal maker: every day a few goals of Guess the Goal are drawn from their video clips, compared with them, and their
 // texts checked. What an answer means is decided in harness.goal-boards.rules.ts; this file keeps the books
@@ -61,6 +61,8 @@ async function takeBack(tx: Db, row: { id: string; goal_id: string; game: unknow
 /** A goal the game would take today with a good board in it. */
 const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFaults(g).length === 0;
 
+const CHANGED = 'Something changed on this goal since you opened it. Look at it once more.';
+
 /** The day this server last found too little to draw, and how many it was asked for. */
 let looked = '';
 
@@ -81,15 +83,17 @@ export const goalBoards = {
 
   /** What the finished jobs brought, one goal at a time. */
   async settle(): Promise<number> {
-    const rows = await sql<Row[]>`
-      SELECT b.* FROM harness.goal_boards b JOIN harness.jobs j ON j.id = b.job_id WHERE b.state = ANY(${[...GOAL_STEPS]}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY b.updated_at LIMIT 100`;
+    const rows = await sql<Array<Row & { asked: string[] | null }>>`
+      SELECT b.*, (SELECT array_agg(c ->> 'text' ORDER BY i) FROM jsonb_array_elements(j.input #> '{items,0,claims}') WITH ORDINALITY x(c, i)) AS asked FROM harness.goal_boards b JOIN harness.jobs j ON j.id = b.job_id WHERE b.state = ANY(${[...GOAL_STEPS]}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY b.updated_at LIMIT 100`;
     let settled = 0;
     for (const row of rows) {
       const [goal] = await sql<Goal[]>`SELECT ${goalOf(sql)} FROM goal_choreographies g WHERE g.id = ${row.goal_id}`;
       if (!goal) continue;
       let move: GoalMove;
       try {
-        move = goalMoved(row, goal, row.answer);
+        // The words can change while they are being checked: then the answer is about the old ones.
+        const stale = row.state === 'facts' && row.answer !== null && !sameWords(goal, row.asked);
+        move = stale ? { state: 'facts', board: row.board, game: row.game, said: row.said, rounds: row.rounds, lost: row.lost, reason: '' } : goalMoved(row, goal, row.answer);
       } catch (error) {
         logger.warn({ err: error, id: row.id, step: row.state }, 'Goal maker: an answer could not be read');
         move = goalMoved(row, goal, null);
@@ -126,6 +130,9 @@ export const goalBoards = {
   /** A job for every goal whose turn it is: a clip takes an agent's whole attention. `lost`: also for those whose last job came to nothing. */
   async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
+      const waiting = await tx<Array<Goal & { board: string; claims: unknown }>>`SELECT b.id AS board, b.said -> 'claims' AS claims, ${goalOf(tx)} FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.state = 'waiting' FOR UPDATE OF b`;
+      const changed = waiting.filter((g) => !sameWords(g, g.claims)).map((g) => g.board);
+      if (changed.length) await tx`UPDATE harness.goal_boards SET state = 'facts', said = said - 'twice', lost = 0, updated_at = now() WHERE id = ANY(${changed}::uuid[])`;
       const rows = await tx<Row[]>`SELECT * FROM harness.goal_boards WHERE state = ANY(${[...GOAL_STEPS]}::text[]) AND job_id IS NULL AND (${lost} OR lost = 0) ORDER BY created_at, id FOR UPDATE`;
       for (const row of rows) {
         const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id}`;
@@ -160,9 +167,9 @@ export const goalBoards = {
     const note = what.note?.trim() ?? '';
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
+      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
       if (!row) throw new NotFoundError('This goal is not here any more.');
-      if (row.updated_at.toISOString() !== new Date(what.at).toISOString()) throw new ConflictError('Something changed on this goal since you opened it. Look at it once more.');
+      if (row.updated_at.toISOString() !== new Date(what.at).toISOString()) throw new ConflictError(CHANGED);
       const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
       const name = `${goal!.scorer}, ${goal!.match_label}`;
       const decided = tx`decided_by = ${by}, decided_at = now(), updated_at = now()`;
@@ -171,7 +178,7 @@ export const goalBoards = {
         if (note.length < 5) throw new BadRequestError('Say what is not right, so that it can be put right.');
         const [other] = await tx`SELECT 1 FROM harness.goal_boards WHERE goal_id = ${row.goal_id} AND id <> ${id} AND state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[])`;
         if (other) throw new ConflictError('This goal is already on its way.');
-        await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${goal!.mirrored_url ?? row.clip}, said = said || ${json(tx, { fixes: [`${by} looked at it next to the clip: ${note}`] })}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
+        await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${goal!.mirrored_url ?? row.clip}, said = (said - '{person,silent,ended,twice}'::text[]) || ${json(tx, { fixes: [`${by} looked at it next to the clip: ${note}`] })}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
         await event(tx, `Guess the Goal: ${by} sent ${name} back to be drawn again`);
         return { state: 'draw' };
       }
@@ -182,9 +189,12 @@ export const goalBoards = {
       }
       if (goal!.status === 'archived') throw new ConflictError('This goal was taken out for good.');
       if (goal!.mirrored_url !== row.clip) throw new ConflictError('The goal has another clip since it was drawn.');
+      const [bad] = await tx<Array<{ member: string }>>`SELECT member FROM harness.content_marks WHERE game = 'guess-the-goal' AND item_id = ${row.goal_id} AND mark = 'bad' AND marked_at > ${row.created_at} ORDER BY marked_at DESC LIMIT 1`;
+      if (bad) throw new ConflictError(`${bad.member} called this goal bad while it waited here. Take that mark back first, or have it drawn again.`);
       const texts = textsKept(goal!, row.said);
       const missing = languagesMissing({ ...goal!, ...texts });
       if (missing.length) throw new ConflictError(`Its texts are missing in: ${missing.join(', ')}.`);
+      if (!sameWords(goal!, row.said.claims)) throw new ConflictError('Its texts changed after they were checked. They are checked once more, then it comes back here.');
       const drawn = drawnSchema.safeParse(row.game);
       const faults = drawn.success ? fitted({ ...goal!, ...texts }, drawn.data).faults : ['the board cannot be read'];
       if (!drawn.success || faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);
@@ -196,12 +206,13 @@ export const goalBoards = {
     }) as Promise<{ state: string }>;
   },
 
-  /** Out of the game again, as it was before. */
-  async undo(id: string, by: string): Promise<{ state: string }> {
+  /** Out of the game again, as it was before. `at`: as in decide. */
+  async undo(id: string, at: string, by: string): Promise<{ state: string }> {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const [row] = await tx<Array<{ id: string; goal_id: string; game: unknown; before: Before }>>`SELECT id, goal_id, game, before FROM harness.goal_boards WHERE id = ${id} AND state = 'live' FOR UPDATE`;
+      const [row] = await tx<Array<{ id: string; goal_id: string; game: unknown; before: Before; updated_at: Date }>>`SELECT id, goal_id, game, before, updated_at FROM harness.goal_boards WHERE id = ${id} AND state = 'live' FOR UPDATE`;
       if (!row) throw new ConflictError('The Goal maker has not put this one in the game.');
+      if (row.updated_at.toISOString() !== new Date(at).toISOString()) throw new ConflictError(CHANGED);
       await takeBack(tx, row, by);
       await event(tx, `Guess the Goal: ${by} took a goal out again`);
       return { state: 'undone' };
@@ -215,7 +226,7 @@ export const goalBoards = {
         SELECT b.id, b.goal_id, b.state, b.clip, b.game, b.said, b.rounds, b.reason, b.decided_by, b.updated_at, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options, g.fun_fact, g.bonus,
                (SELECT j.status FROM harness.jobs j WHERE j.id = b.job_id) AS job
           FROM (SELECT DISTINCT ON (goal_id) * FROM harness.goal_boards ORDER BY goal_id, created_at DESC) b JOIN goal_choreographies g ON g.id = b.goal_id
-         ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 200`,
+         ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 1000`,
       sql<Array<Goal & { undrawn: boolean }>>`SELECT ${goalOf(sql)}, (${undrawn(sql)}) AS undrawn FROM goal_choreographies g WHERE g.status <> 'archived'`,
     ]);
     const next = goals.filter((g) => g.undrawn);

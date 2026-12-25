@@ -1,0 +1,87 @@
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+vi.mock('../../src/core/geo.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/core/geo.js')>()), detectCountryFromRequest: vi.fn(async () => null) }));
+const { createApp } = await import('../../src/app.js');
+/** Rows the next query gets; null: the real client, which these tests never use. */
+const store = vi.hoisted(() => ({ rows: null as object[] | null }));
+vi.mock('../../src/db/index.js', async (original) => {
+  const real = await original<{ sql: (...a: unknown[]) => unknown }>();
+  return { ...real, sql: new Proxy(real.sql, { apply: (target, self, args) => (store.rows ? Promise.resolve(store.rows) : Reflect.apply(target, self, args)) }) };
+});
+const names = vi.hoisted(() => ({ now: null as object | null }));
+vi.mock('../../src/modules/footballers/footballers.names.js', async (original) => ({ ...(await original<object>()), currentFootballerNames: () => names.now, namesPending: () => false }));
+const { trialBodySchema, trialGame, trialToday, tryOn, answerTrial } = await import('../../src/modules/harness/harness.answer-trial.js');
+const { TRIAL_GAMES } = await import('../../src/modules/harness/harness.answer-trial.games.js');
+
+afterEach(() => { names.now = null; vi.restoreAllMocks(); });
+
+describe('the games an answer can be tried in', () => {
+  it('are each named once, and say how they are played', () => {
+    expect(new Set(TRIAL_GAMES.map((g) => g.id)).size).toBe(TRIAL_GAMES.length);
+    for (const g of TRIAL_GAMES) expect([g.id, /^[a-z0-9_-]{2,40}$/.test(g.id), g.name.length > 0, g.about.length > 20]).toEqual([g.id, true, true, true]);
+  });
+  it('are all the games where a player types an answer', () => {
+    expect(TRIAL_GAMES.map((g) => g.id).sort()).toEqual([
+      'card-detective', 'career-path', 'countdown', 'daily-tic-tac-toe', 'darts', 'last-answer', 'missing-xi', 'monday-show', 'name-chain', 'pass-chain', 'shared-player', 'sky-shot', 'squad-spin', 'tenable', 'tic-tac-toe', 'who-am-i',
+    ]);
+    expect(() => trialGame('chess')).toThrow(/No such game/);
+  });
+});
+
+it('a refusal says nothing while the names are loading, a yes stands', async () => {
+  const no = { judge: () => ({ verdict: 'refused' as const, means: null, note: '' }) };
+  expect((await tryOn({ people: true }, no, 'Vexor')).verdict).toBe('not_ready');
+  expect((await tryOn({ people: false }, no, 'Vexor')).verdict).toBe('refused');
+  expect((await tryOn({ people: true }, { judge: () => ({ verdict: 'accepted', means: null, note: '' }) }, 'Vexor')).verdict).toBe('accepted');
+  names.now = { holders: (text: string) => (text === 'Pell' ? ['p1'] : []), pending: () => false };
+  expect(await tryOn({ people: true }, no, 'Vexor')).toEqual({ verdict: 'refused', means: null, note: '' });
+  // Known, but not from this question: the reason is another one than an unknown name.
+  expect(await tryOn({ people: true }, no, 'Pell')).toMatchObject({ verdict: 'refused', known: true, note: expect.stringContaining('knows') });
+});
+
+it('says of a Sky Shot answer what the game says: the list, a verdict given earlier, then a slip', async () => {
+  const { skyShotContent } = await import('../../src/modules/sky-shot/sky-shot.service.js');
+  const { buildMatcher } = await import('../../src/modules/sky-shot/sky-shot.match.js');
+  const answers = [{ id: 'a1', name: { en: 'Mossford' }, tier: 1 }];
+  const day = (open: boolean) => ({ day: '2030-01-05', prompts: [{ id: 'pebbles', kind: 'club', question: { en: 'Name a pebble club' }, rule: '', open, answers }], matchers: [buildMatcher(answers, false)] });
+  const get = vi.spyOn(skyShotContent, 'get');
+  const say = async (open: boolean, typed: string, row?: object) => {
+    get.mockResolvedValue(new Map([['2030-01-05', day(open)]]) as never);
+    store.rows = row ? [{ unsure: false, tier: 2, answerId: null, ...row }] : [];
+    try { return (await (await trialGame('sky-shot').open('2030-01-05:0'))!.judge(typed)).verdict; } finally { store.rows = null; }
+  };
+  expect(await say(true, 'Mossford FC')).toBe('accepted');
+  expect(await say(true, 'Vale', { fits: true, name: 'Vale' })).toBe('accepted');
+  // Its list is full: a yes to another name does not count, one to a listed name does.
+  expect(await say(false, 'Vale', { fits: true, name: 'Vale' })).toBe('refused');
+  expect(await say(false, 'Mossies', { fits: true, name: 'Mossford' })).toBe('accepted');
+  expect(await say(true, 'Mosford')).toBe('accepted');
+  expect(await say(true, 'Mosford', { fits: false, name: 'Mosford' })).toBe('refused');
+  expect(await say(true, 'Vale')).toBe('refused');
+});
+
+it('shows the first answers only, and says so with the total', async () => {
+  names.now = {};
+  const game = TRIAL_GAMES.find((g) => g.id === 'countdown')!;
+  vi.spyOn(game, 'open').mockResolvedValue({ id: 'q', day: null, title: 'Moons', kind: 'many', ask: 'Moons', total: 90, answers: Array.from({ length: 90 }, (_, i) => `Moon ${i}`), judge: () => ({ verdict: 'accepted', means: 'Moon 1', note: '' }) });
+  const said = await answerTrial.try('countdown', { question: 'q', typed: 'Moon 1' });
+  expect(said).toMatchObject({ verdict: 'accepted', question: { total: 90 } });
+  expect(said.question.answers.length).toBe(60);
+  vi.spyOn(game, 'open').mockResolvedValue(null);
+  await expect(answerTrial.try('countdown', { question: 'q', typed: 'x' })).rejects.toThrow(/not there/);
+});
+
+it('takes a question and a text and nothing else, and a day is Georgia’s', () => {
+  expect(trialBodySchema.safeParse({ question: 'q', typed: ' ' }).success).toBe(false);
+  expect(trialBodySchema.safeParse({ question: 'q', typed: 'x', user: 'u' }).success).toBe(false);
+  expect(trialToday(new Date('2030-01-02T20:30:00Z'))).toBe('2030-01-03');
+});
+
+it('is closed to everybody but admins: these are the answers of days to come', async () => {
+  const app = createApp();
+  const base = '/api/v1/admin/harness';
+  for (const path of [`${base}/answer-checks/games`, `${base}/answer-checks/games/tenable/questions`, `${base}/answer-tester`]) expect([path, (await request(app).get(path)).status]).toEqual([path, 401]);
+  expect((await request(app).post(`${base}/answer-checks/games/tenable/try`).send({ question: 'q', typed: 'x' })).status).toBe(401);
+});

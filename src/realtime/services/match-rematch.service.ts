@@ -136,7 +136,9 @@ async function createOrJoinFriendlyRematchLobby(
   }
 
   let rematchLobbyId = await getWaitingRematchLobbyId(matchId);
-  if (rematchLobbyId && await wasKicked(rematchLobbyId, userId)) return null;
+  // Before the player's current room is given up. Someone still seated is let through, as when joining by code.
+  if (rematchLobbyId && await wasKicked(rematchLobbyId, userId)
+    && !(await lobbiesRepo.listMembersWithUser(rematchLobbyId)).some((member) => member.user_id === userId)) return null;
   const prepared = await userSessionGuardService.prepareForLobbyEntry(io, userId, {
     ...(rematchLobbyId ? { keepWaitingLobbyId: rematchLobbyId } : {}),
   });

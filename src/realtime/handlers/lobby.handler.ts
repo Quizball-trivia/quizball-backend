@@ -259,7 +259,9 @@ export function registerLobbyHandlers(io: QuizballServer, socket: QuizballSocket
       return;
     }
     try {
-      reply?.(await kickLobbyMember(io, socket, parsed.data));
+      // Awaited on its own: inside reply?.(...) it would not run at all for a client that asks for no answer.
+      const result = await kickLobbyMember(io, socket, parsed.data);
+      reply?.(result);
     } catch (error) {
       logger.error({ err: error, userId: socket.data.user?.id }, 'Error handling lobby:kick');
       reply?.({ ok: false, code: 'KICK_FAILED', message: 'Could not remove the player' });

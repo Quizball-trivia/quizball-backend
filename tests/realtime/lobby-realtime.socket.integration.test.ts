@@ -1187,6 +1187,28 @@ describe('lobby realtime socket integration', () => {
       expect(seated(own)).toEqual([GUEST]);
     });
 
+    it('removes the player for a client that asks for no answer too', async () => {
+      const { host, lobby } = await roomOfThree();
+      await host.trigger('lobby:kick', { userId: GUEST });
+      expect(seated(lobby.id)).toEqual([HOST, OTHER]);
+    });
+
+    it('a failed clean-up step does not stop the others: the unanswered invitation is still called off', async () => {
+      const { lobbyChallengeInvitationsRepo } = await import('../../src/modules/lobbies/lobby-challenge-invitations.repo.js');
+      const { host, lobby } = await roomOfThree();
+      const { lobbiesRepo } = await import('../../src/modules/lobbies/lobbies.repo.js');
+      const cancel = vi.mocked(lobbyChallengeInvitationsRepo.cancelPendingToLobby);
+      cancel.mockClear();
+      vi.mocked(lobbiesRepo.removeMemberAsHost).mockImplementationOnce(async () => {
+        store.members.set(lobby.id, listMembers(lobby.id).filter((member) => member.user_id !== GUEST));
+        // The mode check right after the removal is the step that fails.
+        vi.mocked(lobbiesRepo.listMembersWithUser).mockRejectedValueOnce(new Error('connection lost'));
+        return 'removed';
+      });
+      expect(await host.triggerWithAck('lobby:kick', { userId: GUEST })).toEqual({ ok: true });
+      expect(cancel).toHaveBeenCalledWith(lobby.id, GUEST);
+    });
+
     it('a removal that fails halfway bars only a player who really lost the seat', async () => {
       const { host, guest, code, lobby } = await roomOfThree();
       const { lobbiesRepo } = await import('../../src/modules/lobbies/lobbies.repo.js');

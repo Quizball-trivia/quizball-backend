@@ -66,21 +66,27 @@ export async function kickLobbyMember(io: QuizballServer, socket: QuizballSocket
     }
     logger.info({ lobbyId, hostId, targetId }, 'Lobby member removed by the host');
 
-    // Removed for good from here on: what follows only tells the screens, and must not turn into a failure.
-    try {
-      // Ahead of the session update, so the player's page knows why its room went away.
-      io.to(`user:${targetId}`).emit('lobby:kicked', { lobbyId });
-      await removeUserFromLobbySockets(io, lobbyId, targetId);
-      await syncFriendlyLobbyModeForMemberCountLocked(lobbyId);
-      // An invitation they never answered (they came in by link) would block the next one.
+    // Removed for good from here on: each step only tells the screens or tidies up, so none may turn this into a failure
+    // or keep the next one from running.
+    const step = async (name: string, work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (error) {
+        logger.warn({ err: error, lobbyId, targetId, step: name }, 'Lobby kick: clean-up step failed');
+      }
+    };
+    // Ahead of the session update, so the player's page knows why its room went away.
+    io.to(`user:${targetId}`).emit('lobby:kicked', { lobbyId });
+    await step('sockets', () => removeUserFromLobbySockets(io, lobbyId, targetId));
+    await step('mode', async () => { await syncFriendlyLobbyModeForMemberCountLocked(lobbyId); });
+    // An invitation they never answered (they came in by link) would block the next one.
+    await step('invitations', async () => {
       for (const invite of await lobbyChallengeInvitationsRepo.cancelPendingToLobby(lobbyId, targetId)) {
         io.to([`user:${targetId}`, `user:${invite.from_user_id}`]).emit('lobby:challenge_status', {
           invitationId: invite.id, status: 'canceled', toUserId: targetId, lobbyId,
         });
       }
-    } catch (error) {
-      logger.warn({ err: error, lobbyId, targetId }, 'Lobby kick: room clean-up failed');
-    }
+    });
     void emitLobbyStateSettled(io, lobbyId, { operation: 'lobby:kick' });
     void userSessionGuardService.emitState(io, targetId).catch((error: unknown) => {
       logger.warn({ err: error, lobbyId, targetId }, 'Lobby kick: session state not delivered');

@@ -8,7 +8,7 @@ import { isPersistentBot } from '../../modules/users/ai-classification.js';
 import { config } from '../../core/config.js';
 import { friendsRepo } from '../../modules/friends/friends.repo.js';
 import { acquireLock, releaseLock } from '../locks.js';
-import { clearKicked } from '../lobby-kicks.js';
+import { clearKicked, markKicked, wasKicked } from '../lobby-kicks.js';
 import { logger } from '../../core/logger.js';
 import {
   attachUserSocketsToLobby,
@@ -217,11 +217,16 @@ export async function challengeFriend(
         socket.emit('error', { code: 'GRID_UNAVAILABLE', message: 'Football Tic Tac Toe challenges are temporarily unavailable' });
         return;
       }
+      // Invited again by the host: an earlier removal from this room no longer counts. Lifted before the invitation is
+      // saved: one saved but never delivered would block the next.
+      const barred = await wasKicked(lobby.id, toUserId);
+      if (barred) await clearKicked(lobby.id, toUserId);
       const invite = await lobbyChallengeInvitationsRepo.create({
         lobbyId: lobby.id, fromUserId: userId, toUserId, expiresAt: new Date(Date.now() + CHALLENGE_INVITE_TTL_MS),
+      }).catch(async (error: unknown) => {
+        if (barred) await markKicked(lobby.id, toUserId).catch(() => undefined);
+        throw error;
       });
-      // Invited again by the host: an earlier removal from this room no longer counts.
-      await clearKicked(lobby.id, toUserId);
       notify(lobby.id, lobby.invite_code, lobby.game_mode ?? 'friendly_possession', invite);
     } finally {
       await releaseLock(key, lock.token);

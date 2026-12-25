@@ -575,9 +575,7 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
  */
 export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
-  // An initial and a surname typed as one ("TVarnik"); a club may be called so ("ACmilvan").
-  const split = given.normalize('NFKC').replace(/^\s*\p{Lu}(?=\p{Lu}\p{Ll}{3})/u, '$& ');
-  const input = split.length !== given.length && ofPeople(list, names) ? split : given;
+  const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
@@ -600,6 +598,19 @@ export function readName(list: NameList, given: string, names: FootballerNames |
   }
   const far = farOff(list, typed, names);
   return far === null ? read : { kind: 'one', index: far, how: 'typo' };
+}
+
+/**
+ * An initial and a surname typed as one ("TVarnik"), with a space between them. Not of a club ("ACmilvan"), nor when the
+ * capital is a finger on the wrong key ("DArnik"): what follows it is then no name as it stands.
+ */
+function initialApart(list: NameList, given: string, names: FootballerNames | null): string {
+  const joined = /^\s*(\p{Lu})(\p{Lu}\p{Ll}{3}.*)$/u.exec(given.normalize('NFKC'));
+  if (!joined || !ofPeople(list, names)) return given;
+  const apart = `${joined[1]} ${joined[2]}`;
+  if (readAsTyped(list, apart, names).kind !== 'unknown') return apart;
+  const rest = readAsTyped(list, joined[2], names);
+  return rest.kind === 'unknown' || ('how' in rest && rest.how === 'typo') ? given : apart;
 }
 
 const TITLE = /^(?:sir|сэр|сер|სერ|σερ|السير) /u;
@@ -657,14 +668,14 @@ function eachWordNear(names: FootballerNames, typed: string, form: string): bool
   });
 }
 
-/** A letter alone before a surname is of one of his names ("T. Varnik" of a Tomas Varnik, never "J. Varnik"); any will do while only his surname is known. */
+/** A letter alone before a surname is of one of his names ("T. Varnik" of a Tomas Varnik, never "J. Varnik"); any will do while no first name of his is known. */
 function hisInitial(names: FootballerNames | null, typed: string, form: string, entry: NameEntry): boolean {
   const letter = /^\p{L}(?= )/u.exec(typed)?.[0];
   if (!letter || form.split(' ').includes(letter)) return true;
   const script = scriptOf(typed);
   const known = names && script === 'latin' ? [...identity(names, typed, entry)].map((pid) => names.player?.(pid)?.name ?? '') : [];
   const words = [...entry.names, ...(entry.aliases ?? []), ...known].filter((name) => scriptOf(name) === script).map((name) => normalizeAnswer(name).split(' '));
-  return !words.some((name) => name.length > 1) || words.flat().some((word) => word[0] === letter || ALIKE.has(word[0] + letter));
+  return !words.some((name) => name.filter((word) => !emptyWord(word)).length > 1) || words.flat().some((word) => word[0] === letter || ALIKE.has(word[0] + letter));
 }
 
 /** `sameWords`: a slip only of a name of as many words. */

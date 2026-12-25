@@ -87,6 +87,10 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     for (const text of ['T. Varnik', 'T Varnik', 'TVarnik']) for (const list of [listed(['Varnik'], 'varnik'), listed(['Varnik'])]) expect(readName(list, text, NAMES), text).toMatchObject({ kind: 'one' });
     expect(readName(listed(['Varnik'], 'varnik'), 'J. Varnik', NAMES).kind).not.toBe('one');
     expect(readName(listed(['Unlistov']), 'J. Unlistov', NAMES)).toMatchObject({ kind: 'one' });
+    const junior = nameList([{ names: ['Unlistov'], aliases: ['Unlistov Junior'] }], { people: true });
+    expect(readName(junior, 'P. Unlistov', NAMES)).toMatchObject({ kind: 'one' });
+    // A finger on the wrong key is one in capitals too.
+    for (const text of ['darnik', 'DArnik', 'DARNIK']) expect(right(text, 'varnik'), text).toBe(true);
     // A club's capitals are no initial.
     expect(readName(nameList([{ names: ['AC Melvan'] }], { people: false }), 'ACmelven', NAMES)).toMatchObject({ kind: 'one' });
   });

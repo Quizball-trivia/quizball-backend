@@ -60,6 +60,15 @@ describe('each game', () => {
     expect(status({}).tone).toBe('quiet');
   });
 
+  it('says when the last one was made, and no number the page draws beside it', () => {
+    const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+    expect([0, 1, 5].map((d) => status({ made: 12, lastMadeAt: ago(d) }).says)).toEqual(['Last new one in the last 24 hours', 'Last new one yesterday', 'Last new one 5 days ago']);
+    const byHand = { makers: [maker({ run: 'person' })] };
+    expect([status({ ...byHand, lastMadeAt: ago(3) }).says, status(byHand).says]).toEqual(['Last made 3 days ago', 'Nothing made that we can see']);
+    expect(status({ makers: [maker({ state: 'off' })], daysLeft: 20, lastMadeAt: ago(1) }).says).toBe('Day Builder makes nothing for it; 20 days ready; last made yesterday');
+    expect([status({ daysLeft: 90 }).says, status({ state: 'retired', made: 3 }).says]).toEqual(['90 days ready, so there is nothing to add', 'Players cannot open this game any more, but the agents still make it: 3 days in 14 days']);
+  });
+
   it('counts what players had had before per game and language, and says so when it is a lot', () => {
     const on = (day: string, game: string, lang: string, players: number, shown: number, again: number) => ({ day, game, lang, players, shown, again });
     const all = repeatsOf([
@@ -143,7 +152,8 @@ describe('each game', () => {
 
   it('calls another AI a stand-in, not a newer version of the same one', () => {
     const line = MAKERS.find((m) => m.key === 'questions')!;
-    const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', model, used, status: 'active' }]]), () => false, null, now).steps[0]!;
+    const by = (m: string) => (m.startsWith('gpt') ? 'codex' : 'claude');
+    const step = (model: string, used: string | null) => makerView(line, [], new Map([[line.steps[0]!.agent, { slug: line.steps[0]!.agent, name: 'A', provider: by(model), model, used, usedProvider: used && by(used), status: 'active' }]]), () => false, null, now).steps[0]!;
     expect(step('claude-sonnet-5-6', 'claude-sonnet-5-5')).toMatchObject({ standIn: false, model: 'claude-sonnet-5-6' });
     expect(step('gpt-6.1-sol', 'claude-sonnet-5-6')).toMatchObject({ standIn: true, model: 'claude-sonnet-5-6' });
     expect(step('gpt-6.1-sol', null)).toMatchObject({ standIn: false, model: 'gpt-6.1-sol' });

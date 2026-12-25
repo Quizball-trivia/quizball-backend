@@ -54,7 +54,7 @@ describe('category selection follows the players\' markets', () => {
 
     const { categories } = await lobbiesService.selectRankedCategoriesForDraft({ count: 4, userIds: ['a', 'b'] });
 
-    expect(forPlayersMock).toHaveBeenCalledWith(['a', 'b']);
+    expect(forPlayersMock).toHaveBeenCalledWith(['a', 'b'], expect.any(Function));
     expect(categories.map((category) => category.id).sort()).toEqual(['all-1', 'all-2', 'all-3', 'ge-only']);
   });
 

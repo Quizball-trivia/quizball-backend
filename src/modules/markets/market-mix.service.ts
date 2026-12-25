@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
-import { EVEN, weightsFor, type MixLevel, type MixRow, type WeightOf } from './market-mix.logic.js';
+import { EVEN, OTHER_MARKET, weightsFor, type MixLevel, type MixRow, type WeightOf } from './market-mix.logic.js';
 import { playerMarkets } from './markets.service.js';
 
 // HQ changes reach every replica within this time.
@@ -70,8 +70,10 @@ export interface MatchMix {
   tag: WeightOf;
   /** One player's own levels, that player drawn at random: for an all-or-nothing rule that averages cannot decide. */
   oneCategory: WeightOf;
+  /** The categories some level is set for: every other one weighs 1. Empty: everything is as likely as without levels. */
+  leveled: readonly string[];
 }
-const EVEN_MIX: MatchMix = { category: EVEN, tag: EVEN, oneCategory: EVEN };
+const EVEN_MIX: MatchMix = { category: EVEN, tag: EVEN, oneCategory: EVEN, leveled: [] };
 
 async function mixFor(game: string, userIds: string[]): Promise<MatchMix> {
   const rows = await rowsOf(game);
@@ -79,7 +81,29 @@ async function mixFor(game: string, userIds: string[]): Promise<MatchMix> {
   const players = await playerMarkets([...new Set(userIds)]);
   if (players.length === 0) return EVEN_MIX;
   const one = players[randomInt(0, players.length)];
-  return { category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players), oneCategory: weightsFor(rows, 'category', [one]) };
+  return {
+    category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players), oneCategory: weightsFor(rows, 'category', [one]),
+    leveled: [...new Set(rows.filter((r) => r.scope === 'category' && players.some((p) => (p ?? OTHER_MARKET) === r.market)).map((r) => r.key))],
+  };
+}
+
+/** Never fails and never waits long: a match is worth more than its mix. */
+async function inTime<T>(game: string, work: Promise<T>, even: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn({ game }, 'Market mix took too long: this match is dealt evenly');
+      resolve(even);
+    }, WAIT_MS);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } catch (error) {
+    logger.warn({ err: error, game }, "Market mix unavailable for these players: this match is dealt evenly");
+    return even;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const marketMixService = {
@@ -98,21 +122,11 @@ export const marketMixService = {
    * as likely as before.
    */
   async forMatch(game: string, userIds: string[]): Promise<MatchMix> {
-    if (userIds.length === 0) return EVEN_MIX;
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<MatchMix>((resolve) => {
-      timer = setTimeout(() => {
-        logger.warn({ game }, 'Market mix took too long: this match is dealt evenly');
-        resolve(EVEN_MIX);
-      }, WAIT_MS);
-    });
-    try {
-      return await Promise.race([mixFor(game, userIds), late]);
-    } catch (error) {
-      logger.warn({ err: error, game }, "Market mix unavailable for these players: this match is dealt evenly");
-      return EVEN_MIX;
-    } finally {
-      clearTimeout(timer);
-    }
+    return userIds.length === 0 ? EVEN_MIX : inTime(game, mixFor(game, userIds), EVEN_MIX);
+  },
+
+  /** As forMatch, for a caller that has already looked up its players' markets: it reads nothing about them. */
+  async forMarkets(game: string, players: ReadonlyArray<string | null>): Promise<WeightOf> {
+    return players.length === 0 ? EVEN : inTime(game, (async () => weightsFor(await rowsOf(game), 'category', players))(), EVEN);
   },
 };

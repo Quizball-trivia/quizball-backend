@@ -121,11 +121,12 @@ export interface StatusInput {
   repeats?: Repeats | null;
 }
 
-const agoText = (at: string | null, now: Date): string => {
-  if (!at) return 'nothing made that we can see';
+const ago = (at: string, now: Date): string => {
   const days = Math.floor((now.getTime() - Date.parse(at)) / DAY_MS);
-  return days < 1 ? 'last made in the last 24 hours' : days === 1 ? 'last made yesterday' : `last made ${days} days ago`;
+  return days < 1 ? 'in the last 24 hours' : days === 1 ? 'yesterday' : `${days} days ago`;
 };
+const lastMade = (at: string | null, now: Date): string => (at ? `Last made ${ago(at, now)}` : 'Nothing made that we can see');
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const count = (n: number, [one, more]: [string, string]) => `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`;
 
 /** Pure: how a game's line is doing, the worst thing first. */
@@ -147,10 +148,10 @@ export function lineStatus({ state, makers, daysLeft, made, lastMadeAt, unit, no
   if (byHand && daysLeft !== null && daysLeft < SHORT_DAYS.hand) return { tone: 'short', label: 'Runs out soon', says: `${count(daysLeft, ['day', 'days'])} left, and only a person can add more` };
   if (repeats && tooMany(repeats)) return { tone: 'short', label: 'Repeats in matches', says: repeatsSay(repeats) };
   if (running.length || makers.some((m) => m.doing)) return { tone: 'working', label: 'Working now', says: running.length ? [...new Set(running.map((s) => `${s.agentName}: ${s.name.toLowerCase()}`))].join('. ') : makers.find((m) => m.doing)!.doing! };
-  if (byHand) return { tone: 'hand', label: 'By hand', says: `Nothing runs by itself; ${agoText(lastMadeAt, now)}` };
+  if (byHand) return { tone: 'hand', label: 'By hand', says: lastMade(lastMadeAt, now) };
   const left = daysLeft === null ? '' : `${count(daysLeft, ['day', 'days'])} ready`;
-  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, agoText(lastMadeAt, now)].filter(Boolean).join('; ') };
-  if (made > 0) return { tone: 'ok', label: 'Works', says: `${count(made, unit)} in 14 days; ${agoText(lastMadeAt, now)}` };
+  if (machines.every((m) => m.state === 'off')) return { tone: 'off', label: 'Switched off', says: [`${machines.map((m) => m.name).join(' and ')} ${machines.length > 1 ? 'make' : 'makes'} nothing for it`, left, lower(lastMade(lastMadeAt, now))].filter(Boolean).join('; ') };
+  if (made > 0) return { tone: 'ok', label: 'Works', says: lastMadeAt ? `Last new one ${ago(lastMadeAt, now)}` : `${count(made, unit)} in 14 days` };
   if (daysLeft !== null && daysLeft >= FULL_DAYS) return { tone: 'ok', label: 'Full', says: `${left}, so there is nothing to add` };
   return { tone: 'quiet', label: 'Nothing new', says: `No new ${unit[1]} in 14 days${daysLeft !== null ? `, ${count(daysLeft, ['day', 'days'])} are ready` : ''}` };
 }

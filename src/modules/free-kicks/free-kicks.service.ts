@@ -26,6 +26,7 @@ import { BASE_ANSWER_MS, answerTimeMsForQuestion, questionWindowMs } from './fre
 import type { DealtQuestionSnapshot, FreeKicksRoundRow } from './free-kicks.types.js';
 import { AppError, BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { marketMixService } from '../markets/index.js';
 import { createLiveStats, type LiveStats } from '../synthetic-bots/live-stats.js';
 import { assertRosterBotMayStartInTx } from '../synthetic-bots/roster.js';
 import type { I18nField } from '../../db/types.js';
@@ -282,15 +283,22 @@ async function resolveExpiredQuestionForUser(userId: string): Promise<void> {
   });
 }
 
+type Levels = ReadonlyArray<readonly [categoryId: string, weight: number]>;
+/** What HQ set for the player's country; never fails. Asked for before the round is locked (it needs a connection of its own), waited for only when a question is dealt: an answer's time must not run out meanwhile. */
+async function levelsFor(userId: string): Promise<Levels> {
+  const mix = await marketMixService.forMatch('free_kicks', [userId]);
+  return mix.leveled.map((id) => [id, mix.category(id)] as const);
+}
+
 /**
  * Deal a question into a deciding round (row already locked by the caller).
  * Used by the deal endpoint and, since 2026-09-06, inside start / next-attack /
  * correct-answer so the client never has to chain a second request: the
  * question arrives in the same response as the transition that earned it.
  */
-async function dealQuestionIntoRound(tx: TransactionSql, row: FreeKicksRoundRow): Promise<FreeKicksRoundRow> {
+async function dealQuestionIntoRound(tx: TransactionSql, row: FreeKicksRoundRow, levels: Promise<Levels>): Promise<FreeKicksRoundRow> {
   const recent = await freeKicksRepo.getRecentQuestionIds(row.user_id);
-  const candidates = await freeKicksRepo.pickQuestionCandidates(recent);
+  const candidates = await freeKicksRepo.pickQuestionCandidates(recent, await levels);
   let picked: { id: string; prompt: I18nField; options: McqOptionShape[] } | null = null;
   for (const candidate of candidates) {
     const options = parseMcqOptions(candidate.payload);
@@ -337,10 +345,10 @@ async function dealQuestionIntoRound(tx: TransactionSql, row: FreeKicksRoundRow)
 }
 
 /** A deciding round that may still open zones gets its next question at once. */
-async function autoDeal(tx: TransactionSql, row: FreeKicksRoundRow): Promise<FreeKicksRoundRow> {
+async function autoDeal(tx: TransactionSql, row: FreeKicksRoundRow, levels: Promise<Levels>): Promise<FreeKicksRoundRow> {
   if (row.phase !== 'deciding' || row.answer_locked || row.open_count >= MAX_OPEN) return row;
   try {
-    return await dealQuestionIntoRound(tx, row);
+    return await dealQuestionIntoRound(tx, row, levels);
   } catch (error) {
     // No eligible question is a content problem, not the player's: keep the earned
     // state (deciding, zones open) so they can shoot instead of losing the answer.
@@ -382,6 +390,7 @@ export const freeKicksService = {
       );
     }
 
+    const levels = levelsFor(userId);
     return sql.begin(async (tx) => {
       const existing = await freeKicksRepo.getActiveRoundForUpdate(tx, userId);
       if (existing) {
@@ -427,7 +436,7 @@ export const freeKicksService = {
         potAfter: stakeCoins,
       });
 
-      return toPublicState(await autoDeal(tx, round));
+      return toPublicState(await autoDeal(tx, round, levels));
     });
   },
 
@@ -440,6 +449,7 @@ export const freeKicksService = {
 
   async dealQuestion(userId: string, expectedVersion: number): Promise<FreeKicksPublicState> {
     await resolveExpiredQuestionForUser(userId);
+    const levels = levelsFor(userId);
     return sql.begin(async (tx) => {
       const row = await freeKicksRepo.getActiveRoundForUpdate(tx, userId);
       if (!row) throw new NotFoundError('No active round');
@@ -447,7 +457,7 @@ export const freeKicksService = {
       if (row.phase !== 'deciding') throw new ConflictError('Cannot deal a question now');
       if (row.answer_locked) throw new ConflictError('Answering is locked this attack');
       if (row.open_count >= MAX_OPEN) throw new ConflictError('All zones already open');
-      return toPublicState(await dealQuestionIntoRound(tx, row));
+      return toPublicState(await dealQuestionIntoRound(tx, row, levels));
     });
   },
 
@@ -459,6 +469,7 @@ export const freeKicksService = {
     correct_option_id: string;
     state: FreeKicksPublicState;
   }> {
+    const levels = levelsFor(userId);
     return sql.begin(async (tx) => {
       const row = await freeKicksRepo.getActiveRoundForUpdate(tx, userId);
       if (!row) throw new NotFoundError('No active round');
@@ -504,7 +515,7 @@ export const freeKicksService = {
       return {
         outcome: late ? 'late' : correct ? 'correct' : 'wrong',
         correct_option_id: correctOption,
-        state: toPublicState(await autoDeal(tx, updated)),
+        state: toPublicState(await autoDeal(tx, updated, levels)),
       };
     });
   },
@@ -603,6 +614,7 @@ export const freeKicksService = {
     userId: string,
     input: { expectedVersion: number; clientNonce: string | null }
   ): Promise<FreeKicksPublicState> {
+    const levels = levelsFor(userId);
     return sql.begin(async (tx) => {
       const row = await freeKicksRepo.getActiveRoundForUpdate(tx, userId);
       if (!row) throw new NotFoundError('No active round');
@@ -633,7 +645,7 @@ export const freeKicksService = {
         potAfter: row.pot_coins,
       });
 
-      return toPublicState(await autoDeal(tx, updated));
+      return toPublicState(await autoDeal(tx, updated, levels));
     });
   },
 

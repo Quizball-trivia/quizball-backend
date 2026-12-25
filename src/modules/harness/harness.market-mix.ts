@@ -8,11 +8,98 @@ import { MIX_LEVELS, MIX_WEIGHTS, OTHER_MARKET, chancesOf, marketMixRepo, market
 import { ZONE_DRAFT_POOL } from '../room/games/zone-match/zone-match.engine.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { alwaysOffered, MERGED_PARTS } from '../room/games/zone-match/zone-match.room.js';
+import { dailyChallengesService } from '../daily-challenges/daily-challenges.service.js';
+import { lobbiesService } from '../lobbies/lobbies.service.js';
 import { harnessRepo } from './harness.repo.js';
 
-// HQ: what each country is shown more or less of in Kick Off, and what that does to a match before anybody plays it.
+// HQ: what each country is shown more or less of, and for Kick Off what that does to a match before anybody plays it.
 
 const GAME = 'zone_match';
+
+/** A category as one game has it. `only`: nobody outside its home market is offered it. */
+export interface SteeredCategory { id: string; name: string; home: string | null; only: boolean; questions: number; worldCup: 'card' | 'part' | null }
+interface Steered {
+  /** Its name in market_mix. */
+  mix: string;
+  /** As a sentence names it. */
+  said: string;
+  categories: () => Promise<SteeredCategory[]>;
+}
+
+interface BankRow { id: string; name: string; market: string | null; market_only: boolean; is_active: boolean; featured: boolean; types: Record<string, number> }
+const bankCache = ttlCache<string, BankRow[]>(300_000);
+/** Every category of the question bank with how many playable questions of each type it has. */
+const bank = () => bankCache.get('all', async () => [...await sql<BankRow[]>`
+  SELECT c.id, trim(coalesce(c.name ->> 'en', c.slug)) AS name, c.market, c.market_only, c.is_active, EXISTS (SELECT 1 FROM featured_categories f WHERE f.category_id = c.id) AS featured, q.types
+    FROM categories c
+    JOIN (SELECT category_id, jsonb_object_agg(type, n) AS types
+            FROM (SELECT category_id, type, count(*)::int AS n FROM questions WHERE status = 'published' AND visibility = 'public' AND ranked_eligible GROUP BY 1, 2) t
+           GROUP BY 1) q ON q.category_id = c.id`]);
+/** Pure: the bank as one game draws from it: `count` says how many questions of a category it can ask; none: the game does not have it. */
+export function drawnFrom(rows: readonly BankRow[], count: (row: BankRow) => number): SteeredCategory[] {
+  return rows.flatMap((r) => {
+    const questions = count(r);
+    return questions > 0 ? [{ id: r.id, name: r.name, home: r.market, only: r.market_only, questions, worldCup: null }] : [];
+  });
+}
+const some = (row: BankRow, types: readonly string[]) => types.reduce((n, type) => n + (row.types[type] ?? 0), 0);
+
+async function kickOffCategories(): Promise<SteeredCategory[]> {
+  const [catalog, homes] = await Promise.all([zoneCategoryCatalog.get(), harnessRepo.categoryMarkets()]);
+  const home = new Map(homes.map((h) => [h.category_id, h.market]));
+  return catalog.categories.map((c) => ({
+    id: c.id, name: (c.name.en ?? c.id).trim(), home: home.get(c.id) ?? null, only: false, questions: c.questions,
+    worldCup: c.id === catalog.merged?.into ? ('card' as const) : catalog.merged?.ids.includes(c.id) ? ('part' as const) : null,
+  }));
+}
+
+/** The games a country's levels work in, by their key in HQ. The three old quiz games share one set of levels. */
+export const STEERED: Readonly<Record<string, Steered>> = {
+  'zone-match': { mix: GAME, said: 'Kick Off', categories: kickOffCategories },
+  quiz: {
+    mix: 'quiz', said: 'the old Kickoff, Friendly and Party Quiz',
+    categories: async () => {
+      const [rows, offered] = await Promise.all([bank(), lobbiesService.listOfferedCategoryIds()]);
+      const ids = new Set(offered);
+      return drawnFrom(rows, (r) => (ids.has(r.id) ? some(r, ['mcq_single', 'put_in_order', 'clue_chain']) : 0));
+    },
+  },
+  'free-kicks': { mix: 'free_kicks', said: 'Free Kicks', categories: async () => drawnFrom(await bank(), (r) => some(r, ['mcq_single'])) },
+  'daily-challenges': {
+    mix: 'daily_challenges', said: 'the daily challenges',
+    categories: async () => {
+      const [rows, drawn] = await Promise.all([bank(), dailyChallengesService.drawnQuestionTypes()]);
+      return drawnFrom(rows, (r) => (!r.is_active || r.market_only || r.featured ? 0
+        : some(r, [...new Set(drawn.filter((d) => d.categoryIds.length === 0 || d.categoryIds.includes(r.id)).map((d) => d.type))])));
+    },
+  },
+};
+
+export const EVERYWHERE_ELSE = 'Everywhere else';
+/** The market's name, 'other' included; null when there is no such market. */
+export async function marketName(code: string): Promise<string | null> {
+  return code === OTHER_MARKET ? EVERYWHERE_ELSE : ((await marketsService.list()).find((m) => m.code === code)?.name ?? null);
+}
+
+/** Sets one level for some categories of a game in one country. Only for people on the team. */
+export async function setLevels(at: { market: string; game: string; keys: string[]; level: MixLevel; field?: string }, userId: string | null | undefined): Promise<void> {
+  const me = await hqService.actingMember(userId);
+  if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError('Only active team members can change what a country sees.');
+  const steered = STEERED[at.game];
+  if (!steered) throw new ValidationError('What this game shows cannot be set per country', { field: 'game' });
+  const [market, categories] = await Promise.all([marketName(at.market), steered.categories()]);
+  if (!market) throw new ValidationError('Unknown market', { field: 'market' });
+  const names = new Map(categories.map((c) => [c.id, c.name]));
+  const keys = [...new Set(at.keys)];
+  // A category the game has lost since can still be set back to normal.
+  if (at.level !== 'normal' && keys.some((id) => !names.has(id)))
+    throw new ValidationError(at.game === 'zone-match' ? 'Kick Off does not have that category' : 'This game does not have that category', { field: at.field ?? 'keys' });
+  await marketMixRepo.set({ market: at.market, game: steered.mix, scope: 'category', keys, level: at.level, by: me.name });
+  marketMixService.forget();
+  const what = keys.length === 1 ? (names.get(keys[0]) ?? 'a category') : `${keys.length} categories`;
+  const said = { never: 'never', less: 'less often', normal: 'as often as anywhere', more: 'more often', most: 'much more often' }[at.level];
+  await harnessRepo.note('steering', `${me.name} set ${steered.said} for ${market}: ${what} ${said}`).catch(() => undefined);
+}
 
 export const setMarketMixBodySchema = z.object({
   market: z.string().regex(/^[a-z]{2,8}$/),
@@ -67,24 +154,20 @@ export function chancesFor(categories: ReadonlyArray<Pick<MarketMixView['categor
 
 export const marketMix = {
   async view(): Promise<MarketMixView> {
-    const [catalog, definitions, rows, homes, players] = await Promise.all([
-      zoneCategoryCatalog.get(), marketsService.list(), marketMixRepo.list(GAME), harnessRepo.categoryMarkets(),
+    const [all, definitions, rows, players] = await Promise.all([
+      kickOffCategories(), marketsService.list(), marketMixRepo.list(GAME),
       playersByCountry().catch((err: unknown) => {
         countFailedAt = Date.now();
         logger.warn({ err }, 'Players per country could not be counted; shown as 0 for a while');
         return new Map<string, number>();
       }),
     ]);
-    const home = new Map(homes.map((h) => [h.category_id, h.market]));
-    const categories = catalog.categories.map((c) => ({
-      id: c.id, name: (c.name.en ?? c.id).trim(), home: home.get(c.id) ?? null, questions: c.questions,
-      worldCup: c.id === catalog.merged?.into ? ('card' as const) : catalog.merged?.ids.includes(c.id) ? ('part' as const) : null,
-    }));
+    const categories = all.map(({ id, name, home, questions, worldCup }) => ({ id, name, home, questions, worldCup }));
     const named = new Set(definitions.flatMap((m) => m.countries));
     const markets = [
       ...definitions.map((m) => ({ code: m.code, name: m.name, countries: m.countries, players: m.countries.reduce((n, c) => n + (players.get(c) ?? 0), 0) })),
     ].sort((a, b) => b.players - a.players || a.name.localeCompare(b.name));
-    markets.push({ code: OTHER_MARKET, name: 'Everywhere else', countries: [], players: [...players].reduce((n, [c, count]) => n + (named.has(c) ? 0 : count), 0) });
+    markets.push({ code: OTHER_MARKET, name: EVERYWHERE_ELSE, countries: [], players: [...players].reduce((n, [c, count]) => n + (named.has(c) ? 0 : count), 0) });
     return {
       at: new Date().toISOString(),
       markets,
@@ -97,20 +180,7 @@ export const marketMix = {
   },
 
   async set(body: SetMarketMixBody, userId: string | null | undefined): Promise<MarketMixView> {
-    const me = await hqService.actingMember(userId);
-    if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError('Only active team members can change what a country sees.');
-    const [definitions, catalog] = await Promise.all([marketsService.list(), zoneCategoryCatalog.get()]);
-    const market = body.market === OTHER_MARKET ? 'Everywhere else' : definitions.find((m) => m.code === body.market)?.name;
-    if (!market) throw new ValidationError('Unknown market', { field: 'market' });
-    const names = new Map(catalog.categories.map((c) => [c.id, (c.name.en ?? c.id).trim()]));
-    const keys = [...new Set(body.categoryIds)];
-    // A category Kick Off has lost since can still be set back to normal.
-    if (body.level !== 'normal' && keys.some((id) => !names.has(id))) throw new ValidationError('Kick Off does not have that category', { field: 'categoryIds' });
-    await marketMixRepo.set({ market: body.market, game: GAME, scope: 'category', keys, level: body.level, by: me.name });
-    marketMixService.forget();
-    const what = keys.length === 1 ? (names.get(keys[0]) ?? 'a category') : `${keys.length} categories`;
-    const said = { never: 'never', less: 'less often', normal: 'as often as anywhere', more: 'more often', most: 'much more often' }[body.level];
-    await harnessRepo.note('steering', `${me.name} set Kick Off for ${market}: ${what} ${said}`).catch(() => undefined);
+    await setLevels({ market: body.market, game: 'zone-match', keys: body.categoryIds, level: body.level, field: 'categoryIds' }, userId);
     return this.view();
   },
 };

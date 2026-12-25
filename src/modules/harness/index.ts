@@ -8,8 +8,12 @@ export { footballClubParamSchema, footballCopySchema, footballPeopleQuerySchema 
 export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './harness.marks.js';
 export { setMarketMixBodySchema } from './harness.market-mix.js';
 export { tryAnswerBodySchema } from './harness.try-answer.js';
+export { madeQuerySchema } from './harness.made.js';
+export { transfersQuerySchema, transfersReportSchema } from './harness.transfers.js';
 export { trialBodySchema, trialGameParamSchema, trialQuestionsQuerySchema } from './harness.answer-trial.js';
 export { decideFindBodySchema, findParamSchema, findsQuerySchema } from './harness.answer-tester.js';
 export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refusedReportSchema } from './harness.refused.js';
 export { startMakerSwitches } from './harness.maker-switches.js';
 export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
+export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';
+export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';

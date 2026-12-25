@@ -118,6 +118,19 @@ describe('the settings of a match', () => {
     expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(0);
   });
 
+  it('says which categories have a level for these players', async () => {
+    list.mockResolvedValue([row('ar', 'pampas', 'more'), row('ge', 'hills', 'never'), row('ar', 'coins', 'less', 'tag')]);
+    expect((await marketMixService.forMatch('free_kicks', ['a'])).leveled).toEqual(['pampas']);
+  });
+
+  it('takes markets that were looked up already, without asking about the players again', async () => {
+    list.mockResolvedValue([row('ar', 'pampas', 'more')]);
+    const weightOf = await marketMixService.forMarkets('quiz', ['ar', null]);
+    expect([weightOf('pampas'), weightOf('islands')]).toEqual([2, 1]);
+    expect((await marketMixService.forMarkets('quiz', []))('pampas')).toBe(1);
+    expect(playerMarkets).not.toHaveBeenCalled();
+  });
+
   it('lets one player decide what an average cannot', async () => {
     list.mockResolvedValue([row('ar', 'cup', 'less')]);
     playerMarkets.mockResolvedValue(['ar', 'tr']);

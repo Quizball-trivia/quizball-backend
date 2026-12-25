@@ -7,6 +7,7 @@ import {
   agentSlugParamSchema,
   footballClubParamSchema,
   footballPeopleQuerySchema,
+  madeQuerySchema,
   makerParamSchema,
   switchMakerBodySchema,
   decideRefusedBodySchema,
@@ -15,6 +16,7 @@ import {
   findsQuerySchema,
   refusedParamSchema,
   refusedQuerySchema,
+  transfersQuerySchema,
   tryAnswerBodySchema,
   trialBodySchema,
   trialGameParamSchema,
@@ -43,6 +45,11 @@ import {
   categoryParamSchema,
   createRequestBodySchema,
   contentDayParamSchema,
+  countryDaysQuerySchema,
+  countryGameParamSchema,
+  countryOrderParamSchema,
+  countryParamSchema,
+  createCountryOrderBodySchema,
   contentMapQuerySchema,
   gameItemsParamSchema,
   gameItemsQuerySchema,
@@ -54,6 +61,7 @@ import {
   marksQuerySchema,
   setMarkBodySchema,
   setMarketMixBodySchema,
+  setCountryLevelsBodySchema,
   settleMarkBodySchema,
   setPolicyBodySchema,
   seatParamSchema,
@@ -79,6 +87,7 @@ router.post('/games/changes/:id/cancel', validate({ params: idParamSchema }), ha
 router.get('/content/map', validate({ query: contentMapQuerySchema }), harnessController.contentMap);
 router.get('/content/flow', harnessController.contentFlow);
 router.get('/content/games', harnessController.gameLines);
+router.get('/content/made', validate({ query: madeQuerySchema }), harnessController.made);
 router.get('/content/games/:game', validate({ params: dayGameParamSchema }), harnessController.gameLine);
 router.get('/content/games/:game/:shelf', validate({ params: gameItemsParamSchema, query: gameItemsQuerySchema }), harnessController.gameItems);
 router.get('/answer-checks', harnessController.answerChecks);
@@ -89,6 +98,7 @@ router.post('/answer-checks/games/:game/try', validate({ params: trialGameParamS
 router.get('/answer-tester', harnessController.answerTester);
 router.get('/answer-tester/finds', validate({ query: findsQuerySchema }), harnessController.answerFinds);
 router.post('/answer-tester/finds/:id', validate({ params: findParamSchema, body: decideFindBodySchema }), harnessController.decideFind);
+router.get('/transfers', validate({ query: transfersQuerySchema }), harnessController.transfers);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);
@@ -100,9 +110,17 @@ router.get('/content/marks', validate({ query: marksQuerySchema }), harnessContr
 router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body: settleMarkBodySchema }), harnessController.settleMark);
 router.get('/market-mix', harnessController.marketMix);
 router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
+router.get('/countries', validate({ query: countryDaysQuerySchema }), harnessController.countries);
+router.get('/countries/:market', validate({ params: countryParamSchema, query: countryDaysQuerySchema }), harnessController.country);
+router.get('/countries/:market/games/:game', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema }), harnessController.countryGame);
+router.put('/countries/:market/games/:game/levels', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema, body: setCountryLevelsBodySchema }), harnessController.setCountryLevels);
+router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);
+router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);
+router.get('/agents/work', harnessController.agentsWork);
+router.get('/agents/:slug/work', validate({ params: agentSlugParamSchema }), harnessController.agentLatest);
 router.put('/agents/:slug/on', validate({ params: agentSlugParamSchema, body: switchMakerBodySchema }), harnessController.switchAgent);
 router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
 router.get('/days', harnessController.days);

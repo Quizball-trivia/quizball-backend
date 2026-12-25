@@ -46,6 +46,17 @@ export const AUCTION2_MATCH_GOALS = { base: 1.25, cap: 3.2 } as const;
 export const AUCTION2_LOT_RESULT_MS = { sold: 2_000, assigned: 2_000, unsold: 2_600 } as const;
 
 /**
+ * How often the last manager who needs a line gets a star for the minimum price when one is drawn for him (owner
+ * 2026-12-25: it may happen, but rarely). Drawn blind it came to about one a match.
+ */
+export const AUCTION2_LAST_BUYER_STAR_CHANCE = 0.2;
+/**
+ * Once a line has no more than one slot a seat to fill, how often a plain card drawn for it gives way to a star still
+ * in the deck, so a match shows as many stars as before and the table bids for them.
+ */
+export const AUCTION2_LATE_STAR_CHANCE = 0.3;
+
+/**
  * The silent auction (owner 2026-12-25): two lots a match, never of the same line, on which every manager writes one number, unseen by the
  * others; all are shown at once and the highest takes the player for what he wrote.
  */

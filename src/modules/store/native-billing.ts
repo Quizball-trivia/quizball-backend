@@ -23,7 +23,7 @@ const start = z
   .object({
     platform: platformSchema,
     slug: z.string().min(1).max(120),
-    choice: z.string().min(1).max(120).optional(),
+    choice: z.string().min(1).max(160).optional(),
     quoteHash: z.string().min(1).max(128).optional(),
   })
   .strict();

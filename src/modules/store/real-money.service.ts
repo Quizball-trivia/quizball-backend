@@ -35,7 +35,11 @@ import {
   type RealMoneyQuote,
   buildAuctionPackQuote,
   isAuctionPackRow,
+  buildFanKitQuote,
+  claimKeyFor,
+  isFanKitRow,
 } from './real-money.js';
+import { fanKitOfUserInTx, fanKitStockInTx, picksOf, type FanKit, type FanKitStock } from './fan-kit.js';
 import { cardMayPayReduced, priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
@@ -287,8 +291,8 @@ export interface RealMoneyOffer {
   /** Bundles: everything inside at today's store prices, and that many coins at the reference pack's rate in this tier. */
   storeValue: number | null;
   storeValueCents: number | null;
-  /** Once-only bundles: 'account' (Starter Kit) or 'season' (Season Set); `claimed` once paid, refunded or not. */
-  limit: 'account' | 'season' | null;
+  /** Once-only bundles: 'account' (Starter Kit), 'season' (Season Set) or 'club' (Fan Kit); `claimed` once paid, refunded or not. */
+  limit: 'account' | 'season' | 'club' | null;
   claimed: boolean;
   /** The once-only purchase that used the claim was refunded in full (a refunded Season Pass is no longer held). */
   claimRefunded: boolean;
@@ -299,6 +303,11 @@ export interface RealMoneyOffer {
    * when a line is not in the standalone catalogue (the Season Set's ball is sold only inside it). Null for coin packs.
    */
   contents: RealMoneyOfferLine[] | null;
+  /**
+   * The Fan Kit as this buyer gets it: its shirts and their versions. A choice's slug joins the picked version of every
+   * shirt that has several with '+', in this order. Absent for every other product.
+   */
+  fanKit?: Omit<FanKit, 'claim' | 'slots'> & { slots: Array<Omit<FanKit['slots'][number], 'options'> & { options: Array<FanKit['slots'][number]['options'][number] & { owned: boolean }> }> };
 }
 
 export interface RealMoneyOfferLine {
@@ -330,6 +339,10 @@ async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, opti
     ...options.map((slug) => ({ slug, line: 'option' as const })),
   ];
   const rows = new Map((await storeRepo.getProductsBySlugsInTx(tx, lines.map((entry) => entry.slug))).map((row) => [row.slug, row]));
+  return offerLines(lines, rows);
+}
+
+function offerLines(lines: Array<{ slug: string; line: 'fixed' | 'option' }>, rows: ReadonlyMap<string, StoreProductRow>): RealMoneyOfferLine[] {
   return lines.flatMap(({ slug, line }) => {
     const row = rows.get(slug);
     if (!row) return [];
@@ -346,6 +359,55 @@ async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, opti
       rarity: itemMetaOf(meta).rarity,
     }];
   });
+}
+
+/**
+ * The Fan Kit's offer for one buyer: a quote per pick on sale, the one that gives most new shirts first (so the version
+ * the buyer doesn't own is what they see), and every version of every shirt as a line.
+ */
+function fanKitOffer(product: StoreProductRow, tier: PriceTier, stock: FanKitStock, claims: ReadonlyMap<string, boolean>, reference: RealMoneyQuote | null): RealMoneyOffer {
+  const { kit, owned, shirts } = stock;
+  const picks = picksOf(kit);
+  const quotes = (picks.length > 0 ? picks : [null])
+    .flatMap((pick) => {
+      try {
+        return [{ slug: pick, quote: buildFanKitQuote(product, tier, stock, pick) }];
+      } catch (error) {
+        if (error instanceof AppError && error.code === ErrorCode.ITEM_UNAVAILABLE) return [];
+        throw error;
+      }
+    })
+    .map((entry, index) => ({ ...entry, index }))
+    .sort((a, b) => b.quote.items.length - a.quote.items.length || a.index - b.index);
+  const best = quotes[0];
+  if (!best) throw new AppError('No version on sale', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
+  const extras = [stock.celebration, stock.cardAnimation].filter((row): row is StoreProductRow => row !== null);
+  const rows = new Map([...shirts, ...extras.map((row) => [row.slug, row] as const)]);
+  const lines = [
+    ...kit.slots.flatMap((slot) => slot.options.map((option) => ({ slug: option.slug, line: slot.options.length > 1 ? 'option' as const : 'fixed' as const }))),
+    ...extras.map((row) => ({ slug: row.slug, line: 'fixed' as const })),
+  ];
+  // Only what the buyer gets: a shirt they already own adds nothing.
+  const storeValue = best.quote.totalCoins + best.quote.items.reduce((sum, item) => sum + rows.get(item.slug)!.price_cents, 0);
+  return {
+    slug: product.slug,
+    quote: best.quote,
+    quoteHash: quoteHash(best.quote),
+    standardPriceCents: tierPriceCents(product, 'standard'),
+    storeValue,
+    storeValueCents: reference ? Math.round((storeValue * reference.priceCents) / reference.coins) : null,
+    limit: limitOf(product),
+    claimed: claims.has(kit.claim),
+    claimRefunded: claims.get(kit.claim) === true,
+    choices: picks.length > 0 ? quotes.map(({ slug, quote }) => ({ slug: slug!, quote, quoteHash: quoteHash(quote) })) : null,
+    contents: offerLines(lines, rows),
+    fanKit: {
+      kind: kit.kind,
+      club: kit.club,
+      country: kit.country,
+      slots: kit.slots.map((slot) => ({ ...slot, options: slot.options.map((option) => ({ ...option, owned: owned.has(shirts.get(option.slug)?.id ?? '') })) })),
+    },
+  };
 }
 
 /** The Season Pass's lines: every Season Road item of its season, held or not. */
@@ -403,6 +465,7 @@ async function quoteInTx(
     if (!quote) throw new NotFoundError('Store product not found');
     return quote;
   }
+  if (isFanKitRow(product)) return buildFanKitQuote(product, tier, await fanKitStockInTx(tx, userId), choice);
   return product.type === 'chest' ? buildChestQuoteInTx(tx, userId, product, tier, choice) : buildCoinPackQuote(product, tier);
 }
 
@@ -537,6 +600,10 @@ export const realMoneyService = {
       for (const product of products) {
         try {
           if (product.slug === FREEZE_PACK && !isRewardsEnabled()) continue;
+          if (isFanKitRow(product)) {
+            list.push(fanKitOffer(product, tier, await fanKitStockInTx(tx, userId), claims, referenceQuote));
+            continue;
+          }
           const pass = isSeasonPassRow(product);
           const options = product.type === 'chest' ? parseChest(product).choice?.options ?? [] : [];
           // Quoted one by one: an option off sale is left out, the others stay on offer.
@@ -647,7 +714,7 @@ export const realMoneyService = {
           productForLog = product;
 
           // Lock order as in fulfilment: the claim holder's purchase row, then the wallet row, then the claim row.
-          const claimKey = claimKeyOf(product);
+          const claimKey = isFanKitRow(product) ? (await fanKitOfUserInTx(tx, user.id)).claim : claimKeyOf(product);
           let holder: RealMoneyPurchaseRow | null = null;
           if (claimKey) {
             const seen = await realMoneyRepo.getChestClaimInTx(tx, user.id, claimKey);
@@ -684,6 +751,8 @@ export const realMoneyService = {
           if (expectedQuoteHash !== hash) {
             throw new AppError('What this purchase gives has changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, quote, quoteHash: hash });
           }
+          // The favourite club changed between the claim lookup and the wallet lock: the claim checked is another kit's.
+          if (claimKeyFor(product, quote) !== claimKey) throw new ConflictError('Checkout changed, try again');
           // A Season Pass with nothing left to unlock (every Road item already earned) is never sold.
           if (quote.kind === 'season_pass' && quote.items.length === 0) {
             throw new AppError('Every Season Road reward is already yours', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
@@ -880,7 +949,7 @@ export const realMoneyService = {
     const cardFits = cardMayPayReduced(cardCountry);
     // A once-only bundle whose claim moved to another purchase meanwhile (this webhook came late) is not captured.
     const product = await storeRepo.getProductById(purchase.product_id);
-    const claimKey = product ? claimKeyOf(product) : null;
+    const claimKey = claimKeyFor(product, quote);
     const claim = claimKey ? await realMoneyRepo.getChestClaim(purchase.user_id, claimKey) : null;
     const claimFree = !claim || claim.purchase_id === purchase.id;
 
@@ -1234,7 +1303,12 @@ export const realMoneyService = {
         }
       }
       if (full && !itemsTaken) {
-        const items = byProductId(granted.items);
+        const kits = parseQuote(purchase.grant_quote).kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        // A shirt this kit left out because another one had given it was kept for this kit if that one was refunded first.
+        const keptForThis = kits.length === 0 ? [] : parseQuote(purchase.grant_quote).items
+          .filter((item) => granted.skipped?.includes(item.slug) && kits.some((kit) => kit.gave.has(item.productId)))
+          .map(({ slug, productId, type, quantity }) => ({ slug, productId, type, quantity }));
+        const items = byProductId([...granted.items, ...keptForThis]);
         const held = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         const earned = await realMoneyRepo.earnedProductIdsInTx(tx, userId, items.map((item) => item.productId));
         state.items = [];
@@ -1244,7 +1318,8 @@ export const realMoneyService = {
         for (const item of items) {
           // Paid out as coins on an earlier restore (its coins are owed above), or also earned: the copy held stays.
           if (paidOut.has(item.productId)) continue;
-          if (earned.has(item.productId)) {
+          // Another kit the member paid for has it too: it stays theirs.
+          if (earned.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
             state.itemsRetained.push(item.slug);
             continue;
           }
@@ -1470,7 +1545,7 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
       // No claim reserved for this purchase: a lost Stripe response, or the bundle became once-only after the quote.
       // It takes the claim unless another purchase was already granted it: then this one is a duplicate charge.
       const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
-      const claimKey = product ? claimKeyOf(product) : null;
+      const claimKey = claimKeyFor(product, quote);
       if (claimKey) {
         const held = await realMoneyRepo.recordHonouredChestClaimInTx(tx, userId, claimKey, purchase.id);
         if (held.purchase_id !== purchase.id) {
@@ -1500,8 +1575,11 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
       converted: quote.converted.map((entry) => ({ ...entry, late: false })),
       totalCoins: 0,
     };
+    // Two kits paid at once (another club's checkout still open) may hold the same shirts: given once, and never paid
+    // out for, nor paid out twice when they were bought with coins meanwhile.
+    const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && quote.kind === 'season_pass') {
+      if (owned.has(item.productId) && (quote.kind === 'season_pass' || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
         // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;
@@ -1541,6 +1619,7 @@ export async function nativeQuote(tx: TransactionSql, userId: string, slug: stri
   if (key && await realMoneyRepo.getChestClaimInTx(tx, userId, key)) throw alreadyClaimed(product);
   if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Pack unavailable');
   const quote = await quoteInTx(tx, userId, product, 'standard', choice, sale);
+  if (quote.kit && await realMoneyRepo.getChestClaimInTx(tx, userId, quote.kit.claim)) throw alreadyClaimed(product);
   if (quote.kind === 'freeze_pack') {
     const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
     if (!room) throw new ConflictError('Freezes full');

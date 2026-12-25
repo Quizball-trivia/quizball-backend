@@ -456,7 +456,8 @@ describe('auction 2.0 pace: an absent manager, and the room', () => {
     for (const seatId of lot.eligibleSeatIds.filter((id) => id !== me)) state = applyOut(state, seatId, ctx);
     expect(state.currentLot!.resolution).toBe('sold');
     // An ordinary player at the minimum price: nobody says a word, at any table.
-    const plain = { ...state, currentLot: { ...state.currentLot!, footballer: { ...state.currentLot!.footballer, rating: 80 } } };
+    // (Ratings as they are in a pack of full strength.)
+    const plain = { ...state, packLevel: undefined, currentLot: { ...state.currentLot!, footballer: { ...state.currentLot!.footballer, rating: 80 } } };
     for (const seat of plain.seats) expect(botReaction(plain, seat)).toBeNull();
     // Somebody paid far over the odds: across many tables some bots say so, most stay quiet, and never the buyer.
     let said = 0;

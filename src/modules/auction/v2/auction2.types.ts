@@ -318,6 +318,8 @@ export interface Auction2MatchState {
   avoidCardKeys?: string[];
   /** The rule its deck is dealt by (`AUCTION2_DECK_RULE` when it was made). Absent: a match from before the rules were numbered, rule 1. */
   deckRule?: import('./auction2.packs.js').Auction2DeckRule;
+  /** How good its players are, where the pack is weaker than most; written with the first lot, read by the bots only. */
+  packLevel?: import('./auction2.packs.js').Auction2PackLevel;
   phase: Auction2Phase;
   formation: FormationName;
   seats: AuctionPlayer[];

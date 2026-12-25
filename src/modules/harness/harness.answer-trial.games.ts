@@ -293,7 +293,7 @@ const tttSays = (outcome: string, means: string | null): Trial =>
 const ttt: TrialGame = {
   id: 'tic-tac-toe', name: 'Tic Tac Toe', about: TTT_ABOUT, people: true,
   async list({ q, limit, any }) {
-    const { boards } = await footballGridHqService.boards({ q, limit: any ? 100_000 : limit, offset: 0 });
+    const { boards } = await footballGridHqService.boards({ q, limit: any ? 100_000 : limit * 3, offset: 0 });
     // One square of a board for the agent: nine of one board are nine times the same few names.
     if (any) return shuffled(boards.filter((b) => b.judged), any).slice(0, limit).map((b) => { const cell = Math.floor(Math.random() * 9); return { id: `${b.id}:${cell}`, day: null, title: square({ rows: [...b.rows], columns: [...b.columns] }, cell) }; });
     return boards.filter((b) => b.judged).flatMap((b) => CELLS.map((cell) => ({ id: `${b.id}:${cell}`, day: null, title: square({ rows: [...b.rows], columns: [...b.columns] }, cell) })))
@@ -313,7 +313,8 @@ const ttt: TrialGame = {
       id, day: null, title: square(l, cell), kind: 'many', total: right.length, answers: right.slice(0, 200).map((pid) => nameOf(pid) ?? pid), ask: tttAsk(l, cell),
       async judge(typed) {
         const said = await footballGridJudgeAnswer(board, cell, typed, null, async () => []);
-        const only = said.diagnostics.candidateCount === 1 ? said.diagnostics.candidatePlayerIds[0] : null;
+        // Of a slip the game names who was nearly typed: that is nobody it knows.
+        const only = said.diagnostics.reason === 'recognized_not_in_cell' && said.diagnostics.candidateCount === 1 ? said.diagnostics.candidatePlayerIds[0] : null;
         return tttSays(said.outcome, nameOf(said.playerId ?? only));
       },
     };
@@ -416,10 +417,12 @@ const careerPath = bank({ id: 'career-path', name: 'Career Path', about: 'The cl
 interface XiSlot { id: string; position: string; number?: number | null; x: number; y: number; name: unknown; accepted_answers: string[] }
 const missingXi = bank({ id: 'missing-xi', name: 'Missing XI', about: 'The line-up of one real match. The player names the footballer in each place.' }, 'missing_xi', ({ payload }) => {
   const match = [`${words(payload.team)} against ${words(payload.opponent)}`, words(payload.match_label), typeof payload.score === 'string' ? payload.score : ''].filter(Boolean).join(', ');
-  return missingXiServedSlots(payload as never).map((s) => {
-    const slot = s as unknown as XiSlot;
+  const slots = missingXiServedSlots(payload as never) as unknown as XiSlot[];
+  return slots.map((slot) => {
     const shown = words(slot.name);
-    const place = `${slot.position}${slot.number ? `, number ${slot.number}` : ''}`;
+    // Two centre backs without a number are told apart by where they stand.
+    const line = slots.filter((o) => o.position === slot.position).sort((a, b) => a.x - b.x);
+    const place = `${slot.position}${slot.number ? `, number ${slot.number}` : line.length > 1 ? `, place ${line.indexOf(slot) + 1} of ${line.length} from the left` : ''}`;
     return { key: slot.id, title: `${match}: ${place}, ${shown}`, question: oneAnswer(mergeLocalizedAcceptedAnswers(texts(slot.accepted_answers), slot.name as Json), shown, `The starting line-up of ${match}. Who started for ${words(payload.team)} as ${place}?`) };
   });
 });

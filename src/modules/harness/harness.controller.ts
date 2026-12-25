@@ -7,7 +7,7 @@ import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
-import { answerTester, type DecideFind } from './harness.answer-tester.js';
+import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
@@ -160,9 +160,12 @@ export const harnessController = {
   async trialTry(req: Request, res: Response): Promise<void> {
     res.json(await answerTrial.try((req.validated.params as { game: string }).game, req.validated.body as TrialBody));
   },
-  /** The Answer Tester: what it tried, what the games refused though it was right, and what was added. */
+  /** The Answer Tester: what it does now and what it tried; then what the games refused, and what was added. */
   async answerTester(_req: Request, res: Response): Promise<void> {
     res.json(await answerTester.overview());
+  },
+  async answerFinds(req: Request, res: Response): Promise<void> {
+    res.json(await answerTester.finds(req.validated.query as FindsQuery));
   },
   async decideFind(req: Request, res: Response): Promise<void> {
     res.json(await answerTester.decide((req.validated.params as { id: string }).id, req.validated.body as DecideFind, req.user?.id));

@@ -41,9 +41,13 @@ const NEW_PER_ROUND = 5;
 const WRITTEN_PER_ROUND = 10;
 /** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
 export const ENOUGH = 300;
-/** Categories a round looks into for new bank questions, and bank questions it reads of each: the slow part of its transaction. */
-const CATEGORIES_LOOKED_AT = 8;
+/** Bank questions a round reads at once and at most to find its new ones. */
 const BANK_ROWS_READ = 60;
+const BANK_ROWS_MOST = 300;
+/** Of one category in one round. */
+const NEW_PER_CATEGORY = 2;
+/** Places a round keeps for questions loaded switched off, however many new ones the agents wrote. */
+const PENDING_KEPT = 2;
 export const CHECKERS = [{ slug: 'answer-checker-codex', checker: 'codex' }, { slug: 'answer-checker-claude', checker: 'claude' }] as const;
 
 type Reader = <T extends readonly unknown[]>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T>;
@@ -472,15 +476,18 @@ export async function whyNotInKickOff(bankIds: readonly string[]): Promise<Map<s
   return out;
 }
 
-async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[] = []): Promise<Asked[]> {
-  if (wanted <= 0) return [];
+/**
+ * New questions for a round, `wanted` in all: those the agents made for Kick Off first, then at most NEW_PER_ROUND the
+ * bank had before.
+ */
+async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[] = []): Promise<{ made: Asked[]; bank: Asked[] }> {
+  if (wanted <= 0) return { made: [], bank: [] };
   // The emptiest categories first, the rest by chance, so they grow side by side.
   const thin = await db<Array<{ id: string; category: Record<string, unknown>; prompts: string[] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts
       FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$'
      GROUP BY 1 HAVING count(*) < ${ENOUGH} ORDER BY count(*) < ${ZONE_PICKABLE_MIN + 10} DESC, random()`;
-  // Which of their bank questions may be asked at all, told by ids alone: reading what the shows hold (rankedBankSql)
-  // is the slow part, so it is done only for a few that passed, a category at a time.
+  // Which of their bank questions may be asked at all, told by ids alone.
   const ids = await db<Array<{ id: string; category_id: string }>>`
     SELECT id::text AS id, category_id::text AS category_id FROM questions
      WHERE category_id = ANY(${thin.map((c) => c.id)}::uuid[]) AND type = 'mcq_single' AND status = 'published' ORDER BY random()`;
@@ -496,43 +503,53 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
        AND (checker = ANY(${DAILY}::text[]) OR verdict NOT IN ('ok', 'unsure'))`) {
     checked.set(k.item_id, (checked.get(k.item_id) ?? new Set()).add(k.content_hash));
   }
-  const byCategory = new Map<string, string[]>();
-  for (const q of hopeful) if (!pooled.has(poolIdOf(q.id))) byCategory.set(q.category_id, [...(byCategory.get(q.category_id) ?? []), q.id]);
+  const place = new Map(thin.map((c, i) => [c.id, i]));
+  const queue = hopeful.filter((q) => !pooled.has(poolIdOf(q.id)))
+    .sort((a, b) => Number(made.has(b.id)) - Number(made.has(a.id)) || place.get(a.category_id)! - place.get(b.category_id)!);
 
+  const inCategory = new Map(thin.map((c) => [c.id, { category: c.category, asked: [...c.prompts, ...alsoAsked].map(words), taken: 0 }]));
   const bank = rankedBankSql(await hasShowDrafts());
-  const out: Asked[] = [];
-  let looked = 0;
-  for (const c of thin) {
-    const waiting = byCategory.get(c.id);
-    if (!waiting) continue;
-    if (out.length >= wanted || looked >= CATEGORIES_LOOKED_AT) break;
-    looked += 1;
-    const rows = await db<BankRow[]>`
-      WITH ${bank.held}
+  // Twice as many as asked for: some may turn out to be held by a show or the league.
+  const found: { made: Asked[]; bank: Asked[] } = { made: [], bank: [] };
+  const most = { made: wanted * 2, bank: Math.min(wanted, NEW_PER_ROUND) * 2 };
+  const kindOf = (id: string) => (made.has(id) ? 'made' : 'bank');
+  let read = 0;
+  while (read < BANK_ROWS_MOST) {
+    const next = queue.filter((q) => found[kindOf(q.id)].length < most[kindOf(q.id)] && inCategory.get(q.category_id)!.taken < NEW_PER_CATEGORY).slice(0, BANK_ROWS_READ);
+    if (!next.length) break;
+    read += next.length;
+    const reading = new Set(next.map((q) => q.id));
+    queue.splice(0, queue.length, ...queue.filter((q) => !reading.has(q.id)));
+    const rows = new Map((await db<BankRow[]>`
       SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE q.id = ANY(${waiting.slice(0, BANK_ROWS_READ)}::uuid[]) AND q.category_id = ${c.id}::uuid AND ${bank.allowed}`;
-    const asked = [...c.prompts, ...alsoAsked].map(words);
-    let taken = 0;
-    for (const row of rows) {
-      const candidate = fromBank(row, c.category);
-      if (!candidate) continue;
+       WHERE q.id = ANY(${[...reading]}::uuid[]) AND ${bank.open}`).map((r) => [r.id, r]));
+    for (const { id: bankId } of next) {
+      const row = rows.get(bankId);
+      const its = row && inCategory.get(row.category_id);
+      const candidate = its && its.taken < NEW_PER_CATEGORY ? fromBank(row, its.category) : null;
+      const list = found[kindOf(bankId)];
+      if (!row || !its || !candidate || list.length >= most[kindOf(bankId)]) continue;
       const id = String(candidate.payload.id);
       const hash = contentHash(candidate.payload);
       // This very version was checked before: not again. Told by what it says, not by when it was edited (an edit's
       // time is when its transaction began, which can be before a round that still saw the old version).
       if (checked.get(id)?.has(hash)) continue;
-      if (!letsIn(englishHash(candidate.payload), judged.get(id), made.get(row.id) ?? [])) continue;
+      if (!letsIn(englishHash(candidate.payload), judged.get(id), made.get(bankId) ?? [])) continue;
       // Not one the pool asks already, nor one a writer handed in for this same round.
-      const its = words(row.prompt.en ?? '');
-      if (asked.some((p) => sameWords(p, its))) continue;
-      asked.push(its);
-      out.push({ id, hash, order: null, correctIndex: candidate.payload.correctIndex as number, candidate });
-      taken += 1;
-      // At most two of one category a round: the others wait for the next.
-      if (out.length >= wanted || taken >= 2) break;
+      const said = words(row.prompt.en ?? '');
+      if (its.asked.some((p) => sameWords(p, said))) continue;
+      its.asked.push(said);
+      its.taken += 1;
+      list.push({ id, hash, order: null, correctIndex: candidate.payload.correctIndex as number, candidate });
     }
   }
-  return out;
+  // What the shows and the league hold is slow to read, so only for these few, once a round.
+  const some = [...found.made, ...found.bank].map((a) => a.candidate!.bankId!);
+  const free = new Set(some.length ? (await db<Array<{ id: string }>>`
+    WITH ${bank.held}
+    SELECT q.id::text AS id FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${some}::uuid[]) AND ${bank.allowed}`).map((r) => r.id) : []);
+  const isFree = (a: Asked) => free.has(a.candidate!.bankId!);
+  return { made: found.made.filter(isFree).slice(0, wanted), bank: found.bank.filter(isFree).slice(0, NEW_PER_ROUND) };
 }
 
 /** Whether a bank question is still allowed in ranked play and reads exactly as it did when it was checked. */
@@ -649,9 +666,14 @@ async function startRound(): Promise<boolean> {
     const room = roomForNew(size);
     const written = (await writerTables(tx))
       ? await writtenQuestions(tx, Math.min(WRITTEN_PER_ROUND, room)) : [];
-    const pending = await pendingQuestions(tx, Math.max(0, Math.min(NEW_PER_ROUND, room - written.length)));
-    const fresh = [...written, ...pending, ...(await newQuestions(tx, Math.max(0, Math.min(NEW_PER_ROUND, Math.floor(size / 4), room - written.length - pending.length)),
-      [...written, ...pending].map((a) => String((a.candidate!.payload.prompt as Record<string, string> | undefined)?.en ?? ''))))];
+    const free = room - written.length;
+    const waiting = await pendingQuestions(tx, Math.min(NEW_PER_ROUND, free));
+    const found = await newQuestions(tx, free, [...written, ...waiting].map((a) => String((a.candidate!.payload.prompt as Record<string, string> | undefined)?.en ?? '')));
+    // What the agents wrote for Kick Off goes first, then what waits in the pool, then what the bank had before.
+    const made = found.made.slice(0, free - Math.min(PENDING_KEPT, waiting.length));
+    const pending = waiting.slice(0, free - made.length);
+    const old = found.bank.slice(0, Math.min(NEW_PER_ROUND, free - made.length - pending.length));
+    const fresh = [...written, ...made, ...pending, ...old];
     const live = await liveQuestions(tx, size - fresh.length);
     if (live.length + fresh.length === 0) return false;
     const salt = String(Date.now());

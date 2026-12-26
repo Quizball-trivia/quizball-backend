@@ -196,10 +196,10 @@ export function withoutContacts(text: string): string {
     .replace(/(?:https?:\/\/|www\.)\S+/gi, '[link]')
     .replace(/(?<![\p{L}\p{N}])@[\p{L}\p{N}_.]{3,}/gu, '[handle]')
     // A phone number: written with a plus, or nine or more digits in groups. Dates and scores (dots, colons) are left.
-    .replace(/\+\d[\d\s().-]{7,}\d/g, '[number]')
+    .replace(/\+\p{Nd}[\p{Nd}\s().-]{7,}\p{Nd}/gu, '[number]')
     // An area code in brackets and the rest after it: (212) 555-0123.
-    .replace(/\(\d{2,5}\)[ -]?\d(?:[ .-]?\d){5,}/g, '[number]')
-    .replace(/(?<!\d)(?:\d[ -]?){9,}(?!\d)/g, (m) => `[number]${/[ -]$/.test(m) ? m.slice(-1) : ''}`);
+    .replace(/\(\p{Nd}{2,5}\)[ -]?\p{Nd}(?:[ .-]?\p{Nd}){5,}/gu, '[number]')
+    .replace(/(?<!\p{Nd})(?:\p{Nd}[ -]?){9,}(?!\p{Nd})/gu, (m) => `[number]${/[ -]$/.test(m) ? m.slice(-1) : ''}`);
 }
 
 const TEXT_IN_RECAP = 700;

@@ -418,7 +418,7 @@ async function main(): Promise<void> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().then(() => process.exit(0), (error) => {
-    console.error(error instanceof Error ? error.message : error);
+    console.error(error instanceof Error ? `Error: ${error.message}` : error);
     process.exit(1);
   });
 }

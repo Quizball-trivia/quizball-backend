@@ -140,9 +140,14 @@ const BOARD_ANSWER_CACHE_TTL_MS = 10 * 60_000;
 const BOARD_ANSWER_CACHE_MAX_ENTRIES = 512;
 const ALIAS_RELEASE_CACHE_TTL_MS = 30 * 60_000;
 const ALIAS_RELEASE_CACHE_MAX_ENTRIES = 4;
+type MatchJudgePin = NonNullable<Awaited<ReturnType<typeof footballGridRepo.getMatchJudgePin>>>;
+/**
+ * What a match is judged by. A match with a judge version is remembered by its pin only: the judge alone keeps that
+ * version in memory, sees every use of it and lets go of it (matches used to hold on to hundreds of MB each).
+ */
 type BoardAnswerCacheEntry = {
   generation: number;
-  value: FootballGridBoardAnswerContent | null;
+  value: { pin: MatchJudgePin; content: null } | { pin: null; content: FootballGridBoardAnswerContent } | null;
   expiresAt: number;
 };
 const boardAnswerCache = new Map<string, BoardAnswerCacheEntry>();
@@ -152,7 +157,19 @@ type AliasReleaseCacheEntry = {
 };
 const aliasReleaseCache = new Map<string, AliasReleaseCacheEntry>();
 
+/**
+ * An old match's content points at its release's whole answer list, and most matches are never read again: what has
+ * expired lets go of it. The generation stays, or a load in progress could store what an invalidation ruled out.
+ */
+export function releaseExpiredContent<T>(cache: Map<string, { generation: number; value: T | null; expiresAt: number }>, now: number): void {
+  for (const [key, entry] of cache) {
+    // A new entry, not a change to the old one: a reader may hold that across an await.
+    if (entry.value !== null && entry.expiresAt <= now) cache.set(key, { ...entry, value: null });
+  }
+}
+
 function trimBoardAnswerCache(): void {
+  releaseExpiredContent(boardAnswerCache, Date.now());
   while (boardAnswerCache.size > BOARD_ANSWER_CACHE_MAX_ENTRIES) {
     const oldestKey = boardAnswerCache.keys().next().value as string | undefined;
     if (!oldestKey) break;
@@ -217,25 +234,29 @@ export async function getAliasesByPlayerForRelease(
   }
 }
 
+/** By its version (its status is read on every use: a revocation stops the match at once), or by its own release's list. */
+async function contentOf(value: NonNullable<BoardAnswerCacheEntry['value']>): Promise<FootballGridBoardAnswerContent> {
+  if (value.content) return value.content;
+  const { boardId, judgeVersionId, settings } = value.pin;
+  return versionedAnswerContent(await footballGridJudge.getJudgedBoard(boardId, judgeVersionId!), settings);
+}
+
 async function getBoardAnswerContent(matchId: string): Promise<FootballGridBoardAnswerContent> {
   const now = Date.now();
   const cached = boardAnswerCache.get(matchId);
   if (cached?.value && cached.expiresAt > now) {
     boardAnswerCache.delete(matchId);
     boardAnswerCache.set(matchId, cached);
-    // A versioned match reads its version's status on every use, cached content or not (a revocation stops it).
-    if (cached.value.judgeVersionId) await footballGridJudge.assertServable(cached.value.judgeVersionId);
-    return cached.value;
+    return contentOf(cached.value);
   }
   const generation = cached?.generation ?? 0;
   if (cached && cached.expiresAt <= now) boardAnswerCache.delete(matchId);
   const pin = await footballGridRepo.getMatchJudgePin(matchId);
-  const value = pin?.judgeVersionId
-    ? versionedAnswerContent(await footballGridJudge.getJudgedBoard(pin.boardId, pin.judgeVersionId), pin.settings)
-    : await legacyAnswerContent(matchId);
+  const value = pin?.judgeVersionId ? { pin, content: null } : { pin: null, content: await legacyAnswerContent(matchId) };
+  const content = await contentOf(value);
   const phase = await footballGridRepo.getMatchPhase(matchId);
   const latestGeneration = boardAnswerCache.get(matchId)?.generation ?? 0;
-  if (phase === 'terminal' || phase === null || latestGeneration !== generation) return value;
+  if (phase === 'terminal' || phase === null || latestGeneration !== generation) return content;
   boardAnswerCache.delete(matchId);
   boardAnswerCache.set(matchId, {
     generation,
@@ -243,7 +264,7 @@ async function getBoardAnswerContent(matchId: string): Promise<FootballGridBoard
     expiresAt: Date.now() + BOARD_ANSWER_CACHE_TTL_MS,
   });
   trimBoardAnswerCache();
-  return value;
+  return content;
 }
 
 function versionedAnswerContent(board: FootballGridJudgedBoard, settings: FootballGridSettings): FootballGridBoardAnswerContent {
@@ -995,8 +1016,9 @@ export const footballGridService = {
   async getFinishedCellAnswers(input: { matchId: string; userId: string; cellIndex: number }): Promise<FootballGridFinishedCellAnswers> {
     const state = await this.getState(input.matchId, input.userId);
     if (state.phase !== 'terminal') throw new ConflictError('This board is still being played', { gridCode: 'INVALID_STATE' });
-    const content = await getBoardAnswerContent(input.matchId);
-    const players = (content.boardPlayers ?? await getFootballGridBoardPlayers(state.board.boardId)).get(input.cellIndex) ?? [];
+    const pin = await footballGridRepo.getMatchJudgePin(input.matchId);
+    const judged = pin?.judgeVersionId ? await footballGridJudge.getBoardAnswers(pin.boardId, pin.judgeVersionId) : null;
+    const players = (judged ?? await getFootballGridBoardPlayers(state.board.boardId)).get(input.cellIndex) ?? [];
     const listed = players.map((player) => ({
       playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, nameAr: player.nameAr, imageUrl: player.imageUrl,
     }));

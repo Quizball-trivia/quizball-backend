@@ -2606,8 +2606,9 @@ export const footballGridRepo = {
          ) SELECT $1, $2, $3, $4, $5,
                   CASE WHEN gm.judge_version_id IS NULL THEN $6::uuid END,
                   CASE WHEN $6::uuid IS NULL OR gm.judge_version_id IS NOT NULL THEN NULL ELSE gm.alias_release_id END, $7,
-                  -- A versioned match's alias is one of its judge version's, not a release alias.
-                  CASE WHEN gm.judge_version_id IS NOT NULL THEN $6::uuid END
+                  -- A versioned match names no spelling row: versions share their spellings in memory, so the one read may
+                  -- be another version's. The attempt keeps the text and how it was read.
+                  NULL
              FROM football_grid_matches gm WHERE gm.match_id = $1
          RETURNING football_player_id
          )

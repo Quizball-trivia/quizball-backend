@@ -342,6 +342,27 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     expect(await events(p2.playId)).toHaveLength(1);
   });
 
+  it('countdown: what stayed refused is recorded once, when the round closes', async () => {
+    const { contentGaps } = await import('../../../../src/modules/content-gaps/content-gaps.recorder.js');
+    const kept = vi.spyOn(contentGaps, 'recordAll').mockImplementation(() => undefined);
+    const texts = () => kept.mock.calls.flatMap(([gaps]) => gaps.map((gap) => `${gap.game}:${gap.text}:${gap.mode}`));
+    try {
+      const { call } = await launch();
+      const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+      const say = (index: number, guess: string) => call('countdown', 'answer', { playId, index, answer: { guess } });
+      for (const guess of ['Zzyx', 'Zzyxo', '+995 555 123 456']) await say(0, guess);
+      expect(texts()).toEqual([]);
+      await call('countdown', 'next', { playId, index: 0 });
+      // Contact details: nothing refused in that round is kept.
+      expect(texts()).toEqual([]);
+      for (const guess of ['Zzyx', 'Zzyxo']) await say(1, guess);
+      await db.sql`UPDATE partner_daily_plays SET item_deadline = clock_timestamp() - interval '1 minute' WHERE play_id = ${playId}`;
+      await call('countdown', 'play');
+      await call('countdown', 'play');
+      expect(texts()).toEqual(['partner_countdown:Zzyxo:daily']);
+    } finally { kept.mockRestore(); }
+  });
+
   it('a block ends the daily play at once: no event, and it never resumes after an unblock', async () => {
     const { call, playerId } = await launch();
     const play = (await call('true-false', 'start', { startId: randomUUID() })).body.play;

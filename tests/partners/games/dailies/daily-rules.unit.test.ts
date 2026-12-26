@@ -225,6 +225,20 @@ describe('countdown', () => {
     expect(state.found).toEqual(['a', 'b']);
   });
 
+  it('keeps what stayed refused when the round closes: whole words, once, never contact details', () => {
+    const left = (guesses: string[]) => {
+      let state = countdownRules.initialState(item);
+      for (const guess of guesses) state = countdownRules.answer(item, state, { guess }, { ...ctx, foundInPlay: state.found.length }).state;
+      expect(countdownRules.view(item, state, 'en')).not.toHaveProperty('refused');
+      return countdownRules.leftover!(item, countdownRules.close(item, state, 'timeout')).map((gap) => gap.text);
+    };
+    expect(left(['Ech', 'Echo', 'Echo F', 'echo f', 'Fo'])).toEqual(['echo f']);
+    expect(left(['Alp', 'Alpha', 'Alpha'])).toEqual([]);
+    expect(left(['Echo', '+995 555 12 34 56', 'Foxtrot'])).toEqual([]);
+    const gap = countdownRules.leftover!(item, { ...countdownRules.initialState(item), refused: ['Echo'], resolved: true })[0];
+    expect(gap).toMatchObject({ game: 'partner_countdown', boardKey: item.qid, verdict: 'miss' });
+  });
+
   it(`stops counting at ${COUNTDOWN_MAX_ANSWERS_PER_PLAY} answers in a play`, () => {
     const capped = countdownRules.answer(item, countdownRules.initialState(item), { guess: 'Alpha' }, { ...ctx, foundInPlay: COUNTDOWN_MAX_ANSWERS_PER_PLAY });
     expect(capped.feedback).toMatchObject({ accepted: false, capped: true });

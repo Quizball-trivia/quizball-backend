@@ -53,6 +53,9 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
+import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
+import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyCheckRunning, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
 import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore, wlSkyTierPoints } from './wl-sky-shot.js';
 
@@ -1004,6 +1007,8 @@ export async function wlAcceptAnswer(input: {
   attemptId: string;
   userId: string;
   answer: unknown;
+  /** A roster bot's: its made-up wrong answers are no record of what people type. */
+  bot?: boolean;
 }): Promise<
   | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
   | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
@@ -1104,7 +1109,10 @@ export async function wlAcceptAnswer(input: {
 
   const elapsedMs = Math.max(0, redisNow - playable);
   if (content.kind === 'sky_shot') {
-    return acceptSkyShot({ ...input, questionId: run.question_id, prompt: content.prompt ?? '' }, content.evaluation, elapsedMs, redisNow, deadline);
+    const said = await acceptSkyShot({ ...input, questionId: run.question_id, prompt: content.prompt ?? '' }, content.evaluation, elapsedMs, redisNow, deadline);
+    // (`lock_ms` 0 on a wrong one: the same guess sent again.)
+    if (!said.accepted && (said.reason === 'unsure' || (said.reason === 'wrong' && said.lock_ms !== 0))) recordShowAnswer(input, run.question_id, content.evaluation, said.reason === 'unsure' ? 'unknown' : 'miss', input.answer);
+    return said;
   }
   // Money drop is stateful across the round: the budget entering this question
   // is server-derived from the prior frozen answer, never client-claimed.
@@ -1181,6 +1189,9 @@ export async function wlAcceptAnswer(input: {
     }
     return { accepted: false, reason: 'duplicate' };
   }
+  if (content.kind === 'career_path' || content.kind === 'who_am_i') {
+    recordShowAnswer(input, run.question_id, content.evaluation, correct ? 'accepted' : 'miss', content.kind === 'who_am_i' ? (input.answer as { guess?: unknown } | null)?.guess : input.answer);
+  }
   // One-tap kinds: the right option comes back with the accepted answer (as in Ranked), so the client can light it up
   // at once. Only after this player's answer is locked in; nothing about it reaches a player who has not answered.
   const correctId = (content.kind === 'mcq' || content.kind === 'true_false') && content.evaluation
@@ -1190,6 +1201,13 @@ export async function wlAcceptAnswer(input: {
   return carry != null
     ? { accepted: true, correct, points, elapsedMs, carry, ...answerIdOf(answerOfRecord), ...correctId }
     : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
+}
+
+/** What a player typed in the show, kept as in every typing game (content gaps). */
+function recordShowAnswer(input: { bot?: boolean }, questionId: string, evaluation: Record<string, unknown>, verdict: GapVerdict, typed: unknown): void {
+  if (input.bot || typeof typed !== 'string' || !typed.trim()) return;
+  const gap = safeGap(() => ({ game: 'monday_show', boardKey: questionId, context: revisionOf(evaluation), verdict, text: typed }));
+  if (gap) contentGaps.record({ ...gap, mode: 'realtime' });
 }
 
 /**

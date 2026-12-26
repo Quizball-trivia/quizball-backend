@@ -7,6 +7,7 @@ import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type Te
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
+import type { Leans, Place } from './harness.wishes.days.js';
 import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
@@ -98,6 +99,14 @@ export function pickList(day: string, options: readonly TopList[], around: reado
   return best;
 }
 
+/** Pure: whether a list is about this country's league or footballers. */
+export const isAboutPlace = (o: Pick<TopList, 'about'>, place: Place): boolean => o.about.some((a) => place.lists.includes(a));
+/** Pure: the lists about the country the team asked for; all of them when none is left. */
+export function forPlace(options: readonly TopList[], place?: Place): readonly TopList[] {
+  const own = place ? options.filter((o) => isAboutPlace(o, place)) : [];
+  return own.length ? own : options;
+}
+
 export const nearOf = (day: string, o: TopList): NearList => ({ day, kind: o.list.kind, tier: o.list.tier, family: o.family, about: o.about, eids: eidsOf(o.list) });
 
 /** Pure: a chosen list as the game stores it. */
@@ -137,7 +146,7 @@ export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<
   }).map((m) => m.row.day));
 }
 
-export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
   if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
@@ -162,7 +171,7 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
   for (const day of days) {
     while (free.length) {
       const mine = liked.get(day);
-      const o = mine && free.includes(mine) ? mine : pickList(day, free.filter((f) => !held.has(f)), around, seedOf());
+      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f)), leans.get(day)), around, seedOf());
       if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);
@@ -207,5 +216,8 @@ export const TOP_TEN: DayMaker = {
   stored: async (tx, row) => {
     const list = row.content as TenableList;
     await tx`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, day) VALUES ('day', ${list.id}, ${list.topicKey}, ${list.kind}, ${tx.array(list.slots.map((s) => s.eid))}, ${row.day})`;
+  },
+  moved: async (tx, from, to) => {
+    await tx`UPDATE tenable_content_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'day' AND day IN (${from}::date, ${to}::date)`;
   },
 };

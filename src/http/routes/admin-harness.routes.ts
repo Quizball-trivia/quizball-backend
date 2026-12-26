@@ -50,6 +50,7 @@ import {
   countryOrderParamSchema,
   countryParamSchema,
   createCountryOrderBodySchema,
+  createWishBodySchema,
   contentMapQuerySchema,
   gameItemsParamSchema,
   gameItemsQuerySchema,
@@ -108,6 +109,9 @@ router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
 router.put('/content/games/:game/:shelf/mark', validate({ params: gameItemsParamSchema, body: setMarkBodySchema }), harnessController.setMark);
+router.get('/content/desk', harnessController.desk);
+router.post('/content/wishes', validate({ body: createWishBodySchema }), harnessController.createWish);
+router.post('/content/wishes/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelWish);
 router.get('/content/marks', validate({ query: marksQuerySchema }), harnessController.marks);
 router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body: settleMarkBodySchema }), harnessController.settleMark);
 router.get('/market-mix', harnessController.marketMix);

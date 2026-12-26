@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
+import { bringForward, withWishes } from './harness.wishes.days.js';
 
 // Daily Tic Tac Toe days, drawn by HQ. A day is one board from the pool the online game already plays.
 //
@@ -17,6 +18,8 @@ type Db = typeof sql;
 
 export const GRID_DAILY = { label: 'Daily Tic Tac Toe', table: 'grid_daily_days', ahead: 30, minScore: 0.55 } as const;
 const LOCK = 'harness.days.drawn.grid-daily';
+/** The boards of a day nobody asked to be about one country. */
+const EVERYWHERE = 'european';
 /** How long to wait for transactions that began before the reservation; they are match starts, seconds long. */
 const BARRIER_TIMEOUT_MS = 90_000;
 const BARRIER_POLL_MS = 2_000;
@@ -68,61 +71,72 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
     const today = releaseDay(now);
     // Every row counts as stored, a reserved one too: it already holds its day.
     const stored = new Set((await tx<Array<{ day: string }>>`SELECT day::text AS day FROM grid_daily_days WHERE day >= ${today}::date`).map((r) => r.day));
-    const days = gridDaysToFill(today, ahead, stored, also, gridDailyCalendar.LAST_DAY);
+    const { days, leans } = await withWishes(tx, 'grid-daily', GRID_DAILY.table, today, gridDaysToFill(today, ahead, stored, also, gridDailyCalendar.LAST_DAY), stored, gridDailyCalendar.LAST_DAY);
     if (days.length === 0) return { reserved: 0, short: 0 };
-    // Best-known boards first, a measured difficulty before an estimated one. No board is used for two days, whatever
-    // release it is in, and a board someone is playing online right now is not made public under them.
-    const boards = await tx<Array<{ id: string; checksum: string }>>`
-      SELECT pool.id, pool.checksum
-        FROM (
-          SELECT DISTINCT ON (b.canonical_checksum)
-                 b.id, b.canonical_checksum AS checksum, (d.basis = 'measured') AS measured, b.familiarity_score
-            FROM football_grid_boards b
-            JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
-            JOIN football_grid_board_difficulty d ON d.board_id = b.id
-           WHERE b.theme = 'european' AND d.verdict <> 'retire' AND d.score >= ${minScore}
-             AND NOT EXISTS (
-               SELECT 1 FROM grid_daily_days g
-                WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
-             )
-             -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
-             AND NOT EXISTS (
-               SELECT 1 FROM grid_daily_days g
-                 JOIN football_grid_boards ob ON ob.id::text = g.board->>'boardId'
-                WHERE NOT (g.board ? 'checksum') AND ob.canonical_checksum = b.canonical_checksum
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM football_grid_matches m
-                 JOIN football_grid_boards mb ON mb.id = m.board_id
-                WHERE mb.canonical_checksum = b.canonical_checksum AND m.phase <> 'terminal'
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM football_grid_content_quarantines q
-                WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
-                  AND (q.expires_at IS NULL OR q.expires_at > now())
-                  AND NOT EXISTS (
-                    SELECT 1 FROM football_grid_content_quarantines newer
-                     WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
-                       AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
-                  )
-             )
-           ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
-        ) pool
-       ORDER BY pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
-       LIMIT ${days.length}`;
-    let reserved = 0;
-    // The nearest days first: when the pool runs short, it is the far days that wait.
-    for (const [i, board] of boards.entries()) {
-      const day = days[i]!;
-      const out = await tx`
-        INSERT INTO grid_daily_days (day, number, content_version, board)
-        VALUES (${day}::date, ${gridDailyCalendar.dayNumber(day)}, ${randomInt(1, 2 ** 32)},
-                jsonb_build_object('boardId', ${board.id}::text, 'checksum', ${board.checksum}::text, 'reserved', ${token}::text))
-        ON CONFLICT (day) DO NOTHING RETURNING day`;
-      reserved += out.length;
-    }
-    return { reserved, short: days.length - boards.length };
+    const given = new Set<string>();
+    const reserveFor = async (theme: string, wanted: string[]) => { for (const day of await reserveBoards(tx, token, theme, minScore, wanted)) given.add(day); };
+    for (const theme of new Set([...leans.values()].flatMap((p) => p.boards ?? []))) await reserveFor(theme, days.filter((d) => leans.get(d)?.boards === theme));
+    // Every other day, and those a country has too few good boards for.
+    await reserveFor(EVERYWHERE, days.filter((d) => !given.has(d)));
+    return { reserved: given.size, short: days.length - given.size };
   }) as Promise<{ reserved: number; short: number }>;
+}
+
+/** Gives each of these days a board of one theme, as long as there are boards. Returns the days that got one. */
+async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
+  if (days.length === 0) return [];
+  // Best-known boards first, a measured difficulty before an estimated one. No board is used for two days, whatever
+  // release it is in, and a board someone is playing online right now is not made public under them.
+  const boards = await tx<Array<{ id: string; checksum: string }>>`
+    SELECT pool.id, pool.checksum
+      FROM (
+        SELECT DISTINCT ON (b.canonical_checksum)
+               b.id, b.canonical_checksum AS checksum, (d.basis = 'measured') AS measured, b.familiarity_score
+          FROM football_grid_boards b
+          JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
+          JOIN football_grid_board_difficulty d ON d.board_id = b.id
+         WHERE b.theme = ${theme} AND d.verdict <> 'retire' AND d.score >= ${minScore}
+           AND NOT EXISTS (
+             SELECT 1 FROM grid_daily_days g
+              WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+           )
+           -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
+           AND NOT EXISTS (
+             SELECT 1 FROM grid_daily_days g
+               JOIN football_grid_boards ob ON ob.id::text = g.board->>'boardId'
+              WHERE NOT (g.board ? 'checksum') AND ob.canonical_checksum = b.canonical_checksum
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM football_grid_matches m
+               JOIN football_grid_boards mb ON mb.id = m.board_id
+              WHERE mb.canonical_checksum = b.canonical_checksum AND m.phase <> 'terminal'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM football_grid_content_quarantines q
+              WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
+                AND (q.expires_at IS NULL OR q.expires_at > now())
+                AND NOT EXISTS (
+                  SELECT 1 FROM football_grid_content_quarantines newer
+                   WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
+                     AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
+                )
+           )
+         ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
+      ) pool
+     ORDER BY pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
+     LIMIT ${days.length}`;
+  const reserved: string[] = [];
+  // The nearest days first: when the pool runs short, it is the far days that wait.
+  for (const [i, board] of boards.entries()) {
+    const day = days[i]!;
+    const out = await tx<Array<{ day: string }>>`
+      INSERT INTO grid_daily_days (day, number, content_version, board)
+      VALUES (${day}::date, ${gridDailyCalendar.dayNumber(day)}, ${randomInt(1, 2 ** 32)},
+              jsonb_build_object('boardId', ${board.id}::text, 'checksum', ${board.checksum}::text, 'reserved', ${token}::text))
+      ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`;
+    reserved.push(...out.map((r) => r.day));
+  }
+  return reserved;
 }
 
 /** Whether every transaction in this database that began before `since` has ended (match starts among them). */
@@ -141,7 +155,7 @@ async function earlierTransactionsEnded(since: string): Promise<boolean> {
 }
 
 /** Publishes the reserved days no live match stands on; drops the others and says which days they were. */
-async function settle(token: string): Promise<{ published: string[]; dropped: string[]; waiting: boolean }> {
+async function settle(token: string, now: Date): Promise<{ published: string[]; dropped: string[]; waiting: boolean }> {
   // Days another run left reserved become this run's: from here only this token can change them, and the wait
   // below starts after the takeover, so whatever is published was checked under it.
   const taken = await sql<Array<{ day: string }>>`
@@ -172,6 +186,7 @@ async function settle(token: string): Promise<{ published: string[]; dropped: st
       UPDATE grid_daily_days SET board = board - 'reserved'
        WHERE board->>'reserved' = ${token}
       RETURNING day::text AS day`;
+    await bringForward(tx, 'grid-daily', GRID_DAILY.table, releaseDay(now), published.map((r) => r.day));
     return { published: published.map((r) => r.day).sort(), dropped: dropped.map((r) => r.day), waiting: false };
   }) as Promise<{ published: string[]; dropped: string[]; waiting: boolean }>;
 }
@@ -205,7 +220,7 @@ export async function buildGridDays(by: string, now: Date = new Date()): Promise
   let waiting = false;
   for (let pass = 1; pass <= MAX_PASSES; pass += 1) {
     short = (await reserve(token, again, now)).short;
-    const settled = await settle(token);
+    const settled = await settle(token, now);
     published.push(...settled.published);
     waiting = settled.waiting;
     // A dropped day may lie outside the days ahead (taken over from an earlier run): it still gets a board.

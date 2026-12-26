@@ -63,16 +63,17 @@ export interface RaceRow { day: string; number: number; contentVersion: number; 
 /**
  * Pure: a race for one day. Tournaments are tried in the game's own weighted order (the big ones more often);
  * in each, the dealer is asked for a balanced four that has not raced together before. A fair deal is taken at
- * once; when no tournament gives one, the most even deal found is used, and only one in which every nation leads enough stats to finish the daily race. Null when nothing playable is left.
+ * once; `home`: one of these nations runs in it, if that can be; when no tournament gives one, the most even deal found is used, and only one in which every nation leads enough stats to finish the daily race. Null when nothing playable is left.
  */
-export function raceDay(day: string, tournaments: readonly RaceTournamentData[], used: ReadonlySet<string>, seed: number): RaceRow | null {
+export function raceDay(day: string, tournaments: readonly RaceTournamentData[], used: ReadonlySet<string>, seed: number, home: readonly string[] = []): RaceRow | null {
   const byId = new Map(tournaments.map((t) => [t.tournament.id, t]));
   let fallback: { data: RaceTournamentData; racers: string[]; spread: number } | null = null;
   for (const [turn, id] of tournamentOrder([...byId.keys()].sort(), seed).entries()) {
     const data = byId.get(id)!;
+    if (home.length && !data.nations.some((n) => home.includes(n.id))) continue;
     for (let k = 0; k < TRIES; k += 1) {
       const deal = dealRace(data, SEATS, (seed + turn * 1009 + k * 7919) >>> 0);
-      if (!deal || used.has(foursomeKey(deal.racers))) continue;
+      if (!deal || used.has(foursomeKey(deal.racers)) || (home.length && !deal.racers.some((r) => home.includes(r)))) continue;
       if (deal.fair) return rowOf(day, cutRace(data, deal.racers));
       // A less even four is kept in reserve only if every nation can still reach the daily finish line.
       if (Math.min(...deal.leads) < SOLO_TARGET) continue;
@@ -80,7 +81,8 @@ export function raceDay(day: string, tournaments: readonly RaceTournamentData[],
       if (!fallback || spread > fallback.spread) fallback = { data, racers: deal.racers, spread };
     }
   }
-  return fallback ? rowOf(day, cutRace(fallback.data, fallback.racers)) : null;
+  if (fallback) return rowOf(day, cutRace(fallback.data, fallback.racers));
+  return home.length ? raceDay(day, tournaments, used, seed) : null;
 }
 
 function rowOf(day: string, content: DayRace): RaceRow {

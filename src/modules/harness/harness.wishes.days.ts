@@ -1,0 +1,140 @@
+import type { sql } from '../../db/index.js';
+
+// Days of a daily game that lean towards one country, because the team asked for them (harness.wishes.ts). The makers
+// read here which of the missing days that is, and what it means for their game.
+
+type Db = typeof sql;
+
+/** Pure: what the writers read for questions meant for one country: they see the topic of what is asked, not its market. */
+export const forPlayersIn = (country: string, about: string): string => `For players in ${country}: ${about}`;
+
+/** What a country is in each game's own words. */
+export interface Place {
+  /** Countries whose clubs count (harness.days.places.ts). */
+  clubs: readonly string[];
+  /** Its own Tic Tac Toe boards. */
+  boards?: string;
+  /** What a Top 10 list about it names. */
+  lists: readonly string[];
+  /** Its national teams in Horserace. */
+  nations: readonly string[];
+}
+
+const nation = (id: string) => `nation:wd:${id}`;
+/** By markets.code. A country is offered for a game only when there is something here to lean on. */
+export const PLACES: Readonly<Record<string, Place>> = {
+  ar: { clubs: ['ar'], boards: 'argentina', lists: [nation('Q79800')], nations: ['Argentina'] },
+  arab: { clubs: [], lists: [], nations: ['Morocco', 'Egypt', 'Algeria', 'Tunisia', 'Saudi Arabia', 'Qatar', 'Iraq', 'United Arab Emirates'] },
+  br: { clubs: ['br'], boards: 'brazil', lists: [nation('Q83459')], nations: ['Brazil'] },
+  de: { clubs: ['de', 'at'], boards: 'germany', lists: ['league:l1', nation('Q43310')], nations: ['Germany', 'Austria'] },
+  es: { clubs: ['es'], boards: 'spain', lists: ['league:es1', nation('Q42267')], nations: ['Spain'] },
+  fr: { clubs: ['fr'], boards: 'france', lists: ['league:fr1', nation('Q47774')], nations: ['France'] },
+  ge: { clubs: [], boards: 'georgia', lists: [], nations: ['Georgia'] },
+  gr: { clubs: [], lists: [], nations: ['Greece', 'Cyprus'] },
+  id: { clubs: [], lists: [], nations: ['Indonesia'] },
+  in: { clubs: [], lists: [], nations: ['India'] },
+  it: { clubs: ['it'], boards: 'italy', lists: ['league:it1', nation('Q676899')], nations: ['Italy'] },
+  latam: { clubs: [], lists: [], nations: ['Mexico', 'Uruguay', 'Colombia', 'Chile', 'Peru', 'Ecuador', 'Paraguay', 'Venezuela', 'Bolivia', 'Costa Rica'] },
+  nl: { clubs: ['nl', 'be'], boards: 'netherlands', lists: ['league:nl1', nation('Q47050'), nation('Q166776')], nations: ['Netherlands', 'Belgium'] },
+  nord: { clubs: [], lists: [], nations: ['Denmark', 'Sweden', 'Norway', 'Finland', 'Iceland'] },
+  pt: { clubs: ['pt'], lists: ['league:po1', nation('Q267245')], nations: ['Portugal'] },
+  tr: { clubs: ['tr'], boards: 'turkey', lists: ['league:tr1', nation('Q483856')], nations: ['Turkey'] },
+  uk: { clubs: ['gb-eng', 'gb-sct'], boards: 'england', lists: ['league:gb1', nation('Q47762'), nation('Q34044')], nations: ['England', 'Scotland', 'Wales', 'Northern Ireland'] },
+  us: { clubs: [], lists: [], nations: ['United States', 'Canada'] },
+};
+
+/** The country each of these days leans towards. Days nobody asked anything for are not in it. */
+export type Leans = ReadonlyMap<string, Place>;
+
+const DAY_MS = 86_400_000;
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+/** How far ahead a free day is looked for. */
+const FAR = 400;
+
+export interface OpenWish { id: string; market: string; needs: number }
+
+/**
+ * Pure: which free days are given to the wishes, the nearest first, the oldest wish first. `closed`: days that may not be
+ * given away (given before, or already made and being read).
+ */
+export function giveDays(today: string, stored: ReadonlySet<string>, closed: ReadonlySet<string>, lastAllowed: string, wishes: readonly OpenWish[]): Map<string, OpenWish> {
+  const out = new Map<string, OpenWish>();
+  const queue = wishes.flatMap((w) => Array.from({ length: Math.max(0, w.needs) }, () => w));
+  for (let i = 0; i <= FAR && out.size < queue.length; i += 1) {
+    const day = addDays(today, i);
+    if (day > lastAllowed) break;
+    if (!stored.has(day) && !closed.has(day)) out.set(day, queue[out.size]!);
+  }
+  return out;
+}
+
+/**
+ * The missing days of a game with those the open wishes ask for, and which country each of these leans towards. A wish
+ * takes the first free days, so it can reach past the days HQ keeps ready anyway. Runs under the game's own lock.
+ */
+export async function withWishes(tx: Db, game: string, table: string, today: string, missing: readonly string[], stored: ReadonlySet<string>, lastAllowed: string): Promise<{ days: string[]; leans: Leans }> {
+  // A day that went by without content is given back.
+  await tx.unsafe(`DELETE FROM harness.day_wish_days d WHERE d.game = $1 AND d.day < $2::date AND NOT EXISTS (SELECT 1 FROM public.${table} t WHERE t.day = d.day)`, [game, today]);
+  const given = await tx<Array<{ day: string; market: string }>>`
+    SELECT d.day::text AS day, w.market FROM harness.day_wish_days d JOIN harness.day_wishes w ON w.id = d.wish_id
+     WHERE d.game = ${game} AND w.state = 'open' AND d.day >= ${today}::date`;
+  const wishes = await tx<OpenWish[]>`
+    SELECT w.id, w.market, (w.amount - (SELECT count(*) FROM harness.day_wish_days d WHERE d.wish_id = w.id))::int AS needs
+      FROM harness.day_wishes w WHERE w.game = ${game} AND w.state = 'open' AND w.market IS NOT NULL ORDER BY w.created_at, w.id`;
+  const leans = new Map(given.flatMap((g) => (!stored.has(g.day) && PLACES[g.market] ? [[g.day, PLACES[g.market]!] as const] : [])));
+  if (wishes.some((w) => w.needs > 0)) {
+    const reading = await tx<Array<{ day: string }>>`
+      SELECT m->>'day' AS day FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m WHERE r.game = ${game} AND r.status = 'reading'`;
+    const closed = new Set([...given.map((g) => g.day), ...reading.map((r) => r.day)]);
+    for (const [day, wish] of giveDays(today, stored, closed, lastAllowed, wishes)) {
+      const [ok] = await tx`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${game}, ${day}::date, ${wish.id}) ON CONFLICT DO NOTHING RETURNING day`;
+      if (ok && PLACES[wish.market]) leans.set(day, PLACES[wish.market]!);
+    }
+  }
+  return { days: [...new Set([...missing, ...leans.keys()])].sort(), leans };
+}
+
+/** The first days stay as they are: servers and players' phones may have looked at them already. */
+const FIRST_MOVE = 3;
+
+/**
+ * Pure: where a new wished day goes: the first day from three days on that no wish holds, with a day between two wished
+ * ones, so everybody else keeps getting what they know. Null: nothing before it is free.
+ */
+export function earlierDay(day: string, today: string, stored: ReadonlySet<string>, wished: ReadonlySet<string>): string | null {
+  for (let at = addDays(today, FIRST_MOVE); at < day; at = addDays(at, 1)) {
+    if (stored.has(at) && ![at, addDays(at, -1), addDays(at, 1)].some((d) => wished.has(d))) return at;
+  }
+  return null;
+}
+
+/** A day no calendar has, held while two days change places. */
+const ASIDE = '2999-01-01';
+
+/**
+ * New days somebody asked for are played soon: each changes places with an ordinary day nobody has played yet, which
+ * moves to the end instead. Nothing is lost and no day stays empty. Runs in the transaction that stored them. `moved`:
+ * what else the game keeps by day.
+ */
+export async function bringForward(tx: Db, game: string, table: string, today: string, added: readonly string[], moved?: (from: string, to: string) => Promise<void>): Promise<void> {
+  if (added.length === 0) return;
+  const wished = new Set((await tx<Array<{ day: string }>>`
+    SELECT d.day::text AS day FROM harness.day_wish_days d JOIN harness.day_wishes w ON w.id = d.wish_id
+     WHERE d.game = ${game} AND w.state = 'open' AND d.day >= ${today}::date`).map((r) => r.day));
+  const late = added.filter((d) => wished.has(d)).sort();
+  if (late.length === 0) return;
+  const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [today])).map((r) => [r.day, r.number]));
+  const stored = new Set(numbers.keys());
+  const move = (from: string, to: string, number: number) => tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number]);
+  for (const day of late) {
+    const to = earlierDay(day, today, stored, new Set([...wished].filter((d) => d !== day)));
+    if (!to) continue;
+    await move(day, ASIDE, numbers.get(day)!);
+    await move(to, day, numbers.get(day)!);
+    await move(ASIDE, to, numbers.get(to)!);
+    await tx`UPDATE harness.day_wish_days SET day = ${to}::date WHERE game = ${game} AND day = ${day}::date`;
+    await moved?.(day, to);
+    wished.delete(day);
+    wished.add(to);
+  }
+}

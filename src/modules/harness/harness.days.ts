@@ -9,6 +9,7 @@ import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
 } from './harness.days.minuto.js';
+import { forPlayersIn } from './harness.wishes.days.js';
 import { dailyRunway } from './harness.runway.js';
 import { MINUTO_CONTENT_LOCK } from '../minuto/minuto.seed.js';
 
@@ -253,7 +254,7 @@ async function event(db: Db, level: 'info' | 'warn', message: string): Promise<v
 async function assemble(game: DayGame): Promise<string[]> {
   // The switch: while it is off, rounds are made and wait; nothing is stored for players.
   if (!(await storing(game))) return [];
-  const ahead = await policyNumber(`days.${game}.ahead`, 21);
+  const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
   const built: string[] = [];
   // At most a few days per call: each one is a locked write on the game's days table.
   for (let i = 0; i < 5; i++) {
@@ -445,7 +446,7 @@ export function minutoOrder(
 
 /** Orders more rounds when days are missing and too few rounds are on their way. Returns how many were asked for. */
 async function order(game: DayGame, by: string): Promise<number> {
-  const ahead = await policyNumber(`days.${game}.ahead`, 21);
+  const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
   const maxOpen = await policyNumber(`days.${game}.max_open_rounds`, DAY_GAMES[game].maxOpen);
   const short = Math.max(0, ahead - (await daysLeft(game)));
   let missing = short;
@@ -480,20 +481,59 @@ async function order(game: DayGame, by: string): Promise<number> {
     const want = roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
-    // Everyone a new round may not be about: stored answers, duel pool players, and every round planned before
-    // (a round dropped only because a job gave up may be named again).
-    const names = new Set<string>();
-    if (game === 'ultimo') for (const title of await ultimoTaken(tx)) names.add(title);
-    else for (const p of await takenPlayers(tx)) for (const n of p.display) if (/^[\p{Script=Latin}\p{N}\s.'’-]+$/u.test(n)) names.add(n);
-    const planned = await tx<Array<{ subject: string }>>`
-      SELECT subject FROM harness.day_rounds WHERE game = ${game} AND NOT (status = 'dropped' AND note LIKE '% gave up: %')`;
-    for (const p of planned) names.add(p.subject);
     await tx`
       INSERT INTO harness.jobs (kind, agent_slug, priority, input)
-      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: [...names].sort(), today: new Date().toISOString().slice(0, 10) } as never)})`;
+      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10) } as never)})`;
     await event(tx, 'info', `${DAY_GAMES[game].label}: ${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
     return total;
   });
+}
+
+/** Days kept ready when no setting says otherwise. */
+export const DAYS_AHEAD = 21;
+/** The planner names people once more for a wish it could not fill, at most this often. */
+export const WISH_PLANS = 3;
+
+/** Footballers of a kind the team asked for (harness.wishes.ts), beside what the days need: one plan at a time, the oldest wish first. */
+async function orderWishes(): Promise<number> {
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_order'), hashtext('pistas'))`;
+    const [busy] = await tx`SELECT 1 FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = 'pistas' AND status IN ('queued', 'running') LIMIT 1`;
+    const [agent] = await tx<Array<{ status: string }>>`SELECT status FROM harness.agents WHERE slug = ${WRITER}`;
+    if (busy || agent?.status !== 'active' || !(await storing('pistas', tx))) return 0;
+    const [wish] = await tx<Array<{ id: string; market: string | null; about: string; needs: number }>>`
+      SELECT w.id, m.name AS market, w.about, (w.amount - h.kept)::int AS needs
+        FROM harness.day_wishes w LEFT JOIN public.markets m ON m.code = w.market
+        CROSS JOIN LATERAL (SELECT count(DISTINCT j.id) AS plans, count(d.id) FILTER (WHERE d.status <> 'dropped') AS kept
+                              FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.plan_job_id = j.id WHERE j.kind = 'round_plan' AND j.input->>'wish' = w.id::text) h
+       WHERE w.game = 'pistas' AND w.state = 'open' AND h.kept < w.amount AND h.plans < ${WISH_PLANS} ORDER BY w.created_at, w.id LIMIT 1`;
+    if (!wish) return 0;
+    const want = wantOf(wish.needs);
+    await tx`
+      INSERT INTO harness.jobs (kind, agent_slug, priority, input)
+      VALUES ('round_plan', ${WRITER}, 1, ${sql.json({ game: 'pistas', want, focus: wish.market ? forPlayersIn(wish.market, wish.about) : wish.about, wish: wish.id, taken: await takenNames(tx, 'pistas'), today: new Date().toISOString().slice(0, 10) } as never)})`;
+    await event(tx, 'info', `${DAY_GAMES.pistas.label}: ${wish.needs} footballer${wish.needs === 1 ? '' : 's'} asked for: ${wish.about}`);
+    return wish.needs;
+  });
+}
+
+/** Pure: a number of footballers split like a day is. */
+export function wantOf(count: number): Record<PistasDifficulty, number> {
+  const easy = Math.round((count * PER_DAY.easy) / 10);
+  const hard = Math.min(count - easy, Math.round((count * PER_DAY.hard) / 10));
+  return { easy, medium: count - easy - hard, hard };
+}
+
+/** Everyone a new round may not be about: stored answers, duel pool players, and every round planned before (a round dropped only because a job gave up may be named again). */
+async function takenNames(tx: Db, game: DayGame): Promise<string[]> {
+  const names = new Set<string>();
+  if (game === 'ultimo') for (const title of await ultimoTaken(tx)) names.add(title);
+  else for (const p of await takenPlayers(tx)) for (const n of p.display) if (/^[\p{Script=Latin}\p{N}\s.'’-]+$/u.test(n)) names.add(n);
+  const planned = await tx<Array<{ subject: string }>>`
+    SELECT subject FROM harness.day_rounds WHERE game = ${game} AND NOT (status = 'dropped' AND note LIKE '% gave up: %')`;
+  for (const p of planned) names.add(p.subject);
+  return [...names].sort();
 }
 
 /**
@@ -609,7 +649,7 @@ export const dayBuilder = {
       games.push({
         game,
         label: DAY_GAMES[game].label,
-        ahead: await policyNumber(`days.${game}.ahead`, 21),
+        ahead: await policyNumber(`days.${game}.ahead`, DAYS_AHEAD),
         // Off: rounds are made and wait, and no day is stored from them.
         storing: await storing(game),
         daysLeft: r?.daysLeft ?? 0,
@@ -762,12 +802,16 @@ export const dayBuilder = {
     return { built, ordered };
   },
 
+  orderWishes,
+
   /** The loop's round: every game, store then order. One game failing does not stop the others. */
   async runDue(): Promise<void> {
     for (const game of Object.keys(DAY_GAMES) as DayGame[]) {
       try {
         const built = await assemble(game);
-        const ordered = await order(game, 'schedule');
+        // What a person asked for goes first: the round allows one plan at a time.
+        const wished = game === 'pistas' ? await orderWishes() : 0;
+        const ordered = wished || (await order(game, 'schedule'));
         if (built.length || ordered) logger.info({ game, built, ordered }, 'Day Builder round');
       } catch (err) {
         logger.warn({ err, game }, 'Day Builder round skipped');

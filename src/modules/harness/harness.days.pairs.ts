@@ -4,7 +4,8 @@ import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../ro
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { clubPages, mentions, type Spell } from './harness.days.careers.js';
-import { clubNames } from './harness.days.places.js';
+import { clubNames, countryOf } from './harness.days.places.js';
+import type { Leans, Place } from './harness.wishes.days.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
@@ -35,6 +36,8 @@ const NEEDS = { first: 25, second: 18, third: 12, together: 65, known: 4 } as co
 const CLUB_REST_DAYS = 2;
 const STAR_REST_DAYS = 5;
 const EXAMPLES = 6;
+/** How much more a pair with a club of the country asked for counts: more than its place among easy and hard. */
+const HOME_PULL = 120;
 
 /** `players`: the well-known footballers of the club, by their id in the footballer release. `disputed`: those his own page does not have there. */
 export interface PairClub { key: string; label: Text12; crest: string; refs: string[]; names: string[]; players: Set<string>; disputed: Set<string> }
@@ -105,9 +108,9 @@ export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string
 /**
  * Pure: the ten pairs of one day, easiest first, or null when the pairs left do not make a day. `shown`: the pairs of
  * the stored days (and of the days made in this round); `rooms`: the pairs friend and online rooms use; `kept`: pairs the
- * day has already.
+ * day has already; `lean`: the country the team asked the day to be about.
  */
-export function pickPairs(day: string, options: readonly PairOption[], shown: readonly ShownPair[], rooms: ReadonlySet<string>, seed: number, kept: readonly PairOption[] = []): PairOption[] | null {
+export function pickPairs(day: string, options: readonly PairOption[], shown: readonly ShownPair[], rooms: ReadonlySet<string>, seed: number, kept: readonly PairOption[] = [], lean?: Place): PairOption[] | null {
   const random = seeded(seed);
   const lastShown = new Map<string, number>();
   const clubSeen = new Map<string, number>();
@@ -124,6 +127,7 @@ export function pickPairs(day: string, options: readonly PairOption[], shown: re
     }
     for (const star of s.stars.slice(0, 2)) nearest(starSeen, star, gap);
   }
+  const home = (c: PairClub) => c.refs.some((r) => lean?.clubs.includes(countryOf(r) ?? '') ?? false);
   const free = options.filter((o) => !rooms.has(o.key) && (lastShown.get(o.key) ?? Infinity) >= PAIR_REST_DAYS);
   if (free.length < PACK_PAIRS - kept.length) return null;
   const band = new Map(free.map((o, i) => [o.key, (i * PACK_PAIRS) / free.length - 0.5]));
@@ -150,6 +154,8 @@ export function pickPairs(day: string, options: readonly PairOption[], shown: re
       let score = -25 * Math.abs(band.get(o.key)! - slot) + 24 * random();
       // A pair seen before waits for the new ones, unless they are far from the difficulty wanted.
       if (lastShown.has(o.key)) score -= 30;
+      // One club from there is what a fan looks for; two are welcome.
+      if (lean) score += home(o.a) || home(o.b) ? HOME_PULL : 0;
       for (const c of [o.a.key, o.b.key]) score -= 4 * (clubUses.get(c) ?? 0) + ((clubSeen.get(c) ?? Infinity) < CLUB_REST_DAYS ? 30 : 0);
       for (const p of o.best.slice(0, 2)) if ((starSeen.get(p) ?? Infinity) < STAR_REST_DAYS) score -= 25;
       if (score > bestScore) { bestScore = score; best = o; }
@@ -216,7 +222,7 @@ async function reviewed(tx: Db, release: string, clubs: readonly string[]): Prom
 export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
 
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
-export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<PairsRow[]> {
+export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<PairsRow[]> {
   const { shown, rooms, clubs: stored, release } = await used(tx);
   // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
   const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;
@@ -242,7 +248,7 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   const stay = new Map(days.map((day) => [day, options.filter((o) => kept.get(day)?.keys.has(o.key) && !asked(o, day))]));
   for (const [day, pairs] of stay) for (const o of pairs) show(day, o);
   for (const day of days) {
-    const picked = pickPairs(day, options, shown, rooms, seedOf(), stay.get(day));
+    const picked = pickPairs(day, options, shown, rooms, seedOf(), stay.get(day), leans.get(day));
     await turn();
     if (!picked) continue;
     chosen.push({ day, picked });

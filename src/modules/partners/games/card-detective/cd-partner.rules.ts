@@ -66,39 +66,16 @@ export function isCyrillic(value: string): boolean {
   return CYRILLIC.test(value);
 }
 
-// Name particles shared by many players: a guess of "de" or "van" must never name de Jong or van Dijk.
-const PARTICLES = new Set([
-  'van', 'von', 'der', 'den', 'dos', 'das', 'del', 'della', 'ben', 'bin', 'umtsrosi', 'zhuniori', 'zhunior', 'juniori', 'mac',
-  'ван', 'фон', 'дер', 'ден', 'дос', 'дас', 'дель', 'делла', 'бен', 'бин', 'мак', 'джуниор', 'младший',
-]);
-
-/**
- * The partners' own slips, looser than the daily's on short surnames ("Mos" for Moss): a single surname or a full name
- * with a typo or two counts, but not a fragment ("aldo" is not Ronaldo) and not a short particle.
- */
-function nearCardName(input: string, accepted: string[]): boolean {
+/** One slip in a four-letter surname ("Mos" for Moss), too short for the shared rules to forgive; the partners always did. */
+function nearShortSurname(input: string, accepted: string[]): boolean {
   const guess = normalizeCardName(input);
-  if (!guess) return false;
-  const allowed = guess.length < 5 ? 1 : guess.length > 8 ? 3 : 2;
   // A Cyrillic guess is checked only against the card's Russian aliases: transliterated, "Мане" is one edit from Kane.
-  const cyrillic = isCyrillic(input);
-  for (const answer of accepted) {
-    if (isCyrillic(answer) !== cyrillic) continue;
-    const full = normalizeCardName(answer);
-    if (!full) continue;
-    if (guess === full) return true;
-    if (guess.length < 3) continue;
-    const tokens = full.split(' ').filter((t) => t.length >= 3 && !PARTICLES.has(t) && !JUNIOR.has(t));
-    for (const target of [full, ...tokens]) {
-      // Short targets only match exactly: one edit away from a 3-letter surname is a different name.
-      const tolerance = target.length < 4 ? 0 : allowed;
-      if (Math.abs(target.length - guess.length) > tolerance) continue;
-      if (levenshtein(guess, target) <= tolerance) return true;
-    }
-  }
-  return false;
+  return guess.length >= 3 && accepted.some((answer) => {
+    const surname = isCyrillic(answer) === isCyrillic(input) ? normalizeCardName(answer).split(' ').at(-1)! : '';
+    return surname.length === 4 && !JUNIOR.has(surname) && levenshtein(guess, surname) <= 1;
+  });
 }
 
-/** The daily Card Detective's check, then the partners' own slips; another known footballer's name never counts. */
+/** The daily Card Detective's check, then the partners' own slip; another known footballer's name never counts. */
 export const matchesCardName = (input: string, accepted: string[]): boolean => matchesName(input, accepted)
-  || (nearCardName(input, accepted) && !namesSomeoneElseThan(currentFootballerNames(), input, () => accepted, { person: true, respace: true, knownOnly: true }));
+  || (nearShortSurname(input, accepted) && !namesSomeoneElseThan(currentFootballerNames(), input, () => accepted, { person: true, respace: true, knownOnly: true }));

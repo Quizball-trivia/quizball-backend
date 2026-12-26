@@ -1,5 +1,6 @@
 import { normalizeName } from './footballers.text.js';
-import type { HeardName, NearName, Universe, UniversePlayer } from './footballers.universe.js';
+import type { HeardName, NearName, Rival, Universe, UniversePlayer } from './footballers.universe.js';
+import type { Spellings } from './footballers.spellings.js';
 import { NAME_RULES } from '../name-reader/name-reader.js';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 
@@ -31,8 +32,14 @@ export interface FootballerNames {
   firstNamed?(word: string): readonly string[];
   /** The footballers people have heard of a slip away from this text, nearest first. */
   near?(text: string): readonly NearName[];
-  /** The well-known footballers whose Latin name a Georgian text sounds like, nearest first. */
+  /** The footballers people have heard of with a name at most `limit` letters away from this text. */
+  rivals?(text: string, limit: number): readonly Rival[];
+  /** The well-known footballers whose Latin name a text sounds like, nearest first. */
   heard?(text: string): readonly HeardName[];
+  /** Whose name the text is in the spelling list (footballers.spellings.ts), as typed. */
+  spelled?(text: string): readonly string[];
+  /** Every way he is written in the spelling list. */
+  spellingsOf?(pid: string): readonly string[];
 }
 
 // The release compares Latin and Georgian letters only and drops any other: "Саро Velmar" would read as "velmar".
@@ -46,13 +53,14 @@ const NOT_CYRILLIC_LETTER = /[^\P{L}\p{Script=Cyrillic}]/u;
 /** Written in Greek letters only: read with the Greek names (a text mixing scripts holds nobody). */
 const isGreekOnly = (text: string): boolean => GREEK_LETTER.test(text) && !NOT_GREEK_LETTER.test(text);
 
-type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'heard'>>;
+type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'rivals' | 'heard'>>;
 export interface NameOverlays {
   pendingUntil?: number;
   /** The release's Russian names, while this process holds them. */
   russian?: () => Named | null;
   /** The same for the Arabic ones. Asked for on every Arabic text, so the loader knows when they are wanted. */
   arabic?: () => Named | null;
+  spellings?: Spellings | null;
 }
 
 /**
@@ -63,7 +71,7 @@ export interface NameOverlays {
 export const footballerNamesOf = (
   universe: Named,
   greek: Named | 'loading' | null = null,
-  { pendingUntil = Infinity, russian, arabic }: NameOverlays = {},
+  { pendingUntil = Infinity, russian, arabic, spellings }: NameOverlays = {},
 ): FootballerNames => {
   const readerOf = (text: string): Named | null => {
     if (isGreekOnly(text)) return greek === 'loading' ? null : greek;
@@ -76,7 +84,10 @@ export const footballerNamesOf = (
     surnamed: (text) => readerOf(text)?.surnamed?.(text) ?? [],
     firstNamed: (word) => readerOf(word)?.firstNamed?.(word) ?? [],
     near: (text) => readerOf(text)?.near?.(text) ?? [],
-    heard: (text) => readerOf(text)?.heard?.(text) ?? [],
+    rivals: (text, limit) => readerOf(text)?.rivals?.(text, limit) ?? [],
+    // By their Latin names, so whatever the script.
+    heard: (text) => universe.heard?.(text) ?? [],
+    ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid) } : {}),
     ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
     ...(arabic ? { arabic: () => arabic() !== null } : {}),
     // Held back until `pendingUntil` at most, even if no later load replaces these names.

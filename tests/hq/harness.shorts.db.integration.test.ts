@@ -62,6 +62,10 @@ describe.skipIf(!url)('Shorts on real Postgres', () => {
     const { asks } = await sync();
     expect(asks.map((a) => a.body)).toEqual([{ auto: true }, { auto: false }]);
     expect((await shorts.view()).asks).toMatchObject([{ what: 'settings', by: 'Ana', refused: null }, { what: 'settings', refused: null }]);
+    expect(await shorts.ask(['s1', 'decide'], { version: 2, state: 'unused' }, ana, 0)).toEqual({ waiting: true });
+    const [about] = (await shorts.view()).asks;
+    expect(about).toMatchObject({ what: 'decide', text: 'unused', about: view.shorts[0]!.title });
+    await sync({ answers: [{ id: about!.id, ok: true }] });
     // Refused when nobody was waiting any more: the page says so, for a day.
     await sync({ answers: [{ id: asks[0]!.id, ok: true }, { id: asks[1]!.id, ok: false, message: 'Not now' }] });
     expect((await shorts.view()).asks).toMatchObject([{ id: asks[1]!.id, refused: 'Not now' }]);

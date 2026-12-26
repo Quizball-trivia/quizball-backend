@@ -34,7 +34,7 @@ import { tenableListSchema, type TenableList } from '../tenable/tenable.content.
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { judge as judgeTenable } from '../tenable/tenable.identify.js';
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
-import { matchAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
+import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
 import { wlSkyScore, type WlSkyAnswer } from '../weekend-league/wl-sky-shot.js';
 import { frozenUniverse, overlaysForStart, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -242,7 +242,7 @@ const lastAnswer: TrialGame = {
     return {
       id, day: null, title, kind: 'closed', total: category.answers.length, answers: category.answers.map((a) => a.display.en), ask: title,
       judge(typed) {
-        const said = matchAnswer(category, typed);
+        const said = matchOpenAnswer(category, typed, []);
         return said.kind === 'answer' ? plain(true, category.answers[said.index]!.display.en) : said.kind === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'It fits several answers. The game asks for the full name.' } : plain(false);
       },
     };

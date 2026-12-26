@@ -900,12 +900,13 @@ function passChainGapFresh(puzzleId: string, text: string): boolean {
 }
 
 /**
- * "unknown" also covers a name two players share that the step cannot tell apart. Stateless: the same text on the same
+ * "unknown" also covers a name two players share that the step cannot tell apart; "miss" is a player who shares nothing
+ * with the chain's end as far as we know, so a club missing in our data shows up here. Stateless: the same text on the same
  * puzzle is counted once per 2 minutes per replica, absorbing client retries.
  */
-function notePassChain(universe: { players: PassChainPlayerRow[] }, { puzzleId, text }: { puzzleId: string; text: string }, verdict: 'unknown' | 'accepted', locale?: string): void {
+function notePassChain(universe: { players: PassChainPlayerRow[] }, { puzzleId, text }: { puzzleId: string; text: string }, verdict: 'unknown' | 'accepted' | 'miss', locale?: string, resolvedId?: string): void {
   if (!passChainGapFresh(puzzleId, text)) return;
-  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale });
+  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale, ...(resolvedId && { resolvedId }) });
 }
 
 async function loadPassChainUniverse() {
@@ -1301,7 +1302,10 @@ export const dailyChallengesService = {
     }
     const via = sharedClub(from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
-    if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    if (!via || candidate.id === from.id) {
+      if (candidate.id !== from.id) notePassChain(universe, body, 'miss', locale, candidate.id);
+      return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    }
     notePassChain(universe, body, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
@@ -1333,7 +1337,10 @@ export const dailyChallengesService = {
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
     const via = sharedClub(from, candidate);
-    if (!via || candidate.id === from.id) return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    if (!via || candidate.id === from.id) {
+      if (candidate.id !== from.id) notePassChain(universe, input, 'miss', locale, candidate.id);
+      return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
+    }
     notePassChain(universe, input, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {

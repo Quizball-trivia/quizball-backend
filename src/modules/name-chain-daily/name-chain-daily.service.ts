@@ -18,7 +18,7 @@ import { draw, pickStart } from '../room/games/name-chain/name-chain.core.js';
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
-import { refusedName } from '../wordgame-reports/wordgame-reports.rules.js';
+import { refusedName, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { nameChainCalendar, RANKED_START } from './name-chain-daily.days.js';
 import { practiceStep, type PracticeFrozen, type PracticeRequest, type PracticeResponse } from './name-chain-daily.practice.js';
@@ -126,6 +126,16 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
     return partition;
   }
 
+  /** What a name refused in the player's own run was about; null when there is nothing to report, or no chain was opened. */
+  async function refused(player: DailyPlayer, dayId: string, text: string): Promise<{ runId: string; refusal: Refusal } | null> {
+    const served = (await deps.content()).get(dayId);
+    const run = served ? await deps.repo.getRun(player, dayId) : null;
+    if (!served || !run || run.content_version !== served.contentVersion || (run.state.ch.length === 0 && run.state.n.length === 0)) return null;
+    // Judged as the run was: with the names it froze.
+    const refusal = refusedName((await dayForRun(served, run.state, true)).universe, text);
+    return refusal && { runId: run.id, refusal };
+  }
+
   return {
     /** A run freezes the Russian and Greek names switched on now (Latin runs too: a name typed in Cyrillic or Greek is read with them). */
     async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
@@ -164,19 +174,13 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
      * chain. Answers nothing; a name the release knows (refused for its letter or as a repeat) is dropped.
      */
     async report(player: DailyPlayer, dayId: string, text: string): Promise<void> {
-      const served = (await deps.content()).get(dayId);
-      if (!served) return;
-      const run = await deps.repo.getRun(player, dayId);
-      if (!run || run.content_version !== served.contentVersion || (run.state.ch.length === 0 && run.state.n.length === 0)) return;
-      // Judged as the run was: with the names it froze.
-      const day = await dayForRun(served, run.state, true);
-      const refusal = refusedName(day.universe, text);
-      if (!refusal) return;
-      await deps.reports.file({
-        game: 'name_chain', source: 'daily', contextId: run.id, round: 0,
+      const found = await refused(player, dayId, text);
+      if (found) await deps.reports.file({
+        game: 'name_chain', source: 'daily', contextId: found.runId, round: 0,
         reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-      }, refusal, text);
+      }, found.refusal, text);
     },
+    refused,
 
     /**
      * Relaxed practice: one step of an untimed chain the browser holds. No run row, no clock, no score and no

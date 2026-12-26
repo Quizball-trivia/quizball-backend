@@ -15,6 +15,7 @@ import { ALIAS_KINDS } from '../tenable/tenable.aliases.js';
 import { DISPLAY_NAMES_REFRESH_MS, displayNamesReady, isNameLocale, refreshDisplayNames, shownName } from '../tenable/tenable.names.js';
 import { refreshTranslatedText, withTranslatedText } from '../tenable/tenable.text.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
+import type { Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { RANKED_START, tenableCalendar } from './tenable-daily.days.js';
 import * as rules from './tenable-daily.rules.js';
@@ -96,6 +97,18 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
     { rewards: { game: 'tenable_daily', good: (s) => s.f.length >= 10, played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
+  /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */
+  async function refused(player: DailyPlayer, dayId: string, text: string, orFinished = false): Promise<{ runId: string; refusal: Refusal } | null> {
+    const closed = await core.closedDay(dayId).catch(() => null);
+    if (!closed && !orFinished) return null;
+    const run = await deps.repo.getRun(player, dayId);
+    const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
+    if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
+    const verdict = judge(day.directory, day.list.slots, new Set(), text);
+    if (verdict.kind === 'right') return null;
+    return { runId: run.id, refusal: { release: day.list.release, subject: day.list.id, resolvedPid: verdict.kind === 'wrong' ? verdict.eid : null } };
+  }
+
   return {
     start: (dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> => core.start(dayId, player, clientContentVersion, { locale }),
 
@@ -135,17 +148,13 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
      * played, and a text the list does not accept.
      */
     async report(player: DailyPlayer, dayId: string, text: string): Promise<void> {
-      const day = await core.closedDay(dayId).catch(() => null);
-      if (!day) return;
-      const run = await deps.repo.getRun(player, dayId);
-      if (!run || run.content_version !== day.contentVersion || run.state.k === 0) return;
-      const verdict = judge(day.directory, day.list.slots, new Set(), text);
-      if (verdict.kind === 'right') return;
-      await deps.reports.file({
-        game: 'tenable', source: 'daily', contextId: run.id, round: 0,
+      const found = await refused(player, dayId, text);
+      if (found) await deps.reports.file({
+        game: 'tenable', source: 'daily', contextId: found.runId, round: 0,
         reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-      }, { release: day.list.release, subject: day.list.id, resolvedPid: verdict.kind === 'wrong' ? verdict.eid : null }, text);
+      }, found.refusal, text);
     },
+    refused,
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),
     boards: (): Promise<BoardsResponse> => core.boards(),

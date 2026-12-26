@@ -7,6 +7,7 @@ import { footballGridRepo } from '../football-grid/football-grid.repo.js';
 import { footballGridSoloService, type FootballGridSoloVerdict } from '../football-grid/football-grid-solo.service.js';
 import { footballGridJudge } from '../football-grid/football-grid-judge.service.js';
 import type { FootballGridBoardView } from '../football-grid/football-grid.types.js';
+import type { Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, REVIEW_SAMPLES_PER_CELL } from './grid-daily.constants.js';
 import { createContentStore, isReservedDay, type ContentIndex, type IndexedDay } from './grid-daily.content.js';
@@ -90,6 +91,27 @@ export function createGridDailyService(deps: GridDailyDeps) {
     };
   }
 
+  /** What a name a square refused was about; null when there is nothing to report. */
+  async function refused(player: Player, input: { day: string; cellIndex: number; text: string }): Promise<{ runId: string; refusal: Refusal } | null> {
+    const current = await core.current(player, input.day);
+    if (!current.run || !('state' in current)) return null;
+    const state = current.state;
+    // Only a square the player has seen: the board is shown from the kick-off on.
+    if (!state.boardId || (state.startedAt === null && !state.done)) return null;
+    const ownRun = await deps.repo.getRun(player, input.day);
+    const judgeVersionId = ownRun?.id === current.run.id ? ownRun.state.jv ?? null : null;
+    // Read with the footballers already placed, as the guess was: one of them can be why the name was refused.
+    const usedPlayerIds = state.cells.flatMap((cell) => (cell ? [cell.playerId] : []));
+    const refusal = await deps.refusal({ boardId: state.boardId, cellIndex: input.cellIndex, text: input.text, usedPlayerIds, ...(judgeVersionId && { judgeVersionId }) });
+    if (!refusal) return null;
+    const board = await deps.board(state.boardId);
+    const row = board.rows[Math.floor(input.cellIndex / 3)];
+    const column = board.columns[input.cellIndex % 3];
+    if (!row || !column) return null;
+    // The board pins its release; the subject is the square's claim, "row clue|column clue".
+    return { runId: current.run.id, refusal: { release: state.boardId, subject: `${row.key}|${column.key}`, resolvedPid: refusal.recognizedPlayerId } };
+  }
+
   return {
     async start(dayId: string, player: Player, clientContentVersion?: number): Promise<RunResponse> {
       return withBoard(await core.start(dayId, player, clientContentVersion));
@@ -152,35 +174,17 @@ export function createGridDailyService(deps: GridDailyDeps) {
      */
     async report(player: Player, input: { day: string; cellIndex: number; text: string }): Promise<void> {
       try {
-        const current = await core.current(player, input.day);
-        if (!current.run || !('state' in current)) return;
-        const state = current.state;
-        // Only a square the player has seen: the board is shown from the kick-off on.
-        if (!state.boardId || (state.startedAt === null && !state.done)) return;
-        const ownRun = await deps.repo.getRun(player, input.day);
-        const judgeVersionId = ownRun?.id === current.run.id ? ownRun.state.jv ?? null : null;
-        // Read with the footballers already placed, as the guess was: one of them can be why the name was refused.
-        const usedPlayerIds = state.cells.flatMap((cell) => (cell ? [cell.playerId] : []));
-        const refusal = await deps.refusal({ boardId: state.boardId, cellIndex: input.cellIndex, text: input.text, usedPlayerIds, ...(judgeVersionId && { judgeVersionId }) });
-        if (!refusal) return;
-        const board = await deps.board(state.boardId);
-        const row = board.rows[Math.floor(input.cellIndex / 3)];
-        const column = board.columns[input.cellIndex % 3];
-        if (!row || !column) return;
-        await deps.reports.file({
-          game: 'grid_daily', source: 'daily', contextId: current.run.id, round: input.cellIndex,
+        const found = await refused(player, input);
+        if (found) await deps.reports.file({
+          game: 'grid_daily', source: 'daily', contextId: found.runId, round: input.cellIndex,
           reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-        }, {
-          // The board pins its release; the subject is the square's claim, "row clue|column clue".
-          release: state.boardId,
-          subject: `${row.key}|${column.key}`,
-          resolvedPid: refusal.recognizedPlayerId,
-        }, input.text);
+        }, found.refusal, input.text);
       } catch (error) {
         // Best effort, like the store itself: a lookup that failed drops this report, never the player's request.
         logger.warn({ err: error, day: input.day, cellIndex: input.cellIndex }, 'Daily grid report not stored');
       }
     },
+    refused,
 
     /** Shows the board and starts the clock. */
     async kickOff(player: Player, runId: string, version: number): Promise<RunResponse> {

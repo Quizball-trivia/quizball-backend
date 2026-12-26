@@ -20,6 +20,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_rewards_te
 const rewards = await import('../../src/modules/rewards/rewards.service.js');
 const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 const { dailyChallengeAttempts, sweepIdleAttempts } = await import('../../src/modules/daily-challenges/verified/attempt.service.js');
+const { contentGaps } = await import('../../src/modules/content-gaps/content-gaps.recorder.js');
 const { dailyChallengesController } = await import('../../src/modules/daily-challenges/daily-challenges.controller.js');
 
 const SECRET = 'Zorvatheq';
@@ -34,6 +35,11 @@ const sniperSession = () => ({
 const cardSession = () => ({
   challengeType: 'cardDetective', title: 'Card Detective', description: 'Invented', cardCount: 1, startCoins: 100, clueCosts: {}, wrongGuessCost: 15,
   cards: [{ id: randomUUID(), edition: 'e', editionLabel: 'Invented Ed', name: `Pavo ${SECRET}`, acceptedAnswers: [`Pavo ${SECRET}`], overall: 87, position: 'ST', nation: 'Nowhere', nationCode: 'xx', league: 'Invented League', club: 'Invented Club', stats: { pac: 81, sho: 82, pas: 83, dri: 84, def: 35, phy: 76 }, faceUrl: 'https://example.invalid/f.png', difficulty: 'easy' }],
+});
+
+const countdownSession = () => ({
+  challengeType: 'countdown', title: 'Countdown', description: 'Invented', roundCount: 1, secondsPerRound: 30,
+  rounds: [{ id: randomUUID(), prompt: 'Invented list', answerGroups: [{ id: 'g1', display: 'Tarvin Quellbrook', acceptedAnswers: ['Tarvin Quellbrook'] }, { id: 'g2', display: 'Ezio Galterone', acceptedAnswers: ['Ezio Galterone'] }] }],
 });
 
 const newUser = async () => {
@@ -70,6 +76,7 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
       ['trueFalse', { categoryIds: [], challengeType: 'trueFalse', questionCount: 3, secondsPerQuestion: 15 }],
       ['statSniper', { categoryIds: [], challengeType: 'statSniper', questionCount: 2, secondsPerQuestion: 30 }],
       ['cardDetective', { challengeType: 'cardDetective', cardCount: 1 }],
+      ['countdown', { categoryIds: [], challengeType: 'countdown', roundCount: 1, secondsPerRound: 30 }],
     ] as const) {
       await db.sql`
         INSERT INTO daily_challenge_configs (challenge_type, is_active, coin_reward, xp_reward, settings)
@@ -86,7 +93,7 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
     rewards.setRewardsEnabledForTests(true);
     session = tfSession();
     vi.spyOn(dailyChallengesService, 'getChallengeSession').mockImplementation(async (_u, type) => (
-      type === 'trueFalse' ? structuredClone(session) : type === 'statSniper' ? sniperSession() : cardSession()) as never);
+      type === 'trueFalse' ? structuredClone(session) : type === 'statSniper' ? sniperSession() : type === 'countdown' ? countdownSession() : cardSession()) as never);
     vi.spyOn(dailyChallengesService, 'getGuestChallengeSession').mockImplementation(async () => sniperSession() as never);
   });
 
@@ -236,6 +243,19 @@ describe.skipIf(!url)('Verified classic dailies on real Postgres', { timeout: 30
     expect(attempt.state).toBe('finished');
     expect(attempt.result).toMatchObject({ score: 1, perfect: false, played: true });
     expect(await finishesOf(attempt.id)).toEqual([expect.objectContaining({ outcome: 'counted' })]);
+  });
+
+  it('a Countdown round nobody came back to still leaves the guesses it refused', async () => {
+    const kept = vi.spyOn(contentGaps, 'recordAll');
+    const u = await newUser();
+    const start = await dailyChallengeAttempts.start(member(u), 'countdown', 'en') as any;
+    let { attempt } = await dailyChallengeAttempts.open(member(u), start.attempt.id, 0) as any;
+    for (const text of ['Tarvin Quellbrook', 'Oskarvel']) ({ attempt } = await dailyChallengeAttempts.act(member(u), attempt.id, { index: 0, version: attempt.version, action: { type: 'guess', text } }) as any);
+    expect(JSON.stringify(attempt)).not.toContain('Oskarvel');
+    await db.sql`UPDATE daily_challenge_attempts SET updated_at = now() - interval '20 minutes' WHERE id = ${start.attempt.id}`;
+    kept.mockClear();
+    expect(await sweepIdleAttempts()).toBeGreaterThanOrEqual(1);
+    expect(kept.mock.calls.flatMap(([gaps]) => gaps)).toMatchObject([{ game: 'countdown', verdict: 'miss', text: 'Oskarvel', mode: 'daily', locale: 'en' }]);
   });
 
   it('a guest plays Stat Sniper as an attempt: the tray gets Matchday 1 + Debut, no coins; a replay is a new attempt', async () => {

@@ -125,6 +125,20 @@ describe('a goal that a second reader has read', () => {
     expect(R.goalMoved(at({}, { game: { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] } }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false });
     expect(R.goalMoved(at({ doubt: 'No page was found' }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: ['No page was found'] });
   });
+  it('is not let in when players would see another clip than the reader, or not the goal in it', () => {
+    const word = (over: J) => R.goalMoved(at(), goal(over), read(), [KNOWN]).said.gate as J;
+    const clip = (name: string) => `https://lfbwhxvwubzeqkztghok.supabase.co/storage/v1/object/public/goal-clips/${name}.mp4`;
+    expect(word({ mirrored_url: clip('moon'), video_url: clip('tide'), clip_start_s: 1, clip_end_s: 6 }).ok).toBe(true);
+    for (const over of [{ video_url: clip('tide') }, { clip_start_s: 3, clip_end_s: 9 }, { clip_start_s: 0, clip_end_s: 4 }]) expect(word(over)).toMatchObject({ ok: false, reasons: ['Players would see another clip, or a part of it without the goal'] });
+  });
+  it('leaves the extra question out when its answers are not the same in every language', () => {
+    const bonus = goal().bonus as J; const swapped = JSON.parse(JSON.stringify(bonus)) as J;
+    [swapped.options[0].text.es, swapped.options[1].text.es] = [swapped.options[1].text.es, swapped.options[0].text.es];
+    const word = (g: J, said: J = {}) => R.goalMoved(at(said), goal(g), read(), [KNOWN]).said.gate as J;
+    expect(word({})).not.toHaveProperty('leave');
+    expect(word({ bonus: swapped })).toMatchObject({ ok: true, leave: [{ about: 'bonus' }] });
+    expect(word({ bonus: swapped }, { leave: [{ about: 'bonus', why: 'no page says so' }] })).not.toHaveProperty('leave');
+  });
   it('waits for a person when no reader answers', () => {
     expect(R.goalMoved(at({}, { lost: 2 }), goal(), null)).toMatchObject({ state: 'waiting', lost: 0, said: { gate: { ok: false, reasons: ['No second reader answered'] } } });
   });

@@ -373,6 +373,27 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(await live()).toBe(2);
     });
 
+    it('leaves out an extra question whose answers are swapped in one language, and gives it back when the goal is taken out', async () => {
+      const bonus = JSON.parse(JSON.stringify(invented().bonus)) as J;
+      [bonus.options[0].text.tr, bonus.options[1].text.tr] = [bonus.options[1].text.tr, bonus.options[0].text.tr];
+      const id = await add({ bonus }); await knows(id);
+      await through(measured);
+      expect(await goalNow(id)).toMatchObject({ status: 'published', bonus: null, fun_fact: { en: expect.any(String) } });
+      expect((await goalBoards.view()).cards[0]!.leftOut).toEqual([{ about: 'bonus', why: expect.stringContaining('every language') }]);
+      await undo((await line(id)).id);
+      expect(await goalNow(id)).toMatchObject({ status: 'draft', bonus });
+    });
+
+    it('puts in only the goal that is asked when he scored two', async () => {
+      const id = await add(); await knows(id, [{ ...KNOWN, nth: 2, of: 2 }, { ...KNOWN, nth: 1, of: 2, minute: 12 }]);
+      await through(measured);
+      expect(await line(id)).toMatchObject({ state: 'waiting', said: { gate: { ok: false } } });
+      await s()`UPDATE goal_choreographies SET goal_ordinal = 2 WHERE id = ${id}`;
+      await s()`UPDATE harness.goal_boards SET said = jsonb_set(said, '{claims}', ${s().json((await import('../../src/modules/harness/harness.goal-boards.rules.js')).claimTexts((await goalNow(id)) as Goal) as never)}) WHERE goal_id = ${id}`;
+      await goalBoards.runDue(late());
+      expect(await line(id)).toMatchObject({ state: 'live' });
+    });
+
     it('sends a difference back once, then tells a person', async () => {
       const id = await add(); await knows(id);
       const asked: J[] = [];
@@ -424,7 +445,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       await goalBoards.runDue(late());
       expect((await line(id)).state).toBe('read');
       expect((await goalBoards.view()).cards[0]!.state).toBe('check');
-      expect(goalSteps({ ...(await line(id)), running: false } as never, (slug) => slug).map((x) => x.state)).toEqual(['done', 'done', 'waits', 'none', 'next']);
+      expect(goalSteps({ ...(await line(id)), running: false } as never, (slug) => slug).map((x) => x.state)).toEqual(['done', 'waits', 'done', 'none', 'next']);
       await work(measured); await goalBoards.settle();
       expect((await agentWork.latest('goal-reader')).outputs[0]).toMatchObject({ verdict: 'Compared with the drawing', tone: 'good' });
     });
@@ -446,6 +467,6 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     expect(outputs[0]).toMatchObject({ game: 'guess-the-goal', shelf: 'goals', verdict: 'Drawn', tone: 'good', why: 'Seen from the main camera', item: { id } });
     const day = await madeToday.view({ page: 0, game: 'guess-the-goal' });
     expect(day.counts).toMatchObject({ all: 1, person: 1 });
-    expect(day.items[0]!.steps.map((x) => [x.key, x.state])).toEqual([['write', 'done'], ['facts', 'done'], ['quality', 'done'], ['languages', 'none'], ['game', 'waits']]);
+    expect(day.items[0]!.steps.map((x) => [x.key, x.state])).toEqual([['write', 'done'], ['quality', 'done'], ['facts', 'done'], ['languages', 'none'], ['game', 'waits']]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { apart, gate, samePlay, spellsOfBoard, spellsOfRead } from '../../src/modules/harness/harness.goal-gate.js';
-import { DRAWN, KNOWN, MEASURED, READ, goal } from './goal-boards.fixtures.js';
+import { DRAWN, KNOWN, MEASURED, READ, all, goal } from './goal-boards.fixtures.js';
 
 type J = Record<string, any>;
 const copy = <T>(v: T): J => JSON.parse(JSON.stringify(v)) as J;
@@ -34,11 +34,15 @@ describe('the gate of a drawn goal', () => {
   it('stops a goal that is not the one our database knows', () => {
     expect(reasons(board(), read(), known(), goal({ scorer: 'Oro Crater' }))).toContain('says Vexo Lunardi scored it');
     expect(reasons(board(), read(), known(), goal({ year: 2045 }))).toContain('it was in 2041');
-    expect(reasons(board(), read(), known(), goal({ match_label: 'Dust United vs Tide Rovers' }))).toContain('Crater City played');
+    expect(reasons(board(), read(), known(), goal({ match_label: 'Dust United vs Tide Rovers' }))).toContain('it was Dust United against Crater City; the goal says');
+    // One word the same is another club.
+    expect(reasons(board(), read(), known(), goal({ match_label: 'Tide United vs Crater City, Moon Cup final' }))).toContain('it was Dust United against Crater City; the goal says');
+    // A brother is another man.
+    expect(reasons(board(), read(), known(), goal({ scorer: 'Gino Lunardi' }))).toContain('says Vexo Lunardi scored it');
     expect(reasons(board(), read({ men: { A: 9, B: 41 } }))).toContain('wore 6');
     expect(reasons(board(), read({ men: { A: null, B: 9 } }))).toContain('wore 41');
     expect(reasons(board(), read({ clock: '11:10' }))).toContain('minute 63');
-    expect(reasons(board(), read({ score_before: '3-0' }))).toContain('before it is 3-0');
+    expect(reasons(board(), read({ score_before: '3-0' }))).toContain('goes from 3-0 to 1-0; our football database says from 0-0 to 1-0');
     for (const none of [null, [], [{ scorer: 'half a record' }]]) expect(reasons(board(), read(), none)).toContain('does not know this goal');
   });
 
@@ -49,12 +53,41 @@ describe('the gate of a drawn goal', () => {
     expect(reasons(board(), read({ ...bare, caption: 'LUNARDI' }))).toBe('');
     // One of his two goals of that day: the name alone does not say which.
     expect(reasons(board(), read({ ...bare, caption: 'LUNARDI' }), known({ of: 2 }))).toContain('Nothing on the screen');
-    // The clock may have started again after half-time, and the graphic may name the guests first.
-    expect(reasons(board(), read({ men: {}, clock: '17:20', score_before: '0:0', score_after: '0:1' }))).toBe('');
+    // The clock may have started again after half-time.
+    expect(reasons(board(), read({ men: {}, clock: '17:20', score_before: '0:0', score_after: '1:0' }))).toBe('');
+    // The graphic may name the guests first; that alone proves nothing.
+    const guests = { clock: '17:20', score_before: '0:0', score_after: '0:1' };
+    expect(reasons(board(), read({ men: {}, ...guests }))).toContain('Nothing on the screen');
+    expect(reasons(board(), read(guests))).toBe('');
   });
 
-  it('asks which of his goals it is and takes the one that fits', () => {
-    expect(gate(G, board(), read(), [...known({ minute: 12, of: 2, score: [2, 0] }), ...known({ of: 2 })]).ok).toBe(true);
+  it('takes only the goal that is asked, and only when no other of his fits the screen', () => {
+    const two = (over: J = {}) => [...known({ minute: 12, nth: 1, of: 2, score: [1, 0] }), ...known({ nth: 2, of: 2, score: [2, 0], ...over })];
+    const second = read({ score_before: '1-0', score_after: '2-0' });
+    expect(reasons(board(), second, two(), goal({ goal_ordinal: 2 }))).toBe('');
+    expect(reasons(board(), second, two())).toContain('minute 12');
+    expect(reasons(board(), second, two(), goal({ goal_ordinal: 3 }))).toContain('does not know this goal');
+    // Two in the same minutes: the clock alone fits both.
+    expect(reasons(board(), read({ score_before: null, score_after: null }), [...known({ minute: 62, nth: 1, of: 2 }), ...known({ nth: 2, of: 2 })], goal({ goal_ordinal: 2 }))).toContain('also fits his goal number 1');
+    expect(reasons(board(), read(), known({ of: 2 }))).toContain('does not have all his goals');
+    // The same two sides met twice that year.
+    expect(reasons(board(), read(), [...known(), ...known({ played: '2041-09-01', minute: 5 })])).toContain('more than one such match that year (2041-05-17, 2041-09-01)');
+  });
+
+  it('wants the score to go up by this goal, in one order of the sides', () => {
+    const second = (before: string | null, after: string | null) => reasons(board(), read({ score_before: before, score_after: after }), known({ score: [2, 0] }));
+    expect(second('1-0', '2-0')).toBe('');
+    expect(second('0-1', '0-2')).toBe('');
+    for (const [before, after] of [['1-0', '0-2'], ['0-1', '2-0'], ['1-0', '1-0'], ['0-0', '2-0'], ['2-0', '1-0']]) expect(second(before!, after!)).toContain('our football database says from 1-0 to 2-0');
+  });
+
+  it('wants the corner from the reader, his side and his point', () => {
+    const corner = board((b) => { b.steps.at(-1).to = [37, 105]; });
+    const last = (to: number[] | null) => [...READ.ball.slice(0, 2), { ...READ.ball[2], to }];
+    expect(reasons(corner, read({ finish: { side: 'right' }, ball: last([36.8, 105]) }))).toBe('');
+    for (const finish of [{}, { side: null }, { side: 'somewhere' }]) expect(reasons(corner, read({ finish, ball: last([30.5, 105]) }))).toContain('could not see where the ball goes in');
+    expect(reasons(corner, read({ finish: { side: 'right' }, ball: last([30.5, 105]) }))).toContain('6.5 m from where the second reader saw it');
+    expect(reasons(corner, read({ finish: { side: 'right' }, ball: last(null) }))).toContain('could not see where the ball goes in');
   });
 
   it('takes nothing it could not see for the same', () => {
@@ -88,7 +121,7 @@ describe('the gate of a drawn goal', () => {
   it('wants one right answer, and it is the goal our database knows', () => {
     const answers = (change: (o: J[]) => void) => { const o = copy(G.options) as J[]; change(o); return goal({ options: o }); };
     const flag = (i: number) => (o: J[]) => o.forEach((x, k) => { x.is_correct = k === i; });
-    const text = (i: number, en: string) => (o: J[]) => { o[i]!.text.en = en; };
+    const text = (i: number, line: string) => (o: J[]) => { o[i]!.text = all(line); };
     const says = (g: ReturnType<typeof goal>) => reasons(board(), read(), known(), g);
     expect(says(answers(flag(2)))).toContain('counts as right is “Third Moon”; our football database says Vexo Lunardi scored it');
     expect(says(answers(flag(2)))).toContain('is the same goal');
@@ -96,8 +129,12 @@ describe('the gate of a drawn goal', () => {
     expect(says(answers(flag(9)))).toContain('0 answers count as right');
     expect(says(answers(text(0, 'Oro Crater — Dust United vs Crater City, 2041')))).toContain('Vexo Lunardi scored it');
     expect(says(answers(text(0, 'Vexo Lunardi — Dust United vs Tide Rovers, 2041')))).toContain('against Crater City');
+    expect(says(answers(text(0, 'Vexo Lunardi — Tide United vs Crater City, 2041')))).toContain('against Crater City');
+    expect(says(goal({ title: all('Vexo Lunardi — Dust United vs Tide City, 2041') }))).toContain('The title is “Vexo Lunardi — Dust United vs Tide City, 2041”');
     expect(says(answers(text(0, 'Vexo Lunardi — Dust United vs Crater City, 2038')))).toContain('it was in 2041');
     expect(says(answers(text(1, 'Lunardi — Crater City vs Dust United, 2041')))).toContain('counts as wrong, and it is the same goal');
+    expect(says(answers(text(1, 'V. Lunardi — Crater City vs Dust United, 2041')))).toContain('counts as wrong, and it is the same goal');
+    expect(says(answers(text(0, 'Vexo Lunardi — Dust United vs Crater City, 2041 or 2038')))).toContain('it was in 2041');
     // His other goals may stand among the wrong ones, and the surname will do.
     expect(says(answers((o) => { text(0, 'Lunardi — Dust vs Crater City, 2041')(o); text(1, 'Vexo Lunardi — Dust United vs Tide Rovers, 2041')(o); text(2, 'Vexo Lunardi — Dust United vs Crater City, 2039')(o); }))).toBe('');
     expect(says(goal({ options: null }))).toContain('answers cannot be read');

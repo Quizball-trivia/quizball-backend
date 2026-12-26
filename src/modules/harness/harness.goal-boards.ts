@@ -187,8 +187,9 @@ export const goalBoards = {
         let word = gated(row as unknown as GoalRow, goal!, goal!.known);
         if (word.ok && left > 0) {
           try {
-            await putIn(tx, row, goal!, GATE);
-            await tx`UPDATE harness.goal_boards SET said = said || ${json(tx, { let_in: day, gate: word })} WHERE id = ${row.id}`;
+            const leave = [...((row.said.leave as unknown[] | undefined) ?? []), ...(word.leave ?? [])];
+            await putIn(tx, { ...row, said: { ...row.said, leave } }, goal!, GATE);
+            await tx`UPDATE harness.goal_boards SET said = said || ${json(tx, { let_in: day, gate: word, leave })} WHERE id = ${row.id}`;
             left -= 1; put += 1;
             continue;
           } catch (error) {

@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
+import { hostedGoalClip } from '../guess-the-goal/guess-the-goal.video.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
 import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
+import { sameInAll } from './harness.goal-texts.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
 // texts checked → a person looks, or the gate when it is on), what each step is asked, and what an answer means.
@@ -110,6 +112,12 @@ const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean
 const MAKES = ['claude', 'gpt'];
 /** Whose model it is; null when nobody wrote it down or we do not know the name. */
 const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
+/** Pure: whether players get to see, after their answer, what the reader saw. */
+function clipShown(goal: Goal, game: unknown): boolean {
+  const shown = hostedGoalClip(goal).video_url;
+  const { start, goal: end } = obj(game);
+  return (shown === null || shown === goal.mirrored_url) && (goal.clip_start_s == null || goal.clip_start_s <= Number(start)) && (goal.clip_end_s == null || goal.clip_end_s >= Number(end));
+}
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
@@ -117,9 +125,12 @@ export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal,
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
     ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
+    ...(clipShown(goal, row.game) ? [] : ['Players would see another clip, or a part of it without the goal']),
     ...(str(row.said.doubt) ? [str(row.said.doubt)] : []),
   ];
-  return more.length ? { ...word, ok: false, reasons: [...word.reasons, ...more] } : word;
+  const bonus = textsKept(goal, row.said).bonus;
+  const leave = bonus && !sameInAll(obj(bonus).options) ? [{ about: 'bonus' as const, why: 'its answers could not be shown to say the same in every language' }] : [];
+  return { ...word, ...(leave.length ? { leave } : {}), ...(more.length ? { ok: false, reasons: [...word.reasons, ...more] } : {}) };
 }
 
 /** Pure: where a goal goes with the answer of its step, or without one. Nothing in here says "live": that is a person's word, or the gate's when the goal goes in (harness.goal-boards.ts). `known`: what our football database has on it. */

@@ -20,7 +20,7 @@ const downloadSchema = z.object({ download: z.literal('1').optional() });
 const ask = (path: (params: { id: string }) => string[]) => async (req: Request, res: Response): Promise<void> => {
   const me = await hqService.actingMember(req.user?.id);
   if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError('Only active team members can do this.');
-  const r = await shortsService.ask(path((req.validated.params ?? { id: '' }) as { id: string }), req.validated.body as object, { id: req.user?.id ?? null, name: me.name || 'HQ' });
+  const r = await shortsService.ask(path((req.validated.params ?? { id: '' }) as { id: string }), req.validated.body as object, { id: req.user?.id ?? null, name: me.name || 'HQ' }, undefined, () => res.destroyed);
   res.status(r.waiting ? 202 : 200).json(r);
 };
 

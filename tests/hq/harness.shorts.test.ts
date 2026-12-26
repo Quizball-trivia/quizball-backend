@@ -50,7 +50,7 @@ describe('Shorts in HQ', () => {
     ];
     for (const [url, body, path] of calls) {
       expect((await request(app).post(url).send(body)).status).toBe(200);
-      expect(ask).toHaveBeenLastCalledWith(path, body, { id: 'u1', name: 'Ana' });
+      expect(ask).toHaveBeenLastCalledWith(path, body, { id: 'u1', name: 'Ana' }, undefined, expect.any(Function));
     }
     ask.mockResolvedValue({ waiting: true });
     expect((await request(app).post('/page/s1/take-back').send({})).status).toBe(202);

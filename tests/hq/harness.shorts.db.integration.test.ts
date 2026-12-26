@@ -55,6 +55,15 @@ describe.skipIf(!url)('Shorts on real Postgres', () => {
     await sync({ answers: [{ id: comment.id, ok: false, message: 'x' }] });
     expect((await db.sql`SELECT state FROM harness.shorts_asks WHERE id = ${comment.id}`)[0]!.state).toBe('done');
   });
+  it('shows a refusal later when the person had closed the page', async () => {
+    await sync({ view });
+    const click = shorts.ask(['s1', 'decide'], { version: 1, state: 'approved' }, ana, 5_000, () => true);
+    await vi.waitFor(async () => expect((await sync()).asks).toHaveLength(1));
+    const { asks } = await sync();
+    await sync({ answers: [{ id: asks[0]!.id, ok: false, message: 'There is a newer version' }] });
+    expect(await click).toEqual({ waiting: true });
+    expect((await shorts.view()).asks).toMatchObject([{ refused: 'There is a newer version' }]);
+  });
   it('does not hold a click for a maker that is off or slow; it is done later', async () => {
     expect(await shorts.ask(['settings'], { auto: true }, ana)).toEqual({ waiting: true });
     await sync({ view });

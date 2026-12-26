@@ -22,17 +22,21 @@ export const shortsTiles: TileDef[] = [
       const anon = anonIdExpr(tx, 'i', ctx);
       return tx`
         WITH v AS (
-          SELECT DISTINCT ON (e.distinct_id) e.distinct_id AS browser, e.ts, lower(e.props->>'utm_source') AS network,
+          SELECT DISTINCT ON (e.distinct_id) e.distinct_id AS browser, e.user_id, e.ts, lower(e.props->>'utm_source') AS network,
                  lower(coalesce(e.props->>'utm_campaign', '')) AS link
             FROM analytics.events e
            WHERE e.event = '$pageview' AND e.props->>'utm_medium' = 'shorts' AND e.ts >= ${since}
              AND analytics.seo_traffic_category_v1((e.props->>'$raw_user_agent') COLLATE "C") = 'regular'
            ORDER BY e.distinct_id, e.ts),
+        -- Read once for all visitors: no index finds the sign-in of one browser.
+        ids AS MATERIALIZED (
+          SELECT ${anon} AS browser, i.user_id, i.ts FROM analytics.events i
+           WHERE i.event = '$identify' AND i.ts >= ${since} - interval '1 day' AND i.user_id IS NOT NULL AND ${anon} IS NOT NULL),
         who AS (
-          SELECT v.*, (SELECT i.user_id FROM analytics.events i
-                        WHERE i.event = '$identify' AND ${anon} = v.browser AND i.user_id IS NOT NULL AND i.ts >= v.ts - interval '1 day'
-                        ORDER BY i.ts LIMIT 1) AS account
-            FROM v),
+          -- Who was signed in already never identifies again: the visit itself says who it is.
+          SELECT DISTINCT ON (v.browser) v.browser, v.ts, v.network, v.link, coalesce(ids.user_id, v.user_id) AS account
+            FROM v LEFT JOIN ids ON ids.browser = v.browser AND ids.ts >= v.ts - interval '1 day'
+           ORDER BY v.browser, ids.ts),
         what AS (
           SELECT w.network, w.link, coalesce(w.account::text, w.browser) AS person,
                  EXISTS (SELECT 1 FROM analytics.events p

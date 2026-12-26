@@ -54,7 +54,8 @@ export const shortsAskBodies = {
   comment: z.object({ version, text: z.string().trim().min(3).max(1000) }).strict(),
   'take-back': z.object({}).strict(),
   decide: z.object({ version, state: z.enum(['check', 'approved', 'unused']) }).strict(),
-  post: z.object({ version, networks: z.array(z.enum(['youtube', 'instagram', 'facebook'])).min(1).max(3), now: z.boolean().optional() }).strict(),
+  /** looked: a person has seen that it is not there, after a network gave no clear answer. */
+  post: z.object({ version, networks: z.array(z.enum(['youtube', 'instagram', 'facebook'])).min(1).max(3), now: z.boolean().optional(), looked: z.boolean().optional() }).strict(),
   unpost: z.object({}).strict(),
   /** Posted by a person. Without a network: one address for the Short, as the page did it before. */
   posted: z.object({ network: z.enum(['youtube', 'instagram', 'facebook', 'tiktok']).optional(), url: z.string().trim().max(300).regex(/^(https:\/\/[\w.-]+\/.*)?$/, 'The address must start with https://') }).strict(),

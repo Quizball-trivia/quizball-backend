@@ -58,6 +58,8 @@ describe.skipIf(!ADMIN_URL)('visits from our social links (real Postgres)', () =
     await add(59, '$identify', old, { $anon_distinct_id: 'd' }, old);
     await visit(60, 'e', 'youtube');
     await add(59, '$identify', staff, { $anon_distinct_id: 'e' }, staff);
+    // One of us who was signed in all the time.
+    await add(60, '$pageview', staff, { utm_source: 'youtube', utm_medium: 'shorts', utm_campaign: 'profile' }, staff);
     await visit(60, 'f', 'youtube', 'profile', { $raw_user_agent: 'Googlebot/2.1' });
     await add(60, '$pageview', 'g', { utm_source: 'facebook', utm_medium: 'cpc' });
     await visit(40 * 1440, 'h', 'youtube');

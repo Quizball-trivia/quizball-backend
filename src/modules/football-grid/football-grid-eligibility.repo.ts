@@ -27,6 +27,15 @@ export interface FootballGridJudgeCellRow {
 
 type Executor = TransactionSql | typeof sql;
 
+/** Footballer ids from `from` up to and including `to`. */
+export interface FootballGridListPart { from: string; to: string }
+
+/** 64 ranges that together hold every footballer id once: about 14,000 spellings each of a list of 900,000. */
+export const FOOTBALL_GRID_LIST_PARTS: readonly FootballGridListPart[] = Array.from({ length: 64 }, (_, i) => {
+  const at = (n: number) => n.toString(16).padStart(2, '0');
+  return { from: `${at(i * 4)}000000-0000-0000-0000-000000000000`, to: `${at(i * 4 + 3)}ffffff-ffff-ffff-ffff-ffffffffffff` };
+});
+
 const rolloutOf = (row: { online_percent: number; solo_percent: number; daily_percent: number; shadow_percent: number } | undefined): FootballGridJudgeRollout => ({
   online: row?.online_percent ?? 0,
   solo: row?.solo_percent ?? 0,
@@ -156,16 +165,18 @@ export const footballGridEligibilityRepo = {
     return new Map(rows.map((row) => [row.stub_player_id, row.canonical_player_id]));
   },
 
-  /** A page of the version's aliases, by id (plain statements, safe behind the pooler). */
-  async getAliasesPage(versionId: string, afterId: string | null, limit: number): Promise<FootballGridAliasRecord[]> {
+  /**
+   * The version's spellings of the footballers whose ids are in one range (see FOOTBALL_GRID_LIST_PARTS): every
+   * footballer whole, read through the version's own index. Plain statements, safe behind the pooler.
+   */
+  async getAliasesPart(versionId: string, part: FootballGridListPart): Promise<FootballGridAliasRecord[]> {
     const rows = await sql<Array<{
       id: string; football_player_id: string; alias: string; normalized_alias: string;
       locale: FootballGridAliasRecord['locale']; acceptance_policy: FootballGridAliasRecord['acceptancePolicy'];
     }>>`
       SELECT id, football_player_id, alias, normalized_alias, locale, acceptance_policy
         FROM football_grid_judge_aliases
-       WHERE judge_version_id = ${versionId} AND (${afterId}::uuid IS NULL OR id > ${afterId}::uuid)
-       ORDER BY id LIMIT ${limit}
+       WHERE judge_version_id = ${versionId} AND football_player_id BETWEEN ${part.from}::uuid AND ${part.to}::uuid
     `;
     return rows.map((row) => ({
       id: row.id,
@@ -177,14 +188,12 @@ export const footballGridEligibilityRepo = {
     }));
   },
 
-  async getNamesakesPage(versionId: string, after: { playerId: string; name: string } | null, limit: number): Promise<Array<{ playerId: string; normalized: string }>> {
+  /** Every footballer's names of one range, as the version froze them. */
+  async getNamesakesPart(versionId: string, part: FootballGridListPart): Promise<Array<{ playerId: string; normalized: string }>> {
     const rows = await sql<Array<{ football_player_id: string; normalized_name: string }>>`
       SELECT football_player_id, normalized_name
         FROM football_grid_judge_namesakes
-       WHERE judge_version_id = ${versionId}
-         AND (${after?.playerId ?? null}::uuid IS NULL
-              OR (football_player_id, normalized_name) > (${after?.playerId ?? null}::uuid, ${after?.name ?? ''}))
-       ORDER BY football_player_id, normalized_name LIMIT ${limit}
+       WHERE judge_version_id = ${versionId} AND football_player_id BETWEEN ${part.from}::uuid AND ${part.to}::uuid
     `;
     return rows.map((row) => ({ playerId: row.football_player_id, normalized: row.normalized_name }));
   },

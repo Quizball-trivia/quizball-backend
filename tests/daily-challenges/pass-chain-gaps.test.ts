@@ -72,6 +72,25 @@ describe('a footballer the pool holds twice', () => {
     }
   });
 
+  it('links by either of his records, whichever a name of the pool stands on', async () => {
+    rows.players = [...players, man('a2', 5, 'Aro Bentil', ['z']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['z'])];
+    vi.setSystemTime(now += 11 * 60_000);
+    // Only 'a2' shares a club with this end of the chain; the name typed is the other record's.
+    expect(await judge('Aro Bent', 'e')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
+    expect((await judge('Cid Dorn', 'e')).status).toBe('noLink');
+  });
+
+  it('reads a name he shares with an outsider the same on servers with different releases', async () => {
+    const shown: Record<string, object> = { b: { pid: 'b', name: 'Cid Dorn', fame: 40 }, b2: { pid: 'b2', name: 'Dorn Varel', fame: 40 }, out: { pid: 'out', name: 'Dorn Varel', fame: 40 } };
+    const answers = [];
+    for (const joined of [false, true]) {
+      installFootballerNames({ holders: (text: string) => (text === 'Dorn Varel' ? ['b2', 'out'] : []), player: (id: string) => shown[id] && { ...shown[id], ...(joined && id !== 'out' ? { records: ['b', 'b2'] } : {}) } } as unknown as Parameters<typeof installFootballerNames>[0]);
+      answers.push(await judge('Dorn Varel', 'e'));
+    }
+    installFootballerNames(null);
+    expect(answers[0]).toEqual(answers[1]);
+  });
+
   it('is the target under either id', async () => {
     expect(await judge('Cid Dornan')).toMatchObject({ status: 'linked', reachesTarget: true, player: { id: 'b' }, targetClub: 'Club x' });
   });

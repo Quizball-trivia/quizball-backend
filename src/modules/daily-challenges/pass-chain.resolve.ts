@@ -91,8 +91,24 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   step: PassChainStep<Row> = {},
   names: FootballerNames | null = currentFootballerNames(),
 ): PassChainRead<Row> {
-  const read = resolveByOwnRules(players, text, step, names);
-  return read.row || !names ? read : fitsStep(players, text, step, names) ?? read;
+  const { records, links } = step;
+  const his = names && records ? withRecords(names, records) : names;
+  const own = resolveByOwnRules(players, text, step, his);
+  const read = own.row || !his ? own : fitsStep(players, text, step, his) ?? own;
+  const { row } = read;
+  if (!row || !records || !links || links(row)) return read;
+  const other = records(row.id).length > 1 ? players.find((one) => records(row.id).includes(one.id) && links(one)) : undefined;
+  return other ? { row: other, why: null } : read;
+}
+
+const views = new WeakMap<NonNullable<PassChainStep<never>['records']>, { names: FootballerNames; view: FootballerNames }>();
+/** The shared names with the pool's own map of who is held twice, whichever release this server has. */
+function withRecords(names: FootballerNames, records: (id: string) => readonly string[]): FootballerNames {
+  const known = views.get(records);
+  if (known?.names === names) return known.view;
+  const view = Object.create(names, { player: { value: (id: string) => { const man = names.player?.(id); return man && { ...man, records: records(id) }; } } }) as FootballerNames;
+  views.set(records, { names, view });
+  return view;
 }
 
 /**

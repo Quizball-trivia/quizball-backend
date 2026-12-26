@@ -943,7 +943,7 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
  * name may mean him now that found his namesake when a saved game was played: saying it again costs nothing.
  */
 function foundByName(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, eid: string): Verdict | null {
-  if (directory.entity(eid)?.records === undefined || isTypoReading(directory, text)) return null;
+  if (directory.entity(eid)?.records === undefined) return null;
   const slots = eidsOf(list);
   const slot = sharedReadings(directory, text).map((other) => slots.indexOf(slotReader(directory, list, found)(other))).find((i) => found.has(i));
   return slot === undefined ? null : { kind: 'repeat', slot, eid: slots[slot]! };

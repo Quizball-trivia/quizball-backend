@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
+import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
+import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
 import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { matchesCardName } from '../../src/modules/partners/games/card-detective/cd-partner.rules.js';
 import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
@@ -61,6 +62,13 @@ describe('"Junior" alone', () => {
 });
 
 describe('Countdown', () => {
+  const evaluationOf = (...names: string[]) => ({ kind: 'countdown', answerGroups: names.map((name) => ({ id: name, display: { en: name }, acceptedAnswers: [name] })) }) as never;
+  it('takes "Junior" alone only for a man known by it, never for a slip in a club', () => {
+    expect(countdownMatchV2(evaluationOf('Junior Varnik Town', 'Moss Juniors'), 'Junior', new Set())).toBeNull();
+    installFootballerNames(footballerNamesOf(buildUniverse('junior', [{ pid: 'jun', name: 'Taro Lin Gallo Júnior', game: 'Júnior', fame: 70, aliases: [] }])));
+    expect(countdownMatchV2(evaluationOf('Taro Lin Gallo Júnior', 'Ezio Galtero'), 'Júnior', new Set())?.id).toBe('Taro Lin Gallo Júnior');
+  });
+
   it('does not take an answer typed twice for a slip in another one', () => {
     const groups = [{ id: 'a', acceptedAnswers: ['Mikkelo'] }, { id: 'b', acceptedAnswers: ['Mikkelio'] }];
     const evaluation = { kind: 'countdown', answerGroups: groups.map((g) => ({ ...g, display: { en: g.acceptedAnswers[0] } })) } as never;

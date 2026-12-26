@@ -521,7 +521,8 @@ function matchNormalizedAcceptedAnswerV2(
 
   if (normalizedInput.length < 4) return null;
 
-  const typoTargets = [normalizedAccepted, ...answerTokens(normalizedAccepted).filter((token) => !PARTICLE_STOPLIST.has(token))];
+  // "Junior" typed alone is no slip in a word of a name ("Boca Juniors"), and nobody's "Junior" is met by a slip.
+  const typoTargets = [normalizedAccepted, ...(JUNIOR.has(normalizedInput) ? [] : answerTokens(normalizedAccepted).filter((token) => !JUNIOR.has(token)))];
   let bestTypo: { kind: AnswerMatchKind; distance: number } | null = null;
   for (const target of typoTargets) {
     const allowedDistance = maxTypoDistance(target);
@@ -616,6 +617,12 @@ export function countdownMatchV2(
         return { id: candidate.id, display: candidate.display };
       }
     }
+  }
+
+  // "Junior" alone names the one footballer known by it.
+  if (JUNIOR.has(normalizedGuess)) {
+    const known = evaluation.answerGroups.filter((group) => namesFootballer(guess, group.acceptedAnswers, currentFootballerNames()));
+    return known.length === 1 && !foundIds.has(known[0].id) ? { id: known[0].id, display: known[0].display } : null;
   }
 
   if (normalizedGuess.length >= minPrefixLength && prefixGuessAllowed(normalizedGuess)) {

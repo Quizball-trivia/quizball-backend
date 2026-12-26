@@ -2,7 +2,7 @@
 -- now 17 celebrations and 29 emotes in 21 items (139,000 coins one by one); its price stays.
 --
 -- The dropped products are only taken off sale: receipts and inventories point at them. The game no longer plays them.
--- Rollback: supabase/rollbacks/20261228110000_toxic_cards_trim_rollback.sql
+-- Rollback: supabase/rollbacks/20261226240200_toxic_cards_trim_rollback.sql
 SET LOCAL lock_timeout = '3s';
 
 DO $$

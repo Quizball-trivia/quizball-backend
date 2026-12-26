@@ -64,8 +64,8 @@ describe('the steps of a question', () => {
     // The md5 of the second starts with 0: the quarter kept for practice.
     const [free, practice] = ['moon-2', 'moon-4'];
     const q = { bankId: free!, open: true, pooled: false, asked: false, judged: undefined, made: true, inCategory: 12 };
-    expect([q, { ...q, pooled: true }, { ...q, bankId: practice! }, { ...q, open: false }, { ...q, asked: true }, { ...q, judged: 'medium' }, { ...q, made: false }, { ...q, judged: 'good', made: false }, { ...q, inCategory: 0 }, { ...q, inCategory: 300 }].map(kickOffWhy))
-      .toEqual(['waits', 'off', 'practice', 'shape', 'said-no', 'not-good', 'not-judged', 'waits', 'no-category', 'full']);
+    expect([q, { ...q, pooled: true }, { ...q, pooled: true, pending: true }, { ...q, bankId: practice! }, { ...q, open: false }, { ...q, asked: true }, { ...q, judged: 'medium' }, { ...q, made: false }, { ...q, judged: 'good', made: false }, { ...q, inCategory: 0 }, { ...q, inCategory: 300 }].map(kickOffWhy))
+      .toEqual(['waits', 'off', 'waits', 'practice', 'shape', 'said-no', 'not-good', 'not-judged', 'waits', 'no-category', 'full']);
   });
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');

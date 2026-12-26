@@ -308,18 +308,21 @@ function dominantTypo(directory: Directory, text: string): string | null {
 
 /** A slip in a shorter text is only read as a star of DOMINANT_MIN_FAME: any other short name may be somebody else's. */
 const SLIP_MIN_LETTERS = 7;
+const STAR_MIN_LETTERS = 4;
 /**
  * Whom the shared reader says a misspelt text means, when that is sure: reading it can cost the dart, so any doubt leaves
- * it free. It is no unfinished name of somebody about as known, either. A text the spelling list has for one man is him.
+ * it free. It is no unfinished name of somebody about as known, either. A text the spelling list has for one man is him,
+ * when it is as long as any other must be.
  */
 function wholeSlip(directory: Directory, text: string): string | null {
   const names = currentFootballerNames();
   const listed = names?.spelled?.(text) ?? [];
-  if (listed.length > 0) return listed.length === 1 && names!.holders(text).length === 0 && directory.entity(listed[0]) ? listed[0] : null;
-  const meant = names && nearestKnown(names, text);
+  const meant = listed.length > 0 ? (listed.length === 1 && names!.holders(text).length === 0 ? listed[0] : null) : names && nearestKnown(names, text);
   const fame = meant ? directory.entity(meant)?.fame : undefined;
   if (!meant || fame === undefined) return null;
-  if (fame < DOMINANT_MIN_FAME && text.replace(/\P{L}/gu, '').length < SLIP_MIN_LETTERS) return null;
+  const letters = text.replace(/\P{L}/gu, '').length;
+  if (letters < SLIP_MIN_LETTERS && (fame < DOMINANT_MIN_FAME || letters < STAR_MIN_LETTERS)) return null;
+  if (listed.length > 0) return meant;
   const starts = directory.suggest(text);
   return starts.length < SUGGEST_LIMIT && starts.every((s) => s.eid === meant || (directory.entity(s.eid)?.fame ?? 0) <= fame * DOMINANT_RATIO) ? meant : null;
 }

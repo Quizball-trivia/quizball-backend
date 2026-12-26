@@ -11,8 +11,8 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
 DROP FUNCTION IF EXISTS harness.refusal_read_done(uuid, uuid, uuid, jsonb);
 DROP TABLE IF EXISTS harness.refusal_reads, harness.refused_checks;
-ALTER TABLE harness.refused_answers DROP COLUMN IF EXISTS owner;
-ALTER TABLE harness.refused_days DROP COLUMN IF EXISTS different, DROP COLUMN IF EXISTS fixed, DROP COLUMN IF EXISTS still_open, DROP COLUMN IF EXISTS unclear,
+ALTER TABLE harness.refused_answers DROP CONSTRAINT IF EXISTS refused_answers_reading, DROP COLUMN IF EXISTS owner, DROP COLUMN IF EXISTS decided;
+ALTER TABLE harness.refused_days DROP CONSTRAINT IF EXISTS refused_days_reading, DROP COLUMN IF EXISTS different, DROP COLUMN IF EXISTS fixed, DROP COLUMN IF EXISTS still_open, DROP COLUMN IF EXISTS unclear,
   DROP COLUMN IF EXISTS sampled, DROP COLUMN IF EXISTS sample_right, DROP COLUMN IF EXISTS not_read;
 DO $$
 DECLARE

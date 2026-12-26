@@ -46,6 +46,17 @@ describe('the spelling list reaches every typing game', () => {
     listed([{ pid: 'orl', spellings: ['dovarel'] }]);
     expect(read(board('orl'), 'dovarel')).toMatchObject({ verdict: 'miss', eid: 'dov' });
   });
+
+  it('Darts wants as many letters of a listed spelling as of any other slip', () => {
+    const directory = people('player', [['orl', 'Tarin Orlenqvist', 80], ['nob', 'Uwe Nobertin', 25]]);
+    const board: Board = { directory, coverage: new Set(['orl', 'nob']), entries: entriesOf({ entries: [{ eid: 'orl', value: 20 }, { eid: 'nob', value: 30 }] }) };
+    listed([{ pid: 'orl', spellings: ['zuk', 'zukk'] }, { pid: 'nob', spellings: ['wixxi', 'wixxibo'] }]);
+    const read = (text: string) => readDart(board, new Set(), 501, text, null);
+    expect(read('zuk')).toMatchObject({ free: true });
+    expect(read('zukk')).toMatchObject({ free: false, eid: 'orl' });
+    expect(read('wixxi')).toMatchObject({ free: true });
+    expect(read('wixxibo')).toMatchObject({ free: false, eid: 'nob' });
+  });
 });
 
 describe('Top 10 with managers: the shared reader looks again', () => {
@@ -58,5 +69,21 @@ describe('Top 10 with managers: the shared reader looks again', () => {
     expect(judge(managers, ['m-gal'], new Set(), 'gelteron')).toMatchObject({ kind: 'right', eid: 'm-gal' });
     expect(judge(managers, ['m-gal'], new Set(), 'Pim Dovarel').kind).toBe('unknown');
     expect(judge(managers, ['m-gal'], new Set(), 'Orvandi').kind).toBe('wrong');
+  });
+
+  it.each([1, 19, 60])('never makes somebody else, known %i, the man on the board: by his whole name or his surname', (fame) => {
+    for (const kind of ['manager', 'player'] as const) {
+      const all = people(kind, [['gal', 'Ezio Galterone', 60], ['gel', 'Ezio Gelteron', fame]]);
+      for (const typed of ['Ezio Gelteron', 'Gelteron', 'gelteron', 'EzioGelteron']) expect(judge(all, ['gal'], new Set(), typed), `${kind} ${typed}`).toMatchObject({ kind: 'wrong', eid: 'gel' });
+      expect(judge(all, ['gal'], new Set(), 'Galtreone')).toMatchObject({ kind: 'right', eid: 'gal' });
+    }
+  });
+
+  it('nor an unknown footballer the coach on the board, unless he became that coach', () => {
+    const rows: UniversePlayer[] = [...ROWS, { pid: 'gel', name: 'Marlo Gelteron', game: 'Gelteron', fame: 2, aliases: [] }, { pid: 'gal', name: 'Ezio Galterone', game: 'Galterone', fame: 3, aliases: [] }];
+    installFootballerNames(footballerNamesOf(buildUniverse('rel', rows)));
+    expect(judge(managers, ['m-gal'], new Set(), 'Gelteron').kind).not.toBe('right');
+    expect(judge(managers, ['m-gal'], new Set(), 'Marlo Gelteron').kind).not.toBe('right');
+    expect(judge(managers, ['m-gal'], new Set(), 'Galtreone')).toMatchObject({ kind: 'right', eid: 'm-gal' });
   });
 });

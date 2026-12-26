@@ -98,6 +98,24 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     expect(await only(1)).toMatchObject({ state: 'added', verdict: 'wrong' });
   });
 
+  it('opens a fixed answer again when the game is seen to refuse it, and a person\'s decision is still there', async () => {
+    const again = (n: number) => answer(n, { state: 'found', refusedNow: true });
+    await send(day('2030-01-02', [answer(1, { state: 'found' }), answer(2, { state: 'found' })]));
+    await refusedAnswers.decide(ID(2), { state: 'held' }, randomUUID());
+    await send(day('2030-01-03', [answer(1, { state: 'added' }), answer(2, { state: 'added' })]));
+    expect((await refusedAnswers.list()).totals).toMatchObject({ open: 0, states: { added: 2 } });
+    // The older check, which plays nothing, does not open it.
+    await send(day('2030-01-04', [answer(1, { state: 'found' })]));
+    expect((await only(1)).state).toBe('added');
+    await send(day('2030-01-04', [again(1), again(2)]));
+    expect(await only(1)).toMatchObject({ state: 'found', verdict: 'right', stateBy: null });
+    expect(await only(2)).toMatchObject({ state: 'held', stateBy: 'Test Person' });
+    expect((await refusedAnswers.list()).totals.open).toBe(2);
+    await send(day('2030-01-05', [answer(1, { state: 'added' }), answer(2, { state: 'added' })]));
+    expect((await refusedAnswers.list()).totals).toMatchObject({ open: 0, states: { added: 2 } });
+    expect(refusedReportSchema.safeParse(day('2030-01-05', [answer(1, { state: 'added', refusedNow: true })])).success).toBe(false);
+  });
+
   it('refuses a decision on an answer that is wrong, already added, or not there', async () => {
     await send(day('2030-01-02', [answer(1, { verdict: 'wrong', state: 'rejected' }), answer(2, { state: 'added' })]));
     await expect(refusedAnswers.decide(ID(1), { state: 'ready' }, randomUUID())).rejects.toThrow(/found wrong/);

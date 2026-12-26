@@ -75,4 +75,17 @@ describe.skipIf(!url)('refused answers for the outside readers on real Postgres'
     expect((await go({ take: [ID(7)] })).reads).toEqual([]);
     expect((await jobs())[0]!.input).toEqual({ items: [] });
   });
+
+  it('keeps the row of a batch whose job still waits, so its answers are saved and forgotten later', async () => {
+    await go({ ask: [batch(8)] });
+    const [job] = await jobs();
+    await s()`UPDATE harness.refusal_reads SET asked_at = now() - interval '15 days'`;
+    await go({});
+    expect((await go({ take: [ID(8)] })).reads).toMatchObject([{ id: ID(8), state: 'waiting' }]);
+    expect(await answer(job!, [])).toBe(true);
+    await s()`UPDATE harness.jobs SET status = 'done', lease_token = NULL, lease_owner = NULL, lease_until = NULL, finished_at = now() WHERE id = ${job!.id}`;
+    await go({});
+    expect((await go({ take: [ID(8)] })).reads).toEqual([]);
+    expect((await jobs())[0]!.input).toEqual({ items: [] });
+  });
 });

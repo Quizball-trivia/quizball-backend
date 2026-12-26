@@ -26,7 +26,10 @@ const answerSchema = z.object({
   reason: z.string().trim().max(500).default(''), cause: z.string().trim().max(120).default(''), action: z.string().trim().max(300).default(''), state,
   /** Who or what mends it. */
   owner: z.string().trim().max(80).default(''),
+  /** The live game, played with it just now, refuses it: an answer that was added is open again. */
+  refusedNow: z.boolean().default(false),
 }).strict()
+  .refine((a) => !a.refusedNow || (a.verdict === 'right' && (a.state === 'found' || a.state === 'ready')), 'Only a right answer that waits can be refused now')
   .refine((a) => a.verdict === 'right' || (a.state !== 'ready' && a.state !== 'added'), 'Only a right answer can be ready or added');
 
 /** `different` and the rest came with the reading of every refusal (28 December 2026): an older line has none of it. */
@@ -96,8 +99,10 @@ export const refusedAnswers = {
           ON CONFLICT (day) DO UPDATE SET wrong_men = excluded.wrong_men, wrong_men_in = excluded.wrong_men_in, tests = excluded.tests, tests_broken = excluded.tests_broken,
             skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sent_at = now()`;
       }
-      // An older day sent again does not overwrite what a newer one said. A person's decision stays, except that an
-      // answer the game accepts by now is added, and an added one stays added.
+      // An older day sent again does not overwrite what a newer one said. A person's decision is kept apart from what the
+      // game does: an answer the game accepts by now is added and stays so, until the game is seen to refuse it again.
+      const kept = tx`coalesce(f.decided, CASE WHEN f.state_by IS NOT NULL AND f.state IN ('ready', 'held') THEN f.state END)`;
+      const next = tx`CASE WHEN excluded.state = 'added' OR (f.state = 'added' AND NOT (f.id = ANY(${report.answers.filter((a) => a.refusedNow).map((a) => a.id)}))) THEN 'added' ELSE coalesce(${kept}, excluded.state) END`;
       const written = await tx<Array<{ id: string }>>`
         INSERT INTO harness.refused_answers AS f (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
         SELECT a.id, ${report.day}::date, a.game, a.question, a.answer, a.players, a.verdict, a.reason, a.cause, a.action, a.owner, a.state
@@ -106,9 +111,8 @@ export const refusedAnswers = {
         ON CONFLICT (id) DO UPDATE SET day = excluded.day, question = excluded.question, answer = excluded.answer, players = excluded.players,
           -- A new doubt does not undo a person's word by itself. Found wrong later, it says so: a game accepts it.
           verdict = CASE WHEN excluded.verdict = 'unsure' AND (f.state = 'added' OR (f.state = 'ready' AND f.state_by IS NOT NULL)) THEN f.verdict ELSE excluded.verdict END,
-          reason = excluded.reason, cause = excluded.cause, action = excluded.action, owner = excluded.owner,
-          state = CASE WHEN f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state ELSE excluded.state END,
-          state_at = CASE WHEN f.state = excluded.state OR f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state_at ELSE now() END
+          reason = excluded.reason, cause = excluded.cause, action = excluded.action, owner = excluded.owner, decided = ${kept},
+          state = ${next}, state_at = CASE WHEN f.state = ${next} THEN f.state_at ELSE now() END
         WHERE f.day <= excluded.day RETURNING id`;
       await tx`DELETE FROM harness.refused_answers WHERE verdict = 'wrong' AND state_by IS NULL AND day < ${report.day}::date - ${KEEP_WRONG_DAYS}::int`;
       const decided = await tx<Array<{ id: string; state: string }>>`
@@ -157,7 +161,7 @@ export const refusedAnswers = {
   async decide(answerId: string, body: DecideRefused, userId: string | null | undefined): Promise<RefusedAnswer> {
     const me = await hqService.actingMember(userId);
     const [row] = await sql<AnswerRow[]>`
-      UPDATE harness.refused_answers SET state = ${body.state}, state_by = ${me.name}, state_at = now()
+      UPDATE harness.refused_answers SET state = ${body.state}, decided = ${body.state}, state_by = ${me.name}, state_at = now()
       WHERE id = ${answerId} AND verdict <> 'wrong' AND state <> 'added'
       RETURNING id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_at, state_by`;
     if (row) return answerOf(row);

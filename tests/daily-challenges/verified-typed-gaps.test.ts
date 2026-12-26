@@ -23,13 +23,41 @@ describe('typed answers of the dailies → content gaps', () => {
     expect(gap('missingXi', item, { type: 'name', slotId: 'gone', text: 'Kelbrok' }, { ok: false })).toBeNull();
   });
 
-  it('a Countdown round keeps the whole words nobody could match, once it closes', () => {
+  describe('a Countdown round, once it closes', () => {
     const rules = ATTEMPT_RULES.countdown as AttemptRules;
-    const item = { id: 'r-1', prompt: 'x', answerGroups: [{ id: 'g', display: 'Tarvin Quellbrook', acceptedAnswers: ['Tarvin Quellbrook'] }] };
-    const state = { resolved: true, found: ['g'], tried: ['tar', 'tarvin quellbrook', 'osk', 'oskar', 'oskarvel', 'ze'] };
-    expect(leftoverGaps(rules, item, state)).toMatchObject([{ game: 'countdown', boardKey: 'r-1', verdict: 'miss', text: 'oskarvel' }]);
-    expect(leftoverGaps(rules, item, { ...state, resolved: false })).toEqual([]);
-    expect(leftoverGaps(ATTEMPT_RULES.careerPath as AttemptRules, item, state)).toEqual([]);
+    const group = (id: string, name: string) => ({ id, display: name, acceptedAnswers: [name] });
+    const item = { id: 'r-1', prompt: 'x', answerGroups: [group('g1', 'Tarvin Quellbrook'), group('g2', 'Ezio Galterone'), group('g3', 'Pavo Galterone')] };
+    const play = async (guesses: string[]) => {
+      let state = rules.initialState(item) as { resolved: boolean };
+      const accepted: boolean[] = [];
+      for (const text of guesses) {
+        const step = await rules.act(item, state, { type: 'guess', text }, {} as never);
+        state = step.state as typeof state;
+        accepted.push((step.feedback as { accepted: boolean }).accepted);
+      }
+      return { accepted, left: leftoverGaps(rules, item, { ...state, resolved: true }), open: leftoverGaps(rules, item, state) };
+    };
+
+    it('keeps the whole words nobody could match, as they were typed', async () => {
+      const { left, open } = await play(['tar', 'Tarvin Quellbrook', 'Osk', 'Oskar', 'Oskarvel', 'oskarvel', 'ze']);
+      expect(left).toMatchObject([{ game: 'countdown', boardKey: 'r-1', verdict: 'miss', text: 'Oskarvel' }]);
+      expect(open).toEqual([]);
+      expect(leftoverGaps(ATTEMPT_RULES.careerPath as AttemptRules, item, { resolved: true })).toEqual([]);
+      expect(leftoverGaps(rules, item, { resolved: true, found: [], tried: ['oskarvel'] } as never)).toEqual([]);
+    });
+
+    it('keeps nothing the game accepted, nor an answer found before and typed again', async () => {
+      const { accepted, left } = await play(['Ezio Galterone', 'Galterone', 'galterone', 'Ezio', 'Ezio Galterone!', 'Pavo Galterone']);
+      expect(accepted).toEqual([true, true, false, false, false, false]);
+      expect(left).toEqual([]);
+      // Refused while it could be two of them, taken once one of them is found.
+      expect((await play(['Galterone', 'Ezio Galterone', 'Galterone']))).toMatchObject({ accepted: [false, true, true], left: [] });
+    });
+
+    it('never keeps contact details, whole or half typed', async () => {
+      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', 'Wronginald'];
+      expect((await play(typed)).left.map((gap) => gap.text)).toEqual(['Wronginald']);
+    });
   });
 
   it('keeps nothing of a skip, a tap or a game that names no answers', () => {

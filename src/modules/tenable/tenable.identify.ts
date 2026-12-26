@@ -4,7 +4,7 @@ import { currentFootballerNames, namesPending, namesSomeoneElseThan, type Footba
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { nameList, readName, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
+import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
  * Who a typed text means, decided against every entity of one kind and never against a hidden list: every verdict a
@@ -763,6 +763,16 @@ function nameEntry(directory: Directory, eid: string): NameEntry {
 const BOARD_READ_MIN_LETTERS = 5;
 const boardLists = new WeakMap<object, { directory: Directory; eids: readonly string[]; list: NameList }>();
 
+/** The text is, as typed, the whole name or the surname of this entity, in the script it is typed in. */
+function isOwnName(directory: Directory, eid: string, text: string): boolean {
+  const key = normalizeTyped(text);
+  const { names, aliases } = nameEntry(directory, eid);
+  return key !== '' && [...names, ...(aliases ?? [])].some((name) => {
+    const own = normalizeTyped(name);
+    return own === key || own.endsWith(` ${key}`) || compact(own) === compact(key);
+  });
+}
+
 /**
  * The one footballer of a board the reader every game shares (name-reader.ts) takes a text for, null when that is not
  * sure: it is another known footballer's name, or two are as near. `board` keeps its identity: the list is cached on it.
@@ -770,15 +780,20 @@ const boardLists = new WeakMap<object, { directory: Directory; eids: readonly st
 export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
   const names = currentFootballerNames();
   if (!names || TEAM_KINDS.has(directory.kind) || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
-  // As typed it is the name or surname of a known footballer (one on the board was already found by the directory).
-  if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME)) return null;
+  // As typed it is somebody's own name or surname, however little known he is (one on the board was already found by the
+  // directory), or it sounds like the name of a known one.
+  if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME || isOwnName(directory, eid, text))) return null;
   let held = boardLists.get(board);
   if (held?.directory !== directory) {
     const all = eids();
     boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
   }
   const read = readName(held.list, text, names);
-  return read.kind === 'one' ? held.eids[read.index]! : null;
+  if (read.kind !== 'one') return null;
+  const eid = held.eids[read.index]!;
+  // Coaches are no footballers of the release: a footballer called just this is somebody else, unless he became the coach.
+  const player = directory.kind === 'player' ? [] : [...names.holders(text), ...(names.surnamed?.(text) ?? [])].map((pid) => names.player?.(pid)?.name ?? '');
+  return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 
 /**

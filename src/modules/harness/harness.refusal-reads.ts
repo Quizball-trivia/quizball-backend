@@ -56,9 +56,11 @@ export const refusalReads = {
         SELECT r.id, r.model, coalesce(r.answers, '[]'::jsonb) AS answers,
                CASE WHEN r.answers IS NOT NULL THEN 'answered' WHEN j.status IN ('queued', 'running') THEN 'waiting' ELSE 'lost' END AS state
         FROM harness.refusal_reads r LEFT JOIN harness.jobs j ON j.id = r.job_id WHERE r.id = ANY(${body.take})`;
-      // What players typed is not kept in the old jobs either.
+      // What players typed is not kept in the old jobs either. A batch that still waits keeps its row, or nobody would find its job again.
       await tx`
-        WITH old AS (DELETE FROM harness.refusal_reads WHERE asked_at < now() - make_interval(days => ${KEEP_DAYS}) RETURNING job_id)
+        WITH old AS (
+          DELETE FROM harness.refusal_reads r WHERE asked_at < now() - make_interval(days => ${KEEP_DAYS})
+            AND NOT EXISTS (SELECT 1 FROM harness.jobs j WHERE j.id = r.job_id AND j.status IN ('queued', 'running')) RETURNING job_id)
         UPDATE harness.jobs j SET input = '{"items": []}'::jsonb FROM old WHERE j.id = old.job_id AND j.status NOT IN ('queued', 'running')`;
       return { on: rules!.on, room, taken, reads: reads.map((r) => ({ ...r })) };
     });

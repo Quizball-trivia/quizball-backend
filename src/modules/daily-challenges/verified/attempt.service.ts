@@ -388,6 +388,7 @@ export async function sweepIdleAttempts(limit = 50): Promise<number> {
   for (const { id } of due) {
     try {
       let finished: AttemptRow | null = null;
+      let left: GapSeen[] = [];
       await sql.begin(async (tx) => {
         const [row] = await db(tx)<AttemptRow[]>`${SELECT} WHERE id = ${id} AND state = 'playing' FOR UPDATE SKIP LOCKED`;
         if (!row) return;
@@ -395,14 +396,19 @@ export async function sweepIdleAttempts(limit = 50): Promise<number> {
         // Re-checked under the lock: the player may have moved since the scan.
         if (now - row.updated_at.getTime() < IDLE_SETTLE_MS) return;
         const rules = rulesOf(row.challenge_type);
+        const at = row.current_index;
+        const wasOpen = row.item_states[at]?.resolved === false;
         applyClock(rules, row, now);
         const current = row.item_states[row.current_index];
         if (current && !current.resolved) closeCurrent(rules, row, 'timeout');
         await settle(tx, rules, row, now);
+        left = wasOpen ? leftoverGaps(rules, row.items[at], row.item_states[at]) : [];
         finished = row;
       });
       if (finished) {
         settled += 1;
+        const { locale } = finished as AttemptRow;
+        contentGaps.recordAll(left.map((gap) => ({ ...gap, mode: 'daily', locale })));
         await afterSettle(finished, true);
       }
     } catch (error) {

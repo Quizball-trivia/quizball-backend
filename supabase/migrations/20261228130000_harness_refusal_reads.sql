@@ -4,18 +4,25 @@ SET LOCAL lock_timeout = '3s';
 
 ALTER TABLE harness.refused_days
   -- Different answers (one question, one text), however often they were typed.
-  ADD COLUMN different    integer CHECK (different >= 0),
+  ADD COLUMN different    integer,
   -- Of the wrongly refused: the game accepts them now; it still refuses them.
-  ADD COLUMN fixed        integer CHECK (fixed >= 0),
-  ADD COLUMN still_open   integer CHECK (still_open >= 0),
+  ADD COLUMN fixed        integer,
+  ADD COLUMN still_open   integer,
   -- Nobody could say who was meant: not a wrong refusal.
-  ADD COLUMN unclear      integer CHECK (unclear >= 0),
+  ADD COLUMN unclear      integer,
   -- A random part read by outside readers only, and how many of it two of them called right.
-  ADD COLUMN sampled      integer CHECK (sampled >= 0),
-  ADD COLUMN sample_right integer CHECK (sample_right BETWEEN 0 AND sampled),
+  ADD COLUMN sampled      integer,
+  ADD COLUMN sample_right integer,
   -- Why this game's refusals of the day could not be read; empty when they were.
-  ADD COLUMN not_read     text NOT NULL DEFAULT '' CHECK (length(not_read) <= 200);
-ALTER TABLE harness.refused_answers ADD COLUMN owner text NOT NULL DEFAULT '' CHECK (length(owner) <= 80);
+  ADD COLUMN not_read     text NOT NULL DEFAULT '';
+ALTER TABLE harness.refused_answers
+  ADD COLUMN owner   text NOT NULL DEFAULT '',
+  -- What a person said of it, kept when the game starts to accept it: refused again one day, it is held or approved as before.
+  ADD COLUMN decided text;
+-- Rows are not read under the lock: 20261228130100 validates these.
+ALTER TABLE harness.refused_days ADD CONSTRAINT refused_days_reading CHECK (
+  least(different, fixed, still_open, unclear, sampled, sample_right) >= 0 AND sample_right <= sampled AND length(not_read) <= 200) NOT VALID;
+ALTER TABLE harness.refused_answers ADD CONSTRAINT refused_answers_reading CHECK (length(owner) <= 80 AND decided IN ('ready', 'held')) NOT VALID;
 
 CREATE TABLE harness.refused_checks (
   day             date PRIMARY KEY,

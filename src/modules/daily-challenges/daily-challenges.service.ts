@@ -885,10 +885,10 @@ let passChainUniverseCache: { loadedAt: number; players: PassChainPlayerRow[]; b
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
-/** True the first time (puzzle, text) is seen in the window; the map is pruned as it grows. */
-function passChainGapFresh(puzzleId: string, text: string): boolean {
+/** True the first time (place, text) is seen in the window; the map is pruned as it grows. */
+function passChainGapFresh(place: string, text: string): boolean {
   const now = Date.now();
-  const key = `${puzzleId}|${text.trim().toLowerCase()}`;
+  const key = `${place}|${text.trim().toLowerCase()}`;
   const at = passChainGapSeen.get(key);
   if (at !== undefined && now - at < PASS_CHAIN_GAP_DEDUPE_MS) return false;
   if (passChainGapSeen.size >= 5_000) {
@@ -900,13 +900,22 @@ function passChainGapFresh(puzzleId: string, text: string): boolean {
 }
 
 /**
- * "unknown" also covers a name two players share that the step cannot tell apart; "miss" is a player who shares nothing
- * with the chain's end as far as we know, so a club missing in our data shows up here. Stateless: the same text on the same
- * puzzle is counted once per 2 minutes per replica, absorbing client retries.
+ * "unknown" also covers a name two players share that the step cannot tell apart. Stateless: the same text at the same
+ * place is counted once per 2 minutes per replica, absorbing client retries.
  */
-function notePassChain(universe: { players: PassChainPlayerRow[] }, { puzzleId, text }: { puzzleId: string; text: string }, verdict: 'unknown' | 'accepted' | 'miss', locale?: string, resolvedId?: string): void {
-  if (!passChainGapFresh(puzzleId, text)) return;
-  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey: puzzleId, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale, ...(resolvedId && { resolvedId }) });
+function notePassChain(universe: { players: PassChainPlayerRow[] }, boardKey: string, text: string, verdict: 'unknown' | 'accepted' | 'miss', locale?: string, resolvedId?: string): void {
+  if (!passChainGapFresh(`${boardKey}|${verdict}`, text)) return;
+  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale, ...(resolvedId && { resolvedId }) });
+}
+
+/**
+ * A known footballer who shares nothing with the chain's end: a club may be missing in our data, so the pair is written
+ * down as `puzzle#end`. Trying the target too early, or somebody who is in the
+ * chain already, is an ordinary move and says nothing about the data.
+ */
+function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId: string, text: string, at: { from: PassChainPlayerRow; target: PassChainPlayerRow; tried: PassChainPlayerRow; chain?: readonly string[] }, locale?: string): void {
+  if (at.tried.id === at.from.id || at.tried.id === at.target.id || at.chain?.includes(at.tried.id)) return;
+  notePassChain(universe, `${puzzleId}#${at.from.id}`, text, 'miss', locale, at.tried.id);
 }
 
 async function loadPassChainUniverse() {
@@ -1297,16 +1306,16 @@ export const dailyChallengesService = {
     const { row: candidate, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
-      notePassChain(universe, body, 'unknown', locale);
+      notePassChain(universe, body.puzzleId, body.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
     const via = sharedClub(from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
     if (!via || candidate.id === from.id) {
-      if (candidate.id !== from.id) notePassChain(universe, body, 'miss', locale, candidate.id);
+      notePassChainMiss(universe, body.puzzleId, body.text, { from, target, tried: candidate }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
-    notePassChain(universe, body, 'accepted', locale);
+    notePassChain(universe, body.puzzleId, body.text, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,
@@ -1333,15 +1342,15 @@ export const dailyChallengesService = {
     const { row: candidate, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
     if (!candidate) {
-      notePassChain(universe, input, 'unknown', locale);
+      notePassChain(universe, input.puzzleId, input.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
     const via = sharedClub(from, candidate);
     if (!via || candidate.id === from.id) {
-      if (candidate.id !== from.id) notePassChain(universe, input, 'miss', locale, candidate.id);
+      notePassChainMiss(universe, input.puzzleId, input.text, { from, target, tried: candidate, chain: input.chain }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
-    notePassChain(universe, input, 'accepted', locale);
+    notePassChain(universe, input.puzzleId, input.text, 'accepted', locale);
     const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,

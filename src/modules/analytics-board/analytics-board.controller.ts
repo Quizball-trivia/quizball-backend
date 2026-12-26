@@ -4,7 +4,7 @@ import { analyticsBoardService } from './analytics-board.service.js';
 import type { PersonsQuery } from './analytics-board.persons.js';
 import type { PersonEventsQuery, PersonParams } from './analytics-board.person.js';
 
-const TILE_ID_RE = /^(?:\d{1,12}|td-[a-z-]{1,40})$/;
+const TILE_ID_RE = /^(?:\d{1,12}|(?:td|shorts)-[a-z-]{1,40})$/;
 export const MAX_BATCH_IDS = 50;
 
 export const tileParamsSchema = z.object({ id: z.string().regex(TILE_ID_RE) });

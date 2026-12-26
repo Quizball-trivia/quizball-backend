@@ -63,7 +63,7 @@ function listOf(category: UltimoCategory): NameList {
  * that fits several answers is ambiguous: the player is asked for the full name and loses nothing.
  */
 export function matchAnswer(category: UltimoCategory, raw: string, names: FootballerNames | null = currentFootballerNames()): Match {
-  const read = readName(listOf(category), raw, names, { whole: true });
+  const read = readName(listOf(category), raw, names);
   return read.kind === 'one' ? { kind: 'answer', index: read.index } : read.kind === 'several' ? { kind: 'ambiguous' } : { kind: 'none' };
 }
 

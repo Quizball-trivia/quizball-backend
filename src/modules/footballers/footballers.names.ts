@@ -40,8 +40,6 @@ export interface FootballerNames {
   spelled?(text: string): readonly string[];
   /** Every way he is written in the spelling list. */
   spellingsOf?(pid: string): readonly string[];
-  /** Whom the spelling list has it for only in a question he answers (`namedInPlace` in name-reader.ts). */
-  inPlace?(text: string): readonly string[];
 }
 
 // The release compares Latin and Georgian letters only and drops any other: "Саро Velmar" would read as "velmar".
@@ -89,7 +87,7 @@ export const footballerNamesOf = (
     rivals: (text, limit) => readerOf(text)?.rivals?.(text, limit) ?? [],
     // By their Latin names, so whatever the script.
     heard: (text) => universe.heard?.(text) ?? [],
-    ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid), inPlace: (text: string) => spellings.inPlace(text) } : {}),
+    ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid) } : {}),
     ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
     ...(arabic ? { arabic: () => arabic() !== null } : {}),
     // Held back until `pendingUntil` at most, even if no later load replaces these names.

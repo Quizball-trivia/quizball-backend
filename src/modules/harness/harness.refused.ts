@@ -59,7 +59,8 @@ const loadsSchema = z.object({
   items: z.array(z.object({
     answer: z.string().trim().min(1).max(120), means: z.string().trim().min(1).max(120), game, state: z.enum(['in', 'undone', 'left out']), why: z.string().trim().max(200).default(''),
   }).strict()).max(200),
-}).strict().refine((l) => l.spellings + l.facts <= 100, 'More than a night may put in');
+}).strict().refine((l) => l.spellings + l.facts <= 100, 'More than a night may put in')
+  .refine((l) => l.items.filter((i) => i.state === 'in').length === l.spellings + l.facts && l.items.filter((i) => i.state === 'undone').length === l.undone, 'The answers do not add up to the totals');
 
 /** One day's report. A day with more answers than fit is sent in several calls, each with the same games. */
 export const refusedReportSchema = z.object({

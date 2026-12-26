@@ -18,7 +18,7 @@ export function resolveSquadSpinAnswer(
     names: [player.name_en, player.name_ka, player.name_ru, player.name_el, player.name_ar].filter((name): name is string => !!name),
     aliases: aliases.filter((alias) => alias.player_id === player.id).map((alias) => alias.normalized_alias),
   }));
-  const read = readName(nameList(listed, { people: true }), submittedText, names, { whole: true });
+  const read = readName(nameList(listed, { people: true }), submittedText, names);
   // Coins are at stake: without the Greek names a Greek slip cannot be told from somebody else's name.
   const unchecked = 'how' in read && read.how === 'typo' && names && !names.greek && /\p{Script=Greek}/u.test(submittedText.normalize('NFKC'));
   const index = unchecked ? -1 : read.kind === 'one' ? read.index : read.kind === 'several' ? Math.min(...read.indexes) : -1;

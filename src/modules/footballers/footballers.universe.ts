@@ -6,7 +6,6 @@ import {
 } from './footballers.text.js';
 import { farApart, lettersOf, NAME_RULES, nameList, readName, slipsFrom, withoutFirstNames, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { EarIndex, type Heard } from '../name-reader/name-ear.js';
-import { hasRun, listedSpelling } from '../name-reader/listed-spelling.js';
 import { boundedTypoDistance, compact, normalizeAnswer } from '../name-reader/name-text.js';
 import { currentFootballerNames, scriptOf, type FootballerNames } from './footballers.names.js';
 
@@ -85,9 +84,8 @@ export interface NearName {
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
 /** One view of the index as the reader takes it, with the spelling list the other games read by (none before it is loaded). */
-const namesOf = (universe: Universe, { spelled, spellingsOf, inPlace }: Partial<FootballerNames>): FootballerNames => ({
+const namesOf = (universe: Universe, { spelled, spellingsOf }: Partial<FootballerNames>): FootballerNames => ({
   ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
-  ...(inPlace ? { inPlace } : {}),
   holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
@@ -284,7 +282,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
-  const madeOf = (text: string, member: Member): string[] => {
+  const understoodIn = (text: string, member: Member): string[] => {
     const key = normalizeName(text);
     if (!key) return [];
     const words = key.split(' ');
@@ -310,21 +308,6 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     return [...found].sort((a, b) => a - b).map(pidOf);
   };
 
-  /** (These games have no list of right answers, so only a text that is his everywhere counts.) */
-  const understoodIn = (text: string, member: Member): string[] => {
-    const made = madeOf(text, member);
-    if (made.length > 0) return made;
-    const him = listedSpelling<number>(currentFootballerNames(), text, {
-      from: 'spelled',
-      unread: (typed) => madeOf(typed, member).length === 0 && !firstNames.get(normalizeName(typed))?.length,
-      mine: (pids) => pids.flatMap((pid) => indexOf.get(pid) ?? []),
-      // Everybody, however little known: the text is on the list, so this is seldom asked.
-      called: (key) => [...[exact, surnames, otherSurnames, firstNames].flatMap((held) => held.get(normalizeName(key)) ?? []),
-        ...fullNames.flatMap((name, i) => (name.includes(key.slice(0, 2)) && hasRun(name, key) ? [i] : []))],
-    });
-    return him === null || !isIn(member, him) ? [] : [pidOf(him)];
-  };
-
   const view = (id: string, member: Member): Universe => {
     const at = (pid: string) => { const i = indexOf.get(pid); return i === undefined || !isIn(member, i) ? undefined : i; };
     const letters = new Map<string, readonly string[]>();
@@ -343,7 +326,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const pickAmong = (text: string, among: readonly string[]): string | null => {
       let list = lists.get(among);
       if (!list) lists.set(among, (list = nameList(among.map(entryOf), { people: true })));
-      const read = readName(list, text, readAs(), { whole: true });
+      const read = readName(list, text, readAs());
       const pids = (read.kind === 'one' ? [read.index] : read.kind === 'several' ? read.indexes : []).map((i) => indexOf.get(among[i])!);
       return pids.length > 0 ? pidOf(Math.min(...pids)) : null;
     };

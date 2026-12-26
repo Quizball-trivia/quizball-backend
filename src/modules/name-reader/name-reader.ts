@@ -2,7 +2,6 @@ import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type Foot
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
 import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
-import { isPartOfName, listedSpelling } from './listed-spelling.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -579,32 +578,12 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * surnames, a first name everybody knows him by, a name the release has for him, a name as it sounds, then a slip. A
  * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
- * Last, on a `whole` list (everybody the question can mean, those already used too), a text listed as his only there.
  */
-export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false, whole = false }: { typing?: boolean; whole?: boolean } = {}): Reading {
-  const read = readAnywhere(list, given, names, typing);
-  if (!whole || typing || read.kind !== 'unknown') return read;
-  const own = namedInPlace(list, given, names);
-  return own === null ? read : { kind: 'one', index: own, how: 'name' };
-}
-
-/** The one footballer of a whole list a text means there though not everywhere (`listedSpelling`). `unread`: the game's own rules make nothing of it either. */
-export function namedInPlace(list: NameList, given: string, names: FootballerNames | null, unread: (text: string) => boolean = () => true): number | null {
-  if (!names?.inPlace?.(given).length || !ofPeople(list, names)) return null;
-  return listedSpelling(names, given, {
-    from: 'inPlace',
-    unread: (text) => readAnywhere(list, text, names, false).kind === 'unknown' && unread(text),
-    mine: (pids) => { const entries = listedAs(list, names, given); return pids.flatMap((pid) => entries.get(pid) ?? []); },
-    called: (key) => list.entries.flatMap((entry, i) => ([...entry.names, ...(entry.aliases ?? [])].some((name) => isPartOfName(name, key)) ? [i] : [])),
-  });
-}
-
-function readAnywhere(list: NameList, given: string, names: FootballerNames | null, typing: boolean): Reading {
+export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
   if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown' };
-  if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people) return read;
-  if (holdersOfText(names, input).length > 0) return read;
+  if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
     const again = readAsTyped(list, text, names, turned);
     if (again.kind !== 'one' && again.kind !== 'several') return null;
@@ -613,7 +592,7 @@ function readAnywhere(list: NameList, given: string, names: FootballerNames | nu
   const typed = normalizeAnswer(input);
   // A finger on the digits above the letters ("Varnik7"), a title.
   const plain = typed.replace(/\p{N}+/gu, '').replace(TITLE, '').trim();
-  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readAnywhere(list, plain, names, false);
+  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readName(list, plain, names);
   const words = typed.split(' ');
   if (words.length > 1 && words.length < 5) {
     // The surname first, and misspelt ("Varnyk Tomas").

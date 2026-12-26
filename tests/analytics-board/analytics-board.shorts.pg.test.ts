@@ -49,6 +49,7 @@ describe.skipIf(!ADMIN_URL)('visits from our social links (real Postgres)', () =
     await visit(5, 'a', 'instagram');
     await add(49, '$identify', fresh, { $anon_distinct_id: 'a' }, fresh);
     await add(40, 'match_started', fresh, {}, fresh);
+    await add(3, '$pageview', fresh, { utm_source: 'facebook', utm_medium: 'shorts', utm_campaign: 'ab12' }, fresh);
     // Plays without an account; played before the visit only; an old player; one of us; a robot; an advert; too long ago.
     await visit(60, 'b', 'facebook', 'ab12');
     await add(50, 'game_start', 'b');

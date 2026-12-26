@@ -38,13 +38,14 @@ export const shortsTiles: TileDef[] = [
             FROM v LEFT JOIN ids ON ids.browser = v.browser AND ids.ts >= v.ts - interval '1 day'
            ORDER BY v.browser, ids.ts),
         what AS (
-          SELECT w.network, w.link, coalesce(w.account::text, w.browser) AS person,
+          SELECT DISTINCT ON (coalesce(w.account::text, w.browser)) w.network, w.link, coalesce(w.account::text, w.browser) AS person,
                  EXISTS (SELECT 1 FROM analytics.events p
                           WHERE p.distinct_id IN (w.browser, w.account::text) AND p.ts >= w.ts AND p.event IN ${tx(PLAY)}) AS played,
                  -- An account from before the visit is an old player coming back. Browser clocks get ten minutes.
                  u.id IS NOT NULL AND NOT u.is_guest AND u.created_at >= w.ts - interval '10 minutes' AS joined
             FROM who w LEFT JOIN users u ON u.id = w.account
-           WHERE w.network IN ('youtube', 'instagram', 'facebook', 'tiktok') AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)})))
+           WHERE w.network IN ('youtube', 'instagram', 'facebook', 'tiktok') AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))
+           ORDER BY coalesce(w.account::text, w.browser), w.ts)
         SELECT network, link, count(DISTINCT person)::int AS visitors, count(DISTINCT person) FILTER (WHERE played)::int AS players,
                count(DISTINCT person) FILTER (WHERE joined)::int AS accounts
           FROM what GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2 LIMIT 200`;

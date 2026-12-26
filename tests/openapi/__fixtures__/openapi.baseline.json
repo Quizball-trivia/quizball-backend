@@ -22590,7 +22590,7 @@
           {
             "schema": {
               "type": "string",
-              "pattern": "^(?:\\d{1,12}|td-[a-z-]{1,40})$"
+              "pattern": "^(?:\\d{1,12}|(?:td|shorts)-[a-z-]{1,40})$"
             },
             "required": true,
             "name": "id",

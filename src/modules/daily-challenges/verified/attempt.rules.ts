@@ -425,7 +425,7 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     if (!id) {
       // Contact details typed by mistake: from then on nothing refused in this round is kept, only how many guesses it was.
       const typed = storable(action.text, 120);
-      if (s.hidden || looksPrivate(typed)) return { state: { ...s, hidden: true, refused: [], tried: [...s.tried, ''].map((_, i) => `#${i}`) }, feedback: { accepted: false } };
+      if (s.hidden || looksPrivate(typed)) return { state: { ...next, hidden: true, refused: [], tried: [...s.tried, ''].map((_, i) => `#${i}`) }, feedback: { accepted: false } };
       const known = seen || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
       return { state: known ? next : { ...next, refused: [...(s.refused ?? []), typed] }, feedback: { accepted: false } };
     }

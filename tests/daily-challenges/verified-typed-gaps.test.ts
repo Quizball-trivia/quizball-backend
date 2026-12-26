@@ -63,7 +63,8 @@ describe('typed answers of the dailies → content gaps', () => {
         const { left, state } = await play([...typed, 'Wronginald']);
         expect(left).toEqual([]);
         expect(JSON.stringify(state)).not.toMatch(/555|ollo|example|u0000/);
-        expect((state as unknown as { tried: string[] }).tried).toHaveLength(typed.length + 1);
+        // Every guess still counts, and the round as played.
+        expect(state).toMatchObject({ answered: true, tried: { length: typed.length + 1 } });
       }
       expect((await play(['Wrongi\u0000nald'])).left.map((gap) => gap.text)).toEqual(['Wronginald']);
       expect((await play(['5551234567', 'Tarvin Quellbrook'])).accepted).toEqual([false, true]);

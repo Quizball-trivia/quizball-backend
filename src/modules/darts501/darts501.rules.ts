@@ -68,8 +68,10 @@ export interface Board {
 export const DARTS_JUDGE_REVISION = 5;
 
 /** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
-const heldRecord = (board: Board, eid: string): string =>
-  recordThat(board.directory, recordThat(board.directory, eid, (record) => board.coverage.has(record)), (record) => board.entries.has(record));
+const heldRecord = (board: Board, eid: string): string => {
+  const listed = recordThat(board.directory, eid, (record) => board.entries.has(record));
+  return board.entries.has(listed) ? listed : recordThat(board.directory, eid, (record) => board.coverage.has(record));
+};
 
 export type Read =
   | { free: true; verdict: FreeVerdict; eid: string | null }

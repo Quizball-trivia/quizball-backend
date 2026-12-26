@@ -357,7 +357,7 @@ function listedAs(list: NameList, names: FootballerNames, text: string): Map<str
     // Listed by a surname alone, he is only the man it makes everybody think of; two men of one name of several words are both him.
     const called = new Set(meant.map((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? ''))));
     const sure = entry.pid !== undefined || meant.length < 2 || (called.size < 2 && [...called][0].includes(' '));
-    const clear = sure || meant.filter((pid) => fameOf(names, [pid]) * 2 > best).length === 1;
+    const clear = sure || new Set(meant.filter((pid) => fameOf(names, [pid]) * 2 > best).map((pid) => names.player?.(pid)?.records?.[0] ?? pid)).size === 1;
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }
   // Russian and Arabic names may be loaded later.

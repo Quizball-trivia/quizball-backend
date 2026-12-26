@@ -32,7 +32,11 @@ export function startBucket(pid: string): StartBucket {
 function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
   const used = everyRecord(played, universe.player);
   let count = 0;
-  for (const pid of universe.starting(letter)) if (!used.has(pid)) count += 1;
+  for (const pid of universe.starting(letter)) {
+    // A footballer with two records on this letter is one answer.
+    const twin = universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter));
+    if (!used.has(pid) && (twin ?? pid) === pid) count += 1;
+  }
   return count;
 }
 

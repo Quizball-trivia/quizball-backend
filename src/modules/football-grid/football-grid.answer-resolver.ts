@@ -180,8 +180,13 @@ export interface FootballGridNameUniverse {
   pending?(): boolean;
 }
 
+/** Who has a name, by its key. */
+export interface FootballGridNameLookup {
+  get(key: string): readonly FootballGridNamesake[] | undefined;
+}
+
 /** Most keys have one holder. Keep arrays only for genuine collisions. */
-export class FootballGridNameIndex {
+export class FootballGridNameIndex implements FootballGridNameLookup {
   private readonly byKey = new Map<string, FootballGridNamesake | FootballGridNamesake[]>();
 
   get size(): number { return this.byKey.size; }
@@ -203,6 +208,34 @@ export class FootballGridNameIndex {
       this.byKey.set(key, [existing, { playerId, raw }]);
     }
   }
+
+  /** Everybody in it, name by name. */
+  *holders(): IterableIterator<FootballGridNamesake> {
+    for (const value of this.byKey.values()) {
+      if (Array.isArray(value)) yield* value;
+      else yield value;
+    }
+  }
+}
+
+/**
+ * The index of an answer list told as the few differences from another list's: `changed` footballers are read from `own`,
+ * everybody else from `base`. Two lists in a row differ by a few names of tens of thousands.
+ */
+export class FootballGridNameIndexOver implements FootballGridNameLookup {
+  constructor(
+    private readonly base: FootballGridNameIndex,
+    private readonly changed: ReadonlySet<string>,
+    private readonly own: FootballGridNameIndex,
+  ) {}
+
+  get(key: string): readonly FootballGridNamesake[] | undefined {
+    const before = this.base.get(key);
+    const kept = before?.some((holder) => this.changed.has(holder.playerId)) ? before.filter((holder) => !this.changed.has(holder.playerId)) : before;
+    const own = this.own.get(key);
+    if (!own) return kept?.length ? kept : undefined;
+    return kept?.length ? [...kept, ...own] : own;
+  }
 }
 
 export function footballGridNameIndex(names: Iterable<{ playerId: string; normalized: string }>): FootballGridNameIndex {
@@ -215,39 +248,21 @@ export function footballGridAddNames(index: FootballGridNameIndex, names: Iterab
 }
 
 type AliasesByPlayer = ReadonlyMap<string, readonly FootballGridAliasRecord[]>;
-const releaseIndexes = new WeakMap<AliasesByPlayer, FootballGridNameIndex>();
+const releaseIndexes = new WeakMap<AliasesByPlayer, FootballGridNameLookup>();
 
-/** The judge owns this map until loading completes. Let other requests run between
- * batches, and only publish the finished index to synchronous answer resolution. */
-export async function warmGridAliasIndex(aliasesByPlayer: AliasesByPlayer): Promise<number> {
-  if (releaseIndexes.has(aliasesByPlayer)) return 0;
-  const index = new FootballGridNameIndex();
-  let start = performance.now();
-  let longest = 0;
-  let count = 0;
-  for (const [playerId, aliases] of aliasesByPlayer) {
-    for (const alias of aliases) {
-      index.add(playerId, alias.normalizedAlias);
-      if (++count % 512 === 0) {
-        longest = Math.max(longest, performance.now() - start);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        start = performance.now();
-      }
-    }
-  }
+/** The loader of an answer list has its index ready: answers read it instead of building one. */
+export function setGridAliasIndex(aliasesByPlayer: AliasesByPlayer, index: FootballGridNameLookup): void {
   releaseIndexes.set(aliasesByPlayer, index);
-  return Math.ceil(Math.max(longest, performance.now() - start));
 }
 
-function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameIndex {
-  let index = releaseIndexes.get(aliasesByPlayer);
-  if (!index) {
-    index = new FootballGridNameIndex();
-    for (const [playerId, aliases] of aliasesByPlayer) {
-      for (const alias of aliases) index.add(playerId, alias.normalizedAlias);
-    }
-    releaseIndexes.set(aliasesByPlayer, index);
+function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameLookup {
+  const known = releaseIndexes.get(aliasesByPlayer);
+  if (known) return known;
+  const index = new FootballGridNameIndex();
+  for (const [playerId, aliases] of aliasesByPlayer) {
+    for (const alias of aliases) index.add(playerId, alias.normalizedAlias);
   }
+  releaseIndexes.set(aliasesByPlayer, index);
   return index;
 }
 
@@ -368,13 +383,16 @@ function cachedIndex<T extends object>(cache: WeakMap<T, EntryIndex>, source: T,
 /** Work between two pauses of FootballGridSharedSpellings.prepare. */
 const PREPARE_SLICE_MS = 4;
 
+const NO_ALIASES: readonly FootballGridAliasRecord[] = [];
+/** By the footballer's own list of spellings and his names record: gone with them, and shared by every answer list that shares those. */
+const publishedOf = new WeakMap<readonly FootballGridAliasRecord[], readonly Entry[]>();
+const formsOf = new WeakMap<FootballGridPlayerNameRecord, readonly Entry[]>();
+
 /**
  * The spellings of an answer list's footballers, worked out once per footballer: thousands of boards list the same men,
  * and working them out again for each board cost it megabytes and stopped the process for its first answer.
  */
 export class FootballGridSharedSpellings {
-  private readonly byPlayer = new Map<string, { names: FootballGridPlayerNameRecord; published: readonly Entry[]; forms: readonly Entry[] }>();
-
   constructor(private readonly aliasesByPlayer: AliasesByPlayer) {}
 
   /** Before a board's first answer, letting other requests run in between. Both arrays keep their identity: answers are read by them. */
@@ -383,17 +401,19 @@ export class FootballGridSharedSpellings {
     const published: Array<readonly Entry[]> = [];
     const forms: Array<readonly Entry[]> = [];
     for (const player of players) {
-      let own = this.byPlayer.get(player.playerId);
-      if (own?.names !== player) {
-        own = { names: player, published: own?.published ?? entriesOf(this.aliasesByPlayer.get(player.playerId) ?? []), forms: entriesOf(footballGridNameFormCandidates([player])) };
-        this.byPlayer.set(player.playerId, own);
+      const spelled = this.aliasesByPlayer.get(player.playerId) ?? NO_ALIASES;
+      let own = publishedOf.get(spelled);
+      let ownForms = formsOf.get(player);
+      if (!own || !ownForms) {
+        if (!own) publishedOf.set(spelled, (own = entriesOf(spelled)));
+        if (!ownForms) formsOf.set(player, (ownForms = entriesOf(footballGridNameFormCandidates([player]))));
         if (performance.now() - start > PREPARE_SLICE_MS) {
           await new Promise<void>((resolve) => setImmediate(resolve));
           start = performance.now();
         }
       }
-      published.push(own.published);
-      forms.push(own.forms);
+      published.push(own);
+      forms.push(ownForms);
     }
     aliasIndexes.set(aliases, published);
     formIndexes.set(players, forms);

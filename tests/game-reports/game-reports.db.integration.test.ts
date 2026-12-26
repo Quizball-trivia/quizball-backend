@@ -141,6 +141,8 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       expect((await db.sql`SELECT shelf, item_id, subject, kind FROM game_reports ORDER BY created_at`).map((r) => Object.values(r))).toEqual([
         ['boards', `${board}:5`, 'Mossford 1 × Mossford 5', 'question_wrong'], [null, null, null, 'other'], ['boards', `${board}:5`, 'club:rep-1|club:rep-5', 'answer_right'],
       ]);
+      // Kept as the game got it, whatever the report says.
+      expect((await rows()).map((r) => r.typed).filter(Boolean)).toEqual(['Milo Vantar']);
       // The answer check knows the board and the square apart.
       expect((await playerReports.answers(10)).answers).toMatchObject([{ itemId: board, round: 5, subject: 'club:rep-1|club:rep-5' }]);
       await playerReports.runDue(NIGHT);
@@ -151,6 +153,14 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
         await tx`DELETE FROM football_grid_boards WHERE id = ${board}`; await tx`DELETE FROM football_grid_criteria WHERE release_id = ${release}`;
       });
     }
+  });
+
+  it('gives "I was right" without the round it was about to a person, never to the answer check', async () => {
+    const me = await user();
+    const id = await roomMatch('shared_player', ['sp0', 'sp1'], [me.userId]);
+    expect(await file({ game: 'shared-player', context: id, kind: 'answer_right', typed: 'Milo Vantar' }, me)).toBe(true);
+    expect((await db.sql`SELECT kind, typed, comment, item_id FROM game_reports`).map((r) => ({ ...r }))).toEqual([{ kind: 'other', typed: null, comment: 'Milo Vantar', item_id: null }]);
+    expect((await playerReports.answers(10)).answers).toEqual([]);
   });
 
   it('files a Party Quiz question that was on screen under the bank, and a Football Treble match by itself', async () => {

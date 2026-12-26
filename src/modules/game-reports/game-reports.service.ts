@@ -27,8 +27,13 @@ export const gameReportsService = {
     try {
       const found = await resolveReported({ ...body, typed: typed ?? undefined }, player);
       if (!found) return false;
-      const { game, place, context, round, kind, locale } = body;
-      return await gameReportsRepo.file({ game, place, context, round, kind, locale, platform, typed, comment: keptText(body.comment, COMMENT_MAX), item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);
+      const { game, place, context, round, locale } = body;
+      // Not known to have been refused: a person reads it, and it never reaches the answer check as a refused answer.
+      const words = found.unproven
+        ? { kind: 'other' as const, typed: null, comment: typed }
+        : { kind: body.kind, typed: found.typed === undefined ? typed : keptText(found.typed, TYPED_MAX), comment: keptText(body.comment, COMMENT_MAX) };
+      if (words.kind === 'answer_right' && !words.typed) return false;
+      return await gameReportsRepo.file({ game, place, context, round, locale, platform, ...words, item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);
     } catch (error) {
       logger.warn({ err: error, game: body.game, place: body.place }, 'Game report not stored');
       return false;

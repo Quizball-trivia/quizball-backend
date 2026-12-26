@@ -18,7 +18,13 @@ export interface ReportedItem { game: string; shelf: string; itemId: string; ver
  * `item` null: played by the reporter, but nothing HQ keeps as one item (a draft, a race), or its match content is gone.
  * `subject`: what it was about in words, or as the two clues, where the game can say.
  */
-export type Resolved = { item: ReportedItem | null; subject?: string | null };
+export type Resolved = {
+  item: ReportedItem | null; subject?: string | null;
+  /** "I was right" about a name nobody can say was refused: not one for the answer check. */
+  unproven?: boolean;
+  /** The refused name as the game got it. */
+  typed?: string;
+};
 
 export type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref' | 'kind' | 'typed'>;
 
@@ -78,9 +84,10 @@ const REFUSED_DAILY: Readonly<Record<string, (player: DailyPlayer, day: string, 
   tenable: (player, day, _round, typed) => tenableDailyService.refused(player, day, typed, true),
   darts501: (player, day, _round, typed) => darts501DailyService.refused(player, day, typed, true),
   'name-chain': (player, day, _round, typed) => nameChainDailyService.refused(player, day, typed),
-  'shared-player': async (player, day, round, typed) => (round === undefined ? { refusal: { subject: null } } : sharedPlayerDailyService.refused(player, day, round, typed)),
-  'grid-daily': async (player, day, round, typed) => (round === undefined ? { refusal: { subject: null } } : gridDailyService.refused(player, { day, cellIndex: round, text: typed })),
+  'shared-player': async (player, day, round, typed) => (round === undefined ? null : sharedPlayerDailyService.refused(player, day, round, typed)),
+  'grid-daily': async (player, day, round, typed) => (round === undefined ? null : gridDailyService.refused(player, { day, cellIndex: round, text: typed })),
 };
+const ASKS_ROUND = new Set(['shared-player', 'grid-daily']);
 
 async function daily({ game, context: day, round, kind, typed }: Report, player: DailyPlayer): Promise<Resolved | null> {
   if (game !== 'sky-shot' && !DAYS_BY_PART.has(game) && !DAYS_WHOLE.has(game) && !DAYS_DRAWN.has(game)) return null;
@@ -89,6 +96,7 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   const shown = roundsOfRun(game, run);
   // Where a day is one puzzle, or a language's board, the number of the round says nothing.
   if (shown === 0 || (round !== undefined && round >= shown && !DAYS_WHOLE.has(game) && game !== 'codenames')) return null;
+  if (kind === 'answer_right' && round === undefined && ASKS_ROUND.has(game)) return { ...NOTHING, unproven: true };
   const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
   const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
   if (claim === null) return null;
@@ -157,14 +165,15 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;
   let subject: string | null = null;
-  if (kind === 'answer_right' && place === 'room' && REFUSED_ROOM.has(game) && round !== undefined && row.items !== null && row.state !== null) {
+  if (kind === 'answer_right' && place === 'room' && REFUSED_ROOM.has(game)) {
+    if (round === undefined || row.items === null || row.state === null) return { ...NOTHING, unproven: true };
     try {
       const refusal = await roomService.refusal(context, row.me, round, typed ?? '');
       if (!refusal) return null;
       subject = refusal.subject;
     } catch (err) {
-      // Its names cannot be loaded now: the answer check looks at it anyway.
       logger.warn({ err, game }, 'A reported answer was not looked up');
+      return { ...(shown === null ? NOTHING : roomItem(game, row.items[round])), unproven: true };
     }
   }
   return { ...(shown === null || round === undefined ? NOTHING : roomItem(game, row.items?.[round])), subject };
@@ -188,16 +197,18 @@ async function footballGrid({ context, round, kind, typed }: Report, player: Dai
       LEFT JOIN football_grid_criteria c ON c.id = b.column_criteria[${round ?? -1}::int % 3 + 1] AND ${round !== undefined}
      WHERE m.match_id = ${context}::uuid AND p.user_id = ${seated(player)}`;
   if (!row || (round !== undefined && round > 8)) return null;
+  let sent: string | undefined;
   if (kind === 'answer_right') {
     // As its own button: only a name the game refused to this player there, and that nobody placed there after all.
     const tried = await sql<Array<{ refused: boolean; typed: string }>>`
       SELECT outcome IN ('wrong', 'ambiguous') AS refused, coalesce(submitted_text, '') AS typed FROM football_grid_attempts
        WHERE match_id = ${context}::uuid AND (actor_user_id = ${row.me} OR outcome = 'correct') AND (${round ?? null}::int IS NULL OR cell_index = ${round ?? null}::int)`;
     const said = tried.filter((t) => normalizeTyped(t.typed) === normalizeTyped(typed ?? ''));
-    if (!said.some((t) => t.refused) || said.some((t) => !t.refused)) return null;
+    sent = said.find((t) => t.refused)?.typed;
+    if (!sent || said.some((t) => !t.refused)) return null;
   }
-  if (!row.row_label || !row.column_label) return NOTHING;
-  return { ...itemOf('football-grid', 'boards', `${row.board}:${round}`, row.version), subject: kind === 'answer_right' ? `${row.row_key}|${row.column_key}` : `${row.row_label} × ${row.column_label}` };
+  if (!row.row_label || !row.column_label) return { ...NOTHING, typed: sent };
+  return { typed: sent, ...itemOf('football-grid', 'boards', `${row.board}:${round}`, row.version), subject: kind === 'answer_right' ? `${row.row_key}|${row.column_key}` : `${row.row_label} × ${row.column_label}` };
 }
 
 /** Party Quiz runs on the old match tables, with questions of the bank. */

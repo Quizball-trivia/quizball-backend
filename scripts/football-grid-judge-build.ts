@@ -60,6 +60,8 @@ export interface Args {
   /** Fact origins whose trophy facts were checked against the appearance rule (comma-separated). */
   appearanceOrigins?: string[];
   allowProduction: boolean;
+  /** The private list of second records a person approved: --extend folds these and no others. */
+  approvedLinks?: string;
   /** Activates a version with names or labels missing in a language: for a rollback only. */
   despiteLanguages?: boolean;
 }
@@ -86,6 +88,7 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === '--facts') args.facts = value();
     else if (flag === '--report-dir') args.reportDir = value();
     else if (flag === '--binding-overrides') args.bindingOverrides = value();
+    else if (flag === '--approved-links') args.approvedLinks = value();
     else if (flag === '--appearance-rule-origins') args.appearanceOrigins = value().split(',').map((origin) => origin.trim()).filter(Boolean);
     else if (arg === '--compat-only') args.compatOnly = true;
     else if (arg === '--allow-retract') args.allowRetract = true;
@@ -127,6 +130,12 @@ interface NewPlayerRecord {
   little_known?: boolean;
 }
 interface IdentityRecord { stub_player_id: string; identified_player_id: string }
+/**
+ * A pair of records a person read and approved as one footballer. `despite` names what still differs between them
+ * ("birthday", "wikidata"), or between the second record and an older one of his ("birthday <that record>").
+ */
+interface ApprovedLink extends IdentityRecord { proof: string; despite?: string[] }
+const approvedLinks = (path: string | undefined): ApprovedLink[] => (path ? readJsonl<ApprovedLink>(path) : []);
 
 const ALIAS_LOCALES = new Set(['en', 'ka', 'translit', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']);
 const GEORGIAN = /[Ⴀ-ჿ]/;
@@ -840,6 +849,25 @@ async function seal(sql: postgres.Sql, versionId: string, certification: Record<
   });
 }
 
+/** Reads and checks identity.jsonl against the answers in use as a build would, and builds nothing: how many would go in. */
+export async function checkLinks(sql: postgres.Sql, args: Pick<Args, 'extend' | 'facts' | 'approvedLinks'>): Promise<number> {
+  const [base] = await sql<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE label = ${args.extend!}`;
+  const path = join(args.facts!, 'identity.jsonl');
+  const { known, identities } = await listedIn(sql, base.id);
+  return (await newFolds(sql, existsSync(path) ? readJsonl<IdentityRecord>(path) : [], approvedLinks(args.approvedLinks), known, identities, args.extend!)).size;
+}
+
+/** The footballers of a version, and its second records with the one that stays. */
+async function listedIn(sql: postgres.Sql, versionId: string): Promise<{ known: Set<string>; identities: Map<string, string> }> {
+  const known = new Set((await sql<Array<{ id: string }>>`
+    SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${versionId}
+  `).map((row) => row.id));
+  const identities = new Map((await sql<Array<{ stub_player_id: string; canonical_player_id: string }>>`
+    SELECT stub_player_id, canonical_player_id FROM football_grid_judge_player_identities WHERE judge_version_id = ${versionId}
+  `).map((row) => [row.stub_player_id, row.canonical_player_id]));
+  return { known, identities };
+}
+
 /**
  * A new version copied row for row from a sealed one, plus the assertions of facts.jsonl and, when the files are there,
  * the footballers of players.jsonl, the names of aliases.jsonl and the missing languages of names.jsonl, minus the facts
@@ -887,13 +915,8 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     definitionOf.set(row.criterion_key, row.definition_id);
     familyOf.set(row.criterion_key, row.family);
   }
-  const known = new Set((await sql<Array<{ id: string }>>`
-    SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${base.id}
-  `).map((row) => row.id));
-  const identities = new Map((await sql<Array<{ stub_player_id: string; canonical_player_id: string }>>`
-    SELECT stub_player_id, canonical_player_id FROM football_grid_judge_player_identities WHERE judge_version_id = ${base.id}
-  `).map((row) => [row.stub_player_id, row.canonical_player_id]));
-  const folds = await newFolds(sql, identityBytes ? parseJsonl<IdentityRecord>(identityBytes) : [], known, identities, args.extend!);
+  const { known, identities } = await listedIn(sql, base.id);
+  const folds = await newFolds(sql, identityBytes ? parseJsonl<IdentityRecord>(identityBytes) : [], approvedLinks(args.approvedLinks), known, identities, args.extend!);
   for (const [stub, real] of folds) {
     known.delete(stub);
     identities.set(stub, real);
@@ -965,9 +988,13 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const retracts = await retractions(sql, base.id, facts.filter((fact) => fact.op === 'retract').map((fact) => ({ ...fact, player_id: canonical(fact.player_id) })));
   facts = facts.filter((fact) => fact.op !== 'retract');
   const entry = (row: { criterion_key: string; player_id: string }) => `${row.criterion_key}|${canonical(row.player_id)}`;
-  const seconds = await secondRecords(sql, base.id, folds, canonical, base.source.takenBack ?? [], takenBackNames);
+  const decades = await oneDecadeEach(sql, base.id, folds, facts, retracts);
+  const wrongDecade = facts.filter((fact) => DECADE.test(fact.criterion_key) && !decades(fact.player_id, fact.criterion_key));
+  if (wrongDecade.length > 0 && args.allowRetract) throw new Error(`${factId(wrongDecade[0])}: he holds another decade of birth; take that one off in the same file`);
+  if (wrongDecade.length > 0) console.log(`Another decade of birth than the one he has, left out: ${wrongDecade.length} facts`);
+  facts = facts.filter((fact) => !wrongDecade.includes(fact));
+  const seconds = await secondRecords(sql, base.id, folds, canonical, decades, base.source.takenBack ?? [], takenBackNames);
   const takenBack = new Set(seconds.takenBack);
-  facts = facts.filter((fact) => !(DECADE.test(fact.criterion_key) && seconds.dated.has(fact.player_id)));
   if (!args.allowRetract) {
     // Only a person puts back what a person took away.
     const kept = facts.filter((fact) => !takenBack.has(entry(fact)));
@@ -1111,38 +1138,56 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
 
 /**
  * The links of identity.jsonl the base does not have yet: second record -> the record that stays, which is on the list.
- * Refused: a record linked twice or to one that is folded itself, and two records whose numbers or birthdays say two men.
+ * Only pairs of the approved list go in, and all of it: a pair that is not on it, or one of it that is missing here, stops
+ * the build. Refused too: a record linked twice or to one that is folded itself, and two records whose numbers or birthdays
+ * say two men, unless the pair was approved despite exactly that. Two Transfermarkt numbers are always two men.
  */
-async function newFolds(sql: postgres.Sql, links: IdentityRecord[], known: ReadonlySet<string>, identities: ReadonlyMap<string, string>, base: string): Promise<Map<string, string>> {
+async function newFolds(sql: postgres.Sql, links: IdentityRecord[], approved: ApprovedLink[], known: ReadonlySet<string>, identities: ReadonlyMap<string, string>, base: string): Promise<Map<string, string>> {
+  const approvedOf = new Map(approved.map((link) => [link.stub_player_id, link]));
+  if (approvedOf.size < approved.length) throw new Error('The approved list names a second record twice');
+  const canonical = (id: string) => identities.get(id) ?? id;
   const folds = new Map<string, string>();
   for (const { stub_player_id: stub, identified_player_id: named } of links) {
-    const real = identities.get(named) ?? named;
+    const real = canonical(named);
     if (identities.has(stub) && identities.get(stub) === real) continue;
     if (stub === real) throw new Error(`identity.jsonl maps ${stub} to itself`);
     if (identities.has(stub)) throw new Error(`${stub} is folded into another record in ${base}`);
     if (folds.has(stub) && folds.get(stub) !== real) throw new Error(`identity.jsonl maps ${stub} to two records`);
     if (!known.has(real)) throw new Error(`${real} is not a footballer of ${base}: no record can be folded into it`);
+    if (approvedOf.get(stub)?.identified_player_id !== named) throw new Error(`${stub} -> ${named} is not on the approved list of second records`);
     folds.set(stub, real);
   }
+  const lacking = approved.filter((link) => !folds.has(link.stub_player_id) && canonical(link.stub_player_id) !== canonical(link.identified_player_id));
+  if (lacking.length > 0) throw new Error(`identity.jsonl is short: ${lacking.length} of ${approved.length} approved second records are not in it (first: ${lacking[0].stub_player_id})`);
   for (const real of folds.values()) if (folds.has(real)) throw new Error(`identity.jsonl chains through ${real}: map every record to the one that stays`);
   if (folds.size === 0) return folds;
   const reals = new Set(folds.values());
-  const older = [...identities].map(([stub, real]) => [stub, folds.get(real) ?? real]).filter(([, real]) => reals.has(real));
-  const people = new Map((await sql<Array<{ id: string; tm: string | null; born: string | null }>>`
-    SELECT id::text, transfermarkt_id AS tm, date_of_birth::text AS born FROM football_players WHERE id = ANY(${[...folds.keys(), ...reals, ...older.map(([stub]) => stub)]}::uuid[])`).map((row) => [row.id, row]));
-  const twoMen = (a: string, b: string, numbersOnly = false): void => {
+  const older = [...identities].map(([stub, was]) => ({ stub, was, real: folds.get(was) ?? was })).filter(({ real }) => reals.has(real));
+  const people = new Map((await sql<Array<{ id: string; tm: string | null; wd: string | null; born: string | null }>>`
+    SELECT id::text, transfermarkt_id AS tm, wikidata_id AS wd, date_of_birth::text AS born FROM football_players WHERE id = ANY(${[...folds.keys(), ...reals, ...older.map(({ stub }) => stub)]}::uuid[])`).map((row) => [row.id, row]));
+  const oneManOrStop = (a: string, b: string, stub: string): void => {
     const [one, other] = [people.get(a), people.get(b)];
     if (!one || !other) throw new Error(`identity.jsonl names a footballer who has no record: ${one ? b : a}`);
-    const numbers = [one.tm, other.tm].filter((number) => number && /^\d+$/.test(number));
-    if (new Set(numbers).size > 1) throw new Error(`${a} and ${b} have different Transfermarkt numbers: two footballers`);
-    if (!numbersOnly && one.born && other.born && Math.abs(Number(one.born.slice(0, 4)) - Number(other.born.slice(0, 4))) > 1) throw new Error(`${a} and ${b} were born years apart: two footballers`);
+    const link = approvedOf.get(stub)!;
+    // What a pair was approved despite: the kind for the pair itself, the kind and the id for another record of the man.
+    const third = [a, b].find((id) => id !== stub && id !== folds.get(stub));
+    const despite = (kind: string) => Boolean(link.proof?.trim()) && (link.despite ?? []).includes(third ? `${kind} ${third}` : kind);
+    const differ = (x: string | null, y: string | null, number: RegExp) => Boolean(x && y && number.test(x) && number.test(y) && x !== y);
+    if (differ(one.tm, other.tm, /^\d+$/)) throw new Error(`${a} and ${b} have different Transfermarkt numbers: two footballers`);
+    if (differ(one.wd, other.wd, /^Q\d+$/) && !despite('wikidata')) throw new Error(`${a} and ${b} have different Wikidata numbers: two footballers`);
+    // 1 January stands for a birthday of which only the year is known.
+    const wholeDay = (day: string) => !day.endsWith('-01-01');
+    if (one.born && other.born && one.born !== other.born && (one.born.slice(0, 4) !== other.born.slice(0, 4) || (wholeDay(one.born) && wholeDay(other.born))) && !despite('birthday')) throw new Error(`${a} and ${b} have different birthdays: two footballers`);
   };
   // Two second records that differ are two men although each fits the record that stays.
   const oneMan = new Map<string, string[]>();
   for (const [stub, real] of folds) {
-    twoMen(stub, real);
-    for (const before of oneMan.get(real) ?? []) twoMen(before, stub);
-    for (const [before, target] of older) if (target === real && people.has(before)) for (const id of [stub, real]) twoMen(before, id, true);
+    oneManOrStop(stub, real, stub);
+    for (const before of oneMan.get(real) ?? []) oneManOrStop(before, stub, stub);
+    for (const old of older) if (old.real === real && people.has(old.stub)) {
+      if (old.was !== stub) oneManOrStop(old.stub, stub, stub);
+      if (old.was !== real) oneManOrStop(old.stub, real, stub);
+    }
     oneMan.set(real, [...(oneMan.get(real) ?? []), stub]);
   }
   return folds;
@@ -1151,8 +1196,8 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], known: Reado
 interface SecondRecords {
   /** Facts of the second records; `moves` is false for one that was taken off the man, or would make him his own teammate; he then may lack it. */
   facts: Array<{ definition_id: string; stub: string; moves: boolean; lacks: boolean }>;
-  /** Records that stay whose decade of birth is known. */
-  dated: ReadonlySet<string>;
+  /** The name a second record shows in a language, for a man who has none there. */
+  shown: Array<{ player_id: string; ka: string | null; ru: string | null; el: string | null }>;
   names: Array<{ player_id: string; alias: string; normalized: string; locale: string; type: string; policy: string }>;
   /** The full names an answer may also be somebody else's by. */
   namesakes: Array<{ player_id: string; name: string }>;
@@ -1160,10 +1205,38 @@ interface SecondRecords {
 }
 
 const DECADE = /:born-\d{4}s$/;
+/** Whether a decade of birth may be his. */
+type DecadeOf = (playerId: string, key: string) => boolean;
+
+/**
+ * A man is born in one decade. The one the record that stays holds counts; without it, the one of his birthday, the one
+ * his second records agree on, or the only one these facts name. With none of these he gets none.
+ */
+async function oneDecadeEach(sql: postgres.Sql, baseId: string, folds: ReadonlyMap<string, string>, facts: FactRecord[], retracts: Array<{ criterion_key: string; player_id: string }>): Promise<DecadeOf> {
+  const told = facts.filter((fact) => DECADE.test(fact.criterion_key));
+  const men = [...new Set([...folds.keys(), ...folds.values(), ...told.map((fact) => fact.player_id)])];
+  const off = new Set(retracts.map((row) => `${row.criterion_key}|${row.player_id}`));
+  const rows = (await sql<Array<{ id: string; key: string }>>`
+    SELECT DISTINCT cp.football_player_id::text AS id, c.criterion_key AS key
+      FROM football_grid_criteria c JOIN football_grid_criterion_bindings b ON b.criterion_id = c.id AND b.judge_version_id = ${baseId} AND b.status = 'bound'
+      JOIN football_grid_criterion_players cp ON cp.judge_version_id = ${baseId} AND cp.definition_id = b.definition_id AND cp.football_player_id = ANY(${men}::uuid[])
+     WHERE c.criterion_key ~ ':born-[0-9]{4}s$'`).filter((row) => !off.has(`${row.key}|${row.id}`));
+  const born = new Map((await sql<Array<{ id: string; year: number }>>`
+    SELECT id::text, extract(year FROM date_of_birth)::int AS year FROM football_players WHERE id = ANY(${men}::uuid[]) AND date_of_birth IS NOT NULL`).map((row) => [row.id, row.year]));
+  const his = new Map<string, ReadonlySet<string>>();
+  for (const man of new Set(men.map((id) => folds.get(id) ?? id))) {
+    const held = new Set(rows.filter((row) => row.id === man).map((row) => row.key));
+    const second = new Set(rows.filter((row) => folds.get(row.id) === man).map((row) => row.key));
+    const all = new Set([...second, ...told.filter((fact) => fact.player_id === man).map((fact) => fact.criterion_key)]);
+    const birthday = [...all].filter((key) => key.endsWith(`:born-${Math.floor((born.get(man) ?? 0) / 10) * 10}s`));
+    his.set(man, [held, new Set(birthday), second, all].find((keys, i) => (i === 0 ? keys.size > 0 : keys.size === 1)) ?? new Set());
+  }
+  return (playerId, key) => his.get(playerId)?.has(key) ?? false;
+}
 
 /** What the base holds under the second records, and its list of facts taken back, written for the records that stay. */
-async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyMap<string, string>, canonical: (id: string) => string, takenBack: string[], takenBackNames: ReadonlySet<string>): Promise<SecondRecords> {
-  if (folds.size === 0) return { facts: [], names: [], namesakes: [], takenBack, dated: new Set() };
+async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyMap<string, string>, canonical: (id: string) => string, decades: DecadeOf, takenBack: string[], takenBackNames: ReadonlySet<string>): Promise<SecondRecords> {
+  if (folds.size === 0) return { facts: [], names: [], namesakes: [], shown: [], takenBack };
   const [stubs, both] = [[...folds.keys()], [...new Set([...folds.keys(), ...folds.values()])]];
   const rows = await sql<Array<{ definition_id: string; id: string; entity: string | null; keys: string[] }>>`
     SELECT cp.definition_id::text, cp.football_player_id::text AS id, CASE WHEN d.family = 'teammate' THEN d.entity_ref END AS entity,
@@ -1174,13 +1247,10 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
   const held = new Set(rows.flatMap((row) => row.keys.map((key) => `${key}|${folds.get(row.id) ?? row.id}`)));
   const holds = new Set(rows.map((row) => `${row.definition_id}|${row.id}`));
   const removed = new Set(takenBack);
-  // One man, one decade of birth: the record that stays knows it, a second record may have it wrong.
-  const decade = (row: { keys: string[] }) => row.keys.some((key) => DECADE.test(key));
-  const dated = new Set(rows.filter((row) => !folds.has(row.id) && decade(row)).map((row) => row.id));
   const facts = rows.filter((row) => folds.has(row.id)).map((row) => {
     const real = folds.get(row.id)!;
     const himself = row.entity !== null && canonical(row.entity.slice('teammate:'.length)) === real;
-    const moves = !himself && !(decade(row) && dated.has(real)) && !row.keys.some((key) => removed.has(`${key}|${real}`));
+    const moves = !himself && !row.keys.some((key) => DECADE.test(key) && !decades(real, key)) && !row.keys.some((key) => removed.has(`${key}|${real}`));
     return { definition_id: row.definition_id, stub: row.id, moves, lacks: !moves && (himself || !holds.has(`${row.definition_id}|${real}`)) };
   });
   // A fact taken off a second record because the first one has it was never wrong for the man.
@@ -1204,7 +1274,13 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
   const others = await sql<Array<{ id: string; name: string }>>`
     SELECT football_player_id::text AS id, normalized_name AS name FROM football_grid_judge_namesakes WHERE judge_version_id = ${baseId} AND football_player_id = ANY(${stubs}::uuid[])`;
   const namesakes = others.map((row) => ({ player_id: folds.get(row.id)!, name: row.name })).filter((row) => !takenBackNames.has(`${nameKey(row.name)}|${row.player_id}`));
-  return { facts, names, namesakes, takenBack: list, dated };
+  // A shown name is accepted by itself and by its last words: one of them taken off the man keeps the whole name out.
+  const shown = [...new Set(folds.values())].map((player_id) => {
+    const his = aliases.filter((row) => row.shown && folds.get(row.id) === player_id && !nameKeys(row.alias).some((key) => takenBackNames.has(`${key}|${player_id}`)));
+    const named = (locale: string) => his.filter((row) => row.locale === locale).map((row) => row.alias).sort().at(-1) ?? null;
+    return { player_id, ka: named('ka'), ru: named('ru'), el: named('el') };
+  });
+  return { facts, names, namesakes, shown, takenBack: list };
 }
 
 /** One footballer, one record: what the base holds under his second record goes to the one that stays, as in a full build. */
@@ -1236,9 +1312,10 @@ async function foldInto(sql: postgres.Sql, versionId: string, baseId: string, fo
       UPDATE football_grid_judge_players p
          SET rank_score = CASE WHEN p.rank_score < 0 THEN p.rank_score ELSE greatest(p.rank_score, s.rank_score) END,
              name_ka = coalesce(p.name_ka, s.name_ka), name_ru = coalesce(p.name_ru, s.name_ru), name_el = coalesce(p.name_el, s.name_el)
-        FROM (SELECT t.real, max(b.rank_score) AS rank_score, max(b.name_ka) AS name_ka, max(b.name_ru) AS name_ru, max(b.name_el) AS name_el
+        FROM (SELECT t.real, max(b.rank_score) AS rank_score, max(n.ka) AS name_ka, max(n.ru) AS name_ru, max(n.el) AS name_el
                 FROM unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)
-                JOIN football_grid_judge_players b ON b.judge_version_id = ${baseId} AND b.football_player_id = t.stub GROUP BY t.real) s
+                JOIN football_grid_judge_players b ON b.judge_version_id = ${baseId} AND b.football_player_id = t.stub
+                JOIN jsonb_to_recordset(${tx.json(seconds.shown as unknown as postgres.JSONValue)}) AS n(player_id uuid, ka text, ru text, el text) ON n.player_id = t.real GROUP BY t.real) s
        WHERE p.judge_version_id = ${versionId} AND p.football_player_id = s.real`;
     for (let i = 0; i < seconds.names.length; i += 2000) {
       await tx`INSERT INTO football_grid_judge_aliases ${tx(seconds.names.slice(i, i + 2000).map((name) => ({

@@ -7,6 +7,8 @@
  *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), identity.jsonl (second records of a footballer),
  *       typed.jsonl (names players typed), summary.json;
  *       the manifest names the version the export read, which must still be the one in use
+ *       with --approved-links <file> every second record a person approved must be in identity.jsonl or in the answers already,
+ *       and no other; --without-links "<why>" leaves the second records out and says why in the night's result
  *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
  *
  * The new answers go live only when every guard holds: additions of an ordinary size, every language written, no pack
@@ -22,7 +24,7 @@ import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { footballGridKeptOnBoards, footballGridSquareJudge, footballGridSquareReader, footballGridVersionAnswers, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
 import { teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
-import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
+import { activate, ActivationRefused, checkLinks, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
 export const NIGHT_MAX = { facts: 4_000, players: 400, links: 100 };
@@ -67,7 +69,7 @@ export function stopReason(counts: { facts: number; players: number; links?: num
 
 const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as T) : []);
 
-interface Args { target?: PistasSeedTarget; export?: string; apply?: string; failed?: string; night?: string; manifest?: string; origins: string[]; candidates: boolean; dryRun: boolean; allowProduction: boolean }
+interface Args { target?: PistasSeedTarget; export?: string; apply?: string; failed?: string; night?: string; manifest?: string; origins: string[]; candidates: boolean; dryRun: boolean; allowProduction: boolean; approvedLinks?: string; withoutLinks?: string }
 function parseArgs(argv: string[]): Args {
   const args: Args = { origins: [], candidates: false, dryRun: false, allowProduction: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -84,6 +86,8 @@ function parseArgs(argv: string[]): Args {
     else if (flag === '--night') args.night = value();
     else if (flag === '--manifest') args.manifest = value();
     else if (flag === '--origins') args.origins = value().split(',').filter(Boolean);
+    else if (flag === '--approved-links') args.approvedLinks = value();
+    else if (flag === '--without-links') args.withoutLinks = value();
     else if (flag === '--candidates') args.candidates = true;
     else if (flag === '--dry-run') args.dryRun = true;
     else if (flag === '--allow-production') args.allowProduction = true;
@@ -92,11 +96,16 @@ function parseArgs(argv: string[]): Args {
   if (!args.target || !SEED_TARGETS.includes(args.target)) throw new Error(`--target must be one of ${SEED_TARGETS.join(', ')}`);
   if ([args.export, args.apply, args.failed].filter(Boolean).length !== 1) throw new Error('Pass one of --export, --apply, --failed');
   if (!args.export && !/^\d{4}-\d{2}-\d{2}$/.test(args.night ?? '')) throw new Error('--night must be a date');
+  if (args.approvedLinks && args.withoutLinks) throw new Error('Pass one of --approved-links, --without-links');
   if (args.apply && !args.manifest) throw new Error('--apply needs --manifest <export dir>/manifest.json');
   return args;
 }
 
 const EMPTY_NIGHT = { right_typed: 0, right_in_game: 0, right_before: 0, right_after: 0, players_added: 0, facts_added: 0, waiting: 0, sources: null };
+
+/** What a night says besides its own reason. */
+export const withNote = (row: Record<string, NightValue>, note: string | null): Record<string, NightValue> =>
+  (note === null ? row : { ...row, note: [row.note, note].filter(Boolean).join(' ').slice(0, 500) });
 
 /** What the fill says it read: the football database's build date and how many nights of typed names. Anything else is dropped. */
 export type NightSources = Record<string, string | number>;
@@ -153,6 +162,10 @@ export async function record(sql: postgres.Sql, night: string, row: Record<strin
   if (run) await sql`INSERT INTO football_grid_answer_runs ${sql(runRow(night, row, run) as never)}`;
 }
 
+const CATALOG_PAGE = 10_000;
+const plain = (value: unknown): string => (value instanceof Date ? value.toISOString().slice(0, 10) : value === null || value === undefined ? '' : value === true ? 't' : value === false ? 'f' : String(value));
+const csvLine = (row: Record<string, unknown>): string => Object.values(row).map(plain).map((text) => (/[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text)).join(',');
+
 async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean): Promise<void> {
   mkdirSync(dir, { recursive: true });
   const write = async (file: string, query: string, header = false): Promise<void> => {
@@ -161,13 +174,9 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
       await tx`SET LOCAL statement_timeout = '300s'`;
       return tx.unsafe<Array<Record<string, unknown>>>(query);
     }) as unknown as Array<Record<string, unknown>>;
-    const cell = (value: unknown): string => {
-      const text = value instanceof Date ? value.toISOString().slice(0, 10) : value === null || value === undefined ? '' : value === true ? 't' : value === false ? 'f' : String(value);
-      return header && /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-    };
     const out = createWriteStream(join(dir, file));
     if (header && rows.length > 0) out.write(`${Object.keys(rows[0]).join(',')}\n`);
-    for (const row of rows) out.write(`${Object.values(row).map(cell).join(header ? ',' : '\t')}\n`);
+    for (const row of rows) out.write(`${header ? csvLine(row) : Object.values(row).map(plain).join('\t')}\n`);
     await new Promise<void>((resolve, reject) => { out.on('error', reject); out.end(() => resolve()); });
     console.log(`${file}: ${rows.length}`);
   };
@@ -188,7 +197,21 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
   await write('players.csv', `SELECT p.football_player_id AS id, p.name_en, f.transfermarkt_id, f.wikidata_id, f.date_of_birth FROM football_grid_judge_players p
     JOIN football_players f ON f.id = p.football_player_id WHERE p.judge_version_id = ${ACTIVE}`, true);
   // Every footballer's record, on the list or not: a second record of a man we have is looked for among them.
-  await write('catalog.csv', `SELECT id, name, transfermarkt_id, wikidata_id, date_of_birth FROM football_players`, true);
+  let last = '00000000-0000-0000-0000-000000000000'; let records = 0;
+  const catalog = createWriteStream(join(dir, 'catalog.csv'));
+  const closed = new Promise<void>((resolve, reject) => { catalog.on('error', reject); catalog.on('close', resolve); });
+  catalog.write('id,name,transfermarkt_id,wikidata_id,date_of_birth\n');
+  // A page at a time, and the next only once this one is on the disk: it is every record there is.
+  for (;;) {
+    const page = await sql<Array<Record<string, unknown> & { id: string }>>`
+      SELECT id::text AS id, name, transfermarkt_id, wikidata_id, date_of_birth FROM football_players WHERE id > ${last}::uuid ORDER BY id LIMIT ${CATALOG_PAGE}`;
+    if (page.length === 0) break;
+    last = page[page.length - 1].id; records += page.length;
+    await new Promise<void>((resolve, reject) => { catalog.write(page.map((row) => `${csvLine(row)}\n`).join(''), (error) => (error ? reject(error) : resolve())); });
+  }
+  catalog.end();
+  await closed;
+  console.log(`catalog.csv: ${records}`);
   // The footballers of the word games change only with their release: exported when asked.
   if (candidates) await write('cand.csv', `SELECT w.pid, w.name, w.game_name, w.fame, array_to_string(w.aliases, '~') AS aliases, ru.name_ru, el.name_el, array_to_string(el.aliases_el, '~') AS aliases_el,
       ar.name_ar, array_to_string(ar.aliases_ar, '~') AS aliases_ar, f.id IS NOT NULL AS has_row, f.transfermarkt_id, f.wikidata_id, f.date_of_birth, fa.name_ar AS grid_ar
@@ -297,13 +320,16 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
   const [active] = await sql<Array<{ id: string; label: string }>>`SELECT id, label FROM football_grid_judge_versions WHERE status = 'active'`;
   if (!active) throw new Error('No answers are active');
   const common = { waiting: summary.waiting, sources: nightSources(summary.sources) };
+  if (args.withoutLinks && counts.links > 0) throw new Error('--without-links, but identity.jsonl still names second records');
+  const without = args.withoutLinks ? `Second records of footballers were left out: ${args.withoutLinks}`.slice(0, 300) : null;
   const measured = (numbers: NightNumbers) => ({ right_typed: numbers.typed, right_in_game: numbers.inGame, right_before: numbers.before, right_after: numbers.after });
   const activeAnswers = await footballGridVersionAnswers(active.id);
   const readBefore = await footballGridSquareReader(active.id, undefined, activeAnswers);
   const before = (typed: TypedName) => { const reading = readBefore(typed); return reading === null ? null : reading !== false; };
   const now = measureNight(typed, before, before);
   const base = { kind: 'nightly' as const, base: active.label };
-  const save = async (row: Record<string, NightValue>, run: Run = { ...base, candidate: null, numbers: now, compared: false }): Promise<void> => {
+  const save = async (outcome: Record<string, NightValue>, run: Run = { ...base, candidate: null, numbers: now, compared: false }): Promise<void> => {
+    const row = withNote(outcome, without);
     console.log(JSON.stringify({ night, ...common, ...row }));
     if (!args.dryRun) await sql.begin((tx) => record(tx as unknown as postgres.Sql, night, { ...common, ...row }, run));
   };
@@ -313,6 +339,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     return;
   }
   const tooMany = stopReason(counts, now, []) ?? badTeammates(dir);
+  if (args.dryRun && args.approvedLinks) console.log(`Second records that would go in: ${await checkLinks(sql, { extend: active.label, facts: dir, approvedLinks: args.approvedLinks })}`);
   if (tooMany || args.dryRun) {
     await save({ status: tooMany ? 'stopped' : 'nothing_new', note: tooMany, ...measured(now), version_label: active.label });
     return;
@@ -327,7 +354,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     }
   }
   const label = `nightly-${night}-${Date.now().toString(36)}`;
-  const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
+  const versionId = await extend(sql, { label, extend: active.label, facts: dir, appearanceOrigins: args.origins, approvedLinks: args.approvedLinks, compatOnly: false, wordgameKa: false, allowProduction: args.allowProduction });
   if (!versionId) {
     await save({ status: 'nothing_new', ...measured(now), version_label: active.label });
     return;
@@ -358,7 +385,7 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     const sizes = new Map((await sql<Array<{ id: string; counts: { players: number; memberships: number } }>>`
       SELECT id, counts FROM football_grid_judge_versions WHERE id IN (${active.id}, ${versionId})`).map((row) => [row.id, row.counts]));
     const grown = (key: 'players' | 'memberships') => Math.max(0, (sizes.get(versionId)?.[key] ?? 0) - (sizes.get(active.id)?.[key] ?? 0));
-    const row = { ...common, status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') };
+    const row = withNote({ ...common, status: 'updated', ...measured(numbers), version_label: label, players_added: grown('players'), facts_added: grown('memberships') }, without);
     // Saved in the switch's own transaction: the morning says "updated" exactly when the new answers are in use.
     await activate(sql, label, active.label, (tx) => record(tx, night, row, { ...base, candidate: label, numbers, compared: true }));
     console.log(JSON.stringify({ night, ...row }));

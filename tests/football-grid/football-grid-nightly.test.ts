@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { badTeammates, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason, withNote } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -97,6 +97,13 @@ describe('the nightly update of the answers', () => {
     expect(nightSources({ footballDb: '2026-02-30', typedNights: 1e25 })).toBeNull();
     expect(nightSources({ footballDb: '2026-99-99', freshPlayers: 2.5 })).toBeNull();
     expect(nightSources(null)).toBeNull();
+  });
+
+  it('says on the night what was left out, beside its own reason and within the room there is', () => {
+    expect(withNote({ status: 'updated' }, null)).toEqual({ status: 'updated' });
+    expect(withNote({ status: 'updated', note: null }, 'Left out: one is missing')).toEqual({ status: 'updated', note: 'Left out: one is missing' });
+    const both = withNote({ status: 'stopped', note: 'x'.repeat(400) }, 'y'.repeat(300)).note as string;
+    expect(both).toHaveLength(500);
   });
 });
 

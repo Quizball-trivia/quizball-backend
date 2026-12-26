@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { languageFaults, sameInAll, sidesOf, yearsIn } from '../../src/modules/harness/harness.goal-texts.js';
+import { languageFaults, playedIn, sameInAll, sidesOf, yearsIn } from '../../src/modules/harness/harness.goal-texts.js';
 import { LANGS, all } from './goal-boards.fixtures.js';
 
 // Invented men and clubs; only the countries are real.
@@ -20,7 +20,9 @@ const AUSTRIA: Texts = {
 const CLUBS: Texts = { ...latin('Dust United vs Crater City, 2039'), ka: 'დასთ იუნაიტედი კრატერ სიტისთან, 2039', ru: '«Даст Юнайтед» — «Кратер Сити», 2039', el: 'Νταστ Γιουνάιτεντ εναντίον Κράτερ Σίτι, 2039', ar: 'داست يونايتد ضد كراتر سيتي، 2039' };
 const line = (man: Texts, match: Texts) => Object.fromEntries(LANGS.map((l) => [l, `${man[l]} — ${match[l]}`]));
 const four = () => [line(LUNARDI, COUNTRIES), line(LUNARDI, AUSTRIA), line(CRATER, CLUBS), line(CRATER, COUNTRIES)].map((text, i) => ({ text, is_correct: i === 0 }));
-const told = { scorer: ['Vexo Lunardi'], home: ['Netherlands'], away: ['England'], year: 2041 };
+/** The names as they are stored: the Latin one, and one in each other alphabet. */
+const stored = (texts: Texts) => ({ latin: [texts.en!], ...Object.fromEntries(['ka', 'ru', 'el', 'ar'].map((l) => [l, [texts[l]!]])) });
+const told = { scorer: stored(LUNARDI), home: { latin: ['Netherlands'] }, away: { latin: ['England'] }, year: 2041 };
 const says = (change: (o: ReturnType<typeof four>) => void, title: Texts = line(LUNARDI, COUNTRIES)) => { const o = four(); change(o); return languageFaults(title, o, told).join(' | '); };
 
 describe('the texts of a goal in every language', () => {
@@ -46,23 +48,67 @@ describe('the texts of a goal in every language', () => {
     }
   });
 
-  it('knows a club by any of its names, and by no single word of it', () => {
-    const clubs = (match: string) => languageFaults(all(`Vexo Lunardi — ${match}`), [{ text: all(`Vexo Lunardi — ${match}`), is_correct: true }], { ...told, home: ['Dust United', 'Dust Utd'], away: ['Crater City'] }).length;
-    expect(clubs('Dust Utd vs Crater City, 2041')).toBe(0);
-    expect(clubs('Tide United vs Crater City, 2041')).toBeGreaterThan(0);
+  const clubs = { ...told, scorer: { latin: ['Vexo Lunardi'] }, home: { latin: ['Dust United', 'Dust Utd'] }, away: { latin: ['Crater City'], ka: ['კრატერ სიტი'] } };
+  const right = (texts: Texts, by = clubs) => languageFaults(all('Vexo Lunardi — Dust United vs Crater City, 2041'), [{ text: texts, is_correct: true }], by);
+  const LINE = 'Vexo Lunardi — Dust United vs Crater City, 2041';
+
+  it('takes the right answer apart, and each part has to be a stored name letter by letter (review, finding 1)', () => {
+    expect(right(all(LINE))).toEqual([]);
+    expect(right(all(LINE.replace('United', 'Utd')))).toEqual([]);
+    for (const [text, part] of [['Vexo Lunardi — Dust City vs Crater City, 2041', 'the two sides'], ['Vexo Lunardo — Dust United vs Crater City, 2041', 'the scorer'], ['Lunardi — Dust United vs Crater City, 2041', 'the scorer'], ['Vexo Lunardi — Dust vs Crater City, 2041', 'the two sides'],
+      ['Vexo Lunardi — Crater City vs Crater City, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City B, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City vs Tide, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City, Tide vs Moon, 2041', 'the two sides'], ['Vexo Lunardi, Dust United vs Crater City, 2041', 'the scorer'],
+      ['Vexo Lunardi — Dust United vs Crater City, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041 (3-1)', 'the year']] as const) {
+      for (const l of LANGS.filter((x) => x !== 'en')) {
+        const out = right({ ...all(LINE), [l]: text });
+        expect(out, `${l} ${text}`).toHaveLength(1);
+        expect(out[0], text).toContain(`The right answer in “${l}” is “${text}”; `);
+        expect(out[0], text).toContain(part);
+      }
+    }
   });
 
-  it('keeps an extra question only when its answers can be told apart in every language', () => {
+  it('reads a year written short, and the round of sixteen in Russian', () => {
+    const say = (en: string, ru: string) => { const texts = { ...all(LINE.replace('2041', en)), ru: LINE.replace('vs', '—').replace('2041', ru) }; return languageFaults(texts, [{ text: texts, is_correct: true }], { ...clubs, year: 1988 }).length; };
+    expect(say('1988', '1/8 финала, 1988')).toBe(0);
+    expect(say('Moon Cup ’88', 'Кубок-88')).toBe(0);
+    for (const [en, ru] of [['1988', 'Кубок-88'], ['1988', '1/7 финала, 1988'], ['Moon Cup ’88', 'Кубок-89'], ['1988', '1/8 финала']] as const) expect(say(en, ru), ru).toBe(2);
+  });
+
+  it('waits where a language has no stored name of its own', () => {
+    const { ar: _ar, ...scorer } = told.scorer as Record<string, string[]>;
+    expect(languageFaults(line(LUNARDI, COUNTRIES), four(), { ...told, scorer })).toEqual([expect.stringContaining('The title in “ar”'), expect.stringContaining('The right answer in “ar”')]);
+    expect(right({ ...all(LINE), ka: 'Vexo Lunardi — Dust United vs კრატერ სიტი, 2041' })).toEqual([]);
+    expect(right({ ...all(LINE), ru: 'Vexo Lunardi — Dust United — Кратер Сити, 2041' })).toHaveLength(1);
+  });
+
+  it('knows the endings a name gets in Georgian and Greek, and no others', () => {
+    const [dust, crater] = [{ latin: ['Dust United'], ka: ['დასთი'], el: ['Νταστ'] }, { latin: ['Crater City'], ka: ['კრატერი'], el: ['Κράτερος'] }];
+    const played = (match: string, l: 'ka' | 'el') => playedIn(match, dust, crater, l);
+    for (const match of ['დასთი - კრატერი, 2041', 'დასთი კრატერის წინააღმდეგ, 2041', 'კრატერი დასთის წინააღმდეგ', 'დასთი კრატერთან', 'დასთი კრატერისთან']) expect(played(match, 'ka'), match).toBe(true);
+    for (const match of ['დასთი კრატერი', 'დასთი კრატორის წინააღმდეგ', 'დასთი დასთის წინააღმდეგ', 'დასთი კრატერის ბავშვების წინააღმდეგ']) expect(played(match, 'ka'), match).toBe(false);
+    for (const match of ['Νταστ εναντίον Κράτερου, 2041', 'Νταστ εναντίον του Κράτερου', 'Κράτερος - Νταστ']) expect(played(match, 'el'), match).toBe(true);
+    for (const match of ['Νταστ εναντίον Κρατήρα', 'Νταστ εναντίον Νταστ', 'Νταστ Κράτερος']) expect(played(match, 'el'), match).toBe(false);
+  });
+
+  it('keeps an extra question only when its right answer is the same one in every language (review, finding 2)', () => {
     const options = (texts: Texts[]) => texts.map((text, i) => ({ text, is_correct: i === 0 }));
     const minute = (n: number) => ({ ...all(`${n}. minute`), en: `${n}th minute`, ka: `${n}-ე წუთი`, ar: `الدقيقة ${n}` });
     const foot = { ...all('The left one'), ka: 'მარცხენა' };
-    expect(sameInAll(options([LUNARDI, CRATER]))).toBe(true);
-    expect(sameInAll(options([minute(95), minute(105), minute(9)]))).toBe(true);
-    expect(sameInAll(options([minute(95), foot, minute(9)]))).toBe(true);
-    expect(sameInAll(options([{ ...LUNARDI, ru: CRATER.ru! }, { ...CRATER, ru: LUNARDI.ru! }]))).toBe(false);
-    expect(sameInAll(options([{ ...minute(95), it: '105. minute' }, { ...minute(105), it: '95. minute' }]))).toBe(false);
-    expect(sameInAll(options([foot, { ...all('Right'), ka: 'მარჯვენა' }]))).toBe(false);
-    expect(sameInAll(null)).toBe(false);
+    const crater = { answer: CRATER.en!, names: stored(CRATER) };
+    expect(sameInAll(options([CRATER, LUNARDI]), crater)).toBe(true);
+    expect(sameInAll(options([CRATER, LUNARDI]), null)).toBe(false);
+    expect(sameInAll(options([LUNARDI, CRATER]), crater)).toBe(false);
+    expect(sameInAll(options([{ ...CRATER, ru: 'Оро Кратер' }, LUNARDI]), crater)).toBe(false);
+    expect(sameInAll(options([minute(95), minute(105), minute(9)]), null)).toBe(true);
+    // Not a number, not a man and not a country: nothing here can show it.
+    expect(sameInAll(options([foot, minute(9)]), null)).toBe(false);
+    const count = (es: string) => options(['63', '64', '65', '66'].map((n, i) => ({ ...all(n), ...(i ? {} : { es }) })));
+    expect(sameInAll(count('63'), null)).toBe(true);
+    for (const es of ['64', '66', '', '6 3', '٦٣']) expect(sameInAll(count(es), null), es).toBe(false);
+    expect(sameInAll(options([all('63'), { ...all('64'), it: '63' }]), null)).toBe(false);
+    expect(sameInAll(options([all('63'), { ...all('64'), it: '' }]), null)).toBe(false);
+    expect(sameInAll([...options([all('63'), all('64')]), { text: all('65'), is_correct: true }], null)).toBe(false);
+    expect(sameInAll(null, null)).toBe(false);
   });
 
   it('reads the sides and the years of a line', () => {

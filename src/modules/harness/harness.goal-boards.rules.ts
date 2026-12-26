@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
 import { hostedGoalClip } from '../guess-the-goal/guess-the-goal.video.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
+import { factsOf, gate, samePlay, type GateWord } from './harness.goal-gate.js';
 import { sameInAll } from './harness.goal-texts.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
@@ -15,10 +16,11 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const en = (v: unknown): string => str(obj(v).en);
 
-export const GOAL_STEPS = ['draw', 'check', 'facts', 'read'] as const;
+/** The last two only with the gate: a second reader of the clip, and a second look at the finished animation beside it. */
+export const GOAL_STEPS = ['draw', 'check', 'facts', 'read', 'look'] as const;
 export type GoalStep = (typeof GOAL_STEPS)[number];
 export type GoalState = GoalStep | 'waiting' | 'live' | 'refused' | 'no_clip' | 'dropped' | 'undone';
-export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker', read: 'goal-reader' };
+export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker', read: 'goal-reader', look: 'goal-looker' };
 /** Drawn this often at most before it is given up; a job that brought no answer is asked this often. */
 const MOST = { rounds: 3, lost: 3 };
 /** Whose name stands beside a goal that no person put in. */
@@ -103,6 +105,8 @@ export function goalInput(row: GoalRow, goal: Goal): J {
   const clip = { board: row.id, clip: goal.mirrored_url, facts };
   // Not the goal and not the drawing: only which seconds to look at.
   if (row.state === 'read') return { board: row.id, clip: goal.mirrored_url, start: obj(row.board).build_start_s ?? null, goal: obj(row.board).goal_s ?? null };
+  // The goal is not named, and nobody says that all is thought to be well.
+  if (row.state === 'look') return { board: row.id, clip: goal.mirrored_url, animation: row.game, of: playHash(goal.mirrored_url, row.game) };
   if (row.state === 'check') return { ...clip, drawn: row.board };
   const fixes = arr(row.said.fixes);
   return { ...clip, ...(fixes.length ? { fixes, ...(row.board ? { before: row.board } : {}) } : {}) };
@@ -112,25 +116,49 @@ const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean
 const MAKES = ['claude', 'gpt'];
 /** Whose model it is; null when nobody wrote it down or we do not know the name. */
 const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
-/** Pure: whether players get to see, after their answer, what the reader saw. */
+/** Pure: whether players get to see, after their answer, what the reader saw: the same hosted clip, with the whole stretch in it. */
 function clipShown(goal: Goal, game: unknown): boolean {
   const shown = hostedGoalClip(goal).video_url;
-  const { start, goal: end } = obj(game);
-  return (shown === null || shown === goal.mirrored_url) && (goal.clip_start_s == null || goal.clip_start_s <= Number(start)) && (goal.clip_end_s == null || goal.clip_end_s >= Number(end));
+  const drawn = drawnSchema.safeParse(game);
+  const [from, to] = [goal.clip_start_s ?? 0, goal.clip_end_s ?? Infinity];
+  return drawn.success && shown !== null && shown === goal.mirrored_url && from <= drawn.data.start && to >= drawn.data.goal;
 }
+const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v);
+/** Pure: stands for this animation beside this clip. */
+export const playHash = (clip: string | null, game: unknown): string => createHash('sha256').update(JSON.stringify(sorted({ clip, game }))).digest('hex');
+const lookSchema = z.object({ of: z.string(), seen: z.literal(true), differences: z.array(z.object({ what: z.string().trim().min(1), noticed: z.boolean() })).max(40) });
+/** Pure: what the second look at the finished animation says against it. `need`: nobody has looked at this animation yet. */
+function looked(row: Pick<GoalRow, 'game' | 'said'>, goal: Goal): { need: boolean; faults: string[] } {
+  const look = obj(row.said.look);
+  if (look.of !== playHash(goal.mirrored_url, row.game)) return { need: true, faults: ['Nobody has compared the finished animation with the clip a second time'] };
+  if (look.silent === true) return { need: false, faults: ['The second look at the finished animation brought no answer'] };
+  const read = lookSchema.safeParse(look);
+  if (!read.success) return { need: false, faults: [look.seen === false ? `The animation could not be compared with the clip a second time: ${str(look.problem) || 'no reason given'}` : 'The second look at the finished animation cannot be read'] };
+  const [drew, saw] = [makeOf(obj(row.said.draw).model), makeOf(look.model)];
+  return { need: false, faults: [...(!saw || drew === saw ? ['The second look at the finished animation is not by another make than the drawing'] : []), ...read.data.differences.filter((d) => d.noticed).map((d) => `${DIFFERS} ${d.what}`)] };
+}
+const leaveSchema = z.array(z.object({ about: z.enum(['fun_fact', 'bonus']), why: z.string() }));
+const DIFFERS = 'The finished animation differs from the clip:';
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
   const [drew, read] = [makeOf(obj(row.said.draw).model), makeOf(obj(row.said.read).model)];
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
+    ...(obj(row.said.check).pass === true ? [] : ['It is not known that the drawing was compared with the clip']),
     ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
-    ...(clipShown(goal, row.game) ? [] : ['Players would see another clip, or a part of it without the goal']),
-    ...(str(row.said.doubt) ? [str(row.said.doubt)] : []),
+    ...(clipShown(goal, row.game) ? [] : ['Players would see no clip of ours, another one, or a part of it without the goal']),
+    ...(row.said.doubt === '' && leaveSchema.safeParse(row.said.leave).success ? [] : [str(row.said.doubt) || 'It is not known whether a page bears the goal out']),
+    ...(sameWords(goal, row.said.claims) ? [] : ['Its texts are not the ones that were checked']),
   ];
-  const bonus = textsKept(goal, row.said).bonus;
-  const leave = bonus && !sameInAll(obj(bonus).options) ? [{ about: 'bonus' as const, why: 'its answers could not be shown to say the same in every language' }] : [];
-  return { ...word, ...(leave.length ? { leave } : {}), ...(more.length ? { ok: false, reasons: [...word.reasons, ...more] } : {}) };
+  const { bonus } = textsKept(goal, row.said);
+  const leave = bonus && !sameInAll(obj(bonus).options, factsOf(facts)?.find((f) => f.nth === goal.goal_ordinal)?.extra ?? null) ? [{ about: 'bonus' as const, why: 'its right answer could not be shown to be the same in every language' }] : [];
+  const look = looked(row, goal);
+  const wrong = [...word.reasons, ...more];
+  // That nobody has looked yet is worth a word only when all the rest is well.
+  const need = look.need && wrong.length === 0;
+  const reasons = look.need && !need ? wrong : [...wrong, ...look.faults];
+  return { ...word, ok: reasons.length === 0, reasons, ...(leave.length ? { leave } : {}), ...(need ? { need: 'look' as const } : {}) };
 }
 
 /** Pure: where a goal goes with the answer of its step, or without one. Nothing in here says "live": that is a person's word, or the gate's when the goal goes in (harness.goal-boards.ts). `known`: what our football database has on it. */
@@ -139,6 +167,7 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
   if (!answer) {
     const lost = row.lost + 1;
     // Drawn and checked already: without a second reader it is a person's again.
+    if (row.state === 'look' && lost >= MOST.lost) return { ...stay, state: 'waiting', said: { ...row.said, look: { of: playHash(goal.mirrored_url, row.game), silent: true }, gate: { ok: false, reasons: ['The second look at the finished animation brought no answer'], look: [], proof: [] } }, lost: 0, reason: '' };
     if (row.state === 'read' && lost >= MOST.lost) return { ...stay, state: 'waiting', said: { ...row.said, gate: { ok: false, reasons: ['No second reader answered'], look: [], proof: [] } }, lost: 0, reason: '' };
     return lost < MOST.lost ? { ...stay, state: row.state, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...row.said, ended: row.state, silent: true }, lost, reason: `No answer came in the step “${row.state}”, ${MOST.lost} times` };
   }
@@ -151,7 +180,7 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
     const faults = [...list(answer.faults), ...fitted(goal, drawn.data).faults];
     const rounds = row.rounds + 1;
     // What was said of the old drawing does not count for this one.
-    const { gate: _gate, read: _read, ...fresh } = said;
+    const { gate: _gate, read: _read, look: _look, ...fresh } = said;
     const next = { board: obj(answer.board), game: drawn.data as unknown as J, rounds, lost: 0 };
     if (faults.length === 0) return { ...next, state: 'check', said: { ...fresh, fixes: [] }, reason: '' };
     return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...fresh, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
@@ -168,8 +197,16 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
   }
   if (row.state === 'read') {
     const word = gated({ ...row, said }, goal, known);
+    if (word.need) return { ...stay, state: 'look', said, lost: 0, reason: '' };
     // Once more with what to look at; after that the reasons go to a person.
     if (!word.ok && word.look.length > 0 && said.redrawn !== true) return { ...stay, state: 'draw', said: { ...said, redrawn: true, fixes: word.look.map((l) => `Somebody else sees this differently. Look at it once more, and keep yours when the clip shows it: ${l}`) }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
+    return { ...stay, state: 'waiting', said: { ...said, gate: word }, lost: 0, reason: '' };
+  }
+  if (row.state === 'look') {
+    const word = gated({ ...row, said }, goal, known);
+    const seen = word.reasons.filter((r) => r.startsWith(DIFFERS));
+    // Drawn once more when that is all there is against it; what was seen is told, and the clip decides.
+    if (seen.length > 0 && seen.length === word.reasons.length && said.redrawn !== true) return { ...stay, state: 'draw', said: { ...said, redrawn: true, fixes: seen.map((w) => `Somebody else put your animation next to the clip. Look at it once more, and keep yours when the clip shows it. ${w}`) }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
     return { ...stay, state: 'waiting', said: { ...said, gate: word }, lost: 0, reason: '' };
   }
   const claims = goalClaims(goal);
@@ -222,8 +259,8 @@ export function goalCard(r: GoalCardRow): GoalCard {
   const bonus = obj(r.bonus);
   const word = obj(said.gate);
   return {
-    // For who looks at the page the second read is one more comparison with the clip.
-    id: r.id, goalId: r.goal_id, state: r.state === 'read' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
+    // For who looks at the page the second read and the second look are more comparisons with the clip.
+    id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
     notes: [...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',

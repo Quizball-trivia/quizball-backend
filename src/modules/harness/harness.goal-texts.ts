@@ -2,9 +2,9 @@ import { foldLatin } from '../../lib/latin-fold.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 
 // Whether the answers of a goal say the same in every language as in English. The fact check reads only the English ones,
-// and most players read another. No model is asked: numbers are compared as they stand, countries by the name they have in
-// that language, everybody else by the letters, or by the sound where the alphabet is another one. What cannot be compared
-// like that does not count as the same.
+// and most players read another. No model is asked. The answer that counts as right (and the title) is taken apart into
+// scorer, side, side and year, and each part has to be a name we have stored for that man or side in that language, letter
+// by letter; without a stored name it waits for a person. Only the wrong answers are compared by ear.
 
 type Locale = (typeof ROOM_LOCALES)[number];
 const textOf = (texts: unknown, locale: string): string => { const t = (texts as Record<string, unknown> | null | undefined)?.[locale]; return typeof t === 'string' ? t.trim() : ''; };
@@ -80,7 +80,7 @@ const COUNTRIES: Readonly<Record<string, string>> = {
   'west germany': 'Alemania Occidental/Alemania Federal|დასავლეთ გერმანია|Batı Almanya|Западная Германия/ФРГ|Alemanha Ocidental|Westdeutschland/BR Deutschland|Allemagne de l’Ouest/RFA|Δυτική Γερμανία|Germania Ovest|Jerman Barat|ألمانيا الغربية',
   czechoslovakia: 'Checoslovaquia|ჩეხოსლოვაკია|Çekoslovakya|Чехословакия|Tchecoslováquia/Checoslováquia|Tschechoslowakei|Tchécoslovaquie|Τσεχοσλοβακία|Cecoslovacchia|Cekoslowakia/Cekoslovakia|تشيكوسلوفاكيا',
   yugoslavia: 'Yugoslavia|იუგოსლავია|Yugoslavya|Югославия|Iugoslávia/Jugoslávia|Jugoslawien|Yougoslavie|Γιουγκοσλαβία|Jugoslavia|Yugoslavia|يوغوسلافيا',
-  'serbia and montenegro': 'Serbia y Montenegro|სერბეთი მონტენეგრო/სერბია მონტენეგრო/სერბეთი ჩერნოგორია|Sırbistan Karadağ|Сербия и Черногория|Sérvia e Montenegro|Serbien und Montenegro|Serbie Monténégro|Σερβία Μαυροβούνιο|Serbia e Montenegro|Serbia Montenegro|صربيا والجبل الأسود',
+  'serbia and montenegro': 'Serbia y Montenegro|სერბეთი და მონტენეგრო/სერბია და მონტენეგრო/სერბეთი და ჩერნოგორია|Sırbistan Karadağ/Sırbistan ve Karadağ|Сербия и Черногория|Sérvia e Montenegro|Serbien und Montenegro|Serbie Monténégro/Serbie et Monténégro|Σερβία και Μαυροβούνιο|Serbia e Montenegro|Serbia Montenegro/Serbia dan Montenegro|صربيا والجبل الأسود',
   'united states': 'EE UU/Estados Unidos|აშშ|ABD|США|EUA/Estados Unidos|USA|États-Unis/USA|ΗΠΑ|Stati Uniti/USA|AS/Amerika Serikat|الولايات المتحدة/أمريكا',
   czechia: 'República Checa|ჩეხეთი|Çek Cumhuriyeti|Чехия|República Tcheca/República Checa/Tchéquia|Tschechien|République tchèque|Τσεχία|Repubblica Ceca|Republik Ceko|التشيك',
   'south korea': 'Corea del Sur|სამხრეთ კორეა|Güney Kore|Южная Корея|Coreia do Sul|Südkorea|Corée du Sud|Νότια Κορέα|Corea del Sud|Korea Selatan|كوريا الجنوبية',
@@ -135,16 +135,82 @@ export const yearsIn = (text: string): number[] => [...text.matchAll(/(?<!\d)(?:
 /** Whether a translation names these years and no other; some leave out the ’ of ’88. */
 const yearsSaid = (years: readonly number[], text: string) => years.every((y) => new RegExp(`(?<!\\d)(?:${y}|${String(y).slice(2)})(?!\\d)`).test(text)) && yearsIn(text).every((y) => years.includes(y));
 
+/** The names we have stored for a man or a side: `latin` counts in every language, the others only in their own. */
+export type Named = Readonly<Partial<Record<Locale | 'latin', readonly string[]>>>;
+/** Letter by letter, but for case, accents and signs. */
+const key = (s: string) => simple(s.replace(/&/g, ' '));
+const keysOf = (who: Named, l: Locale) => new Set([...(who.latin ?? []), ...(who[l] ?? [])].map(key).filter(Boolean));
+const sideKeys = (who: Named, l: Locale) => new Set([...keysOf(who, l), ...(who.latin ?? []).flatMap((n) => countryIn(n, l)).map(key).filter(Boolean)]);
+
+const DASH = /\s+(?:[-–—]|vs?\.?)\s+/i;
+/** What stands between the two sides, with the article after it. */
+const BETWEEN: Readonly<Record<Locale, RegExp>> = {
+  en: /\s+vs?\.?\s+/i, es: /\s+(?:contra(?:\s+(?:el|las?|los))?|vs?\.?)\s+/i, pt: /\s+(?:contra(?:\s+(?:as?|os?))?|x|vs?\.?)\s+/i, de: /\s+(?:gegen(?:\s+(?:die|den|das))?|vs?\.?)\s+/i,
+  fr: /\s+(?:contre\s+(?:l['’]|(?:les?|la)\s+)?|vs?\.?\s+)/i, it: /\s+(?:contro\s+(?:l['’]|(?:la|le|il|lo|gli|i)\s+)?|vs?\.?\s+)/i, id: /\s+(?:melawan|lawan|vs?\.?)\s+/i, tr: DASH, ru: DASH, ka: DASH,
+  el: /\s+(?:εναντίον(?:\s+(?:της|του|των))?|[-–—]|vs?\.?)\s+/i, ar: /\s+(?:ضد|أمام|[-–—]|vs?\.?)\s+/i,
+};
+type Case = 'as it is' | 'against' | 'with';
+/** “A vs B” in the ways it can be cut. Georgian says “A B's against” and “A B-with”, so there every space may be the place. */
+function cuts(head: string, l: Locale): Array<[string, string, Case]> {
+  const two = head.split(BETWEEN[l]);
+  if (two.length === 2) return [[two[0]!, two[1]!, l === 'el' ? 'against' : 'as it is']];
+  if (l !== 'ka' || two.length > 2) return [];
+  const against = /^(.+)\s+წინააღმდეგ$/.exec(head)?.[1];
+  const words = (against ?? head).trim().split(/\s+/);
+  return words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' '), against ? 'against' : 'with']);
+}
+/** The endings Greek and Georgian put on the second side, from its stored name; nothing else is let pass. */
+const GREEK: ReadonlyArray<readonly [RegExp, string]> = [[/(?<=[αηω])$/, 'σ'], [/(?:οσ|ο)$/, 'ου'], [/ι$/, 'ιου'], [/(?:εσ|οι)$/, 'ων'], [/(?<=[αη])σ$/, '']];
+function inCase(stored: string, text: string, how: Case, l: Locale): boolean {
+  if (stored === text) return l !== 'ka' || how === 'as it is';
+  if (how === 'as it is') return false;
+  const [a, b] = [stored.split(' '), text.split(' ')];
+  if (l === 'el') return a.length === b.length && a.every((w, i) => w === b[i] || GREEK.some(([end, put]) => end.test(w) && w.replace(end, put) === b[i]));
+  const vowel = /[აეოუი]$/.test(stored);
+  const stem = stored.slice(0, -1);
+  const ends = how === 'with'
+    ? [...(vowel ? [] : ['თან', ' თან', ' სთან']), 'სთან'].map((e) => stored + e).concat(stored.endsWith('ი') ? [`${stem}თან`, `${stem}სთან`] : [])
+    : vowel ? [`${stored}ს`, ...(/[აეი]$/.test(stored) ? [`${stem}ის`] : [])] : [`${stored}ის`, `${stored} ის`];
+  return ends.includes(text);
+}
+/** Whether “A vs B” are exactly these two sides, in this language and in either order. */
+export function playedIn(match: string, home: Named, away: Named, l: Locale): boolean {
+  const [h, a] = [sideKeys(home, l), sideKeys(away, l)];
+  const second = (all: Set<string>, text: string, how: Case) => [...all].some((n) => inCase(n, key(text), how, l));
+  const [sides = '', ...rest] = match.split(/[,،(]/);
+  // The cup and the year may follow, but no other match.
+  if (rest.some((t) => BETWEEN[l].test(` ${t} `))) return false;
+  return cuts(sides.trim(), l).some(([one, two, how]) => (h.has(key(one)) && second(a, two, how)) || (a.has(key(one)) && second(h, two, how)));
+}
+/** Whether this is him by a whole name of his. A surname alone may be his brother's. */
+export const isNamed = (text: string, who: Named, l: Locale): boolean => keysOf(who, l).has(key(text));
+/** Whether a line names this year and no other, and no number that the English one has not. */
+function onlyYear(year: number, text: string, english: string): boolean {
+  // Russian calls the round of sixteen 1/8. Some leave out the ’ of ’88, which counts where the English line writes it so.
+  const [years, known, there] = [yearsIn(text), numbersIn(english), numbersIn(text.replace(/(?<!\d)1\/(?:2|4|8|16)(?!\d)/g, ''))];
+  const short = String(year).slice(2);
+  return (years.length > 0 || (known.includes(short) && there.includes(short))) && years.every((y) => y === year) && there.every((n) => n === String(year) || n === short || known.includes(n));
+}
+const numbersIn = (text: string): string[] => text.match(/\p{Nd}+/gu) ?? [];
+
 /** What our football database calls the goal. */
-export interface Told { scorer: readonly string[]; home: readonly string[]; away: readonly string[]; year: number }
+export interface Told { scorer: Named; home: Named; away: Named; year: number }
 interface Option { text: Record<string, unknown>; is_correct: boolean }
 const LANGUAGES = ROOM_LOCALES.filter((l) => l !== 'en');
+
+/** Pure: what in this line is not exactly the goal; empty when each of its parts is. */
+export function notTheGoal(texts: unknown, l: Locale, told: Told): Array<'scorer' | 'match' | 'year'> {
+  const { name, match } = cut(textOf(texts, l));
+  return [...(isNamed(name, told.scorer, l) ? [] : ['scorer' as const]), ...(playedIn(match, told.home, told.away, l) ? [] : ['match' as const]), ...(onlyYear(told.year, match, textOf(texts, 'en')) ? [] : ['year' as const])];
+}
+const PART = { scorer: 'the scorer', match: 'the two sides', year: 'the year' } as const;
 
 /** Pure: where a language says something else than the English answers and title do. The right answer has to be the goal in every one of them, and no other may be it. */
 export function languageFaults(title: unknown, options: readonly Option[], told: Told): string[] {
   const out: string[] = [];
-  const isHim = (text: string, l: Locale) => told.scorer.some((n) => names(n, text, l));
-  const isMatch = (text: string, l: Locale) => side(told.home, text, l) && side(told.away, text, l);
+  const called = (who: Named, l: Locale) => [...(who.latin ?? []), ...(who[l] ?? [])];
+  const isHim = (text: string, l: Locale) => called(told.scorer, 'en').some((n) => names(n, text, l)) || isNamed(text, told.scorer, l);
+  const isMatch = (text: string, l: Locale) => (side(called(told.home, 'en'), text, l) && side(called(told.away, 'en'), text, l)) || playedIn(text, told.home, told.away, l);
   const english = options.map((o) => { const { name, match } = cut(textOf(o.text, 'en')); return { name, sides: sidesOf(match) ?? [], years: yearsIn(match) }; });
   /** How much a text says the same as one of the English answers. */
   const same = (e: (typeof english)[number], text: string, l: Locale) => {
@@ -152,14 +218,15 @@ export function languageFaults(title: unknown, options: readonly Option[], told:
     return likeness(e.name, name, l) + e.sides.filter((s) => side([s], match, l)).length / 2 + (yearsSaid(e.years, match) ? 1 : 0);
   };
   for (const l of LANGUAGES) {
-    for (const [what, text] of [['title', textOf(title, l)], ...options.filter((o) => o.is_correct).map((o) => ['right answer', textOf(o.text, l)])] as Array<[string, string]>) {
-      const { name, match } = cut(text);
-      if (!isHim(name, l) || !isMatch(match, l) || !yearsSaid([told.year], match)) out.push(`The ${what} in “${l}” is “${text}”; it could not be shown that this is the same goal`);
+    for (const [what, texts] of [['title', title], ...options.filter((o) => o.is_correct).map((o) => ['right answer', o.text])] as Array<[string, unknown]>) {
+      const not = notTheGoal(texts, l, told);
+      if (not.length) out.push(`The ${what} in “${l}” is “${textOf(texts, l)}”; ${not.map((p) => PART[p]).join(' and ')} in it could not be shown to be this goal by a stored name`);
     }
     options.forEach((o, i) => {
+      if (o.is_correct) return;
       const text = textOf(o.text, l);
       const { name, match } = cut(text);
-      if (!o.is_correct && isHim(name, l) && isMatch(match, l) && yearsSaid([told.year], match)) out.push(`“${text}” counts as wrong in “${l}”, and it is the same goal`);
+      if (isHim(name, l) && isMatch(match, l) && (yearsSaid([told.year], match) || !yearsIn(match).length)) out.push(`“${text}” counts as wrong in “${l}”, and it is the same goal`);
       const mine = same(english[i]!, text, l);
       if (!text || likeness(english[i]!.name, name, l) <= 0.5 || !yearsSaid(english[i]!.years, match) || english.some((e, k) => k !== i && same(e, text, l) >= mine)) out.push(`“${text}” in “${l}” could not be shown to say the same as “${textOf(o.text, 'en')}”`);
     });
@@ -167,14 +234,22 @@ export function languageFaults(title: unknown, options: readonly Option[], told:
   return out;
 }
 
-const numbers = (text: string) => (text.match(/\d+/g) ?? []).map(Number).sort((a, b) => a - b).join();
-/** Pure: whether the answers of the extra question stand for the same in every language. One that has neither a name nor a number of its own can be told by the three others, two cannot. */
-export function sameInAll(options: unknown): boolean {
+/** The one answer of the extra question that counts as right, and the names we have stored for it when it is a man. */
+export interface Extra { answer: string; names: Named }
+/** An answer that says nothing but a number. */
+const COUNTED = /^(?:about|around|minutes?|seconds?|met(?:re|er)s?|yards?|goals?|years?|months?|st|nd|rd|th|[\s\d:.–-])+$/i;
+/** Pure: whether the right answer of the extra question is that same one in every language, by its number or a stored name, and no other there is it. */
+export function sameInAll(options: unknown, extra: Extra | null): boolean {
   const list = (Array.isArray(options) ? options : []) as Option[];
-  return list.length > 1 && LANGUAGES.every((l) => list.filter((o, i) => {
-    const [text, english] = [textOf(o?.text, l), textOf(o?.text, 'en')];
-    const mine = likeness(english, text, l);
-    return !(text && numbers(text) === numbers(english) && (numbers(english) || enough(mine, l))
-      && list.every((other, k) => k === i || numbers(textOf(other?.text, 'en')) !== numbers(text) || likeness(textOf(other?.text, 'en'), text, l) < mine - 0.15));
-  }).length < 2);
+  const right = list.filter((o) => o?.is_correct === true);
+  if (list.length < 2 || right.length !== 1) return false;
+  const answer = textOf(right[0]!.text, 'en');
+  const counted = /\d/.test(answer) && COUNTED.test(answer);
+  const digits = (text: string) => numbersIn(text).join();
+  return ROOM_LOCALES.every((l) => {
+    const text = textOf(right[0]!.text, l);
+    const stored = new Set([...(extra && key(extra.answer) === key(answer) ? keysOf(extra.names, l) : []), ...countryIn(answer, l).map(key)]);
+    const is = (t: string) => (counted ? digits(t) === digits(answer) : stored.has(key(t)));
+    return is(text) && list.every((o) => { const t = textOf(o?.text, l); return o === right[0] || (t !== '' && !is(t) && (counted || !names(answer, t, l))); });
+  });
 }

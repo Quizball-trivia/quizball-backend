@@ -156,7 +156,7 @@ export const goalBoards = {
       const { auto } = await rulesNow(tx);
       // Whatever waits and no second reader has seen goes to him first; with the gate off it waits for a person as before.
       if (auto) await tx`UPDATE harness.goal_boards SET state = 'read', lost = 0, updated_at = now() WHERE state = 'waiting' AND NOT said ? 'gate'`;
-      else await tx`UPDATE harness.goal_boards SET state = 'waiting', lost = 0, updated_at = now() WHERE state = 'read' AND job_id IS NULL`;
+      else await tx`UPDATE harness.goal_boards SET state = 'waiting', lost = 0, updated_at = now() WHERE state IN ('read', 'look') AND job_id IS NULL`;
       const waiting = await tx<Array<Goal & { board: string; claims: unknown }>>`SELECT b.id AS board, b.said -> 'claims' AS claims, ${goalOf(tx)} FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.state = 'waiting' FOR UPDATE OF b`;
       const changed = waiting.filter((g) => !sameWords(g, g.claims)).map((g) => g.board);
       if (changed.length) await tx`UPDATE harness.goal_boards SET state = 'facts', said = said - 'twice', lost = 0, updated_at = now() WHERE id = ANY(${changed}::uuid[])`;
@@ -183,8 +183,14 @@ export const goalBoards = {
       let left = autoPerDay - n!.today;
       let put = 0;
       for (const row of rows) {
-        const [goal] = await tx<Array<Goal & { known: unknown }>>`SELECT ${goalOf(tx)}, (SELECT facts FROM harness.goal_facts f WHERE f.goal_id = g.id) AS known FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE OF g`;
-        let word = gated(row as unknown as GoalRow, goal!, goal!.known);
+        const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
+        // Held until the goal is in: what it was let in for must not change in between.
+        const [known] = await tx<Array<{ facts: unknown }>>`SELECT facts FROM harness.goal_facts WHERE goal_id = ${row.goal_id} FOR SHARE`;
+        let word = gated(row as unknown as GoalRow, goal!, known?.facts ?? null);
+        if (word.need && left > 0) {
+          await tx`UPDATE harness.goal_boards SET state = 'look', lost = 0, updated_at = now() WHERE id = ${row.id}`;
+          continue;
+        }
         if (word.ok && left > 0) {
           try {
             const leave = [...((row.said.leave as unknown[] | undefined) ?? []), ...(word.leave ?? [])];
@@ -240,7 +246,7 @@ export const goalBoards = {
         if (note.length < 5) throw new BadRequestError('Say what is not right, so that it can be put right.');
         const [other] = await tx`SELECT 1 FROM harness.goal_boards WHERE goal_id = ${row.goal_id} AND id <> ${id} AND state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[])`;
         if (other) throw new ConflictError('This goal is already on its way.');
-        await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${goal!.mirrored_url ?? row.clip}, said = (said - '{person,silent,ended,twice,gate,read}'::text[]) || ${json(tx, { hand: true, fixes: [`${by} looked at it next to the clip: ${note}`] })}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
+        await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${goal!.mirrored_url ?? row.clip}, said = (said - '{person,silent,ended,twice,gate,read,look}'::text[]) || ${json(tx, { hand: true, fixes: [`${by} looked at it next to the clip: ${note}`] })}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
         await event(tx, `Guess the Goal: ${by} sent ${name} back to be drawn again`);
         return { state: 'draw' };
       }
@@ -274,7 +280,7 @@ export const goalBoards = {
         SELECT b.id, b.goal_id, b.state, b.clip, b.game, b.said, b.rounds, b.reason, b.decided_by, b.updated_at, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options, g.fun_fact, g.bonus,
                (SELECT j.status FROM harness.jobs j WHERE j.id = b.job_id) AS job
           FROM (SELECT DISTINCT ON (goal_id) * FROM harness.goal_boards ORDER BY goal_id, created_at DESC) b JOIN goal_choreographies g ON g.id = b.goal_id
-         ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'read', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 1000`,
+         ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'read', 'look', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 1000`,
       sql<Array<Goal & { undrawn: boolean }>>`SELECT ${goalOf(sql)}, (${undrawn(sql)}) AS undrawn FROM goal_choreographies g WHERE g.status <> 'archived'`,
     ]);
     const next = goals.filter((g) => g.undrawn);

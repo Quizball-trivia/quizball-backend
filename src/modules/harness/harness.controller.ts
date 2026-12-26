@@ -5,12 +5,14 @@ import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
 import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError, NotFoundError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
+import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
@@ -259,6 +261,15 @@ export const harnessController = {
   async refusalReads(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await refusalReads.exchange(req.validated.body as RefusalReadsBody));
+    },
+  /** The same computer: the answers players say were right, to be judged with the refused ones; and which of them it has. */
+  async reportedAnswers(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.answers((req.validated.query as { limit: number }).limit));
+  },
+  async reportedAnswersRead(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.answersRead((req.validated.body as { ids: string[] }).ids));
   },
   /** A machine: who joined which club this season, from the Transfer Watcher. */
   async receiveTransfers(req: Request, res: Response): Promise<void> {
@@ -279,7 +290,15 @@ export const harnessController = {
   },
   /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
   async refused(req: Request, res: Response): Promise<void> {
-    res.json(await refusedAnswers.list(req.validated.query as RefusedQuery));
+    const [list, reports] = [await refusedAnswers.list(req.validated.query as RefusedQuery), await playerReports.summary().catch((err: unknown) => { logger.warn({ err }, 'Players’ reports unavailable'); return null; })];
+    res.json({ ...list, reports });
+  },
+  /** What players reported in the games, a page at a time, and "It is fine" for one of them. */
+  async playerReports(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.list(req.validated.query as ReportsQuery));
+  },
+  async playerReportFine(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.fine(req.validated.body as CloseReport, req.user?.id));
   },
   async decideRefused(req: Request, res: Response): Promise<void> {
     res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));

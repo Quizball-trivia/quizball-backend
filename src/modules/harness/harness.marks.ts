@@ -125,6 +125,7 @@ export const contentMarks = {
         VALUES (${home}, ${shelf}, ${body.itemId}, ${body.mark}, ${[...new Set(body.reasons)]}::text[], ${body.note}, ${body.title}, ${sql.json(body.lines)}, ${body.tags}::text[], ${body.madeBy}, ${me.name}, ${me.id})
         ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE SET member = excluded.member, mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title, lines = excluded.lines,
           tags = excluded.tags, made_by = excluded.made_by, marked_at = now(), settled_by = NULL, settled_at = NULL`;
+      await (await import('./harness.player-reports.js')).playerReports.marked([game, home], shelf, body.itemId, body.mark, me.name).catch((err: unknown) => logger.warn({ err }, 'Players’ reports not settled by a mark'));
     }
     const rows = await sql<Stored[]>`
       SELECT mark, reasons, note, member, member_id, marked_at FROM harness.content_marks

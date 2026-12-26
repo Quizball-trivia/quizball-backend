@@ -401,6 +401,7 @@ async function tick(): Promise<void> {
     await (await import('./harness.daily-types.js')).dailyTypes.tidy().catch((err: unknown) => logger.warn({ err }, 'Daily Challenges: bad questions not taken out, or new ones not shared'));
     await (await import('./harness.goal-boards.js')).goalBoards.tidy().catch((err: unknown) => logger.warn({ err }, 'Guess the Goal: bad goals not taken out'));
     await (await import('./harness.labels.js')).labels.runDue().catch((err: unknown) => logger.warn({ err }, 'Easy, medium and hard not corrected'));
+    await (await import('./harness.player-reports.js')).playerReports.tidy().catch((err: unknown) => logger.warn({ err }, 'Old players’ reports still say who wrote them'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
@@ -418,6 +419,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
     // The Question Checker: the question bank, a few hundred every night.
     await (await import('./harness.question-checker.js')).questionChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Question Checker round not started'));
+    // What players report as wrong: put together per item, and given to the checkers.
+    await (await import('./harness.player-reports.js')).playerReports.runDue().catch((err: unknown) => logger.warn({ err }, 'Players’ reports not read'));
     // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
     await (await import('./harness.daily-types.js')).dailyTypes.runDue().catch((err: unknown) => logger.warn({ err }, 'Daily questions maker not started'));
     // The Goal maker: a few goals of Guess the Goal a day, drawn from their clips; a person puts them in the game.

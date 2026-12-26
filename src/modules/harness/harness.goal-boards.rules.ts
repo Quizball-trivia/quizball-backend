@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
-import { hostedGoalClip } from '../guess-the-goal/guess-the-goal.video.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { bytesNamed, shortAddress } from './harness.goal-clip.js';
+import { clipSha } from './harness.goal-clip.js';
 import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
@@ -23,8 +22,10 @@ export type GoalState = GoalStep | 'waiting' | 'live' | 'refused' | 'no_clip' | 
 export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker', read: 'goal-reader', look: 'goal-looker' };
 /** Drawn this often at most before it is given up; a job that brought no answer is asked this often. */
 const MOST = { rounds: 3, lost: 3 };
-/** A drawing that others see differently goes back to the one who drew it: so often for one goal, and so many goals a day begin with it. */
-export const REPAIRS = { rounds: 3, perDay: 2 };
+/** So often a drawing goes back to the one who drew it because others saw the clip differently. How many goals a day begin with it is in the database (harness.goal_calls_most). */
+export const REPAIRS = 3;
+/** Which gate this is. The database takes a goal from no other one (harness.goal_gate_version): an older server cannot let one in. */
+export const GATE_VERSION = 2;
 /** Whose name stands beside a goal that no person put in. */
 export const GATE = 'Goal gate';
 
@@ -124,22 +125,13 @@ const makeOf = (answer: unknown): string | null => {
   const make = Object.keys(MAKES).find((m) => str(model).startsWith(`${m}-`));
   return make && (provider === undefined || provider === MAKES[make]) ? make : null;
 };
-const FILE = /^[0-9a-f]{64}$/;
-/** Pure: the bytes (sha256) of the clip that everybody had before him who judged this goal; null when one of the last two did not say, or one had another file. */
-export function clipSeen(said: J, clip: string | null): string | null {
-  const own = bytesNamed(clip);
-  const files = (['read', 'look'] as const).map((step) => obj(said[step]).file ?? own);
-  const others = (['draw', 'check'] as const).map((step) => obj(said[step]).file ?? files[0]);
-  return typeof files[0] === 'string' && FILE.test(files[0]) && [...files, ...others].every((f) => f === (own ?? files[0])) ? files[0] : null;
-}
-/** Pure: the bytes a person's yes is about, as far as somebody wrote them down. */
-export const clipKnown = (said: J, clip: string | null): string | null => bytesNamed(clip) ?? (['look', 'read', 'check', 'draw'] as const).map((step) => obj(said[step]).file).find((f): f is string => typeof f === 'string' && FILE.test(f)) ?? null;
-/** Pure: whether players get to see, after their answer, what the reader saw: the same hosted clip, with the whole stretch in it. One that lies among the releases is copied to where the game plays it when it goes in. */
+/** Pure: whether this step was done on the very file of the clip that players get. */
+const sawClip = (step: GoalStep, said: J, clip: string | null): boolean => { const file = clipSha(clip); return file !== null && obj(said[step]).file === file; };
+/** Pure: whether players get to see, after their answer, what the reader saw: the same clip, with the whole stretch in it. */
 function clipShown(goal: Goal, game: unknown): boolean {
-  const shown = shortAddress(goal.slug, goal.mirrored_url) ? goal.mirrored_url : hostedGoalClip(goal).video_url;
   const drawn = drawnSchema.safeParse(game);
   const [from, to] = [goal.clip_start_s ?? 0, goal.clip_end_s ?? Infinity];
-  return drawn.success && shown !== null && shown === goal.mirrored_url && from <= drawn.data.start && to >= drawn.data.goal;
+  return drawn.success && clipSha(goal.mirrored_url) !== null && from <= drawn.data.start && to >= drawn.data.goal;
 }
 const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v);
 /** What an agent judged, out of what its job says; for a drawing, what it drew from which clip. */
@@ -157,13 +149,19 @@ const stands = (step: GoalStep, row: Pick<GoalRow, 'board' | 'game' | 'said'>, g
 /** Pure: whether the second reader said it of these seconds of this clip, and was asked for all we ask today. A reading from before is done again. */
 const readStands = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): boolean => {
   const read = obj(row.said.read);
-  return stands('read', row, goal) && (read.followed === false || (read.off_ball !== undefined && read.sides !== undefined && (read.file !== undefined || bytesNamed(goal.mirrored_url) !== null)));
+  return stands('read', row, goal) && sawClip('read', row.said, goal.mirrored_url) && (read.followed === false || (read.off_ball !== undefined && read.sides !== undefined));
 };
 /** What a checker says of the clip itself, when that is not only “nothing”. */
 const clipFault = (check: unknown): string => { const said = str(obj(check).footage_problems); return /^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(said) ? '' : said; };
-/** Pure: the proof the gate still wants before anybody is asked for the last look. Whatever was said of another drawing, other words or another clip is asked again. */
+/** What a checker wants changed, in words. */
+const fixesOf = (check: unknown): string[] => arr(obj(check).fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
+/** Pure: whether the drawing was compared with this file of the clip and nothing at all was found. Who says “it passes” and names something to change has not passed it. */
+const compared = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): boolean =>
+  obj(row.said.check).pass === true && JSON.stringify(obj(row.said.check).fixes) === '[]' && typeof obj(row.said.check).footage_problems === 'string' && !clipFault(row.said.check) && stands('check', row, goal) && sawClip('check', row.said, goal.mirrored_url);
+/** Pure: the proof the gate still wants before anybody is asked for the last look. Whatever was said of another drawing, other words or another clip is asked again. Nobody is asked about a drawing the gate cannot take: whose it is and from which file has to be known. */
 export function owed(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): 'check' | 'read' | null {
-  return obj(row.said.check).pass !== true || !stands('check', row, goal) ? 'check' : readStands(row, goal) ? null : 'read';
+  if (!makeOf(row.said.draw) || !sawClip('draw', row.said, goal.mirrored_url)) return null;
+  return !compared(row, goal) ? 'check' : readStands(row, goal) ? null : 'read';
 }
 /** Pure: an older drawing without a stamp. It and the name of who drew it were always written together. */
 export const drawStamp = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): J => (row.said.draw && !obj(row.said.draw).of ? { draw: { ...obj(row.said.draw), of: stampNow('draw', row, goal) } } : {});
@@ -192,15 +190,17 @@ const DIFFERS = 'The finished animation differs from the clip:';
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
   const [drew, read] = [stands('draw', row, goal) ? makeOf(row.said.draw) : null, makeOf(row.said.read)];
-  const [compared, seen] = [obj(row.said.check).pass === true && stands('check', row, goal), readStands(row, goal)];
+  const [passed, seen] = [compared(row, goal), readStands(row, goal)];
   const look = looked(row, goal);
-  const fault = clipFault(row.said.check);
+  const [fault, fixes] = [clipFault(row.said.check), fixesOf(row.said.check)];
+  const other = (['draw', 'check', 'read', ...(look.need || obj(row.said.look).silent === true ? [] : ['look' as const])] as const).filter((step) => row.said[step] && !sawClip(step, row.said, goal.mirrored_url));
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
-    ...(compared ? [] : ['It is not known that the drawing was compared with the clip']),
+    ...(passed ? [] : ['It is not known that the drawing was compared with the clip and nothing was found']),
     ...(fault ? [`Whoever compared it says of the clip: ${fault}`] : []),
+    ...(fixes.length ? [`Whoever compared it wants something changed: ${fixes.join(' ')}`] : []),
     ...(seen ? [] : ['The second reader has not seen these seconds of this clip']),
-    ...(!seen || look.need || obj(row.said.look).silent === true || clipSeen(row.said, goal.mirrored_url) ? [] : ['It is not known that all of them saw the same file of the clip']),
+    ...(other.length ? [`It is not known that this very file of the clip was looked at in: ${other.join(', ')}. It has to be drawn again before it can go in by itself`] : []),
     ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
     ...(clipShown(goal, row.game) ? [] : ['Players would see no clip of ours, another one, or a part of it without the goal']),
     ...(row.said.doubt === '' && leaveSchema.safeParse(row.said.leave).success ? [] : [str(row.said.doubt) || 'It is not known whether a page bears the goal out']),
@@ -210,7 +210,7 @@ export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal,
   const leave = [...(kept.fun_fact ? [{ about: 'fun_fact' as const, why: 'nobody has read its words in every language' }] : []), ...(kept.bonus ? [{ about: 'bonus' as const, why: 'nobody has read its words in every language; a person can add it' }] : [])];
   const wrong = [...word.reasons, ...more];
   // Whatever else is against the goal: a drawing that the reader bears out is worth a second look, so that a person gets a good one.
-  const need = look.need && word.same === true && compared && seen;
+  const need = look.need && word.same === true && passed && seen && !other.length;
   const reasons = look.need && !need ? wrong : [...wrong, ...look.faults];
   return { ...word, ok: reasons.length === 0, reasons, ...(leave.length ? { leave } : {}), ...(need ? { need: 'look' as const } : {}) };
 }
@@ -257,18 +257,18 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
   }
   if (row.state === 'check') {
     if (typeof answer.pass !== 'boolean') return goalMoved(row, goal, null);
-    if (answer.pass) {
+    const [footage, fixes] = [clipFault(answer), fixesOf(answer)];
+    // A goal on its first way goes on to a person with whatever was remarked; the gate takes no remark for a yes.
+    if (answer.pass && !(ready(said) && (footage || arr(answer.fixes).length))) {
       if (!sameWords(goal, said.claims)) return askedInVain('facts', row, goal) ? waits(['No answer came in the step “facts”'], said) : { ...stay, state: 'facts', said, lost: 0, reason: '' };
-      return readStands({ ...row, said }, goal) ? goalMoved({ ...row, state: 'read', said }, goal, obj(said.read), known) : { ...stay, state: 'waiting', said, lost: 0, reason: '' };
+      return !said.hand && readStands({ ...row, said }, goal) ? goalMoved({ ...row, state: 'read', said }, goal, obj(said.read), known) : { ...stay, state: 'waiting', said, lost: 0, reason: '' };
     }
-    const footage = clipFault(answer);
     if (footage) return ready(said) ? waits([`The clip: ${footage}`], { check: said.check }) : no('no_clip', footage);
-    const fixes = arr(answer.fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
     // "Not right" without a word on what is wrong helps nobody.
     if (fixes.length === 0) return goalMoved(row, goal, null);
     if (row.rounds >= MOST.rounds && ready(said) && repairs(said)) return waits(fixes.map((f) => `${DIFFERS} ${f}`), { check: said.check });
     // A goal that was ready goes back as a repair, and is counted as one.
-    if (ready(said) && !repairs(said)) return { ...stay, state: 'draw', said: { ...said, repairs: 1, fixes }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
+    if (ready(said) && !repairs(said)) return { ...stay, state: 'draw', said: { ...said, gate_work: true, repairs: 1, fixes }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
     return row.rounds < MOST.rounds ? { ...stay, state: 'draw', said: { ...said, fixes }, lost: 0, reason: '' } : no('refused', `After ${MOST.rounds} drawings it still does not match its clip: ${fixes.slice(0, 2).join(' ')}`);
   }
   if (row.state === 'read' || row.state === 'look') {
@@ -282,12 +282,13 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
       ...seen.filter((d) => !d.noticed).map((d) => `The same person, a small thing. Put it right only when the clip shows it clearly: ${told(d)}`)].slice(0, 20);
     const done = repairs(said);
     // Where the reader himself sees it differently, the clip is read afresh.
-    if (fixes.length > 0 && done < REPAIRS.rounds) return { ...stay, state: 'draw', said: { ...said, ...(row.state === 'read' ? { read: null } : {}), repairs: done + 1, fixes }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
+    if (fixes.length > 0 && done < REPAIRS) return { ...stay, state: 'draw', said: { ...said, ...(row.state === 'read' ? { read: null } : {}), gate_work: true, repairs: done + 1, fixes }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
     return { ...stay, state: 'waiting', said: { ...said, gate: word }, lost: 0, reason: '' };
   }
   const claims = goalClaims(goal);
   const checked = arr(obj(arr(answer.items)[0]).claims).map(obj);
-  const wordOf = (i: number) => { const c = checked.find((x) => x.c === i + 1); return c && c.seen === true && (c.verdict === 'true' || c.verdict === 'false') ? { word: c.verdict, is: str(c.is), url: str(c.url) } : { word: 'unsure', is: '', url: '' }; };
+  // Without the page that says so, a word is no proof.
+  const wordOf = (i: number) => { const c = checked.find((x) => x.c === i + 1); return c && c.seen === true && (c.verdict === 'true' || c.verdict === 'false') && /^https?:\/\/\S+$/.test(str(c.url)) ? { word: c.verdict, is: str(c.is), url: str(c.url) } : { word: 'unsure', is: '', url: '' }; };
   if (checked.length === 0) return goalMoved(row, goal, null);
   if (wordOf(0).word === 'false') return no('refused', `The goal itself is told wrong: ${wordOf(0).is || 'a page says otherwise'}`);
   // Once more when no page settled the goal itself; after that a person decides, and is told.
@@ -324,6 +325,8 @@ export interface GoalCard {
   leftOut: Array<{ about: string; why: string }>;
   sources: string[]; rounds: number; reason: string; by: string; at: string;
 }
+/** A person's yes is about one file, as every look before it. */
+export const NO_SHA = 'It is not known which file of the clip was looked at, so it cannot go in the game. Send it back to be drawn again; its clip gets a name of its own first.';
 /** Whoever took it out saw something the gate did not. */
 const HAND = 'A person sent it back before, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
@@ -337,13 +340,14 @@ export function goalCard(r: GoalCardRow): GoalCard {
   const alone = r.state === 'waiting' ? [
     ...(said.held ? [`Its repair stopped because the gate is switched off. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
     ...(typeof said.spent === 'number' ? [`${said.spent} calls of an AI went into it, the most for one goal, so nobody is asked about it any more.`] : []),
+    ...(clipSha(r.clip) ? [] : [NO_SHA]),
     ...(said.draw && !said.check ? ['Nobody has compared this drawing with the clip yet.'] : []),
   ] : [];
   return {
     // For who looks at the page the second read and the second look are more comparisons with the clip.
     id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [...alone, ...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS.rounds} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
+    notes: [...alone, ...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
     rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: cardAt(r.updated_at, shownMark(r)),

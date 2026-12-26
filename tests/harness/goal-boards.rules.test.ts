@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { CLIP, DRAWN, KNOWN, LOOK, MEASURED, READ, all, clipAt, goal } from './goal-boards.fixtures.js';
+import { CLIP, DRAWN, FILE, KNOWN, LOOK, MEASURED, READ, all, clipAt, goal } from './goal-boards.fixtures.js';
 
 const R = await import('../../src/modules/harness/harness.goal-boards.rules.js');
 type J = Record<string, any>;
 const row = (over: Partial<import('../../src/modules/harness/harness.goal-boards.rules.js').GoalRow> = {}) => ({ id: 'b1', state: 'draw' as const, board: null, game: null, said: {}, rounds: 0, lost: 0, ...over });
-const drew = { board: { anything: 'as measured' }, game: DRAWN, faults: [], model: 'analyst' };
+const drew = { board: { anything: 'as measured' }, game: DRAWN, faults: [], model: 'analyst', file: FILE };
 const facts = (words: string[]) => ({ items: [{ id: 'b1', claims: words.map((verdict, i) => ({ c: i + 1, verdict, is: verdict === 'false' ? 'It was his brother' : '', url: 'https://records.moonleague.org/2041', seen: true })) }], model: 'facts' });
 
 describe('a goal on its way', () => {
@@ -87,7 +87,7 @@ describe('the texts of a goal', () => {
 describe('a goal that a second reader has read', () => {
   /** What the steps before it left behind. */
   const about = (g: ReturnType<typeof goal>, step: 'check' | 'read' | 'look', board: J = MEASURED as J, game: J = DRAWN as J) => ({ of: R.stampOf(step, R.goalInput(row({ state: step, board, game }), g)) });
-  const before = (g = goal(), board: J = MEASURED as J, game: J = DRAWN as J): J => ({ draw: { model: 'claude-x', of: R.stampOf('draw', { clip: g.mirrored_url, board, game }) }, check: { pass: true, model: 'claude-x', ...about(g, 'check', board, game) }, doubt: '', leave: [], claims: R.claimTexts(g) });
+  const before = (g = goal(), board: J = MEASURED as J, game: J = DRAWN as J): J => ({ draw: { model: 'claude-x', file: FILE, of: R.stampOf('draw', { clip: g.mirrored_url, board, game }) }, check: { pass: true, fixes: [], footage_problems: '', model: 'claude-x', file: FILE, ...about(g, 'check', board, game) }, doubt: '', leave: [], claims: R.claimTexts(g) });
   const at = (said: J = {}, over: J = {}) => row({ state: 'read' as never, board: MEASURED as J, game: DRAWN as J, rounds: 2, said: { ...before(), ...said }, ...over });
   const LOOKED = R.stampOf('look', { clip: CLIP, animation: DRAWN });
   const read = (over: J = {}) => ({ ...READ, ...about(goal(), 'read'), ...over, model: 'gpt-x' });
@@ -128,7 +128,7 @@ describe('a goal that a second reader has read', () => {
     const seen = look({ differences: [{ s: 3.2, what: 'The keeper is missing', noticed: true }] });
     const back = R.goalMoved(at({ read: read() }, { state: 'look' }), goal(), seen, [KNOWN]);
     const drawn = (board: J) => R.goalMoved(row({ ...back, state: 'draw' }), goal(), { ...drew, board, game: DRAWN });
-    const checked = (m: ReturnType<typeof R.goalMoved>) => R.goalMoved(row({ ...m, state: 'check' }), goal(), { pass: true, close: 9 }, [KNOWN]);
+    const checked = (m: ReturnType<typeof R.goalMoved>) => R.goalMoved(row({ ...m, state: 'check' }), goal(), { pass: true, fixes: [], footage_problems: '', close: 9, file: FILE }, [KNOWN]);
     expect(checked(drawn(MEASURED as J))).toMatchObject({ state: 'look', said: { read: { followed: true } } });
     const other = checked(drawn({ ...MEASURED, build_start_s: 1.5 }));
     expect(other.state).toBe('waiting');
@@ -140,8 +140,8 @@ describe('a goal that a second reader has read', () => {
     const fixing = { ...before(), repairs: 1, fixes: ['Look at the keeper'] };
     const drawing = row({ state: 'draw', board: MEASURED as J, game: DRAWN as J, rounds: 2, said: fixing });
     // The texts were checked before.
-    expect(R.goalMoved({ ...drawing, state: 'check' }, goal(), { pass: true, close: 9 })).toMatchObject({ state: 'waiting', said: { repairs: 1 } });
-    expect(R.goalMoved({ ...drawing, state: 'check', said: { ...fixing, claims: ['Other words'] } }, goal(), { pass: true, close: 9 })).toMatchObject({ state: 'facts' });
+    expect(R.goalMoved({ ...drawing, state: 'check' }, goal(), { pass: true, fixes: [], footage_problems: '', close: 9, file: FILE })).toMatchObject({ state: 'waiting', said: { repairs: 1 } });
+    expect(R.goalMoved({ ...drawing, state: 'check', said: { ...fixing, claims: ['Other words'] } }, goal(), { pass: true, fixes: [], footage_problems: '', close: 9, file: FILE })).toMatchObject({ state: 'facts' });
     const waits = (m: ReturnType<typeof R.goalMoved>, why: string) => expect(m).toMatchObject({ state: 'waiting', board: MEASURED, said: { gate: { ok: false, reasons: expect.arrayContaining([expect.stringContaining(why)]) } } });
     waits(R.goalMoved({ ...drawing, state: 'check', rounds: 3 }, goal(), { pass: false, fixes: [{ row_s: 3, problem: 'The keeper stands still', fix: 'Let him dive' }] }), 'At 3 s: The keeper stands still');
     waits(R.goalMoved(drawing, goal(), { ...drew, faults: ['nobody has the ball'] }), 'nobody has the ball');
@@ -171,27 +171,23 @@ describe('a goal that a second reader has read', () => {
     for (const draw of [{}, { model: '' }, { model: 'someone-1' }]) expect(word({}, { draw }).reasons).toContainEqual(expect.stringContaining('not known which AI'));
     for (const model of [undefined, '', 'someone-1']) expect(word({}, {}, { ...read(), model })).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
   });
-  it('is not let in when another answer counts as right', () => {
-    const options = (goal().options as J[]).map((o, i) => ({ ...o, is_correct: i === 1 }));
-    expect(word({ options }).reasons).toContainEqual(expect.stringContaining('“Oro Crater — Dust United vs Tide Rovers, 2039”'));
-  });
   it('waits at once when the reader could not follow anything', () => {
     const nothing = { followed: false, problem: 'Only the crowd', attack_on_screen: null, start: null, ball: [], men: {}, goal_s: null, finish: { side: null }, model: 'gpt-x' };
     expect(R.goalMoved(at(), goal(), nothing, [KNOWN])).toMatchObject({ state: 'waiting', said: { gate: { ok: false, look: [], reasons: expect.arrayContaining(['The second reader could not follow the move at normal speed: Only the crowd']) } } });
   });
   it('is not let in by a reader of the same make, with another board in the game, or without the steps before', () => {
-    expect(word({}, { draw: { model: 'gpt-y' } }).ok).toBe(false);
+    expect(word({}, { draw: { model: 'gpt-y', file: FILE } }).ok).toBe(false);
     const other = { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] };
     expect(R.gated({ ...at({ ...before(goal(), MEASURED, other as J), read: read(), look: look({ of: R.stampOf('look', { clip: CLIP, animation: other }) }) }), game: other as J }, goal(), [KNOWN]).reasons).toEqual(['The board of the game is not the one that was compared']);
     expect(word({}, { doubt: 'No page was found' }).reasons).toEqual(['No page was found']);
     for (const said of [{ doubt: undefined }, { leave: undefined }, { leave: {} }, { leave: ['bonus'] }, { leave: [{ about: 'Bonus', why: '' }] }]) expect(word({}, said).reasons).toEqual(['It is not known whether a page bears the goal out']);
-    for (const check of [undefined, {}, { pass: 'true' }, { pass: false }]) expect(word({}, { check }).reasons).toEqual(['It is not known that the drawing was compared with the clip']);
+    for (const check of [undefined, { file: FILE }, { pass: 'true', file: FILE }, { pass: false, file: FILE }]) expect(word({}, { check }).reasons).toEqual(['It is not known that the drawing was compared with the clip and nothing was found']);
     for (const claims of [undefined, [], ['Another line']]) expect(word({}, { claims }).reasons).toEqual(['Its texts are not the ones that were checked']);
   });
   it('is not let in when players would see no clip, another one than the reader, or not the goal in it (review, finding 9)', () => {
     const clipped = (over: J) => { const g = goal(over); return R.gated(at({ ...before(g), read: read(about(g, 'read')), look: look(about(g, 'look')) }), g, [KNOWN]); };
     expect(clipped({ video_url: clipAt('tide'), clip_start_s: 1, clip_end_s: 6 }).ok).toBe(true);
-    for (const over of [{ mirrored_url: 'https://media.example.org/moon.mp4' }, { mirrored_url: null }, { mirrored_url: '' }, { mirrored_url: null, video_url: CLIP, clip_start_s: 1, clip_end_s: 6 }, { mirrored_url: clipAt('tide').replace('lfbwhxvwubzeqkztghok', 'moon') }, { clip_start_s: 3, clip_end_s: 9 }, { clip_start_s: 0, clip_end_s: 4 }]) expect(clipped(over).reasons, JSON.stringify(over)).toEqual(['Players would see no clip of ours, another one, or a part of it without the goal']);
+    for (const over of [{ mirrored_url: 'https://media.example.org/moon.mp4' }, { mirrored_url: null }, { mirrored_url: '' }, { mirrored_url: null, video_url: CLIP, clip_start_s: 1, clip_end_s: 6 }, { mirrored_url: clipAt('tide').replace('lfbwhxvwubzeqkztghok', 'moon') }, { clip_start_s: 3, clip_end_s: 9 }, { clip_start_s: 0, clip_end_s: 4 }]) expect(clipped(over).reasons, JSON.stringify(over)).toContainEqual(expect.stringContaining('Players would see no clip of ours, another one, or a part of it without the goal'));
   });
   it('goes by a proof only when it is about this drawing, these texts and this clip, whichever proof it is (review 6, finding 1)', () => {
     const g = goal();
@@ -202,7 +198,7 @@ describe('a goal that a second reader has read', () => {
     const says: Record<string, string> = { draw: 'not known which AI', check: 'not known that the drawing was compared', read: 'has not seen these seconds', look: 'Nobody has compared the finished animation' };
     expect(R.gated(at(good), g, [KNOWN]).ok).toBe(true);
     const stale: Array<[string, J, ReturnType<typeof goal>, J]> = [
-      ['draw', { ...good, draw: before(g, other, played).draw }, g, {}], ['draw', { ...good, draw: { model: 'claude-x' } }, g, {}], ['check', { ...good, check: before(g, other, played).check }, g, {}], ['check', { ...good, check: { pass: true, model: 'claude-x' } }, g, {}],
+      ['draw', { ...good, draw: before(g, other, played).draw }, g, {}], ['draw', { ...good, draw: { model: 'claude-x', file: FILE } }, g, {}], ['check', { ...good, check: before(g, other, played).check }, g, {}], ['check', { ...good, check: { pass: true, model: 'claude-x', file: FILE } }, g, {}],
       ['read', { ...good, read: read(about(tide, 'read')) }, g, {}], ['read', { ...good, read: read(about(g, 'read', { ...MEASURED, build_start_s: 1 })) }, g, {}], ['read', { ...good, read: read({ of: undefined }) }, g, {}],
       ['look', { ...good, look: look(about(g, 'look', other, played)) }, g, {}], ['look', { ...good, look: look(about(tide, 'look')) }, g, {}],
       // Another drawing in the row, with the word on the one before it.
@@ -225,20 +221,46 @@ describe('a goal that a second reader has read', () => {
   });
   it('is not let in when whoever compared it had something against the clip (review 7, finding 10)', () => {
     const check = (footage_problems: string) => ({ ...before().check, footage_problems });
-    expect(word({}, { check: check('The ball leaves the picture before it is in') })).toMatchObject({ ok: false, reasons: ['Whoever compared it says of the clip: The ball leaves the picture before it is in'] });
+    expect(word({}, { check: check('The ball leaves the picture before it is in') })).toMatchObject({ ok: false, reasons: ['It is not known that the drawing was compared with the clip and nothing was found', 'Whoever compared it says of the clip: The ball leaves the picture before it is in'] });
     for (const none of ['', 'None.', 'n/a']) expect(word({}, { check: check(none) }).ok, none).toBe(true);
   });
-  it('is let in only when all of them had the same file of the clip before them (review 7, finding 3)', () => {
-    const why = ['It is not known that all of them saw the same file of the clip'];
-    const other = 'e'.repeat(64);
-    expect(word({}, {}, read(), look({ file: other })).reasons).toEqual(why);
-    for (const step of ['draw', 'check']) { expect(word({}, { [step]: { ...before()[step], file: other } }).reasons, step).toEqual(why); expect(word({}, { [step]: { ...before()[step], file: READ.file } }).ok, step).toBe(true); }
-    expect(word({}, {}, read(), look({ file: undefined })).reasons).toEqual(why);
-    expect(word({}, {}, read({ file: 'moon' })).reasons).toEqual(why);
-    // A reading that does not say which file it was is asked for again.
+  it('takes no yes with something to change beside it (review 8, B5)', () => {
+    const check = (over: J) => ({ ...before().check, ...over });
+    const seen = word({}, { check: check({ fixes: [{ problem: 'The wrong man shoots' }] }) });
+    expect(seen).toMatchObject({ ok: false, reasons: [expect.stringContaining('nothing was found'), 'Whoever compared it wants something changed: The wrong man shoots'] });
+    expect(seen).not.toHaveProperty('need');
+    for (const fixes of [[{}], ['The keeper'], [{ row_s: 3 }]]) expect(word({}, { check: check({ fixes }) }).ok, JSON.stringify(fixes)).toBe(false);
+    // The gate asks for that comparison once more, and what is found then goes back to the one who drew it.
+    const said = { ...before(), check: check({ fixes: [{ problem: 'The wrong man shoots' }] }) };
+    expect(R.owed(at(said), goal())).toBe('check');
+    const again = (answer: J, rounds = 2) => R.goalMoved(at(said, { state: 'check', rounds }), goal(), { file: FILE, ...answer }, [KNOWN]);
+    expect(again({ pass: true, fixes: [{ problem: 'The wrong man shoots' }] })).toMatchObject({ state: 'draw', said: { repairs: 1, gate_work: true, fixes: ['The wrong man shoots'] } });
+    expect(again({ pass: true, fixes: [], footage_problems: 'A logo hides the ball' })).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: ['The clip: A logo hides the ball'] } } });
+    // On its first way it goes on to a person, who reads the remark.
+    expect(R.goalMoved(row({ state: 'check' }), goal(), { pass: true, fixes: [{ problem: 'A step to the left' }] })).toMatchObject({ state: 'facts' });
+  });
+  it('is let in only when every step names the very file that players get (review 8, B6)', () => {
+    const why = (step: string) => [expect.stringContaining(`this very file of the clip was looked at in: ${step}`)];
+    for (const file of ['e'.repeat(64), undefined, null, '', 'moon']) {
+      expect(word({}, {}, read(), look({ file })).reasons, `look ${file}`).toEqual(why('look'));
+      expect(word({}, { draw: { ...before().draw, file } }).reasons, `draw ${file}`).toEqual(why('draw'));
+      expect(word({}, { check: { ...before().check, file } }).ok, `check ${file}`).toBe(false);
+      expect(word({}, {}, read({ file })).ok, `read ${file}`).toBe(false);
+    }
+    // A clip without its bytes in the name can be another one tomorrow.
+    const moon = goal({ mirrored_url: CLIP.replace(`-${FILE}`, '') });
+    expect(R.gated(at({ ...before(moon), read: read(about(moon, 'read')), look: look(about(moon, 'look')) }), moon, [KNOWN]).reasons).toContainEqual(expect.stringContaining('looked at in: draw, check, read, look'));
+    // What does not say which file it was is asked for again; a drawing nobody can place costs nothing more.
     expect(R.owed(at({ read: read({ file: undefined }) }), goal())).toBe('read');
     expect(R.owed(at({ read: read({ sides: undefined }) }), goal())).toBe('read');
     expect(R.owed(at({ read: read() }), goal())).toBeNull();
+    expect(R.owed(at({ check: { ...before().check, file: undefined } }), goal())).toBe('check');
+    for (const draw of [{ ...before().draw, file: undefined }, { ...before().draw, model: 'someone-1' }]) expect(R.owed(at({ draw, check: undefined }), goal())).toBeNull();
+  });
+  it('takes no word on the goal without the page that says so (review 8)', () => {
+    const told = (url: unknown, verdict = 'true') => R.goalMoved(row({ state: 'facts', said: { twice: true } }), goal(), { items: [{ claims: [1, 2, 3].map((c) => ({ c, verdict, is: 'It was his brother', url, seen: true })) }] });
+    for (const url of [undefined, '', null, 'the records', 'ftp://records.moonleague.org']) { expect(told(url), String(url)).toMatchObject({ state: 'waiting', said: { doubt: expect.stringContaining('No page') } }); expect(told(url, 'false').state, String(url)).toBe('waiting'); }
+    expect(told('https://records.moonleague.org/2041')).toMatchObject({ said: { doubt: '' } });
   });
   it('goes by where a model ran, too: one that ran elsewhere than its make does is nobody’s (review 7, worker finding 2)', () => {
     expect(word({}, {}, { ...read(), provider: 'codex' }, { ...look(), provider: 'codex' }).ok).toBe(true);

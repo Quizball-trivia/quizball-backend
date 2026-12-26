@@ -3,21 +3,20 @@ import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
 import { hostedGoalVideoUrl } from '../guess-the-goal/guess-the-goal.video.js';
 
-// New clips are stored as goal-clips/releases/<release>/<sha256 of the file>.mp4, and the game plays only
-// goal-clips/<name>.mp4. So a clip is copied there, byte for byte, before its goal goes into the game.
+// Before anybody looks at the clip of a goal, it is copied to goal-clips/<slug>-<sha256 of the file>.mp4, where the game
+// plays it. Nobody writes a second file under such a name, so the one who draws, everybody who checks, the person who
+// says yes and the players all have the same pictures.
 
+const FIXED = /\/goal-clips\/[a-z0-9_-]+-([0-9a-f]{64})\.mp4$/;
+/** Where new clips are put first; the game does not play these. */
 const RELEASED = /\/goal-clips\/releases\/[0-9a-f]{64}\/([0-9a-f]{64})\.mp4$/;
 const MOST_BYTES = 80 * 1024 * 1024;
 const sha = (file: Buffer) => createHash('sha256').update(file).digest('hex');
 
-/** Pure: where the copy of a released clip lies for the game; null when it is none of ours. Its bytes are in the name, so it is never another file. */
-export function shortAddress(slug: string, clip: string | null): string | null {
-  const name = RELEASED.exec(clip ?? '')?.[1];
-  return name ? hostedGoalVideoUrl(clip!.replace(RELEASED, () => `/goal-clips/${slug}-${name.slice(0, 12)}.mp4`)) : null;
-}
-
-/** Pure: the sha256 that stands in the address of a released clip. */
-export const bytesNamed = (clip: string | null): string | null => RELEASED.exec(clip ?? '')?.[1] ?? null;
+/** Pure: the sha256 in the name of the clip every goal on its way has; null for any other address. */
+export const clipSha = (clip: string | null): string | null => (hostedGoalVideoUrl(clip) ? FIXED.exec(clip!)?.[1] ?? null : null);
+/** Pure: the sha256 of the file this address was given to, also where new clips are put first. */
+export const bytesNamed = (clip: string | null): string | null => clipSha(clip) ?? RELEASED.exec(clip ?? '')?.[1] ?? null;
 
 async function fileAt(url: string): Promise<Buffer> {
   const unread = (why: unknown) => new ExternalServiceError(`The clip could not be read (${String(why)}). Nothing was changed; try again.`);
@@ -35,23 +34,24 @@ async function fileAt(url: string): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-/** Where the game plays the clip of a goal that goes in, after its bytes were read there once more. `file`: the sha256 those had who judged it, when it is known. */
-export async function playableClip(slug: string, clip: string, file: string | null): Promise<string> {
-  if (shortAddress(slug, clip)) return copyClip(slug, clip);
-  if (!hostedGoalVideoUrl(clip)) throw new ExternalServiceError('The clip does not lie where the game plays clips.');
-  const now = sha(await fileAt(clip));
-  if (file && now !== file) throw new ExternalServiceError('Another file lies at the address of the clip than the one that was looked at. It has to be drawn again.');
-  return clip;
+/** Whether the file that everybody saw is there for the players; an error says why not. */
+export async function clipStands(clip: string): Promise<true> {
+  if (sha(await fileAt(clip)) !== clipSha(clip)) throw new ExternalServiceError('Another file lies at the address of the clip than the one that was looked at. It has to be drawn again.');
+  return true;
 }
 
-/** The clip under the address the game plays. Copying it twice does no harm: a file that is there is never replaced. */
-export async function copyClip(slug: string, clip: string): Promise<string> {
-  const to = shortAddress(slug, clip);
+/** The clip under a name of its own, byte for byte. Asked twice, it finds the first copy: a file that is there is never replaced. */
+export async function fixedClip(slug: string, clip: string): Promise<string> {
+  if (clipSha(clip)) return clip;
   const key = config.SUPABASE_SERVICE_ROLE_KEY;
-  if (!to || !config.SUPABASE_URL || !key) throw new ExternalServiceError('The clip cannot be copied to where the game plays it: file storage is not set up for it here.');
-  if (new URL(to).origin !== new URL(config.SUPABASE_URL).origin) throw new ExternalServiceError('The clip lies in another store than this server writes to.');
+  if (!config.SUPABASE_URL || !key) throw new ExternalServiceError('The clip cannot be copied: file storage is not set up for it here.');
+  if (!RELEASED.test(clip) && !hostedGoalVideoUrl(clip)) throw new ExternalServiceError('The clip does not lie where our clips are.');
+  if (new URL(clip).origin !== new URL(config.SUPABASE_URL).origin) throw new ExternalServiceError('The clip lies in another store than this server writes to.');
   const file = await fileAt(clip);
-  if (!clip.endsWith(`/${sha(file)}.mp4`)) throw new ExternalServiceError('The clip is not the file its address names.');
+  const name = sha(file);
+  if ((bytesNamed(clip) ?? name) !== name) throw new ExternalServiceError('The clip is not the file its address names.');
+  const to = `${new URL(clip).origin}/storage/v1/object/public/goal-clips/${slug}-${name}.mp4`;
+  if (!clipSha(to)) throw new ExternalServiceError('The clip cannot get a name of its own.');
   // It says no when the file is there already; what counts is what players get.
   const put = await fetch(to.replace('/object/public/', '/object/'), {
     method: 'POST', body: new Uint8Array(file), signal: AbortSignal.timeout(60_000), redirect: 'error',

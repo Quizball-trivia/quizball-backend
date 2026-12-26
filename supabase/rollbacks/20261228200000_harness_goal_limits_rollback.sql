@@ -9,8 +9,12 @@ SET LOCAL statement_timeout = '15s';
 UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'goals.auto';
 DROP TRIGGER IF EXISTS goal_call_counted ON harness.runs;
 DROP TRIGGER IF EXISTS goal_mark_turn ON harness.content_marks;
+DROP TRIGGER IF EXISTS goal_gate_only ON harness.goal_boards;
+DROP FUNCTION IF EXISTS harness.goal_gate_only();
+DROP FUNCTION IF EXISTS harness.goal_gate_version();
 DROP FUNCTION IF EXISTS harness.goal_call_counted();
 DROP FUNCTION IF EXISTS harness.goal_mark_turn();
+DROP FUNCTION IF EXISTS harness.goal_repairs_today();
 DROP FUNCTION IF EXISTS harness.goal_calls_today();
 DROP FUNCTION IF EXISTS harness.goal_calls_most(text);
 -- As 20261226203000 wrote it.

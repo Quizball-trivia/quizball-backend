@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { DRAWN, KNOWN, LOOK, MEASURED, READ, all, clipAt, goal } from './goal-boards.fixtures.js';
+import { CLIP, DRAWN, FILE, KNOWN, LANGS, LOOK, MEASURED, READ, all, clipAt, goal, named, scored } from './goal-boards.fixtures.js';
 
 // One good goal, and every field of it dropped, broken or taken from another goal, one by one and then two at a time.
 // Whatever still gets in must be a field that says nothing about which answer is right.
 const R = await import('../../src/modules/harness/harness.goal-boards.rules.js');
+const G = await import('../../src/modules/harness/harness.goal-gate.js');
 type J = Record<string, any>;
 type Path = Array<string | number>;
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -22,11 +23,12 @@ function bound(w: Whole): Whole {
 }
 const whole = (g: J, board: J, game: J, read: J, facts: J[]): Whole => bound({
   goal: goal(g) as J, board, game, facts,
-  said: { draw: { model: 'claude-x', close: 8 }, check: { pass: true, model: 'claude-x', close: 9 }, leave: [], doubt: '', sources: ['https://records.moonleague.org/2041'], read: { ...read, model: 'gpt-x' }, look: { ...LOOK, model: 'gpt-x' } },
+  said: { draw: { model: 'claude-x', close: 8, file: FILE }, check: { pass: true, fixes: [], footage_problems: '', model: 'claude-x', close: 9, file: FILE }, leave: [], doubt: '', sources: ['https://records.moonleague.org/2041'], read: { ...read, model: 'gpt-x' }, look: { ...LOOK, model: 'gpt-x' } },
 });
-// The names of the others are read from the goal that is asked.
-const first = { ...KNOWN, others: undefined, minute: 12, nth: 1, of: 2, all: 2 };
-const names = { scorer: { latin: ['Oro Crater'] }, home: { latin: ['Dust United'] }, away: { latin: ['Tide Rovers'] } };
+const first = { ...KNOWN, minute: 12, nth: 1, of: 2, all: 2 };
+const names = { scorer: named('Oro Crater'), home: named('Dust United'), away: named('Tide Rovers') };
+const asked = { scorer: 'Oro Crater', match_label: 'Dust United vs Tide Rovers, Moon Cup', year: 2039 };
+const wrong = [scored('Vexo Lunardi', 'Dust United', 'Crater City', '2041-05-17'), scored('Milo Vantor', 'Tide Rovers', 'Dust United', '2040-10-11'), scored('Vexo Lunardi', 'Dust United', 'Tide Rovers', '2038-02-01')];
 /** The second of his two goals in the match; and a whole other goal, by the man of a wrong answer. */
 const GOOD = () => copy(whole({ goal_ordinal: 2, title: all(LINES[0]!), options: answers(LINES) }, MEASURED, DRAWN, { ...READ, caption: 'Vexo Lunardi', score_before: '1-1', score_after: '2-1', men: { A: 6, B: 41 } }, [first, { ...KNOWN, nth: 2, of: 2, all: 2, score: [2, 1] }]));
 /** The same goal with nothing on the screen but the two sides: only the video it was cut from names him. */
@@ -46,7 +48,7 @@ const OTHER = () => copy(whole(
     fun_fact: all('It rained dust.'), bonus: { question: all('How many goals did he score that year?'), options: ['12', '63', '9', '7'].map((t, i) => ({ id: `c${i}`, text: all(t), is_correct: i === 0 })) } },
   { ...MEASURED, build_start_s: 7, goal_s: 10, orientation: { attack_on_screen: 'left' }, players: men, steps: moved(MEASURED.steps, 14) }, { ...DRAWN, players: men, steps: moved(MEASURED.steps, 14, 1.9), start: 7, goal: 10, pace: 1.9 },
   { ...READ, attack_on_screen: 'left', goal_s: 10, finish: { with: 'head', side: 'left' }, ball: [{ s: 7.1, do: 'pass', man: 'B', from: [49, 69], to: [17, 79] }, { s: 8.3, do: 'carry', man: 'A', from: [17, 79], to: [20, 91] }, { s: 9.5, do: 'shot', man: 'A', from: [20, 91], to: [31.5, 105] }], men: { A: 9, B: 7 }, clock: '11:40', clock_s: 7, score_before: '0-2', score_after: '1-2', caption: 'Oro Crater', sides: { scoring: 'Dust United', other: 'Tide Rovers', by: 'stadium' } },
-  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records', others: Object.fromEntries(['Vexo Lunardi', 'Crater City', 'Milo Vantor'].map((n) => [n, { latin: [n] }])) }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records' }]));
+  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records', asked, wrong }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records', asked, wrong }]));
 
 /** What the gate says, and then the game itself, which has the last word on what goes in (putIn). */
 function letsIn(w: Whole): 'no' | 'yes' | 'with the extra question' {
@@ -54,7 +56,9 @@ function letsIn(w: Whole): 'no' | 'yes' | 'with the extra question' {
     const said = R.gated({ board: w.board, game: w.game, said: w.said }, w.goal as never, w.facts);
     if (!said.ok) return 'no';
     const texts = R.textsKept(w.goal as never, { leave: [...w.said.leave, ...(said.leave ?? [])] });
-    const kept = { ...w.goal, ...texts } as never;
+    const built = G.textsFor(w.goal as never, w.facts);
+    if ('missing' in built) return 'no';
+    const kept = { ...w.goal, ...texts, ...built } as never;
     if (R.languagesMissing(kept).length || R.fitted(kept, R.drawnSchema.parse(w.game)).faults.length) return 'no';
     return texts.bonus ? 'with the extra question' : 'yes';
   } catch { return 'no'; }
@@ -91,16 +95,16 @@ function changed(w: Whole, c: Change): Whole {
 }
 /** “Compared, and it passes” reads the same for every goal: only its stamp says which one, and `bound` makes that afresh. A stale one has its own test. */
 const sameWord = (c: Change, again: boolean) => again && c.how === 'taken from another' && /^said\.(draw|check)$/.test(c.path.join('.'));
-const nameOf = (c: Change) => c.path.map((k) => (typeof k === 'number' ? '#' : k)).join('.').replace(/((?:text|title|question|fun_fact)\.)(?!en\b)\w\w$/, '$1xx');
+/** `mine`: which row is the goal that is asked. */
+const nameOf = (c: Change, mine = 1) => c.path.map((k, i) => (typeof k !== 'number' ? k : i === 1 && c.path[0] === 'facts' && k !== mine && /^(names|asked)$/.test(String(c.path[2])) ? 'other' : '#')).join('.').replace(/((?:text|title|question|fun_fact)\.)(?!en\b)\w\w$/, '$1xx');
 
 /** Fields that may be another way and the same answer is still the right one, each with its reason. */
 const FREE: ReadonlyArray<readonly [RegExp, string]> = [
-  [/^goal\.(id|slug|status|difficulty|schema_version|match_label)$/, 'shown to nobody who answers'],
+  [/^goal\.(id|slug|status|difficulty|schema_version)$/, 'shown to nobody who answers'],
   [/^goal\.(players|steps)\b/, 'the board before; the new one goes in its place'],
   [/^goal\.(video_url|mirrored_url|clip_start_s|clip_end_s)$/, 'held against the board and the look'],
   [/^goal\.fun_fact\b/, 'no answer'],
-  [/^goal\.title(\.\w\w)?$/, 'words after the year'],
-  [/^goal\.options(\.#(\.(id|text(\.\w\w)?))?)?$/, 'the order, the id, and words after the year or in a wrong answer'],
+  [/^goal\.(title|options)\b/, 'nothing of them is read: the texts are written afresh'],
   [/^goal\.bonus\b/, 'it never goes in by itself'],
   [/^said\.(draw|check)\.(model|close)$|^said\.sources\b|^said\.claims\b|^said\.(leave|doubt)$/, 'what the steps before wrote beside their word'],
   [/^said\.read\.(problem|start|finish\.with|model)$/, 'not used'],
@@ -109,8 +113,10 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^said\.read\.(off_ball|sides)\b/, 'one more thing that can only stand against it here'],
   [/^said\.look\b(?!\.seen)/, 'a small difference more or less'],
   [/^said\.(draw|check|read|look)\.of$/, 'worked out afresh; what is stale has its own test below'],
-  [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*)$/, 'still one goal that fits, the asked one'],
-  [/^facts\.#\.others\.(Moon Town\b.*|[^.]+\.latin)$/, 'it stands in no answer; one more name of the same man or side'],
+  [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|elsewhere)$/, 'still one goal that fits, the asked one'],
+  [/^facts\.#\.names\.(scorer|home|away)(\.(latin|ka|ru|el|ar)(\.#)?|\.say)?$/, 'one more name of the same man or side; the written one is held below'],
+  [/^facts\.other\b/, 'the row of his other goal in that match: nothing is written from it'],
+  [/^facts\.#\.wrong(\.#)?(\..*)?$/, 'another goal, proven to be one, for a wrong answer'],
 ];
 
 describe('the gate under attack', () => {
@@ -139,7 +145,7 @@ describe('the gate under attack', () => {
     const passed = new Set<string>();
     for (const c of list.filter((x) => /^(board|game)\b|^goal\.(mirrored_url|scorer|match_label|year|goal_ordinal|fun_fact|title)\b/.test(nameOf(x)))) if (after([c], false) !== 'no') passed.add(nameOf(c));
     // The words in the other languages are proven by the stored names; the fun fact in them by nobody, as the report says.
-    expect([...passed].filter((n) => !/^goal\.(title|fun_fact)(\.xx)?$/.test(n))).toEqual([]);
+    expect([...passed].filter((n) => !/^goal\.(title|fun_fact)\.xx$/.test(n))).toEqual([]);
   });
 
   it('lets nothing in by a video when any part of that proof is changed', () => {
@@ -148,21 +154,72 @@ describe('the gate under attack', () => {
     other.said.read.sides = { scoring: 'Tide Rovers', other: 'Dust United', by: 'stadium' };
     other.facts[0]!.video = { clip: other.goal.mirrored_url, title: 'Oro Crater goal | Dust United v Tide Rovers | 2039', channel: '@moonfan' };
     const passed = new Set<string>();
-    for (const c of here(changes(BY_VIDEO(), other)).filter((_, i) => i % of === part - 1)) for (const again of [false, true]) { if (sameWord(c, again)) continue; const w = changed(BY_VIDEO(), c); if (letsIn(again ? bound(w) : w) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how} ${JSON.stringify(c.to)?.slice(0, 80)}`); }
+    for (const c of here(changes(BY_VIDEO(), other)).filter((_, i) => i % of === part - 1)) for (const again of [false, true]) { if (sameWord(c, again)) continue; const w = changed(BY_VIDEO(), c); if (letsIn(again ? bound(w) : w) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c, 0)))) passed.add(`${nameOf(c, 0)} ${c.how} ${JSON.stringify(c.to)?.slice(0, 80)}`); }
     // Where he read the sides is not what decides; more words in the title are only more to stand against it.
     expect([...passed].filter((n) => !/^said\.read\.sides\.by taken from another "stadium"$|^facts\.#\.video\.title broken ".* x"$/.test(n))).toEqual([]);
   });
 
-  it('lets no wrong answer in that names other sides, another man, year or score than its English one, in any language (review 6)', () => {
-    const passed: string[] = [];
-    const lines = ['Oro Crater — Crater City vs Tide Rovers, 2039', 'Oro Crater — Dust United vs Crater City, 2039', 'Oro Crater — Tide Rovers, 2039', 'Milo Vantor — Dust United vs Tide Rovers, 2039', 'Oro Crater — Dust United vs Tide Rovers, 2038', 'Oro Crater — Dust United vs Tide Rovers, 2-1, 2039', 'Oro Crater', '', LINES[0]!];
-    for (const l of Object.keys(all('')).filter((x) => x !== 'en')) for (const line of lines) { const w = GOOD(); w.goal.options[1].text[l] = line; if (letsIn(bound(w)) !== 'no') passed.push(`${l}: ${line}`); }
-    expect(passed).toEqual([]);
+  /** The goal as the second review had it: one goal of his, seen with his number, the clock, both scores and both sides. */
+  const ONE = (): Whole => copy(whole({}, MEASURED, DRAWN, READ, [copy(KNOWN)]));
+  type Attack = [string, (w: Whole) => void];
+  const text = (w: Whole, i: number, l: string, line: (was: string) => string) => { w.goal.options[i].text[l] = line(w.goal.options[i].text[l]); };
+  const only = (over: J) => (w: Whole) => { Object.assign(w.said.read, { men: { A: null, B: null }, clock: null, clock_s: null, score_before: null, score_after: null, caption: null, sides: null }, over); };
+  const his = { A: null, B: 41 };
+  const both = { scoring: 'Dust United', other: 'Crater City', by: 'score' };
+
+  it('does not take the five goals that the second review got in', () => {
+    const texts = ({ goal: g, facts }: Whole) => G.textsFor(g as never, facts) as { title: J; options: J[] };
+    const written = texts(ONE());
+    const B1 = ONE(); only({ men: his, clock: '62:10', clock_s: 2 })(B1);
+    expect(letsIn(bound(B1))).toBe('no');
+    // Three of them were in the words of the goal: it goes in, and with none of those words.
+    const words: Attack[] = [
+      ['B2: the right answer says final, it was a semi-final', (w) => { w.goal.match_label = 'Dust United vs Crater City, Moon Cup semi-final'; w.facts[0]!.asked.match_label = w.goal.match_label; for (const l of LANGS) { w.goal.title[l] += ' semi-final'; text(w, 0, l, (t) => `${t} final`); } }],
+      ['B3: a score in words behind the Spanish answer', (w) => text(w, 0, 'es', (t) => `${t}, tres a cero`)],
+      ['B4: a country for a man in a wrong answer', (w) => { for (const l of LANGS) text(w, 1, l, () => 'Brazil — Dust United vs Tide Rovers, 2039'); }],
+    ];
+    for (const [name, change] of words) { const w = ONE(); change(w); bound(w); expect(letsIn(w), name).toBe('yes'); expect(texts(w), name).toEqual(written); expect(JSON.stringify(texts(w)), name).not.toMatch(/final|tres a cero|Brazil/); }
+    const B5 = ONE(); B5.said.check.fixes = [{ problem: 'The wrong man shoots' }];
+    expect(letsIn(bound(B5))).toBe('no');
+  });
+
+  it('does not take twenty-six more of our own', () => {
+    expect(letsIn(ONE())).toBe('yes');
+    const attacks: Attack[] = [
+      ['his name on the screen, and no match', only({ caption: 'Vexo Lunardi' })],
+      ['his name, his number and the clock, and no match', only({ men: his, caption: 'Vexo Lunardi', clock: '62:10', clock_s: 2 })],
+      ['the score, and no side named', only({ men: his, score_before: '0-0', score_after: '1-0' })],
+      ['one side and only the score after it', only({ men: his, clock: '62:10', clock_s: 2, score_after: '1-0', sides: { ...both, other: null } })],
+      ['both sides by three letters', only({ men: his, clock: '62:10', clock_s: 2, sides: { ...both, scoring: 'DUS', other: 'CRC' } })],
+      ['both sides, and nobody knows who scores', only({ clock: '62:10', clock_s: 2, sides: both })],
+      ['the same two sides three years before, at the same minute', (w) => { w.facts[0]!.elsewhere = [{ played: '2038-05-17', minute: 62, added: null }]; }],
+      ['the same two sides in another year, and no clock', (w) => { only({ men: his, sides: both })(w); w.facts[0]!.elsewhere = [{ played: '2038-05-17', minute: 5, added: null }]; }],
+      ['records that begin after he did, and no clock', (w) => { only({ men: his, sides: both })(w); w.facts[0]!.elsewhere = null; }],
+      ['the row of another match of his', (w) => { w.facts[0]!.asked.match_label = 'Dust United vs Tide Rovers, Moon Cup'; }],
+      ['a match that was renamed after it was looked up', (w) => { w.goal.match_label = 'Dust United vs Crater City, Tide Cup'; }],
+      ['a side for a man in a wrong answer', (w) => { w.facts[0]!.wrong[0].scorer = named('Dust United'); }],
+      ['the right goal once more among the wrong ones', (w) => { w.facts[0]!.wrong[1] = scored('Vexo Lunardi', 'Crater City', 'Dust United', '2041-01-05'); }],
+      ['a name with a score in it', (w) => { const { home } = w.facts[0]!.names; home.latin.push('Dust United 3-0'); home.say.en = 'Dust United 3-0'; }],
+      ['a name with a second match in it', (w) => { const { away } = w.facts[0]!.names; away.latin.push('Crater City — Moon Town'); away.say.de = 'Crater City — Moon Town'; }],
+      ['a name nobody stored, in one language', (w) => { w.facts[0]!.names.scorer.say.tr = 'Vekso Lunardi'; }],
+      ['Latin letters in the Georgian answer', (w) => { w.facts[0]!.names.scorer.say.ka = 'Vexo Lunardi'; }],
+      ['a wrong answer without Arabic', (w) => { delete w.facts[0]!.wrong[2].home.say.ar; }],
+      ['a remark on the clip under a yes', (w) => { w.said.check.footage_problems = 'It may be another match'; }],
+      ['a fix without a word under a yes', (w) => { w.said.check.fixes = [{ row_s: 3 }]; }],
+      ['the drawer had another file', (w) => { w.said.draw.file = 'e'.repeat(64); }],
+      ['the drawer did not say which file', (w) => { delete w.said.draw.file; }],
+      ['the checker did not say which file', (w) => { delete w.said.check.file; }],
+      ['a clip without its bytes in the name', (w) => { w.goal.mirrored_url = CLIP.replace(`-${FILE}`, ''); }],
+      ['a clip with half of its bytes in the name', (w) => { w.goal.mirrored_url = CLIP.replace(FILE, FILE.slice(0, 12)); }],
+      ['a clip at an address the game does not play', (w) => { w.goal.mirrored_url = CLIP.replace(/moon-(\w+)\.mp4$/, `releases/${'a'.repeat(64)}/$1.mp4`); }],
+    ];
+    expect(attacks).toHaveLength(26);
+    expect(attacks.filter(([, change]) => { const w = ONE(); change(w); return letsIn(bound(w)) !== 'no'; }).map(([name]) => name)).toEqual([]);
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {
     /** The goal that players would be told is right, in every language. */
-    const told = (w: Whole) => JSON.stringify([w.goal.scorer, w.goal.year, w.goal.goal_ordinal, Object.entries(w.goal.options.find((o: J) => o.is_correct).text as Record<string, string>).sort().map(([l, t]) => [l, t.replace(/ x$/, '')])]);
+    const told = (w: Whole) => { const t = G.textsFor(w.goal as never, w.facts); return JSON.stringify([w.goal.scorer, w.goal.year, w.goal.goal_ordinal, 'missing' in t ? t : [t.title, t.options.find((o) => o.is_correct)!.text]]); };
     const right = told(GOOD());
     let seed = 41 + part;
     const any = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return every[seed % every.length]!; };

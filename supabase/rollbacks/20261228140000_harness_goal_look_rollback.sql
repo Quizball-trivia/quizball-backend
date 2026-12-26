@@ -5,7 +5,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'goals.auto';
-UPDATE harness.goal_boards SET said = said || '{"hand": true, "set_aside": true}'::jsonb, updated_at = now()
+UPDATE harness.goal_boards SET said = said || jsonb_build_object('hand', true, 'set_aside', coalesce(decided_at::text, '')), updated_at = now()
  WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand';
 COMMIT;
 

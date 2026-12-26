@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS harness.goal_calls (
   run_id   uuid NOT NULL UNIQUE,
   goal_id  uuid NOT NULL,
   kind     text NOT NULL,
+  -- A drawing made again for the gate, not for a person.
+  repair   boolean NOT NULL DEFAULT false,
   at       timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS harness_goal_calls_goal ON harness.goal_calls (goal_id);
@@ -23,10 +25,14 @@ ON CONFLICT (key) DO NOTHING;
 
 -- Without its rule the first numbers hold.
 CREATE FUNCTION harness.goal_calls_most(p_key text) RETURNS integer LANGUAGE sql STABLE SET search_path = harness, pg_temp AS $$
-  SELECT coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = p_key), CASE p_key WHEN 'goals.calls_per_goal' THEN 25 WHEN 'goals.calls_per_day' THEN 60 ELSE 0 END);
+  SELECT coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = p_key), CASE p_key WHEN 'goals.calls_per_goal' THEN 25 WHEN 'goals.calls_per_day' THEN 60 WHEN 'goals.repairs_per_day' THEN 2 ELSE 0 END);
 $$;
 CREATE FUNCTION harness.goal_calls_today() RETURNS integer LANGUAGE sql STABLE SET search_path = harness, pg_temp AS $$
   SELECT count(*)::int FROM harness.goal_calls WHERE at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi';
+$$;
+-- The goals an agent began to draw again for the gate today.
+CREATE FUNCTION harness.goal_repairs_today() RETURNS SETOF uuid LANGUAGE sql STABLE SET search_path = harness, pg_temp AS $$
+  SELECT DISTINCT goal_id FROM harness.goal_calls WHERE repair AND at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi';
 $$;
 
 CREATE FUNCTION harness.goal_call_counted() RETURNS trigger LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
@@ -34,17 +40,21 @@ DECLARE
   v_goal uuid;
   v_kind text;
   v_gate boolean;
+  v_repair boolean;
 BEGIN
-  SELECT b.goal_id, j.kind, j.kind IN ('goal_read', 'goal_look') OR (j.kind IN ('goal_draw', 'goal_check') AND b.said ? 'claims') INTO v_goal, v_kind, v_gate FROM harness.jobs j LEFT JOIN harness.goal_boards b ON b.id::text = j.input ->> 'board' WHERE j.id = NEW.job_id AND starts_with(j.kind, 'goal_');
+  -- What is the gate's own work says so itself: an older server sends a person's request without a word, and it is taken as that.
+  SELECT b.goal_id, j.kind, j.kind IN ('goal_read', 'goal_look') OR j.input ? 'gate' INTO v_goal, v_kind, v_gate FROM harness.jobs j LEFT JOIN harness.goal_boards b ON b.id::text = j.input ->> 'board' WHERE j.id = NEW.job_id AND starts_with(j.kind, 'goal_');
   IF v_kind IS NULL THEN RETURN NEW; END IF;
   IF v_goal IS NULL THEN RAISE EXCEPTION 'goal calls: this job names no goal' USING ERRCODE = 'P0001'; END IF;
-  IF (SELECT value FROM harness.policies WHERE key = 'goals.on') IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'goal calls: the Goal maker is switched off' USING ERRCODE = 'P0001'; END IF;
-  -- Work for the gate alone (gateWork in harness.goal-boards.ts).
-  IF v_gate AND (SELECT value FROM harness.policies WHERE key = 'goals.auto') IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'goal calls: the gate is switched off' USING ERRCODE = 'P0001'; END IF;
+  -- First its turn, then the switches: one that was turned while it waited counts.
   PERFORM pg_advisory_xact_lock(hashtext('harness_goal_calls'));
+  IF (SELECT value FROM harness.policies WHERE key = 'goals.on') IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'goal calls: the Goal maker is switched off' USING ERRCODE = 'P0001'; END IF;
+  IF v_gate AND (SELECT value FROM harness.policies WHERE key = 'goals.auto') IS DISTINCT FROM 'true'::jsonb THEN RAISE EXCEPTION 'goal calls: the gate is switched off' USING ERRCODE = 'P0001'; END IF;
+  v_repair := v_gate AND v_kind = 'goal_draw';
+  IF v_repair AND (SELECT count(*) FROM harness.goal_repairs_today() AS g WHERE g <> v_goal) >= harness.goal_calls_most('goals.repairs_per_day') THEN RAISE EXCEPTION 'goal calls: the most repairs for one day are begun' USING ERRCODE = 'P0001'; END IF;
   IF (SELECT count(*) FROM harness.goal_calls WHERE goal_id = v_goal) >= harness.goal_calls_most('goals.calls_per_goal') THEN RAISE EXCEPTION 'goal calls: the most for one goal are used up' USING ERRCODE = 'P0001'; END IF;
   IF harness.goal_calls_today() >= harness.goal_calls_most('goals.calls_per_day') THEN RAISE EXCEPTION 'goal calls: the most for one day are used up' USING ERRCODE = 'P0001'; END IF;
-  INSERT INTO harness.goal_calls (run_id, goal_id, kind) VALUES (NEW.id, v_goal, v_kind);
+  INSERT INTO harness.goal_calls (run_id, goal_id, kind, repair) VALUES (NEW.id, v_goal, v_kind, v_repair);
   RETURN NEW;
 END;
 $$;
@@ -72,6 +82,19 @@ BEGIN
 END;
 $$;
 
+-- The gate of an older server knows less than this one. So a goal goes into the game without a person only from a server
+-- that names this gate, and with a clip that has its bytes in its name. A gate that asks for more gets the next number.
+CREATE FUNCTION harness.goal_gate_version() RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = harness, pg_temp AS $$ SELECT 2 $$;
+CREATE FUNCTION harness.goal_gate_only() RETURNS trigger LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
+BEGIN
+  IF NEW.said ->> 'gate_version' IS DISTINCT FROM harness.goal_gate_version()::text OR NEW.clip !~ '/goal-clips/[a-z0-9_-]+-[0-9a-f]{64}\.mp4$' THEN
+    RAISE EXCEPTION 'goal gate: this server does not have the gate the database asks for' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER goal_gate_only BEFORE UPDATE OF state ON harness.goal_boards FOR EACH ROW WHEN (NEW.state = 'live' AND OLD.state <> 'live' AND NEW.decided_by = 'Goal gate') EXECUTE FUNCTION harness.goal_gate_only();
+
 -- Whoever writes or takes back a mark on a goal waits until a server that is putting that goal in the game is done, and
 -- the other way round (badMarks in harness.goal-boards.ts).
 CREATE FUNCTION harness.goal_mark_turn() RETURNS trigger LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
@@ -86,7 +109,7 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     GRANT ALL ON harness.goal_calls TO service_role;
-    GRANT EXECUTE ON FUNCTION harness.goal_calls_most(text), harness.goal_calls_today() TO service_role;
+    GRANT EXECUTE ON FUNCTION harness.goal_calls_most(text), harness.goal_calls_today(), harness.goal_repairs_today(), harness.goal_gate_version() TO service_role;
   END IF;
 END $$;
 

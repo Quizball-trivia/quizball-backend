@@ -69,13 +69,19 @@ export const ErrorCode = {
   ACCOUNT_MISMATCH: 'account_mismatch',
   /** QuizBall Ads: the balance does not cover the order (details.shortCents). */
   ADS_INSUFFICIENT_FUNDS: 'INSUFFICIENT_FUNDS',
-  /** QuizBall Ads: a chosen week is closed or sold out. */
-  ADS_WEEK_UNAVAILABLE: 'WEEK_UNAVAILABLE',
+  /** QuizBall Ads: why a campaign cannot be sent as it is (422; details.problems lists every reason). */
+  ADS_BUDGET_TOO_LOW: 'BUDGET_TOO_LOW',
+  ADS_BUDGET_TOO_HIGH: 'BUDGET_TOO_HIGH',
+  ADS_START_TOO_SOON: 'START_TOO_SOON',
+  ADS_END_TOO_FAR: 'END_TOO_FAR',
+  ADS_TOO_SHORT: 'TOO_SHORT',
+  ADS_TOO_LONG: 'TOO_LONG',
+  ADS_NO_INVENTORY: 'NO_INVENTORY',
   /** QuizBall Ads: card payments are not configured; the client offers a bank transfer. */
   ADS_CARD_UNAVAILABLE: 'CARD_UNAVAILABLE',
   /** QuizBall Ads: this industry cannot advertise in the self-serve tool. */
   ADS_INDUSTRY_BLOCKED: 'INDUSTRY_BLOCKED',
-  /** QuizBall Ads: the price moved since the client last showed it (details.totalCents = the current price). */
+  /** QuizBall Ads: the campaign's budget is not the one the client showed (details.totalCents = the current budget). */
   ADS_PRICE_CHANGED: 'PRICE_CHANGED',
   /** QuizBall Ads: the advertiser has not passed the business check yet, or is blocked. */
   ADS_ADVERTISER_NOT_VERIFIED: 'ADVERTISER_NOT_VERIFIED',

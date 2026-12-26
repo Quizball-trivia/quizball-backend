@@ -122,7 +122,7 @@ export const adsController = {
     if ((req.validated.query as z.infer<typeof s.reportQuerySchema>).format === 'csv') {
       res.set('Content-Type', 'text/csv; charset=utf-8');
       res.set('Content-Disposition', `attachment; filename="quizball-ads-${cid}.csv"`);
-      res.send(reportCsv(report.daily));
+      res.send(reportCsv(report));
       return;
     }
     res.json(report);

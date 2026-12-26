@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { isMonday } from './ads.weeks.js';
-import { settingSchemas } from './ads.rate-card.js';
+import { isDay } from './ads.weeks.js';
+import { MAX_BUDGET_CENTS, settingSchemas } from './ads.rate-card.js';
 import { MEMBER_ROLES } from './ads.types.js';
 
 const uuid = z.string().uuid();
@@ -10,7 +10,9 @@ const colour = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour is written like #
 const text = (max: number) => z.string().trim().max(max);
 const requiredText = (max: number) => z.string().trim().min(1).max(max);
 const httpsUrl = z.string().trim().max(300).url().refine((v) => /^https?:\/\//i.test(v), 'A link starts with https://');
-const weekStart = z.string().refine(isMonday, 'A week is named by its Monday (YYYY-MM-DD)');
+const day = z.string().refine(isDay, 'A date is written YYYY-MM-DD');
+/** Limits on the budget and the dates come from the rate card: a quote lists what breaks them, a submit refuses. */
+const budgetCents = z.number().int().min(0).max(MAX_BUDGET_CENTS);
 
 export const aidParamSchema = z.object({ aid: uuid });
 export const cidParamSchema = z.object({ cid: uuid });
@@ -81,12 +83,17 @@ export const createCreativeBodySchema = z.object({
 }).strict();
 export type CreateCreativeBody = z.infer<typeof createCreativeBodySchema>;
 
-export const lineSchema = z.object({ placementId, slots: z.number().int().min(1).max(64).default(1) }).strict();
+export const lineSchema = z.object({ placementId }).strict();
 const lines = z.array(lineSchema).max(12);
 const markets = z.array(marketCode).max(40);
-const weeks = z.array(weekStart).max(8);
 
-export const quoteBodySchema = z.object({ lines: lines.default([]), markets: markets.default([]), weeks: weeks.default([]) }).strict();
+export const quoteBodySchema = z.object({
+  lines: lines.default([]),
+  markets: markets.default([]),
+  startsOn: day.nullable().default(null),
+  endsOn: day.nullable().default(null),
+  budgetCents: budgetCents.default(0),
+}).strict();
 export type QuoteBody = z.infer<typeof quoteBodySchema>;
 
 export const campaignCardSchema = z.object({
@@ -101,7 +108,9 @@ const campaignFields = {
   goal: z.enum(['seen', 'moment', 'visit']),
   lines,
   markets,
-  weeks,
+  startsOn: day.nullable(),
+  endsOn: day.nullable(),
+  budgetCents,
   creativeId: uuid.nullable(),
   card: campaignCardSchema,
 };
@@ -110,7 +119,9 @@ export const createCampaignBodySchema = z.object({
   goal: campaignFields.goal.default('seen'),
   lines: lines.default([]),
   markets: markets.default([]),
-  weeks: weeks.default([]),
+  startsOn: day.nullable().default(null),
+  endsOn: day.nullable().default(null),
+  budgetCents: budgetCents.default(0),
   creativeId: uuid.nullable().default(null),
   card: campaignCardSchema.default({}),
 }).strict();
@@ -119,7 +130,7 @@ export type CreateCampaignBody = z.infer<typeof createCampaignBodySchema>;
 export const patchCampaignBodySchema = z.object(campaignFields).partial().strict();
 export type PatchCampaignBody = z.infer<typeof patchCampaignBodySchema>;
 
-/** `expectedTotalCents` (optional): the price the client showed. The order is refused if the price has moved since. */
+/** `expectedTotalCents` (optional): the budget the client showed. The order is refused if the draft's budget is another one by now. */
 export const submitCampaignBodySchema = z.object({ expectedTotalCents: z.number().int().min(0).optional() }).strict().default({});
 
 export const reportQuerySchema = z.object({ format: z.enum(['json', 'csv']).default('json') });

@@ -1,22 +1,26 @@
 /**
- * Campaigns: drafts, quotes, and the order lifecycle (submit → review → approve / reject, cancel, pause, resume).
+ * Campaigns: drafts, quotes, and the order lifecycle (submit → review → approve / reject, cancel, pause, resume, settle).
  *
- * Money and inventory move only inside one transaction that first locks the campaign row, then the advertiser row,
- * then one advisory lock per placement × market × week (taken in a fixed order), and re-checks everything under those
- * locks. Two orders can therefore never overbook a week, and a repeated request finds the campaign already moved on.
+ * A campaign is a budget spent at a price per 1,000 viewable impressions. Sending it holds the whole budget; closing it
+ * (at the end of the flight, or on a cancel while it runs) charges what was delivered and gives the rest back.
+ *
+ * Money moves only inside one transaction that first locks the campaign row, then the advertiser row, and re-checks
+ * everything under those locks, so a repeated request finds the campaign already moved on and nothing is paid or
+ * returned twice. Sending also takes one advisory lock per placement × market (in a fixed order), so two orders sent
+ * together each see what the other plans to deliver.
  */
 import { AppError, ConflictError, ErrorCode, NotFoundError, ValidationError } from '../../core/errors.js';
 import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
 import { assertNotBlocked, assertVerified, requireCampaignMember, requireMember } from './ads.access.js';
 import { adsEmails } from './ads.emails.js';
-import { balanceOf, lockAdvertiser, releaseHold, sweepExpiredCredit, writeLedger } from './ads.money.js';
-import { bookingRows, quote, QuoteInputError, splitPayment, type Quote } from './ads.pricing.js';
+import { balanceOf, lockAdvertiser, releaseHold, sweepExpiredCredit, writeLedger, type LockedAdvertiser } from './ads.money.js';
+import { cellSpendCents, paceOf, quote, QuoteInputError, settleHold, splitPayment, type PlannedCell, type Quote, type QuoteInput } from './ads.pricing.js';
 import { getRateCard, inTx, loadRateCard, refreshInventorySoon, type Db } from './ads.rate-card.js';
 import type { CreateCampaignBody, PatchCampaignBody, QuoteBody } from './ads.schemas.js';
 import { creativeImageUrl } from './ads.storage.js';
 import { BOOKED_STATUSES, type CampaignCard, type CampaignStatus, type CreativeSpec, type LineInput, type RateCard } from './ads.types.js';
-import { activeShare, addDays, adsToday, availability, daysBetween, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, type Need, type WeekAvailability } from './ads.weeks.js';
+import { adsToday, daysBetween, endOfDay } from './ads.weeks.js';
 
 // ── rows and wire shapes ───────────────────────────────────────────────────
 interface CampaignRow {
@@ -28,31 +32,83 @@ interface CampaignRow {
   creative_id: string | null;
   card: CampaignCard;
   markets: string[];
-  weeks: string[];
   starts_on: string | null;
   ends_on: string | null;
+  /** The budget: what is held when the campaign is sent. */
   price_cents: number;
   credit_cents: number;
   cash_cents: number;
-  promise_impressions: number;
+  spent_cents: number;
   estimate: unknown;
   review_note: string | null;
   reviewed_at: Date | null;
   submitted_at: Date | null;
   settled_at: Date | null;
   paused_at: Date | null;
-  paused_seconds: number;
   created_at: Date;
   updated_at: Date;
 }
 
 const campaignColumns = (db: Db) => db`
   c.id, c.advertiser_id, c.name, c.goal, c.status, c.creative_id, c.card, c.markets,
-  c.weeks::text[] AS weeks, c.starts_on::text AS starts_on, c.ends_on::text AS ends_on,
-  c.price_cents, c.credit_cents, c.cash_cents, c.promise_impressions, c.estimate, c.review_note,
-  c.reviewed_at, c.submitted_at, c.settled_at, c.paused_at, c.paused_seconds, c.created_at, c.updated_at`;
+  c.starts_on::text AS starts_on, c.ends_on::text AS ends_on,
+  c.price_cents, c.credit_cents, c.cash_cents, c.spent_cents, c.estimate, c.review_note,
+  c.reviewed_at, c.submitted_at, c.settled_at, c.paused_at, c.created_at, c.updated_at`;
 
-export function campaignView(c: CampaignRow) {
+/** One cell of a sent campaign: a placement in a market, with the CPM locked when it was sent. */
+interface CellRow {
+  campaign_id: string;
+  placement_id: string;
+  market: string;
+  cpm_cents: number;
+  price_cents: number;
+  planned_impressions: number;
+  /** Viewable impressions counted so far. */
+  impressions: number;
+}
+
+async function cellsOf(db: Db, campaignIds: string[]): Promise<CellRow[]> {
+  if (campaignIds.length === 0) return [];
+  return db<CellRow[]>`
+    SELECT b.campaign_id, b.placement_id, b.market, b.cpm_cents, b.price_cents, b.planned_impressions,
+           coalesce((SELECT sum(d.impressions) FROM ads.delivery d WHERE d.line_id = b.line_id AND d.market = b.market), 0)::float8 AS impressions
+      FROM ads.bookings b JOIN ads.placements p ON p.id = b.placement_id
+     WHERE b.campaign_id = ANY(${campaignIds}::uuid[]) ORDER BY p.sort, b.placement_id, b.market`;
+}
+
+const spendOf = (c: CellRow) => cellSpendCents(c.price_cents, c.cpm_cents, c.impressions);
+
+export function cellView(c: CellRow) {
+  return {
+    placementId: c.placement_id, market: c.market, cpmCents: c.cpm_cents, budgetCents: c.price_cents,
+    plannedImpressions: c.planned_impressions, impressions: c.impressions, spentCents: spendOf(c),
+  };
+}
+
+/** What the cells of a sent campaign add up to. */
+function cellTotals(cells: CellRow[]) {
+  let planned = 0;
+  let expectedSpend = 0;
+  let impressions = 0;
+  let spent = 0;
+  for (const c of cells) {
+    planned += c.planned_impressions;
+    expectedSpend += Math.floor((c.planned_impressions * c.cpm_cents) / 1000);
+    impressions += c.impressions;
+    spent += spendOf(c);
+  }
+  return { planned, expectedSpend, impressions, spent, blendedCpm: planned > 0 ? Math.round((expectedSpend * 1000) / planned) : 0 };
+}
+
+const numberIn = (value: unknown, key: string): number => {
+  const n = (value as Record<string, unknown> | null)?.[key];
+  return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+};
+
+/** `cells` are this campaign's cells: none while it is a draft, then the planned numbers come from its saved estimate. */
+export function campaignView(c: CampaignRow, cells: CellRow[]) {
+  const totals = cellTotals(cells);
+  const sent = cells.length > 0;
   return {
     id: c.id,
     advertiserId: c.advertiser_id,
@@ -62,21 +118,24 @@ export function campaignView(c: CampaignRow) {
     creativeId: c.creative_id,
     card: c.card ?? {},
     markets: c.markets,
-    weeks: c.weeks,
     startsOn: c.starts_on,
     endsOn: c.ends_on,
-    priceCents: c.price_cents,
+    budgetCents: c.price_cents,
+    /** Settled: what was charged. Before that: delivered impressions at the locked CPMs, capped per cell, as of now. */
+    spentCents: c.settled_at ? c.spent_cents : totals.spent,
+    /** The parts of the budget held from credit and from cash. */
     creditCents: c.credit_cents,
     cashCents: c.cash_cents,
-    promiseImpressions: c.promise_impressions,
+    /** Viewable impressions counted so far. */
+    impressions: totals.impressions,
+    plannedImpressions: sent ? totals.planned : numberIn(c.estimate, 'plannedImpressions'),
+    blendedCpmCents: sent ? totals.blendedCpm : numberIn(c.estimate, 'blendedCpmCents'),
     estimate: c.estimate ?? null,
     reviewNote: c.review_note,
     reviewedAt: c.reviewed_at,
     submittedAt: c.submitted_at,
     settledAt: c.settled_at,
     pausedAt: c.paused_at,
-    /** Time inside its booked weeks the advertiser kept it paused; the delivery promise shrinks by that share. */
-    pausedSeconds: c.paused_seconds,
     createdAt: c.created_at,
     updatedAt: c.updated_at,
   };
@@ -107,13 +166,13 @@ export function creativeView(c: CreativeRow) {
   };
 }
 
-interface LineRow { id: string; campaign_id: string; placement_id: string; slots: number }
-const lineView = (l: LineRow) => ({ id: l.id, placementId: l.placement_id, slots: l.slots });
+interface LineRow { id: string; campaign_id: string; placement_id: string }
+const lineView = (l: LineRow) => ({ id: l.id, placementId: l.placement_id });
 
 async function linesOf(db: Db, campaignIds: string[]): Promise<LineRow[]> {
   if (campaignIds.length === 0) return [];
   return db<LineRow[]>`
-    SELECT l.id, l.campaign_id, l.placement_id, l.slots::int AS slots
+    SELECT l.id, l.campaign_id, l.placement_id
       FROM ads.campaign_lines l JOIN ads.placements p ON p.id = l.placement_id
      WHERE l.campaign_id = ANY(${campaignIds}::uuid[]) ORDER BY p.sort, l.placement_id`;
 }
@@ -125,78 +184,50 @@ async function creativeOf(db: Db, creativeId: string | null): Promise<CreativeRo
   return row ?? null;
 }
 
-// ── quotes and availability ────────────────────────────────────────────────
-/** Units already held per placement × market × week, by campaigns that hold inventory. */
-export async function soldUnits(db: Db, weekStarts: string[], exceptCampaignId?: string): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (weekStarts.length === 0) return out;
-  const rows = await db<Array<{ placement_id: string; market: string; week_start: string; units: number }>>`
-    SELECT b.placement_id, b.market, b.week_start::text AS week_start, sum(b.units)::int AS units
+// ── quotes ─────────────────────────────────────────────────────────────────
+/**
+ * Cells of campaigns that hold a budget and overlap a date range: what is already planned against the forecast.
+ * `placementIds` and `markets` narrow it down; `exceptCampaignId` leaves a campaign's own cells out.
+ */
+export async function plannedCells(
+  db: Db,
+  range: { from: string; to: string; placementIds?: string[]; markets?: string[]; exceptCampaignId?: string },
+): Promise<PlannedCell[]> {
+  const rows = await db<Array<{ placement_id: string; market: string; planned: number; starts_on: string; ends_on: string }>>`
+    SELECT b.placement_id, b.market, b.planned_impressions AS planned, c.starts_on::text AS starts_on, c.ends_on::text AS ends_on
       FROM ads.bookings b JOIN ads.campaigns c ON c.id = b.campaign_id
-     WHERE b.week_start = ANY(${weekStarts}::date[])
-       AND c.status = ANY(${[...BOOKED_STATUSES]}::text[])
-       ${exceptCampaignId ? db`AND c.id <> ${exceptCampaignId}` : db``}
-     GROUP BY b.placement_id, b.market, b.week_start`;
-  for (const r of rows) out.set(slotKey(r.placement_id, r.market, r.week_start), r.units);
-  return out;
+     WHERE c.status = ANY(${[...BOOKED_STATUSES]}::text[]) AND b.planned_impressions > 0
+       AND c.starts_on <= ${range.to}::date AND c.ends_on >= ${range.from}::date
+       ${range.placementIds ? db`AND b.placement_id = ANY(${range.placementIds}::text[])` : db``}
+       ${range.markets ? db`AND b.market = ANY(${range.markets}::text[])` : db``}
+       ${range.exceptCampaignId ? db`AND c.id <> ${range.exceptCampaignId}` : db``}`;
+  return rows.map((r) => ({ placementId: r.placement_id, market: r.market, plannedImpressions: r.planned, startsOn: r.starts_on, endsOn: r.ends_on }));
 }
 
-function priced(card: RateCard, lines: LineInput[], markets: string[], weekCount: number): Quote {
+/** The quote for a set of fields as of today, against what other campaigns already plan. Unknown placements or markets: 422. */
+async function quoteFor(db: Db, card: RateCard, input: QuoteInput, today: string, exceptCampaignId?: string): Promise<Quote> {
+  const { startsOn, endsOn } = input;
+  const flight = startsOn && endsOn && startsOn <= endsOn;
+  const others = flight && input.lines.length > 0 && input.markets.length > 0
+    ? await plannedCells(db, { from: startsOn, to: endsOn, placementIds: input.lines.map((l) => l.placementId), markets: input.markets, exceptCampaignId })
+    : [];
   try {
-    return quote(card, lines, markets, weekCount);
+    return quote(card, input, today, others);
   } catch (error) {
     if (error instanceof QuoteInputError) throw new ValidationError(error.message);
     throw error;
   }
 }
 
-const needsOf = (q: Quote): Need[] => q.rows.map((r) => ({ placementId: r.placementId, market: r.market, units: r.slots }));
-const capacityOf = (card: RateCard) => new Map(card.placements.map((p) => [p.id, p.capacity]));
-
-export function quoteView(q: Quote, weeks: WeekAvailability[]) {
-  return {
-    rows: q.rows,
-    grossCents: q.grossCents,
-    discountCents: q.discountCents,
-    totalCents: q.totalCents,
-    impressions: q.impressions,
-    people: q.people,
-    hours: q.hours,
-    promiseImpressions: q.promiseImpressions,
-    cpmCents: q.cpmCents,
-    weeks,
-  };
-}
-
-async function quoteWithCalendar(db: Db, card: RateCard, input: { lines: LineInput[]; markets: string[]; weeks: string[] }, today: string) {
-  const q = priced(card, input.lines, input.markets, new Set(input.weeks).size);
-  const sold = await soldUnits(db, upcomingWeeks(today));
-  const weeks = availability({ today, needs: needsOf(q), markets: [...new Set(input.markets)], sold, capacity: capacityOf(card) });
-  return { q, weeks };
-}
-
-// ── the campaigns service ──────────────────────────────────────────────────
-type Fields = { lines: LineInput[]; markets: string[]; weeks: string[] };
-
-function span(weeks: string[]): { startsOn: string | null; endsOn: string | null } {
-  if (weeks.length === 0) return { startsOn: null, endsOn: null };
-  const sorted = [...weeks].sort();
-  return { startsOn: sorted[0], endsOn: addDays(sorted[sorted.length - 1], 6) };
-}
-
-/** Price and estimate a draft is saved with. Final numbers are computed again, under locks, when it is submitted. */
-function draftNumbers(card: RateCard, f: Fields) {
-  const q = priced(card, f.lines, f.markets, f.weeks.length);
-  return { priceCents: q.totalCents, promise: q.promiseImpressions, estimate: estimateJson(q) };
-}
-
+/** What a campaign is saved with: the numbers its builder showed. They are worked out again, under locks, when it is sent. */
 function estimateJson(q: Quote): Json {
   return {
-    impressions: q.impressions, people: q.people, hours: q.hours, estimatedImpressions: q.estimatedImpressions,
-    grossCents: q.grossCents, discountCents: q.discountCents, cpmCents: q.cpmCents,
+    impressions: q.impressions, people: q.people, plannedImpressions: q.impressions.high, expectedSpendCents: q.expectedSpendCents,
+    blendedCpmCents: q.blendedCpmCents, limited: q.limited, maxUsefulBudgetCents: q.maxUsefulBudgetCents, days: q.days,
   } as unknown as Json;
 }
 
+// ── the campaigns service ──────────────────────────────────────────────────
 async function assertCreativeOwned(db: Db, advertiserId: string, creativeId: string | null): Promise<void> {
   if (!creativeId) return;
   const [row] = await db`SELECT 1 FROM ads.creatives WHERE id = ${creativeId} AND advertiser_id = ${advertiserId}`;
@@ -206,7 +237,7 @@ async function assertCreativeOwned(db: Db, advertiserId: string, creativeId: str
 async function replaceLines(tx: Db, campaignId: string, lines: LineInput[]): Promise<void> {
   await tx`DELETE FROM ads.campaign_lines WHERE campaign_id = ${campaignId}`;
   for (const line of lines) {
-    await tx`INSERT INTO ads.campaign_lines (campaign_id, placement_id, slots) VALUES (${campaignId}, ${line.placementId}, ${line.slots})`;
+    await tx`INSERT INTO ads.campaign_lines (campaign_id, placement_id) VALUES (${campaignId}, ${line.placementId})`;
   }
 }
 
@@ -219,35 +250,61 @@ async function lockCampaign(tx: Db, campaignId: string): Promise<CampaignRow> {
 async function detail(db: Db, campaign: CampaignRow) {
   const lines = await linesOf(db, [campaign.id]);
   const creative = await creativeOf(db, campaign.creative_id);
-  return { campaign: campaignView(campaign), lines: lines.map(lineView), creative: creative ? creativeView(creative) : null, estimate: campaign.estimate ?? null };
+  const cells = await cellsOf(db, [campaign.id]);
+  return {
+    campaign: campaignView(campaign, cells), lines: lines.map(lineView), creative: creative ? creativeView(creative) : null,
+    estimate: campaign.estimate ?? null, cells: cells.map(cellView),
+  };
+}
+
+/**
+ * Close a campaign that was approved: charge what its cells delivered (each at its locked CPM, never more than its
+ * budget), credit first, and give the rest of the hold back in one `release` row. The caller holds the campaign and
+ * advertiser row locks and has checked that the campaign is still open, so this runs once per campaign.
+ */
+export async function settleInTx(
+  tx: Db,
+  campaign: { id: string; name: string; credit_cents: number; cash_cents: number },
+  advertiser: LockedAdvertiser,
+  status: 'done' | 'cancelled',
+  now: Date,
+  by: string | null,
+): Promise<{ spentCents: number; returnedCents: number }> {
+  const spend = (await cellsOf(tx, [campaign.id])).reduce((sum, cell) => sum + spendOf(cell), 0);
+  const closed = settleHold({ creditCents: campaign.credit_cents, cashCents: campaign.cash_cents }, spend);
+  await releaseHold(tx, advertiser, {
+    campaignId: campaign.id, cashCents: closed.cashBackCents, creditCents: closed.creditBackCents,
+    note: `Unspent budget returned: ${campaign.name}`, createdBy: by,
+  }, adsToday(now));
+  await tx`
+    UPDATE ads.campaigns SET status = ${status}, spent_cents = ${closed.spentCents}, settled_at = ${now}, paused_at = NULL, updated_at = now()
+     WHERE id = ${campaign.id}`;
+  return { spentCents: closed.spentCents, returnedCents: closed.cashBackCents + closed.creditBackCents };
 }
 
 const MAX_OPEN_DRAFTS = 200;
-/** A report lists at most this many days (a campaign is 8 weeks at most) and this many keys per breakdown. */
+/** A report lists at most this many days and this many keys per breakdown. */
 const REPORT_DAYS = 120;
 const REPORT_KEYS = 25;
 
 export const adsCampaigns = {
-  async quote(userId: string, advertiserId: string, body: QuoteBody) {
+  async quote(userId: string, advertiserId: string, body: QuoteBody, now: Date = new Date()) {
     await requireMember(sql, userId, advertiserId);
     refreshInventorySoon();
-    const card = await getRateCard();
-    const { q, weeks } = await quoteWithCalendar(sql, card, body, adsToday());
-    return quoteView(q, weeks);
+    return quoteFor(sql, await getRateCard(), body, adsToday(now));
   },
 
   async list(userId: string, advertiserId: string) {
     await requireMember(sql, userId, advertiserId);
-    const rows = await sql<Array<CampaignRow & { delivered: number }>>`
-      SELECT ${campaignColumns(sql)},
-             coalesce((SELECT sum(d.impressions) FROM ads.delivery d WHERE d.campaign_id = c.id), 0)::float8 AS delivered
-        FROM ads.campaigns c WHERE c.advertiser_id = ${advertiserId}
+    const rows = await sql<CampaignRow[]>`
+      SELECT ${campaignColumns(sql)} FROM ads.campaigns c WHERE c.advertiser_id = ${advertiserId}
        ORDER BY c.created_at DESC LIMIT 500`;
-    const lines = await linesOf(sql, rows.map((r) => r.id));
+    const ids = rows.map((r) => r.id);
+    const lines = await linesOf(sql, ids);
+    const cells = await cellsOf(sql, ids);
     return {
       campaigns: rows.map((r) => ({
-        ...campaignView(r),
-        deliveredImpressions: r.delivered,
+        ...campaignView(r, cells.filter((c) => c.campaign_id === r.id)),
         lines: lines.filter((l) => l.campaign_id === r.id).map(lineView),
       })),
     };
@@ -260,25 +317,23 @@ export const adsCampaigns = {
     return detail(sql, row);
   },
 
-  async create(userId: string, advertiserId: string, body: CreateCampaignBody) {
+  async create(userId: string, advertiserId: string, body: CreateCampaignBody, now: Date = new Date()) {
     const { advertiser } = await requireMember(sql, userId, advertiserId, 'campaigns');
     assertNotBlocked(advertiser);
     const card = await getRateCard();
-    const weeks = [...new Set(body.weeks)].sort();
     const markets = [...new Set(body.markets)];
-    const numbers = draftNumbers(card, { lines: body.lines, markets, weeks });
-    const { startsOn, endsOn } = span(weeks);
+    const q = await quoteFor(sql, card, { lines: body.lines, markets, startsOn: body.startsOn, endsOn: body.endsOn, budgetCents: body.budgetCents }, adsToday(now));
     return inTx(async (tx) => {
       await assertCreativeOwned(tx, advertiserId, body.creativeId);
       const [{ n }] = await tx<Array<{ n: number }>>`
         SELECT count(*)::int AS n FROM ads.campaigns WHERE advertiser_id = ${advertiserId} AND status = 'draft'`;
       if (n >= MAX_OPEN_DRAFTS) throw new ConflictError('Too many open drafts. Finish or cancel some first.');
       const [row] = await tx<CampaignRow[]>`
-        INSERT INTO ads.campaigns AS c (advertiser_id, name, goal, creative_id, card, markets, weeks, starts_on, ends_on,
-                                        price_cents, promise_impressions, estimate, created_by)
+        INSERT INTO ads.campaigns AS c (advertiser_id, name, goal, creative_id, card, markets, starts_on, ends_on,
+                                        price_cents, estimate, created_by)
         VALUES (${advertiserId}, ${body.name}, ${body.goal}, ${body.creativeId}, ${tx.json(body.card as unknown as Json)},
-                ${markets}::text[], ${weeks}::date[], ${startsOn}::date, ${endsOn}::date,
-                ${numbers.priceCents}, ${numbers.promise}, ${tx.json(numbers.estimate)}, ${userId})
+                ${markets}::text[], ${body.startsOn}::date, ${body.endsOn}::date,
+                ${q.budgetCents}, ${tx.json(estimateJson(q))}, ${userId})
         RETURNING ${campaignColumns(tx)}`;
       await replaceLines(tx, row.id, body.lines);
       return detail(tx, row);
@@ -286,7 +341,7 @@ export const adsCampaigns = {
   },
 
   /** Edit a draft. A rejected campaign ("changes needed") becomes a draft again when it is edited. */
-  async patch(userId: string, campaignId: string, body: PatchCampaignBody) {
+  async patch(userId: string, campaignId: string, body: PatchCampaignBody, now: Date = new Date()) {
     const { advertiser } = await requireCampaignMember(sql, userId, campaignId, 'campaigns');
     assertNotBlocked(advertiser);
     const card = await getRateCard();
@@ -296,21 +351,20 @@ export const adsCampaigns = {
         throw new ConflictError('Only a draft can be edited');
       }
       if (body.creativeId !== undefined) await assertCreativeOwned(tx, current.advertiser_id, body.creativeId);
-      const currentLines = (await linesOf(tx, [campaignId])).map((l) => ({ placementId: l.placement_id, slots: l.slots }));
-      const lines = body.lines ?? currentLines;
-      const weeks = body.weeks ? [...new Set(body.weeks)].sort() : current.weeks;
+      const lines = body.lines ?? (await linesOf(tx, [campaignId])).map((l) => ({ placementId: l.placement_id }));
       const markets = body.markets ? [...new Set(body.markets)] : current.markets;
-      const numbers = draftNumbers(card, { lines, markets, weeks });
-      const { startsOn, endsOn } = span(weeks);
+      const startsOn = body.startsOn !== undefined ? body.startsOn : current.starts_on;
+      const endsOn = body.endsOn !== undefined ? body.endsOn : current.ends_on;
+      const q = await quoteFor(tx, card, { lines, markets, startsOn, endsOn, budgetCents: body.budgetCents ?? current.price_cents }, adsToday(now), campaignId);
       const [row] = await tx<CampaignRow[]>`
         UPDATE ads.campaigns AS c SET
           name = ${body.name ?? current.name},
           goal = ${body.goal ?? current.goal},
           creative_id = ${body.creativeId !== undefined ? body.creativeId : current.creative_id},
           card = ${tx.json((body.card ?? current.card ?? {}) as unknown as Json)},
-          markets = ${markets}::text[], weeks = ${weeks}::date[], starts_on = ${startsOn}::date, ends_on = ${endsOn}::date,
-          price_cents = ${numbers.priceCents}, credit_cents = 0, cash_cents = 0,
-          promise_impressions = ${numbers.promise}, estimate = ${tx.json(numbers.estimate)},
+          markets = ${markets}::text[], starts_on = ${startsOn}::date, ends_on = ${endsOn}::date,
+          price_cents = ${q.budgetCents}, credit_cents = 0, cash_cents = 0, spent_cents = 0, settled_at = NULL,
+          estimate = ${tx.json(estimateJson(q))},
           status = 'draft', updated_at = now()
         WHERE c.id = ${campaignId}
         RETURNING ${campaignColumns(tx)}`;
@@ -320,8 +374,9 @@ export const adsCampaigns = {
   },
 
   /**
-   * Send a draft for review: hold the price (credit first, then cash) and book the weeks, or change nothing.
-   * 409 INSUFFICIENT_FUNDS {shortCents} · 409 WEEK_UNAVAILABLE · 409 PRICE_CHANGED {totalCents}.
+   * Send a draft for review: hold the whole budget (credit first, then cash) and write its cells, each with the CPM of
+   * this moment (a later change of the rate card never touches a campaign that was sent), or change nothing.
+   * 422 with a quote problem code (details.problems) · 409 INSUFFICIENT_FUNDS {shortCents} · 409 PRICE_CHANGED {totalCents}.
    */
   async submit(userId: string, campaignId: string, expectedTotalCents?: number, now: Date = new Date()) {
     await requireCampaignMember(sql, userId, campaignId, 'campaigns');
@@ -336,70 +391,53 @@ export const adsCampaigns = {
       const lines = await linesOf(tx, [campaignId]);
       if (lines.length === 0) throw new ValidationError('Choose at least one placement');
       if (campaign.markets.length === 0) throw new ValidationError('Choose at least one country');
-      if (campaign.weeks.length === 0) throw new ValidationError('Choose at least one week');
       const creative = await creativeOf(tx, campaign.creative_id);
       if (!creative || creative.advertiser_id !== campaign.advertiser_id) throw new ValidationError('Add a creative before sending the campaign');
-      const placements = lines.map((l) => card.placements.find((p) => p.id === l.placement_id));
-      if (placements.some((p) => p && (p.id === 'result' || p.id === 'home')) && !campaign.card?.headline?.trim()) {
+      if (lines.some((l) => l.placement_id === 'result' || l.placement_id === 'home') && !campaign.card?.headline?.trim()) {
         throw new ValidationError('Write a headline for the card');
       }
-      if (campaign.weeks.some((w) => !weekOpen(w, today))) {
-        throw new AppError('One of the chosen weeks can no longer be booked', 409, ErrorCode.ADS_WEEK_UNAVAILABLE, {
-          weeks: campaign.weeks.filter((w) => !weekOpen(w, today)), reason: 'TOO_SOON',
-        });
+      if (expectedTotalCents !== undefined && expectedTotalCents !== campaign.price_cents) {
+        throw new AppError('The budget of this campaign has changed since you last saw it', 409, ErrorCode.ADS_PRICE_CHANGED, { totalCents: campaign.price_cents });
       }
 
-      const q = priced(card, lines.map((l) => ({ placementId: l.placement_id, slots: l.slots })), campaign.markets, campaign.weeks.length);
-      if (expectedTotalCents !== undefined && expectedTotalCents !== q.totalCents) {
-        throw new AppError('The price has changed since you last saw it', 409, ErrorCode.ADS_PRICE_CHANGED, { totalCents: q.totalCents });
-      }
-
-      // One lock per placement × market × week, always in the same order, held to the end of the transaction.
-      const keys = campaign.weeks.flatMap((w) => q.rows.map((r) => `ads:${slotKey(r.placementId, r.market, w)}`));
+      // One lock per placement × market, always in the same order, held to the end of the transaction: two orders
+      // sent together each count the other's planned impressions.
+      const keys = lines.flatMap((l) => campaign.markets.map((m) => `ads:cell:${l.placement_id}:${m}`));
       await tx`
         SELECT pg_advisory_xact_lock(k.h)
           FROM (SELECT DISTINCT hashtextextended(key, 0) AS h FROM unnest(${keys}::text[]) AS key ORDER BY 1 OFFSET 0) k`;
-      const sold = await soldUnits(tx, campaign.weeks, campaignId);
-      const capacity = capacityOf(card);
-      for (const week of campaign.weeks) {
-        for (const row of q.rows) {
-          const free = (capacity.get(row.placementId) ?? 0) - (sold.get(slotKey(row.placementId, row.market, week)) ?? 0);
-          if (free < row.slots) {
-            throw new AppError('One of the chosen weeks has just sold out', 409, ErrorCode.ADS_WEEK_UNAVAILABLE, {
-              weekStart: week, market: row.market, placementId: row.placementId, free: Math.max(0, free), reason: 'SOLD_OUT',
-            });
-          }
-        }
+      const q = await quoteFor(tx, card, {
+        lines: lines.map((l) => ({ placementId: l.placement_id })), markets: campaign.markets,
+        startsOn: campaign.starts_on, endsOn: campaign.ends_on, budgetCents: campaign.price_cents,
+      }, today, campaignId);
+      if (q.problems.length > 0) {
+        throw new AppError(q.problems[0].message, 422, q.problems[0].code, { problems: q.problems });
       }
 
       // Credit past its end date is taken back first: it cannot pay for an order.
       await sweepExpiredCredit(tx, advertiser.id, today);
-      const pay = splitPayment(q.totalCents, await balanceOf(tx, advertiser.id));
+      const pay = splitPayment(q.budgetCents, await balanceOf(tx, advertiser.id));
       if (pay.shortCents > 0) {
-        throw new AppError('Your balance does not cover this order', 409, ErrorCode.ADS_INSUFFICIENT_FUNDS, { shortCents: pay.shortCents });
+        throw new AppError('Your balance does not cover this budget', 409, ErrorCode.ADS_INSUFFICIENT_FUNDS, { shortCents: pay.shortCents });
       }
 
       await tx`DELETE FROM ads.bookings WHERE campaign_id = ${campaignId}`;
       const lineIdOf = new Map(lines.map((l) => [l.placement_id, l.id]));
-      const bookings = bookingRows(q, campaign.weeks).map((b) => ({
-        campaign_id: campaignId, line_id: lineIdOf.get(b.placementId)!, placement_id: b.placementId,
-        market: b.market, week_start: b.weekStart, units: b.units, price_cents: b.priceCents,
+      const cells = q.rows.map((r) => ({
+        campaign_id: campaignId, line_id: lineIdOf.get(r.placementId)!, placement_id: r.placementId, market: r.market,
+        units: 1, price_cents: r.budgetCents, cpm_cents: r.cpmCents, planned_impressions: r.plannedImpressions,
       }));
-      for (let i = 0; i < bookings.length; i += 500) {
-        await tx`INSERT INTO ads.bookings ${tx(bookings.slice(i, i + 500), 'campaign_id', 'line_id', 'placement_id', 'market', 'week_start', 'units', 'price_cents')}`;
-      }
+      await tx`INSERT INTO ads.bookings ${tx(cells, 'campaign_id', 'line_id', 'placement_id', 'market', 'units', 'price_cents', 'cpm_cents', 'planned_impressions')}`;
       await writeLedger(tx, {
         advertiserId: advertiser.id, kind: 'hold', cashCents: -pay.cashCents, creditCents: -pay.creditCents,
-        campaignId, note: `Order: ${campaign.name}`, createdBy: userId,
+        campaignId, note: `Budget held: ${campaign.name}`, createdBy: userId,
       });
-      const { startsOn, endsOn } = span(campaign.weeks);
       const [row] = await tx<CampaignRow[]>`
         UPDATE ads.campaigns AS c SET
-          status = 'review', price_cents = ${q.totalCents}, credit_cents = ${pay.creditCents}, cash_cents = ${pay.cashCents},
-          promise_impressions = ${q.promiseImpressions}, estimate = ${tx.json(estimateJson(q))},
-          starts_on = ${startsOn}::date, ends_on = ${endsOn}::date,
+          status = 'review', price_cents = ${q.budgetCents}, credit_cents = ${pay.creditCents}, cash_cents = ${pay.cashCents},
+          spent_cents = 0, estimate = ${tx.json(estimateJson(q))},
           submitted_at = ${now}, review_note = NULL, reviewed_at = NULL, reviewed_by = NULL, settled_at = NULL,
-          brand = NULL, paused_at = NULL, paused_seconds = 0, updated_at = now()
+          brand = NULL, paused_at = NULL, updated_at = now()
         WHERE c.id = ${campaignId}
         RETURNING ${campaignColumns(tx)}`;
       await tx`UPDATE ads.creatives SET status = 'review', review_note = NULL WHERE id = ${creative.id} AND status IN ('draft', 'rejected')`;
@@ -407,14 +445,15 @@ export const adsCampaigns = {
     });
     adsEmails.staffNewOrder({
       id: campaignId, name: result.row.name, advertiserName: result.advertiserName,
-      priceCents: result.row.price_cents, submittedAt: result.row.submitted_at ?? now,
+      budgetCents: result.row.price_cents, submittedAt: result.row.submitted_at ?? now,
     });
     return result.view;
   },
 
   /**
-   * Cancel: the held money comes back exactly as it was taken and the weeks are freed. An order still waiting for
-   * review can be cancelled at any time (it was never shown); an approved one only before its first day.
+   * Cancel. Before it has run (still in review, or approved with its first day ahead) the whole hold comes back exactly
+   * as it was taken. Once it has started (running or paused) it is closed at once: what was delivered is charged and
+   * the unspent budget comes back.
    */
   async cancel(userId: string, campaignId: string, now: Date = new Date()) {
     await requireCampaignMember(sql, userId, campaignId, 'campaigns');
@@ -427,24 +466,25 @@ export const adsCampaigns = {
           UPDATE ads.campaigns AS c SET status = 'cancelled', updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
         return detail(tx, row);
       }
-      const approved = campaign.status === 'scheduled' || campaign.status === 'paused';
-      const notStarted = campaign.starts_on !== null && campaign.starts_on > today;
-      if (campaign.status !== 'review' && !(approved && notStarted)) {
-        throw new ConflictError('A campaign can only be cancelled before its first day');
-      }
+      if (campaign.status === 'done') throw new ConflictError('A finished campaign cannot be cancelled');
       const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+      const started = campaign.status !== 'review' && campaign.starts_on !== null && campaign.starts_on <= today;
+      if (started) {
+        await settleInTx(tx, campaign, advertiser, 'cancelled', now, userId);
+        return detail(tx, await lockCampaign(tx, campaignId));
+      }
       await releaseHold(tx, advertiser, {
         campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
         note: `Cancelled: ${campaign.name}`, createdBy: userId,
       }, today);
       await tx`DELETE FROM ads.bookings WHERE campaign_id = ${campaignId}`;
       const [row] = await tx<CampaignRow[]>`
-        UPDATE ads.campaigns AS c SET status = 'cancelled', updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
+        UPDATE ads.campaigns AS c SET status = 'cancelled', paused_at = NULL, updated_at = now() WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
       return detail(tx, row);
     });
   },
 
-  /** Pause: nothing is shown and the clock of paused time starts. The promise shrinks by the time spent paused. */
+  /** Pause: nothing is shown while it is paused. The last day does not move and nothing happens to the money. */
   async pause(userId: string, campaignId: string, now: Date = new Date()) {
     const { advertiser } = await requireCampaignMember(sql, userId, campaignId, 'campaigns');
     assertNotBlocked(advertiser);
@@ -467,10 +507,8 @@ export const adsCampaigns = {
       if (campaign.status === 'scheduled' || campaign.status === 'running') return detail(tx, campaign);
       if (campaign.status !== 'paused') throw new ConflictError('Only a paused campaign can be resumed');
       const next: CampaignStatus = campaign.starts_on && campaign.starts_on <= today ? 'running' : 'scheduled';
-      // Only time inside the booked weeks counts: pausing before the first day costs nothing.
-      const paused = campaign.paused_seconds + (campaign.paused_at ? secondsInsideWeeks(campaign.weeks, campaign.paused_at, now) : 0);
       const [row] = await tx<CampaignRow[]>`
-        UPDATE ads.campaigns AS c SET status = ${next}, paused_at = NULL, paused_seconds = ${Math.min(paused, 2_000_000_000)}, updated_at = now()
+        UPDATE ads.campaigns AS c SET status = ${next}, paused_at = NULL, updated_at = now()
          WHERE c.id = ${campaignId} RETURNING ${campaignColumns(tx)}`;
       return detail(tx, row);
     });
@@ -480,45 +518,76 @@ export const adsCampaigns = {
     await requireCampaignMember(sql, userId, campaignId);
     const [campaign] = await sql<CampaignRow[]>`SELECT ${campaignColumns(sql)} FROM ads.campaigns c WHERE c.id = ${campaignId}`;
     if (!campaign) throw new NotFoundError('Campaign not found');
-    const daily = await sql<Array<{ day: string; impressions: number; shows: number; seconds: number; clicks: number; codes: number }>>`
-      SELECT day::text AS day, sum(impressions)::float8 AS impressions, sum(shows)::float8 AS shows,
-             sum(seconds_in_view)::float8 AS seconds, sum(clicks)::float8 AS clicks, sum(code_copies)::float8 AS codes
-        FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY day ORDER BY day DESC LIMIT ${REPORT_DAYS}`;
+    // A day's spend is its impressions at each cell's CPM, before the cell budgets cap it.
+    const daily = await sql<Array<{ day: string; impressions: number; shows: number; seconds: number; clicks: number; codes: number; spend: number }>>`
+      SELECT d.day::text AS day, sum(d.impressions)::float8 AS impressions, sum(d.shows)::float8 AS shows,
+             sum(d.seconds_in_view)::float8 AS seconds, sum(d.clicks)::float8 AS clicks, sum(d.code_copies)::float8 AS codes,
+             coalesce(sum(d.impressions::numeric * b.cpm_cents) / 1000, 0)::float8 AS spend
+        FROM ads.delivery d LEFT JOIN ads.bookings b ON b.line_id = d.line_id AND b.market = d.market
+       WHERE d.campaign_id = ${campaignId} GROUP BY d.day ORDER BY d.day DESC LIMIT ${REPORT_DAYS}`;
     daily.reverse();
-    const by = async (column: 'game' | 'device' | 'market' | 'placement_id') => {
+    const by = async (column: 'game' | 'device') => {
       const rows = await sql<Array<{ key: string; impressions: number }>>`
         SELECT ${sql(column)} AS key, sum(impressions)::float8 AS impressions
           FROM ads.delivery WHERE campaign_id = ${campaignId} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${REPORT_KEYS}`;
       return rows.map((r) => ({ key: r.key, impressions: r.impressions }));
     };
+    const cells = await cellsOf(sql, [campaignId]);
+    /** A breakdown by one side of the cells. `cpmCents` is the locked CPM, averaged by cell budget when a row has several cells. */
+    const byCell = (pick: (c: CellRow) => string) => {
+      const groups = new Map<string, { impressions: number; spentCents: number; budget: number; weighted: number; cpm: number; n: number }>();
+      for (const c of cells) {
+        const g = groups.get(pick(c)) ?? { impressions: 0, spentCents: 0, budget: 0, weighted: 0, cpm: 0, n: 0 };
+        g.impressions += c.impressions;
+        g.spentCents += spendOf(c);
+        g.budget += c.price_cents;
+        g.weighted += c.price_cents * c.cpm_cents;
+        g.cpm += c.cpm_cents;
+        g.n += 1;
+        groups.set(pick(c), g);
+      }
+      return [...groups.entries()]
+        .map(([key, g]) => ({ key, impressions: g.impressions, spentCents: g.spentCents, cpmCents: Math.round(g.budget > 0 ? g.weighted / g.budget : g.cpm / g.n) }))
+        .sort((a, b) => b.impressions - a.impressions || a.key.localeCompare(b.key))
+        .slice(0, REPORT_KEYS);
+    };
     const [{ people }] = await sql<Array<{ people: number }>>`SELECT count(*)::int AS people FROM ads.viewers WHERE campaign_id = ${campaignId}`;
     const today = adsToday(now);
+    const view = campaignView(campaign, cells);
     const daysTotal = campaign.starts_on && campaign.ends_on ? daysBetween(campaign.starts_on, campaign.ends_on) + 1 : 0;
-    const started = ['running', 'paused', 'done'].includes(campaign.status) && campaign.starts_on !== null && campaign.starts_on <= today;
+    const approved = ['running', 'paused', 'done'].includes(campaign.status) || (campaign.status === 'cancelled' && campaign.settled_at !== null);
+    const started = approved && campaign.starts_on !== null && campaign.starts_on <= today;
     const daysElapsed = started ? Math.min(daysTotal, daysBetween(campaign.starts_on!, today) + 1) : 0;
+    const flightStart = campaign.starts_on ? Date.parse(`${campaign.starts_on}T00:00:00Z`) : 0;
+    const flightMs = campaign.starts_on && campaign.ends_on ? endOfDay(campaign.ends_on) - flightStart : 0;
     const sum = (pick: (r: (typeof daily)[number]) => number) => daily.reduce((a, r) => a + pick(r), 0);
-    // Time the advertiser kept it paused (a pause still open counts up to now), and the promise for the time left:
-    // the figure settlement holds the campaign to, so the report and the shortfall credit say the same thing.
-    const pausedSeconds = campaign.paused_seconds + (campaign.paused_at ? secondsInsideWeeks(campaign.weeks, campaign.paused_at, now) : 0);
+    const impressions = sum((r) => r.impressions);
     return {
       totals: {
         people,
-        impressions: sum((r) => r.impressions),
+        impressions,
         shows: sum((r) => r.shows),
         secondsInView: sum((r) => r.seconds),
         clicks: sum((r) => r.clicks),
         codeCopies: sum((r) => r.codes),
       },
-      promiseImpressions: campaign.promise_impressions,
-      pausedSeconds,
-      promiseDueImpressions: Math.round(campaign.promise_impressions * activeShare(campaign.weeks, pausedSeconds)),
+      budgetCents: view.budgetCents,
+      spentCents: view.spentCents,
+      remainingCents: Math.max(0, view.budgetCents - view.spentCents),
+      effectiveCpmCents: impressions > 0 ? Math.round((view.spentCents * 1000) / impressions) : 0,
+      plannedImpressions: view.plannedImpressions,
+      pace: paceOf({
+        plannedImpressions: view.plannedImpressions, delivered: impressions,
+        elapsedShare: flightMs > 0 ? (now.getTime() - flightStart) / flightMs : 0,
+        started, finished: campaign.status === 'done' || (campaign.status === 'cancelled' && campaign.settled_at !== null),
+      }),
       daysElapsed,
       daysTotal,
-      daily: daily.map((r) => ({ day: r.day, impressions: r.impressions, shows: r.shows, secondsInView: r.seconds, clicks: r.clicks })),
+      daily: daily.map((r) => ({ day: r.day, impressions: r.impressions, shows: r.shows, secondsInView: r.seconds, clicks: r.clicks, spendCents: Math.round(r.spend) })),
       byGame: await by('game'),
       byDevice: await by('device'),
-      byMarket: await by('market'),
-      byPlacement: await by('placement_id'),
+      byMarket: byCell((c) => c.market),
+      byPlacement: byCell((c) => c.placement_id),
     };
   },
 
@@ -529,19 +598,30 @@ export const adsCampaigns = {
       SELECT ${campaignColumns(sql)}, a.name AS advertiser_name, a.status AS advertiser_status
         FROM ads.campaigns c JOIN ads.advertisers a ON a.id = c.advertiser_id
        WHERE c.status = 'review' ORDER BY c.submitted_at NULLS LAST, c.created_at LIMIT 200`;
-    const lines = await linesOf(sql, rows.map((r) => r.id));
+    const ids = rows.map((r) => r.id);
+    const lines = await linesOf(sql, ids);
+    const cells = await cellsOf(sql, ids);
     const creativeIds = [...new Set(rows.map((r) => r.creative_id).filter((id): id is string => !!id))];
     const creatives = creativeIds.length === 0 ? [] : await sql<CreativeRow[]>`
       SELECT id, advertiser_id, name, spec, image_path, status, review_note, created_at FROM ads.creatives WHERE id = ANY(${creativeIds}::uuid[])`;
     return {
       campaigns: rows.map((r) => {
         const creative = creatives.find((c) => c.id === r.creative_id);
+        const own = cells.filter((c) => c.campaign_id === r.id);
+        const view = campaignView(r, own);
         return {
-          campaign: campaignView(r),
+          campaign: view,
           advertiser: { id: r.advertiser_id, name: r.advertiser_name, status: r.advertiser_status },
           lines: lines.filter((l) => l.campaign_id === r.id).map(lineView),
           creative: creative ? creativeView(creative) : null,
-          priceCents: r.price_cents,
+          budgetCents: view.budgetCents,
+          startsOn: view.startsOn,
+          endsOn: view.endsOn,
+          plannedImpressions: view.plannedImpressions,
+          blendedCpmCents: view.blendedCpmCents,
+          /** Less than 90% of the budget is expected to be spent: most of the rest will go back. */
+          limited: cellTotals(own).expectedSpend < 0.9 * r.price_cents,
+          cells: own.map(cellView),
         };
       }),
     };
@@ -580,7 +660,7 @@ export const adsCampaigns = {
   },
 
   /**
-   * Turn an order down: one `release` row gives back exactly the held cash and credit, the weeks are freed.
+   * Turn an order down: one `release` row gives back exactly the held cash and credit, and its cells are dropped.
    * Works for a campaign in review, and for a scheduled one that has not started (staff changing their mind).
    */
   async reject(staffId: string, campaignId: string, reason: string, now: Date = new Date()) {
@@ -612,7 +692,7 @@ export const adsCampaigns = {
 };
 
 /**
- * An order nobody reviewed before its first day: it cannot run as booked, so it is cancelled and the held money goes
+ * An order nobody reviewed before its first day: it cannot run as planned, so it is cancelled and the held money goes
  * back, instead of sitting locked until someone notices. Returns false when it was reviewed or cancelled meanwhile.
  */
 export async function releaseUnreviewed(campaignId: string, now: Date = new Date()): Promise<boolean> {
@@ -633,14 +713,25 @@ export async function releaseUnreviewed(campaignId: string, now: Date = new Date
   if (!released) return false;
   adsEmails.campaignNotReviewed({
     id: campaignId, advertiserId: released.campaign.advertiser_id, name: released.campaign.name,
-    advertiserName: released.advertiserName, priceCents: released.campaign.price_cents,
+    advertiserName: released.advertiserName, budgetCents: released.campaign.price_cents,
   });
   return true;
 }
 
-/** CSV of a report's daily rows. */
-export function reportCsv(daily: Array<{ day: string; impressions: number; shows: number; secondsInView: number; clicks: number }>): string {
-  const lines = ['day,viewable_impressions,shows,seconds_in_view,clicks'];
-  for (const r of daily) lines.push([r.day, r.impressions, r.shows, r.secondsInView, r.clicks].join(','));
+const usd = (cents: number) => (cents / 100).toFixed(2);
+
+/**
+ * CSV of a report: one row per day, then a total row. A day's `spend_usd` is its impressions at the cell CPMs before
+ * the budget caps them; the total row is what was really spent.
+ */
+export function reportCsv(report: {
+  totals: { impressions: number; shows: number; secondsInView: number; clicks: number };
+  spentCents: number;
+  daily: Array<{ day: string; impressions: number; shows: number; secondsInView: number; clicks: number; spendCents: number }>;
+}): string {
+  const lines = ['day,viewable_impressions,shows,seconds_in_view,clicks,spend_usd'];
+  for (const r of report.daily) lines.push([r.day, r.impressions, r.shows, r.secondsInView, r.clicks, usd(r.spendCents)].join(','));
+  const t = report.totals;
+  lines.push(['total', t.impressions, t.shows, t.secondsInView, t.clicks, usd(report.spentCents)].join(','));
   return `${lines.join('\n')}\n`;
 }

@@ -3,26 +3,24 @@
  *
  *   review → cancelled     when its first day arrives unreviewed: the held money goes back, both sides are told
  *   scheduled → running    on the first day
- *   running/paused → done  the day after the last day; a campaign under its promise gets a shortfall credit. The
- *                          promise and the price at stake both shrink by the share of the booked time the advertiser
- *                          kept it paused, so pausing is never a way to get the price back.
+ *   running/paused → done  the day after the last day: what was delivered is charged (impressions × the locked CPM,
+ *                          never more than a cell's budget) and the unspent budget goes back in one `release` row
+ *   running/paused         `spent_cents` is brought up to date on every pass
  *   credit past its end date is taken back with one `credit_expiry` row
  *   top-ups nobody paid are closed: bank after 30 days, card after 2
  *   impression keys older than two months are dropped (they only matter within a game session)
  *
  * Runs on every replica, like the partner janitor, with no leader: each step is its own short transaction that locks
  * the row (campaign, then advertiser), re-reads it and acts only on what it finds, so a second run, or another
- * replica's run at the same moment, finds nothing left to do. The ledger's "one shortfall per campaign" index is the
- * last line of defence.
+ * replica's run at the same moment, finds nothing left to do.
  */
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { adsSettlementEnabled } from './ads.config.js';
-import { grantCredit, lockAdvertiser, sweepExpiredCredit } from './ads.money.js';
-import { releaseUnreviewed } from './ads.campaigns.js';
-import { shortfallCreditCents } from './ads.pricing.js';
-import { inTx, loadRateCard, refreshInventorySoon } from './ads.rate-card.js';
-import { activeShare, addDays, adsToday, secondsInsideWeeks } from './ads.weeks.js';
+import { lockAdvertiser, sweepExpiredCredit } from './ads.money.js';
+import { releaseUnreviewed, settleInTx } from './ads.campaigns.js';
+import { inTx, refreshInventorySoon } from './ads.rate-card.js';
+import { addDays, adsToday } from './ads.weeks.js';
 
 const INTERVAL_MS = 15 * 60_000;
 const FIRST_RUN_MS = 45_000;
@@ -34,7 +32,12 @@ export const STALE_BANK_TOPUP_DAYS = 30;
 export const STALE_CARD_TOPUP_DAYS = 2;
 
 export interface SettlementResult {
-  unreviewed: number; started: number; finished: number; shortfallCredits: number; creditExpiries: number; topupsClosed: number; keysDropped: number;
+  unreviewed: number; started: number; finished: number;
+  /** Finished campaigns that had unspent budget to give back. */
+  budgetReturns: number;
+  /** Open campaigns whose `spent_cents` moved. */
+  spendRefreshed: number;
+  creditExpiries: number; topupsClosed: number; keysDropped: number;
 }
 
 async function startDue(today: string): Promise<number> {
@@ -44,39 +47,43 @@ async function startDue(today: string): Promise<number> {
   return rows.length;
 }
 
-/** Close one campaign. Returns null when another run already did, else whether a shortfall credit was written. */
-async function finishOne(campaignId: string, today: string, now: Date): Promise<{ credited: boolean } | null> {
+/** Close one campaign. Returns null when another run already did, else whether unspent budget went back. */
+async function finishOne(campaignId: string, today: string, now: Date): Promise<{ returned: boolean } | null> {
   return inTx(async (tx) => {
-    const [campaign] = await tx<Array<{
-      id: string; advertiser_id: string; name: string; status: string; price_cents: number; promise_impressions: number;
-      weeks: string[]; paused_at: Date | null; paused_seconds: number;
-    }>>`
-      SELECT id, advertiser_id, name, status, price_cents, promise_impressions, weeks::text[] AS weeks, paused_at, paused_seconds
+    const [campaign] = await tx<Array<{ id: string; advertiser_id: string; name: string; credit_cents: number; cash_cents: number }>>`
+      SELECT id, advertiser_id, name, credit_cents, cash_cents
         FROM ads.campaigns
        WHERE id = ${campaignId} AND status IN ('running', 'paused') AND ends_on < ${today}::date
          FOR UPDATE`;
     if (!campaign) return null;
-    await lockAdvertiser(tx, campaign.advertiser_id);
-    const [{ delivered }] = await tx<Array<{ delivered: number }>>`
-      SELECT coalesce(sum(impressions), 0)::float8 AS delivered FROM ads.delivery WHERE campaign_id = ${campaignId}`;
-    // Time the advertiser kept it paused is theirs, not ours: a pause still open runs to the end of the flight.
-    const paused = campaign.paused_seconds + (campaign.paused_at ? secondsInsideWeeks(campaign.weeks, campaign.paused_at, now) : 0);
-    const share = activeShare(campaign.weeks, paused);
-    const owed = shortfallCreditCents(campaign.price_cents, campaign.promise_impressions, delivered, share);
-    let credited = false;
-    if (owed > 0) {
-      const card = await loadRateCard(tx);
-      const due = Math.round(campaign.promise_impressions * share);
-      credited = await grantCredit(tx, {
-        advertiserId: campaign.advertiser_id, kind: 'shortfall_credit', amountCents: owed, campaignId,
-        note: `Shortfall: ${campaign.name} (${delivered.toLocaleString('en-US')} of ${due.toLocaleString('en-US')} viewable impressions)`,
-      }, today, card.settings.credits.validDays);
-    }
-    await tx`
-      UPDATE ads.campaigns SET status = 'done', settled_at = ${now}, paused_at = NULL, paused_seconds = ${Math.min(paused, 2_000_000_000)}, updated_at = now()
-       WHERE id = ${campaignId}`;
-    return { credited };
+    const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+    const closed = await settleInTx(tx, campaign, advertiser, 'done', now, null);
+    return { returned: closed.returnedCents > 0 };
   });
+}
+
+/**
+ * Bring `spent_cents` of the campaigns that are open up to date: delivered impressions at each cell's locked CPM,
+ * capped by the cell's budget. One statement; a campaign closed meanwhile is left alone (its row no longer matches).
+ */
+async function refreshSpend(): Promise<number> {
+  const rows = await sql`
+    UPDATE ads.campaigns c SET spent_cents = s.spent
+      FROM (
+        SELECT b.campaign_id,
+               sum(CASE WHEN b.cpm_cents > 0
+                        THEN least(b.price_cents::numeric, floor(coalesce(d.impressions, 0) * b.cpm_cents / 1000))
+                        ELSE 0 END)::int AS spent
+          FROM ads.bookings b
+          JOIN ads.campaigns o ON o.id = b.campaign_id AND o.status IN ('running', 'paused')
+          LEFT JOIN LATERAL (
+            SELECT sum(x.impressions)::numeric AS impressions FROM ads.delivery x WHERE x.line_id = b.line_id AND x.market = b.market
+          ) d ON true
+         GROUP BY b.campaign_id
+      ) s
+     WHERE c.id = s.campaign_id AND c.status IN ('running', 'paused') AND c.settled_at IS NULL AND c.spent_cents <> s.spent
+    RETURNING c.id`;
+  return rows.length;
 }
 
 async function expireOne(advertiserId: string, today: string): Promise<boolean> {
@@ -89,7 +96,7 @@ async function expireOne(advertiserId: string, today: string): Promise<boolean> 
 /** One pass. Safe to run at any time, any number of times, from any number of replicas. */
 export async function runAdsSettlement(now: Date = new Date()): Promise<SettlementResult> {
   const today = adsToday(now);
-  const result: SettlementResult = { unreviewed: 0, started: 0, finished: 0, shortfallCredits: 0, creditExpiries: 0, topupsClosed: 0, keysDropped: 0 };
+  const result: SettlementResult = { unreviewed: 0, started: 0, finished: 0, budgetReturns: 0, spendRefreshed: 0, creditExpiries: 0, topupsClosed: 0, keysDropped: 0 };
 
   // An order nobody reviewed by its first day is cancelled and its money returned, not left locked.
   const unreviewed = await sql<Array<{ id: string }>>`
@@ -115,11 +122,16 @@ export async function runAdsSettlement(now: Date = new Date()): Promise<Settleme
       const done = await finishOne(id, today, now);
       if (done) {
         result.finished += 1;
-        if (done.credited) result.shortfallCredits += 1;
+        if (done.returned) result.budgetReturns += 1;
       }
     } catch (error) {
       logger.error({ err: error, campaignId: id }, 'Ads settlement: campaign could not be closed');
     }
+  }
+  try {
+    result.spendRefreshed = await refreshSpend();
+  } catch (error) {
+    logger.error({ err: error }, 'Ads settlement: spend could not be refreshed');
   }
   for (const id of work.advertisers) {
     try {
@@ -160,7 +172,7 @@ export function startAdsSettlementWorker(): void {
       .catch((error: unknown) => {
         // Deployed before its migration ran: nothing to settle yet, and nothing to shout about.
         const code = (error as { code?: unknown } | null)?.code;
-        if (code === '42P01' || code === '3F000') logger.warn('Ads settlement skipped: the ads schema is not there yet');
+        if (code === '42P01' || code === '3F000' || code === '42703') logger.warn('Ads settlement skipped: the ads schema is not there yet');
         else logger.error({ err: error }, 'Ads settlement failed');
       })
       .finally(() => { inFlight = null; });

@@ -9,7 +9,7 @@ import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
 } from './harness.days.minuto.js';
-import { DAY_LOCALES, sendBack, type DayLocale } from './harness.days.languages.js';
+import { allText, chipKey, chipTexts, sendBack, type ChipTexts, type DayLocale } from './harness.days.languages.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { dailyRunway } from './harness.runway.js';
 import { MINUTO_CONTENT_LOCK } from '../minuto/minuto.seed.js';
@@ -69,21 +69,6 @@ export interface LocalizedRound {
   accepted?: string[];
   facts: Array<Partial<AllText>>;
 }
-
-/** The profile chips ("I'm European.") as the stored days word them, by kind and icon. */
-export type ChipTexts = ReadonlyMap<string, AllText>;
-const chipKey = (kind: string, icon: string) => `${kind}:${icon}`;
-
-const allText = (value: unknown): AllText | null => {
-  const v = (value ?? {}) as Record<string, unknown>;
-  const out = {} as AllText;
-  for (const locale of DAY_LOCALES) {
-    const text = typeof v[locale] === 'string' ? (v[locale] as string).trim() : '';
-    if (!text) return null;
-    out[locale] = text;
-  }
-  return out;
-};
 
 /**
  * Pure: how many rounds of each difficulty to order, given the days missing and what is already on its way.
@@ -198,26 +183,6 @@ async function storing(game: DayGame, db: Db = sql, held = false): Promise<boole
     ? await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`
     : await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
   return row?.value === true;
-}
-
-
-/** The wording of every profile chip, taken from the stored days: the most used text per kind and icon. */
-async function chipTexts(db: Db): Promise<ChipTexts> {
-  const rows = await db<Array<{ kind: string; icon: string; text: unknown }>>`
-    SELECT kind, icon, text FROM (
-      SELECT c->>'kind' AS kind, c->>'icon' AS icon, c->'text' AS text,
-             row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY count(*) DESC) AS rn
-        FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r, jsonb_array_elements(r->'clues') AS c
-       WHERE c->>'kind' <> 'fact' AND c->>'icon' IS NOT NULL
-         AND c->'text' ?& ${[...DAY_LOCALES]}::text[]
-       GROUP BY 1, 2, 3
-    ) q WHERE rn = 1`;
-  const out = new Map<string, AllText>();
-  for (const r of rows) {
-    const text = allText(r.text);
-    if (text) out.set(chipKey(r.kind, r.icon), text);
-  }
-  return out;
 }
 
 type Answer = { display: string[]; accepted: string[] };

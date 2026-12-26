@@ -7,13 +7,14 @@
  *
  * The next step is: order the missing translations as normal HQ jobs (the Localizer writes, the Locale Checker reads),
  * or, for a day whose rounds are all back, put the texts in. Only the missing languages are added. Days up to and with
- * tomorrow (Georgia) are never touched, nor a day somebody has played. At most --days days per run (default 20).
+ * tomorrow (Georgia) are never touched, nor a day somebody has played. At most --days days per run (default 20); a day
+ * that cannot be filled is named with the reason and takes nobody's place.
  * Prints days, languages and counts, never a text.
  */
 import 'dotenv/config';
 import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
 import postgres from 'postgres';
-import { daysWithGaps, fillStates, firstOpenDay, LANGUAGE_GAMES, orderFills, putDay, type StoredDay } from '../src/modules/harness/harness.days.languages.js';
+import { daysWithGaps, fillStates, firstOpenDay, isStuck, LANGUAGE_GAMES, orderFills, putDay, type StoredDay } from '../src/modules/harness/harness.days.languages.js';
 import { resolvePistasSeedTarget as resolveSeedTarget, SEED_TARGETS, type PistasSeedTarget as SeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 interface Journal { target: string; at: string; days: Array<{ before: StoredDay; version: number }> }
@@ -62,14 +63,14 @@ async function main(): Promise<void> {
       return;
     }
     const all = await daysWithGaps(sql as never, from);
-    const states = await fillStates(sql as never, all.slice(0, args.days));
+    const states = await fillStates(sql as never, all, args.days);
     for (const s of states) {
-      const where = s.parts ? 'all translated, to put in' : [s.toOrder.length ? `${s.toOrder.length} rounds to order` : '', s.waiting ? `${s.waiting} rounds being translated` : ''].filter(Boolean).join(', ');
+      const where = isStuck(s) ? 'CANNOT BE FILLED' : s.parts ? 'all translated, to put in' : [s.toOrder.length ? `${s.toOrder.length} rounds to order` : '', s.waiting ? `${s.waiting} rounds being translated` : ''].filter(Boolean).join(', ');
       console.log(`  ${s.day.game.padEnd(7)} ${s.day.day}  lacks ${s.missing.join(', ')}: ${[where, ...s.problems].filter(Boolean).join('; ')}`);
     }
     const ready = states.filter((s) => s.parts);
     const toOrder = states.reduce((n, s) => n + s.toOrder.length, 0);
-    console.log(`[days] ${all.length} days with a gap; ${toOrder} rounds to order, ${ready.length} days to put in${args.write ? '' : ' (dry run: nothing written; add --write)'}`);
+    console.log(`[days] ${all.length} days with a gap; ${toOrder} rounds to order, ${ready.length} days to put in, ${states.filter(isStuck).length} cannot be filled${args.write ? '' : ' (dry run: nothing written; add --write)'}`);
     if (!args.write) return;
     if (ready.length) {
       if (!args.journal) throw new Error('--journal <new file.json> is needed to put days in');

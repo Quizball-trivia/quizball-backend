@@ -164,6 +164,39 @@ describe.skipIf(!url)('languages of the daily games, from the database', { timeo
     expect((await lang.daysWithGaps(db.sql as never, DAY)).map((d) => d.game)).toEqual(['ultimo', 'minuto']);
   });
 
+  it('a profile chip without a language gets it from the other stored days, and does not hide its round', async () => {
+    const ids = await store();
+    const pistas = async () => (await lang.daysWithGaps(db.sql as never, DAY)).filter((d) => d.game === 'pistas');
+    await db.sql`UPDATE pistas_days SET rounds = rounds #- '{0,clues,0,text,ar}'`;
+    let [state] = await lang.fillStates(db.sql as never, await pistas());
+    expect([state!.toOrder.length, state!.problems]).toEqual([10, []]);
+    for (const { id, whole } of ids) await answered(id, whole);
+    [state] = await lang.fillStates(db.sql as never, await pistas());
+    await db.sql.begin((tx) => lang.putDay(tx as never, { ...state!.day, parts: state!.parts! }, state!.day.contentVersion));
+    expect(await pistas()).toEqual([]);
+
+    // Only the chip: nothing is ordered, the day can be put in at once.
+    await db.sql`UPDATE pistas_days SET rounds = rounds #- '{0,clues,0,text,ar}'`;
+    await db.sql`DELETE FROM harness.jobs`;
+    [state] = await lang.fillStates(db.sql as never, await pistas());
+    expect([state!.toOrder, state!.problems, state!.parts![0]!.clues[0].text.ar]).toEqual([[], [], 'I am UEFA. ar']);
+    // No stored day has it: told by name.
+    for (let i = 0; i < 10; i++) await db.sql`UPDATE pistas_days SET rounds = rounds #- ${[String(i), 'clues', '0', 'text', 'ar']}::text[]`;
+    [state] = await lang.fillStates(db.sql as never, await pistas());
+    expect(state!.problems).toContain('part 1: no stored day has its profile chip confed:UEFA in every language');
+    expect([lang.isStuck(state!), state!.toOrder]).toEqual([true, []]);
+  });
+
+  it('days that cannot be filled are told and take no place from the days after them', async () => {
+    const ids = await store();
+    const days = await lang.daysWithGaps(db.sql as never, DAY);
+    expect((await lang.fillStates(db.sql as never, days, 1)).map((s) => s.day.game)).toEqual(['pistas']);
+    // The ten rounds of the first day have had their three tries.
+    for (const { id } of ids.slice(5, 15)) for (let i = 0; i < 3; i++) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, day_round_id, status, input) VALUES ('round_localize', 'localizer', ${id}, 'failed', '{"stored": true}')`;
+    const states = await lang.fillStates(db.sql as never, days, 1);
+    expect(states.map((s) => [s.day.game, lang.isStuck(s), s.toOrder.length, s.problems.length])).toEqual([['pistas', true, 0, 10], ['ultimo', false, 5, 0]]);
+  });
+
   it('a waiting round without a language is sent back, never stored; after three tries a person is told', async () => {
     const id = await round('ultimo', 900, listOf(9), 'ready');
     await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('days.ultimo.store', 'true', 't') ON CONFLICT (key) DO UPDATE SET value = 'true'`;

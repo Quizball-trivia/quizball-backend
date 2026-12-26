@@ -62,7 +62,7 @@ function schedule(): void {
 
 const toRecord = (r: GapRow) => ({
   game: r.game, mode: r.mode, board_key: r.board_key, context_fp: r.context_fp, verdict: r.verdict, norm: r.norm,
-  resolved_id: r.resolved_id, candidate_ids: r.candidate_ids, n: r.n,
+  resolved_id: r.resolved_id, candidate_ids: r.candidate_ids, n: r.n, days: r.days,
 });
 const boardOf = (r: { game: string; board_key: string }) => JSON.stringify([r.game, r.board_key]);
 const keyOf = (r: { game: string; board_key: string; context_fp: string; verdict: string; norm: string }) =>
@@ -113,18 +113,27 @@ async function writeChunk(rows: GapRow[]): Promise<number> {
       return true;
     });
     if (admitted.length === 0) return;
+    // Counted on its Georgian day too: a total and a last time cannot say how much of it came before midnight.
     await tx`
+      WITH t AS (
+        SELECT * FROM jsonb_to_recordset(${tx.json(admitted.map(toRecord) as never)})
+          AS t(game text, mode text, board_key text, context_fp text, verdict text, norm text, resolved_id text, candidate_ids jsonb, n int, days jsonb)
+      ), kept AS (
       INSERT INTO content_gaps AS g (game, mode, board_key, context_fp, verdict, norm, resolved_id, candidate_ids, count)
       SELECT t.game, t.mode, t.board_key, t.context_fp, t.verdict, t.norm, t.resolved_id,
              CASE WHEN t.candidate_ids IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(t.candidate_ids)) END, t.n
-      FROM jsonb_to_recordset(${tx.json(admitted.map(toRecord) as never)})
-        AS t(game text, mode text, board_key text, context_fp text, verdict text, norm text, resolved_id text, candidate_ids jsonb, n int)
+      FROM t
       ON CONFLICT (game, board_key, context_fp, verdict, norm) DO UPDATE SET
         count = g.count + EXCLUDED.count,
         last_seen = now(),
         updated_at = now(),
         resolved_id = COALESCE(EXCLUDED.resolved_id, g.resolved_id),
         candidate_ids = COALESCE(EXCLUDED.candidate_ids, g.candidate_ids)
+      RETURNING g.id, g.game, g.board_key, g.context_fp, g.verdict, g.norm
+      )
+      INSERT INTO content_gap_days AS d (gap_id, day, count)
+      SELECT kept.id, typed.key::date, typed.value::int FROM kept JOIN t USING (game, board_key, context_fp, verdict, norm), jsonb_each_text(t.days) AS typed
+      ON CONFLICT (gap_id, day) DO UPDATE SET count = d.count + EXCLUDED.count
     `;
     const samples = admitted.flatMap((r) => Object.entries(r.samples).flatMap(([locale, typings]) => typings.map((typed) => ({
       game: r.game, board_key: r.board_key, context_fp: r.context_fp, verdict: r.verdict, norm: r.norm, locale, typed,

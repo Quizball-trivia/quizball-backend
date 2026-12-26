@@ -53,7 +53,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     for (const job of jobs) {
       const step = job.kind.slice(5) as string;
       const said = say(step, job.input);
-      const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${step === 'read' ? 'blind-one' : `model-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
+      const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${step === 'read' ? 'gpt-blind' : `claude-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
       if (said !== null) {
         const [{ ok }] = await s()<[{ ok: boolean }]>`SELECT harness.goal_done(${job.id}, ${job.lease_token}, ${run!.id}, ${s().json({ ...right(step, job.input), ...said } as never)}) AS ok`;
         expect(ok).toBe(true);

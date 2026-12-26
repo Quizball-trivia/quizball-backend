@@ -107,12 +107,15 @@ export function goalInput(row: GoalRow, goal: Goal): J {
 }
 
 const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean).map((t) => t.slice(0, 400)).slice(0, most);
-const maker = (model: unknown) => str(model).split('-')[0];
+const MAKES = ['claude', 'gpt'];
+/** Whose model it is; null when nobody wrote it down or we do not know the name. */
+const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
+  const [drew, read] = [makeOf(obj(row.said.draw).model), makeOf(obj(row.said.read).model)];
   const more = [
-    ...(maker(obj(row.said.draw).model) === maker(obj(row.said.read).model) ? ['The second reader is of the same make as the one who drew it'] : []),
+    ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
     ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
     ...(str(row.said.doubt) ? [str(row.said.doubt)] : []),
   ];

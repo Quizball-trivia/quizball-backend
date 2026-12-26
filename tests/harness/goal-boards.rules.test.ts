@@ -108,6 +108,18 @@ describe('a goal that a second reader has read', () => {
   it('goes to a person at once when a new drawing would not help', () => {
     for (const [answer, known] of [[read(), null], [read({ followed: false, problem: 'Only in slow motion', goal_s: 9 }), [KNOWN]]] as const) expect(R.goalMoved(at(), goal(), answer, known)).toMatchObject({ state: 'waiting', said: { gate: { ok: false } } });
   });
+  it('is not let in when nobody knows whose model drew it or read it', () => {
+    for (const draw of [{}, { model: '' }, { model: 'someone-1' }]) expect(R.goalMoved(at({ draw }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
+    for (const model of [undefined, '', 'someone-1']) expect(R.goalMoved(at(), goal(), { ...READ, model }, [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
+  });
+  it('is not let in when another answer counts as right', () => {
+    const g = goal(); const options = (g.options as J[]).map((o, i) => ({ ...o, is_correct: i === 1 }));
+    expect(R.goalMoved(at(), goal({ options }), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: expect.arrayContaining([expect.stringContaining('“Second Moon”')]) });
+  });
+  it('waits at once when the reader could not follow anything', () => {
+    const nothing = { followed: false, problem: 'Only the crowd', attack_on_screen: null, start: null, ball: [], men: {}, goal_s: null, finish: { side: null }, model: 'gpt-x' };
+    expect(R.goalMoved(at(), goal(), nothing, [KNOWN])).toMatchObject({ state: 'waiting', said: { gate: { ok: false, look: [], reasons: expect.arrayContaining(['The second reader could not follow the move at normal speed: Only the crowd']) } } });
+  });
   it('is not let in by a reader of the same make, with another board in the game, or with a doubt about the goal', () => {
     expect(R.goalMoved(at({ draw: { model: 'gpt-y' } }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false });
     expect(R.goalMoved(at({}, { game: { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] } }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false });

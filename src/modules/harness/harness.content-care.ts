@@ -6,6 +6,8 @@ import { sql } from '../../db/index.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
 import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
+import { ttlCache } from '../hq/hq.cache.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { rankedBankSql } from '../room/room.repo.js';
 import { zoneCategoryCatalog, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '../room/games/zone-match/zone-match.categories.js';
 import { zoneMcqPoolItemSchema, zoneStatPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
@@ -413,6 +415,41 @@ async function settleRequests(db: Db): Promise<void> {
     UPDATE harness.content_write_requests r SET passed = c.added, updated_at = now()
       FROM (SELECT request_id, count(*) FILTER (WHERE status = 'added')::int AS added FROM harness.content_write_items WHERE game = ${GAME} GROUP BY request_id) c
      WHERE r.id = c.request_id AND r.status IN ('failed', 'cancelled') AND r.passed <> c.added`;
+}
+
+export type KickOffWhy = 'waits' | 'off' | 'practice' | 'shape' | 'said-no' | 'not-good' | 'not-judged' | 'no-category' | 'full';
+/** Pure: why a ready question of the bank is not in Kick Off, by the rules newQuestions follows. */
+export function kickOffWhy(q: { bankId: string; open: boolean; pooled: boolean; asked: boolean; judged: string | undefined; made: boolean; inCategory: number }): KickOffWhy {
+  if (q.pooled) return 'off';
+  if (/^[0-3]/.test(createHash('md5').update(q.bankId).digest('hex'))) return 'practice';
+  if (!q.open) return 'shape';
+  if (q.asked) return 'said-no';
+  if (q.judged !== undefined ? q.judged !== 'good' : !q.made) return q.judged === undefined ? 'not-judged' : 'not-good';
+  if (q.inCategory === 0) return 'no-category';
+  return q.inCategory >= ENOUGH ? 'full' : 'waits';
+}
+const inCategories = ttlCache<string, Map<string, number>>(600_000);
+/** The same for many at once; those Kick Off asks now are left out. Only HQ's list reads it. */
+export async function whyNotInKickOff(bankIds: readonly string[]): Promise<Map<string, KickOffWhy>> {
+  if (!bankIds.length) return new Map();
+  const db = sql as unknown as Db;
+  const poolIds = bankIds.map(poolIdOf);
+  const [rows, pool, asked, judged, made, categories] = await boundedAll([
+    () => db<Array<{ id: string; category_id: string; open: boolean }>>`
+      SELECT q.id::text AS id, q.category_id::text AS category_id, (${rankedBankSql(false).open}) IS TRUE AS open
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${bankIds as string[]}::uuid[])`,
+    () => db<Array<{ item_id: string; enabled: boolean }>>`SELECT item_id, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[])`,
+    () => db<Array<{ item_id: string }>>`SELECT DISTINCT item_id FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[]) AND (checker = ANY(${DAILY}::text[]) OR verdict NOT IN ('ok', 'unsure'))`,
+    () => judgements(db, poolIds),
+    () => madeByTheRules(db, bankIds),
+    () => inCategories.get('all', async () => new Map((await db<Array<{ id: string; n: number }>>`
+      SELECT payload->'category'->>'id' AS id, count(*)::int AS n FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] GROUP BY 1`).map((r) => [r.id, r.n]))),
+  ], 2);
+  const state = new Map(pool.map((p) => [p.item_id, p.enabled]));
+  const said = new Set(asked.map((a) => a.item_id));
+  return new Map(rows.filter((r) => state.get(poolIdOf(r.id)) !== true).map((r) => [r.id, kickOffWhy({
+    bankId: r.id, open: r.open, pooled: state.has(poolIdOf(r.id)), asked: said.has(poolIdOf(r.id)), judged: judged.get(poolIdOf(r.id))?.verdict, made: made.has(r.id), inCategory: categories.get(r.category_id) ?? 0,
+  })]));
 }
 
 async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[] = []): Promise<Asked[]> {

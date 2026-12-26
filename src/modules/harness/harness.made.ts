@@ -5,7 +5,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
-import { poolIdOf } from './harness.content-care.js';
+import { poolIdOf, whyNotInKickOff, type KickOffWhy } from './harness.content-care.js';
 import { draftItem, endedBy, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
 import { agentsNow } from './harness.flow.js';
 import { GOAL_AGENT, GOAL_STEPS, goalItem, goalPlace, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
@@ -333,11 +333,19 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
   return { jobs: [...jobs], models: new Map(runs.map((r) => [r.job_id, r.model])) };
 }
 
-/** Pure: a question of the bank that Kick Off does not ask: what it waits for. */
-export const notInKickOff = (grows: boolean): Pick<MadeStep, 'state' | 'says'> => ({
-  state: grows ? 'waits' : 'done',
-  says: `Party Quiz and Free Kicks can ask it already. ${grows ? 'Kick Off takes it once two AIs have answered it without seeing our answer; some are taken in every half hour, until the day\'s number is reached.' : 'Kick Off does not have its category.'}`,
-});
+const WHY_NOT: Readonly<Record<KickOffWhy, string>> = {
+  waits: 'Kick Off takes it in after two AIs have answered it without seeing our answer. It waits for its turn there.',
+  off: 'Kick Off had it and does not ask it any more.',
+  practice: 'Not for Kick Off: it is one of the questions kept for the practice games.',
+  shape: 'Not for Kick Off: it has a picture, or it is not for ranked games.',
+  'said-no': 'The two AIs that check for Kick Off did not both say yes to it.',
+  'not-good': 'The quality check did not find it good enough for Kick Off.',
+  'not-judged': 'It was written before the rules of Kick Off, and its quality has not been judged by them yet.',
+  'no-category': 'Kick Off does not have its category.',
+  full: 'Its category is full in Kick Off.',
+};
+/** Pure: a ready question of the bank that Kick Off does not ask. Only one that is in the queue waits. */
+export const notInKickOff = (why: KickOffWhy | undefined): Pick<MadeStep, 'state' | 'says'> => ({ state: why === 'waits' ? 'waits' : 'done', says: `The games that ask the whole bank have it. ${why ? WHY_NOT[why] : 'Kick Off does not ask it.'}` });
 
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
@@ -358,11 +366,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const found = { bank, round, kickoff, sky, types, goals };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
-  const others = [...bank.values()].filter((b) => b.item.live && !inKickOff.has(poolIdOf(b.item.id))).map((b) => b.item.id);
-  // Kick Off grows only the categories it has.
-  const grows = new Set(others.length ? (await sql<Array<{ id: string }>>`
-    SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${others}::uuid[])
-       AND EXISTS (SELECT 1 FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND p.payload -> 'category' ->> 'id' = q.category_id::text)`).map((r) => r.id) : []);
+  const whyNot = await whyNotInKickOff([...bank.values()].filter((b) => b.item.live && !inKickOff.has(poolIdOf(b.item.id))).map((b) => b.item.id));
   const key = (game: string) => gameKey(game) ?? game;
   // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
   const shown = (game: string) => shownAs(key(game));
@@ -383,7 +387,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
       const x = found[l.source].get(l.id);
       if (!x) return [];
       const inIt = l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id));
-      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(grows.has(x.item.id)) } : s)) : x.steps;
+      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(whyNot.get(x.item.id)) } : s)) : x.steps;
       return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: inIt, state: l.state, at: l.at.toISOString(), ...x, steps }];
     }),
   };

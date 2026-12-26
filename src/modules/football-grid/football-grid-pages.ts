@@ -145,12 +145,13 @@ const ALSO: ReadonlyArray<[now: string, also: string[]]> = [
 /** The honours name the title the clue asks for; how many of them, and whether he played, the model reads. */
 function honoursName(honours: string | undefined, clue: PageClue): boolean {
   if (!honours) return false;
-  const lines = honours.split('\n').map(fold);
+  // "(2)" counts titles; a bare "2" is another league.
+  const lines = honours.split('\n').map((line) => fold(line.replace(/\(x?\d{1,2}x?\)/g, ' ')));
   const titles = clue.family === 'trophy_award' ? [fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, '')]
     : /titles-multiple-countries$/.test(clue.key) ? [] : ['champions league'];
   // The line is the title and a year: "Lumen Cup (2): 2010–11", not "Lumen Cup runner-up", "Lumen Cup Winners' Cup" or "Vesperian Lumen Cup".
   return titles.every((title) => {
-    const won = new RegExp(`^(?:uefa )?(?:${[title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].join('|')})(?: (?:winners?|champions?|titles?))?(?: \\d{1,2}x?)? \\d{4}`);
+    const won = new RegExp(`^(?:uefa )?(?:${[title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
     return lines.some((line) => won.test(line));
   });
 }

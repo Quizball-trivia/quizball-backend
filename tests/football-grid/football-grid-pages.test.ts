@@ -112,7 +112,7 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(cup, man({ seasons, honours: 'Lumen Cup: 2010–11; runner-up: 2011–12' }))).toBe(true);
       for (const line of ['*UEFA Lumen Cup (2): 2010–11, 2012–13', 'Vesper FC\n* Lumen Cup winner: 2010', 'Lumen Cup 2010']) expect(proves(cup, man({ seasons, honours: line }))).toBe(true);
       expect(proves(cup, man({ honours: 'Lumen Cup: 2010–11' }))).toBe(false);
-      for (const other of ['Quill Shield: 2010', 'Lumen Cup', 'Lumen Cup runner-up: 2010–11', 'Lumen Cup Player of the Month: May 2010', "Lumen Cup Winners' Cup: 2010–11", 'Lumen Cup Squad of the Season: 2010–11', 'Vesperian Lumen Cup: 2010–11', 'Lumen Cup B: 2010–11', 'Quill Shield: 2010\nLumen Cup runner-up: 2011']) expect(proves(cup, man({ seasons, honours: other }))).toBe(false);
+      for (const other of ['Quill Shield: 2010', 'Lumen Cup', 'Lumen Cup runner-up: 2010–11', 'Lumen Cup Player of the Month: May 2010', "Lumen Cup Winners' Cup: 2010–11", 'Lumen Cup Squad of the Season: 2010–11', 'Vesperian Lumen Cup: 2010–11', 'Lumen Cup B: 2010–11', 'Lumen Cup 2: 2010–11', 'Quill Shield: 2010\nLumen Cup runner-up: 2011']) expect(proves(cup, man({ seasons, honours: other }))).toBe(false);
       expect(proves(clue('trophy_award', 'Bundesliga winner'), man({ seasons, honours: '2. Bundesliga: 2010–11' }))).toBe(false);
       expect(proves(cup, man(null))).toBe(false);
       // Under the name it had then.

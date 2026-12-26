@@ -153,6 +153,16 @@ function honoursName(honours: string | undefined, clue: PageClue): boolean {
   return titles.every((title) => [title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].some((name) => won.some((line) => line.includes(` ${name} `) && !line.includes(` 2 ${name} `))));
 }
 
+/** Where a foreigner who stays long enough often takes the passport. */
+const LEAGUE_OF: Readonly<Record<string, string>> = { 'country:es': 'la liga', 'country:it': 'serie a', 'country:de': 'bundesliga', 'country:fr': 'ligue 1' };
+const PASSPORT_SEASONS = 5;
+/** Pure: he played there so long that he may hold its passport, which his page often leaves out: a "no" on that country is not settled. */
+export function mayHoldPassport(clue: Pick<PageClue, 'key'>, evidence: SheetEvidence): boolean {
+  const league = LEAGUE_OF[clue.key];
+  const there = seasonsPlayed(evidence.player.evidence?.seasons).filter(({ counted }) => counted.some((cell) => cell.toLowerCase() === league));
+  return new Set(there.map(({ from }) => from)).size >= PASSPORT_SEASONS;
+}
+
 /** A count is easily got wrong: the table has to name the leagues. */
 const THREE_LEAGUES = /^(?:wildcard:)?major-leagues-3$/;
 

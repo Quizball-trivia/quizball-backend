@@ -3,7 +3,7 @@ import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
 import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
-import { PAGE_TASK, pageQuestion, pagesCanProve, type PageClue } from './football-grid-pages.js';
+import { mayHoldPassport, PAGE_TASK, pageQuestion, pagesCanProve, type PageClue } from './football-grid-pages.js';
 import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
@@ -530,7 +530,8 @@ export async function runFootballGridLiveCheck(input: {
       pages === null ? undefined : (i) => pagesCanProve(clues[i]!, i as 0 | 1, input.playerName, sheets));
     // Only a refusal needs it, and it may not eat into the time kept for the search.
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - searchMs))) ?? [row.key, column.key] : [];
-    const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
+    const open = (clue: FootballGridCriterionView) => held.includes(clue.key) || mayHoldPassport(clue, sheets);
+    const verdict = sheetVerdict(read, [open(row), open(column)]);
     disputed = verdict === 'unsure' && Boolean(read?.includes('no'));
     return verdict === 'unsure' ? null : { verdict, source };
   };

@@ -8,11 +8,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+const live = vi.hoisted(() => ({ table: null as unknown }));
+vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore: { load: async () => live.table } }));
+const hq = vi.hoisted(() => ({ member: { id: 'm-1', name: 'Milo', kind: 'human', status: 'active' } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => hq.member } }));
 const url = process.env.REPORTS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
-const { playerReports, takeOld, DAY_CENTS } = await import('../../src/modules/harness/harness.player-reports.js');
+const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
+const { playerReports, takeOld, groupReports, spentToday, BATCH, DAY_CENTS, ITEM_CENTS } = await import('../../src/modules/harness/harness.player-reports.js');
 const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
 type Body = Parameters<typeof gameReportsService.file>[0];
 
@@ -49,6 +54,13 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     return id;
   };
 
+  /** Days without a reader's content (a day this far back is in no calendar), out for good. */
+  const daily = async (table: string, day: string, column: string, content: unknown) => {
+    await db.sql`INSERT INTO ${db.sql(table)} ${db.sql({ day, number: 1, content_version: 7, [column]: db.sql.json(content as never) } as never)} ON CONFLICT (day) DO NOTHING`;
+  };
+  const played = (table: string, day: string, who: { userId: string }, state: object = {}) => db.sql`
+    INSERT INTO ${db.sql(table)} (user_id, day, content_version, state, closes_at) VALUES (${who.userId}, ${day}, 7, ${db.sql.json(state as never)}, ${day}::date + interval '2 days')`;
+
   const paused = (on: boolean) => db.sql`UPDATE harness.settings SET paused = ${on}`;
 
   beforeAll(() => { db.sql = postgres(url!, { max: 3, onnotice: () => undefined }); });
@@ -60,10 +72,11 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     setSwitch('report-reader', true);
     await paused(false);
     await db.sql`DELETE FROM harness.report_items`;
-    await db.sql`DELETE FROM harness.content_rounds WHERE game = 'player_reports'`;
+    await db.sql`DELETE FROM harness.jobs WHERE content_round_id IN (SELECT id FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other'))`;
+    await db.sql`DELETE FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other')`;
     await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'report-reader'`;
     await db.sql`DELETE FROM game_reports`;
-    await db.sql`DELETE FROM wordgame_reports`;
+    await db.sql`DELETE FROM wordgame_reports`; await db.sql`DELETE FROM game_feedback`;
     await db.sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
     await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'content_check.bank.on'`;
   });
@@ -72,7 +85,8 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`DELETE FROM room_pool WHERE item_id LIKE 'rep-df%'`;
     await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;
     await db.sql`DELETE FROM harness.report_items`;
-    await db.sql`DELETE FROM harness.content_rounds WHERE game = 'player_reports'`;
+    await db.sql`DELETE FROM harness.jobs WHERE content_round_id IN (SELECT id FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other'))`;
+    await db.sql`DELETE FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other')`;
     await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'report-reader'`;
     if (questions.length) await db.sql`DELETE FROM questions WHERE id IN ${db.sql(questions)}`;
     if (users.length) await db.sql`DELETE FROM users WHERE id IN ${db.sql(users)}`;
@@ -105,14 +119,128 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect(await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me)).toBe(true);
     expect(await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 1 }, me)).toBe(true);
     expect(await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 1 }, await user())).toBe(false);
-    const [{ day }] = await db.sql<Array<{ day: string }>>`SELECT max(day)::text AS day FROM shared_player_days`;
-    expect(await file({ game: 'shared-player', place: 'daily', context: day, round: 2 }, me)).toBe(true);
-    const [{ top }] = await db.sql<Array<{ top: string }>>`SELECT max(day)::text AS top FROM tenable_days`;
-    expect(await file({ game: 'tenable', place: 'daily', context: top, round: 4 }, me)).toBe(true);
-    expect(await file({ game: 'tenable', place: 'daily', context: '2020-01-01' }, me)).toBe(false);
     expect((await rows()).map((r) => `${r.game}/${r.shelf}/${r.item_id}`)).toEqual([
-      `zone-match/kickoff/${pool}`, 'zone-match/null/null', 'duels/duel/minuto:m0', `ranked/bank/${mcq}`, `daily-challenges/types/${tf}`, `shared-player/days/${day}:2`, `tenable/days/${top}:0`,
+      `zone-match/kickoff/${pool}`, 'zone-match/null/null', 'duels/duel/minuto:m0', `ranked/bank/${mcq}`, `daily-challenges/types/${tf}`,
     ]);
+  });
+
+  it('takes a daily only from who played it, and only once the day is out', async () => {
+    const [me, stranger] = [await user(), await user()];
+    const [past, ahead] = ['2020-03-02', '2099-03-02'];
+    for (const day of [past, ahead]) { await daily('pistas_days', day, 'rounds', [{}, {}]); await daily('tenable_days', day, 'list', {}); await daily('draft_days', day, 'setup', {}); }
+    try {
+      expect(await file({ game: 'pistas', place: 'daily', context: past, round: 1 }, me)).toBe(false);
+      for (const day of [past, ahead]) await played('pistas_runs', day, me);
+      await played('tenable_runs', past, me);
+      await played('draft_runs_classic', past, me);
+      expect(await file({ game: 'pistas', place: 'daily', context: past, round: 1 }, stranger)).toBe(false);
+      expect(await gameReportsService.file(body({ game: 'pistas', place: 'daily', context: past, round: 1 }), { kind: 'guest', guestId: randomUUID() }, null)).toBe(false);
+      expect(await file({ game: 'pistas', place: 'daily', context: ahead, round: 1 }, me)).toBe(false);
+      expect(await file({ game: 'pistas', place: 'daily', context: past, round: 1 }, me)).toBe(true);
+      expect(await file({ game: 'tenable', place: 'daily', context: past, round: 4 }, me)).toBe(true);
+      expect(await file({ game: 'draft', place: 'daily', context: past }, me)).toBe(true);
+      expect((await rows()).map((r) => `${r.game}/${r.shelf}/${r.item_id}`)).toEqual([`pistas/days/${past}:1`, `tenable/days/${past}:0`, 'draft/null/null']);
+    } finally {
+      for (const t of ['pistas', 'tenable', 'draft']) await db.sql`DELETE FROM ${db.sql(`${t}_days`)} WHERE day IN (${past}, ${ahead})`;
+    }
+  });
+
+  it('files a Codenames day under the board of the language it was played in, whatever the round', async () => {
+    const day = '2020-03-03';
+    await daily('codenames_word_days', day, 'boards', { tr: {}, en: {}, ka: {} });
+    try {
+      for (const lang of ['tr', 'ka', 'pt']) { const me = await user(); await played('codenames_runs', day, me, { lang }); expect(await file({ game: 'codenames', place: 'daily', context: day, round: 0 }, me)).toBe(true); }
+      // As HQ lists them: en, ka, tr. Portuguese had no board that day and played the English one.
+      expect((await rows()).map((r) => r.item_id)).toEqual([`${day}:2`, `${day}:1`, `${day}:0`]);
+    } finally { await db.sql`DELETE FROM codenames_word_days WHERE day = ${day}`; }
+  });
+
+  it('takes an Auction footballer only from somebody of that table, and only one who was on it', async () => {
+    const [me, stranger, id, bought, other] = [await user(), await user(), randomUUID(), randomUUID(), randomUUID()];
+    const seats = [{ squad: { ATT: [{ id: bought }], GK: [] } }, { squad: { ATT: [], GK: [{ id: `transfer:${other}` }] } }];
+    await db.sql`INSERT INTO matches (id, mode, game_variant, status, state_payload) VALUES (${id}, 'auction', 'auction', 'completed', ${db.sql.json({ auctionVersion: 2, seats })})`;
+    await db.sql`INSERT INTO match_players (match_id, user_id, seat) VALUES (${id}, ${me.userId}, 1)`;
+    const about = (ref: string | undefined, who = me) => file({ game: 'auction', place: 'match', context: id, ...(ref ? { ref } : {}), kind: 'picture_or_name_wrong' }, who);
+    expect(await about(randomUUID())).toBe(false);
+    expect(await about(bought, stranger)).toBe(false);
+    expect(await about(bought)).toBe(true);
+    expect(await about(undefined, stranger)).toBe(false);
+    await db.sql`DELETE FROM game_reports`;
+    // The result is on screen a moment before the table is saved.
+    const unsaved = randomUUID();
+    live.table = { phase: 'finished', seats: [{ userId: me.userId, team: { slots: { ATT: [{ id: bought }] } } }] };
+    const early = (ref: string, who = me) => file({ game: 'auction', place: 'match', context: unsaved, ref }, who);
+    expect([await early(bought, stranger), await early(randomUUID()), await early(bought)]).toEqual([false, false, true]);
+    live.table = null;
+    await db.sql`DELETE FROM matches WHERE id = ${id}`;
+  });
+
+  it('finds the question of a free kick the player means, and the spin by its number from zero', async () => {
+    const [me, first, second] = [await user(), await question(), await question()];
+    const [kick] = await db.sql<Array<{ id: string }>>`INSERT INTO free_kicks_rounds (user_id, stake_coins, pot_coins, server_seed, commit_hash, status, phase, settled_at) VALUES (${me.userId}, 5, 5, 's', 'c', 'lost', 'settled', now()) RETURNING id`;
+    const [spin] = await db.sql<Array<{ id: string }>>`INSERT INTO squad_spin_rounds (user_id, stake_coins, reels, pot_milli, steps_bp, calibration_day, server_seed, commit_hash, status, phase, settled_at) VALUES (${me.userId}, 50, 3, 1, '{}', current_date, 's', 'c', 'lost', 'settled', now()) RETURNING id`;
+    const criteria = await db.sql<Array<{ id: string }>>`INSERT INTO squad_spin_criteria (id, family, criterion_key, label_en, label_ka) VALUES (gen_random_uuid(), 'club', 'rep-club', 'North Field', 'North Field'), (gen_random_uuid(), 'country', 'rep-nation', 'Vantaria', 'Vantaria') RETURNING id`;
+    const combos = await db.sql<Array<{ id: string }>>`INSERT INTO squad_spin_combos (reels, club_id, nation_id, position_group, answer_ids, n_answers, tier) SELECT 3, ${criteria[0]!.id}, ${criteria[1]!.id}, p, ARRAY[gen_random_uuid()], 1, 't4' FROM unnest(ARRAY['GK', 'DEF']) p RETURNING id`;
+    try {
+      for (const [i, q] of [first, second].entries()) await db.sql`INSERT INTO free_kicks_events (round_id, user_id, attack, state_version, event_type, question_id) VALUES (${kick!.id}, ${me.userId}, 0, ${i}, 'question_dealt', ${q})`;
+      const about = (b: Partial<Body>) => file({ game: 'free-kicks', place: 'solo', context: kick!.id, ...b }, me);
+      expect(await about({ round: 0, ref: first })).toBe(true);
+      expect(await about({ round: 0, ref: await question() })).toBe(false);
+      expect(await about({ round: 0, kind: 'other' })).toBe(true);
+      expect((await rows()).map((r) => r.item_id)).toEqual([first, null]);
+      for (const [i, c] of combos.entries()) await db.sql`INSERT INTO squad_spin_events (round_id, user_id, state_version, event_type, spin_index, combo_id) VALUES (${spin!.id}, ${me.userId}, ${i}, 'spin_dealt', ${i + 1}, ${c.id})`;
+      await db.sql`DELETE FROM game_reports`;
+      for (const round of [0, 1]) expect(await file({ game: 'squad-spin', place: 'solo', context: spin!.id, round }, me)).toBe(true);
+      expect((await rows()).map((r) => r.item_id)).toEqual(combos.map((c) => c.id));
+    } finally {
+      await db.sql`DELETE FROM free_kicks_events WHERE round_id = ${kick!.id}`; await db.sql`DELETE FROM free_kicks_rounds WHERE id = ${kick!.id}`;
+      await db.sql`DELETE FROM squad_spin_events WHERE round_id = ${spin!.id}`; await db.sql`DELETE FROM squad_spin_rounds WHERE id = ${spin!.id}`;
+      await db.sql`DELETE FROM squad_spin_combos WHERE id IN ${db.sql(combos.map((c) => c.id))}`; await db.sql`DELETE FROM squad_spin_criteria WHERE id IN ${db.sql(criteria.map((c) => c.id))}`;
+    }
+  });
+
+  it('stops at the day’s budget however many are sent at once', async () => {
+    const me = await user();
+    const id = await roomMatch('dato_falso', ['df0'], [me.userId]);
+    const sent = await Promise.all(Array.from({ length: 30 }, (_, i) => file({ context: id, round: 0, kind: 'answer_right', typed: `name ${i}` }, me)));
+    expect(sent.filter(Boolean)).toHaveLength(20);
+    expect(await rows()).toHaveLength(20);
+  });
+
+  /** Reports written straight into the table: many players about one thing. */
+  const many = (n: number, kind: string, who: string, typed: string | null = null) => db.sql`
+    INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, typed, locale, user_id, created_at)
+    SELECT 'dato-falso', 'room', 'm' || g, 0, 'room', 'dato_falso:rep-df0', ${kind}, ${typed}, 'en', ${who}::uuid, now() - make_interval(secs => ${n} - g) FROM generate_series(1, ${n}) g`;
+
+  it('reads a backlog in portions, and hands out no more answers than can be called back at once', async () => {
+    const me = await user();
+    await many(BATCH + 1, 'question_wrong', me.userId);
+    const group = () => db.sql.begin((t) => groupReports(t as never));
+    expect([await group(), await group(), await group()]).toEqual([BATCH, 1, 0]);
+    expect(await items()).toHaveLength(1);
+    await many(BATCH + 1, 'answer_right', me.userId, 'Milo Vantar');
+    const first = (await playerReports.answers(500)).answers;
+    expect(first.map((x) => x.ids.length)).toEqual([BATCH]);
+    expect(await playerReports.answersRead(first[0].ids)).toEqual({ read: BATCH });
+    expect((await playerReports.answers(500)).answers.map((x) => x.ids.length)).toEqual([1]);
+  });
+
+  it('forgets who wrote a report and their words after 90 days, with the reader off, and still reads what it was about', async () => {
+    const me = await user();
+    setSwitch('report-reader', false);
+    await db.sql`INSERT INTO wordgame_reports (game, source, context_id, round, release_id, subject, typed, norm, user_id) VALUES ('shared_player', 'daily', ${randomUUID()}, 0, 'rel', 'a|b', 'Teo Grana', 'teo grana', ${me.userId})`;
+    await db.sql.begin((t) => takeOld(t as never, 5));
+    await many(1, 'question_wrong', me.userId);
+    await db.sql`UPDATE game_reports SET comment = 'the club is wrong' WHERE kind = 'question_wrong'`;
+    expect(await playerReports.tidy()).toBe(0);
+    await db.sql`UPDATE game_reports SET stored_at = now() - interval '91 days'`;
+    expect(await playerReports.tidy()).toBe(2);
+    expect(await playerReports.tidy()).toBe(0);
+    for (const r of await db.sql`SELECT user_id, guest_id, typed, comment FROM game_reports`) expect(Object.values(r)).toEqual([null, null, null, null]);
+    expect(await db.sql.begin((t) => takeOld(t as never, 5))).toBe(0);
+    expect((await playerReports.answers(10)).answers).toEqual([]);
+    await db.sql.begin((t) => groupReports(t as never));
+    expect(await items()).toMatchObject([{ item_id: 'dato_falso:rep-df0', players: 1, state: 'waiting' }]);
   });
 
   it('asks every table it can look in without an error', async () => {
@@ -126,8 +254,8 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       expect(await gameReportsService.file(body({ game, place: 'solo', round: 0 }), { kind: 'guest', guestId: randomUUID() }, null), game).toBe(false);
     }
     expect(await file({ game: 'pistas', place: 'duel', round: 0 }, me)).toBe(false);
-    expect(await file({ game: 'auction', place: 'match', ref: randomUUID() }, me)).toBe(true);
-    expect(await file({ game: 'auction', place: 'match', ref: 'x' }, me)).toBe(true);
+    expect(await file({ game: 'auction', place: 'match', ref: randomUUID() }, me)).toBe(false);
+    expect(await file({ game: 'auction', place: 'match' }, me)).toBe(false);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -262,6 +390,44 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.runDue(NIGHT);
     expect(await open()).toHaveLength(0);
     expect((await items()).filter((i) => i.state === 'waiting')).toHaveLength(2);
+  });
+
+  it('holds back the highest price before a round: what a failed run hid, and what a dear one cost', async () => {
+    await reportCards();
+    const spend = async (cents: number, status: string, asked: number, game = 'player_reports') => {
+      const [round] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.content_rounds (game, status, asked, finished_at) VALUES (${game}, 'done', ${db.sql.json(Array.from({ length: asked }, () => ({})) as never)}, now()) RETURNING id`;
+      const [job] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, input) VALUES ('content_check', 'answer-checker-codex', ${round.id}, '{}') RETURNING id`;
+      await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, cost_cents) VALUES (${job.id}, 'answer-checker-codex', 'codex', 'm', 'v', 'w', ${status}, ${cents})`;
+      return round.id;
+    };
+    expect(await spentToday(db.sql as never)).toEqual({ cents: 0, perItem: ITEM_CENTS });
+    await spend(0, 'timeout', 8);
+    expect((await spentToday(db.sql as never)).cents).toBe(8 * ITEM_CENTS);
+    // Another line's round tells the price, and is not this one's money.
+    const dear = await spend(320, 'succeeded', 8, 'rep_other');
+    expect(await spentToday(db.sql as never)).toEqual({ cents: 8 * 40, perItem: 40 });
+    await playerReports.runDue(NIGHT);
+    expect(await open()).toHaveLength(0);
+    await db.sql`DELETE FROM harness.content_rounds WHERE id = ${dear}`;
+    await playerReports.runDue(NIGHT);
+    const [round] = await open();
+    expect(round.asked).toHaveLength(2);
+    expect((await db.sql`SELECT DISTINCT max_attempts FROM harness.jobs WHERE content_round_id = ${round.id}`)[0].max_attempts).toBe(1);
+  });
+
+  it('settles an item by a person’s Good or Bad, and shows what players wrote of it', async () => {
+    const me = await user();
+    const id = await roomMatch('dato_falso', ['rep-df0'], [me.userId]);
+    await file({ context: id, round: 0, kind: 'other', comment: 'the shirt is violet' }, me);
+    await playerReports.runDue(NIGHT);
+    const shown = async () => (await playerReports.summary()).items.map((i) => [i.state, i.said, i.comments, i.title]);
+    expect(await shown()).toEqual([['person', 'Players say something else is wrong with it', ['the shirt is violet'], 'Milo Vantar 0']]);
+    const mark = (word: 'good' | 'bad') => contentMarks.set('dato-falso', 'room', { itemId: 'dato_falso:rep-df0', mark: word, reasons: [], note: '', title: 'Milo Vantar 0', lines: [], tags: [], madeBy: '' }, me.userId);
+    await mark('good');
+    expect((await shown())[0]!.slice(0, 2)).toEqual(['fine', 'Milo called it fine']);
+    await mark('bad');
+    expect((await shown())[0]!.slice(0, 2)).toEqual(['out', 'Milo called it wrong']);
+    await db.sql`DELETE FROM harness.content_marks WHERE member_id = ${hq.member.id}`;
   });
 
   it('gives a round nobody finished back, and an item to a person after the third', async () => {

@@ -3,7 +3,7 @@ import '../setup.js';
 
 const { keptText } = await import('../../src/modules/game-reports/game-reports.service.js');
 const { gameReportSchema } = await import('../../src/modules/game-reports/game-reports.schemas.js');
-const { forPerson, leftOver, statement, wordOf } = await import('../../src/modules/harness/harness.player-reports.js');
+const { affordable, DAY_CENTS, forPerson, leftOver, statement, wordOf } = await import('../../src/modules/harness/harness.player-reports.js');
 
 const match = '6f0c2a52-93a5-4c7e-8f0e-1d2b3c4d5e6f';
 const said = (verdict: 'ok' | 'wrong' | 'unsure', checker = 'codex') => ({ checker, model: checker === 'codex' ? 'gpt-5' : 'claude-x', verdict, how: 'web' as const, note: null, url: 'https://example.org/a' });
@@ -64,5 +64,18 @@ describe('what becomes of a reported item', () => {
     expect(text).toContain('[the right answer] Milo Vantar');
     expect(text).toContain('[a wrong answer on purpose] Teo Grana');
     expect(text).toContain('How it is played: Four options');
+  });
+});
+
+describe('the day’s money', () => {
+  it('never orders a round whose highest price does not fit', () => {
+    expect(affordable(8, { cents: 0, perItem: 16 })).toBe(8);
+    for (let cents = 0; cents <= DAY_CENTS + 50; cents += 7) for (const perItem of [16, 31, 40, 62, 63, 200]) {
+      const n = affordable(8, { cents, perItem });
+      expect(n === 0 || cents + 2 * n * perItem <= DAY_CENTS, `${cents} at ${perItem}`).toBe(true);
+    }
+    expect(affordable(8, { cents: 372, perItem: 16 })).toBe(4);
+    expect(affordable(8, { cents: 373, perItem: 16 })).toBe(0);
+    expect(affordable(8, { cents: 0, perItem: 63 })).toBe(0);
   });
 });

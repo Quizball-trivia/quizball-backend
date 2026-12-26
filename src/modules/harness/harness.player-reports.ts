@@ -34,12 +34,22 @@ const PER_ROUND = 8;
 const ASKED_PER_NIGHT = 40;
 /** What the reader's own rounds may cost in a Georgian day (owner: $5). */
 export const DAY_CENTS = 500;
-/** Taken for a round that has not been counted yet. */
-const ROUND_CENTS = 60;
+/**
+ * What one checker may cost per question, at the least: the dearest of a month of rounds came to 12.3 cents. A dearer one
+ * counts from then on. This much is held back before a round is ordered, for both checkers, so that the day's money is
+ * never spent on a guess.
+ */
+export const ITEM_CENTS = 16;
+/** A checker's run has a price of its own, however few questions it gets. */
+const LEAST_PER_ROUND = 4;
 const GIVE_UP_HOURS = 6;
 /** Rounds that came to nothing before an item waits for a person; days the Question Checker has for one. */
 const TRIES = 3;
 const CHECKER_DAYS = 14;
+/** New reports taken in at once, and answers handed out at once; the rest a minute later. */
+export const BATCH = 500;
+/** How long a report keeps who wrote it and their words, whoever has read it. */
+export const FORGET_DAYS = 90;
 const KEEP_DAYS = 365;
 const ROUNDS_KEPT_DAYS = 90;
 /** After this long a new report opens an item again that was called fine or left to a person, and one that was taken out. */
@@ -111,17 +121,18 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
 
 // ── one row per item ───────────────────────────────────────────────────────
 
-/** Adds what is new to the items it is about. Returns how many reports it read. */
-export async function groupReports(tx: Db): Promise<number> {
+/** Adds what is new, the oldest first, to the items it is about. Returns how many reports it read. */
+export async function groupReports(tx: Db, limit = BATCH): Promise<number> {
   const fresh = await tx<Array<{ game: string; shelf: string | null; item_id: string | null }>>`
-    UPDATE game_reports SET read_at = now() WHERE read_at IS NULL AND kind <> 'answer_right' RETURNING game, shelf, item_id`;
+    UPDATE game_reports SET read_at = now() WHERE id IN (SELECT id FROM game_reports WHERE read_at IS NULL AND kind <> 'answer_right' ORDER BY created_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+    RETURNING game, shelf, item_id`;
   const items = [...new Map(fresh.filter((f) => f.item_id !== null).map((f) => [keyOf(f as ItemRow), f])).values()];
   if (items.length > 0) await tx`
     INSERT INTO harness.report_items AS i (game, shelf, item_id, kinds, players, first_at, last_at)
-    SELECT r.game, r.shelf, r.item_id, array_agg(DISTINCT r.kind), count(DISTINCT coalesce(r.user_id, r.guest_id))::int, min(r.created_at), max(r.created_at)
+    SELECT r.game, r.shelf, r.item_id, array_agg(DISTINCT r.kind), greatest(count(DISTINCT coalesce(r.user_id, r.guest_id)), 1)::int, min(r.created_at), max(r.created_at)
       FROM game_reports r JOIN jsonb_to_recordset(${tx.json(items as never)}) AS k(game text, shelf text, item_id text) USING (game, shelf, item_id)
      WHERE r.kind <> 'answer_right' GROUP BY 1, 2, 3
-    ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds, players = excluded.players, last_at = excluded.last_at,
+    ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds, players = greatest(i.players, excluded.players), last_at = excluded.last_at,
       state = CASE WHEN i.state IN ('waiting', 'asked') THEN i.state
         WHEN NOT excluded.kinds <@ i.kinds OR i.decided_at < now() - make_interval(days => CASE i.state WHEN 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN 'person' THEN ${AGAIN_DAYS.person}::int WHEN 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)
         THEN 'waiting' ELSE i.state END,
@@ -235,13 +246,20 @@ export function statement(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, abo
 const OPTIONS = ['Yes, all of it is right', 'No, something in it is wrong'] as const;
 const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
-export async function spentToday(db: Db): Promise<{ cents: number; dearest: number }> {
-  const [row] = await db<Array<{ cents: number; dearest: number }>>`
-    WITH rounds AS (
-      SELECT c.id, sum(r.cost_cents)::int AS cents, sum(r.cost_cents) FILTER (WHERE r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi')::int AS today
-        FROM harness.content_rounds c JOIN harness.jobs j ON j.content_round_id = c.id JOIN harness.runs r ON r.job_id = j.id WHERE c.game = ${GAME} AND c.created_at > now() - interval '30 days' GROUP BY 1)
-    SELECT coalesce(sum(today), 0)::int AS cents, coalesce(max(cents), 0)::int AS dearest FROM rounds`;
-  return row!;
+/** Today's money, and the dearest a checker has been per question. A run that ended badly says it cost nothing: it counts as a whole one. */
+export async function spentToday(db: Db): Promise<{ cents: number; perItem: number }> {
+  const [row] = await db<Array<{ cents: number; per_item: number }>>`
+    WITH runs AS (
+      SELECT c.game, r.job_id, r.cost_cents, r.status, greatest(jsonb_array_length(c.asked), ${LEAST_PER_ROUND}::int) AS asked, r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi' AS today
+        FROM harness.content_rounds c JOIN harness.jobs j ON j.content_round_id = c.id AND j.kind = 'content_check' JOIN harness.runs r ON r.job_id = j.id WHERE c.created_at > now() - interval '30 days'),
+    price AS (SELECT greatest(${ITEM_CENTS}::int, ceil(coalesce(max(x.per), 0))::int) AS per_item FROM (SELECT sum(cost_cents)::numeric / min(asked) AS per FROM runs GROUP BY job_id) x)
+    SELECT p.per_item, coalesce((SELECT sum(CASE WHEN r.cost_cents > 0 OR r.status = 'succeeded' THEN r.cost_cents ELSE r.asked * p.per_item END) FROM runs r WHERE r.today AND r.game = ${GAME}), 0)::int AS cents FROM price p`;
+  return { cents: row!.cents, perItem: row!.per_item };
+}
+/** Pure: how many questions the rest of the day's money pays for, both checkers at their dearest; 0 when not even a small round. */
+export function affordable(want: number, spent: { cents: number; perItem: number }): number {
+  const paid = Math.floor((DAY_CENTS - spent.cents) / (CHECKERS.length * spent.perItem));
+  return paid < LEAST_PER_ROUND ? 0 : Math.min(want, paid);
 }
 
 /** Orders the next round, when none is open and neither the night's number nor the day's money is used up. */
@@ -250,10 +268,9 @@ async function startRound(tx: Db, rows: readonly ItemRow[], now: Date, since: Da
     SELECT coalesce(bool_or(status = 'checking'), false) AS open, coalesce(sum(jsonb_array_length(asked)) FILTER (WHERE created_at >= ${since}), 0)::int AS tonight,
            (SELECT count(*)::int FROM harness.agents WHERE slug = ANY(${CHECKERS.map((c) => c.slug)}::text[]) AND status = 'active') AS active, coalesce((SELECT paused FROM harness.settings LIMIT 1), false) AS paused
       FROM harness.content_rounds WHERE game = ${GAME}`;
-  const left = Math.min(PER_ROUND, ASKED_PER_NIGHT - state!.tonight);
-  if (state!.open || state!.paused || state!.active < CHECKERS.length || left <= 0) return 0;
-  const { cents, dearest } = await spentToday(tx);
-  if (cents + Math.max(ROUND_CENTS, dearest) > DAY_CENTS) return 0;
+  if (state!.open || state!.paused || state!.active < CHECKERS.length || state!.tonight >= ASKED_PER_NIGHT) return 0;
+  const left = affordable(Math.min(PER_ROUND, ASKED_PER_NIGHT - state!.tonight), await spentToday(tx));
+  if (left === 0) return 0;
   const salt = String(now.getTime());
   const asked: Given[] = [];
   const questions: J[] = [];
@@ -273,9 +290,9 @@ async function startRound(tx: Db, rows: readonly ItemRow[], now: Date, since: Da
   if (asked.length === 0) return 0;
   const [round] = await tx<Array<{ id: string }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${tx.json(asked as never)}) RETURNING id`;
   for (const a of asked) await tx`UPDATE harness.report_items SET state = 'asked', asked_at = now(), decided_at = NULL, tries = tries + 1, round_id = ${round!.id} WHERE game = ${a.game} AND shelf = ${a.shelf} AND item_id = ${itemIdOf(a)}`;
-  // (`line: 'bank'`: the checkers' ordinary work, whether or not Kick Off's own daily check is on.)
-  for (const c of CHECKERS) await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)
-    VALUES ('content_check', ${c.slug}, ${round!.id}, 4, ${tx.json({ line: 'bank', checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
+  // (`line: 'bank'`: the checkers' ordinary work, whether or not Kick Off's own daily check is on. One attempt: a second would cost what was not held back.)
+  for (const c of CHECKERS) await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, max_attempts, input)
+    VALUES ('content_check', ${c.slug}, ${round!.id}, 4, 1, ${tx.json({ line: 'bank', checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
   return asked.length;
 }
 const itemIdOf = (a: Pick<Given, 'id' | 'game' | 'shelf'>) => a.id.slice(a.game.length + a.shelf.length + 2);
@@ -341,17 +358,20 @@ async function settleRound(round: Round): Promise<void> {
 // ── what HQ shows and the answer check fetches ─────────────────────────────
 
 export const answersQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(200) });
-export const answersReadSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(500) }).strict();
+export const answersReadSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(BATCH) }).strict();
 
 export interface ReportedAnswer { id: string; game: string; place: string; context: string; round: number | null; itemId: string | null; version: string | null; typed: string; subject: string | null; locale: string | null; players: number; at: string; ids: string[] }
 
 export const playerReports = {
-  /** "My answer was right", the same answer to the same question once. The answer check fetches these and says which it has. */
+  /**
+   * "My answer was right", the same answer to the same question once. The answer check fetches these and says which it has,
+   * until none is left: all ids of one answer to it fit in one call back.
+   */
   async answers(limit: number): Promise<{ answers: ReportedAnswer[] }> {
     const rows = await sql<Array<Omit<ReportedAnswer, 'at'> & { at: Date }>>`
       SELECT (array_agg(id ORDER BY created_at))[1] AS id, game, min(place) AS place, min(context) AS context, min(round)::int AS round, max(item_id) AS "itemId", max(content_version) AS version, min(typed) AS typed, max(subject) AS subject,
              min(locale) AS locale, count(DISTINCT coalesce(user_id, guest_id))::int AS players, min(created_at) AS at, array_agg(id) AS ids
-        FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL
+        FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ORDER BY created_at LIMIT ${BATCH}) r
        GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL OR shelf = 'boards' THEN round END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
@@ -366,8 +386,10 @@ export const playerReports = {
       SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days')::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
              count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL)::int AS old FROM game_reports`;
     const states = await sql<Array<{ state: ItemState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.report_items GROUP BY 1`;
-    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ReportKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date }>>`
-      SELECT game, shelf, item_id AS "itemId", kinds, players, state, title, said, last_at AS "lastAt" FROM harness.report_items
+    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ReportKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: string[] }>>`
+      SELECT game, shelf, item_id AS "itemId", kinds, players, state, title, said, last_at AS "lastAt",
+             ARRAY(SELECT r.comment FROM game_reports r WHERE r.game = i.game AND r.shelf = i.shelf AND r.item_id = i.item_id AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) AS comments
+        FROM harness.report_items i
        ORDER BY CASE state WHEN 'person' THEN 0 WHEN 'out' THEN 1 WHEN 'asked' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END, players DESC, last_at DESC LIMIT 60`;
     const loose = await sql<Array<{ game: string; place: string; context: string; round: number | null; kind: ReportKind; typed: string | null; comment: string | null; at: Date }>>`
       SELECT game, place, context, round::int AS round, kind, typed, comment, created_at AS at FROM game_reports WHERE item_id IS NULL AND kind <> 'answer_right' AND (typed IS NOT NULL OR comment IS NOT NULL OR source_ref IS NULL) ORDER BY created_at DESC LIMIT 40`;
@@ -376,6 +398,24 @@ export const playerReports = {
       states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
       items: items.map((i) => ({ ...i, lastAt: i.lastAt.toISOString() })), loose: loose.map((l) => ({ ...l, at: l.at.toISOString() })),
     };
+  },
+
+  /** Needs no agent and no switch. Who wrote a report and their words go after a while, read or not. That something was said of an item stays, and is still read; an old report is not copied again. */
+  async tidy(): Promise<number> {
+    const { count } = await sql`
+      UPDATE game_reports SET user_id = NULL, guest_id = NULL, typed = NULL, comment = NULL,
+             read_at = CASE WHEN kind = 'answer_right' OR item_id IS NULL THEN coalesce(read_at, now()) ELSE read_at END
+       WHERE id IN (SELECT id FROM game_reports WHERE stored_at < now() - make_interval(days => ${FORGET_DAYS}) AND (user_id IS NOT NULL OR guest_id IS NOT NULL OR typed IS NOT NULL OR comment IS NOT NULL)
+                     ORDER BY stored_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)`;
+    await sql`DELETE FROM game_reports WHERE id IN (SELECT id FROM game_reports WHERE created_at < now() - make_interval(days => ${KEEP_DAYS}) AND source_ref IS NULL LIMIT ${BATCH})`;
+    return count;
+  },
+
+  /** A person's word on an item (a Good or Bad mark, wherever in HQ it was given) settles what players said of it. */
+  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string): Promise<void> {
+    await sql`
+      UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, said = ${mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`}, round_id = NULL, decided_at = now()
+       WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[]))`;
   },
 
   /** The loop's step. What was asked is settled at any hour; reading and asking is for the night, on one server at a time. */
@@ -405,7 +445,6 @@ export const playerReports = {
         }
         const handed = await handToChecker(tx, bank, banks, since);
         const asked = await startRound(tx, ask, now, since);
-        await tx`DELETE FROM game_reports WHERE created_at < now() - make_interval(days => ${KEEP_DAYS}) AND source_ref IS NULL`;
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;
         if (first!.yes || read + handed + asked > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports. Asked the checkers about ${handed + asked} items.` }, now, tx);
       });

@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS public.game_reports (
   -- Set for a report copied from an older table, so that it is copied once.
   source_ref text,
   created_at timestamptz NOT NULL DEFAULT now(),
+  -- When it came into this table: 90 days later the player and the words are taken out, and the rest stays.
+  stored_at timestamptz NOT NULL DEFAULT now(),
   -- When the nightly reader took it in (or, for "my answer was right", the answer check fetched it).
   read_at timestamptz,
   CONSTRAINT chk_game_reports_game CHECK (game ~ '^[a-z0-9-]{2,40}$'),
@@ -40,7 +42,7 @@ CREATE TABLE IF NOT EXISTS public.game_reports (
   CONSTRAINT chk_game_reports_comment CHECK (char_length(comment) BETWEEN 1 AND 300),
   CONSTRAINT chk_game_reports_subject CHECK (char_length(subject) <= 200),
   CONSTRAINT chk_game_reports_locale CHECK (locale IS NOT NULL OR source_ref IS NOT NULL),
-  CONSTRAINT chk_game_reports_owner CHECK ((user_id IS NULL) <> (guest_id IS NULL))
+  CONSTRAINT chk_game_reports_owner CHECK (user_id IS NULL OR guest_id IS NULL)
 );
 
 -- The same player says the same thing about the same round once.
@@ -48,6 +50,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_game_reports_user ON public.game_reports (u
 CREATE UNIQUE INDEX IF NOT EXISTS uq_game_reports_guest ON public.game_reports (guest_id, game, context, coalesce(round, -1), coalesce(item_id, ''), kind, lower(coalesce(typed, ''))) WHERE guest_id IS NOT NULL AND source_ref IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_game_reports_source ON public.game_reports (source_ref) WHERE source_ref IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_game_reports_unread ON public.game_reports (created_at) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_game_reports_forget ON public.game_reports (stored_at) WHERE user_id IS NOT NULL OR guest_id IS NOT NULL OR typed IS NOT NULL OR comment IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_game_reports_created ON public.game_reports (created_at);
 CREATE INDEX IF NOT EXISTS idx_game_reports_item ON public.game_reports (game, shelf, item_id) WHERE item_id IS NOT NULL;
 
 ALTER TABLE public.game_reports ENABLE ROW LEVEL SECURITY;

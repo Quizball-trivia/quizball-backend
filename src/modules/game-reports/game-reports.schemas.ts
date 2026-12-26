@@ -25,7 +25,7 @@ export const gameReportSchema = z.object({
   context: z.string().min(1).max(64),
   /** Which one of it, from 0: the round, question, kick, card or spin. */
   round: z.number().int().min(0).max(199).optional(),
-  /** Only where the browser knows an id anyway (a Kick Off question, a footballer in Auction): checked, never trusted. */
+  /** Only where the browser knows an id anyway (a question of Kick Off or Free Kicks, a footballer in Auction): checked, never trusted. */
   ref: z.string().min(1).max(120).optional(),
   kind: z.enum(REPORT_KINDS),
   typed: z.string().max(TYPED_MAX).optional(),

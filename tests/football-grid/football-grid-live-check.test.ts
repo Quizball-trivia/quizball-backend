@@ -851,6 +851,24 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(model.search).toHaveBeenCalledOnce();
     });
 
+    it.each(['no', 'unsure'])('a long stay in a country leaves the page\'s %s on its nationality to the web, not to memory', async (said) => {
+      const spain = state();
+      spain.board.rows[0] = criterion('country:es', 'Spain', 'country');
+      const evidence = { seasons: [1, 2, 3, 4, 5].map((year) => `Lumen FC | 200${year}–0${year + 1} | La Liga | League 9`) };
+      model.recall.mockResolvedValue(no);
+      model.readEvidence.mockResolvedValue([said, 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      for (const policy of ['ranked', 'unranked'] as const) {
+        hold({ ...own, evidence });
+        await expect(runFootballGridLiveCheck({ ...input(policy), state: spain })).resolves.toBe(true);
+        db.replies.pop();
+      }
+      expect(model.search).toHaveBeenCalledTimes(2);
+      hold({ ...own, evidence: { seasons: evidence.seasons.slice(1) } });
+      await expect(runFootballGridLiveCheck({ ...input('unranked'), state: spain })).resolves.toBe(false);
+      expect(model.search).toHaveBeenCalledTimes(2);
+    });
+
     it('other games: memory runs beside the sheet, so an open sheet takes no time from it or from the search', async () => {
       hold(own);
       const start = Date.now();

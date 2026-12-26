@@ -532,7 +532,8 @@ export async function runFootballGridLiveCheck(input: {
     const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - searchMs))) ?? [row.key, column.key] : [];
     const open = (clue: FootballGridCriterionView) => held.includes(clue.key) || mayHoldPassport(clue, sheets);
     const verdict = sheetVerdict(read, [open(row), open(column)]);
-    disputed = verdict === 'unsure' && Boolean(read?.includes('no'));
+    // Nor can memory settle a nationality the page cannot.
+    disputed = verdict === 'unsure' && Boolean(read && (read.includes('no') || [row, column].some((clue, i) => read[i] !== 'yes' && mayHoldPassport(clue, sheets))));
     return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;

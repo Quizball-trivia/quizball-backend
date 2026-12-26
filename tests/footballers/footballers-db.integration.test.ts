@@ -14,6 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 
 const { footballersService } = await import('../../src/modules/footballers/footballers.service.js');
 const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
+const { activeSpellings } = await import('../../src/modules/footballers/footballers.spellings.js');
 
 // Invented footballers only: the repository is public.
 const RELEASE = 'it-release-a';
@@ -76,5 +77,63 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
     expect(grants).toEqual([]);
     const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE relname IN ('wordgame_releases', 'wordgame_players')`;
     expect(rls.every((r) => r.relrowsecurity)).toBe(true);
+  });
+});
+
+describe.skipIf(!url)('the spelling list on real Postgres', () => {
+  const clear = async () => {
+    // Sealed versions never change: only a test may take them away.
+    await db.sql`ALTER TABLE footballer_spellings DISABLE TRIGGER footballer_spellings_immutable`;
+    await db.sql`DELETE FROM footballer_spellings WHERE version LIKE 'sp-it-%'`;
+    await db.sql`ALTER TABLE footballer_spellings ENABLE TRIGGER footballer_spellings_immutable`;
+    await db.sql`DELETE FROM footballer_spelling_versions WHERE version LIKE 'sp-it-%'`;
+  };
+  const store = async (version: string, declared: number, rows: Array<[string, string[]]>) => {
+    await db.sql`INSERT INTO footballer_spelling_versions (version, fingerprint, players) VALUES (${version}, ${`fp-${version}`}, ${declared})`;
+    for (const [pid, spellings] of rows) await db.sql`INSERT INTO footballer_spellings (version, pid, spellings) VALUES (${version}, ${pid}, ${spellings})`;
+    await db.sql`UPDATE footballer_spelling_versions SET sealed = true WHERE version = ${version}`;
+  };
+  const activate = async (version: string | null) => {
+    await db.sql`UPDATE footballer_spelling_versions SET active = false WHERE active`;
+    if (version) await db.sql`UPDATE footballer_spelling_versions SET active = true WHERE version = ${version}`;
+  };
+
+  beforeAll(async () => { db.sql = postgres(url!, { max: 2, onnotice: () => undefined }); await clear(); });
+  afterAll(async () => { await clear(); await db.sql.end({ timeout: 5 }); });
+
+  it('is the active one, another once that is active, and none when none is', async () => {
+    expect(await activeSpellings()).toBeNull();
+    await store('sp-it-a', 2, [['p0', ['orlinho', 'ორლენა']], ['p1', ['kosela', 'orlinho']]]);
+    expect(await activeSpellings()).toBeNull();
+    await activate('sp-it-a');
+    const list = await activeSpellings();
+    expect([list!.version, list!.of('Orlinho'), list!.of('ორ ლენა'), list!.of('orlen'), list!.by('p1')]).toEqual(['sp-it-a', ['p0', 'p1'], ['p0'], [], ['kosela', 'orlinho']]);
+    expect(await activeSpellings()).toBe(list);
+    await store('sp-it-b', 1, [['p0', ['tarinho']]]);
+    await activate('sp-it-b');
+    expect((await activeSpellings())!.of('tarinho')).toEqual(['p0']);
+    await activate(null);
+    expect(await activeSpellings()).toBeNull();
+  });
+
+  it('refuses a half-written list, and a sealed one never changes', async () => {
+    await store('sp-it-c', 3, [['p0', ['orlinho']]]);
+    await activate('sp-it-c');
+    await expect(activeSpellings()).rejects.toThrow('footballer_spellings_incomplete');
+    await activate(null);
+    await expect(db.sql`INSERT INTO footballer_spellings (version, pid, spellings) VALUES ('sp-it-c', 'p1', ${['kosela']})`).rejects.toThrow('already sealed');
+    await expect(db.sql`UPDATE footballer_spellings SET spellings = ${['kosela']} WHERE version = 'sp-it-c'`).rejects.toThrow('never change');
+    await expect(db.sql`UPDATE footballer_spelling_versions SET players = 1 WHERE version = 'sp-it-c'`).rejects.toThrow('never change');
+    await db.sql`INSERT INTO footballer_spelling_versions (version, fingerprint, players) VALUES ('sp-it-d', 'fp-d', 1)`;
+    await expect(activate('sp-it-d')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('no client role can read it', async () => {
+    const grants = await db.sql`
+      SELECT grantee FROM information_schema.role_table_grants
+      WHERE table_schema = 'public' AND table_name IN ('footballer_spelling_versions', 'footballer_spellings') AND grantee IN ('anon', 'authenticated', 'PUBLIC')`;
+    expect(grants).toHaveLength(0);
+    const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE relname IN ('footballer_spelling_versions', 'footballer_spellings') AND relkind = 'r'`;
+    expect(rls.map((r) => r.relrowsecurity)).toEqual([true, true]);
   });
 });

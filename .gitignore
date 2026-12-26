@@ -141,6 +141,7 @@ node_modules
 !scripts/football-grid-content-generator/**
 !scripts/football-grid-content.ts
 !scripts/buscaminas-seed-days.ts
+!scripts/remake-days.ts
 # Pistas futboleras day seeder (code only; the day files stay private and are passed with --file).
 !scripts/pistas-seed-days.ts
 !scripts/ultimo-seed-days.ts

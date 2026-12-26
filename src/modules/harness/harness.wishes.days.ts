@@ -145,6 +145,15 @@ async function moveNotes(tx: Db, game: string, a: string, b: string): Promise<vo
   }
 }
 
+/** Two stored days nobody has played change places, with all that is kept under their names. Runs under the locks of `bringForward`. */
+export async function changePlaces(tx: Db, game: string, table: string, a: string, b: string, moved?: Moving['moved']): Promise<void> {
+  const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day = ANY($1::date[])`, [[a, b]])).map((r) => [r.day, r.number]));
+  const number = new Map([[a, numbers.get(a)!], [b, numbers.get(b)!], [ASIDE, numbers.get(a)!]]);
+  for (const [from, to] of steps(a, b)) await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number.get(to)!]);
+  await moveNotes(tx, game, a, b);
+  await moved?.(a, b);
+}
+
 export interface Moving {
   /** Read again for each move: how the days stand now. */
   unfit?: () => Promise<Unfit>;
@@ -167,17 +176,13 @@ export async function bringForward(tx: Db, game: string, table: string, today: s
   // The same lock as an answer being added or taken out (harness.answer-tester.ts): both hold a day and its notes.
   await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
   // The days players open now are not locked.
-  const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [addDays(today, FIRST_MOVE)])).map((r) => [r.day, r.number]));
-  const stored = new Set(numbers.keys());
+  const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [addDays(today, FIRST_MOVE)])).map((r) => r.day));
   for (const day of late) {
     const options = earlierDays(day, today, stored, new Set([...wished].filter((d) => d !== day)));
     const to = options.length ? bestDay(day, options, await unfit?.()) : undefined;
     if (!to) continue;
-    const number = new Map([[day, numbers.get(day)!], [to, numbers.get(to)!], [ASIDE, numbers.get(day)!]]);
-    for (const [from, at] of steps(day, to)) await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, at, number.get(at)!]);
+    await changePlaces(tx, game, table, day, to, moved);
     await tx`UPDATE harness.day_wish_days SET day = ${to}::date WHERE game = ${game} AND day = ${day}::date`;
-    await moveNotes(tx, game, day, to);
-    await moved?.(day, to);
     wished.delete(day);
     wished.add(to);
   }

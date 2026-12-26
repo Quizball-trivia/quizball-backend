@@ -180,6 +180,11 @@ describe.skipIf(!url)('languages of the daily games, from the database', { timeo
     await db.sql`DELETE FROM harness.jobs`;
     [state] = await lang.fillStates(db.sql as never, await pistas());
     expect([state!.toOrder, state!.problems, state!.parts![0]!.clues[0].text.ar]).toEqual([[], [], 'I am UEFA. ar']);
+    // The same icon with another English line is another text: nothing is copied.
+    await db.sql`UPDATE pistas_days SET rounds = jsonb_set(rounds, '{0,clues,0,text,en}', '"I was UEFA once."')`;
+    [state] = await lang.fillStates(db.sql as never, await pistas());
+    expect(state!.problems).toEqual(['part 1: no stored day has its profile chip confed:UEFA in every language']);
+    await db.sql`UPDATE pistas_days SET rounds = jsonb_set(rounds, '{0,clues,0,text,en}', '"I am UEFA."')`;
     // No stored day has it: told by name.
     for (let i = 0; i < 10; i++) await db.sql`UPDATE pistas_days SET rounds = rounds #- ${[String(i), 'clues', '0', 'text', 'ar']}::text[]`;
     [state] = await lang.fillStates(db.sql as never, await pistas());

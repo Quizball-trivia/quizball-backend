@@ -4,7 +4,7 @@ import type { DailyPlayer } from '../daily/daily.repo.js';
 import type { GameReportBody } from './game-reports.schemas.js';
 import type { ReportedItem } from './game-reports.resolver.js';
 
-export type StoredReport = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'kind' | 'locale'> & { typed: string | null; comment: string | null; platform: KnownPlatform | null; item: ReportedItem | null };
+export type StoredReport = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'kind' | 'locale'> & { typed: string | null; comment: string | null; platform: KnownPlatform | null; item: ReportedItem | null; subject: string | null };
 
 export const gameReportsRepo = {
   /** Stores a report unless its player already made it or has used the day's budget. */
@@ -15,9 +15,9 @@ export const gameReportsRepo = {
       // One report of a player at a time, so that several sent at once cannot all find the budget unused. (Its own statement: the count must see what the one before it stored.)
       await tx`SELECT pg_advisory_xact_lock(hashtext('game_reports'), hashtext(${(userId ?? guestId)!}))`;
       const rows = await tx`
-        INSERT INTO game_reports (game, place, context, round, shelf, item_id, content_version, kind, typed, comment, locale, platform, user_id, guest_id)
+        INSERT INTO game_reports (game, place, context, round, shelf, item_id, content_version, kind, typed, comment, subject, locale, platform, user_id, guest_id)
         SELECT ${r.item?.game ?? r.game}, ${r.place}, ${r.context}, ${r.round ?? null}, ${r.item?.shelf ?? null}, ${r.item?.itemId ?? null}, ${r.item?.version ?? null}, ${r.kind},
-               ${r.typed}, ${r.comment}, ${r.locale}, ${r.platform}, ${userId}, ${guestId}
+               ${r.typed}, ${r.comment}, ${r.subject}, ${r.locale}, ${r.platform}, ${userId}, ${guestId}
          WHERE (SELECT count(*) FROM game_reports x WHERE ${userId === null ? tx`x.guest_id = ${guestId}` : tx`x.user_id = ${userId}`}
                   AND x.source_ref IS NULL AND x.created_at > now() - interval '1 day') < ${dailyBudget}
         ON CONFLICT DO NOTHING RETURNING id`;

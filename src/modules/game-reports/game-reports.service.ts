@@ -13,7 +13,7 @@ export const REPORT_DAILY_BUDGET = 20;
 export function keptText(text: string | undefined, max: number): string | null {
   const kept = withoutContacts((text ?? '').normalize('NFKC'))
     // Shorter numbers than the reader of feedback lets through: no answer in football has seven digits in a row.
-    .replace(/\d(?:[\s().-]?\d){6,}/g, '[number]')
+    .replace(/\p{Nd}(?:[\s().-]?\p{Nd}){6,}/gu, '[number]')
     .replace(/\s+/g, ' ').trim().slice(0, max).trim();
   return /[\p{L}\p{N}]/u.test(kept.replace(/\[(email|link|handle|number)\]/g, '')) ? kept : null;
 }
@@ -25,10 +25,10 @@ export const gameReportsService = {
     // "I was right" says nothing without the answer.
     if (body.kind === 'answer_right' && !typed) return false;
     try {
-      const found = await resolveReported(body, player);
+      const found = await resolveReported({ ...body, typed: typed ?? undefined }, player);
       if (!found) return false;
       const { game, place, context, round, kind, locale } = body;
-      return await gameReportsRepo.file({ game, place, context, round, kind, locale, platform, typed, comment: keptText(body.comment, COMMENT_MAX), item: found.item }, player, REPORT_DAILY_BUDGET);
+      return await gameReportsRepo.file({ game, place, context, round, kind, locale, platform, typed, comment: keptText(body.comment, COMMENT_MAX), item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);
     } catch (error) {
       logger.warn({ err: error, game: body.game, place: body.place }, 'Game report not stored');
       return false;

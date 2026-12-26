@@ -14,11 +14,13 @@ CREATE TABLE IF NOT EXISTS public.game_reports (
   -- The item in HQ (shelf + id), found by the server: what the browser gets carries no id that could be looked up.
   shelf text,
   item_id text,
+  -- What HQ lists it under: the item, or without one the day or match and its round (a comment left with stars: itself).
+  about text NOT NULL GENERATED ALWAYS AS (coalesce(item_id, CASE WHEN context = 'rating' THEN 'report:' || id::text ELSE place || ':' || context || coalesce(':' || round::text, '') END)) STORED,
   content_version text,
   kind text NOT NULL,
   typed text,
   comment text,
-  -- What an older report was about, in the words of its own table (the two clubs of a pair, for one).
+  -- What it was about where the game can say more than the item: the two clubs of a pair, the two clues of a square.
   subject text,
   -- The language the game was played in; an older report did not say.
   locale text,
@@ -52,12 +54,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_game_reports_source ON public.game_reports 
 CREATE INDEX IF NOT EXISTS idx_game_reports_unread ON public.game_reports (created_at) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_game_reports_forget ON public.game_reports (stored_at) WHERE user_id IS NOT NULL OR guest_id IS NOT NULL OR typed IS NOT NULL OR comment IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_game_reports_created ON public.game_reports (created_at);
-CREATE INDEX IF NOT EXISTS idx_game_reports_item ON public.game_reports (game, shelf, item_id) WHERE item_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_game_reports_about ON public.game_reports (game, about);
+-- For the accounts and guests that are deleted: the unique ones above leave out what was copied from older tables.
+CREATE INDEX IF NOT EXISTS idx_game_reports_user_id ON public.game_reports (user_id);
+CREATE INDEX IF NOT EXISTS idx_game_reports_guest_id ON public.game_reports (guest_id);
 
 ALTER TABLE public.game_reports ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.game_reports FROM PUBLIC, anon, authenticated;
 
--- What became of each reported item. One row per item, whatever was said of it and by how many.
+-- What became of each reported item. One row per item, whatever was said of it and by how many. Shelf 'none': a report
+-- that names no item (game_reports.about).
 CREATE TABLE IF NOT EXISTS harness.report_items (
   game text NOT NULL CHECK (char_length(game) BETWEEN 1 AND 40),
   shelf text NOT NULL CHECK (char_length(shelf) BETWEEN 1 AND 40),
@@ -75,6 +81,8 @@ CREATE TABLE IF NOT EXISTS harness.report_items (
   round_id uuid REFERENCES harness.content_rounds(id) ON DELETE SET NULL,
   asked_at timestamptz,
   decided_at timestamptz,
+  -- The person who said so. The nightly reader never changes that; new reports open it again after a month.
+  decided_by text CHECK (char_length(decided_by) <= 200),
   PRIMARY KEY (game, shelf, item_id)
 );
 CREATE INDEX IF NOT EXISTS harness_report_items_state ON harness.report_items (state, players DESC, last_at DESC);

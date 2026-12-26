@@ -1,15 +1,26 @@
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { auction2StateStore } from '../auction/v2/auction2-state.store.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
+import { darts501DailyService } from '../darts501-daily/darts501-daily.service.js';
+import { normalizeTyped } from '../footballers/footballers.text.js';
+import { gridDailyService } from '../grid-daily/grid-daily.service.js';
+import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
+import { roomService } from '../room/room.service.js';
+import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
+import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
 import type { GameReportBody } from './game-reports.schemas.js';
 
 /** An item as HQ files it: the shelf and the id on it (harness.game-shelves.ts). */
 export interface ReportedItem { game: string; shelf: string; itemId: string; version: string | null }
-/** `item` null: played by the reporter, but nothing HQ keeps as one item (a draft, a race), or its match content is gone. */
-export type Resolved = { item: ReportedItem | null };
+/**
+ * `item` null: played by the reporter, but nothing HQ keeps as one item (a draft, a race), or its match content is gone.
+ * `subject`: what it was about in words, or as the two clues, where the game can say.
+ */
+export type Resolved = { item: ReportedItem | null; subject?: string | null };
 
-type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref'>;
+export type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref' | 'kind' | 'typed'>;
 
 /** The games with a day of parts, each asked by itself: part i is round i (in Codenames: the board of a language). */
 const DAYS_BY_PART = new Set(['buscaminas', 'minuto', 'pistas', 'dato-falso', 'shared-player', 'codenames']);
@@ -21,7 +32,7 @@ const DAYS_DRAWN = new Set(['draft', 'football-race', 'name-chain', 'grid-daily'
 /** The room games whose rounds come from the duels' pool. */
 const DUEL_POOL = new Set(['pistas', 'minuto', 'buscaminas', 'ultimo']);
 /** Room games whose items HQ has on no shelf of questions, or where a round is not one item. */
-const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown']);
+const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown', 'football-treble']);
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const NOTHING: Resolved = { item: null };
@@ -32,27 +43,66 @@ const ownedBy = (player: DailyPlayer) => (player.kind === 'member' ? sql`user_id
 /** Draft keeps the runs of each of its versions apart. */
 const RUNS_OF: Readonly<Record<string, readonly string[]>> = { draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'] };
 
-/** The reporter's own run of a day that is out, or null. */
-async function runOf(game: string, day: string, player: DailyPlayer): Promise<{ version: string; lang: string | null } | null> {
+type State = Record<string, unknown>;
+interface Run { version: string; state: State; done: boolean }
+/** The reporter's own run of a day that is out, or null. (Draft: the one that got furthest.) */
+async function runOf(game: string, day: string, player: DailyPlayer): Promise<Run | null> {
   if (day > releaseDay(new Date())) return null;
+  let found: Run | null = null;
   for (const table of RUNS_OF[game] ?? [`${game.replaceAll('-', '_')}_runs`]) {
-    const [run] = await sql<Array<{ version: string; lang: string | null }>>`SELECT content_version::text AS version, state ->> 'lang' AS lang FROM ${sql(table)} WHERE day = ${day}::date AND ${ownedBy(player)} LIMIT 1`;
-    if (run) return run;
+    const [run] = await sql<Run[]>`SELECT content_version::text AS version, coalesce(state, '{}'::jsonb) AS state, done FROM ${sql(table)} WHERE day = ${day}::date AND ${ownedBy(player)} LIMIT 1`;
+    if (run && (!found || roundsOfRun(game, run) > 0)) found = run;
   }
-  return null;
+  return found;
 }
 
-async function daily({ game, context: day, round }: Report, player: DailyPlayer): Promise<Resolved | null> {
+const sizeOf = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
+/** Pure: how many rounds of a daily run were in front of the player; a game that is one puzzle has one, once it was begun. */
+export function roundsOfRun(game: string, { state, done }: Pick<Run, 'state' | 'done'>): number {
+  const begun = (yes: boolean) => (yes || done ? 1 : 0);
+  switch (game) {
+    case 'tenable': case 'darts501': return begun(Number(state.k ?? 0) > 0);
+    case 'conexiones': return begun(typeof state.t0 === 'number');
+    case 'codenames': return begun(sizeOf(state.flips) > 0);
+    // Its nine squares are shown together.
+    case 'grid-daily': return begun(typeof state.t0 === 'number') * 9;
+    case 'draft': return begun((Array.isArray(state.picks) && state.picks.some(Boolean)) || state.phase === 'result');
+    case 'name-chain': return sizeOf(state.n) + (state.open === true ? 1 : 0);
+    // Each round has a result. One that is open has been shown, and one that ran out is stored with the next move only.
+    default: return sizeOf(state.res) + (state.open === true ? 1 : 0);
+  }
+}
+
+/** What the older "I was right" buttons ask before they keep a name: null when the game takes it, or it was not refused there. */
+const REFUSED_DAILY: Readonly<Record<string, (player: DailyPlayer, day: string, round: number | undefined, typed: string) => Promise<{ refusal: { subject: string | null } } | null>>> = {
+  tenable: (player, day, _round, typed) => tenableDailyService.refused(player, day, typed, true),
+  darts501: (player, day, _round, typed) => darts501DailyService.refused(player, day, typed, true),
+  'name-chain': (player, day, _round, typed) => nameChainDailyService.refused(player, day, typed),
+  'shared-player': async (player, day, round, typed) => (round === undefined ? { refusal: { subject: null } } : sharedPlayerDailyService.refused(player, day, round, typed)),
+  'grid-daily': async (player, day, round, typed) => (round === undefined ? { refusal: { subject: null } } : gridDailyService.refused(player, { day, cellIndex: round, text: typed })),
+};
+
+async function daily({ game, context: day, round, kind, typed }: Report, player: DailyPlayer): Promise<Resolved | null> {
   if (game !== 'sky-shot' && !DAYS_BY_PART.has(game) && !DAYS_WHOLE.has(game) && !DAYS_DRAWN.has(game)) return null;
   const run = await runOf(game, day, player);
   if (!run) return null;
+  const shown = roundsOfRun(game, run);
+  // Where a day is one puzzle, or a language's board, the number of the round says nothing.
+  if (shown === 0 || (round !== undefined && round >= shown && !DAYS_WHOLE.has(game) && game !== 'codenames')) return null;
+  const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
+  const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
+  if (claim === null) return null;
+  return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null };
+}
+
+async function dayItem(game: string, day: string, round: number | undefined, run: Run): Promise<Resolved> {
   if (DAYS_DRAWN.has(game)) return NOTHING;
   if (game === 'sky-shot') {
-    const [row] = await sql<Array<{ id: string | null }>>`SELECT prompts -> ${round ?? -1}::int ->> 'id' AS id FROM sky_shot_days WHERE day = ${day}::date`;
-    return itemOf(game, 'sky', row?.id, run.version);
+    const [row] = await sql<Array<{ id: string | null }>>`SELECT prompts -> 'prompts' -> ${round ?? -1}::int ->> 'id' AS id FROM sky_shot_days WHERE day = ${day}::date`;
+    return itemOf(game, 'sky', round === undefined ? null : row?.id, run.version);
   }
   if (DAYS_WHOLE.has(game)) return itemOf(game, 'days', `${day}:0`, run.version);
-  if (game === 'codenames') return itemOf(game, 'days', await codenamesBoard(day, run.lang), run.version);
+  if (game === 'codenames') return itemOf(game, 'days', await codenamesBoard(day, typeof run.state.lang === 'string' ? run.state.lang : null), run.version);
   return itemOf(game, 'days', round === undefined ? null : `${day}:${round}`, run.version);
 }
 
@@ -73,19 +123,90 @@ const roomItem = (game: string, itemId: string | undefined): Resolved => {
   return DUEL_POOL.has(game) ? itemOf('duels', 'duel', `${pool}:${itemId}`) : itemOf(game, 'room', `${pool}:${itemId}`);
 };
 
-async function match({ game, place, context, round, ref }: Report, player: DailyPlayer): Promise<Resolved | null> {
+const isObject = (value: unknown): value is State => typeof value === 'object' && value !== null && !Array.isArray(value);
+/** Pure: the game's own state, out of what the shared kits (computer players, a duel in a room) put around it. */
+function gameState(state: unknown): State | null {
+  let s = isObject(state) ? state : null;
+  while (s && (isObject(s.game) || isObject(s.inner))) s = (isObject(s.game) ? s.game : s.inner) as State;
+  return s;
+}
+/** Pure: how many rounds of a match were in front of its players, from whichever field its game keeps them in; null when it keeps none. */
+export function roundsOfMatch(state: unknown): number | null {
+  const s = gameState(state);
+  const settled = [s?.results, s?.closed].find(Array.isArray);
+  if (settled) return settled.length;
+  const at = [s?.leg, s?.list, s?.board, s?.round].find((n) => typeof n === 'number');
+  return typeof at === 'number' ? at + 1 : null;
+}
+
+/** Rooms whose engine can say what a name it refused was about. */
+const REFUSED_ROOM = new Set(['tenable', 'darts501', 'shared-player', 'name-chain']);
+
+async function match(report: Report, player: DailyPlayer): Promise<Resolved | null> {
+  const { game, place, context, round, ref, kind, typed } = report;
   const pool = game.replaceAll('-', '_');
   const [row] = place === 'room'
-    ? await sql<Array<{ items: string[] | null }>>`
-      SELECT c.item_ids AS items FROM room_matches m JOIN room_seats s ON s.match_id = m.id LEFT JOIN room_match_content c ON c.match_id = m.id
+    ? await sql<Array<{ me: string; items: string[] | null; state: unknown }>>`
+      SELECT s.user_id AS me, m.state, c.item_ids AS items FROM room_matches m JOIN room_seats s ON s.match_id = m.id LEFT JOIN room_match_content c ON c.match_id = m.id
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`
-    : await sql<Array<{ items: string[] | null }>>`
-      SELECT c.item_ids AS items FROM duel_matches m JOIN duel_participants s ON s.match_id = m.id LEFT JOIN duel_match_content c ON c.match_id = m.id
+    : await sql<Array<{ me: string; items: string[] | null; state: unknown }>>`
+      SELECT s.user_id AS me, m.state, c.item_ids AS items FROM duel_matches m JOIN duel_participants s ON s.match_id = m.id LEFT JOIN duel_match_content c ON c.match_id = m.id
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`;
   if (!row) return null;
-  // Kick Off is dealt far more than it asks, so there the browser says which one it saw.
-  const id = game === 'zone-match' ? row.items?.find((i) => i === ref) : round === undefined ? undefined : row.items?.[round];
-  return roomItem(game, id);
+  if (game === 'zone-match') return kickOff(row, ref);
+  const shown = roundsOfMatch(row.state);
+  if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;
+  let subject: string | null = null;
+  if (kind === 'answer_right' && place === 'room' && REFUSED_ROOM.has(game) && round !== undefined && row.items !== null && row.state !== null) {
+    try {
+      const refusal = await roomService.refusal(context, row.me, round, typed ?? '');
+      if (!refusal) return null;
+      subject = refusal.subject;
+    } catch (err) {
+      // Its names cannot be loaded now: the answer check looks at it anyway.
+      logger.warn({ err, game }, 'A reported answer was not looked up');
+    }
+  }
+  return { ...(shown === null || round === undefined ? NOTHING : roomItem(game, row.items?.[round])), subject };
+}
+
+/** Kick Off is dealt far more than it asks, so the browser says which one it saw: one that was asked in this match. */
+function kickOff({ items, state }: { items: string[] | null; state: unknown }, ref: string | undefined): Resolved | null {
+  if (ref === undefined || items === null) return NOTHING;
+  if (!items.includes(ref)) return null;
+  const at = gameState(state)?.match;
+  if (!isObject(at)) return NOTHING;
+  return [at.usedQuestionIds, at.usedNumericIds].some((ids) => Array.isArray(ids) && ids.includes(ref)) ? roomItem('zone-match', ref) : null;
+}
+
+/** Online Tic Tac Toe: `round` is the square, and its item is the two clues that cross there. */
+async function footballGrid({ context, round, kind, typed }: Report, player: DailyPlayer): Promise<Resolved | null> {
+  const [row] = await sql<Array<{ me: string; board: string; version: string; row_label: string | null; column_label: string | null; row_key: string | null; column_key: string | null }>>`
+    SELECT p.user_id AS me, m.board_id AS board, m.content_release_id::text AS version, r.label_en AS row_label, c.label_en AS column_label, r.criterion_key AS row_key, c.criterion_key AS column_key
+      FROM football_grid_matches m JOIN football_grid_participants p ON p.match_id = m.match_id JOIN football_grid_boards b ON b.id = m.board_id
+      LEFT JOIN football_grid_criteria r ON r.id = b.row_criteria[${round ?? -1}::int / 3 + 1] AND ${round !== undefined}
+      LEFT JOIN football_grid_criteria c ON c.id = b.column_criteria[${round ?? -1}::int % 3 + 1] AND ${round !== undefined}
+     WHERE m.match_id = ${context}::uuid AND p.user_id = ${seated(player)}`;
+  if (!row || (round !== undefined && round > 8)) return null;
+  if (kind === 'answer_right') {
+    // As its own button: only a name the game refused to this player there, and that nobody placed there after all.
+    const tried = await sql<Array<{ refused: boolean; typed: string }>>`
+      SELECT outcome IN ('wrong', 'ambiguous') AS refused, coalesce(submitted_text, '') AS typed FROM football_grid_attempts
+       WHERE match_id = ${context}::uuid AND (actor_user_id = ${row.me} OR outcome = 'correct') AND (${round ?? null}::int IS NULL OR cell_index = ${round ?? null}::int)`;
+    const said = tried.filter((t) => normalizeTyped(t.typed) === normalizeTyped(typed ?? ''));
+    if (!said.some((t) => t.refused) || said.some((t) => !t.refused)) return null;
+  }
+  if (!row.row_label || !row.column_label) return NOTHING;
+  return { ...itemOf('football-grid', 'boards', `${row.board}:${round}`, row.version), subject: kind === 'answer_right' ? `${row.row_key}|${row.column_key}` : `${row.row_label} × ${row.column_label}` };
+}
+
+/** Party Quiz runs on the old match tables, with questions of the bank. */
+async function partyQuiz({ context, round }: Report, player: DailyPlayer): Promise<Resolved | null> {
+  const [row] = await sql<Array<{ id: string | null }>>`
+    SELECT q.question_id AS id FROM matches m JOIN match_players p ON p.match_id = m.id LEFT JOIN match_questions q ON q.match_id = m.id AND q.q_index = ${round ?? -1}::int AND q.shown_at IS NOT NULL
+     WHERE m.id = ${context}::uuid AND m.game_variant = 'friendly_party_quiz' AND p.user_id = ${seated(player)}`;
+  if (!row || (round !== undefined && !row.id)) return null;
+  return bankItem(row.id);
 }
 
 /** Auction: the table names its footballers to the players anyway. Only one of a table the reporter sat at. */
@@ -118,14 +239,15 @@ async function bankItem(questionId: string | null | undefined): Promise<Resolved
   return q.type === 'mcq_single' ? itemOf('ranked', 'bank', questionId, q.version) : itemOf('daily-challenges', 'types', questionId, q.version);
 }
 
-async function solo({ game, context, round, ref }: Report, player: DailyPlayer): Promise<Resolved | null> {
+async function solo({ game, context, round, ref, kind }: Report, player: DailyPlayer): Promise<Resolved | null> {
   const own = ownedBy(player);
   if (game === 'daily-challenges') {
-    const [row] = await sql<Array<{ id: string | null }>>`SELECT items -> ${round ?? -1}::int ->> 'id' AS id FROM daily_challenge_attempts WHERE id = ${context}::uuid AND ${own}`;
-    return row ? bankItem(round === undefined ? null : row.id) : null;
+    const [row] = await sql<Array<{ id: string | null; at: number }>>`SELECT items -> ${round ?? 0}::int ->> 'id' AS id, current_index AS at FROM daily_challenge_attempts WHERE id = ${context}::uuid AND ${own}`;
+    if (!row || (round ?? 0) > row.at) return null;
+    return bankItem(round === undefined ? null : row.id);
   }
   if (game === 'guess-the-goal') {
-    const [row] = await sql<Array<{ id: string }>>`SELECT goal_id AS id FROM guess_the_goal_sessions WHERE id = ${context}::uuid AND ${own}`;
+    const [row] = await sql<Array<{ id: string }>>`SELECT goal_id AS id FROM guess_the_goal_sessions WHERE id = ${context}::uuid AND ${own} AND (state <> 'active' OR ${kind !== 'answer_right'})`;
     return row ? itemOf(game, 'goals', row.id) : null;
   }
   if (player.kind !== 'member') return null;
@@ -134,7 +256,7 @@ async function solo({ game, context, round, ref }: Report, player: DailyPlayer):
     const [row] = await sql<Array<{ ids: string[] }>>`
       SELECT ARRAY(SELECT DISTINCT e.question_id::text FROM free_kicks_events e WHERE e.round_id = r.id AND e.question_id IS NOT NULL AND (${round ?? null}::int IS NULL OR e.attack = ${round ?? null}::int)) AS ids
         FROM free_kicks_rounds r WHERE r.id = ${context}::uuid AND ${own}`;
-    if (!row) return null;
+    if (!row || (round !== undefined && row.ids.length === 0)) return null;
     if (ref !== undefined) return row.ids.includes(ref) ? bankItem(ref) : null;
     return row.ids.length === 1 ? bankItem(row.ids[0]) : NOTHING;
   }
@@ -144,15 +266,20 @@ async function solo({ game, context, round, ref }: Report, player: DailyPlayer):
       SELECT CASE WHEN ${round === undefined} THEN r.combo_id ELSE
                (SELECT e.combo_id FROM squad_spin_events e WHERE e.round_id = r.id AND e.spin_index = ${(round ?? -1) + 1} AND e.combo_id IS NOT NULL ORDER BY e.id DESC LIMIT 1) END AS id
         FROM squad_spin_rounds r WHERE r.id = ${context}::uuid AND ${own}`;
-    return row ? itemOf(game, 'spins', row.id) : null;
+    return !row || (round !== undefined && !row.id) ? null : itemOf(game, 'spins', row.id);
   }
   return null;
 }
 
-/** What a report is about, found from what the reporter played. Null: they did not play it, or there is no such thing. */
-export function resolveReported(report: Report, player: DailyPlayer): Promise<Resolved | null> {
-  if (report.game === 'auction') return report.place === 'match' ? auction(report, player) : Promise.resolve(null);
+const MATCHES: Readonly<Record<string, typeof auction>> = { auction, 'football-grid': footballGrid, 'party-quiz': partyQuiz };
+
+/**
+ * What a report is about, found from what the reporter played. Null: they did not play it, did not get that far, there is
+ * no such thing, or the answer was not refused. Whatever else cannot be named is still kept, with its match or day.
+ */
+export async function resolveReported(report: Report, player: DailyPlayer): Promise<Resolved | null> {
+  if (report.place === 'match') return MATCHES[report.game]?.(report, player) ?? null;
   if (report.place === 'daily') return daily(report, player);
   if (report.place === 'room' || report.place === 'duel') return match(report, player);
-  return report.place === 'solo' ? solo(report, player) : Promise.resolve(null);
+  return solo(report, player);
 }

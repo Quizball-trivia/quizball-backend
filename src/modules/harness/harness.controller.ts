@@ -11,7 +11,7 @@ import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
-import { playerReports } from './harness.player-reports.js';
+import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
@@ -286,6 +286,13 @@ export const harnessController = {
   async refused(req: Request, res: Response): Promise<void> {
     const [list, reports] = [await refusedAnswers.list(req.validated.query as RefusedQuery), await playerReports.summary().catch((err: unknown) => { logger.warn({ err }, 'Players’ reports unavailable'); return null; })];
     res.json({ ...list, reports });
+  },
+  /** What players reported in the games, a page at a time, and "It is fine" for one of them. */
+  async playerReports(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.list(req.validated.query as ReportsQuery));
+  },
+  async playerReportFine(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.fine(req.validated.body as CloseReport, req.user?.id));
   },
   async decideRefused(req: Request, res: Response): Promise<void> {
     res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));

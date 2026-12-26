@@ -15,7 +15,7 @@ import { sharedPlayerPackSchema, type SharedPlayerItem } from '../room/games/sha
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
-import { refusedForPair } from '../wordgame-reports/wordgame-reports.rules.js';
+import { refusedForPair, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { RANKED_START, sharedPlayerCalendar } from './shared-player-daily.days.js';
 import * as rules from './shared-player-daily.rules.js';
@@ -89,6 +89,18 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
     { rewards: { game: 'shared_player', good: (s) => rules.score(s) >= rules.PAIRS_PER_DAY }, calendar: sharedPlayerCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
+  /** What a text refused on a pair the player's own run has finished with was about; null when there is nothing to report. */
+  async function refused(player: DailyPlayer, dayId: string, pairIndex: number, text: string): Promise<{ runId: string; refusal: Refusal } | null> {
+    const served = (await deps.content()).get(dayId);
+    const pair = served?.pairs[pairIndex];
+    if (!served || !pair) return null;
+    const run = await deps.repo.getRun(player, dayId);
+    if (!run || run.content_version !== served.contentVersion || pairIndex >= rules.project(run.state, deps.now().getTime()).res.length) return null;
+    // Judged as the run was: with the names it froze.
+    const refusal = refusedForPair((await dayForRun(served, run.state, true)).universe, pair, text);
+    return refusal && { runId: run.id, refusal };
+  }
+
   return {
     async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
       // Loaded here, before the run's transaction; a version that cannot be loaded now is not frozen.
@@ -124,20 +136,13 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
      * oracle); a text the pair accepts, a pair not played yet or a run on older content is simply dropped.
      */
     async report(player: DailyPlayer, dayId: string, pairIndex: number, text: string): Promise<void> {
-      const served = (await deps.content()).get(dayId);
-      const pair = served?.pairs[pairIndex];
-      if (!served || !pair) return;
-      const run = await deps.repo.getRun(player, dayId);
-      if (!run || run.content_version !== served.contentVersion || pairIndex >= run.state.res.length) return;
-      // Judged as the run was: with the names it froze.
-      const day = await dayForRun(served, run.state, true);
-      const refusal = refusedForPair(day.universe, pair, text);
-      if (!refusal) return;
-      await deps.reports.file({
-        game: 'shared_player', source: 'daily', contextId: run.id, round: pairIndex,
+      const found = await refused(player, dayId, pairIndex, text);
+      if (found) await deps.reports.file({
+        game: 'shared_player', source: 'daily', contextId: found.runId, round: pairIndex,
         reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-      }, refusal, text);
+      }, found.refusal, text);
     },
+    refused,
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),
     boards: (): Promise<BoardsResponse> => core.boards(),

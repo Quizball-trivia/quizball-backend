@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { keptText } = await import('../../src/modules/game-reports/game-reports.service.js');
+const { roundsOfMatch, roundsOfRun } = await import('../../src/modules/game-reports/game-reports.resolver.js');
 const { gameReportSchema } = await import('../../src/modules/game-reports/game-reports.schemas.js');
 const { affordable, DAY_CENTS, forPerson, leftOver, statement, wordOf } = await import('../../src/modules/harness/harness.player-reports.js');
 
@@ -23,10 +24,10 @@ describe('a report as it is sent', () => {
 
 describe('the words that are kept', () => {
   it('leaves out how to reach somebody', () => {
-    for (const text of ['write me milo@vantar.example', 'call +995 555 12 34 56', 'call 555 123 456', 'tel 5551234', 'see https://vantar.example/a', 'I am @milo_vantar']) {
+    for (const text of ['write me milo@vantar.example', 'call +995 555 12 34 56', 'call 555 123 456', 'tel 5551234', 'see https://vantar.example/a', 'I am @milo_vantar', 'call ٥٥٥١٢٣٤٥٦', 'call ۰۲۱ ۵۵۵ ۱۲۳۴', 'call +९९५ ५५५ १२३ ४५६', 'tel (٢١٢) ٥٥٥-٠١٢٣']) {
       const kept = keptText(text, 300)!;
       expect(kept, text).toMatch(/\[(email|number|link|handle)\]/);
-      expect(kept, text).not.toMatch(/\d{4}|vantar\.example|milo_vantar/);
+      expect(kept, text).not.toMatch(/\p{Nd}{3}|vantar\.example|milo_vantar/u);
     }
   });
   it('keeps football as it is, and nothing when nothing is left', () => {
@@ -38,10 +39,25 @@ describe('the words that are kept', () => {
   });
 });
 
+describe('how far a player got', () => {
+  it('counts the rounds of a daily run that were on screen', () => {
+    const run = (game: string, state: object, done = false) => roundsOfRun(game, { state: state as never, done });
+    expect([run('pistas', { res: [1, 2] }), run('sky-shot', { res: [1], open: true }), run('sky-shot', { res: [1], open: false }), run('ultimo', {})]).toEqual([2, 2, 1, 0]);
+    expect([run('tenable', { k: 0 }), run('tenable', { k: 1 }), run('conexiones', { t0: null }), run('conexiones', { t0: 5 }), run('codenames', { flips: [] })]).toEqual([0, 1, 0, 1, 0]);
+    expect([run('grid-daily', { t0: 1 }), run('grid-daily', { t0: null }), run('name-chain', { n: [3], open: true }), run('name-chain', { n: [3], ch: [1], open: false }), run('draft', { picks: [null] })]).toEqual([9, 0, 2, 1, 0]);
+  });
+  it('and those of a match, whatever the kits put around its state', () => {
+    expect([{ results: [1] }, { game: { results: [1, 2] } }, { inner: { results: [] } }, { game: { inner: { closed: [1] } } }, { list: 1 }, { leg: 0 }, { board: 2 }, { round: 1 }].map(roundsOfMatch)).toEqual([1, 2, 0, 1, 2, 1, 3, 2]);
+    expect([null, {}, { phase: 'over' }].map(roundsOfMatch)).toEqual([null, null, null]);
+  });
+});
+
 describe('what becomes of a reported item', () => {
   it('is for a person where the checkers cannot see what is wrong', () => {
     expect(forPerson(['other'], 'bank', true)).toContain('something else');
     expect(forPerson(['picture_or_name_wrong'], 'packs', false)).toContain('picture');
+    expect(forPerson(['question_wrong'], 'none', false)).toContain('where it was played');
+    expect(forPerson(['question_wrong'], 'boards', false)).toContain('Two clues');
     expect(forPerson(['translation_wrong'], 'days', false)).toContain('translation');
     expect(forPerson(['translation_wrong'], 'bank', true)).toBeNull();
     expect(forPerson(['question_wrong', 'other'], 'days', false)).toBeNull();
@@ -69,13 +85,14 @@ describe('what becomes of a reported item', () => {
 
 describe('the day’s money', () => {
   it('never orders a round whose highest price does not fit', () => {
-    expect(affordable(8, { cents: 0, perItem: 16 })).toBe(8);
-    for (let cents = 0; cents <= DAY_CENTS + 50; cents += 7) for (const perItem of [16, 31, 40, 62, 63, 200]) {
+    for (let cents = 0; cents <= DAY_CENTS + 50; cents += 7) for (const perItem of [12.3, 16, 31, 40]) {
       const n = affordable(8, { cents, perItem });
-      expect(n === 0 || cents + 2 * n * perItem <= DAY_CENTS, `${cents} at ${perItem}`).toBe(true);
+      // Both checkers, each question at five times the dearest price so far.
+      expect(n === 0 || cents + 2 * n * perItem * 5 <= DAY_CENTS, `${cents} at ${perItem}`).toBe(true);
     }
-    expect(affordable(8, { cents: 372, perItem: 16 })).toBe(4);
-    expect(affordable(8, { cents: 373, perItem: 16 })).toBe(0);
-    expect(affordable(8, { cents: 0, perItem: 63 })).toBe(0);
+    expect(affordable(8, { cents: 0, perItem: 12.3 })).toBe(4);
+    expect(affordable(8, { cents: 254, perItem: 12.3 })).toBe(2);
+    expect(affordable(8, { cents: 255, perItem: 12.3 })).toBe(0);
+    expect(affordable(8, { cents: 0, perItem: 26 })).toBe(0);
   });
 });

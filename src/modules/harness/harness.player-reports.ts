@@ -461,7 +461,10 @@ export const playerReports = {
   /** "It is fine": a person closes a row of the list, whatever it is about. */
   async fine({ game, shelf, itemId }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
     const me = await hqService.actingMember(userId);
-    await playerReports.marked([game, homeOf(game, shelf, itemId)], shelf, itemId, 'good', me.name);
+    const games = [game, homeOf(game, shelf, itemId)];
+    // Their own Bad mark would still keep it out of the game.
+    await sql`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
+    await playerReports.marked(games, shelf, itemId, 'good', me.name);
     const [row] = await sql<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
     if (!row) throw new NotFoundError('Report not found');
     return { ...row };

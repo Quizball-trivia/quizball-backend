@@ -574,6 +574,14 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect(await bad()).toEqual([]);
     await mark('bad');
     expect((await shown())[0]!.slice(0, 2)).toEqual(['out', 'Milo called it wrong']);
+    // Calling it fine on this list takes the person's own Bad mark back, and leaves a Good one.
+    const row = { game: 'dato-falso', shelf: 'room', itemId: 'dato_falso:rep-df0' };
+    await playerReports.fine(row, me.userId);
+    expect(await bad()).toEqual([]);
+    expect((await shown())[0]!.slice(0, 2)).toEqual(['fine', 'Milo called it fine']);
+    await mark('good');
+    await playerReports.fine(row, me.userId);
+    expect(await db.sql`SELECT mark FROM harness.content_marks WHERE member_id = ${hq.member.id}`).toMatchObject([{ mark: 'good' }]);
     await db.sql`DELETE FROM harness.content_marks WHERE member_id = ${hq.member.id}`;
   });
 

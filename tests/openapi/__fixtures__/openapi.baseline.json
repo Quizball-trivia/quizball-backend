@@ -16986,6 +16986,1483 @@
           "reset"
         ]
       },
+      "AdsAdvertiser": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string",
+            "nullable": true
+          },
+          "industry": {
+            "type": "string"
+          },
+          "website": {
+            "type": "string",
+            "nullable": true
+          },
+          "taxId": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "blocked"
+            ]
+          },
+          "creditExpiresOn": {
+            "type": "string",
+            "nullable": true,
+            "description": "YYYY-MM-DD"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "verifiedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "country",
+          "industry",
+          "website",
+          "taxId",
+          "status",
+          "creditExpiresOn",
+          "createdAt",
+          "verifiedAt"
+        ]
+      },
+      "AdsWallet": {
+        "type": "object",
+        "properties": {
+          "cashCents": {
+            "type": "integer"
+          },
+          "creditCents": {
+            "type": "integer"
+          },
+          "creditExpiresOn": {
+            "type": "string",
+            "nullable": true,
+            "description": "YYYY-MM-DD"
+          },
+          "matchCapCents": {
+            "type": "integer"
+          },
+          "matchUsedCents": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cashCents",
+          "creditCents",
+          "creditExpiresOn",
+          "matchCapCents",
+          "matchUsedCents"
+        ]
+      },
+      "AdsCreative": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "advertiserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              }
+            }
+          },
+          "imageUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "review",
+              "approved",
+              "rejected"
+            ]
+          },
+          "reviewNote": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "advertiserId",
+          "name",
+          "spec",
+          "imageUrl",
+          "status",
+          "reviewNote",
+          "createdAt"
+        ]
+      },
+      "AdsCampaignDetail": {
+        "type": "object",
+        "properties": {
+          "campaign": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "advertiserId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "goal": {
+                "type": "string",
+                "enum": [
+                  "seen",
+                  "moment",
+                  "visit"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "review",
+                  "scheduled",
+                  "running",
+                  "paused",
+                  "done",
+                  "rejected",
+                  "cancelled"
+                ]
+              },
+              "creativeId": {
+                "type": "string",
+                "nullable": true,
+                "format": "uuid"
+              },
+              "card": {
+                "type": "object",
+                "properties": {
+                  "headline": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              },
+              "markets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "startsOn": {
+                "type": "string",
+                "nullable": true,
+                "description": "YYYY-MM-DD"
+              },
+              "endsOn": {
+                "type": "string",
+                "nullable": true,
+                "description": "YYYY-MM-DD"
+              },
+              "budgetCents": {
+                "type": "integer"
+              },
+              "spentCents": {
+                "type": "integer",
+                "description": "Live while the campaign runs; final once it is settled"
+              },
+              "creditCents": {
+                "type": "integer",
+                "description": "Part of the budget held from credit"
+              },
+              "cashCents": {
+                "type": "integer",
+                "description": "Part of the budget held from cash"
+              },
+              "impressions": {
+                "type": "integer",
+                "description": "Viewable impressions counted so far"
+              },
+              "plannedImpressions": {
+                "type": "integer",
+                "description": "An estimate"
+              },
+              "blendedCpmCents": {
+                "type": "integer"
+              },
+              "estimate": {
+                "nullable": true
+              },
+              "reviewNote": {
+                "type": "string",
+                "nullable": true
+              },
+              "reviewedAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "submittedAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "settledAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "pausedAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "advertiserId",
+              "name",
+              "goal",
+              "status",
+              "creativeId",
+              "card",
+              "markets",
+              "startsOn",
+              "endsOn",
+              "budgetCents",
+              "spentCents",
+              "creditCents",
+              "cashCents",
+              "impressions",
+              "plannedImpressions",
+              "blendedCpmCents",
+              "reviewNote",
+              "reviewedAt",
+              "submittedAt",
+              "settledAt",
+              "pausedAt",
+              "createdAt",
+              "updatedAt"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "placementId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "placementId"
+              ]
+            }
+          },
+          "creative": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "advertiserId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "spec": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "string"
+                  },
+                  "bg": {
+                    "type": "string"
+                  },
+                  "fg": {
+                    "type": "string"
+                  }
+                }
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "review",
+                  "approved",
+                  "rejected"
+                ]
+              },
+              "reviewNote": {
+                "type": "string",
+                "nullable": true
+              },
+              "createdAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "advertiserId",
+              "name",
+              "spec",
+              "imageUrl",
+              "status",
+              "reviewNote",
+              "createdAt"
+            ]
+          },
+          "estimate": {
+            "nullable": true
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "placementId": {
+                  "type": "string"
+                },
+                "market": {
+                  "type": "string"
+                },
+                "cpmCents": {
+                  "type": "integer",
+                  "description": "Price per 1,000 viewable impressions, locked when the campaign was sent"
+                },
+                "budgetCents": {
+                  "type": "integer",
+                  "description": "This cell's part of the budget"
+                },
+                "plannedImpressions": {
+                  "type": "integer"
+                },
+                "impressions": {
+                  "type": "integer",
+                  "description": "Viewable impressions counted so far"
+                },
+                "spentCents": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "placementId",
+                "market",
+                "cpmCents",
+                "budgetCents",
+                "plannedImpressions",
+                "impressions",
+                "spentCents"
+              ]
+            }
+          }
+        },
+        "required": [
+          "campaign",
+          "lines",
+          "creative",
+          "cells"
+        ]
+      },
+      "AdsQuote": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "placementId": {
+                  "type": "string"
+                },
+                "market": {
+                  "type": "string"
+                },
+                "cpmCents": {
+                  "type": "integer"
+                },
+                "budgetCents": {
+                  "type": "integer"
+                },
+                "boughtImpressions": {
+                  "type": "integer"
+                },
+                "forecastImpressions": {
+                  "type": "integer"
+                },
+                "openImpressions": {
+                  "type": "integer"
+                },
+                "plannedImpressions": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "placementId",
+                "market",
+                "cpmCents",
+                "budgetCents",
+                "boughtImpressions",
+                "forecastImpressions",
+                "openImpressions",
+                "plannedImpressions"
+              ]
+            }
+          },
+          "budgetCents": {
+            "type": "integer"
+          },
+          "expectedSpendCents": {
+            "type": "integer"
+          },
+          "limited": {
+            "type": "boolean",
+            "description": "Less than 90% of the budget is expected to be spent; the rest would come back"
+          },
+          "maxUsefulBudgetCents": {
+            "type": "integer"
+          },
+          "blendedCpmCents": {
+            "type": "integer"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "impressions": {
+            "type": "object",
+            "properties": {
+              "low": {
+                "type": "number"
+              },
+              "high": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "low",
+              "high"
+            ]
+          },
+          "people": {
+            "type": "object",
+            "properties": {
+              "low": {
+                "type": "number"
+              },
+              "high": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "low",
+              "high"
+            ]
+          },
+          "dates": {
+            "type": "object",
+            "properties": {
+              "minStart": {
+                "type": "string",
+                "description": "YYYY-MM-DD"
+              },
+              "maxEnd": {
+                "type": "string",
+                "description": "YYYY-MM-DD"
+              },
+              "minDays": {
+                "type": "integer"
+              },
+              "maxDays": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "minStart",
+              "maxEnd",
+              "minDays",
+              "maxDays"
+            ]
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "BUDGET_TOO_LOW",
+                    "BUDGET_TOO_HIGH",
+                    "START_TOO_SOON",
+                    "END_TOO_FAR",
+                    "TOO_SHORT",
+                    "TOO_LONG",
+                    "NO_INVENTORY"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "placementId": {
+                  "type": "string"
+                },
+                "market": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ]
+            },
+            "description": "Why the campaign cannot be sent as it is; empty when it can"
+          }
+        },
+        "required": [
+          "rows",
+          "budgetCents",
+          "expectedSpendCents",
+          "limited",
+          "maxUsefulBudgetCents",
+          "blendedCpmCents",
+          "days",
+          "impressions",
+          "people",
+          "dates",
+          "problems"
+        ]
+      },
+      "AdsTopup": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "advertiserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amountCents": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "card",
+              "bank"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "cancelled"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "paidAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "advertiserId",
+          "amountCents",
+          "method",
+          "status",
+          "reference",
+          "createdAt",
+          "paidAt"
+        ]
+      },
+      "AdsProposal": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "leadId": {
+            "type": "string",
+            "nullable": true,
+            "format": "uuid"
+          },
+          "advertiserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priceCents": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "accepted",
+              "declined"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "acceptedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "leadId",
+          "advertiserId",
+          "title",
+          "items",
+          "priceCents",
+          "state",
+          "createdAt",
+          "acceptedAt"
+        ]
+      },
+      "AdsServe": {
+        "type": "object",
+        "properties": {
+          "market": {
+            "type": "string",
+            "nullable": true
+          },
+          "loop": {
+            "type": "object",
+            "properties": {
+              "slots": {
+                "type": "integer"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "slots",
+              "seconds"
+            ]
+          },
+          "boards": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "nullable": true,
+              "properties": {
+                "lineId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "campaignId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "brand": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "bg": {
+                  "type": "string"
+                },
+                "fg": {
+                  "type": "string"
+                },
+                "imageUrl": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "lineId",
+                "campaignId",
+                "brand",
+                "text",
+                "line",
+                "bg",
+                "fg",
+                "imageUrl"
+              ]
+            }
+          },
+          "queue": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "lineId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "campaignId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "brand": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              },
+              "headline": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lineId",
+              "campaignId",
+              "brand",
+              "text",
+              "bg",
+              "fg",
+              "imageUrl",
+              "headline",
+              "line",
+              "code",
+              "url"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "lineId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "campaignId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "brand": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              },
+              "headline": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lineId",
+              "campaignId",
+              "brand",
+              "text",
+              "bg",
+              "fg",
+              "imageUrl",
+              "headline",
+              "line",
+              "code",
+              "url"
+            ]
+          },
+          "home": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "lineId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "campaignId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "brand": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              },
+              "headline": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lineId",
+              "campaignId",
+              "brand",
+              "text",
+              "bg",
+              "fg",
+              "imageUrl",
+              "headline",
+              "line",
+              "code",
+              "url"
+            ]
+          },
+          "daily": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "lineId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "campaignId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "brand": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              },
+              "headline": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lineId",
+              "campaignId",
+              "brand",
+              "text",
+              "bg",
+              "fg",
+              "imageUrl",
+              "headline",
+              "line",
+              "code",
+              "url"
+            ]
+          },
+          "tifo": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "lineId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "campaignId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "brand": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "line": {
+                "type": "string"
+              },
+              "bg": {
+                "type": "string"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string",
+                "nullable": true
+              }
+            },
+            "required": [
+              "lineId",
+              "campaignId",
+              "brand",
+              "text",
+              "line",
+              "bg",
+              "fg",
+              "imageUrl"
+            ]
+          },
+          "token": {
+            "type": "string",
+            "description": "Send back as `token` in POST /events. Signed, good for 6 hours, tied to `market`. Empty when nothing can be reported."
+          }
+        },
+        "required": [
+          "market",
+          "loop",
+          "boards",
+          "queue",
+          "result",
+          "home",
+          "daily",
+          "tifo",
+          "token"
+        ]
+      },
+      "AdsReport": {
+        "type": "object",
+        "properties": {
+          "totals": {
+            "type": "object",
+            "properties": {
+              "people": {
+                "type": "integer"
+              },
+              "impressions": {
+                "type": "integer"
+              },
+              "shows": {
+                "type": "integer"
+              },
+              "secondsInView": {
+                "type": "integer"
+              },
+              "clicks": {
+                "type": "integer"
+              },
+              "codeCopies": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "people",
+              "impressions",
+              "shows",
+              "secondsInView",
+              "clicks",
+              "codeCopies"
+            ]
+          },
+          "budgetCents": {
+            "type": "integer"
+          },
+          "spentCents": {
+            "type": "integer"
+          },
+          "remainingCents": {
+            "type": "integer"
+          },
+          "effectiveCpmCents": {
+            "type": "integer"
+          },
+          "plannedImpressions": {
+            "type": "integer"
+          },
+          "pace": {
+            "type": "object",
+            "properties": {
+              "expectedByNow": {
+                "type": "integer"
+              },
+              "delivered": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "ahead",
+                  "on_track",
+                  "behind",
+                  "not_started",
+                  "finished"
+                ]
+              }
+            },
+            "required": [
+              "expectedByNow",
+              "delivered",
+              "state"
+            ]
+          },
+          "daysElapsed": {
+            "type": "integer"
+          },
+          "daysTotal": {
+            "type": "integer"
+          },
+          "daily": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "day": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD"
+                },
+                "impressions": {
+                  "type": "integer"
+                },
+                "shows": {
+                  "type": "integer"
+                },
+                "secondsInView": {
+                  "type": "integer"
+                },
+                "clicks": {
+                  "type": "integer"
+                },
+                "spendCents": {
+                  "type": "integer",
+                  "description": "That day's impressions at the cell CPMs, before the budget cap"
+                }
+              },
+              "required": [
+                "day",
+                "impressions",
+                "shows",
+                "secondsInView",
+                "clicks",
+                "spendCents"
+              ]
+            }
+          },
+          "byGame": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "impressions": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "key",
+                "impressions"
+              ]
+            }
+          },
+          "byDevice": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "impressions": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "key",
+                "impressions"
+              ]
+            }
+          },
+          "byMarket": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "impressions": {
+                  "type": "integer"
+                },
+                "spentCents": {
+                  "type": "integer"
+                },
+                "cpmCents": {
+                  "type": "integer",
+                  "description": "The locked CPM; averaged by cell budget when the row has several cells"
+                }
+              },
+              "required": [
+                "key",
+                "impressions",
+                "spentCents",
+                "cpmCents"
+              ]
+            }
+          },
+          "byPlacement": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "impressions": {
+                  "type": "integer"
+                },
+                "spentCents": {
+                  "type": "integer"
+                },
+                "cpmCents": {
+                  "type": "integer",
+                  "description": "The locked CPM; averaged by cell budget when the row has several cells"
+                }
+              },
+              "required": [
+                "key",
+                "impressions",
+                "spentCents",
+                "cpmCents"
+              ]
+            }
+          }
+        },
+        "required": [
+          "totals",
+          "budgetCents",
+          "spentCents",
+          "remainingCents",
+          "effectiveCpmCents",
+          "plannedImpressions",
+          "pace",
+          "daysElapsed",
+          "daysTotal",
+          "daily",
+          "byGame",
+          "byDevice",
+          "byMarket",
+          "byPlacement"
+        ]
+      },
+      "AdsCatalogue": {
+        "type": "object",
+        "properties": {
+          "traffic": {
+            "type": "object",
+            "properties": {
+              "asOf": {
+                "type": "string"
+              },
+              "visitors7": {
+                "type": "number"
+              },
+              "visitors30": {
+                "type": "number"
+              },
+              "views7": {
+                "type": "number"
+              },
+              "views30": {
+                "type": "number"
+              },
+              "perDay": {
+                "type": "number"
+              },
+              "viewsPerDay": {
+                "type": "number"
+              },
+              "daily": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "date": {
+                      "type": "string",
+                      "description": "YYYY-MM-DD"
+                    },
+                    "visitors": {
+                      "type": "number"
+                    },
+                    "pageviews": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "date",
+                    "visitors",
+                    "pageviews"
+                  ]
+                }
+              },
+              "countries": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "market": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "visitors30": {
+                      "type": "number"
+                    },
+                    "visitors7": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "market",
+                    "name",
+                    "visitors30",
+                    "visitors7"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "asOf",
+              "visitors7",
+              "visitors30",
+              "views7",
+              "views30",
+              "perDay",
+              "viewsPerDay",
+              "daily",
+              "countries"
+            ]
+          },
+          "markets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "integer"
+                },
+                "weekVisitors": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "code",
+                "name",
+                "tier",
+                "weekVisitors"
+              ]
+            }
+          },
+          "placements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "board",
+                    "card",
+                    "custom"
+                  ]
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "self",
+                    "assist"
+                  ]
+                },
+                "cpmCents": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "description": "Price per 1,000 viewable impressions by market"
+                },
+                "weeklyImpressions": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "number"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "mode",
+                "cpmCents",
+                "weeklyImpressions"
+              ]
+            }
+          },
+          "loop": {
+            "nullable": true
+          },
+          "pricing": {
+            "nullable": true
+          },
+          "credits": {
+            "nullable": true
+          },
+          "estimate": {
+            "nullable": true
+          }
+        },
+        "required": [
+          "traffic",
+          "markets",
+          "placements"
+        ]
+      },
       "WlRewardsResponse": {
         "type": "object",
         "properties": {
@@ -17747,1372 +19224,6 @@
         },
         "required": [
           "ticked"
-        ]
-      },
-      "AdsAdvertiser": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "country": {
-            "type": "string",
-            "nullable": true
-          },
-          "industry": {
-            "type": "string"
-          },
-          "website": {
-            "type": "string",
-            "nullable": true
-          },
-          "taxId": {
-            "type": "string",
-            "nullable": true
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "active",
-              "blocked"
-            ]
-          },
-          "creditExpiresOn": {
-            "type": "string",
-            "nullable": true,
-            "description": "YYYY-MM-DD"
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "verifiedAt": {
-            "type": "string",
-            "nullable": true
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "country",
-          "industry",
-          "website",
-          "taxId",
-          "status",
-          "creditExpiresOn",
-          "createdAt",
-          "verifiedAt"
-        ]
-      },
-      "AdsWallet": {
-        "type": "object",
-        "properties": {
-          "cashCents": {
-            "type": "integer"
-          },
-          "creditCents": {
-            "type": "integer"
-          },
-          "creditExpiresOn": {
-            "type": "string",
-            "nullable": true,
-            "description": "YYYY-MM-DD"
-          },
-          "matchCapCents": {
-            "type": "integer"
-          },
-          "matchUsedCents": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cashCents",
-          "creditCents",
-          "creditExpiresOn",
-          "matchCapCents",
-          "matchUsedCents"
-        ]
-      },
-      "AdsCreative": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "advertiserId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "spec": {
-            "type": "object",
-            "properties": {
-              "text": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              }
-            }
-          },
-          "imageUrl": {
-            "type": "string",
-            "nullable": true
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "draft",
-              "review",
-              "approved",
-              "rejected"
-            ]
-          },
-          "reviewNote": {
-            "type": "string",
-            "nullable": true
-          },
-          "createdAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "advertiserId",
-          "name",
-          "spec",
-          "imageUrl",
-          "status",
-          "reviewNote",
-          "createdAt"
-        ]
-      },
-      "AdsCampaignDetail": {
-        "type": "object",
-        "properties": {
-          "campaign": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "advertiserId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "name": {
-                "type": "string"
-              },
-              "goal": {
-                "type": "string",
-                "enum": [
-                  "seen",
-                  "moment",
-                  "visit"
-                ]
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "draft",
-                  "review",
-                  "scheduled",
-                  "running",
-                  "paused",
-                  "done",
-                  "rejected",
-                  "cancelled"
-                ]
-              },
-              "creativeId": {
-                "type": "string",
-                "nullable": true,
-                "format": "uuid"
-              },
-              "card": {
-                "type": "object",
-                "properties": {
-                  "headline": {
-                    "type": "string"
-                  },
-                  "line": {
-                    "type": "string"
-                  },
-                  "code": {
-                    "type": "string"
-                  },
-                  "url": {
-                    "type": "string"
-                  }
-                }
-              },
-              "markets": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "weeks": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "description": "YYYY-MM-DD"
-                }
-              },
-              "startsOn": {
-                "type": "string",
-                "nullable": true,
-                "description": "YYYY-MM-DD"
-              },
-              "endsOn": {
-                "type": "string",
-                "nullable": true,
-                "description": "YYYY-MM-DD"
-              },
-              "priceCents": {
-                "type": "integer"
-              },
-              "creditCents": {
-                "type": "integer"
-              },
-              "cashCents": {
-                "type": "integer"
-              },
-              "promiseImpressions": {
-                "type": "integer"
-              },
-              "estimate": {
-                "nullable": true
-              },
-              "reviewNote": {
-                "type": "string",
-                "nullable": true
-              },
-              "reviewedAt": {
-                "type": "string",
-                "nullable": true
-              },
-              "submittedAt": {
-                "type": "string",
-                "nullable": true
-              },
-              "settledAt": {
-                "type": "string",
-                "nullable": true
-              },
-              "pausedAt": {
-                "type": "string",
-                "nullable": true
-              },
-              "pausedSeconds": {
-                "type": "integer"
-              },
-              "createdAt": {
-                "type": "string"
-              },
-              "updatedAt": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "advertiserId",
-              "name",
-              "goal",
-              "status",
-              "creativeId",
-              "card",
-              "markets",
-              "weeks",
-              "startsOn",
-              "endsOn",
-              "priceCents",
-              "creditCents",
-              "cashCents",
-              "promiseImpressions",
-              "reviewNote",
-              "reviewedAt",
-              "submittedAt",
-              "settledAt",
-              "pausedAt",
-              "pausedSeconds",
-              "createdAt",
-              "updatedAt"
-            ]
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "placementId": {
-                  "type": "string"
-                },
-                "slots": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "id",
-                "placementId",
-                "slots"
-              ]
-            }
-          },
-          "creative": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "id": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "advertiserId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "name": {
-                "type": "string"
-              },
-              "spec": {
-                "type": "object",
-                "properties": {
-                  "text": {
-                    "type": "string"
-                  },
-                  "line": {
-                    "type": "string"
-                  },
-                  "bg": {
-                    "type": "string"
-                  },
-                  "fg": {
-                    "type": "string"
-                  }
-                }
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "draft",
-                  "review",
-                  "approved",
-                  "rejected"
-                ]
-              },
-              "reviewNote": {
-                "type": "string",
-                "nullable": true
-              },
-              "createdAt": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "advertiserId",
-              "name",
-              "spec",
-              "imageUrl",
-              "status",
-              "reviewNote",
-              "createdAt"
-            ]
-          },
-          "estimate": {
-            "nullable": true
-          }
-        },
-        "required": [
-          "campaign",
-          "lines",
-          "creative"
-        ]
-      },
-      "AdsQuote": {
-        "type": "object",
-        "properties": {
-          "rows": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "placementId": {
-                  "type": "string"
-                },
-                "slots": {
-                  "type": "integer"
-                },
-                "market": {
-                  "type": "string"
-                },
-                "weekPriceCents": {
-                  "type": "integer"
-                },
-                "totalCents": {
-                  "type": "integer"
-                },
-                "impressions": {
-                  "type": "number",
-                  "description": "Viewable impressions for one week"
-                },
-                "people": {
-                  "type": "number",
-                  "description": "People reached in one week"
-                },
-                "hours": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "placementId",
-                "slots",
-                "market",
-                "weekPriceCents",
-                "totalCents",
-                "impressions",
-                "people",
-                "hours"
-              ]
-            }
-          },
-          "grossCents": {
-            "type": "integer"
-          },
-          "discountCents": {
-            "type": "integer"
-          },
-          "totalCents": {
-            "type": "integer"
-          },
-          "impressions": {
-            "type": "object",
-            "properties": {
-              "low": {
-                "type": "number"
-              },
-              "high": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "low",
-              "high"
-            ]
-          },
-          "people": {
-            "type": "object",
-            "properties": {
-              "low": {
-                "type": "number"
-              },
-              "high": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "low",
-              "high"
-            ]
-          },
-          "hours": {
-            "type": "object",
-            "properties": {
-              "low": {
-                "type": "number"
-              },
-              "high": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "low",
-              "high"
-            ]
-          },
-          "promiseImpressions": {
-            "type": "integer"
-          },
-          "cpmCents": {
-            "type": "integer"
-          },
-          "weeks": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "weekStart": {
-                  "type": "string",
-                  "description": "YYYY-MM-DD"
-                },
-                "bookable": {
-                  "type": "boolean"
-                },
-                "reason": {
-                  "type": "string",
-                  "enum": [
-                    "TOO_SOON",
-                    "SOLD_OUT"
-                  ]
-                },
-                "boardSlotsOpen": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "weekStart",
-                "bookable"
-              ]
-            }
-          }
-        },
-        "required": [
-          "rows",
-          "grossCents",
-          "discountCents",
-          "totalCents",
-          "impressions",
-          "people",
-          "hours",
-          "promiseImpressions",
-          "cpmCents",
-          "weeks"
-        ]
-      },
-      "AdsTopup": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "advertiserId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "amountCents": {
-            "type": "integer"
-          },
-          "method": {
-            "type": "string",
-            "enum": [
-              "card",
-              "bank"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "paid",
-              "cancelled"
-            ]
-          },
-          "reference": {
-            "type": "string"
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "paidAt": {
-            "type": "string",
-            "nullable": true
-          }
-        },
-        "required": [
-          "id",
-          "advertiserId",
-          "amountCents",
-          "method",
-          "status",
-          "reference",
-          "createdAt",
-          "paidAt"
-        ]
-      },
-      "AdsProposal": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "leadId": {
-            "type": "string",
-            "nullable": true,
-            "format": "uuid"
-          },
-          "advertiserId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "title": {
-            "type": "string"
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "priceCents": {
-            "type": "integer"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "sent",
-              "accepted",
-              "declined"
-            ]
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "acceptedAt": {
-            "type": "string",
-            "nullable": true
-          }
-        },
-        "required": [
-          "id",
-          "leadId",
-          "advertiserId",
-          "title",
-          "items",
-          "priceCents",
-          "state",
-          "createdAt",
-          "acceptedAt"
-        ]
-      },
-      "AdsServe": {
-        "type": "object",
-        "properties": {
-          "market": {
-            "type": "string",
-            "nullable": true
-          },
-          "loop": {
-            "type": "object",
-            "properties": {
-              "slots": {
-                "type": "integer"
-              },
-              "seconds": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "slots",
-              "seconds"
-            ]
-          },
-          "boards": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "nullable": true,
-              "properties": {
-                "lineId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "campaignId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "brand": {
-                  "type": "string"
-                },
-                "text": {
-                  "type": "string"
-                },
-                "line": {
-                  "type": "string"
-                },
-                "bg": {
-                  "type": "string"
-                },
-                "fg": {
-                  "type": "string"
-                },
-                "imageUrl": {
-                  "type": "string",
-                  "nullable": true
-                }
-              },
-              "required": [
-                "lineId",
-                "campaignId",
-                "brand",
-                "text",
-                "line",
-                "bg",
-                "fg",
-                "imageUrl"
-              ]
-            }
-          },
-          "queue": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "campaignId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "brand": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              },
-              "headline": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "code": {
-                "type": "string"
-              },
-              "url": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "lineId",
-              "campaignId",
-              "brand",
-              "text",
-              "bg",
-              "fg",
-              "imageUrl",
-              "headline",
-              "line",
-              "code",
-              "url"
-            ]
-          },
-          "result": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "campaignId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "brand": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              },
-              "headline": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "code": {
-                "type": "string"
-              },
-              "url": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "lineId",
-              "campaignId",
-              "brand",
-              "text",
-              "bg",
-              "fg",
-              "imageUrl",
-              "headline",
-              "line",
-              "code",
-              "url"
-            ]
-          },
-          "home": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "campaignId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "brand": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              },
-              "headline": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "code": {
-                "type": "string"
-              },
-              "url": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "lineId",
-              "campaignId",
-              "brand",
-              "text",
-              "bg",
-              "fg",
-              "imageUrl",
-              "headline",
-              "line",
-              "code",
-              "url"
-            ]
-          },
-          "daily": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "campaignId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "brand": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              },
-              "headline": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "code": {
-                "type": "string"
-              },
-              "url": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "lineId",
-              "campaignId",
-              "brand",
-              "text",
-              "bg",
-              "fg",
-              "imageUrl",
-              "headline",
-              "line",
-              "code",
-              "url"
-            ]
-          },
-          "tifo": {
-            "type": "object",
-            "nullable": true,
-            "properties": {
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "campaignId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "brand": {
-                "type": "string"
-              },
-              "text": {
-                "type": "string"
-              },
-              "line": {
-                "type": "string"
-              },
-              "bg": {
-                "type": "string"
-              },
-              "fg": {
-                "type": "string"
-              },
-              "imageUrl": {
-                "type": "string",
-                "nullable": true
-              }
-            },
-            "required": [
-              "lineId",
-              "campaignId",
-              "brand",
-              "text",
-              "line",
-              "bg",
-              "fg",
-              "imageUrl"
-            ]
-          },
-          "token": {
-            "type": "string",
-            "description": "Send back as `token` in POST /events. Signed, good for 6 hours, tied to `market`. Empty when nothing can be reported."
-          }
-        },
-        "required": [
-          "market",
-          "loop",
-          "boards",
-          "queue",
-          "result",
-          "home",
-          "daily",
-          "tifo",
-          "token"
-        ]
-      },
-      "AdsReport": {
-        "type": "object",
-        "properties": {
-          "totals": {
-            "type": "object",
-            "properties": {
-              "people": {
-                "type": "integer"
-              },
-              "impressions": {
-                "type": "integer"
-              },
-              "shows": {
-                "type": "integer"
-              },
-              "secondsInView": {
-                "type": "integer"
-              },
-              "clicks": {
-                "type": "integer"
-              },
-              "codeCopies": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "people",
-              "impressions",
-              "shows",
-              "secondsInView",
-              "clicks",
-              "codeCopies"
-            ]
-          },
-          "promiseImpressions": {
-            "type": "integer"
-          },
-          "pausedSeconds": {
-            "type": "integer",
-            "description": "Booked time the advertiser kept the campaign paused"
-          },
-          "promiseDueImpressions": {
-            "type": "integer",
-            "description": "The promise for the time it was not paused: what the shortfall credit is measured against"
-          },
-          "daysElapsed": {
-            "type": "integer"
-          },
-          "daysTotal": {
-            "type": "integer"
-          },
-          "daily": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "day": {
-                  "type": "string",
-                  "description": "YYYY-MM-DD"
-                },
-                "impressions": {
-                  "type": "integer"
-                },
-                "shows": {
-                  "type": "integer"
-                },
-                "secondsInView": {
-                  "type": "integer"
-                },
-                "clicks": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "day",
-                "impressions",
-                "shows",
-                "secondsInView",
-                "clicks"
-              ]
-            }
-          },
-          "byGame": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "impressions": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "key",
-                "impressions"
-              ]
-            }
-          },
-          "byDevice": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "impressions": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "key",
-                "impressions"
-              ]
-            }
-          },
-          "byMarket": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "impressions": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "key",
-                "impressions"
-              ]
-            }
-          },
-          "byPlacement": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "impressions": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "key",
-                "impressions"
-              ]
-            }
-          }
-        },
-        "required": [
-          "totals",
-          "promiseImpressions",
-          "pausedSeconds",
-          "promiseDueImpressions",
-          "daysElapsed",
-          "daysTotal",
-          "daily",
-          "byGame",
-          "byDevice",
-          "byMarket",
-          "byPlacement"
-        ]
-      },
-      "AdsCatalogue": {
-        "type": "object",
-        "properties": {
-          "traffic": {
-            "type": "object",
-            "properties": {
-              "asOf": {
-                "type": "string"
-              },
-              "visitors7": {
-                "type": "number"
-              },
-              "visitors30": {
-                "type": "number"
-              },
-              "views7": {
-                "type": "number"
-              },
-              "views30": {
-                "type": "number"
-              },
-              "perDay": {
-                "type": "number"
-              },
-              "viewsPerDay": {
-                "type": "number"
-              },
-              "daily": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "date": {
-                      "type": "string",
-                      "description": "YYYY-MM-DD"
-                    },
-                    "visitors": {
-                      "type": "number"
-                    },
-                    "pageviews": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "date",
-                    "visitors",
-                    "pageviews"
-                  ]
-                }
-              },
-              "countries": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "market": {
-                      "type": "string"
-                    },
-                    "name": {
-                      "type": "string"
-                    },
-                    "visitors30": {
-                      "type": "number"
-                    },
-                    "visitors7": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "market",
-                    "name",
-                    "visitors30",
-                    "visitors7"
-                  ]
-                }
-              }
-            },
-            "required": [
-              "asOf",
-              "visitors7",
-              "visitors30",
-              "views7",
-              "views30",
-              "perDay",
-              "viewsPerDay",
-              "daily",
-              "countries"
-            ]
-          },
-          "markets": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "tier": {
-                  "type": "integer"
-                },
-                "weekVisitors": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "code",
-                "name",
-                "tier",
-                "weekVisitors"
-              ]
-            }
-          },
-          "placements": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "board",
-                    "card",
-                    "custom"
-                  ]
-                },
-                "mode": {
-                  "type": "string",
-                  "enum": [
-                    "self",
-                    "assist"
-                  ]
-                },
-                "capacity": {
-                  "type": "integer"
-                },
-                "unitPrices": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "integer"
-                  }
-                },
-                "weeklyImpressions": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "number"
-                  }
-                }
-              },
-              "required": [
-                "id",
-                "name",
-                "kind",
-                "mode",
-                "capacity",
-                "unitPrices",
-                "weeklyImpressions"
-              ]
-            }
-          },
-          "loop": {
-            "nullable": true
-          },
-          "shares": {
-            "nullable": true
-          },
-          "pricing": {
-            "nullable": true
-          },
-          "credits": {
-            "nullable": true
-          },
-          "estimate": {
-            "nullable": true
-          }
-        },
-        "required": [
-          "traffic",
-          "markets",
-          "placements"
         ]
       }
     },
@@ -54379,7 +54490,7 @@
     },
     "/api/v1/ads/public/catalogue": {
       "get": {
-        "summary": "Traffic, markets, placements and prices",
+        "summary": "Traffic, markets, placements and the price per 1,000 viewable impressions",
         "tags": [
           "Ads"
         ],
@@ -54565,7 +54676,7 @@
         ],
         "responses": {
           "200": {
-            "description": "What to show; null where nothing is sold",
+            "description": "What to show; null where the game shows its own panels",
             "content": {
               "application/json": {
                 "schema": {
@@ -55290,7 +55401,7 @@
     },
     "/api/v1/ads/advertisers/{aid}/quote": {
       "post": {
-        "summary": "Price, estimate and the calendar of the next 8 weeks",
+        "summary": "Estimate for a budget, placements, countries and dates; `problems` lists what stops it from being sent",
         "tags": [
           "Ads"
         ],
@@ -55325,12 +55436,6 @@
                         "placementId": {
                           "type": "string",
                           "pattern": "^[a-z]{2,16}$"
-                        },
-                        "slots": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 64,
-                          "default": 1
                         }
                       },
                       "required": [
@@ -55350,13 +55455,21 @@
                     "maxItems": 40,
                     "default": []
                   },
-                  "weeks": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 8,
-                    "default": []
+                  "startsOn": {
+                    "type": "string",
+                    "nullable": true,
+                    "default": null
+                  },
+                  "endsOn": {
+                    "type": "string",
+                    "nullable": true,
+                    "default": null
+                  },
+                  "budgetCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000,
+                    "default": 0
                   }
                 },
                 "additionalProperties": false
@@ -55420,7 +55533,7 @@
     },
     "/api/v1/ads/advertisers/{aid}/campaigns": {
       "get": {
-        "summary": "List campaigns with delivered impressions",
+        "summary": "List campaigns with budget, spend and delivered impressions",
         "tags": [
           "Ads"
         ],
@@ -55513,13 +55626,6 @@
                               "type": "string"
                             }
                           },
-                          "weeks": {
-                            "type": "array",
-                            "items": {
-                              "type": "string",
-                              "description": "YYYY-MM-DD"
-                            }
-                          },
                           "startsOn": {
                             "type": "string",
                             "nullable": true,
@@ -55530,16 +55636,30 @@
                             "nullable": true,
                             "description": "YYYY-MM-DD"
                           },
-                          "priceCents": {
+                          "budgetCents": {
                             "type": "integer"
+                          },
+                          "spentCents": {
+                            "type": "integer",
+                            "description": "Live while the campaign runs; final once it is settled"
                           },
                           "creditCents": {
-                            "type": "integer"
+                            "type": "integer",
+                            "description": "Part of the budget held from credit"
                           },
                           "cashCents": {
-                            "type": "integer"
+                            "type": "integer",
+                            "description": "Part of the budget held from cash"
                           },
-                          "promiseImpressions": {
+                          "impressions": {
+                            "type": "integer",
+                            "description": "Viewable impressions counted so far"
+                          },
+                          "plannedImpressions": {
+                            "type": "integer",
+                            "description": "An estimate"
+                          },
+                          "blendedCpmCents": {
                             "type": "integer"
                           },
                           "estimate": {
@@ -55565,17 +55685,11 @@
                             "type": "string",
                             "nullable": true
                           },
-                          "pausedSeconds": {
-                            "type": "integer"
-                          },
                           "createdAt": {
                             "type": "string"
                           },
                           "updatedAt": {
                             "type": "string"
-                          },
-                          "deliveredImpressions": {
-                            "type": "integer"
                           },
                           "lines": {
                             "type": "array",
@@ -55588,15 +55702,11 @@
                                 },
                                 "placementId": {
                                   "type": "string"
-                                },
-                                "slots": {
-                                  "type": "integer"
                                 }
                               },
                               "required": [
                                 "id",
-                                "placementId",
-                                "slots"
+                                "placementId"
                               ]
                             }
                           }
@@ -55610,22 +55720,22 @@
                           "creativeId",
                           "card",
                           "markets",
-                          "weeks",
                           "startsOn",
                           "endsOn",
-                          "priceCents",
+                          "budgetCents",
+                          "spentCents",
                           "creditCents",
                           "cashCents",
-                          "promiseImpressions",
+                          "impressions",
+                          "plannedImpressions",
+                          "blendedCpmCents",
                           "reviewNote",
                           "reviewedAt",
                           "submittedAt",
                           "settledAt",
                           "pausedAt",
-                          "pausedSeconds",
                           "createdAt",
                           "updatedAt",
-                          "deliveredImpressions",
                           "lines"
                         ]
                       }
@@ -55720,12 +55830,6 @@
                         "placementId": {
                           "type": "string",
                           "pattern": "^[a-z]{2,16}$"
-                        },
-                        "slots": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 64,
-                          "default": 1
                         }
                       },
                       "required": [
@@ -55745,13 +55849,21 @@
                     "maxItems": 40,
                     "default": []
                   },
-                  "weeks": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 8,
-                    "default": []
+                  "startsOn": {
+                    "type": "string",
+                    "nullable": true,
+                    "default": null
+                  },
+                  "endsOn": {
+                    "type": "string",
+                    "nullable": true,
+                    "default": null
+                  },
+                  "budgetCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000,
+                    "default": 0
                   },
                   "creativeId": {
                     "type": "string",
@@ -55872,7 +55984,7 @@
     },
     "/api/v1/ads/campaigns/{cid}": {
       "get": {
-        "summary": "A campaign with its lines, creative and estimate",
+        "summary": "A campaign with its lines, creative, estimate and cells",
         "tags": [
           "Ads"
         ],
@@ -55984,12 +56096,6 @@
                         "placementId": {
                           "type": "string",
                           "pattern": "^[a-z]{2,16}$"
-                        },
-                        "slots": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 64,
-                          "default": 1
                         }
                       },
                       "required": [
@@ -56007,12 +56113,18 @@
                     },
                     "maxItems": 40
                   },
-                  "weeks": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 8
+                  "startsOn": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "endsOn": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "budgetCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000
                   },
                   "creativeId": {
                     "type": "string",
@@ -56128,8 +56240,8 @@
     },
     "/api/v1/ads/campaigns/{cid}/submit": {
       "post": {
-        "summary": "Send for review: holds the price and books the weeks",
-        "description": "409 codes: INSUFFICIENT_FUNDS (details.shortCents), WEEK_UNAVAILABLE, PRICE_CHANGED (details.totalCents), ADVERTISER_NOT_VERIFIED.",
+        "summary": "Send for review: holds the whole budget and locks the CPMs",
+        "description": "422 codes: BUDGET_TOO_LOW, BUDGET_TOO_HIGH, START_TOO_SOON, END_TOO_FAR, TOO_SHORT, TOO_LONG, NO_INVENTORY (the first problem is the code; details.problems lists all, as in a quote). 409 codes: INSUFFICIENT_FUNDS (details.shortCents), PRICE_CHANGED (details.totalCents), ADVERTISER_NOT_VERIFIED.",
         "tags": [
           "Ads"
         ],
@@ -56385,7 +56497,7 @@
     },
     "/api/v1/ads/campaigns/{cid}/cancel": {
       "post": {
-        "summary": "Cancel a campaign (in review: at any time; approved: only before its first day; the held money comes back)",
+        "summary": "Cancel a campaign (before its first day the whole hold comes back; once it runs it is closed at once and the unspent budget comes back)",
         "tags": [
           "Ads"
         ],
@@ -56461,7 +56573,7 @@
     },
     "/api/v1/ads/campaigns/{cid}/report": {
       "get": {
-        "summary": "Delivery report (`?format=csv` for the daily rows)",
+        "summary": "Delivery and spend report (`?format=csv` for the daily rows with a total row)",
         "tags": [
           "Ads"
         ],
@@ -56786,6 +56898,99 @@
           },
           "503": {
             "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ads/advertisers/{aid}/topups/{tid}/cancel": {
+      "post": {
+        "summary": "Cancel a top-up that has not been paid",
+        "tags": [
+          "Ads"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "aid",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "tid",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Top-up (cancelled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "topup": {
+                      "$ref": "#/components/schemas/AdsTopup"
+                    }
+                  },
+                  "required": [
+                    "topup"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -57708,7 +57913,7 @@
     },
     "/api/v1/admin/ads/overview": {
       "get": {
-        "summary": "Booked money, board sell-through, queue, leads, advertisers",
+        "summary": "Held budgets, spend of the last 30 days, board sell-through, queue, leads, advertisers",
         "tags": [
           "Ads (staff)"
         ],
@@ -57728,6 +57933,9 @@
                     "bookedCents": {
                       "type": "integer"
                     },
+                    "spentCents30": {
+                      "type": "integer"
+                    },
                     "boardSellThrough": {
                       "type": "number"
                     },
@@ -57743,6 +57951,7 @@
                   },
                   "required": [
                     "bookedCents",
+                    "spentCents30",
                     "boardSellThrough",
                     "queueCount",
                     "newLeads",
@@ -57862,13 +58071,6 @@
                                   "type": "string"
                                 }
                               },
-                              "weeks": {
-                                "type": "array",
-                                "items": {
-                                  "type": "string",
-                                  "description": "YYYY-MM-DD"
-                                }
-                              },
                               "startsOn": {
                                 "type": "string",
                                 "nullable": true,
@@ -57879,16 +58081,30 @@
                                 "nullable": true,
                                 "description": "YYYY-MM-DD"
                               },
-                              "priceCents": {
+                              "budgetCents": {
                                 "type": "integer"
+                              },
+                              "spentCents": {
+                                "type": "integer",
+                                "description": "Live while the campaign runs; final once it is settled"
                               },
                               "creditCents": {
-                                "type": "integer"
+                                "type": "integer",
+                                "description": "Part of the budget held from credit"
                               },
                               "cashCents": {
-                                "type": "integer"
+                                "type": "integer",
+                                "description": "Part of the budget held from cash"
                               },
-                              "promiseImpressions": {
+                              "impressions": {
+                                "type": "integer",
+                                "description": "Viewable impressions counted so far"
+                              },
+                              "plannedImpressions": {
+                                "type": "integer",
+                                "description": "An estimate"
+                              },
+                              "blendedCpmCents": {
                                 "type": "integer"
                               },
                               "estimate": {
@@ -57914,9 +58130,6 @@
                                 "type": "string",
                                 "nullable": true
                               },
-                              "pausedSeconds": {
-                                "type": "integer"
-                              },
                               "createdAt": {
                                 "type": "string"
                               },
@@ -57933,19 +58146,20 @@
                               "creativeId",
                               "card",
                               "markets",
-                              "weeks",
                               "startsOn",
                               "endsOn",
-                              "priceCents",
+                              "budgetCents",
+                              "spentCents",
                               "creditCents",
                               "cashCents",
-                              "promiseImpressions",
+                              "impressions",
+                              "plannedImpressions",
+                              "blendedCpmCents",
                               "reviewNote",
                               "reviewedAt",
                               "submittedAt",
                               "settledAt",
                               "pausedAt",
-                              "pausedSeconds",
                               "createdAt",
                               "updatedAt"
                             ]
@@ -57981,15 +58195,11 @@
                                 },
                                 "placementId": {
                                   "type": "string"
-                                },
-                                "slots": {
-                                  "type": "integer"
                                 }
                               },
                               "required": [
                                 "id",
-                                "placementId",
-                                "slots"
+                                "placementId"
                               ]
                             }
                           },
@@ -58003,8 +58213,68 @@
                               }
                             ]
                           },
-                          "priceCents": {
+                          "budgetCents": {
                             "type": "integer"
+                          },
+                          "startsOn": {
+                            "type": "string",
+                            "nullable": true,
+                            "description": "YYYY-MM-DD"
+                          },
+                          "endsOn": {
+                            "type": "string",
+                            "nullable": true,
+                            "description": "YYYY-MM-DD"
+                          },
+                          "plannedImpressions": {
+                            "type": "integer"
+                          },
+                          "blendedCpmCents": {
+                            "type": "integer"
+                          },
+                          "limited": {
+                            "type": "boolean"
+                          },
+                          "cells": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "placementId": {
+                                  "type": "string"
+                                },
+                                "market": {
+                                  "type": "string"
+                                },
+                                "cpmCents": {
+                                  "type": "integer",
+                                  "description": "Price per 1,000 viewable impressions, locked when the campaign was sent"
+                                },
+                                "budgetCents": {
+                                  "type": "integer",
+                                  "description": "This cell's part of the budget"
+                                },
+                                "plannedImpressions": {
+                                  "type": "integer"
+                                },
+                                "impressions": {
+                                  "type": "integer",
+                                  "description": "Viewable impressions counted so far"
+                                },
+                                "spentCents": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "placementId",
+                                "market",
+                                "cpmCents",
+                                "budgetCents",
+                                "plannedImpressions",
+                                "impressions",
+                                "spentCents"
+                              ]
+                            }
                           }
                         },
                         "required": [
@@ -58012,7 +58282,13 @@
                           "advertiser",
                           "lines",
                           "creative",
-                          "priceCents"
+                          "budgetCents",
+                          "startsOn",
+                          "endsOn",
+                          "plannedImpressions",
+                          "blendedCpmCents",
+                          "limited",
+                          "cells"
                         ]
                       }
                     }
@@ -58232,7 +58508,7 @@
     },
     "/api/v1/admin/ads/inventory": {
       "get": {
-        "summary": "Units sold per market for the next 8 weeks",
+        "summary": "Forecast and planned viewable impressions per market for the next 8 weeks",
         "tags": [
           "Ads (staff)"
         ],
@@ -58261,9 +58537,6 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "capacity": {
-                      "type": "integer"
-                    },
                     "weeks": {
                       "type": "array",
                       "items": {
@@ -58282,7 +58555,16 @@
                           "name": {
                             "type": "string"
                           },
-                          "sold": {
+                          "cpmCents": {
+                            "type": "integer"
+                          },
+                          "forecast": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            }
+                          },
+                          "planned": {
                             "type": "array",
                             "items": {
                               "type": "integer"
@@ -58292,13 +58574,14 @@
                         "required": [
                           "market",
                           "name",
-                          "sold"
+                          "cpmCents",
+                          "forecast",
+                          "planned"
                         ]
                       }
                     }
                   },
                   "required": [
-                    "capacity",
                     "weeks",
                     "rows"
                   ]
@@ -58341,7 +58624,7 @@
     },
     "/api/v1/admin/ads/advertisers": {
       "get": {
-        "summary": "Advertisers with status, market, booked money and balance",
+        "summary": "Advertisers with status, market, held budgets, spend and balance",
         "tags": [
           "Ads (staff)"
         ],
@@ -58416,6 +58699,12 @@
                           "bookedCents": {
                             "type": "integer"
                           },
+                          "spentCents": {
+                            "type": "integer"
+                          },
+                          "pendingPilotCreditCents": {
+                            "type": "integer"
+                          },
                           "balance": {
                             "type": "object",
                             "properties": {
@@ -58446,6 +58735,8 @@
                           "market",
                           "ownerEmail",
                           "bookedCents",
+                          "spentCents",
+                          "pendingPilotCreditCents",
                           "balance"
                         ]
                       }
@@ -58717,6 +59008,72 @@
     "/api/v1/admin/ads/advertisers/{aid}/block": {
       "post": {
         "summary": "Block an advertiser",
+        "tags": [
+          "Ads (staff)"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "aid",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Advertiser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdsAdvertiser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/ads/advertisers/{aid}/unblock": {
+      "post": {
+        "summary": "Lift a block (back to active if verified before, else pending)",
         "tags": [
           "Ads (staff)"
         ],
@@ -59524,7 +59881,7 @@
         }
       },
       "put": {
-        "summary": "Edit rates, tiers, what is on sale, and settings",
+        "summary": "Edit CPMs, tiers, what is on sale, and settings (loop, pricing, pacing, credits, estimate, blockedIndustries)",
         "tags": [
           "Ads (staff)"
         ],
@@ -59615,73 +59972,86 @@
                             "minimum": 1,
                             "maximum": 120
                           },
-                          "secondsPerMatchPerSlot": {
-                            "type": "number",
+                          "sponsorSlots": {
+                            "type": "integer",
                             "minimum": 0,
-                            "maximum": 3600
+                            "maximum": 64
                           }
                         },
                         "required": [
                           "slots",
                           "seconds",
-                          "secondsPerMatchPerSlot"
+                          "sponsorSlots"
                         ],
                         "additionalProperties": false
-                      },
-                      "shares": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "slots": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 64
-                            },
-                            "mult": {
-                              "type": "number",
-                              "minimum": 0.1,
-                              "maximum": 64
-                            }
-                          },
-                          "required": [
-                            "slots",
-                            "mult"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "minItems": 1,
-                        "maxItems": 8
                       },
                       "pricing": {
                         "type": "object",
                         "properties": {
-                          "minCents": {
+                          "minBudgetCents": {
                             "type": "integer",
-                            "minimum": 0,
-                            "maximum": 1000000
+                            "minimum": 100,
+                            "maximum": 100000000
                           },
-                          "roundCents": {
+                          "maxBudgetCents": {
+                            "type": "integer",
+                            "minimum": 100,
+                            "maximum": 100000000
+                          },
+                          "minDays": {
                             "type": "integer",
                             "minimum": 1,
-                            "maximum": 10000
+                            "maximum": 365
                           },
-                          "multiMarketMin": {
+                          "maxDays": {
                             "type": "integer",
-                            "minimum": 2,
-                            "maximum": 100
+                            "minimum": 1,
+                            "maximum": 365
                           },
-                          "multiMarketDiscount": {
-                            "type": "number",
+                          "leadDays": {
+                            "type": "integer",
                             "minimum": 0,
-                            "maximum": 0.9
+                            "maximum": 60
+                          },
+                          "horizonDays": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 730
                           }
                         },
                         "required": [
-                          "minCents",
-                          "roundCents",
-                          "multiMarketMin",
-                          "multiMarketDiscount"
+                          "minBudgetCents",
+                          "maxBudgetCents",
+                          "minDays",
+                          "maxDays",
+                          "leadDays",
+                          "horizonDays"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "pacing": {
+                        "type": "object",
+                        "properties": {
+                          "headroom": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 3
+                          },
+                          "sellableShare": {
+                            "type": "number",
+                            "minimum": 0.05,
+                            "maximum": 1
+                          },
+                          "minChance": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          }
+                        },
+                        "required": [
+                          "headroom",
+                          "sellableShare",
+                          "minChance"
                         ],
                         "additionalProperties": false
                       },
@@ -59818,165 +60188,6 @@
           },
           "422": {
             "description": "Invalid input",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/ads/advertisers/{aid}/topups/{tid}/cancel": {
-      "post": {
-        "summary": "Cancel a top-up that has not been paid",
-        "tags": [
-          "Ads"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true,
-            "name": "aid",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true,
-            "name": "tid",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Top-up (cancelled)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "topup": {
-                      "$ref": "#/components/schemas/AdsTopup"
-                    }
-                  },
-                  "required": [
-                    "topup"
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not allowed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/ads/advertisers/{aid}/unblock": {
-      "post": {
-        "summary": "Lift a block (back to active if verified before, else pending)",
-        "tags": [
-          "Ads (staff)"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true,
-            "name": "aid",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Advertiser",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdsAdvertiser"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not allowed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {

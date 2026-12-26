@@ -30,16 +30,18 @@ describe('celebrations per moment', () => {
   });
 
   it('plays everything owned for a moment until one is equipped, and only the moments of the game asked about', async () => {
-    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['moneyrain', 'hammertime', 'stamp', 'no-such-thing'] }]);
-    expect(await momentsService.forSeats([{ userId: ME }, { userId: RIVAL }], AUCTION_MOMENTS)).toEqual(new Map([[ME, { auctionWon: ['moneyrain', 'hammertime'] }]]));
-    repo.picks.mockResolvedValue([{ user_id: ME, moment: 'auctionWon', item_id: 'hammertime' }]);
-    expect((await momentsService.forSeats([{ userId: ME }], AUCTION_MOMENTS)).get(ME)).toEqual({ auctionWon: ['hammertime'] });
+    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['stamp', 'undernose', 'doormat', 'moneyrain', 'no-such-thing'] }]);
+    expect(await momentsService.forSeats([{ userId: ME }, { userId: RIVAL }], GRID_MOMENTS)).toEqual(new Map([[ME, { gridSquare: ['stamp', 'undernose'] }]]));
+    repo.picks.mockResolvedValue([{ user_id: ME, moment: 'gridSquare', item_id: 'undernose' }]);
+    expect((await momentsService.forSeats([{ userId: ME }], GRID_MOMENTS)).get(ME)).toEqual({ gridSquare: ['undernose'] });
+    // Dropped (owner 12-26): whoever has one from before plays nothing for it.
+    expect(await momentsService.forSeats([{ userId: ME }], AUCTION_MOMENTS)).toEqual(new Map());
   });
 
   it('forgets a pick that is no longer owned', async () => {
-    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['moneyrain'] }]);
-    repo.picks.mockResolvedValue([{ user_id: ME, moment: 'auctionWon', item_id: 'hammertime' }]);
-    expect((await momentsService.getSlots(ME)).find((s) => s.moment === 'auctionWon')).toEqual({ moment: 'auctionWon', owned: ['moneyrain'], pick: null });
+    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['stamp'] }]);
+    repo.picks.mockResolvedValue([{ user_id: ME, moment: 'gridSquare', item_id: 'undernose' }]);
+    expect((await momentsService.getSlots(ME)).find((s) => s.moment === 'gridSquare')).toEqual({ moment: 'gridSquare', owned: ['stamp'], pick: null });
   });
 
   it('gives guests and computer players none, and does not ask about them', async () => {
@@ -59,11 +61,11 @@ describe('celebrations per moment', () => {
   });
 
   it('equips only what is owned', async () => {
-    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['moneyrain'] }]);
-    await expect(momentsService.setPick(ME, { moment: 'auctionWon', pick: 'hammertime' })).rejects.toMatchObject({ statusCode: 400 });
+    repo.owned.mockResolvedValue([{ user_id: ME, ids: ['stamp'] }]);
+    await expect(momentsService.setPick(ME, { moment: 'gridSquare', pick: 'undernose' })).rejects.toMatchObject({ statusCode: 400 });
     expect(repo.setPick).not.toHaveBeenCalled();
-    await momentsService.setPick(ME, { moment: 'auctionWon', pick: 'moneyrain' });
-    expect(repo.setPick).toHaveBeenCalledWith(ME, 'auctionWon', 'moneyrain');
+    await momentsService.setPick(ME, { moment: 'gridSquare', pick: 'stamp' });
+    expect(repo.setPick).toHaveBeenCalledWith(ME, 'gridSquare', 'stamp');
     expect(momentPickBodySchema.safeParse({ moment: 'halftime', pick: null }).success).toBe(false);
   });
 
@@ -71,8 +73,8 @@ describe('celebrations per moment', () => {
     testers.ids.add(ME);
     expect((await momentsService.getSlots(ME)).every((slot) => slot.owned.length === MOMENTS[slot.moment].length)).toBe(true);
     repo.setPick.mockRejectedValue(noTable);
-    const slots = await momentsService.setPick(ME, { moment: 'gridWon', pick: 'caught' });
-    expect(slots.find((s) => s.moment === 'gridWon')!.pick).toBe('caught');
+    const slots = await momentsService.setPick(ME, { moment: 'gridWon', pick: 'clown' });
+    expect(slots.find((s) => s.moment === 'gridWon')!.pick).toBe('clown');
     // The rival is nobody's tester.
     expect((await momentsService.forSeats([{ userId: ME }, { userId: RIVAL }], GRID_MOMENTS)).has(RIVAL)).toBe(false);
     testers.ids.clear();

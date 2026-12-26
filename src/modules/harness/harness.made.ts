@@ -338,7 +338,7 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
 
 const WHY_NOT: Readonly<Record<KickOffWhy, string>> = {
   waits: 'Kick Off takes it in after two AIs have answered it without seeing our answer. It waits for its turn there.',
-  held: 'Not for Kick Off now: a show keeps it.',
+  held: 'Not for Kick Off now: a show or the league keeps it.',
   off: 'Kick Off had it and does not ask it any more.',
   practice: 'Not for Kick Off: it is one of the questions kept for the practice games.',
   shape: 'Not for Kick Off: it has a picture, or it is not for ranked games.',

@@ -75,7 +75,16 @@ describe('the clip of a goal that goes into the game', () => {
     await expect(clipStands(fixed)).rejects.toThrow('Another file lies at the address');
     delete files[fixed];
     await expect(clipStands(fixed)).rejects.toThrow('The clip could not be read');
+    // Somebody put another video where it was copied from; one that names its bytes needs no second look (fourth review, A2).
+    files[fixed] = FILE;
+    expect(await clipStands(fixed, loose)).toBe(true);
+    files[loose] = Buffer.from('other pictures');
+    await expect(clipStands(fixed, loose)).rejects.toThrow('Somebody put another video at the address');
+    delete files[loose];
+    await expect(clipStands(fixed, loose)).rejects.toThrow('The clip could not be read');
+    expect(await clipStands(fixed, long)).toBe(true);
     // Without its bytes in the name nobody knows what was looked at.
+    files[loose] = FILE;
     await expect(clipStands(loose)).rejects.toThrow('Another file lies at the address');
     expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
   });

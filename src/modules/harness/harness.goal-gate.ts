@@ -22,6 +22,11 @@ const LETTER = /^[A-Z]$/;
 const OPPONENT = /^opp(?:onent)?$/i;
 const CLOCK = /^(\d{1,3}):([0-5]\d)$/;
 const SCORE = /^(\d{1,2})\s?[-–:]\s?(\d{1,2})$/;
+/** Pure: what somebody says stood in his way; empty when he says there was nothing. A yes with such a word beside it is a no. */
+export const troubleIn = (v: unknown): string => {
+  const said = v == null ? '' : typeof v === 'string' ? v.trim() : JSON.stringify(v);
+  return /^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(said) ? '' : said;
+};
 /** What the blind reader says he sees. `null` stands for “not on the screen”, and only where that can be; it proves nothing. */
 export const readSchema = z.object({
   followed: z.literal(true), attack_on_screen: toWhere,
@@ -128,6 +133,8 @@ const at = (p: Spot) => `${Math.round(p[0])} m from their left touchline and ${M
 const second = (s: number) => (Number.isNaN(s) ? 'at no second' : `at ${s.toFixed(1)} s`);
 const plain = (s: string) => simple(s.replace(/&/g, ' and ')).replace(/[^a-z0-9]+/g, ' ').trim();
 const wordsOf = (s: string) => plain(s).split(' ').filter(Boolean);
+/** A letter that `plain` drops: a name in it would go unseen. */
+const hidden = (s: string) => /[^\P{L}a-z]/u.test(simple(s));
 /** Between the posts and on the line, seen by the man who shoots. */
 const MOUTH = { from: HALF - 3.66, to: HALF + 3.66 };
 const inGoal = ([x, y]: Spot) => x >= MOUTH.from && x <= MOUTH.to && Math.abs(y - 105) <= 1;
@@ -197,6 +204,7 @@ const offBall = (r: BlindRead, f: GoalFacts): boolean => f.assist_shirt !== null
 /** What the name written on the screen says of him: `all` of it is his, only the surname (perhaps with a first letter), or it is somebody else's; null: there is none. */
 function captionSays(r: BlindRead, scorer: Named): 'all' | 'surname' | 'another' | null {
   if (r.caption === null) return null;
+  if (hidden(r.caption)) return 'another';
   const said = wordsOf(r.caption.replace(/\d+/g, ' '));
   const his = scorer.latin.map(wordsOf).filter((n) => n.length > 0);
   const same = (a: readonly string[], b: readonly string[]) => a.length > 0 && a.join(' ') === b.join(' ');
@@ -205,13 +213,13 @@ function captionSays(r: BlindRead, scorer: Named): 'all' | 'surname' | 'another'
   return his.some(surname) ? 'surname' : 'another';
 }
 
-/** Pure: the two sides as the reader read them. `wrong`: one he names that is not ours; `named`: how many are, by a stored name. Letters that may stand for the right one (“DUS”) are neither. */
+/** Pure: the two sides as the reader read them. `wrong`: one he names that is not ours; `ours`, `theirs`: named by a stored name, and he says where he read it. Letters that may stand for the right one (“DUS”) are neither. */
 function sidesSeen(r: BlindRead, f: GoalFacts): { wrong: string[]; ours: boolean; theirs: boolean } {
   const [ours, theirs] = f.side === 'home' ? [f.names.home, f.names.away] : [f.names.away, f.names.home];
   const seen = ([[r.sides?.scoring, ours, 'scores'], [r.sides?.other, theirs, 'plays against him']] as const).filter((s) => s[0]);
   const named = seen.filter(([name, who]) => isNamed(name!, who));
   const short = (name: string, who: Named) => { const letters = plain(name); return /^[a-z]{2,4}$/.test(letters) && who.latin.some((n) => new RegExp(`^${[...letters].join('.*')}`).test(plain(n))); };
-  const has = (who: Named) => named.some((s) => s[1] === who);
+  const has = (who: Named) => r.sides?.by != null && named.some((s) => s[1] === who);
   return { ours: has(ours), theirs: has(theirs), wrong: seen.filter((s) => !named.includes(s) && !short(s[0]!, s[1])).map(([name, , does]) => `The clip shows that ${name} ${does}; our football database says it was ${f.home} against ${f.away}, and ${f.side === 'home' ? f.home : f.away} scored`) };
 }
 /** Channels of those who own or show the matches, and the side whose own channel it is. A handle belongs to one owner; anybody can take the name shown beside it. */
@@ -235,7 +243,7 @@ function videoSays(goal: GoalSeen, r: BlindRead, f: GoalFacts): string | null {
   // A man may be called like a town: what names a side names nobody else.
   const rest = [...latin(ours), ...latin(theirs)].map(plain).sort((a, c) => c.length - a.length).reduce((t, n) => t.replaceAll(` ${n} `, ' | '), title);
   const whole = latin(f.names.scorer).filter((n) => wordsOf(n).length > 1).map(plain).sort((a, c) => c.length - a.length).reduce((t, n) => t.replaceAll(` ${n} `, ' | '), rest);
-  const others = whole.split(' ').some((w) => w !== '' && w !== '|' && !TITLE_WORDS.has(w) && !/^\d{1,4}$/.test(w)) || f.team.some(([n, name]) => n !== f.shirt && wordsOf(name).length > 0 && whole.includes(` ${wordsOf(name).at(-1)} `));
+  const others = hidden(v.title) || whole.split(' ').some((w) => w !== '' && w !== '|' && !TITLE_WORDS.has(w) && !/^\d{1,4}$/.test(w)) || f.team.some(([n, name]) => n !== f.shirt && wordsOf(name).length > 0 && whole.includes(` ${wordsOf(name).at(-1)} `));
   const one = / (?:goal|gol|golazo|tor|but) /.test(title) && !MORE_THAN_ONE.test(title);
   return him && one && !others && side(ours) && side(theirs) && years.length > 0 && years.every((y) => y === Number(f.played.slice(0, 4)))
     && isNamed(seen.scoring, ours) && isNamed(seen.other, theirs) ? `“${v.title}” is the video of ${channel} it was cut from` : null;
@@ -267,6 +275,8 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
   const number = shooterShirt(r);
   if (number !== null) { if (number === facts.shirt) proof.push(`number ${number} shoots`); else wrong.push(`Number ${number} shoots in the clip; ${facts.shirt === null ? `our football database does not know what ${facts.scorer} wore` : `${facts.scorer} wore ${facts.shirt}`}`); }
   if (facts.shirt !== null && r.off_ball.includes(facts.shirt)) wrong.push(`Number ${facts.shirt} is seen away from the ball in the clip; our football database says ${facts.scorer} wore it and scored`);
+  const passer = seen.find((o) => o.man !== seen.at(-1)!.man && shirtOf(o.man) !== null && shirtOf(o.man) === facts.shirt);
+  if (passer) wrong.push(`Number ${facts.shirt} plays the ball in the clip and another man shoots; our football database says ${facts.scorer} wore it and scored`);
   const helper = seen.length > 1 ? shirtOf(seen.at(-2)!.man) : null;
   if (helper !== null && facts.assist && facts.assist_shirt !== null && helper !== facts.assist_shirt) wrong.push(`Number ${helper} gives the last pass in the clip; ${facts.assist} wore ${facts.assist_shirt}`);
   if (offBall(r, facts)) wrong.push(`Number ${facts.assist_shirt} is seen away from the ball in the clip; our football database says ${facts.assist} gave the last pass`);
@@ -297,8 +307,8 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
   if (sides.ours && sides.theirs) proof.push(`the clip names ${r.sides!.scoring} and ${r.sides!.other}`);
   if (!him && !video && !(number !== null && number === facts.shirt)) wrong.push('Nothing on the screen shows that it is he who scores (his number, or his name with the clock or the score)');
   // His number and the clock say who and when, in any match. Which one it is has to be seen by itself.
-  // Who his own side played is open: then no other goal of his for it may have had this score.
-  if (!video && !(sides.ours && sides.theirs) && !(score === true && (sides.theirs || (sides.ours && facts.only_step)))) wrong.push('Nothing on the screen shows which match it is (both sides by their names, or the opponent with the score before and after)');
+  // With one side the other one is open: then no other goal of his may have had this score.
+  if (!video && !(sides.ours && sides.theirs) && !(score === true && facts.only_step && (sides.theirs || sides.ours))) wrong.push('Nothing on the screen shows which match it is (both sides by their names, or one of them with a score before and after that no other goal of his had)');
   // The same two sides meet every year.
   else if (!video && facts.elsewhere === null && !(clock === true && score === true)) wrong.push('Our football database does not know his goals against them in other years, so the clock at his goal and the score before and after have to show which match it is');
   return { wrong, proof };
@@ -357,8 +367,8 @@ export function gate(goal: GoalSeen, board: unknown, read: unknown, facts: unkno
   const b = measuredSchema.safeParse(board);
   if (!b.success) return no(`The drawing was not measured from a clip, or a part of it cannot be read (${where(b.error)})`);
   if (read == null) return no('No second reader has seen the clip yet');
-  const lost = z.object({ followed: z.literal(false), problem: z.string().nullish() }).safeParse(read);
-  if (lost.success) return no(`The second reader could not follow the move at normal speed: ${lost.data.problem || 'no reason given'}`);
+  const { followed, problem } = read as { followed?: unknown; problem?: unknown };
+  if (followed === false || troubleIn(problem)) return no(`The second reader could not follow the move at normal speed: ${troubleIn(problem) || 'no reason given'}`);
   const r = readSchema.safeParse(read);
   if (!r.success) return no(`The second reader left something open, or it cannot be read (${where(r.error)})`);
   const f = factsOf(facts);

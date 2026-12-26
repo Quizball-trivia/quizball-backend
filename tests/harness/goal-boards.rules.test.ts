@@ -153,6 +153,9 @@ describe('a goal that a second reader has read', () => {
     for (const seen of [undefined, null, {}, { ...LOOK, model: 'gpt-x' }, look({ of: R.stampOf('look', { clip: CLIP, animation: { ...DRAWN, pace: 1.7 } }) }), look({ of: R.stampOf('look', { clip: clipAt('tide'), animation: DRAWN }) })]) expect(ends(seen)).toMatchObject({ ok: false, need: 'look', reasons: ['Nobody has compared the finished animation with the clip a second time'] });
     for (const over of [{ seen: null }, { seen: 'true' }, { differences: null }, { differences: [{ what: 'The keeper is missing' }] }, { differences: [{ what: '', noticed: false }] }, { differences: {} }]) expect(ends(look(over)), JSON.stringify(over)).toMatchObject({ ok: false, reasons: [expect.stringContaining('cannot be read')] });
     expect(ends(look({ seen: false, problem: 'Only the crowd' })).reasons).toEqual(['The animation could not be compared with the clip a second time: Only the crowd']);
+    // A yes with a problem beside it is a no (fourth review, B4).
+    expect(ends(look({ problem: 'Only the crowd' })).reasons).toEqual(['The animation could not be compared with the clip a second time: Only the crowd']);
+    expect(ends(look({ problem: 'None.' })).ok).toBe(true);
     for (const model of ['claude-y', '', undefined, 'someone-1']) expect(ends({ ...look(), model }), model).toMatchObject({ ok: false, reasons: [expect.stringContaining('not by another make')] });
   });
   it('gets its second look whatever else is against it, so that a person has a good drawing, and never goes in for that', () => {

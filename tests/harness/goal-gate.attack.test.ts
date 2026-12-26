@@ -107,7 +107,8 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^goal\.(title|options)\b/, 'nothing of them is read: the texts are written afresh'],
   [/^goal\.bonus\b/, 'it never goes in by itself'],
   [/^said\.(draw|check)\.(model|close)$|^said\.sources\b|^said\.claims\b|^said\.(leave|doubt)$/, 'what the steps before wrote beside their word'],
-  [/^said\.read\.(problem|start|finish\.with|model)$/, 'not used'],
+  [/^said\.read\.problem$/, 'empty, null and left out all say that nothing was in the way; a filled one has its own test'],
+  [/^said\.read\.(start|finish\.with|model)$/, 'not used'],
   [/^said\.read\.(ball\b.*|goal_s|clock|clock_s|finish|finish\.side)$/, 'two honest readers are as far apart'],
   [/^said\.read\.(men\.\w|caption|score_before|score_after)$/, 'not seen; the rest still proves it'],
   [/^said\.read\.(off_ball|sides)\b/, 'one more thing that can only stand against it here'],
@@ -228,10 +229,11 @@ describe('the gate under attack', () => {
       ['10: two names of one man', (w) => { w.facts[0]!.wrong[0].person.id = w.facts[0]!.wrong[1].person.id; }],
     ];
     expect(attacks.filter(([, change]) => { const w = ONE(); change(w); return letsIn(bound(w)) !== 'no'; }).map(([name]) => name)).toEqual([]);
-    const alone = ONE(); attacks[1]![1](alone); alone.facts[0]!.only_step = true;
-    expect(letsIn(bound(alone))).toBe('yes');
-    const there = ONE(); only({ men: his, score_before: '0-0', score_after: '1-0', sides: { ...both, scoring: null } })(there);
-    expect(letsIn(bound(there))).toBe('yes');
+    // One side alone, whichever it is, and only when no other goal of his had this score (fourth review, B1).
+    for (const side of ['scoring', 'other']) for (const only_step of [false, true]) {
+      const alone = ONE(); only({ men: his, score_before: '0-0', score_after: '1-0', sides: { ...both, [side]: null } })(alone); alone.facts[0]!.only_step = only_step;
+      expect(letsIn(bound(alone)), `${side} ${only_step}`).toBe(only_step ? 'yes' : 'no');
+    }
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {

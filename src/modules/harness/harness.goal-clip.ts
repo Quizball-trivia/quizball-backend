@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
-import { ExternalServiceError } from '../../core/errors.js';
+import { ConflictError, ExternalServiceError } from '../../core/errors.js';
 import { HOSTED_CLIP_ORIGINS, hostedGoalVideoUrl } from '../guess-the-goal/guess-the-goal.video.js';
 
 // Before anybody looks at the clip of a goal, it is copied to goal-clips/<slug>-<sha256 of the file>.mp4, where the game
@@ -43,9 +43,10 @@ async function fileAt(url: string): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-/** Whether the file that everybody saw is there for the players; an error says why not. */
-export async function clipStands(clip: string): Promise<true> {
+/** Whether the file that everybody saw is there for the players; an error says why not. `from`: the address it was copied from, where somebody may have put another file since. */
+export async function clipStands(clip: string, from: string | null = null): Promise<true> {
   if (sha(await fileAt(clip)) !== clipSha(clip)) throw new ExternalServiceError('Another file lies at the address of the clip than the one that was looked at. It has to be drawn again.');
+  if (from && !bytesNamed(from) && sha(await fileAt(from)) !== clipSha(clip)) throw new ConflictError('Somebody put another video at the address of this goal since it was drawn. Send it back to be drawn again: it is then drawn from the new one.');
   return true;
 }
 

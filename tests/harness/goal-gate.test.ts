@@ -82,9 +82,11 @@ describe('the gate of a drawn goal', () => {
     expect(reasons(board(), read({ ...bare, ...score }))).toContain(which);
     expect(reasons(board(), read({ ...bare, ...names('Dust United', null) }))).toContain(which);
     expect(reasons(board(), read({ ...bare, ...score, ...names('Dust United', null) }))).toContain(which);
-    expect(reasons(board(), read({ ...bare, ...score, ...names(null, 'Crater City') }))).toBe('');
+    expect(reasons(board(), read({ ...bare, ...score, ...names(null, 'Crater City') }))).toContain(which);
     // In all matches we have he brought his side to 1-0 only here.
-    expect(reasons(board(), read({ ...bare, ...score, ...names('Dust United', null) }), known({ only_step: true }))).toBe('');
+    for (const one of [names('Dust United', null), names(null, 'Crater City')]) expect(reasons(board(), read({ ...bare, ...score, ...one }), known({ only_step: true }))).toBe('');
+    // Who does not say where he read the sides has not read them (fourth review, B6).
+    for (const [one, only_step] of [[{ scoring: 'Dust United', other: 'Crater City', by: null }, false], [{ scoring: 'Dust United', other: null, by: null }, true]] as const) expect(reasons(board(), read({ ...bare, ...score, sides: one }), known({ only_step }))).toContain(which);
     expect(reasons(board(), read({ ...bare, ...names('Dust United', null) }), known({ only_step: true }))).toContain(which);
     // Three letters may stand for them; that stops nothing and shows nothing.
     expect(reasons(board(), read({ ...bare, ...names('DUS', 'CRC') }))).toContain(which);
@@ -93,6 +95,17 @@ describe('the gate of a drawn goal', () => {
 
   it('stops when the number of the scorer is seen away from the ball (third review, 6)', () => {
     for (const men of [{ A: 6, B: null }, { A: null, B: null }]) expect(reasons(board(), read({ men, caption: 'Vexo Lunardi', off_ball: [41] }))).toBe('Number 41 is seen away from the ball in the clip; our football database says Vexo Lunardi wore it and scored');
+  });
+
+  it('stops when the scorer’s number passes and somebody else shoots (fourth review, B2)', () => {
+    for (const men of [{ A: 41, B: null }, { A: 41, B: 41 }]) expect(reasons(board(), read({ men, caption: 'Vexo Lunardi' })), JSON.stringify(men)).toContain('Number 41 plays the ball in the clip and another man shoots');
+    // Also when nobody knows who gave the last pass.
+    expect(reasons(board(), read({ men: { A: 41, B: null }, caption: 'Vexo Lunardi' }), known({ assist: null, assist_shirt: null }))).toBe('Number 41 plays the ball in the clip and another man shoots; our football database says Vexo Lunardi wore it and scored');
+  });
+
+  it('takes a yes of the reader with a problem beside it for a no (fourth review, B4)', () => {
+    for (const problem of ['A cut hides the last pass', { cut: true }]) expect(reasons(board(), { ...read(), problem })).toContain('could not follow the move at normal speed');
+    for (const problem of ['', null, undefined, 'none', 'None.', '-']) expect(reasons(board(), { ...read(), problem })).toBe('');
   });
 
   it('stops at sides on the screen that are not those of the goal, whatever else fits (review 7, finding 1)', () => {
@@ -104,7 +117,7 @@ describe('the gate of a drawn goal', () => {
 
   it('takes another name on the screen for another man, whatever else fits (review, finding 3)', () => {
     const bare = { men: { A: null, B: null }, clock: null, clock_s: null, score_before: null, score_after: null };
-    for (const caption of ['Gino Lunardi', 'G. Lunardi', 'Oro Crater', 'GOAL']) {
+    for (const caption of ['Gino Lunardi', 'G. Lunardi', 'Oro Crater', 'GOAL', 'Vexo Lunardi Иван', 'LUNARDI და ნიკო', 'Vexo Lunardi 李']) {
       expect(reasons(board(), read({ ...bare, caption })), caption).toContain('that is not a name of Vexo Lunardi');
       expect(reasons(board(), read({ caption })), caption).toContain('that is not a name of Vexo Lunardi');
     }
@@ -162,7 +175,7 @@ describe('the gate of a drawn goal', () => {
     });
     it('does not count when any part of it is missing or another', () => {
       for (const title of ['Vexo Lunardi goal | Dust United v Tide Rovers | 2041', 'Vexo Lunardi goal v Crater City, 2041', 'Lunardi goal | Dust United v Crater City | 2041', 'Gino Lunardi goal | Dust United v Crater City | 2041', 'Vexo Lunardi goal | Dust United v Crater City', 'Vexo Lunardi goal | Dust United v Crater City | 2040', 'Vexo Lunardi goal | Dust United v Crater City | 2040, 2041',
-        'Vexo Lunardi goals | Dust United v Crater City | 2041', 'Vexo Lunardi goal and highlights | Dust United v Crater City | 2041', 'Vexo Lunardi | Dust United v Crater City | 2041', 'Vexo Lunardi and Oro Crater goal | Dust United v Crater City | 2041', 'Vexo Lunardi 2nd goal | Dust United v Crater City | 2041', 'Vexo Lunardi celebrates Milo Vantor goal | Dust United v Crater City | 2041', 'Vexo Lunardi goal | Vantor | Dust United v Crater City | 2041', '']) expect(by({ title }), title).toContain(nothing);
+        'Vexo Lunardi goals | Dust United v Crater City | 2041', 'Vexo Lunardi goal and highlights | Dust United v Crater City | 2041', 'Vexo Lunardi | Dust United v Crater City | 2041', 'Vexo Lunardi and Oro Crater goal | Dust United v Crater City | 2041', 'Vexo Lunardi 2nd goal | Dust United v Crater City | 2041', 'Vexo Lunardi celebrates Milo Vantor goal | Dust United v Crater City | 2041', 'Vexo Lunardi goal | Vantor | Dust United v Crater City | 2041', 'Vexo Lunardi and Иван Петров goal | Dust United v Crater City | 2041', 'Vexo Lunardi goal ნიკო | Dust United v Crater City | 2041', 'Vexo Lunardi goal 李 | Dust United v Crater City | 2041', '']) expect(by({ title }), title).toContain(nothing);
       for (const channel of ['@fifa123', '@officialfifa', 'FIFA', '', '@moonfan', '@constructor']) expect(by({ channel }), channel).toContain(nothing);
       expect(by({ clip: `${G.mirrored_url}x` })).toContain(nothing);
       for (const sides of [null, { scoring: 'Crater City', other: 'Dust United', by: 'score' }, { scoring: 'Dust United', other: 'Tide Rovers', by: 'score' }, { scoring: 'Dust United', other: null, by: 'score' }, { scoring: 'Dust United', other: 'Crater City', by: null }]) expect(by({}, { sides }), JSON.stringify(sides)).toContain(nothing);

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
+import { ConflictError } from '../../src/core/errors.js';
 import { CLIP, DRAWN, FILE, KNOWN, LOOK, MEASURED, READ, clipAt, goal as invented, named } from './goal-boards.fixtures.js';
 import { hostedGoalClip } from '../../src/modules/guess-the-goal/guess-the-goal.video.js';
 import type { Goal } from '../../src/modules/harness/harness.goal-boards.rules.js';
@@ -16,8 +17,8 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.GOAL_BOARDS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-/** The store of the clips; `down`: it does not answer; `file`: the bytes that lie there now, when they are not those of the name; `copied`: what got a name of its own. */
-const store = vi.hoisted(() => ({ down: false, copied: [] as string[], file: null as string | null, asked: [] as string[], gone: '', meanwhile: null as null | (() => Promise<unknown>) }));
+/** The store of the clips; `down`: it does not answer; `file`: the bytes that lie there now, when they are not those of the name; `copied`: what got a name of its own; `loose`: the bytes at an address that does not name them. */
+const store = vi.hoisted(() => ({ down: false, copied: [] as string[], file: null as string | null, loose: 'c'.repeat(64), asked: [] as string[], gone: '', meanwhile: null as null | (() => Promise<unknown>) }));
 vi.mock('../../src/modules/harness/harness.goal-clip.js', async (real) => {
   const actual = await real<typeof import('../../src/modules/harness/harness.goal-clip.js')>();
   return {
@@ -26,12 +27,13 @@ vi.mock('../../src/modules/harness/harness.goal-clip.js', async (real) => {
       if (store.down) throw new Error('The clip could not be copied');
       if (actual.clipSha(clip)) return clip;
       store.copied.push(clip);
-      return `${clip.split('/goal-clips/')[0]}/goal-clips/${slug}-${actual.bytesNamed(clip) ?? 'c'.repeat(64)}.mp4`;
+      return `${clip.split('/goal-clips/')[0]}/goal-clips/${slug}-${actual.bytesNamed(clip) ?? store.loose}.mp4`;
     },
-    clipStands: async (clip: string) => {
+    clipStands: async (clip: string, from: string | null = null) => {
       await store.meanwhile?.(); store.asked.push(clip);
       if (store.down || (store.gone && clip.includes(store.gone))) throw new Error('The clip could not be read');
       if (store.file && store.file !== actual.clipSha(clip)) throw new Error('Another file lies at the address of the clip');
+      if (from && !actual.bytesNamed(from) && store.loose !== actual.clipSha(clip)) throw new ConflictError('Somebody put another video at the address of this goal');
       return true;
     },
   };
@@ -109,7 +111,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'goal_')`; await s()`DELETE FROM harness.goal_boards`; await s()`DELETE FROM harness.content_marks WHERE game = 'guess-the-goal'`; await s()`DELETE FROM harness.events WHERE type = 'goal_boards'`;
     await s()`DELETE FROM goal_choreographies WHERE slug LIKE 'moon-goal-%'`; await s()`UPDATE goal_choreographies SET status = 'archived'`;
     // Another number each time: a server looks for a day's goals once.
-    perDay += 1; store.down = false; store.copied = []; store.file = null; store.gone = ''; store.asked = []; store.meanwhile = null;
+    perDay += 1; store.down = false; store.copied = []; store.file = null; store.loose = 'c'.repeat(64); store.gone = ''; store.asked = []; store.meanwhile = null;
     await set('goals.on', true); await set('goals.per_day', perDay); await set('goals.auto', false); await set('goals.auto_per_day', 2);
     await s()`DELETE FROM harness.goal_calls`; await set('goals.calls_per_goal', 25); await set('goals.calls_per_day', 60);
     agentWork.clearCache();
@@ -178,8 +180,8 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const { id: row } = await line(id);
     expect(await line(id)).toMatchObject({ state: 'waiting', said: { spent: 2, stood: 'facts' } });
     const note = (await cardOf(row))!.notes.join(' ');
-    expect(note).toContain('Its texts are not checked, so it cannot go in the game yet'); expect(note).toContain('goals.calls_per_goal in HQ above 2'); expect(note).not.toContain('as it is');
-    for (const what of [{ action: 'publish' as const }, { action: 'again' as const, note: 'The other foot' }]) await expect(decide(row, what, 'Moon editor')).rejects.toThrow('goals.calls_per_goal in HQ above 2');
+    expect(note).toContain('Its texts are not checked, so it cannot go in the game.'); expect(note).not.toContain('goals.calls_per_goal'); expect(note).not.toContain('as it is');
+    for (const what of [{ action: 'publish' as const }, { action: 'again' as const, note: 'The other foot' }]) await expect(decide(row, what, 'Moon editor')).rejects.toThrow('2 calls of an AI went into it');
     await set('goals.calls_per_goal', 25);
     expect(await through()).toEqual(['facts']);
     expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
@@ -197,13 +199,103 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     expect(note).toContain('It was to be drawn again: on which side of the goal the ball goes in'); expect(note).not.toContain('as it is');
   });
 
-  it('asks nobody about a clip that cannot be copied, and lets go after three rounds (review 8, B6)', async () => {
+  /** The next try for a clip that could not be copied, now. */
+  const later = (id: string) => s()`UPDATE harness.goal_boards SET said = jsonb_set(said, '{no_copy,next}', to_jsonb((now() - interval '1 minute')::text)) WHERE goal_id = ${id} AND said -> 'no_copy' ->> 'next' <> 'infinity'`;
+  const hoursTo = (r: J) => Math.round((Date.parse(r.said.no_copy.next) - Date.now()) / 3_600_000);
+
+  it('asks nobody about a clip that cannot be copied, waits longer each time, and lets go after four (review 8, B6; fourth review, A3)', async () => {
     const id = await add({ mirrored_url: LOOSE });
     store.down = true;
-    for (let i = 1; i < 3; i += 1) { await goalBoards.runDue(late()); expect(await line(id)).toMatchObject({ state: 'draw', lost: i, job_id: null }); expect(await goalBoards.moveOn()).toBe(0); }
+    for (const [i, hours] of [1, 4, 12].entries()) {
+      for (let again = 0; again < 3; again += 1) await goalBoards.runDue(late());
+      const now = await line(id);
+      expect(now).toMatchObject({ state: 'draw', job_id: null, said: { no_copy: { times: i + 1 } } }); expect(hoursTo(now)).toBe(hours);
+      expect(await goalBoards.moveOn()).toBe(0);
+      await later(id);
+    }
     await goalBoards.runDue(late());
-    expect(await line(id)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('could not be read or copied') });
+    expect(await line(id)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Could not copy the video, 4 times (The clip could not be copied)') });
     expect(await goalNow(id)).toMatchObject({ mirrored_url: LOOSE });
+  });
+
+  it('gives up on a clip that cannot be copied also when its drawing waits for a person, and says so (fourth review, A3)', async () => {
+    const [id, other] = [await add(), await add()];
+    await through();
+    for (const one of [id, other]) { await s()`UPDATE goal_choreographies SET mirrored_url = ${RELEASED} WHERE id = ${one}`; await s()`UPDATE harness.goal_boards SET clip = ${RELEASED} WHERE goal_id = ${one}`; }
+    const { id: row } = await line(id);
+    store.down = true;
+    for (const [i, hours] of [1, 4, 12].entries()) {
+      for (let again = 0; again < 3; again += 1) await goalBoards.runDue(late());
+      const now = await line(id);
+      expect(now).toMatchObject({ state: 'waiting', said: { no_copy: { times: i + 1 } } }); expect(hoursTo(now)).toBe(hours);
+      expect((await cardOf(row))!.notes[0]).toContain('tried again by itself');
+      if (i === 0) { store.down = false; await later(other); await goalBoards.runDue(late()); expect((await line(other)).clip).toContain('b'.repeat(64)); expect((await line(other)).said).not.toHaveProperty('no_copy'); store.down = true; }
+      await later(id);
+    }
+    await goalBoards.runDue(late());
+    expect(await line(id)).toMatchObject({ state: 'waiting', said: { no_copy: { times: 4, next: 'infinity' } } });
+    expect((await cardOf(row))!.notes[0]).toContain('Could not copy the video, 4 times');
+    // It is over: also when the store is back, only a person begins again.
+    store.down = false; store.copied = [];
+    await goalBoards.runDue(late());
+    expect(store.copied).toEqual([]);
+    await decide(row, { action: 'again', note: 'The video is back' }, 'Moon editor');
+    expect(await through()).toEqual(['draw', 'check', 'facts']);
+    expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+  });
+
+  it('puts nothing in by hand whose clip players see without the whole goal (fourth review, A1)', async () => {
+    const id = await add();
+    await through();
+    const { id: row } = await line(id);
+    const cut = (from: number | null, to: number | null) => s()`UPDATE goal_choreographies SET clip_start_s = ${from}, clip_end_s = ${to} WHERE id = ${id}`;
+    for (const [from, to] of [[10, 20], [3, 9], [0, 4]] as const) {
+      await cut(from, to);
+      const says = `Players see the video from ${from} s to ${to} s; the goal goes from 2.0 s to 4.5 s, so they would not see all of it`;
+      await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow(says);
+      expect((await cardOf(row))!.notes).toContainEqual(expect.stringContaining(says));
+      expect((await goalNow(id)).status).toBe('draft');
+    }
+    await cut(null, null);
+    expect((await cardOf(row))!.notes).toContain('Players see the video from 0 s to its end; the goal goes from 2.0 s to 4.5 s.');
+    await cut(2, 5);
+    expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+  });
+
+  it('stops when another video lies at the address since it was drawn, and draws from that one when it is sent back (fourth review, A2)', async () => {
+    const id = await add({ mirrored_url: LOOSE, status: 'published' });
+    await through();
+    const { id: row } = await line(id);
+    const was = await goalNow(id);
+    // The same video: the drawing goes along to be put right.
+    await decide(row, { action: 'again', note: 'The other foot' }, 'Moon editor');
+    const befores: unknown[] = [];
+    const say: Say = (step, input) => { if (step === 'draw') befores.push(input.before); return undefined; };
+    await through(say);
+    expect(await line(id)).toMatchObject({ clip: expect.stringContaining('c'.repeat(64)) }); expect(befores).toEqual([{ measured: true }]);
+    store.loose = 'd'.repeat(64);
+    await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow('another video at the address');
+    expect(await goalNow(id)).toEqual(was);
+    await decide(row, { action: 'again', note: 'From the new video' }, 'Moon editor');
+    // The copy fails until it is let go, and somebody sends it back once more: which video it was drawn from is still known.
+    store.down = true;
+    for (let i = 0; i < 4; i += 1) { await goalBoards.runDue(late()); await later(id); }
+    expect(await line(id)).toMatchObject({ state: 'dropped' });
+    store.down = false;
+    await decide(row, { action: 'again', note: 'From the new video' }, 'Moon editor');
+    await through(say);
+    expect(await line(id)).toMatchObject({ state: 'waiting', clip: expect.stringContaining('d'.repeat(64)), said: { from: LOOSE, draw: { file: 'd'.repeat(64) } } });
+    expect(befores).toEqual([{ measured: true }, undefined]);
+    expect((await cardOf(row))!.notes).toContainEqual(expect.stringContaining('Another video lies at the address'));
+    expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+    expect((await goalNow(id)).mirrored_url).toContain('d'.repeat(64));
+  });
+
+  it('shows the small things of whoever compared it beside the reason (fourth review)', async () => {
+    const id = await add();
+    await through((step) => (step === 'check' ? { why: 'It fits', notes: [{ row_s: 3, problem: 'The keeper stands a little deep', fix: '' }] } : undefined));
+    const { notes } = (await cardOf((await line(id)).id))!;
+    expect(notes.slice(-2)).toEqual(['It fits', 'A small thing, says whoever compared it: At 3 s: The keeper stands a little deep']);
   });
 
   it('puts in nothing by hand when nobody wrote down which file was looked at, and says what to do (review 8, B6)', async () => {
@@ -489,7 +581,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(row).toMatchObject({ state: 'live', decided_by: 'Goal gate', said: { gate: { ok: true } } });
       expect(await goalNow(id)).toMatchObject({ status: 'published', steps: [...DRAWN.steps] });
       const [card] = (await goalBoards.view()).cards;
-      expect(card).toMatchObject({ state: 'live', by: 'Goal gate', clip: CLIP, board: { start: 2 }, notes: [expect.stringContaining('number 41 shoots'), 'The same'] });
+      expect(card).toMatchObject({ state: 'live', by: 'Goal gate', clip: CLIP, board: { start: 2 }, notes: [expect.stringContaining('number 41 shoots'), expect.stringContaining('from 0 s to its end'), 'The same'] });
       await undo(row.id);
       expect((await goalNow(id)).status).toBe('draft');
       expect(await through(measured, late(1))).toEqual([]);
@@ -1128,6 +1220,15 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       await s()`UPDATE goal_choreographies SET ${s()({ [column]: typeof value === 'string' ? value : s().json(value as never) } as never)} WHERE id = ${id}`;
       await expect(decide(row, { action: 'bonus', at }, 'Moon editor'), column).rejects.toThrow('Look at it once more');
       await s()`UPDATE goal_choreographies SET ${s()({ [column]: typeof value === 'string' ? was[column] : s().json(was[column]) } as never)} WHERE id = ${id}`;
+    }
+    // The page shows the goal as it is, and the question was written for the one before (fourth review, A4).
+    const other = was.steps.map((x: J, i: number) => (i === 0 ? { ...x, duration: x.duration + 0.2 } : x));
+    for (const [column, value, says] of [['match_label', 'Dust United vs Tide Rovers', 'its match'], ['scorer', 'Oro Crater', 'its scorer'], ['year', 2039, 'its year'], ['goal_ordinal', 2, 'its number of the goal'], ['steps', other, 'its drawing']] as const) {
+      const put = (v: unknown) => s()`UPDATE goal_choreographies SET ${s()({ [column]: typeof v === 'object' ? s().json(v as never) : v } as never)} WHERE id = ${id}`;
+      await put(value);
+      await expect(decide(row, { action: 'bonus' }, 'Moon editor'), column).rejects.toThrow(`may be about another goal: since it went in, somebody changed ${says}`);
+      expect((await goalNow(id)).bonus).toBeNull();
+      await put(was[column]);
     }
     expect(await decide(row, { action: 'bonus', at }, 'Moon editor')).toEqual({ state: 'live' });
     expect((await goalNow(id)).bonus).toEqual(invented().bonus);

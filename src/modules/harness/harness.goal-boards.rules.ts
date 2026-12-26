@@ -4,7 +4,7 @@ import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.sche
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
 import { bytesNamed, clipSha } from './harness.goal-clip.js';
-import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
+import { gate, samePlay, troubleIn, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
 // texts checked → a person looks, or the gate when it is on), what each step is asked, and what an answer means.
@@ -135,12 +135,21 @@ const makeOf = (answer: unknown): string | null => {
 };
 /** Pure: whether this step was done on the very file of the clip that players get. */
 const sawClip = (step: GoalStep, said: J, clip: string | null): boolean => { const file = clipSha(clip); return file !== null && obj(said[step]).file === file; };
-/** Pure: whether players get to see, after their answer, what the reader saw: the same clip, with the whole stretch in it. */
-function clipShown(goal: Goal, game: unknown): boolean {
+type Cut = Pick<Goal, 'clip_start_s' | 'clip_end_s'>;
+/** Pure: whether the part of the clip that players get after their answer has the whole goal in it, from the first move until the ball is in. */
+export function wholeGoalPlayed(goal: Cut, game: unknown): boolean {
   const drawn = drawnSchema.safeParse(game);
-  const [from, to] = [goal.clip_start_s ?? 0, goal.clip_end_s ?? Infinity];
-  return drawn.success && clipSha(goal.mirrored_url) !== null && from <= drawn.data.start && to >= drawn.data.goal;
+  return drawn.success && (goal.clip_start_s ?? 0) <= drawn.data.start && (goal.clip_end_s ?? Infinity) >= drawn.data.goal;
 }
+/** Pure: which part of the clip players get, and where in it the goal is. */
+export function playedPart(goal: Cut, game: unknown): string {
+  const drawn = drawnSchema.safeParse(game);
+  if (!drawn.success) return '';
+  const part = `Players see the video from ${goal.clip_start_s ?? 0} s to ${goal.clip_end_s == null ? 'its end' : `${goal.clip_end_s} s`}; the goal goes from ${drawn.data.start.toFixed(1)} s to ${drawn.data.goal.toFixed(1)} s`;
+  return wholeGoalPlayed(goal, game) ? `${part}.` : `${part}, so they would not see all of it. Put its start and end right first.`;
+}
+/** Pure: whether players get to see what the reader saw: the same clip, with the whole stretch in it. */
+const clipShown = (goal: Goal, game: unknown): boolean => clipSha(goal.mirrored_url) !== null && wholeGoalPlayed(goal, game);
 const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v);
 /** What an agent judged, out of what its job says; for a drawing, what it drew from which clip. */
 const JUDGED: Readonly<Record<GoalStep, (input: J) => unknown>> = {
@@ -160,9 +169,9 @@ const readStands = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): 
   return stands('read', row, goal) && sawClip('read', row.said, goal.mirrored_url) && (read.followed === false || (read.off_ball !== undefined && read.sides !== undefined));
 };
 /** What a checker says of the clip itself, when that is not only “nothing”. */
-const clipFault = (check: unknown): string => { const said = str(obj(check).footage_problems); return /^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(said) ? '' : said; };
-/** What a checker wants changed, in words. */
-const fixesOf = (check: unknown): string[] => arr(obj(check).fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
+const clipFault = (check: unknown): string => troubleIn(str(obj(check).footage_problems));
+/** What a checker wants changed, or the small things he only noted, in words. */
+const fixesOf = (check: unknown, of: 'fixes' | 'notes' = 'fixes'): string[] => arr(obj(check)[of]).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
 /** Pure: whether the drawing was compared with this file of the clip and nothing at all was found. Who says “it passes” and names something to change has not passed it. */
 const compared = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): boolean =>
   obj(row.said.check).pass === true && JSON.stringify(obj(row.said.check).fixes) === '[]' && typeof obj(row.said.check).footage_problems === 'string' && !clipFault(row.said.check) && stands('check', row, goal) && sawClip('check', row.said, goal.mirrored_url);
@@ -184,7 +193,8 @@ function looked(row: Pick<GoalRow, 'game' | 'said'>, goal: Goal): { need: boolea
   if (!stands('look', { board: null, ...row }, goal)) return { need: true, faults: ['Nobody has compared the finished animation with the clip a second time'] };
   if (look.silent === true) return { need: false, faults: ['The second look at the finished animation brought no answer'] };
   const read = lookSchema.safeParse(look);
-  if (!read.success) return { need: false, faults: [look.seen === false ? `The animation could not be compared with the clip a second time: ${str(look.problem) || 'no reason given'}` : 'The second look at the finished animation cannot be read'] };
+  const trouble = troubleIn(look.problem);
+  if (!read.success || trouble) return { need: false, faults: [look.seen === false || trouble ? `The animation could not be compared with the clip a second time: ${trouble || 'no reason given'}` : 'The second look at the finished animation cannot be read'] };
   const [drew, saw] = [makeOf(row.said.draw), makeOf(look)];
   return { need: false, faults: [...(!saw || drew === saw ? ['The second look at the finished animation is not by another make than the drawing'] : []), ...read.data.differences.filter((d) => d.noticed).map((d) => `${DIFFERS} ${told(d)}`)] };
 }
@@ -313,6 +323,19 @@ export function textsKept(goal: Goal, said: J): Pick<Goal, 'fun_fact' | 'bonus'>
   return { fun_fact: out.has('fun_fact') ? null : goal.fun_fact ?? null, bonus: out.has('bonus') ? null : goal.bonus ?? null };
 }
 
+/** Which goal an extra question was written for. */
+export type AskedOf = Pick<Goal, 'scorer' | 'match_label' | 'year' | 'goal_ordinal'>;
+export const askedOf = (g: AskedOf): AskedOf => ({ scorer: g.scorer, match_label: g.match_label, year: g.year, goal_ordinal: g.goal_ordinal });
+/** Pure: why the extra question a goal had when it went in may not be about the goal that players get now. */
+export function otherGoal(goal: Goal, game: unknown, was: Partial<AskedOf> | undefined): string {
+  if (!was) return 'nobody wrote down for which goal it was written';
+  const now = askedOf(goal);
+  const other: string[] = ([['scorer', 'scorer'], ['match_label', 'match'], ['year', 'year'], ['goal_ordinal', 'number of the goal']] as const).filter(([k]) => was[k] !== now[k]).map(([, name]) => name);
+  const same = (key: 'players' | 'steps') => JSON.stringify(sorted(goal[key])) === JSON.stringify(sorted(obj(game)[key]));
+  if (!same('players') || !same('steps')) other.push('drawing');
+  return other.length ? `since it went in, somebody changed its ${other.join(', ')}` : goal.status !== 'published' ? 'players do not get this goal now' : '';
+}
+
 /** A row with its goal, as the page reads it. */
 export interface GoalCardRow {
   id: string; goal_id: string; state: GoalState; clip: string; game: unknown; said: unknown; rounds: number; reason: string; decided_by: string | null; updated_at: Date; job: string | null;
@@ -336,11 +359,17 @@ export interface GoalCard {
 /** Pure: why no agent is asked about this goal any more, and how it goes on. */
 export function usedUp(goal: Goal, said: unknown, calls: number): string {
   const s = obj(said), open = s.stood === 'draw' ? list(s.fixes) : [];
-  const now = open.length ? `It was to be drawn again: ${open.join('; ')}. Look at that in the clip before you decide` : sameWords(goal, s.claims) ? 'You can put it in the game as it is, or turn it down' : 'Its texts are not checked, so it cannot go in the game yet';
-  return `${calls} calls of an AI went into it, the most for one goal, so nobody is asked about it any more. ${now}. To go on with it, raise the limit goals.calls_per_goal in HQ above ${calls}; it then goes on where it stopped.`;
+  const now = open.length ? `It was to be drawn again: ${open.join('; ')}. Look at that in the clip before you decide` : sameWords(goal, s.claims) ? 'You can put it in the game as it is, or turn it down' : 'Its texts are not checked, so it cannot go in the game';
+  return `${calls} calls of an AI went into it, the most for one goal, so nobody is asked about it any more. ${now}.`;
 }
 /** A person's yes is about one file, as every look before it. */
 export const NO_SHA = 'It is not known which file of the clip was looked at, so it cannot go in the game. Send it back to be drawn again; its clip gets a name of its own first.';
+/** How often and until when a clip that could not be copied is tried again (`next`; with 'infinity' it is not). */
+export interface NoCopy { times: number; next: string; why: string }
+const noCopy = (said: J): NoCopy | null => (said.no_copy ? (said.no_copy as NoCopy) : null);
+/** Pure: what is told of a clip that nobody tries to copy any more. */
+export const notCopied = (c: NoCopy): string => `Could not copy the video, ${c.times} times (${c.why}). Send it back to be drawn again when the video can be read, or turn it down.`;
+const NEW_FILE = 'Another video lies at the address of its clip than when it was drawn before, so it is drawn afresh from the new one.';
 /** Whoever took it out saw something the gate did not. */
 const HAND = 'A person sent it back before, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
@@ -356,7 +385,10 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
   const [draw, check] = [obj(said.draw), obj(said.check)];
   const board = drawnSchema.safeParse(r.game);
   const bonus = obj(r.bonus);
+  const copy = noCopy(said);
+  const open = r.state === 'waiting' || r.state === 'live';
   const alone = r.state === 'waiting' ? [
+    ...(copy ? [copy.next === 'infinity' ? notCopied(copy) : 'Its video could not be copied yet. It is tried again by itself.'] : []),
     ...(said.held ? [`Its repair stopped because the gate is switched off. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
     ...(typeof said.spent === 'number' ? [usedUp(r as unknown as Goal, said, said.spent)] : []),
     ...(clipSha(r.clip) ? [] : [NO_SHA]),
@@ -366,7 +398,8 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
     // For who looks at the page the second read and the second look are more comparisons with the clip.
     id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [...alone, ...(now ? gateNotes(said, now) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
+    notes: [...alone, ...(now ? gateNotes(said, now) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), ...(said.new_file ? [NEW_FILE] : []), ...(open ? [playedPart(r, r.game)] : []), str(said.doubt), ...list(draw.unsure, 6),
+      ...(str(check.why) ? [str(check.why)] : []), ...fixesOf(check, 'notes').map((n) => `A small thing, says whoever compared it: ${n}`)].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
     rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: cardAt(r.updated_at, shownMark(r)),

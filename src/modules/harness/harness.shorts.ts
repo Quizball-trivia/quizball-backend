@@ -81,7 +81,7 @@ const times = async (): Promise<{ seen_at: Date | null; looked_at: Date | null }
   (await sql<Array<{ seen_at: Date | null; looked_at: Date | null }>>`SELECT seen_at, looked_at FROM harness.shorts_board`)[0]!;
 
 /** A click the maker has not taken yet, or has refused after the person was gone. */
-export interface ShortsAsk { id: number; what: string; text: string | null; by: string; at: Date; refused: string | null }
+export interface ShortsAsk { id: number; what: string; /** Title of the Short or the video it is about. */ about: string | null; text: string | null; by: string; at: Date; refused: string | null }
 
 export const shortsService = {
   /** The page. */
@@ -90,13 +90,14 @@ export const shortsService = {
     await sql`UPDATE harness.shorts_board SET looked_at = ${now} WHERE looked_at IS NULL OR looked_at < ${new Date(now.getTime() - 20_000)}`;
     const on = !!b.seen_at && now.getTime() - b.seen_at.getTime() < OFF_MS;
     const view = b.view ?? { maker: { auto: false, perDay: 2, searchedAt: null, searchProblem: null, youtubeClosedUntil: null, waiting: 0 }, videos: [], shorts: [] };
-    const asks = await sql<ShortsAsk[]>`
-      SELECT id::int, path[cardinality(path)] AS what, left(COALESCE(body->>'text', body->>'url', body->>'channel', body->>'state'), 200) AS text, by_name AS by, created_at AS at,
+    const asks = await sql<Array<ShortsAsk & { target: string | null }>>`
+      SELECT id::int, path[cardinality(path)] AS what, CASE WHEN cardinality(path) > 1 THEN path[cardinality(path) - 1] END AS target, left(COALESCE(body->>'text', body->>'url', body->>'channel', body->>'state'), 200) AS text, by_name AS by, created_at AS at,
              CASE WHEN state = 'refused' THEN COALESCE(message, 'The maker could not do it') END AS refused
         FROM harness.shorts_asks
        WHERE state = 'waiting' OR (state = 'refused' AND NOT told AND done_at > ${new Date(now.getTime() - 24 * 3_600_000)})
        ORDER BY id DESC LIMIT 20`;
-    return { ...view, maker: { ...view.maker, on: on && view.maker.on !== false }, asks: [...asks] };
+    const titles = new Map([...view.videos, ...view.shorts].map((x) => [x.id as string | null, (x as { title?: string | null }).title]));
+    return { ...view, maker: { ...view.maker, on: on && view.maker.on !== false }, asks: asks.map(({ target, ...a }) => ({ ...a, about: titles.get(target) ?? null })) };
   },
 
   /** Leaves it for the maker and waits a moment, so that a person sees at once what it said. waiting: it does it later. */

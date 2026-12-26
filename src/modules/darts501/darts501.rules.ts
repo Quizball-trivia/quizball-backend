@@ -1,6 +1,7 @@
 import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
+import { currentTeamNames, meansAnother } from '../name-reader/name-teams.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
@@ -356,7 +357,6 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
   const starts = board.directory.suggest(text);
   if (starts.length >= SUGGEST_LIMIT || starts.some((s) => s.eid !== eid && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
   const key = compact(text);
-  if (!isLatinText(text)) return false;
   const words = normalizeName(man.name).split(' ');
   const own = new Set([...words, ...words.map((_, i) => words.slice(i).join('')), compact(man.known)]);
   let distance = 1;
@@ -365,8 +365,13 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
     && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= man.fame * DOMINANT_RATIO));
 }
 
-/** What would be a free "not known" read against the category, as every other list is. */
+const NO_TEAM: ReadonlySet<string> = new Set();
+/**
+ * What would be a free "not known" read against the category, as every other list is. In Latin letters only (elsewhere a
+ * country or a club is as near as a bad slip), and never the name of a country or a team.
+ */
 function knownInCategory(board: Board, text: string): string | null {
+  if (!isLatinText(text) || meansAnother(currentTeamNames(), text, NO_TEAM)) return null;
   const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
   return eid && !maybeAnother(board, text, eid) ? eid : null;
 }

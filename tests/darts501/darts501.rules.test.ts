@@ -3,7 +3,8 @@ import { categoryProblems, d501CategorySchema, MIN_SCORING, finishWithin } from 
 import { checkoutWindow, D501, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
 import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
-import { buildDirectory } from '../../src/modules/tenable/tenable.identify.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
+import { buildDirectory, teamNamesOf } from '../../src/modules/tenable/tenable.identify.js';
 import { boardFor, category, coverage, directory, UNCOVERED } from './fixture.js';
 
 describe('scoreDart', () => {
@@ -80,6 +81,16 @@ describe('readDart: who first, then the category', () => {
       // Somebody else is as near, or it is his first name.
       expect(read([rufo, P('near', 'Udo Zandrec', 20)], 'Zndric', 'rufo')).toMatchObject({ free: true });
       expect(read([rufo, P('first', 'Zandr Morvik', 1)], 'Zandr', 'rufo')).toMatchObject({ free: true });
+    });
+    it('is read in Latin letters only, and a country or a club is nobody', () => {
+      const nobody = { free: true, verdict: 'unknown', eid: null };
+      expect(read([P('greek', 'Ζάντερικ', 30), other], 'Ζντερκκ', 'greek')).toEqual(nobody);
+      // Tuvalu is a country, though one man of the category is near it.
+      const tuvall = P('tuvall', 'Rufo Tuvallo', 30);
+      expect(read([tuvall, other], 'Tvvallu', 'tuvall')).toMatchObject({ verdict: 'score', eid: 'tuvall' });
+      expect(read([tuvall, other], 'Tuvalu', 'tuvall')).toEqual(nobody);
+      installTeamNames('club', teamNamesOf(buildDirectory('club', 'g', [{ eid: 'c', name: 'Znderc', known: 'Znderc', fame: 20, aliases: [], qualifier: null }]))[0]!);
+      try { expect(read([rufo, other], 'Znderc', 'rufo')).toEqual(nobody); } finally { installTeamNames('club', null); }
     });
     it('is not read in a room: a server that has loaded the names says the same as one that has not', () => {
       expect(read([rufo, other], 'Znderc', 'rufo', [], { room: true })).toEqual({ free: true, verdict: 'unknown', eid: null });

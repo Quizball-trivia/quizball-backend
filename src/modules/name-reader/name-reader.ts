@@ -625,10 +625,10 @@ function teamsOf(list: NameList, asked: readonly TeamNames[]): NonNullable<NameL
   return (list.teams = { asked, kind, parts: kind ? list.entries.map((entry) => (stranger(entry) ? [] : partsOf(entry))) : [] });
 }
 
-/** The text is another team's own name or alias, listed or not, so no slip of this one: two real clubs can be a letter apart. */
+/** The text is the name or alias of other teams only, listed or not, so no slip of this one: two real clubs can be a letter apart. */
 function otherTeam(list: NameList, at: number, given: string): boolean {
   const { kind } = teamsOf(list, currentTeamNames());
-  const called = kind?.of(given) ?? [];
+  const called = kind?.all(given) ?? [];
   const entry = list.entries[at]!;
   const own = new Set(called.length === 0 ? [] : entry.teams ?? [...entry.names, ...(entry.aliases ?? [])].flatMap((name) => kind!.of(name)));
   // An entry the directory does not know may be that very team under another spelling.

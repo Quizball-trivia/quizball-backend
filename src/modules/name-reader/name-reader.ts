@@ -575,9 +575,37 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
  */
 export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
+  const read = readAnywhere(list, given, names, typing);
+  if (typing || read.kind === 'loading' || (read.kind === 'one' && read.how !== 'typo')) return read;
+  const own = namedInPlace(list, given, names);
+  return own === null ? read : { kind: 'one', index: own, how: 'name' };
+}
+
+/**
+ * The one listed footballer a text means here though not everywhere ("Olo" for Olo Varnik, whoever else is called so): the
+ * spelling list keeps such texts apart (`inPlace`). Null when the text is also a name, surname or first name of somebody
+ * else on the list, or means two of them.
+ */
+export function namedInPlace(list: NameList, given: string, names: FootballerNames | null): number | null {
+  const own = names?.inPlace?.(given) ?? [];
+  if (!names || own.length === 0 || !ofPeople(list, names)) return null;
+  if (list.index?.people !== true) list.index = buildIndex(list, true);
+  const entries = listedAs(list, names, given);
+  const mine = new Set(own.flatMap((pid) => entries.get(pid) ?? []));
+  if (mine.size !== 1) return null;
+  const { whole, endings, aliasEndings, first } = list.index;
+  const typed = normalizeAnswer(given);
+  const key = compact(typed);
+  const called = [...[whole, endings, aliasEndings].flatMap((forms) => forms.get(key)?.who ?? []), ...first.get(typed) ?? []];
+  return called.every((i) => mine.has(i)) ? [...mine][0] : null;
+}
+
+function readAnywhere(list: NameList, given: string, names: FootballerNames | null, typing: boolean): Reading {
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
-  if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
+  if (typing || read.kind !== 'unknown' || !names?.rivals) return read;
+  if (!list.index?.people) { const at = farTeam(list, normalizeAnswer(input)); return at === null ? read : { kind: 'one', index: at, how: 'typo' }; }
+  if (holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
     const again = readAsTyped(list, text, names, turned);
     if (again.kind !== 'one' && again.kind !== 'several') return null;
@@ -586,7 +614,7 @@ export function readName(list: NameList, given: string, names: FootballerNames |
   const typed = normalizeAnswer(input);
   // A finger on the digits above the letters ("Varnik7"), a title.
   const plain = typed.replace(/\p{N}+/gu, '').replace(TITLE, '').trim();
-  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readName(list, plain, names);
+  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readAnywhere(list, plain, names, false);
   const words = typed.split(' ');
   if (words.length > 1 && words.length < 5) {
     // The surname first, and misspelt ("Varnyk Tomas").
@@ -653,6 +681,27 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   const his = new Set([...meant].map((pid) => lastWord(names, pid)));
   return others || names.heard?.(typed).some((man) => !meant.has(man.pid) && !his.has(lastWord(names, man.pid))) ? null : i;
 }
+/**
+ * The one listed club, city or country a misspelt text can mean ("Marvenla" for "Marvenal"): it opens the same, nothing else on
+ * the list is as near, and no country that is not listed is either. Two letters of seven at most: a club nobody listed may be spelt like it.
+ */
+function farTeam(list: NameList, typed: string): number | null {
+  const key = compact(typed);
+  if (key.length < 6 || countryKeys().has(key)) return null;
+  const from = (form: string): number => {
+    if (form[0] !== key[0] || digitsOf(form) !== digitsOf(key)) return Infinity;
+    const least = Math.min(form.length, key.length);
+    const slips = least < 6 ? Infinity : Math.min(boundedTypoDistance(key, form, 3), boundedTypoDistance(undoubled(key), undoubled(form), 3) + (least < 7 ? 0 : 1));
+    return slips <= (least < 7 ? 1 : 2) ? slips : Infinity;
+  };
+  const near = list.entries.map((entry) => Math.min(Infinity, ...[...entry.names, ...(entry.aliases ?? [])].map((name) => from(compact(normalizeAnswer(name))))));
+  const best = Math.min(...near);
+  if (best === Infinity || near.filter((slips) => slips === best).length > 1) return null;
+  const at = near.indexOf(best);
+  const own = new Set([...list.entries[at].names, ...(list.entries[at].aliases ?? [])].map((name) => compact(normalizeAnswer(name))));
+  return [...countryKeys()].some((country) => !own.has(country) && from(country) <= best) ? null : at;
+}
+
 /** Each word of a name of several is a misspelt one of his, not another word. */
 function eachWordNear(names: FootballerNames, typed: string, form: string): boolean {
   const [a, b] = [typed.split(' '), form.split(' ')];

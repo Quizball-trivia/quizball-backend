@@ -587,7 +587,32 @@ interface Found {
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const read = readAsListed(input);
   const names = input.names === undefined ? currentFootballerNames() : input.names;
-  return read.outcome === 'wrong' && read.normalizedInput && names ? readAsWellKnown(input, read, names) : read;
+  if (read.outcome !== 'wrong' || !read.normalizedInput || !names) return read;
+  const again = readAsWellKnown(input, read, names);
+  return again.outcome === 'wrong' ? readInPlace(input, again, names) : again;
+}
+
+/**
+ * A text the spelling list has for a footballer only where he is a right answer ("Olo" for Olo Varnik, whoever else is
+ * called so), when nobody else right for the square is called that.
+ */
+function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
+  const { renown, universe } = input;
+  const own = names.inPlace?.(input.submittedText) ?? [];
+  if (own.length === 0 || !universe || input.exactOnly || universe.pending?.() || !names.player) return read;
+  const valid = new Set(input.validPlayerIds);
+  const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));
+  const his = new Set(own.flatMap((pid) => { const key = keyOf(names.player!(pid)?.name ?? ''); return key ? universe.holders(key).map((holder) => holder.playerId).filter((id) => valid.has(id)) : []; }));
+  if (his.size !== 1) return read;
+  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
+  const typed = footballGridMatchKey(read.normalizedInput);
+  const called = men.filter((player) => his.has(player.playerId) || ownNames(player).some((name) => name === typed || name.startsWith(`${typed} `) || name.endsWith(` ${typed}`)));
+  if (called.length !== 1) return read;
+  return classifyCandidates({
+    candidates: [universeRecord({ playerId: called[0].playerId, raw: read.normalizedInput })],
+    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
+    method: 'safe_typo', players: called, renown,
+  });
 }
 
 function readAsListed(input: FootballGridAnswerInput): FootballGridResolvedAnswer {

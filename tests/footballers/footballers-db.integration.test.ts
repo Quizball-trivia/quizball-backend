@@ -116,6 +116,17 @@ describe.skipIf(!url)('the spelling list on real Postgres', () => {
     expect(await activeSpellings()).toBeNull();
   });
 
+  it('keeps what means him only in his own question apart, and a man may have only that', async () => {
+    await db.sql`INSERT INTO footballer_spelling_versions (version, fingerprint, players) VALUES ('sp-it-e', 'fp-e', 2)`;
+    await db.sql`INSERT INTO footballer_spellings (version, pid, spellings, in_place) VALUES ('sp-it-e', 'p0', ${['orlinho']}, ${['tarin']}), ('sp-it-e', 'p1', '{}', ${['emir']})`;
+    await expect(db.sql`INSERT INTO footballer_spellings (version, pid, spellings) VALUES ('sp-it-e', 'p2', '{}')`).rejects.toThrow('footballer_spellings_spellings_check');
+    await db.sql`UPDATE footballer_spelling_versions SET sealed = true WHERE version = 'sp-it-e'`;
+    await activate('sp-it-e');
+    const list = (await activeSpellings())!;
+    expect([list.of('tarin'), list.inPlace('Tarin'), list.of('orlinho'), list.inPlace('orlinho'), list.inPlace('emir'), list.by('p1')]).toEqual([[], ['p0'], ['p0'], [], ['p1'], []]);
+    await activate(null);
+  });
+
   it('refuses a half-written list, and a sealed one never changes', async () => {
     await store('sp-it-c', 3, [['p0', ['orlinho']]]);
     await activate('sp-it-c');

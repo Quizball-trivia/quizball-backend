@@ -84,8 +84,9 @@ export interface NearName {
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
 /** One view of the index as the reader takes it, with the spelling list the other games read by (none before it is loaded). */
-const namesOf = (universe: Universe, { spelled, spellingsOf }: Partial<FootballerNames>): FootballerNames => ({
+const namesOf = (universe: Universe, { spelled, spellingsOf, inPlace }: Partial<FootballerNames>): FootballerNames => ({
   ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
+  ...(inPlace ? { inPlace } : {}),
   holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
@@ -293,6 +294,10 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const heard = heardIn(text, member);
     const just = heard.filter((man) => man.whole && man.cost === 0 && scriptOf(text) !== 'latin');
     if (just.length > 0) return just.map((man) => man.pid);
+    // Written so in the spelling list, for the games with no list of answers: whoever it has, also by a first name alone.
+    const shared = currentFootballerNames();
+    const spelled = [...shared?.spelled?.(text) ?? [], ...shared?.inPlace?.(text) ?? []].flatMap((pid) => { const i = indexOf.get(pid); return i !== undefined && isIn(member, i) ? [i] : []; });
+    if (spelled.length > 0) return [...new Set(spelled)].sort((a, b) => a - b).map(pidOf);
     if (words.length === 1 && firstNames.get(key)) return [];
     // Read against every footballer, a short text or a far slip is too many people: only a household name is meant, and
     // for a far slip nobody else at least half as well known may be as near.

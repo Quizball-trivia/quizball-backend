@@ -3,7 +3,7 @@ import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { nameList, readName, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { namedInPlace, nameList, readName, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -761,7 +761,29 @@ function nameEntry(directory: Directory, eid: string): NameEntry {
 
 /** A board can hold hundreds of names: a shorter text is near too many of them. */
 const BOARD_READ_MIN_LETTERS = 5;
-const boardLists = new WeakMap<object, { directory: Directory; eids: readonly string[]; list: NameList }>();
+interface BoardList { directory: Directory; eids: readonly string[]; list: NameList; byName?: NameList }
+const boardLists = new WeakMap<object, BoardList>();
+
+function boardList(directory: Directory, board: object, eids: () => readonly string[]): BoardList {
+  const held = boardLists.get(board);
+  if (held?.directory === directory) return held;
+  const all = eids();
+  const made = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) };
+  boardLists.set(board, made);
+  return made;
+}
+
+/** The footballer of a board a text means there though not everywhere (`namedInPlace`). */
+export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
+  const names = currentFootballerNames();
+  if (!names?.inPlace?.(text).length || TEAM_KINDS.has(directory.kind)) return null;
+  const held = boardList(directory, board, eids);
+  const { eids: all } = held;
+  // The ids of coaches are not the release's: they are found by their names.
+  if (directory.kind !== 'player') held.byName ??= nameList(all.map((eid) => ({ ...nameEntry(directory, eid), pid: undefined })), { people: true });
+  const at = namedInPlace(held.byName ?? held.list, text, names);
+  return at === null ? null : all[at]!;
+}
 
 /** The text is, as typed, the whole name or the surname of this entity, in the script it is typed in. */
 function isOwnName(directory: Directory, eid: string, text: string): boolean {
@@ -778,16 +800,14 @@ function isOwnName(directory: Directory, eid: string, text: string): boolean {
  * sure: it is another known footballer's name, or two are as near. `board` keeps its identity: the list is cached on it.
  */
 export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
+  const own = ownOfBoard(directory, board, eids, text);
+  if (own !== null) return own;
   const names = currentFootballerNames();
   if (!names || TEAM_KINDS.has(directory.kind) || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
   // As typed it is somebody's own name or surname, however little known he is (one on the board was already found by the
   // directory), or it sounds like the name of a known one.
   if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME || isOwnName(directory, eid, text))) return null;
-  let held = boardLists.get(board);
-  if (held?.directory !== directory) {
-    const all = eids();
-    boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
-  }
+  const held = boardList(directory, board, eids);
   const read = readName(held.list, text, names);
   if (read.kind !== 'one') return null;
   const eid = held.eids[read.index]!;

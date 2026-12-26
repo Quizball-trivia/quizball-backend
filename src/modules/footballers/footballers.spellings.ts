@@ -14,34 +14,41 @@ export interface Spellings {
   /** Whose spelling this text is, spaces and accents ignored. */
   of(text: string): readonly string[];
   by(pid: string): readonly string[];
+  /** Whom this text means only in a question he answers ("Olo" of Olo Varnik); nobody anywhere else. */
+  inPlace(text: string): readonly string[];
 }
 
 const NOBODY: readonly string[] = [];
 
-type Rows = Iterable<{ pid: string; spellings: readonly string[] }>;
+type Rows = Iterable<{ pid: string; spellings: readonly string[]; in_place?: readonly string[] }>;
 export const spellingsOf = (version: string, rows: Rows): Spellings => finishIndex(buildSpellings(version, rows));
+
+type Keys = Map<string, string | string[]>;
+function hold(keys: Keys, spelling: string, pid: string): void {
+  const key = compact(normalizeAnswer(spelling));
+  if (key.length < 2) return;
+  const held = keys.get(key);
+  if (held === undefined) keys.set(key, pid);
+  else if (typeof held === 'string') { if (held !== pid) keys.set(key, [held, pid]); }
+  else if (!held.includes(pid)) held.push(pid);
+}
+function whose(keys: Keys, text: string): readonly string[] {
+  const held = keys.get(compact(normalizeAnswer(text)));
+  return held === undefined ? NOBODY : typeof held === 'string' ? [held] : held;
+}
 
 function* buildSpellings(version: string, rows: Rows): Generator<void, Spellings> {
   const byPid = new Map<string, readonly string[]>();
   // Nearly every spelling is one man's, so a single id is kept without a list around it.
-  const byKey = new Map<string, string | string[]>();
-  for (const { pid, spellings } of rows) {
+  const byKey: Keys = new Map();
+  const placeKeys: Keys = new Map();
+  for (const { pid, spellings, in_place: inPlace } of rows) {
     if (byPid.size % 100 === 99) yield;
     byPid.set(pid, spellings);
-    for (const spelling of spellings) {
-      const key = compact(normalizeAnswer(spelling));
-      if (key.length < 2) continue;
-      const held = byKey.get(key);
-      if (held === undefined) byKey.set(key, pid);
-      else if (typeof held === 'string') { if (held !== pid) byKey.set(key, [held, pid]); }
-      else if (!held.includes(pid)) held.push(pid);
-    }
+    for (const spelling of spellings) hold(byKey, spelling, pid);
+    for (const spelling of inPlace ?? []) hold(placeKeys, spelling, pid);
   }
-  return {
-    version,
-    of: (text) => { const held = byKey.get(compact(normalizeAnswer(text))); return held === undefined ? NOBODY : typeof held === 'string' ? [held] : held; },
-    by: (pid) => byPid.get(pid) ?? NOBODY,
-  };
+  return { version, of: (text) => whose(byKey, text), by: (pid) => byPid.get(pid) ?? NOBODY, inPlace: (text) => whose(placeKeys, text) };
 }
 
 const PAGE = 1_000;
@@ -49,10 +56,10 @@ let held: Spellings | null = null;
 
 async function load(version: string): Promise<Spellings> {
   const [meta] = await sql<Array<{ players: number }>>`SELECT players FROM footballer_spelling_versions WHERE version = ${version}`;
-  const rows: Array<{ pid: string; spellings: string[] }> = [];
+  const rows: Array<{ pid: string; spellings: string[]; in_place: string[] }> = [];
   for (let after = ''; ;) {
-    const page = await sql<Array<{ pid: string; spellings: string[] }>>`
-      SELECT pid, spellings FROM footballer_spellings WHERE version = ${version} AND pid > ${after} ORDER BY pid LIMIT ${PAGE}`;
+    const page = await sql<Array<{ pid: string; spellings: string[]; in_place: string[] }>>`
+      SELECT pid, spellings, in_place FROM footballer_spellings WHERE version = ${version} AND pid > ${after} ORDER BY pid LIMIT ${PAGE}`;
     rows.push(...page);
     if (page.length < PAGE) break;
     after = page[page.length - 1].pid;

@@ -1,4 +1,4 @@
-import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
@@ -327,7 +327,20 @@ function wholeSlip(directory: Directory, text: string): string | null {
   return starts.length < SUGGEST_LIMIT && starts.every((s) => s.eid === meant || (directory.entity(s.eid)?.fame ?? 0) <= fame * DOMINANT_RATIO) ? meant : null;
 }
 
+/**
+ * A text the spelling list has for a footballer only where he counts ("Olo" for Olo Varnik): read after everything else, it
+ * only ever turns a miss or a free answer into a score, and never says who is not in the category.
+ */
 export function readDart(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
+  const read = readAnywhere(board, used, remaining, text, picked, pro);
+  if (read.verdict === 'repeat' || (!read.free && read.value !== null) || (picked && board.directory.entity(picked))) return read;
+  const own = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
+  if (own === null || used.has(own) || !board.coverage.has(own)) return read;
+  const value = board.entries.get(own)!;
+  return { free: false, eid: own, value, ...scoreDart(remaining, value, pro) };
+}
+
+function readAnywhere(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro: boolean): Read {
   const byPick = Boolean(picked && board.directory.entity(picked));
   let identity: Identity = byPick ? { kind: 'entity', eid: picked! } : board.directory.identify(text);
   if (identity.kind === 'ambiguous' && !byPick) {

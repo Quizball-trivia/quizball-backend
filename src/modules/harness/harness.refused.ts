@@ -53,6 +53,14 @@ const share = z.object({ share: percent, low: percent, high: percent }).strict()
 /** The random check over all games, each weighted by how many refusals it has, in percent with its 95% range: refused wrongly, and refused still. */
 const sampleSchema = z.object({ days: count.min(1), read: count.min(1), wrong: share, open: share }).strict();
 
+/** What went into the games by itself last night (at most 100), each tried on the real games before and after, and what was taken back. */
+const loadsSchema = z.object({
+  on: z.boolean(), spellings: count, facts: count, undone: count, /** Proved, for another night. */ waiting: count, note: z.string().trim().max(300).default(''),
+  items: z.array(z.object({
+    answer: z.string().trim().min(1).max(120), means: z.string().trim().min(1).max(120), game, state: z.enum(['in', 'undone', 'left out']), why: z.string().trim().max(200).default(''),
+  }).strict()).max(200),
+}).strict();
+
 /** One day's report. A day with more answers than fit is sent in several calls, each with the same games. */
 export const refusedReportSchema = z.object({
   day,
@@ -62,7 +70,8 @@ export const refusedReportSchema = z.object({
   sample: sampleSchema.optional(),
   /** Games whose refused answers nobody collects yet, and why. */
   notCollected: z.array(z.object({ game, why: z.string().trim().min(1).max(200) }).strict()).max(20).optional(),
-}).strict().refine((r) => r.checks !== undefined || (r.sample === undefined && r.notCollected === undefined), 'The random check goes with the other checks')
+  loads: loadsSchema.optional(),
+}).strict().refine((r) => r.checks !== undefined || (r.sample === undefined && r.notCollected === undefined && r.loads === undefined), 'The random check goes with the other checks')
   .refine((r) => r.answers.every((a) => r.games.some((g) => g.game === a.game)), 'An answer of a game the report does not name');
 export type RefusedReport = z.infer<typeof refusedReportSchema>;
 
@@ -78,7 +87,7 @@ export interface RefusedDay {
   different: number | null; fixed: number | null; open: number | null; unclear: number | null; sampled: number | null; sampleRight: number | null;
   readOnce: number | null; readTwice: number | null; notRead: string;
 }
-export type RefusedChecks = { day: string; sample: z.infer<typeof sampleSchema> | null; notCollected: Array<{ game: string; why: string }> } & z.infer<typeof checksSchema>;
+export type RefusedChecks = { day: string; sample: z.infer<typeof sampleSchema> | null; notCollected: Array<{ game: string; why: string }>; loads: z.infer<typeof loadsSchema> | null } & z.infer<typeof checksSchema>;
 export interface RefusedCause { cause: string; /** Different answers, and how many times they were typed. */ answers: number; typed: number; added: number; ready: number }
 export interface RefusedAnswer {
   id: string; day: string; game: string; question: string; answer: string; players: number; verdict: z.infer<typeof verdict>;
@@ -108,11 +117,11 @@ export const refusedAnswers = {
       if (report.checks) {
         const c = report.checks;
         await tx`
-          INSERT INTO harness.refused_checks (day, wrong_men, wrong_men_in, tests, tests_broken, skipped, skipped_right, late, sample, not_collected)
+          INSERT INTO harness.refused_checks (day, wrong_men, wrong_men_in, tests, tests_broken, skipped, skipped_right, late, sample, not_collected, loads)
           VALUES (${report.day}, ${c.wrongMen}, ${c.wrongMenIn}, ${c.tests}, ${c.testsBroken}, ${c.skipped}, ${c.skippedRight}, ${c.late},
-            ${report.sample ? tx.json(report.sample) : null}, ${tx.json(report.notCollected ?? [])})
+            ${report.sample ? tx.json(report.sample) : null}, ${tx.json(report.notCollected ?? [])}, ${report.loads ? tx.json(report.loads) : null})
           ON CONFLICT (day) DO UPDATE SET wrong_men = excluded.wrong_men, wrong_men_in = excluded.wrong_men_in, tests = excluded.tests, tests_broken = excluded.tests_broken,
-            skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sample = excluded.sample, not_collected = excluded.not_collected, sent_at = now()`;
+            skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sample = excluded.sample, not_collected = excluded.not_collected, loads = excluded.loads, sent_at = now()`;
       }
       // An older day sent again does not overwrite what a newer one said. A person's decision is kept apart from what the
       // game does: an answer the game accepts by now is added and stays so, until the game is seen to refuse it again.
@@ -152,7 +161,7 @@ export const refusedAnswers = {
         SELECT cause, count(*)::int AS answers, sum(players)::int AS typed, count(*) FILTER (WHERE state = 'added')::int AS added, count(*) FILTER (WHERE state IN ('found', 'ready'))::int AS ready
         FROM harness.refused_answers WHERE verdict <> 'wrong' AND cause <> '' ${query.game ? sql`AND game = ${query.game}` : sql``} GROUP BY cause ORDER BY 2 DESC, cause`,
       () => sql<RefusedChecks[]>`
-        SELECT day::text AS day, wrong_men AS "wrongMen", wrong_men_in AS "wrongMenIn", tests, tests_broken AS "testsBroken", skipped, skipped_right AS "skippedRight", late, sample, not_collected AS "notCollected"
+        SELECT day::text AS day, wrong_men AS "wrongMen", wrong_men_in AS "wrongMenIn", tests, tests_broken AS "testsBroken", skipped, skipped_right AS "skippedRight", late, sample, not_collected AS "notCollected", loads
         FROM harness.refused_checks ORDER BY day DESC LIMIT ${DAYS_SHOWN}`,
       () => sql<Array<{ game: string; n: number }>>`SELECT game, count(*)::int AS n FROM harness.refused_answers WHERE verdict = 'right' AND state IN ('found', 'ready', 'held') GROUP BY game`,
     ], 1);

@@ -22,10 +22,12 @@ CREATE TABLE harness.shorts_asks (
   by_name    text NOT NULL,
   state      text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'done', 'refused')),
   message    text,
+  -- The person was still there when the maker refused it. Else the page shows it for a day.
+  told       boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   done_at    timestamptz
 );
-CREATE INDEX harness_shorts_asks_waiting ON harness.shorts_asks (id) WHERE state = 'waiting';
+CREATE INDEX harness_shorts_asks_open ON harness.shorts_asks (id) WHERE state = 'waiting' OR (state = 'refused' AND NOT told);
 ALTER TABLE harness.shorts_asks ENABLE ROW LEVEL SECURITY;
 
 DO $$

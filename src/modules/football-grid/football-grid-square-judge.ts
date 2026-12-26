@@ -253,7 +253,12 @@ function lostInCell(answers: VersionAnswers, base: () => BoardReader, next: Boar
     const right = count === 1 ? [now.playerId!] : now.diagnostics.candidatePlayerIds.filter((id) => next.cells[cell].includes(id));
     // More of them than a board has squares are never all played.
     const neverAll = count > BOARD_SQUARES;
-    // The list of readings was cut short: which of them may be played already is not known.
+    // The list of readings was cut short: the others show when those before them have been played.
+    for (let known = 0; right.length < count && known !== right.length;) {
+      known = right.length;
+      const { playerId } = next.read(cell, text, { squareDecidesSlips, used: right });
+      if (playerId && !right.includes(playerId)) right.push(playerId);
+    }
     if (right.length !== count && !neverAll) return true;
     for (const used of count > 1 ? [...right.map((id) => [id]), ...(neverAll ? [] : [right])] : [right]) {
       const { outcome } = next.read(cell, text, { squareDecidesSlips, used });

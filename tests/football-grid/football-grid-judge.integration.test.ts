@@ -704,6 +704,8 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       [[{ ...link, identified_player_id: elsewhere.id }], /no record can be folded into it/],
       [[{ ...link, stub_player_id: elsewhere.id }], /different Transfermarkt numbers/],
       [[{ ...link, stub_player_id: older }], /born years apart/],
+      // Each fits the record that stays, but they are two men.
+      [[{ stub_player_id: man.player_id, identified_player_id: first }, { stub_player_id: elsewhere.id, identified_player_id: first }], /different Transfermarkt numbers/],
       [[{ ...link, stub_player_id: randomUUID() }], /has no record/],
       [[{ stub_player_id: TWIN_STUB, identified_player_id: man.player_id }], /folded into another record/],
     ];
@@ -741,9 +743,10 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     put('aliases.jsonl', []);
     expect(await extend('again', await labelOf(foldedId))).toBeNull();
     put('identity.jsonl', []);
-    put('aliases.jsonl', [{ player_id: man.player_id, alias: 'Heubinho', locale: 'pt' }]);
+    // Under the folded id: a source that still knows him by it.
+    put('aliases.jsonl', [{ player_id: second.player_id, alias: 'Heubinho', locale: 'pt' }]);
     const laterId = (await extend('later', await labelOf(foldedId)))!;
-    expect(await reads(laterId, 0, 'Sorrel Heubin')).toMatchObject({ outcome: 'correct', playerId: man.player_id });
+    for (const text of ['Sorrel Heubin', 'Heubinho']) expect(await reads(laterId, 0, text)).toMatchObject({ outcome: 'correct', playerId: man.player_id });
     const links = await db<{ stub: string; real: string }[]>`SELECT stub_player_id::text AS stub, canonical_player_id::text AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${laterId}`;
     expect(new Map(links.map((row) => [row.stub, row.real]))).toEqual(new Map([[TWIN_STUB, first], [second.player_id, man.player_id], [other, first]]));
   });

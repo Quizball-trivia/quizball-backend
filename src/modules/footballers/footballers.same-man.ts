@@ -2,11 +2,11 @@ import { sql } from '../../db/index.js';
 import type { UniversePlayer } from './footballers.universe.js';
 
 /**
- * Footballers a release, or a version of its Russian, Greek or Arabic names, holds under several ids. Written once with
- * it (footballer_same_man), so every server joins the same records. A failed read is thrown: the load fails and is tried
+ * Footballers a release, a version of its Russian, Greek or Arabic names, or Pass Chain's pool holds under several ids.
+ * Written once with it (footballer_same_man), so every server joins the same records. A failed read is thrown: the load fails and is tried
  * again, for a server that joined nobody would judge unlike the others until its restart.
  */
-export async function recordsOfOneMan(kind: 'release' | 'ru' | 'el' | 'ar', version: string): Promise<string[][]> {
+export async function recordsOfOneMan(kind: 'release' | 'ru' | 'el' | 'ar' | 'pass_chain', version: string): Promise<string[][]> {
   const links = await sql<Array<{ pid: string; same_as: string }>>`
     SELECT pid, same_as FROM footballer_same_man WHERE kind = ${kind} AND version = ${version} ORDER BY pid, same_as`;
   return joined(links.map((link) => [link.pid, link.same_as]));

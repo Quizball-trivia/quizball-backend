@@ -63,9 +63,7 @@ import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
-import { footballersRepo } from '../footballers/footballers.repo.js';
 import { recordsOfOneMan } from '../footballers/footballers.same-man.js';
-import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
 import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
@@ -933,8 +931,7 @@ async function loadPassChainUniverse(): Promise<PassChainUniverse> {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
-  const release = await footballersRepo.newestRelease(MATCHER_VERSION);
-  const twice = new Map((release ? await recordsOfOneMan('release', release) : []).flatMap((ids) => ids.map((id) => [id, ids] as const)));
+  const twice = new Map((await recordsOfOneMan('pass_chain', 'pool')).flatMap((ids) => ids.map((id) => [id, ids] as const)));
   passChainUniverseCache = {
     loadedAt: Date.now(),
     players,

@@ -155,6 +155,16 @@ describe('a footballer held twice in the games that read names', () => {
     expect(top10.say({ ...top10.newState(), w: ['voro'], l: 2, k: 1 }, LIST('kai'), after, 'Ilo Tamsel', null)).toMatchObject({ l: 1 });
   });
 
+  it('a name that cost a life as his namesake’s never costs another now that it means him', () => {
+    const rows = [P('bruno', 'Brun Vasko', 'Vasko', 90), P('marko', 'Marko Silvan', 'Silvan', 5), P('name', 'Marko Silvan', 'Silvan', 40), P('kai', 'Kai Morrow', 'Morrow', 40)].map(E);
+    const of = (groups: string[][]) => buildDirectory('player', 'rel', withSharedNames(rows, groups, (row) => row.eid, (row) => [row.name, row.known]));
+    const paid = top10.say(top10.newState(), LIST('kai'), of([]), 'Marko Silvan', null);
+    expect(paid).toMatchObject({ w: ['name'], l: 2 });
+    const joinedNow = of([['bruno', 'marko']]);
+    expect(top10.say(paid, LIST('kai'), joinedNow, 'Marko Silvan', null)).toMatchObject({ w: ['name'], l: 2, last: { kind: 'repeatWrong' } });
+    expect(top10.say(paid, LIST('kai'), joinedNow, 'Brun Vasko', null)).toMatchObject({ l: 1 });
+  });
+
   it('a Top 10 run saved with both his records keeps both points', () => {
     const saved = { ...top10.newState(), f: ['voro', 'twin'], k: 2 };
     expect(top10.say(saved, LIST('kai', 'twin', 'voro'), after, 'Tamsel Voro', null)).toMatchObject({ f: ['voro', 'twin'], l: 3, last: { kind: 'repeat' } });

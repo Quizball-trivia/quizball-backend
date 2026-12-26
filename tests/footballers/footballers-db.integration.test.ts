@@ -36,6 +36,7 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
   beforeEach(async () => {
     footballersService.forget();
     await db.sql`DELETE FROM wordgame_releases WHERE id LIKE 'it-release-%'`;
+    await db.sql`DELETE FROM footballer_same_man_maps WHERE version LIKE 'it-release-%'`;
   });
 
   it('loads exactly the release asked for, once per process', async () => {
@@ -82,6 +83,7 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
     const clear = () => db.sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
       await tx`DELETE FROM footballer_same_man WHERE version LIKE 'it-release-%'`;
+      await tx`DELETE FROM footballer_same_man_maps WHERE version LIKE 'it-release-%'`;
       await tx`DELETE FROM football_grid_judge_player_identities WHERE judge_version_id IN (${one}, ${two})`;
       await tx`DELETE FROM football_grid_judge_versions WHERE id IN (${one}, ${two})`;
       await tx`DELETE FROM football_players WHERE id IN (${stub}, ${his}, ${late}, ${apart}, ${younger})`;
@@ -105,12 +107,18 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${one}`;
       await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${two}, 'it-two')`;
       await link(two, late, his);
+      // Two men born forty years apart who both go to a record without a birthday are not joined through it.
+      await link(two, apart, stub);
+      await link(two, younger, stub);
       await activate(two);
       const records = async (id: string) => { footballersService.forget(); return (await footballersService.universe(id)).player(his)!.records; };
+      // Frozen once, also when it joined nobody.
+      await db.sql`SELECT freeze_footballer_same_man('release', ${RELEASE})`;
       // His Wikidata number is him too; men born years apart are two men.
       expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
       await load(OTHER);
       expect(await records(OTHER)).toEqual([his, late]);
+      expect((await footballersService.universe(OTHER)).player(apart)!.records).toBeUndefined();
       expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
     } finally {
       await clear();
@@ -131,7 +139,7 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
   it('no client role can read the tables', async () => {
     const grants = await db.sql<Array<{ grantee: string }>>`
       SELECT grantee FROM information_schema.role_table_grants
-      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players', 'footballer_same_man') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
+      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players', 'footballer_same_man', 'footballer_same_man_maps') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
     `;
     expect(grants).toEqual([]);
     const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE relname IN ('wordgame_releases', 'wordgame_players')`;

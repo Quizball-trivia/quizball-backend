@@ -6,7 +6,6 @@ const rows = vi.hoisted(() => ({ players: [] as unknown[], puzzle: null as unkno
 const record = vi.hoisted(() => vi.fn());
 vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ dailyChallengesRepo: { listAllPassChainPlayers: async () => rows.players, getQuestionPayload: async () => rows.puzzle } }));
 const map = vi.hoisted(() => ({ records: [] as string[][], fail: false }));
-vi.mock('../../src/modules/footballers/footballers.repo.js', () => ({ footballersRepo: { newestRelease: async () => 'rel' } }));
 vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async () => { if (map.fail) throw new Error('db down'); return map.records; } }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
 const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');

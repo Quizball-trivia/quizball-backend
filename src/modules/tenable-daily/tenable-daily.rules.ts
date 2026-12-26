@@ -2,7 +2,7 @@ import { everyRecord } from '../footballers/footballers.universe.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
 import type { TenableList } from '../tenable/tenable.content.js';
-import { allNamed, judge, type Directory, type Verdict } from '../tenable/tenable.identify.js';
+import { allNamed, judge, sharedReadings, type Directory, type Verdict } from '../tenable/tenable.identify.js';
 import { isNameLocale, shownName, type NameLocale } from '../tenable/tenable.names.js';
 import { withTranslatedText } from '../tenable/tenable.text.js';
 
@@ -50,6 +50,13 @@ export const project = (s: RunState): RunState => s;
 export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.ru ? { ru: true as const } : {}), ...(s.el ? { el: true as const } : {}), ...(s.lc ? { lc: s.lc } : {}) });
 export const completion = (s: RunState): { score: number; stat: number } | null => (s.done ? { score: s.f.length, stat: s.l } : null);
 
+/**
+ * The text already cost a life as a namesake's. A footballer who stands in the release twice is as well known as his
+ * better-known record, so a name may mean him now that meant the other man when a saved run paid for it.
+ */
+const paidByName = (s: RunState, directory: Directory, text: string, eid: string): boolean =>
+  directory.entity(eid)?.records !== undefined && sharedReadings(directory, text).some((other) => s.w.includes(other));
+
 export function say(s: RunState, list: TenableList, directory: Directory, text: string, pick: string | null): RunState {
   // A finished run is never saved again (that would rewrite its completion time, the board's tiebreak).
   if (s.done) throw rejected('run_done');
@@ -69,7 +76,7 @@ export function say(s: RunState, list: TenableList, directory: Directory, text: 
   }
   if (verdict.kind === 'wrong') {
     // The same wrong entity twice costs nothing: the player already paid for it, whichever of his records the run kept.
-    if (everyRecord(s.w, directory.entity).has(verdict.eid)) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
+    if (everyRecord(s.w, directory.entity).has(verdict.eid) || paidByName(s, directory, text, verdict.eid)) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
     const l = s.l - 1;
     return { ...s, w: [...s.w, verdict.eid], l, k, done: l <= 0, end: l <= 0 ? 'lives' : null, last: { kind: 'wrong', text: trimmed, eid: verdict.eid } };
   }

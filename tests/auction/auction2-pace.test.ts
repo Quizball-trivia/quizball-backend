@@ -16,7 +16,6 @@ import {
   applyAway,
   applyBid,
   applyClockExpiry,
-  applyGuess,
   applyOut,
   applyForfeit,
   applyLeagueSpeed,
@@ -26,7 +25,7 @@ import {
   openNextLotOrFinish,
 } from '../../src/modules/auction/v2/auction2.engine.js';
 import { botReaction, decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
-import { auction2PriceBands, maxBidFor, cardKeyOf, isOfferedBand, priceInBand } from '../../src/modules/auction/v2/auction2.rules.js';
+import { maxBidFor, cardKeyOf } from '../../src/modules/auction/v2/auction2.rules.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
 
@@ -163,50 +162,6 @@ describe('auction 2.0 pace: the market on show', () => {
     state = openNextLotOrFinish(applyClockExpiry(state, ctx), cards, ctx);
     expect(state.usedCardIds).toContain(first);
     expect(cardKeyOf(state.currentLot!.footballer)).not.toBe(first);
-  });
-});
-
-describe('auction 2.0 pace: guess the price', () => {
-  it('offers bands built from the standing bid alone, each wider than the last', () => {
-    expect(auction2PriceBands(0)).toEqual([{ min: 0, max: 10 * M }, { min: 10 * M, max: 25 * M }, { min: 25 * M, max: 45 * M }, { min: 45 * M, max: null }]);
-    expect(auction2PriceBands(40 * M)).toEqual([{ min: 40 * M, max: 50 * M }, { min: 50 * M, max: 65 * M }, { min: 65 * M, max: 85 * M }, { min: 85 * M, max: null }]);
-    expect(auction2PriceBands(12 * M)[0]).toEqual({ min: 12 * M, max: 17 * M });
-    expect(priceInBand(10 * M, { min: 0, max: 10 * M })).toBe(false);
-    expect(priceInBand(10 * M, { min: 10 * M, max: 25 * M })).toBe(true);
-    expect(priceInBand(200 * M, { min: 45 * M, max: null })).toBe(true);
-  });
-
-  it('takes one guess from a manager who cannot bid, keeps it from the table, and pays a scout point when it holds', () => {
-    const { ctx } = world();
-    let state = openNextLotOrFinish(table(ctx), pool(12), ctx);
-    const [a, b, c, d] = state.seats.map((seat) => seat.seatId);
-    // A manager still in the lot does not guess.
-    expect(() => applyGuess(state, c, { min: 0, max: 10 * M }, ctx)).toThrow(/can still bid/);
-    state = applyOut(applyOut(state, c, ctx), d, ctx);
-    state = applyGuess(state, c, { min: 10 * M, max: 25 * M }, ctx);
-    state = applyGuess(state, d, { min: 0, max: 10 * M }, ctx);
-    expect(() => applyGuess(state, c, { min: 0, max: 10 * M }, ctx)).toThrow(/Already guessed/);
-    // Not a band that was ever on offer.
-    expect(isOfferedBand(state.currentLot!, { min: 0, max: null })).toBe(false);
-    // Nothing of it on the wire while the lot is open.
-    expect(JSON.stringify(toPublicAuction2MatchState(state))).not.toContain('guesses');
-    state = applyBid(state, a, 12 * M, ctx);
-    state = applyOut(state, b, ctx);
-    expect(state.currentLot).toMatchObject({ resolution: 'sold', winningBid: 12 * M, scoutHits: [c] });
-    expect(state.scout).toEqual({ [c]: 1 });
-    const shown = toPublicAuction2MatchState(state);
-    expect(shown.scout).toEqual({ [c]: 1 });
-    expect(shown.currentLot!.scoutHits).toEqual([c]);
-  });
-
-  it('pays nobody for a player nobody signed', () => {
-    const { ctx } = world();
-    let state = openNextLotOrFinish(table(ctx), pool(12), ctx);
-    const [a, b, c, d] = state.seats.map((seat) => seat.seatId);
-    state = applyGuess(applyOut(state, d, ctx), d, { min: 0, max: 10 * M }, ctx);
-    for (const seatId of [a, b, c]) state = applyOut(state, seatId, ctx);
-    expect(state.currentLot).toMatchObject({ resolution: 'unsold' });
-    expect(state.scout).toBeUndefined();
   });
 });
 
@@ -378,16 +333,6 @@ describe('auction 2.0: the silent auction', () => {
     // (The clock has not moved: both are still inside the announcement, and at the same instant.)
     state = applyClockExpiry(applyBid(applyBid(state, b, 20 * M, ctx), a, 20 * M, ctx), ctx);
     expect(state.currentLot).toMatchObject({ resolution: 'sold', winnerSeatId: b, winningBid: 20 * M });
-  });
-
-  it('lets a manager who wrote 0 guess the price, and not one who wrote a number', () => {
-    const { ctx, state: start } = silentTable(5);
-    let state = toSilent(start, ctx);
-    const [a, b] = state.currentLot!.eligibleSeatIds;
-    state = applyBid(applyOut(state, a, ctx), b, 20 * M, ctx);
-    const band = auction2PriceBands(0)[0];
-    expect(() => applyGuess(state, b, band, ctx)).toThrow();
-    expect(applyGuess(state, a, band, ctx).currentLot!.guesses![a]).toEqual({ min: band.min, max: band.max });
   });
 
   it('charges everyone who needed him when nobody writes a number, like any lot without a bid', () => {

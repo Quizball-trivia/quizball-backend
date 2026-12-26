@@ -12,7 +12,8 @@ import { ANSWER_GRACE_MS, CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_
 import { RANKED_START, skyShotCalendar } from './sky-shot.days.js';
 import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
-import { judge, type JudgeOptions } from './sky-shot.judge.js';
+import { onSeat } from '../open-answers/open-answers.seat.js';
+import { judge, SEAT_WAIT_MS, type JudgeOptions } from './sky-shot.judge.js';
 import { buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
 import { buildDays } from './sky-shot.seed.js';
@@ -219,7 +220,8 @@ export const skyShotService = createSkyShotService({
   contentStale: () => skyShotContent.invalidate(),
   now: () => new Date(),
   finishedDays,
-  judgeWaitMs: () => config.ANSWER_CHECK_WAIT_MS,
+  // The setting is also the Monday show's, where everybody shares one clock.
+  judgeWaitMs: () => (onSeat() ? SEAT_WAIT_MS : config.ANSWER_CHECK_WAIT_MS),
   judge: (prompt, matcher, typed, opts) => judge(prompt, matcher, typed, opts),
   checking: checksEnabled,
 });

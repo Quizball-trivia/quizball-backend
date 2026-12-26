@@ -12,15 +12,15 @@ export const measuredSchema = z.object({
   build_start_s: z.number(), goal_s: z.number(),
   orientation: z.object({ attack_on_screen: z.string() }).partial().nullish().catch(null),
   players: z.array(z.object({ id: z.string(), team: z.enum(['attack', 'defense', 'keeper']), at: spot })).min(2),
-  steps: z.array(z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string(), to: spot, duration: z.number() })).min(2),
+  steps: z.array(z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string(), to: spot, duration: z.number(), withPrev: z.boolean().nullish() })).min(2),
 });
 export type Measured = z.infer<typeof measuredSchema>;
 
 const orNull = <T extends z.ZodTypeAny>(t: T) => t.nullish().catch(null);
-/** What the blind reader says he sees. */
+/** What the blind reader says he sees; what he could not see is null, and a move he could not follow has no `ball`. */
 export const readSchema = z.object({
-  followed: z.boolean(), problem: z.string().catch(''), attack_on_screen: z.string(), start: z.string(),
-  ball: z.array(z.object({ s: orNull(z.number()), do: z.enum(['pass', 'carry', 'shot', 'touch']), man: z.string(), from: orNull(spot), to: orNull(spot) })).min(1).max(40),
+  followed: z.boolean(), problem: z.string().catch(''), attack_on_screen: orNull(z.string()), start: orNull(z.string()),
+  ball: z.array(z.object({ s: orNull(z.number()), do: z.enum(['pass', 'carry', 'shot', 'touch']), man: z.string(), from: orNull(spot), to: orNull(spot) })).max(40),
   men: z.record(z.string(), z.number().nullable()).catch({}), goal_s: orNull(z.number()), finish: z.object({ side: orNull(z.enum(['left', 'middle', 'right'])) }),
   clock: orNull(z.string()), clock_s: orNull(z.number()), score_before: orNull(z.string()), score_after: orNull(z.string()), caption: orNull(z.string()),
 });
@@ -49,13 +49,16 @@ interface Spell { man: string; got: Spot; left: Spot; at: number; shot: boolean 
 const UNSEEN: Spot = [Number.NaN, Number.NaN];
 const OTHER = '#';
 
-/** Pure: who has the ball, one after another, on the board. */
-export function spellsOfBoard(b: Measured): { spells: Spell[]; end: Spot } {
+/** Pure: who has the ball, one after another, on the board, at the seconds at which the game plays it. `over`: when the ball arrives at the end. */
+export function spellsOfBoard(b: Measured): { spells: Spell[]; end: Spot; over: number } {
   const team = new Map(b.players.map((p) => [p.id, p.team]));
   const spells: Spell[] = [];
-  let t = b.build_start_s;
+  let [next, last, over] = [b.build_start_s, b.build_start_s, Number.NaN];
   let ball = b.players.find((p) => p.id === b.steps.find((s) => s.kind !== 'run')?.player)?.at ?? [0, 0];
   for (const s of b.steps) {
+    const t = s.withPrev ? last : next;
+    if (!s.withPrev) last = t;
+    next = Math.max(next, t + s.duration);
     if (s.kind === 'run') continue;
     const man = team.get(s.player) === 'attack' ? s.player : OTHER;
     const mine = spells.at(-1);
@@ -63,12 +66,12 @@ export function spellsOfBoard(b: Measured): { spells: Spell[]; end: Spot } {
     const open = mine?.man === man ? mine : undefined;
     const now = open ?? { man, got: ball, left: ball, at: Number.NaN, shot: false };
     if (!open) spells.push(now);
-    if (s.kind === 'carry') now.left = s.to;
+    if (s.kind === 'carry') { now.left = s.to; now.shot = false; }
     else { now.left = ball; now.at = t; now.shot = s.kind === 'shot'; }
     ball = s.to;
-    t += s.duration;
+    over = t + s.duration;
   }
-  return { spells, end: ball };
+  return { spells, end: ball, over };
 }
 
 /** Pure: the same from what the reader wrote. */
@@ -82,7 +85,7 @@ export function spellsOfRead(r: BlindRead): Spell[] {
     const from = e.from ?? UNSEEN;
     const now = open ?? { man, got: arrived ?? from, left: from, at: Number.NaN, shot: false };
     if (!open) spells.push(now);
-    if (e.do === 'carry') now.left = e.to ?? UNSEEN;
+    if (e.do === 'carry') { now.left = e.to ?? UNSEEN; now.shot = false; }
     else { now.left = from; now.at = e.s ?? Number.NaN; now.shot = e.do === 'shot'; }
     arrived = e.to ?? null;
   }
@@ -111,19 +114,22 @@ export function apart(b: Measured, r: BlindRead): Difference[] {
   const [mine, theirs] = [spellsOfBoard(b), spellsOfRead(r)];
   const [a, c] = [pattern(mine.spells), pattern(theirs)];
   const opposite = (x: string, y: string) => (x === 'left' && y === 'right') || (x === 'right' && y === 'left');
-  if (opposite(b.orientation?.attack_on_screen ?? '', r.attack_on_screen)) not(`The board says they attack to the ${b.orientation!.attack_on_screen} of the screen, the second reader says to the ${r.attack_on_screen}`, 'which way they attack on the screen, and so what is left and right');
+  if (r.attack_on_screen == null) not('The second reader could not tell which way they attack', 'which way they attack on the screen, and so what is left and right');
+  else if (opposite(b.orientation?.attack_on_screen ?? '', r.attack_on_screen)) not(`The board says they attack to the ${b.orientation!.attack_on_screen} of the screen, the second reader says to the ${r.attack_on_screen}`, 'which way they attack on the screen, and so what is left and right');
   if (a !== c) not(`The ball goes ${a} on the board and ${c} for the second reader (each letter is a man, # an opponent)`, 'who has the ball one after another: every pass, every touch of an opponent, and whether one man is drawn as two');
   else {
     mine.spells.forEach((m, i) => {
       const o = theirs[i]!;
       const who = `Man ${i + 1} on the ball`;
       const verb = m.shot ? 'shoots' : 'passes';
+      if (m.shot !== o.shot) not(`${who} ${verb} on the board; for the second reader he ${o.shot ? 'shoots' : 'does not shoot'}`, `whether man ${i + 1} on the ball passes or shoots`);
       if (i > 0 && far(m.got, o.got, APART.pass)) not(`${who} gets it ${at(m.got)} on the board, ${at(o.got)} for the second reader`, `where man ${i + 1} on the ball gets it`);
       if (far(m.left, o.left, m.shot ? APART.shot : APART.pass)) not(`${who} ${verb} ${at(m.left)} on the board, ${at(o.left)} for the second reader`, `where man ${i + 1} on the ball ${verb}`);
       if (!(Math.abs(m.at - o.at) <= APART.pass_s)) not(`${who} ${verb} at ${m.at.toFixed(1)} s on the board, ${second(o.at)} for the second reader`, `at which second man ${i + 1} on the ball ${verb}`);
     });
   }
   if (!(Math.abs(b.goal_s - (r.goal_s ?? Number.NaN)) <= APART.goal_s)) not(`The ball is in at ${b.goal_s.toFixed(1)} s on the board, ${second(r.goal_s ?? Number.NaN)} for the second reader`, 'at which second the ball is in the goal');
+  else if (!(Math.abs(mine.over - r.goal_s!) <= APART.goal_s)) not(`The ball arrives at ${mine.over.toFixed(1)} s on the board, ${second(r.goal_s!)} for the second reader`, 'how long the shot flies');
   // Seen by the man who shoots, a small x is his left.
   const off = mine.end[0] - HALF;
   const side = r.finish.side;
@@ -145,7 +151,35 @@ function clockFits(r: BlindRead, f: GoalFacts): boolean | null {
   return bases.some((from) => shown >= f.minute - from - 0.5 && shown <= f.minute - from + (f.added ?? 0) + 2);
 }
 
-export interface GoalSeen { slug?: string; scorer: string; match_label: string; year: number }
+export interface GoalSeen { slug?: string; scorer: string; match_label: string; year: number; options: unknown }
+const words = (name: string) => plain(name).split(' ').filter((w) => w.length > 2);
+const nameIs = (name: string, whole: string) => { const all = plain(whole).split(' '); return words(name).length > 0 && plain(name).split(' ').every((w) => all.includes(w)); };
+const teamIn = (team: string, text: string) => words(team).some((w) => plain(text).split(' ').includes(w));
+/** The years a line names, also as '88. */
+const yearsIn = (text: string) => [...text.matchAll(/\b(?:19|20)\d{2}\b|['’](\d{2})\b/g)].map((m) => (m[1] ? Number(m[1]) + (Number(m[1]) < 40 ? 2000 : 1900) : Number(m[0])));
+const optionsSchema = z.array(z.object({ text: z.object({ en: z.string().min(1) }), is_correct: z.boolean() })).min(2);
+/** Pure: whether the one answer that counts as right is this goal, and none of the others is. An answer reads “scorer — match, year”. */
+export function answerFaults(goal: GoalSeen, facts: GoalFacts): string[] {
+  const read = optionsSchema.safeParse(goal.options);
+  if (!read.success) return ['The answers cannot be read'];
+  const right = read.data.filter((o) => o.is_correct);
+  if (right.length !== 1) return [`${right.length} answers count as right; it has to be one`];
+  const parts = (o: { text: { en: string } }) => { const [name = '', ...rest] = o.text.en.split(/\s[—–-]\s/); return { name, match: rest.join(' ') }; };
+  const him = (name: string) => nameIs(name, facts.scorer) || (sameMan(goal.scorer, facts.scorer) && nameIs(name, goal.scorer));
+  const [mine, year] = [parts(right[0]!), Number(facts.played.slice(0, 4))];
+  const said = right[0]!.text.en;
+  const out: string[] = [];
+  if (!him(mine.name)) out.push(`The answer that counts as right is “${said}”; our football database says ${facts.scorer} scored it`);
+  if (![facts.home, facts.away].every((t) => teamIn(t, mine.match))) out.push(`The answer that counts as right is “${said}”; our football database says it was ${facts.home} against ${facts.away}`);
+  if (!yearsIn(mine.match).includes(year)) out.push(`The answer that counts as right is “${said}”; our football database says it was in ${year}`);
+  for (const o of read.data) {
+    const { name, match } = parts(o);
+    const years = yearsIn(match);
+    if (!o.is_correct && him(name) && [facts.home, facts.away].every((t) => teamIn(t, match)) && (!years.length || years.includes(year))) out.push(`“${o.text.en}” counts as wrong, and it is the same goal`);
+  }
+  return out;
+}
+
 /** Pure: whether the goal, the board and what is on the screen fit what our football database knows. `proof`: what on the screen shows that it is this goal. */
 export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: GoalFacts | null): { wrong: string[]; proof: string[] } {
   if (!facts) return { wrong: ['Our football database does not know this goal, so its scorer, minute and score could not be checked'], proof: [] };
@@ -154,6 +188,7 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
   if (!sameMan(goal.scorer, facts.scorer)) wrong.push(`Our football database says ${facts.scorer} scored it, not ${goal.scorer}`);
   if (Number(facts.played.slice(0, 4)) !== goal.year) wrong.push(`Our football database says it was in ${facts.played.slice(0, 4)}, not ${goal.year}`);
   for (const team of [facts.home, facts.away]) if (!plain(team).split(' ').some((w) => w.length > 2 && named.includes(w))) wrong.push(`Our football database says ${team} played in this match; the goal says ${goal.match_label}`);
+  wrong.push(...answerFaults(goal, facts));
   const spells = spellsOfBoard(b).spells;
   const [last, before] = [spells.at(-1), spells.at(-2)];
   // Lists spell a name with one letter or two of the same.
@@ -199,15 +234,25 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
 }
 
 /** What the game shows of a drawing: the same men and steps, only slower. */
-const playedSchema = z.object({ players: z.array(z.object({ id: z.string(), at: spot })), steps: z.array(z.object({ kind: z.string(), player: z.string(), to: spot })) });
+const stepsSchema = z.array(z.object({ kind: z.string(), player: z.string(), to: spot, via: spot.nullish(), loft: z.number().nullish(), withPrev: z.boolean().nullish(), delay: z.number().nullish(), duration: z.number() }));
+const playersSchema = z.array(z.object({ id: z.string(), team: z.string(), at: spot }));
+const drawingSchema = z.object({ players: playersSchema, steps: stepsSchema, build_start_s: z.number(), goal_s: z.number() });
+const playedSchema = z.object({ players: playersSchema, steps: stepsSchema, start: z.number(), goal: z.number(), pace: z.number().min(1) });
 /** The game draws nobody behind the goal line or far beside the pitch, and rounds. */
 const onPitch = ([x, y]: Spot): Spot => [Math.min(71, Math.max(-3, x)), Math.min(105, Math.max(0, y))];
+const near = (drawn: Spot, played: Spot) => !far(onPitch(drawn), played, 0.1);
 /** Pure: the read is about the measured board; players get the other one. */
 export function samePlay(board: unknown, game: unknown): boolean {
-  const [b, g] = [playedSchema.safeParse(board), playedSchema.safeParse(game)];
+  const [b, g] = [drawingSchema.safeParse(board), playedSchema.safeParse(game)];
   if (!b.success || !g.success || b.data.players.length !== g.data.players.length || b.data.steps.length !== g.data.steps.length) return false;
-  return b.data.players.every((p, i) => p.id === g.data.players[i]!.id && !far(onPitch(p.at), g.data.players[i]!.at, 0.1))
-    && b.data.steps.every((s, i) => s.kind === g.data.steps[i]!.kind && s.player === g.data.steps[i]!.player && !far(onPitch(s.to), g.data.steps[i]!.to, 0.1));
+  if (b.data.build_start_s !== g.data.start || b.data.goal_s !== g.data.goal) return false;
+  const player = (p: z.infer<typeof playersSchema>[number], q: z.infer<typeof playersSchema>[number]) => p.id === q.id && p.team === q.team && near(p.at, q.at);
+  return b.data.players.every((p, i) => player(p, g.data.players[i]!)) && b.data.steps.every((s, i) => {
+    const t = g.data.steps[i]!;
+    return s.kind === t.kind && s.player === t.player && near(s.to, t.to) && (s.via && t.via ? near(s.via, t.via) : !s.via && !t.via) && (s.loft ?? null) === (t.loft ?? null)
+      // The game knows no pause before a step.
+      && Boolean(s.withPrev) === Boolean(t.withPrev) && !s.delay && !t.delay && Math.abs(Math.max(0.3, s.duration * g.data.pace) - t.duration) <= 0.03;
+  });
 }
 
 /** `look`: what a new drawing could put right; empty when it could not, or when there is nothing. */

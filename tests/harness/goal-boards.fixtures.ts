@@ -15,7 +15,7 @@ export const STEPS = [
 export const DRAWN = { players: PLAYERS, steps: STEPS, start: 2, goal: 4.5, pace: 1.6 };
 
 export const goal = (over: Partial<Goal> = {}): Goal => ({
-  id: '7a7a7a7a-7777-4777-8777-7777777a7b01', slug: 'lunardi-moon-cup-2041', status: 'draft', difficulty: 'easy', title: all('Vexo Lunardi — Dust United vs Crater City, 2041'), options: four('Vexo Lunardi, Moon Cup final 2041'),
+  id: '7a7a7a7a-7777-4777-8777-7777777a7b01', slug: 'lunardi-moon-cup-2041', status: 'draft', difficulty: 'easy', title: all('Vexo Lunardi — Dust United vs Crater City, 2041'), options: four('Vexo Lunardi — Dust United vs Crater City, 2041'),
   fun_fact: all('He played the match with a broken helmet.'), bonus: { question: all('Which foot did he score with?'), options: four('The left one') }, players: PLAYERS, steps: STEPS,
   scorer: 'Vexo Lunardi', match_label: 'Dust United vs Crater City, Moon Cup final', year: 2041, goal_ordinal: 1, schema_version: 1, video_url: null, mirrored_url: 'https://media.example.org/moon.mp4', clip_start_s: null, clip_end_s: null, ...over,
 });

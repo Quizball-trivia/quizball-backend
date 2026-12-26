@@ -2,6 +2,7 @@ import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type Foot
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
 import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
+import { isPartOfName, listedSpelling } from './listed-spelling.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -578,31 +579,24 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * surnames, a first name everybody knows him by, a name the release has for him, a name as it sounds, then a slip. A
  * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
+ * Last, on a `whole` list (everybody the question can mean, those already used too), a text listed as his only there.
  */
-export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
+export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false, whole = false }: { typing?: boolean; whole?: boolean } = {}): Reading {
   const read = readAnywhere(list, given, names, typing);
-  if (typing || read.kind === 'loading' || (read.kind === 'one' && read.how !== 'typo')) return read;
+  if (!whole || typing || read.kind !== 'unknown') return read;
   const own = namedInPlace(list, given, names);
   return own === null ? read : { kind: 'one', index: own, how: 'name' };
 }
 
-/**
- * The one listed footballer a text means here though not everywhere ("Olo" for Olo Varnik, whoever else is called so): the
- * spelling list keeps such texts apart (`inPlace`). Null when the text is also a name, surname or first name of somebody
- * else on the list, or means two of them.
- */
-export function namedInPlace(list: NameList, given: string, names: FootballerNames | null): number | null {
-  const own = names?.inPlace?.(given) ?? [];
-  if (!names || own.length === 0 || !ofPeople(list, names)) return null;
-  if (list.index?.people !== true) list.index = buildIndex(list, true);
-  const entries = listedAs(list, names, given);
-  const mine = new Set(own.flatMap((pid) => entries.get(pid) ?? []));
-  if (mine.size !== 1) return null;
-  const { whole, endings, aliasEndings, first } = list.index;
-  // Without spaces, as the spelling list was asked: "Jo hn" is somebody's first name too.
-  const key = compact(normalizeAnswer(given));
-  const called = [...[whole, endings, aliasEndings].flatMap((forms) => forms.get(key)?.who ?? []), ...[...first].flatMap(([word, who]) => (compact(word) === key ? who : []))];
-  return called.every((i) => mine.has(i)) ? [...mine][0] : null;
+/** The one footballer of a whole list a text means there though not everywhere (`listedSpelling`). `unread`: the game's own rules make nothing of it either. */
+export function namedInPlace(list: NameList, given: string, names: FootballerNames | null, unread: (text: string) => boolean = () => true): number | null {
+  if (!names?.inPlace?.(given).length || !ofPeople(list, names)) return null;
+  return listedSpelling(names, given, {
+    from: 'inPlace',
+    unread: (text) => readAnywhere(list, text, names, false).kind === 'unknown' && unread(text),
+    mine: (pids) => { const entries = listedAs(list, names, given); return pids.flatMap((pid) => entries.get(pid) ?? []); },
+    called: (key) => list.entries.flatMap((entry, i) => ([...entry.names, ...(entry.aliases ?? [])].some((name) => isPartOfName(name, key)) ? [i] : [])),
+  });
 }
 
 function readAnywhere(list: NameList, given: string, names: FootballerNames | null, typing: boolean): Reading {

@@ -327,14 +327,11 @@ function wholeSlip(directory: Directory, text: string): string | null {
   return starts.length < SUGGEST_LIMIT && starts.every((s) => s.eid === meant || (directory.entity(s.eid)?.fame ?? 0) <= fame * DOMINANT_RATIO) ? meant : null;
 }
 
-/**
- * A text the spelling list has for a footballer only where he counts ("Olo" for Olo Varnik): read after everything else, it
- * only ever turns a miss or a free answer into a score, and never says who is not in the category.
- */
+/** Last, a text nobody is known by, listed for a footballer of the category only (`ownOfBoard`). */
 export function readDart(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const read = readAnywhere(board, used, remaining, text, picked, pro);
-  if (read.verdict === 'repeat' || (!read.free && read.value !== null) || (picked && board.directory.entity(picked))) return read;
-  const own = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
+  if (read.verdict !== 'unknown') return read;
+  const own = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text, (typed) => readAnywhere(board, used, remaining, typed, null, pro).verdict === 'unknown');
   if (own === null || used.has(own) || !board.coverage.has(own)) return read;
   const value = board.entries.get(own)!;
   return { free: false, eid: own, value, ...scoreDart(remaining, value, pro) };

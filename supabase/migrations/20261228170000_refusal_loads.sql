@@ -4,4 +4,4 @@ SET LOCAL statement_timeout = '30s';
 
 ALTER TABLE harness.refused_checks
   -- {on, spellings, facts, undone, waiting, note, items: [{answer, means, game, state, why}]}
-  ADD COLUMN loads jsonb CHECK (jsonb_typeof(loads) = 'object');
+  ADD COLUMN IF NOT EXISTS loads jsonb CHECK (jsonb_typeof(loads) = 'object');

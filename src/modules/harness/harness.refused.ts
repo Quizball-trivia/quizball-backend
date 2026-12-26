@@ -59,7 +59,7 @@ const loadsSchema = z.object({
   items: z.array(z.object({
     answer: z.string().trim().min(1).max(120), means: z.string().trim().min(1).max(120), game, state: z.enum(['in', 'undone', 'left out']), why: z.string().trim().max(200).default(''),
   }).strict()).max(200),
-}).strict();
+}).strict().refine((l) => l.spellings + l.facts <= 100, 'More than a night may put in');
 
 /** One day's report. A day with more answers than fit is sent in several calls, each with the same games. */
 export const refusedReportSchema = z.object({
@@ -121,7 +121,7 @@ export const refusedAnswers = {
           VALUES (${report.day}, ${c.wrongMen}, ${c.wrongMenIn}, ${c.tests}, ${c.testsBroken}, ${c.skipped}, ${c.skippedRight}, ${c.late},
             ${report.sample ? tx.json(report.sample) : null}, ${tx.json(report.notCollected ?? [])}, ${report.loads ? tx.json(report.loads) : null})
           ON CONFLICT (day) DO UPDATE SET wrong_men = excluded.wrong_men, wrong_men_in = excluded.wrong_men_in, tests = excluded.tests, tests_broken = excluded.tests_broken,
-            skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sample = excluded.sample, not_collected = excluded.not_collected, loads = excluded.loads, sent_at = now()`;
+            skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sample = excluded.sample, not_collected = excluded.not_collected, loads = coalesce(excluded.loads, harness.refused_checks.loads), sent_at = now()`;
       }
       // An older day sent again does not overwrite what a newer one said. A person's decision is kept apart from what the
       // game does: an answer the game accepts by now is added and stays so, until the game is seen to refuse it again.

@@ -778,15 +778,15 @@ function boardList(directory: Directory, board: object, eids: () => readonly str
   return made;
 }
 
-/** The footballer of a board a text means there though not everywhere (`namedInPlace`). */
-export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
+/** The footballer of a board a text means there though not everywhere (`namedInPlace`); `unread`: the game makes nothing of it. */
+export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, unread: (text: string) => boolean): string | null {
   const names = currentFootballerNames();
   if (!names?.inPlace?.(text).length || TEAM_KINDS.has(directory.kind)) return null;
   const held = boardList(directory, board, eids);
   const { eids: all } = held;
   // The ids of coaches are not the release's: they are found by their names.
   if (directory.kind !== 'player') held.byName ??= nameList(all.map((eid) => ({ ...nameEntry(directory, eid), pid: undefined })), { people: true });
-  const at = namedInPlace(held.byName ?? held.list, text, names);
+  const at = namedInPlace(held.byName ?? held.list, text, names, unread);
   return at === null ? null : all[at]!;
 }
 
@@ -805,8 +805,6 @@ function isOwnName(directory: Directory, eid: string, text: string): boolean {
  * sure: it is another known footballer's name, or two are as near. `board` keeps its identity: the list is cached on it.
  */
 export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
-  const own = ownOfBoard(directory, board, eids, text);
-  if (own !== null) return own;
   const names = currentFootballerNames();
   if (!names || TEAM_KINDS.has(directory.kind) || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
   // As typed it is somebody's own name or surname, however little known he is (one on the board was already found by the
@@ -935,7 +933,9 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
     return slot === null ? own : { kind: 'right', slot, eid: eidOf(list[slot]) };
   }
   if (own.kind === 'repeat') return own;
-  const eid = readOnBoard(directory, list, () => list.map(eidOf), text);
+  const eids = () => list.map(eidOf);
+  const unread = (typed: string): boolean => judgeByDirectory(directory, list, found, typed, null, paid).kind === 'unknown' && readOnBoard(directory, list, eids, typed) === null;
+  const eid = readOnBoard(directory, list, eids, text) ?? (own.kind === 'unknown' ? ownOfBoard(directory, list, eids, text, unread) : null);
   const slot = eid === null ? -1 : list.findIndex((s) => eidOf(s) === eid);
   return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: eid! } : own;
 }

@@ -68,6 +68,10 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     const later = await refusedAnswers.list();
     expect(later.days).toEqual([expect.objectContaining({ fixed: 5, open: 0 })]);
     expect(later.checks).toHaveLength(1);
+    // One that has the other checks and not what the night put in keeps that record.
+    await refusedAnswers.receive(refusedReportSchema.parse({ ...day('2030-01-02', [], [full]), checks: { ...checks, late: 9 } }));
+    expect((await refusedAnswers.list()).checks).toEqual([expect.objectContaining({ late: 9, loads })]);
+    expect(refusedReportSchema.safeParse({ ...day('2030-01-02'), checks, loads: { ...loads, spellings: 60, facts: 41 } }).success).toBe(false);
   });
 
   it('drops a game a corrected day no longer has, and leaves other days alone', async () => {

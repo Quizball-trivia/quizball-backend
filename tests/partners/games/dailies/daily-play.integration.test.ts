@@ -397,11 +397,19 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     const sql = readFileSync(join(__dirname, file), 'utf8');
     const read = async (playId: string) => (await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`)[0].item_states;
     try {
-      await db.sql.begin((tx) => tx.unsafe(sql));
+      // The script's own last line says how many plays are left, also when somebody holds the last one.
+      const left = async () => (await db.sql.begin((tx) => tx.unsafe(sql)) as unknown as Array<Array<{ left: number }>>).at(-1)![0].left;
+      if (file.includes('scripts/')) {
+        await db.sql.begin(async (holder) => {
+          await holder`SELECT 1 FROM partner_daily_plays WHERE play_id = ${ended.playId} FOR UPDATE`;
+          expect(await left()).toBe(1);
+          expect(await left()).toBe(1);
+        });
+        expect(await left()).toBe(0);
+      } else await db.sql.begin((tx) => tx.unsafe(sql));
       expect(await read(open.playId)).toEqual(open.base.map((s: object, i: number) => (i === 0 ? { ...s, resolved: true } : i === 1 ? { ...s, ...typed } : s)));
       expect(await read(ended.playId)).toEqual(ended.base);
       expect(await read(clean.playId)).toEqual(clean.base);
-      if (file.includes('scripts/')) expect((await db.sql.unsafe(sql)).count).toBe(0);
     } finally {
       await db.sql.unsafe(readFileSync(MIGRATIONS[4], 'utf8'));
       await db.sql`UPDATE partner_daily_plays SET state = 'finished', end_cause = 'quit', ended_at = clock_timestamp() WHERE play_id IN ${db.sql(plays.map((x) => x.playId))} AND state = 'playing'`;

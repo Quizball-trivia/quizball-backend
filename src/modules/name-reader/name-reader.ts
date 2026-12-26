@@ -437,12 +437,14 @@ function knownByFirstName(names: FootballerNames | null, word: string, entry: Na
 function onlyOneCalled(list: NameList, names: FootballerNames | null, word: string, called: readonly number[]): number | null {
   if (!names?.firstNamed || !names.player || list.entries.length < 2) return null;
   const onFile = [...names.holders(word), ...(names.spelled?.(word) ?? [])];
+  const everybody = [...onFile, ...names.firstNamed(word), ...(names.surnamed?.(word) ?? [])];
   const people = list.entries.map((entry) => identity(names, word, entry));
-  const so = people.flatMap((meant, i) => (called.includes(i) || onFile.some((pid) => meant.has(pid)) ? [i] : []));
+  // A listed man may be written without the word ("Zand" for Thorvik Zand) and is called so all the same.
+  const so = people.flatMap((meant, i) => (called.includes(i) || everybody.some((pid) => meant.has(pid)) ? [i] : []));
   if (so.length !== 1) return null;
   const meant = people[so[0]];
   const fame = fameOf(names, meant);
-  const others = [...onFile, ...names.firstNamed(word), ...(names.surnamed?.(word) ?? [])].filter((pid) => !meant.has(pid));
+  const others = everybody.filter((pid) => !meant.has(pid));
   return onFile.some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && fameOf(names, others) <= fame ? so[0] : null;
 }
 

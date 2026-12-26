@@ -407,8 +407,11 @@ export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: 
   answer(item, state, input, ctx) {
     const guess = input.guess?.trim() ?? '';
     if (!guess) return { state, feedback: { accepted: false } };
-    if (state.guesses >= COUNTDOWN_MAX_GUESSES_PER_ROUND) return { state, feedback: { accepted: false, limited: true } };
-    const next = { ...state, guesses: state.guesses + 1 };
+    const typed = storable(guess, 120);
+    // Screened before anything else, over the limit too: as given and as it would be stored.
+    const hidden = state.hidden || looksPrivate(guess) || looksPrivate(typed) ? { hidden: true, refused: [], hits: [] } : null;
+    if (state.guesses >= COUNTDOWN_MAX_GUESSES_PER_ROUND) return { state: { ...state, ...hidden }, feedback: { accepted: false, limited: true } };
+    const next = { ...state, ...hidden, guesses: state.guesses + 1 };
     if (ctx.foundInPlay >= COUNTDOWN_MAX_ANSWERS_PER_PLAY) return { state: next, feedback: { accepted: false, capped: true } };
     const evaluation = {
       kind: 'countdown' as const,
@@ -420,9 +423,7 @@ export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: 
       minPrefixLength: COUNTDOWN_MIN_PARTIAL_LENGTH,
       minTypoLength: COUNTDOWN_MIN_PARTIAL_LENGTH,
     });
-    const typed = storable(guess, 120);
-    // Screened before it is kept, whether it names an answer or not, as given and as it would be stored.
-    const kept = state.hidden || looksPrivate(guess) || looksPrivate(typed) ? { hidden: true, refused: [], hits: [] }
+    const kept = hidden ? {}
       : match ? { hits: [...(state.hits ?? []), typed] } : { refused: [...(state.refused ?? []), typed] };
     if (!match || state.found.includes(match.id)) return { state: { ...next, ...kept }, feedback: { accepted: false } };
     return {

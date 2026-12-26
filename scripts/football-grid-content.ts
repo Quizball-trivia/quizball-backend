@@ -955,13 +955,15 @@ async function loadAndVerifyAssetRegistry(
 export async function starProblems(db: Db, criteria: Manifest['criteria'], transformedFrom: number | null): Promise<string[]> {
   const clues = criteria.filter((criterion) => criterion.family === 'teammate');
   const [active] = await db.unsafe<Array<{ id: string }>>(`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`);
-  if (clues.length === 0 || !active) return [];
+  if (clues.length === 0) return [];
   const old = new Set(transformedFrom === null ? [] : (await db.unsafe<Array<{ key: string }>>(
     `SELECT c.criterion_key AS key FROM football_grid_criteria c JOIN football_grid_content_releases r ON r.id = c.release_id
       WHERE r.version = $1 AND c.family = 'teammate'`, [transformedFrom])).map((row) => row.key));
   const added: GridStarClue[] = clues.filter((clue) => !old.has(clue.key))
     .map((clue) => ({ key: clue.key, label: clue.labelEn, checkedBy: typeof clue.metadata.starCheckedBy === 'string' ? clue.metadata.starCheckedBy : null }));
   if (added.length === 0) return [];
+  // With no footballers to compare, only a person's signature lets a clue through.
+  if (!active) return added.filter((clue) => !clue.checkedBy?.trim()).map((clue) => `${clue.key}: no judge version is active to check the star against; a person must check "${clue.label}"`);
   const names = await db.unsafe<Array<{ id: string; name: string }>>(
     `SELECT football_player_id::text AS id, name_en AS name FROM football_grid_judge_players WHERE judge_version_id = $1 AND name_en IS NOT NULL`, [active.id]);
   const facts = await footballGridEligibilityRepo.getRenown(active.id);

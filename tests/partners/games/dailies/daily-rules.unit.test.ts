@@ -218,6 +218,19 @@ describe('countdown', () => {
     expect(closed).toEqual({ found: ['g0'], guesses: 3, resolved: true, cause: 'timeout' });
   });
 
+  it('contact details typed over a limit empty the round as well, and the limits stay as they are', () => {
+    const say = (state: ReturnType<typeof countdownRules.initialState>, guess: string, foundInPlay = 0) => countdownRules.answer(item, state, { guess }, { ...ctx, foundInPlay });
+    const one = say(countdownRules.initialState(item), 'Zzyxo').state;
+    const full = { ...one, guesses: COUNTDOWN_MAX_GUESSES_PER_ROUND };
+    const over = say(full, '+995 555 123 456');
+    expect(over.feedback).toEqual({ accepted: false, limited: true });
+    expect(over.state).toEqual({ ...full, hidden: true, refused: [], hits: [] });
+    expect(say(full, 'Zzyxa').state).toEqual(full);
+    const capped = say(one, '+995 555 123 456', COUNTDOWN_MAX_ANSWERS_PER_PLAY);
+    expect(capped.feedback).toEqual({ accepted: false, capped: true });
+    expect(capped.state).toEqual({ ...one, guesses: 2, hidden: true, refused: [], hits: [] });
+  });
+
   it('repeating a found answer never claims another group through a weaker match', () => {
     const close = countdownRules.snapshot(row({
       type: 'countdown_list',

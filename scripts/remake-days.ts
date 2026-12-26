@@ -14,7 +14,8 @@
  */
 import 'dotenv/config';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -23,7 +24,7 @@ const wanted = need('target') as PistasSeedTarget;
 if (!SEED_TARGETS.includes(wanted)) throw new Error('--target must be local, staging or production');
 const target = resolvePistasSeedTarget(process.env.DATABASE_URL, wanted);
 const file = resolve(need('plan'));
-if (!relative(process.cwd(), file).startsWith('..')) throw new Error('the plan holds answers: --plan has to lie outside this repository');
+if (file.startsWith(resolve(dirname(fileURLToPath(import.meta.url)), '..') + sep)) throw new Error('the plan holds answers: --plan has to lie outside this repository');
 const what = process.argv[2];
 const write = process.argv.includes('--write');
 
@@ -73,7 +74,7 @@ try {
     }
   } else if (what === 'load') {
     const plan = open();
-    const limit = Number(arg('limit') ?? 5);
+    const limit = process.argv.includes('--limit') ? Number(need('limit')) : 5;
     if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit must be a whole number from 1');
     if (!write) console.log(`Dry run of ${plan.id}:`, tally(plan.days.map((d) => d.state)), plan.game === 'tenable' ? 'all lists change places together.' : `at most ${limit} good days go in per run.`, 'Add --write.');
     else {

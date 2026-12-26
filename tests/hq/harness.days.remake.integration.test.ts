@@ -128,6 +128,8 @@ describe.skipIf(!url)('stored days made again, on real Postgres', { timeout: 60_
     expect(await why()).toEqual(['changed since it was planned', 'given to a wish', 'the friend rooms or duels ask something new since']);
     expect(await db.sql`SELECT 1 FROM harness.replaced_days`).toHaveLength(0);
     expect([...(await planDays('conexiones', span)).skipped.keys()]).toEqual([DAYS[1]]);
+    await expect(loadDays({ ...plan, days: [{ ...plan.days[2]!, after: { ...plan.days[2]!.after, day: '2027-03-01' } }] }, 9, NOW)).rejects.toThrow('over 2027-03-01');
+    expect((await planDays('conexiones', span)).plan.id).not.toBe(plan.id);
   });
 
   it('keeps every Top 10 list and only changes their order, notes and ledger with them, and puts them back', async () => {
@@ -154,6 +156,14 @@ describe.skipIf(!url)('stored days made again, on real Postgres', { timeout: 60_
     expect(after.some((l, i) => i > 0 && l.kind === 'nation' && after[i - 1]!.kind === 'nation')).toBe(false);
     const [note] = await db.sql<Array<{ day: string }>>`SELECT left(item_id, 10) AS day FROM harness.quality_readings WHERE game = 'tenable'`;
     expect(after.find((l) => l.day === note!.day)!.id).toBe(before[1]!.id);
+    const middle = await everything();
+    // A later plan that lets two lists of the first one change places again.
+    const [one, two] = plan.days;
+    const second = { ...plan, id: 'tenable-later', days: [[one!, two!], [two!, one!]].map(([to, src]) => ({ ...to!, from: src!.day, before: { ...to!.before, version: String(to!.after.contentVersion) }, after: { ...src!.after, day: to!.day, number: to!.after.number } })) };
+    expect((await loadDays(second, 1, NOW)).some((o) => o.done)).toBe(true);
+    await expect(undoPlan('tenable', plan.id, true, NOW)).rejects.toThrow('undo that one first');
+    await undoPlan('tenable', second.id, true, NOW);
+    expect(await everything()).toBe(middle);
     await undoPlan('tenable', plan.id, true, NOW);
     expect(await everything()).toBe(start);
     await expect(loadDays(plan, 1, NOW)).rejects.toThrow('undone');

@@ -350,7 +350,7 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], today: s
   const show = (day: string, o: PairOption) => shown.push({ day, a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2) });
   // Known before any day is made: another day must not take them.
   const asked = (o: PairOption, day: string) => rooms.has(o.key) || before.some((s) => clubPairKey(s.a, s.b) === o.key && Math.abs(daysApart(s.day, day)) < restOf(o));
-  const stay = new Map(days.map((day) => [day, options.filter((o) => kept.get(day)?.keys.has(o.key) && !asked(o, day))]));
+  const stay = new Map(days.map((day) => [day, options.filter((o) => kept.get(day)?.keys.has(o.key) && o.ease >= LEAST_CHANCE && !asked(o, day))]));
   for (const [day, pairs] of stay) for (const o of pairs) show(day, o);
   for (const day of days) {
     const picked = pickPairs(day, options, shown, rooms, seedOf(), stay.get(day), leans.get(day));

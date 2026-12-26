@@ -190,7 +190,8 @@ const ORDER_STARTS = 5;
  */
 export function betterOrder(days: readonly string[], lists: readonly NearList[], seed: number): Map<string, string> {
   const starts = Array.from({ length: ORDER_STARTS }, (_, n) => climb(days, lists, seeded((seed + n * 7919) >>> 0), n > 0));
-  return starts.map((order) => ({ order, bad: unrest(days, movedLists(lists, order)) })).sort((a, b) => a.bad - b.bad)[0]!.order;
+  // The order they are in now comes first: another one has to be better.
+  return [new Map<string, string>(), ...starts].map((order) => ({ order, bad: unrest(days, movedLists(lists, order)) })).sort((a, b) => a.bad - b.bad)[0]!.order;
 }
 
 /** Pure: the lists as they stand once an order is followed. */

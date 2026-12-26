@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
@@ -88,7 +88,7 @@ export async function planDays(game: RemadeGame, { from, to, seed, again = false
   }
   const open = stored.filter((s) => !skipped.has(s.day));
   const days = open.map((s) => s.day);
-  const plan: Plan = { id: `${game}-${now.toISOString().slice(0, 19)}`, game, madeAt: now.toISOString(), rooms: maker ? await roomsNow(sql, maker) : '', days: [], left: [] };
+  const plan: Plan = { id: `${game}-${now.toISOString().slice(0, 19)}-${randomBytes(3).toString('hex')}`, game, madeAt: now.toISOString(), rooms: maker ? await roomsNow(sql, maker) : '', days: [], left: [] };
   if (days.length === 0) return { plan, skipped };
   const itemsOf = async (rows: Array<Pick<MadeDay, 'day' | 'content' | 'apart'>>) => (maker ? maker.items(sql, rows) : raceItems(rows));
   const itemsBefore = await itemsOf(open.map((s) => ({ day: s.day, content: s.content, ...(s.apart && { apart: s.apart }) })));
@@ -139,6 +139,9 @@ export async function judgeDays(plan: Plan, now: Date = new Date()): Promise<str
   });
 }
 
+/** Asked again once a transaction holds its locks: a wait can run past midnight. */
+const tooNear = (day: string, now?: Date): boolean => day < firstOpenDay(now ?? new Date());
+
 export type Outcome = { day: string; done: boolean; why: string };
 const event = (tx: Db, message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${message.slice(0, 1000)})`;
 
@@ -175,7 +178,9 @@ const keepOld = async (tx: Db, plan: Plan, d: PlannedDay, kept = '{}') => {
 };
 
 /** Puts up to `limit` good days in their place. A day that is done, or that somebody changed since, is left alone, so it can be run again and again. */
-export async function loadDays(plan: Plan, limit: number, now: Date = new Date()): Promise<Outcome[]> {
+export async function loadDays(plan: Plan, limit: number, now?: Date): Promise<Outcome[]> {
+  const wrong = plan.days.find((d) => d.after.day !== d.day);
+  if (wrong) throw new Error(`The plan writes ${wrong.day} over ${wrong.after.day}: plan it again`);
   if (plan.game === 'tenable') return loadOrder(plan, now);
   const { maker, table, label } = formOf(plan.game);
   const out: Outcome[] = [];
@@ -184,8 +189,8 @@ export async function loadDays(plan: Plan, limit: number, now: Date = new Date()
     if (out.filter((o) => o.done).length >= limit) break;
     if (d.state !== 'good') { say(d.day, d.state === 'back' ? 'sent back by the judge: plan it again' : 'not read by the judge yet'); continue; }
     await locked(plan.game, async (tx) => {
-      if (d.day < firstOpenDay(now)) return say(d.day, 'too late: today and tomorrow stay as they are');
       const live = await liveVersion(tx, table, d.day);
+      if (tooNear(d.day, now)) return say(d.day, 'too late: today and tomorrow stay as they are');
       if (live === String(d.after.contentVersion)) return say(d.day, 'in place already');
       if (live !== d.before.version) return say(d.day, 'changed since it was planned: plan it again');
       const held = (await heldDays(tx, plan.game, [d.day])).get(d.day);
@@ -203,18 +208,19 @@ export async function loadDays(plan: Plan, limit: number, now: Date = new Date()
 }
 
 /** The stored lists of a plan change places, one pair at a time; stopped halfway, the next run goes on. */
-async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, now: Date): Promise<number> {
+async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, write: boolean, now?: Date): Promise<number> {
   const { maker, table } = formOf(game);
   const days = [...want.keys()].sort();
   let moves = 0;
   for (const day of days) {
     moves += await locked(game, async (tx) => {
-      if (days[0]! < firstOpenDay(now)) throw new Error(`${days[0]} is too near: today and tomorrow stay as they are`);
       const live = new Map((await tx.unsafe<Array<{ day: string; version: string }>>(`SELECT day::text AS day, content_version::text AS version FROM public.${table} WHERE day = ANY($1::date[]) ORDER BY day FOR UPDATE`, [days])).map((r) => [r.day, r.version]));
+      if (tooNear(days[0]!, now)) throw new Error(`${days[0]} is too near: today and tomorrow stay as they are`);
       if ([...live.values()].sort().join() !== [...want.values()].sort().join()) throw new Error('The stored lists changed since it was planned: plan it again');
       if (live.get(day) === want.get(day)) return 0;
       const held = await heldDays(tx, game, days);
       if (held.size) throw new Error(`${[...held].map(([d, why]) => `${d}: ${why}`).join('; ')}: plan it again`);
+      if (!write) return 0;
       const src = days.find((d) => live.get(d) === want.get(day))!;
       await changePlaces(tx, game, table, day, src, maker?.moved && ((a, b) => maker.moved!(tx, a, b)));
       return 1;
@@ -223,9 +229,9 @@ async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, now: 
   return moves;
 }
 
-async function loadOrder(plan: Plan, now: Date): Promise<Outcome[]> {
+async function loadOrder(plan: Plan, now?: Date): Promise<Outcome[]> {
   if (plan.days.length === 0) return [];
-  if (plan.days[0]!.day < firstOpenDay(now)) throw new Error(`${plan.days[0]!.day} is too near: today and tomorrow stay as they are. Plan it again`);
+  if (tooNear(plan.days[0]!.day, now)) throw new Error(`${plan.days[0]!.day} is too near: today and tomorrow stay as they are. Plan it again`);
   await locked(plan.game, async (tx) => {
     const [had] = await tx<Array<{ undone: boolean }>>`SELECT undone_at IS NOT NULL AS undone FROM harness.replaced_days WHERE plan = ${plan.id} LIMIT 1`;
     if (had?.undone) throw new Error('This plan was undone: plan it again');
@@ -235,13 +241,13 @@ async function loadOrder(plan: Plan, now: Date): Promise<Outcome[]> {
       await keepOld(tx, plan, d);
     }
   });
-  const moves = await follow(plan.game, new Map(plan.days.map((d) => [d.day, String(d.after.contentVersion)])), now);
+  const moves = await follow(plan.game, new Map(plan.days.map((d) => [d.day, String(d.after.contentVersion)])), true, now);
   if (moves) await event(sql, `${formOf(plan.game).label}: ${plan.days.length} stored lists put in a better order (${plan.days[0]!.day} to ${plan.days.at(-1)!.day}), plan ${plan.id}`);
   return plan.days.map((d) => ({ day: d.day, done: moves > 0, why: moves > 0 ? `has the list of ${d.from}` : 'in place already' }));
 }
 
 /** Puts back what a plan replaced, but for days that are too near or changed again since. `write` false: only says what it would do. */
-export async function undoPlan(game: RemadeGame, id: string, write: boolean, now: Date = new Date()): Promise<Outcome[]> {
+export async function undoPlan(game: RemadeGame, id: string, write: boolean, now?: Date): Promise<Outcome[]> {
   const { table, label } = formOf(game);
   const old = await sql<Array<Stored & { id: string; day: string; new_version: string }>>`
     SELECT id::text AS id, day::text AS day, number, content_version::text AS version, content, apart, new_version::text AS new_version
@@ -249,17 +255,20 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
   if (old.length === 0) return [];
   const out: Outcome[] = [];
   if (game === 'tenable') {
-    if (old[0]!.day < firstOpenDay(now)) throw new Error(`${old[0]!.day} is too near: today and tomorrow stay as they are. Plan a new order instead`);
-    if (write) {
-      await follow(game, new Map(old.map((o) => [o.day, o.version])), now);
-      await sql`UPDATE harness.replaced_days SET undone_at = now() WHERE game = ${game} AND plan = ${id} AND undone_at IS NULL`;
-    }
+    if (tooNear(old[0]!.day, now)) throw new Error(`${old[0]!.day} is too near: today and tomorrow stay as they are. Plan a new order instead`);
+    // The lists of a plan only change places, so a later plan of the same days leaves the same set of versions behind.
+    const [later] = await sql<Array<{ plan: string }>>`
+      SELECT plan FROM harness.replaced_days WHERE game = ${game} AND plan <> ${id} AND undone_at IS NULL AND id > ${old[0]!.id}::bigint AND day = ANY(${old.map((o) => o.day)}::date[]) LIMIT 1`;
+    if (later) throw new Error(`Plan ${later.plan} moved the same lists later: undo that one first`);
+    await follow(game, new Map(old.map((o) => [o.day, o.version])), write, now);
+    if (write) await sql`UPDATE harness.replaced_days SET undone_at = now() WHERE game = ${game} AND plan = ${id} AND undone_at IS NULL`;
     out.push(...old.map((o) => ({ day: o.day, done: true, why: 'its old list is back' })));
   } else {
     for (const o of old) {
       out.push(await locked(game, async (tx): Promise<Outcome> => {
-        if (o.day < firstOpenDay(now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
-        if ((await liveVersion(tx, table, o.day)) !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
+        const live = await liveVersion(tx, table, o.day);
+        if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
+        if (live !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
         const held = (await heldDays(tx, game, [o.day])).get(o.day);
         if (held) return { day: o.day, done: false, why: held };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };

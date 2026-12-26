@@ -125,12 +125,12 @@ export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTour
   return { tournaments, raced: [...raced] };
 }
 
-/** Races for these days, nearest first; fewer when no four is left. What these days hold now does not stand in their way. `homes`: the nations the team asked for, by day. */
+/** Races for these days, nearest first; fewer when no four is left. What these days hold now is not taken again either: only some of them may be put in place. `homes`: the nations the team asked for, by day. */
 export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: () => number, homes: ReadonlyMap<string, readonly string[]> = new Map()): Promise<RaceRow[]> {
   const facts = await raceFacts(tx);
   if (!facts) return [];
   const races = facts.raced.filter((r) => !days.includes(r.day));
-  const used = new Set(races.map((r) => foursomeKey(r.racers)));
+  const used = new Set(facts.raced.map((r) => foursomeKey(r.racers)));
   const rows: RaceRow[] = [];
   for (const day of days) {
     const row = await raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races));

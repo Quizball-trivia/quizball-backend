@@ -3,7 +3,8 @@ import { footballerNamesOf, installFootballerNames } from '../../src/modules/foo
 import { spellingsOf } from '../../src/modules/footballers/footballers.spellings.js';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
-import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
+import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented people only: the repository is public.
 const ROWS: UniversePlayer[] = [
@@ -55,7 +56,9 @@ describe('the spelling list reaches every typing game', () => {
     expect(read('zuk')).toMatchObject({ free: true });
     expect(read('zukk')).toMatchObject({ free: false, eid: 'orl' });
     expect(read('wixxi')).toMatchObject({ free: true });
-    expect(read('wixxi', boardOf('nob'))).toMatchObject({ free: false, eid: 'nob', value: 20 });
+    expect(read('wixxi', boardOf('nob'))).toMatchObject({ free: true });
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'g', [{ eid: 'c', name: 'Oddmere', known: 'Oddmere', fame: 5, aliases: [], qualifier: null }]))[0]!);
+    try { expect(read('wixxi', boardOf('nob'))).toMatchObject({ free: false, eid: 'nob', value: 20 }); } finally { installTeamNames('club', null); }
     expect(read('wixxibo')).toMatchObject({ free: false, eid: 'nob' });
   });
 });

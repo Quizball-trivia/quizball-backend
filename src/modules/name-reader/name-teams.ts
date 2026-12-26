@@ -60,6 +60,12 @@ let current: readonly TeamNames[] = [];
 /** The clubs and the national teams loaded in this process; none before the first load. */
 export const currentTeamNames = (): readonly TeamNames[] => current;
 
+/** The text is a country, or a registered name or alias of a club or national team, however little known. Null while the clubs are not loaded: nobody can tell. */
+export function isTeamName(text: string): boolean | null {
+  if (countryKeys().has(compact(normalizeAnswer(text)))) return true;
+  return installed.has('club') ? current.some((teams) => teams.all(text).length > 0) : null;
+}
+
 export function installTeamNames(kind: string, names: TeamNames | null): void {
   if (names) installed.set(kind, names);
   else installed.delete(kind);

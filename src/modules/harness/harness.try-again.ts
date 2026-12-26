@@ -13,7 +13,8 @@ const AT_ONCE = 10;
 type Tx = typeof sql;
 interface Stuck { id: string; version: number; last_issues: unknown }
 
-const CHECKS = [{ kind: 'fact_check', agent_slug: 'fact-checker' }, { kind: 'quality_judge', agent_slug: 'quality-judge' }];
+/** The quality judge asks for the fact check himself, when he passes the question. */
+const CHECKS = [{ kind: 'quality_judge', agent_slug: 'quality-judge' }];
 /** The step that broke off, as harness.job_gave_up() wrote it; null: the question is here for another reason. */
 export function brokenStep(issues: unknown): string | null {
   const first = Array.isArray(issues) ? (issues[0] as { code?: unknown; path?: unknown } | undefined) : undefined;

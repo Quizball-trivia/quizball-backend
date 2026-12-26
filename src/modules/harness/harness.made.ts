@@ -19,7 +19,7 @@ import { contentMarks } from './harness.marks.js';
 export type MadeState = 'moving' | 'live' | 'out' | 'person';
 /** `now`: an agent is on it; `waits`: its turn, nobody is on it; `next`: later; `none`: this kind has no such step. */
 export type StepState = 'done' | 'now' | 'waits' | 'out' | 'next' | 'none';
-export const STEPS = ['write', 'facts', 'quality', 'languages', 'game'] as const;
+export const STEPS = ['write', 'quality', 'facts', 'languages', 'game'] as const;
 export type StepKey = (typeof STEPS)[number];
 export interface MadeStep { key: StepKey; state: StepState; /** The agent, by its name. */ who: string; /** The AI it ran on. */ model: string; at: string | null; says: string }
 export interface MadeItem { id: string; game: string; gameName: string; /** A question of the bank that Kick Off asks too. */ inKickOff: boolean; state: MadeState; at: string; shelf: ShelfKey | null; item: ShelfItem; steps: MadeStep[] }
@@ -60,8 +60,8 @@ const DAY_MS = 86_400_000;
 export const dayInGeorgia = (now: Date) => new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
 const bounds = (day: string) => { const from = new Date(`${day}T00:00:00+04:00`); return { from, to: new Date(from.getTime() + DAY_MS) }; };
 
-/** Where a question of the bank is, by its stage: what is done, and whose turn it is. */
-const BANK_TURN: Readonly<Record<string, StepKey[]>> = { draft: ['write'], validated: ['facts', 'quality'], verified: ['languages'], localized: ['languages'], approved: ['game'] };
+/** Where a question of the bank is, by its stage: what is done, and whose turn it is. `checking`: the judge passed it, its facts are being looked up. */
+const BANK_TURN: Readonly<Record<string, StepKey[]>> = { draft: ['write'], validated: ['quality', 'facts'], checking: ['facts'], verified: ['languages'], localized: ['languages'], approved: ['game'] };
 const ROUND_TURN: Readonly<Record<string, StepKey[]>> = { planned: ['write'], written: ['facts'], checked: ['languages'], localized: ['languages'], ready: ['game'] };
 /** The Daily questions maker reads a waiting draft first and looks up its facts after that. */
 const TYPES_TURN: Readonly<Record<string, StepKey[]>> = { judge: ['quality'], answer: ['facts'], facts: ['facts'], write: ['languages'], read: ['languages'], ready: ['game'] };
@@ -111,10 +111,12 @@ export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (jo
     }
     // Stopped until a person says what now: at a checker's word against it, or where a check never came back.
     if (t.state === 'person' && key !== 'write') {
-      const checked = key !== 'languages' || (passed('fact') && passed('quality'));
+      const judged = passed('quality') || t.without?.includes('quality');
+      const checked = key === 'quality' || (judged && (key === 'facts' || passed('fact')));
       return word ? { ...base, state: word.decision === 'pass' ? 'done' : 'out', says } : { ...base, state: checked ? 'waits' : 'next', says: checked ? whyFailed(t.note ?? '') : '' };
     }
-    // Facts and quality are asked at the same time: one may be back while the other waits.
+    // The facts of a question are looked up only when the quality judge passed it.
+    if (key === 'facts' && t.turn.includes('quality') && !passed('quality') && !open.length && !word) return { ...base, state: 'next', says };
     if (t.turn.includes(key) && (open.length > 0 || !word || word.decision !== 'pass')) return { ...base, state: 'waits', says };
     return { ...base, state: reached === -1 || i < reached || word?.decision === 'pass' ? 'done' : 'next', says };
   });
@@ -182,8 +184,8 @@ async function kickoffItems(ids: string[]): Promise<Map<string, Pick<MadeItem, '
     return [r.item_id, {
       shelf: live ? 'kickoff' as const : null, item: kickoffItem({ ...r, enabled: live }),
       steps: [
-        step('write', 'done', 'Kick Off Writer', r.created_at), step('facts', out ? 'out' : live ? 'done' : r.status === 'asked' ? 'now' : 'waits', 'Both Answer Checkers', r.decided_at, out ? r.note ?? '' : ''),
-        step('quality', 'none'), step('languages', 'done', 'Kick Off Writer', r.created_at), step('game', live ? 'done' : 'next', '', live ? r.decided_at : null),
+        step('write', 'done', 'Kick Off Writer', r.created_at), step('quality', 'none'), step('facts', out ? 'out' : live ? 'done' : r.status === 'asked' ? 'now' : 'waits', 'Both Answer Checkers', r.decided_at, out ? r.note ?? '' : ''),
+        step('languages', 'done', 'Kick Off Writer', r.created_at), step('game', live ? 'done' : 'next', '', live ? r.decided_at : null),
       ],
     }];
   }));
@@ -194,7 +196,7 @@ async function skyItems(ids: string[]): Promise<Map<string, Pick<MadeItem, 'shel
   const { items } = await SHELVES.sky.items('sky-shot', { page: 0, ids });
   return new Map(items.map((item) => {
     const step = (key: StepKey, state: StepState, who = ''): MadeStep => ({ key, state, who, model: '', at: state === 'done' ? item.madeAt : null, says: '' });
-    return [item.id, { shelf: 'sky' as const, item, steps: [step('write', 'done', 'Sky Shot builder'), step('facts', 'done', 'Sky Shot builder'), step('quality', 'none'), step('languages', item.missing.length ? 'waits' : 'done', 'Sky Shot builder'), step('game', item.live ? 'done' : 'waits')] }];
+    return [item.id, { shelf: 'sky' as const, item, steps: [step('write', 'done', 'Sky Shot builder'), step('quality', 'none'), step('facts', 'done', 'Sky Shot builder'), step('languages', item.missing.length ? 'waits' : 'done', 'Sky Shot builder'), step('game', item.live ? 'done' : 'waits')] }];
   }));
 }
 
@@ -218,7 +220,7 @@ export function typesSteps(r: TypesRow, nameOf: (slug: string) => string): MadeS
   };
   const through = place === TYPE_STEPS.length;
   return [
-    { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('facts'), step('quality'), step('languages'),
+    { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('quality'), step('facts'), step('languages'),
     { key: 'game', state: r.state === 'published' ? 'done' : !through ? 'next' : out ? 'out' : 'waits', who: '', model: '', at: (through && out ? r.updated_at : r.published_at)?.toISOString() ?? null, says: through && out ? (r.undone_by ? `Taken out: ${r.undone_by}` : r.reason) : '' },
   ];
 }
@@ -246,7 +248,7 @@ export function goalSteps(r: GoalLine & { running: boolean }, nameOf: (slug: str
   };
   const [through, live, waits] = [place === GOAL_STEPS.length, r.state === 'live', r.state === 'waiting'];
   return [
-    step('write', 'draw'), step('facts', 'facts'), step('quality', 'check'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
+    step('write', 'draw'), step('quality', 'check'), step('facts', 'facts'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
     { key: 'game', state: live ? 'done' : waits ? 'waits' : through ? 'out' : 'next', who: '', model: '', at: through && !waits ? at : null, says: waits ? 'Waits for a person to look at it next to the clip' : through && !live ? r.reason || `Taken out: ${r.decided_by ?? ''}` : '' },
   ];
 }
@@ -263,7 +265,7 @@ async function goalItems(ids: string[], names: Names): Promise<Map<string, Pick<
 const GOALS_TURN: Readonly<Record<string, StepKey[]>> = { draw: ['write'], check: ['quality'], facts: ['facts'], waiting: ['game'] };
 const TURNS: Readonly<Record<string, Readonly<Record<string, StepKey[]>>>> = { bank: BANK_TURN, round: ROUND_TURN, types: TYPES_TURN, goals: GOALS_TURN };
 const turnOf = (turns: Readonly<Record<string, StepKey[]>>, stage: string): StepKey => turns[stage]?.[0] ?? 'write';
-/** Pure: how many are at each step. A question waits for its facts and its quality at once: it is counted at the first. */
+/** Pure: how many are at each step. */
 export function lineOf(rows: ReadonlyArray<{ source: string; stage: string; n: number }>): Record<StepKey, number> {
   const line = Object.fromEntries(STEPS.map((k) => [k, 0])) as Record<StepKey, number>;
   for (const r of rows) line[turnOf(TURNS[r.source] ?? {}, r.stage)] += r.n;
@@ -277,7 +279,8 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
   const since = new Date(bounds(dayInGeorgia(new Date())).from.getTime() - (WEEKS_DAYS - 1) * DAY_MS);
   const [line, out, days] = await boundedAll([
     () => sql<Array<{ source: string; stage: string; n: number }>>`
-      SELECT 'bank' AS source, stage, count(*)::int AS n FROM harness.items WHERE stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
+      SELECT 'bank' AS source, CASE WHEN i.stage = 'validated' AND EXISTS (SELECT 1 FROM harness.jobs j WHERE j.item_id = i.id AND j.kind = 'fact_check' AND j.status IN ('queued', 'running')) THEN 'checking' ELSE i.stage END AS stage, count(*)::int AS n
+        FROM harness.items i WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
       UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2
       UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2
       UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'waiting') GROUP BY 2`,

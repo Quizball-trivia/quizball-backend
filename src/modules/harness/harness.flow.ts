@@ -75,8 +75,8 @@ export const MAKERS: readonly MakerDef[] = [
     steps: [
       { kinds: ['plan'], name: 'Plan', agent: 'content-planner' },
       { kinds: ['make'], name: 'Write', agent: 'question-maker' },
-      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['quality_judge'], name: 'Judge quality', agent: 'quality-judge' },
+      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['localize'], name: 'Translate', agent: 'localizer' },
       { kinds: ['locale_check'], name: 'Check languages', agent: 'locale-checker' },
     ],

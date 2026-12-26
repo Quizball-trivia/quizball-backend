@@ -6,6 +6,8 @@ export interface TeamNames {
   holds(text: string): boolean;
   /** The teams called just that, or else with that name but for "FC" and the like, or else with such an alias. */
   of(text: string): readonly string[];
+  /** Every team that goes by it, whether as its name or as an alias. */
+  all(text: string): readonly string[];
   /** Only those with that own name. */
   named(text: string): readonly string[];
   /** Whoever says it means another team than `own`: it is that one's whole name, or what a better known one goes by. */

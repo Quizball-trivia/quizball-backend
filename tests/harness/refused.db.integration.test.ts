@@ -31,7 +31,7 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
   afterAll(async () => { await db.sql.end(); });
 
   it('is empty before the first report, and closed to everyone but the server', async () => {
-    expect(await refusedAnswers.list()).toEqual({ days: [], answers: [], causes: [], checks: [], totals: { refused: 0, judged: 0, right: 0, unsure: 0, spentCents: 0, open: 0, states: { found: 0, ready: 0, added: 0, held: 0, rejected: 0 } } });
+    expect(await refusedAnswers.list()).toEqual({ days: [], answers: [], causes: [], checks: [], totals: { refused: 0, judged: 0, right: 0, unsure: 0, spentCents: 0, open: 0, openByGame: {}, states: { found: 0, ready: 0, added: 0, held: 0, rejected: 0 } } });
     const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE oid IN ('harness.refused_days'::regclass, 'harness.refused_answers'::regclass)`;
     expect(rls.map((r) => r.relrowsecurity)).toEqual([true, true]);
   });
@@ -42,20 +42,24 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     const first = await refusedAnswers.list();
     await send(report);
     expect(await refusedAnswers.list()).toEqual(first);
-    expect(first.days).toEqual([{ day: '2030-01-02', game: 'pebble-toss', refused: 100, judged: 90, right: 5, unsure: 10, spentCents: 1.25, different: null, fixed: null, open: null, unclear: null, sampled: null, sampleRight: null, notRead: '' }]);
+    expect(first.days).toEqual([{ day: '2030-01-02', game: 'pebble-toss', refused: 100, judged: 90, right: 5, unsure: 10, spentCents: 1.25, different: null, fixed: null, open: null, unclear: null, sampled: null, sampleRight: null, readOnce: null, readTwice: null, notRead: '' }]);
     expect(first.totals).toMatchObject({ refused: 100, right: 5, spentCents: 1.25, open: 1, states: { ready: 1, held: 1 } });
     expect(first.answers[0]).toMatchObject({ id: ID(1), day: '2030-01-02', question: 'Mossford × Fernland', state: 'ready', stateBy: null });
   });
 
   it('says what is fixed, still open and found at random, which games were not read, and how the checking itself did', async () => {
     const checks = { wrongMen: 1200, wrongMenIn: 1, tests: 800, testsBroken: 2, skipped: 100, skippedRight: 0, late: 3 };
-    const full = { game: 'pebble-toss', refused: 100, judged: 90, right: 5, unsure: 10, spentCents: 0, different: 80, fixed: 3, open: 2, unclear: 4, sampled: 30, sampleRight: 1 };
+    const sample = { days: 7, read: 420, wrong: { share: 3.9, low: 2.4, high: 5.4 }, open: { share: 2.6, low: 1.5, high: 3.6 } };
+    const notCollected = [{ game: 'fern-show', why: 'Judged live by its own readers.' }];
+    const full = { game: 'pebble-toss', refused: 100, judged: 90, right: 5, unsure: 10, spentCents: 0, different: 80, fixed: 3, open: 2, unclear: 4, sampled: 30, sampleRight: 1, readOnce: 40, readTwice: 30 };
     const unread = { game: 'moss-run', refused: 40, judged: 0, right: 0, unsure: 0, spentCents: 0, notRead: 'The game keeps no typed text.' };
-    await refusedAnswers.receive(refusedReportSchema.parse({ ...day('2030-01-02', [answer(1, { owner: 'Spelling list' }), answer(2, { state: 'added' }), answer(3, { state: 'held' })], [full, unread]), checks }));
+    await refusedAnswers.receive(refusedReportSchema.parse({ ...day('2030-01-02', [answer(1, { owner: 'Spelling list' }), answer(2, { state: 'added' }), answer(3, { state: 'held' }), answer(4, { game: 'moss-run', state: 'found' })], [full, unread]), checks, sample, notCollected }));
     const said = await refusedAnswers.list();
     expect(said.days).toEqual([{ day: '2030-01-02', ...full, notRead: '' }, expect.objectContaining({ game: 'moss-run', different: null, notRead: 'The game keeps no typed text.' })]);
-    expect(said.checks).toEqual([{ day: '2030-01-02', ...checks }]);
-    expect(said.totals.open).toBe(2);
+    expect(said.checks).toEqual([{ day: '2030-01-02', ...checks, sample, notCollected }]);
+    expect(said.totals).toMatchObject({ open: 3, openByGame: { 'pebble-toss': 2, 'moss-run': 1 } });
+    expect(refusedReportSchema.safeParse({ ...day('2030-01-02'), sample }).success).toBe(false);
+    expect(refusedReportSchema.safeParse(day('2030-01-02', [], [{ ...full, readTwice: 60 }])).success).toBe(false);
     expect((await only(1)).owner).toBe('Spelling list');
     // The next report of the same day replaces the line, and one without checks keeps them.
     await send(day('2030-01-02', [], [{ ...full, fixed: 5, open: 0 }]));
@@ -85,6 +89,8 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     expect((await refusedAnswers.decide(ID(2), { state: 'ready' }, randomUUID())).state).toBe('ready');
     const again = await send(day('2030-01-03', [answer(1), answer(2, { verdict: 'unsure', state: 'held' }), answer(3)]));
     expect(again.decided.sort((a, b) => a.id.localeCompare(b.id))).toEqual([{ id: ID(1), state: 'held' }, { id: ID(2), state: 'ready' }]);
+    // Also when the report has nothing new to say of them.
+    expect((await send(day('2030-01-09'))).decided).toHaveLength(2);
     expect([(await only(1)).state, (await only(2)).state, (await only(3)).state]).toEqual(['held', 'ready', 'ready']);
     await send(day('2030-01-04', [answer(1, { state: 'added' })]));
     expect((await only(1)).state).toBe('added');

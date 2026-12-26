@@ -77,7 +77,7 @@ export function pageQuestion(playerName: string, evidence: SheetEvidence, clues:
 
 /** `names`: the cells beside the season, the club first and then its division. */
 interface Season { names: string[]; from: number; to: number; counted: string[] }
-const SEASON = /^(\d{4})(?:[–-](\d{2}|\d{4}))?$/;
+const SEASON = /^(\d{4})(?:[–−-](\d{2}|\d{4}))?$/;
 /** "Ligue 1" and "Vesper League 1" end in a number too, but are divisions; "League 1" alone is one appearance. */
 const DIVISION = /^(?:(?:ligue|division|liga|serie)|.+ (?:league|ligue|division|liga|serie)) \d$/i;
 /** In a table that puts the division before the club, the division must not pass for the club. */
@@ -142,15 +142,17 @@ const ALSO: ReadonlyArray<[now: string, also: string[]]> = [
   ['champions league', ['european cup']], ['europa league', ['uefa cup']], ['ligue 1', ['division 1', 'french division 1']], ['premier league', ['premiership']],
   ['la liga', ['primera division']], ['knvb cup', ['knvb beker', 'dutch cup']], ['dfb pokal', ['german cup']], ['copa del rey', ['spanish cup']], ['coppa italia', ['italian cup']],
 ];
-const NO_TITLE = / (player|players|award|awards|golden|manager|scorer|team of|goal of|goalkeeper of) /;
 /** The honours name the title the clue asks for; how many of them, and whether he played, the model reads. */
 function honoursName(honours: string | undefined, clue: PageClue): boolean {
   if (!honours) return false;
-  // Won, with a year behind it: not "runner-up: 2010", an award of the league's or its second division.
-  const won = honours.split('\n').map((line) => ` ${fold(line).split(/ runners? up/)[0]} `).filter((line) => /\d{4}/.test(line) && !NO_TITLE.test(line));
+  const lines = honours.split('\n').map(fold);
   const titles = clue.family === 'trophy_award' ? [fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, '')]
     : /titles-multiple-countries$/.test(clue.key) ? [] : ['champions league'];
-  return titles.every((title) => [title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].some((name) => won.some((line) => line.includes(` ${name} `) && !line.includes(` 2 ${name} `))));
+  // The line is the title and a year: "Lumen Cup (2): 2010–11", not "Lumen Cup runner-up", "Lumen Cup Winners' Cup" or "Vesperian Lumen Cup".
+  return titles.every((title) => {
+    const won = new RegExp(`^(?:uefa )?(?:${[title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].join('|')})(?: (?:winners?|champions?|titles?))?(?: \\d{1,2}x?)? \\d{4}`);
+    return lines.some((line) => won.test(line));
+  });
 }
 
 /** Where a foreigner who stays long enough often takes the passport. */

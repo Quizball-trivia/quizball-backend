@@ -109,11 +109,12 @@ export const letterExhausted = (universe: Universe, used: ReadonlySet<string>, l
 /** A few well-known unused footballers on a letter, to show when a turn was lost. */
 export function examplesOn(universe: Universe, played: ReadonlySet<string>, letter: string, limit: number): string[] {
   const used = everyRecord(played, universe.player);
-  const names: string[] = [];
+  const shown: string[] = [];
   for (const pid of universe.starting(letter)) {
     if (used.has(pid)) continue;
-    names.push(universe.player(pid)!.name);
-    if (names.length >= limit) break;
+    for (const record of everyRecord([pid], universe.player)) used.add(record);
+    shown.push(universe.player(pid)!.name);
+    if (shown.length >= limit) break;
   }
-  return names;
+  return shown;
 }

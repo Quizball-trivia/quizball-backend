@@ -309,6 +309,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
+  const oneMan = (a: string, b: string): boolean => a === b || (players[indexOf.get(a)!].records?.includes(b) ?? false);
+
   const understoodIn = (text: string, member: Member): string[] => {
     const key = normalizeName(text);
     if (!key) return [];
@@ -327,7 +329,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const all = nearIn(text, member).map((man) => ({ ...man, fame: players[indexOf.get(man.pid)!].fame, far: man.careful || man.distance > 1 }));
     const near = all.filter((man) => (long || !man.careful)
       && man.fame >= (long && !man.careful ? MISSPELT_MIN_FAME : NAME_RULES.household)
-      && !(man.far && all.some((other) => other.form !== man.form && other.distance <= man.distance && other.fame * 2 > man.fame)));
+      && !(man.far && all.some((other) => other.form !== man.form && !oneMan(other.pid, man.pid) && other.distance <= man.distance && other.fame * 2 > man.fame)));
     const nearest = near.filter((man) => man.distance === near[0].distance);
     const found = new Set([...nearest.map((man) => man.pid), ...(near[0]?.distance === 0 ? [] : resolveIn(text, member))].map((pid) => indexOf.get(pid)!));
     if (found.size === 0 && heard.length === 0 && compact(key).length >= FAR_MIN_LENGTH) {
@@ -337,7 +339,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       // Most texts are near nobody with their first letter: that is a small part of the names to look through.
       const far = !opensNear(compact(key), limit) ? [] : rivalsIn(text, limit, member).map((man) => ({ ...man, fame: players[indexOf.get(man.pid)!].fame })).sort((a, b) => a.distance - b.distance || b.fame - a.fame);
       const [top] = far;
-      if (top && top.fame >= NAME_RULES.heardOf && top.form[0] === compact(key)[0] && far.every((man) => man === top || (man.form !== top.form && man.fame * 2 <= top.fame))) return [top.pid];
+      if (top && top.fame >= NAME_RULES.heardOf && top.form[0] === compact(key)[0] && far.every((man) => man === top || oneMan(man.pid, top.pid) || (man.form !== top.form && man.fame * 2 <= top.fame))) return [top.pid];
     }
     // Nobody is spelt so: whoever it sounds like.
     if (found.size === 0) return heard.filter((man) => man.cost === heard[0].cost && (scriptOf(text) !== 'latin' || man.form.length >= NAME_RULES.minForm)).map((man) => man.pid);

@@ -94,7 +94,7 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
       completion: rules.completion,
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day ? { list: day.list, directory: day.directory } : null, now, extra),
     },
-    { rewards: { game: 'tenable_daily', good: (s) => s.f.length >= 10, played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'tenable_daily', good: (s) => s.end === 'complete', played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */

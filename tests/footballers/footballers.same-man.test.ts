@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
-import { footballerNamesOf } from '../../src/modules/footballers/footballers.names.js';
+import { entriesOf, finishes, outs, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
+import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { joined, sharedNames, withSharedNames } from '../../src/modules/footballers/footballers.same-man.js';
 import { buildUniverse, eachOnce, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { nameList, nearestKnown, readName } from '../../src/modules/name-reader/name-reader.js';
-import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
+import { resolvePassChainPlayer, samePassChainMan } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { othersOf } from '../../src/modules/shared-player-daily/shared-player-daily.rules.js';
-import { judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
-import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { examplesOn, judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+import { applyCommand, INTRO_MS, startMatch, tick } from '../../src/modules/room/games/tenable/tenable.engine.js';
+import * as top10 from '../../src/modules/tenable-daily/tenable-daily.rules.js';
+import type { TenableList } from '../../src/modules/tenable/tenable.content.js';
+import { allNamed, buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public. Voro Tamsel stands in the release twice.
 const P = (pid: string, name: string, game: string, fame: number, aliases: string[] = []): UniversePlayer => ({ pid, name, game, fame, aliases });
@@ -128,5 +131,99 @@ describe('a footballer held twice in the games that read names', () => {
     const pair = { accepted: ['twin', 'kai', 'voro', 'other'], examples: 2 } as unknown as Parameters<typeof othersOf>[0];
     expect(othersOf(pair, 'voro', universe)).toEqual(['kai', 'other']);
     expect(othersOf(pair, null, universe)).toEqual(['twin', 'kai', 'other']);
+  });
+
+  it('a Top 10 list that names him twice pays for him once, and is complete without his second line', () => {
+    const both = ['kai', 'twin', 'voro'];
+    for (const picked of ['voro', 'twin', null]) for (const text of ['Voro Tamsel', 'Tamsel Voro']) {
+      expect(judge(after, both, new Set([0]), text, picked), `${picked} ${text}`).toMatchObject({ kind: 'right' });
+      for (const slot of [1, 2]) expect(judge(after, both, new Set([slot]), text, picked), `${picked} ${text}`).toEqual({ kind: 'repeat', slot, eid: both[slot] });
+      expect(judge(before, both, new Set([1]), 'Voro Tamsel', 'voro')).toMatchObject({ kind: 'right', slot: 2 });
+    }
+    expect(allNamed(after, both, new Set([0, 1]))).toBe(true);
+    expect(allNamed(before, both, new Set([0, 1]))).toBe(false);
+    expect(allNamed(after, both, new Set([1, 2]))).toBe(false);
+  });
+
+  const LIST = (...eids: string[]) => ({ id: 'l', kind: 'player', release: 'rel', slots: eids.map((eid) => ({ eid, figure: { value: 1, unit: 'goals' } })) }) as unknown as TenableList;
+
+  it('a Top 10 run saved with his other record never pays for the same wrong man again', () => {
+    for (const kept of ['voro', 'twin']) for (const text of ['Voro Tamsel', 'Tamsel Voro', 'Voro Tamsel Quindo']) {
+      const saved = { ...top10.newState(), w: [kept], l: 2, k: 1 };
+      expect(top10.say(saved, LIST('kai'), after, text, null), `${kept} ${text}`).toMatchObject({ l: 2, w: [kept], done: false, last: { kind: 'repeatWrong' } });
+    }
+    expect(top10.say({ ...top10.newState(), w: ['voro'], l: 2, k: 1 }, LIST('kai'), after, 'Ilo Tamsel', null)).toMatchObject({ l: 1 });
+  });
+
+  it('a Top 10 run saved with both his records keeps both points', () => {
+    const saved = { ...top10.newState(), f: ['voro', 'twin'], k: 2 };
+    expect(top10.say(saved, LIST('kai', 'twin', 'voro'), after, 'Tamsel Voro', null)).toMatchObject({ f: ['voro', 'twin'], l: 3, last: { kind: 'repeat' } });
+    const end = top10.say(saved, LIST('kai', 'twin', 'voro'), after, 'Kai Morrow', null);
+    expect(end).toMatchObject({ done: true, end: 'complete' });
+    expect(top10.completion(end)).toEqual({ score: 3, stat: 3 });
+  });
+
+  it('a Top 10 table ends a list that names him twice once everybody is named', () => {
+    const list = { ...LIST('kai', 'twin', 'voro'), id: 'a' };
+    const content = { pack: { lists: [list, list, list], seed: 0 }, directories: [after, after, after] } as unknown as Parameters<typeof startMatch>[1];
+    let s = tick(startMatch(2, content, 0), INTRO_MS);
+    // The engine's board has ten lines; this list has three.
+    s = { ...s, claimed: s.claimed.slice(0, 3) };
+    for (const text of ['Tamsel Voro', 'Kai Morrow']) {
+      expect(s.phase).toBe('turn');
+      s = applyCommand(s, content, s.turn, { type: 'answer', epoch: s.epoch, attempt: s.attempts, text }, INTRO_MS + 1).state;
+    }
+    expect(s).toMatchObject({ phase: 'listEnd', listEnd: 'complete' });
+    expect(s.found.reduce((sum, n) => sum + n, 0)).toBe(2);
+  });
+
+  it('Darts shows him as a way out once, and never when he is thrown', () => {
+    const { entries } = board(after, ['voro', 'twin', 'kai']);
+    expect(outs(after, entries, new Set(), 40)).toBe(2);
+    expect(finishes(after, entries, new Set(), 40, 3).map(({ eid }) => eid)).toEqual(['kai', 'twin']);
+    for (const thrown of ['voro', 'twin']) {
+      expect(outs(after, entries, new Set([thrown]), 40)).toBe(1);
+      expect(finishes(after, entries, new Set([thrown]), 40, 3)).toEqual([{ eid: 'kai', value: 40 }]);
+    }
+    expect(outs(before, entries, new Set(['voro']), 40)).toBe(2);
+  });
+
+  it('a misspelt name is read as him on a board that has both his records', () => {
+    const rows = [P('star', 'Quenvardo Briskolani', 'Briskolani', 60), P('same', 'Quenvardo Briskolani', 'Briskolani', 5), P('kai', 'Kai Morrow', 'Morrow', 40)];
+    const shared = sharedNames(rows, [['star', 'same']]);
+    const directory = buildDirectory('player', 'rel', shared.map((row) => ({ ...E(row), records: row.records })));
+    installFootballerNames(footballerNamesOf(buildUniverse('rel', shared)));
+    try {
+      const solo: Board = { ...board(directory, ['kai', 'same', 'star']), solo: true };
+      expect(dart(solo, 'Qenvrdo Brisklni')).toMatchObject({ verdict: 'score', eid: 'same' });
+      expect(dart(solo, 'Qenvrdo Brisklni', ['star'])).toMatchObject({ free: true });
+      expect(judge(directory, ['kai', 'same', 'star'], new Set(), 'Qenvrdo Brisklni')).toMatchObject({ kind: 'right' });
+      expect(judge(directory, ['kai', 'same', 'star'], new Set([2]), 'Qenvrdo Brisklni').kind).not.toBe('right');
+    } finally {
+      installFootballerNames(null);
+    }
+  });
+
+  it('Name Chain shows him once among the examples', () => {
+    const universe = buildUniverse('rel', sharedNames([...PLAYERS, P('vik', 'Vik Tamsel', 'Tamsel', 3)], GROUPS));
+    const shown = examplesOn(universe, new Set(), 'T', 4);
+    expect(shown.filter((name) => ['Voro Tamsel', 'Tamsel Voro'].includes(name))).toHaveLength(1);
+    expect(shown).toEqual(expect.arrayContaining(['Ilo Tamsel', 'Vik Tamsel']));
+  });
+
+  it('Pass Chain never links him to himself', () => {
+    const names = footballerNamesOf(buildUniverse('rel', sharedNames(PLAYERS, GROUPS)));
+    expect(samePassChainMan('voro', 'twin', names)).toBe(true);
+    expect(samePassChainMan('twin', 'voro', names)).toBe(true);
+    expect(samePassChainMan('voro', 'other', names)).toBe(false);
+    expect(samePassChainMan('voro', 'voro', null)).toBe(true);
+  });
+
+  it('a badly misspelt name is him, not nobody, when he stands in the release twice', () => {
+    const known = [P('star', 'Quenvardo Briskolani', 'Briskolani', 90), P('same', 'Quenvardo Briskolani', 'Briskolani', 90), P('kai', 'Kai Morrow', 'Morrow', 40)];
+    const read = (rows: UniversePlayer[], groups: string[][]) => buildUniverse('rel', sharedNames(rows, groups)).understood('Qenvrdo Brisklni');
+    expect(read([known[0], known[2]], [])).toEqual(['star']);
+    expect(read(known, [])).toEqual([]);
+    expect(read(known, [['star', 'same']])).toEqual(['same']);
   });
 });

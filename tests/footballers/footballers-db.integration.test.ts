@@ -69,10 +69,69 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       .rejects.toMatchObject({ constraint_name: 'chk_wordgame_players_aliases' });
   });
 
+  it('freezes who stands in it twice with the release, whatever becomes active later', async () => {
+    const [stub, his, late, apart, younger] = ['a1', 'a2', 'a3', 'a4', 'a5'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
+    const [one, two] = ['b1', 'b2'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
+    const link = (version: string, from: string, to: string) => db.sql`
+      INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id) VALUES (${version}, ${from}, ${to})`;
+    const activate = async (version: string) => {
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${version}`;
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version}`;
+    };
+    // A built version refuses to be deleted: the test takes its own away without the triggers.
+    const clear = () => db.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`DELETE FROM footballer_same_man WHERE version LIKE 'it-release-%'`;
+      await tx`DELETE FROM football_grid_judge_player_identities WHERE judge_version_id IN (${one}, ${two})`;
+      await tx`DELETE FROM football_grid_judge_versions WHERE id IN (${one}, ${two})`;
+      await tx`DELETE FROM football_players WHERE id IN (${stub}, ${his}, ${late}, ${apart}, ${younger})`;
+    });
+    await clear();
+    try {
+      for (const [id, born, wikidata] of [[stub, null, 'Q900000001'], [his, '1980-05-01', null], [late, null, null], [apart, '1950-01-01', null], [younger, '1990-01-01', null]] as const) {
+        await db.sql`INSERT INTO football_players (id, name, date_of_birth, wikidata_id, transfermarkt_id) VALUES (${id}, 'Tarin Orlen', ${born}, ${wikidata}, ${`it-${id}`})`;
+      }
+      await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${one}, 'it-one')`;
+      await link(one, stub, his);
+      await link(one, apart, younger);
+      await activate(one);
+      const load = async (id: string) => {
+        await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES (${id}, 'fingerprint-0001', ${MATCHER_VERSION}, 5)`;
+        for (const [pid, fame] of [[his, 60], [stub, 5], [late, 4], [apart, 3], ['wd:Q900000001', 2]] as const) {
+          await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) VALUES (${id}, ${pid}, 'Tarin Orlen', 'Orlen', ${fame}, '{}')`;
+        }
+      };
+      await load(RELEASE);
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${one}`;
+      await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${two}, 'it-two')`;
+      await link(two, late, his);
+      await activate(two);
+      const records = async (id: string) => { footballersService.forget(); return (await footballersService.universe(id)).player(his)!.records; };
+      // His Wikidata number is him too; men born years apart are two men.
+      expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
+      await load(OTHER);
+      expect(await records(OTHER)).toEqual([his, late]);
+      expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
+    } finally {
+      await clear();
+    }
+  });
+
+  it('a release is not loaded while who stands in it twice cannot be read', async () => {
+    await seed(RELEASE, MATCHER_VERSION, 1, ['Tarin Orlen']);
+    await db.sql`ALTER TABLE footballer_same_man RENAME TO footballer_same_man_away`;
+    try {
+      await expect(footballersService.universe(RELEASE)).rejects.toMatchObject({ code: '42P01' });
+    } finally {
+      await db.sql`ALTER TABLE footballer_same_man_away RENAME TO footballer_same_man`;
+    }
+    expect((await footballersService.universe(RELEASE)).size).toBe(1);
+  });
+
   it('no client role can read the tables', async () => {
     const grants = await db.sql<Array<{ grantee: string }>>`
       SELECT grantee FROM information_schema.role_table_grants
-      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
+      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players', 'footballer_same_man') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
     `;
     expect(grants).toEqual([]);
     const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE relname IN ('wordgame_releases', 'wordgame_players')`;

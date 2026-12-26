@@ -108,7 +108,7 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
   const text = content ? textIn(content.category, s.lc) : null;
   // Nothing is left to finish after a checkout; a run ended on 0 lives or darts shows what it missed.
   const ending = s.done && s.end !== 'checkout' && entries;
-  const finishCount = ending ? outs(entries, used, s.r) : null;
+  const finishCount = ending ? outs(content?.directory, entries, used, s.r) : null;
   return {
     day,
     category: content && text
@@ -117,13 +117,13 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
     remaining: s.r,
     darts: s.d.map(toPublic),
     maxDarts: D501.darts,
-    outs: !s.done && entries ? outs(entries, used, s.r) : null,
+    outs: !s.done && entries ? outs(content?.directory, entries, used, s.r) : null,
     last: s.last && { ...toPublic(s.last), n: s.k },
     done: s.done,
     end: s.end,
     score: completion(s)?.score ?? 0,
     finishes: ending && finishCount !== null
-      ? { count: finishCount, shown: extra.disclose ? finishes(entries, used, s.r, FINISHES).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value })) : null }
+      ? { count: finishCount, shown: extra.disclose ? finishes(content?.directory, entries, used, s.r, FINISHES).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value })) : null }
       : null,
     open: false,
     deadline: null,

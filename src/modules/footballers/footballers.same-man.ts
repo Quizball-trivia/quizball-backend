@@ -1,26 +1,15 @@
-import { logger } from '../../core/logger.js';
-import { sql, withStatementTimeout } from '../../db/index.js';
+import { sql } from '../../db/index.js';
 import type { UniversePlayer } from './footballers.universe.js';
 
 /**
- * Footballers the release holds twice, by the links Tic Tac Toe's answers keep between two records of one man. A release
- * id is a record's own id, or its Wikidata number for a footballer who had no record. The number written on a legend's
- * card is not checked, so it links nobody; nor does a link between men born years apart.
+ * Footballers a release, or a version of its Russian, Greek or Arabic names, holds under several ids. Written once with
+ * it (footballer_same_man), so every server joins the same records. A failed read is thrown: the load fails and is tried
+ * again, for a server that joined nobody would judge unlike the others until its restart.
  */
-export async function recordsOfOneMan(): Promise<string[][]> {
-  try {
-    const links = await withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ ids: string[] }>>`
-      SELECT array_remove(ARRAY[s.id::text, c.id::text, CASE WHEN s.transfermarkt_id LIKE 'legend:%' THEN NULL ELSE 'wd:' || s.wikidata_id END,
-                                CASE WHEN c.transfermarkt_id LIKE 'legend:%' THEN NULL ELSE 'wd:' || c.wikidata_id END], NULL) AS ids
-        FROM football_grid_judge_player_identities i JOIN football_grid_judge_versions v ON v.id = i.judge_version_id AND v.status = 'active'
-        JOIN football_players s ON s.id = i.stub_player_id JOIN football_players c ON c.id = i.canonical_player_id
-       WHERE s.date_of_birth IS NULL OR c.date_of_birth IS NULL
-          OR abs(extract(year FROM s.date_of_birth) - extract(year FROM c.date_of_birth)) <= 1`);
-    return joined(links.map((link) => link.ids));
-  } catch (error) {
-    logger.warn({ err: error }, 'Second records of footballers could not be read: each is judged by his own names');
-    return [];
-  }
+export async function recordsOfOneMan(kind: 'release' | 'ru' | 'el' | 'ar', version: string): Promise<string[][]> {
+  const links = await sql<Array<{ pid: string; same_as: string }>>`
+    SELECT pid, same_as FROM footballer_same_man WHERE kind = ${kind} AND version = ${version} ORDER BY pid, same_as`;
+  return joined(links.map((link) => [link.pid, link.same_as]));
 }
 
 /** Lists that share an id are one man's. */

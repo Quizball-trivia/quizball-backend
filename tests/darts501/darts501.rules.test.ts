@@ -153,9 +153,9 @@ describe('outs and finishes', () => {
   const entries = boardFor(category()).entries;
   it('counts footballers in the window not thrown yet', () => {
     // 50..60: Gian Holt 60, Yan Zorr 50.
-    expect(outs(entries, new Set(), 50)).toBe(2);
-    expect(outs(entries, new Set(['p3']), 50)).toBe(1);
-    expect(outs(entries, new Set(), 400)).toBeNull();
+    expect(outs(undefined, entries, new Set(), 50)).toBe(2);
+    expect(outs(undefined, entries, new Set(['p3']), 50)).toBe(1);
+    expect(outs(undefined, entries, new Set(), 400)).toBeNull();
   });
 });
 

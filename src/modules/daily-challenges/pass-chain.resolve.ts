@@ -21,6 +21,10 @@ export interface PassChainStep<Row> {
   weight?: (row: Row) => number;
 }
 
+/** Two rows are one footballer: he may be held under two ids. */
+export const samePassChainMan = (a: string, b: string, names: FootballerNames | null = currentFootballerNames()): boolean =>
+  a === b || (names?.player?.(a)?.records?.includes(b) ?? false);
+
 // Stored keys predate the folding of ø, ł, ı …: folded once per row, so both sides compare the same way.
 const keysOf = new WeakMap<PassChainNamed, string[]>();
 function keys(row: PassChainNamed): string[] {

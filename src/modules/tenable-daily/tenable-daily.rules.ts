@@ -1,7 +1,8 @@
+import { everyRecord } from '../footballers/footballers.universe.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
 import type { TenableList } from '../tenable/tenable.content.js';
-import { judge, type Directory, type Verdict } from '../tenable/tenable.identify.js';
+import { allNamed, judge, type Directory, type Verdict } from '../tenable/tenable.identify.js';
 import { isNameLocale, shownName, type NameLocale } from '../tenable/tenable.names.js';
 import { withTranslatedText } from '../tenable/tenable.text.js';
 
@@ -59,12 +60,12 @@ export function say(s: RunState, list: TenableList, directory: Directory, text: 
   const trimmed = text.trim().slice(0, 60);
   if (verdict.kind === 'right') {
     const f = [...s.f, verdict.eid];
-    const complete = f.length === eids.length;
+    const complete = allNamed(directory, eids, new Set([...found, verdict.slot]));
     return { ...s, f, k, done: complete, end: complete ? 'complete' : null, last: { kind: 'right', text: trimmed, eid: verdict.eid } };
   }
   if (verdict.kind === 'wrong') {
-    // The same wrong entity twice costs nothing: the player already paid for it.
-    if (s.w.includes(verdict.eid)) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
+    // The same wrong entity twice costs nothing: the player already paid for it, whichever of his records the run kept.
+    if (everyRecord(s.w, directory.entity).has(verdict.eid)) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
     const l = s.l - 1;
     return { ...s, w: [...s.w, verdict.eid], l, k, done: l <= 0, end: l <= 0 ? 'lives' : null, last: { kind: 'wrong', text: trimmed, eid: verdict.eid } };
   }

@@ -1,7 +1,7 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
-import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
+import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
@@ -807,7 +807,7 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME || isOwnName(directory, eid, text))) return null;
   let held = boardLists.get(board);
   if (held?.directory !== directory) {
-    const all = eids();
+    const all = eachOnce(eids(), directory.entity);
     boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
   }
   const read = readName(held.list, text, names);
@@ -926,22 +926,43 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
   if (picked || own.kind === 'right' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
-  const eidOf = (slot: ListedSlot): string => (typeof slot === 'string' ? slot : slot.eid);
+  const slots = eidsOf(list);
   if (TEAM_KINDS.has(directory.kind)) {
     const slot = partOfOpenSlot(directory, list, found, text);
-    return slot === null ? own : { kind: 'right', slot, eid: eidOf(list[slot]) };
+    return slot === null ? own : { kind: 'right', slot, eid: slots[slot] };
   }
   if (own.kind === 'repeat') return own;
-  const eid = readOnBoard(directory, list, () => list.map(eidOf), text);
-  const slot = eid === null ? -1 : list.findIndex((s) => eidOf(s) === eid);
-  return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: eid! } : own;
+  const eid = readOnBoard(directory, list, () => slots, text);
+  const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
+  return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: slots[slot] } : own;
+}
+
+const eidsOf = (list: readonly ListedSlot[]): string[] => list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
+
+/**
+ * Who an entity is on this list. Whoever a slot also stands for is that slot: shown, counted and repeated as the slot's
+ * own entity. So is a footballer's other record; a list that names both pays for one man once, so with either of them
+ * found every name of his is the found one.
+ */
+function slotReader(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>): (eid: string) => string {
+  const slots = eidsOf(list);
+  const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
+  return (eid) => {
+    const his = (directory.entity(eid)?.records ?? [eid]).map((record) => standsFor.get(record) ?? record);
+    const listed = his.filter((record) => slots.includes(record));
+    return listed.find((record) => found.has(slots.indexOf(record))) ?? listed[0] ?? his[0];
+  };
+}
+
+/** Nobody is left to name: every slot is found, or is a second record of a man who is. */
+export function allNamed(directory: Directory, slots: readonly string[], found: ReadonlySet<number>): boolean {
+  const named = everyRecord(slots.filter((_, i) => found.has(i)), directory.entity);
+  return slots.every((eid) => named.has(eid));
 }
 
 function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
-  const slots = list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
-  // Whoever a slot also stands for is that slot from here on: shown, counted and repeated as the slot's own entity.
-  const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
-  const own = (eid: string) => { const record = recordThat(directory, eid, (e) => slots.includes(standsFor.get(e) ?? e)); return standsFor.get(record) ?? record; };
+  const slots = eidsOf(list);
+  const own = slotReader(directory, list, found);
   const byPick = Boolean(picked && directory.entity(picked));
   const identity: Identity = byPick ? { kind: 'entity', eid: picked! } : directory.identify(text);
   if (identity.kind === 'ambiguous') {

@@ -350,7 +350,7 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
         unit: day.category.unit,
         asOf: day.category.asOf,
         top: [...day.category.entries].sort((a, b) => b.value - a.value || (a.eid < b.eid ? -1 : 1)).slice(0, REVIEW_TOP).map((e) => named(e.eid, e.value)),
-        finishes: REVIEW_FROM.map((from) => ({ from, players: finishes(entries, none, from, 3).map((f) => named(f.eid, f.value)) })),
+        finishes: REVIEW_FROM.map((from) => ({ from, players: finishes(day.directory, entries, none, from, 3).map((f) => named(f.eid, f.value)) })),
       };
     },
 

@@ -1,6 +1,6 @@
 import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
-import { everyRecord } from '../footballers/footballers.universe.js';
+import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
@@ -358,10 +358,11 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
   const names = currentFootballerNames();
   const man = board.directory.entity(eid);
   if (!man || !names?.rivals) return true;
-  if ([...names.firstNamed?.(text) ?? [], ...names.spelled?.(text) ?? []].some((pid) => pid !== eid)) return true;
-  if ([...firstNames(board.directory).get(normalizeName(text)) ?? []].some((other) => other !== eid)) return true;
+  const his = new Set(man.records ?? [eid]);
+  if ([...names.firstNamed?.(text) ?? [], ...names.spelled?.(text) ?? []].some((pid) => !his.has(pid))) return true;
+  if ([...firstNames(board.directory).get(normalizeName(text)) ?? []].some((other) => !his.has(other))) return true;
   const starts = board.directory.suggest(text);
-  if (starts.length >= SUGGEST_LIMIT || starts.some((s) => s.eid !== eid && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
+  if (starts.length >= SUGGEST_LIMIT || starts.some((s) => !his.has(s.eid) && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
   const key = compact(text);
   if (!isLatinText(text)) return false;
   const words = normalizeName(man.name).split(' ');
@@ -422,22 +423,27 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };
 }
 
-/** Footballers not thrown yet who would check out from `remaining`; null when no single dart can. */
-export function outs(entries: Entries, used: ReadonlySet<string>, remaining: number, pro = false): number | null {
-  const window = checkoutWindow(remaining);
-  if (!window) return null;
-  let n = 0;
-  for (const [eid, value] of entries) if (value >= window.low && value <= window.high && !used.has(eid) && !(pro && BOGEYS.has(value))) n += 1;
-  return n;
+/** Footballers of the category not thrown yet who would check out from `remaining`, each once. */
+function closers(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, window: { low: number; high: number }, pro: boolean): Array<{ eid: string; value: number }> {
+  const of = (eid: string) => directory?.entity(eid);
+  const gone = everyRecord(used, of);
+  const open = [...entries].filter(([eid, value]) => value >= window.low && value <= window.high && !gone.has(eid) && !(pro && BOGEYS.has(value)))
+    // Closest to a bullseye first (ties by id, so every replica shows the same ones).
+    .sort(([a, x], [b, y]) => x - y || (a < b ? -1 : a > b ? 1 : 0));
+  return eachOnce(open.map(([eid]) => eid), of).map((eid) => ({ eid, value: entries.get(eid)! }));
 }
 
-/** Up to `limit` of them, closest to a bullseye first (ties by id, so every replica shows the same ones). */
-export function finishes(entries: Entries, used: ReadonlySet<string>, remaining: number, limit: number, pro = false): Array<{ eid: string; value: number }> {
+/** How many of them there are; null when no single dart can check out. */
+export function outs(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, remaining: number, pro = false): number | null {
   const window = checkoutWindow(remaining);
-  if (!window) return [];
-  const out: Array<{ eid: string; value: number }> = [];
-  for (const [eid, value] of entries) if (value >= window.low && value <= window.high && !used.has(eid) && !(pro && BOGEYS.has(value))) out.push({ eid, value });
-  return out.sort((a, b) => a.value - b.value || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0)).slice(0, limit);
+  if (!window) return null;
+  return closers(directory, entries, used, window, pro).length;
+}
+
+/** Up to `limit` of them. */
+export function finishes(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, remaining: number, limit: number, pro = false): Array<{ eid: string; value: number }> {
+  const window = checkoutWindow(remaining);
+  return window ? closers(directory, entries, used, window, pro).slice(0, limit) : [];
 }
 
 /**

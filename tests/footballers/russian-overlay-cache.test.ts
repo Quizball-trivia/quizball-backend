@@ -15,6 +15,10 @@ db.sql.mockImplementation(async (strings: TemplateStringsArray, ...values: unkno
     if (db.failNext.delete(version)) throw new Error('CONNECTION_CLOSED');
     return [{ players: 1 }];
   }
+  if (text.includes('FROM footballer_same_man')) {
+    if (db.failNext.delete('same man')) throw new Error('CONNECTION_CLOSED');
+    return [];
+  }
   return [{ pid: `p-${version}`, name_ru: 'Лионель Месси', game_name_ru: 'Месси', fame: 90 }];
 });
 const loadsOf = (version: string) => db.sql.mock.calls.filter((c) => (c[0] as TemplateStringsArray).join('?').includes('FROM wordgame_ru_versions') && c[1] === version).length;
@@ -36,6 +40,14 @@ describe('word game Russian names: the per-process cache', () => {
     expect(heldRussianIndex('a')).toBeDefined();
     await russianIndex('b');
     expect(loadsOf('b')).toBe(2);
+  });
+
+  it('is not loaded without knowing who stands in it twice: the next caller loads it again', async () => {
+    db.failNext.add('same man');
+    await expect(russianIndex('a')).rejects.toThrow('CONNECTION_CLOSED');
+    expect(heldRussianIndex('a')).toBeUndefined();
+    await russianIndex('a');
+    expect(loadsOf('a')).toBe(2);
   });
 
   it('a load in flight is shared, even after other versions loaded meanwhile', async () => {

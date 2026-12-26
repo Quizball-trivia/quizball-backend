@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { SLOTS, tenableListSchema, type TenableList, type TenableLocale } from '../../../tenable/tenable.content.js';
 import { formatFigure } from '../../../tenable/tenable.figures.js';
-import { judge, type Directory } from '../../../tenable/tenable.identify.js';
+import { allNamed, judge, type Directory } from '../../../tenable/tenable.identify.js';
 import { shownName } from '../../../tenable/tenable.names.js';
 import { textIn } from '../../../tenable/tenable.text.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatBadgeFacts, RoomSeatChange } from '../../room.engine.js';
@@ -187,8 +187,8 @@ function endList(s: TenableState, reason: 'complete' | 'out', now: number): Tena
 }
 
 /** After a turn that moved the game on (right, wrong, timeout, the seat on turn left): the next turn or the list's end. */
-function afterMove(s: TenableState, from: number, now: number): TenableState {
-  if (s.claimed.every((by) => by !== null)) return endList(s, 'complete', now);
+function afterMove(s: TenableState, from: number, now: number, complete = s.claimed.every((by) => by !== null)): TenableState {
+  if (complete) return endList(s, 'complete', now);
   const next = nextSeat(s, from);
   if (next === null) return endList(s, 'out', now);
   return { ...s, turn: next, epoch: s.epoch + 1, attempts: 0, deadline: now + TURN_MS };
@@ -250,7 +250,8 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
   if (!text) return { state: s, error: 'invalid' };
   const list = content.pack.lists[s.list];
   const taken = new Set(s.claimed.flatMap((by, i) => (by === null ? [] : [i])));
-  const verdict = judge(directoryOf(content, s.list), list.slots, taken, text, command.pick ?? null);
+  const directory = directoryOf(content, s.list);
+  const verdict = judge(directory, list.slots, taken, text, command.pick ?? null);
   const feedback: Feedback = {
     epoch: s.epoch, attempt: command.attempt, seat, kind: verdict.kind, text,
     eid: verdict.kind === 'right' || verdict.kind === 'wrong' || verdict.kind === 'repeat' ? verdict.eid : null,
@@ -260,7 +261,7 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
   if (verdict.kind === 'repeat' || verdict.kind === 'ambiguous' || verdict.kind === 'unknown') return { state: { ...s, attempts: s.attempts + 1, last: feedback } };
   if (verdict.kind === 'right') {
     const claimed = s.claimed.map((by, i) => (i === verdict.slot ? seat : by));
-    const next = afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now);
+    const next = afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now, allNamed(directory, list.slots.map((slot) => slot.eid), new Set([...taken, verdict.slot])));
     // Only a right answer completes a list; every slot taken by this seat is a Perfect Ten.
     const perfect = s.perfectLists && claimed.every((by) => by === seat);
     return { state: perfect ? { ...next, perfectLists: [...s.perfectLists!, { seat, list: list.id }] } : next };

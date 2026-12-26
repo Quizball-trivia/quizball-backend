@@ -132,7 +132,14 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(twice, own('European Cup: 1988–89, 1989–90', first, second))).toBe(true);
       expect(proves(twice, own('European Cup: 1988–89, 1989–90', first))).toBe(false);
       const abroad = clue('wildcard', 'League champion in multiple countries', 'wildcard:titles-multiple-countries');
-      expect(proves(abroad, own('Serie A: 1988–89\nVesper\nEredivisie: 1989–90', first, second))).toBe(true);
+      const dutch = 'Vesper | 1989–90 | Eredivisie | League 30 | Total 30';
+      expect(proves(abroad, own('Serie A: 1988–89\nVesper\nEredivisie: 1989–90', first, dutch))).toBe(true);
+      expect(proves(abroad, own('Serie A: 1988–89\nVesper\nEredivisie: 1989–90', first, second))).toBe(false);
+      // One country under two names.
+      expect(proves(abroad, own('Scottish Premier League: 1988–89\nScottish Premiership: 1989–90', first.replace('Serie A', 'Scottish Premier League'), second.replace('Serie A', 'Scottish Premiership')))).toBe(false);
+      // A league of the same name elsewhere.
+      expect(proves(clue('trophy_award', 'La Liga winner'), own('Primera División: 1988–89', first.replace('Serie A', 'Vesperian Primera División')))).toBe(false);
+      expect(proves(clue('trophy_award', 'La Liga winner'), own('Primera División: 1988–89', first.replace('Serie A', 'La Liga')))).toBe(true);
       expect(proves(abroad, own('Serie A: 1988–89, 1989–90\nQuill Shield: 1989', first, second))).toBe(false);
       expect(proves(cup, man(null))).toBe(false);
     });

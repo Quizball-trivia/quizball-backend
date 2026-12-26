@@ -145,26 +145,29 @@ const ALSO: ReadonlyArray<[now: string, also: string[]]> = [
 /** The column of the table that counts his games in a title's competition. */
 const COLUMN = { league: /^(?!.*\bcup\b).*(?:league|ligue|liga|serie|division)\b/i, europe: /^(?:continental|europe|champions league|uefa|european cup)/i, cup: /^(?!league|efl|super).*(?:cup|pokal|coppa|copa|coupe|beker)/i };
 const EUROPE = ['champions league', 'europa league'];
-/** League titles by country; a league missing here leaves the clue to the web. */
-const LEAGUES = [...BIG_FIVE, 'primeira liga', 'eredivisie', 'super lig', 'scottish premier league', 'scottish premiership', 'belgian pro league', 'belgian first division a', 'austrian bundesliga', 'swiss super league',
-  'russian premier league', 'ukrainian premier league', 'super league greece', 'saudi pro league', 'mls cup', 'liga mx', 'campeonato brasileiro serie a', 'argentine primera division'];
+const namesOf = (title: string): string[] => [title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])];
+/** Each country's league under its names; one missing here leaves the clue to the web. */
+const LEAGUES: ReadonlyArray<readonly string[]> = [...BIG_FIVE.map(namesOf), ['primeira liga'], ['eredivisie'], ['super lig'], ['scottish premier league', 'scottish premiership'], ['belgian pro league', 'belgian first division a'],
+  ['austrian bundesliga'], ['swiss super league'], ['russian premier league'], ['ukrainian premier league'], ['super league greece'], ['saudi pro league'], ['mls cup'], ['liga mx'], ['campeonato brasileiro serie a'], ['argentine primera division']];
 
 /** Pure: the seasons in which he won this title and has games in its competition: "Lumen Cup (2): 2010–11, 2012–13". */
-function seasonsWon({ honours, seasons }: PageEvidence, title: string): number {
-  const names = [title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])];
+function seasonsWon({ honours, seasons }: PageEvidence, names: readonly string[]): number {
   // The line is the title and a year: not "Lumen Cup runner-up", "Lumen Cup Winners' Cup", "Vesperian Lumen Cup" or, without brackets, "Lumen Cup 2".
   const won = new RegExp(`^(?:uefa )?(?:${names.join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
   const years = (honours ?? '').split('\n').filter((line) => won.test(fold(line.replace(/\(x?\d{1,2}x?\)/g, ' '))))
     .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?:[–−-](\d{4}|\d{2}))?\b/g)].map(([, start, end]) => [Number(start), end ? Number(start) + 1 : null] as const));
-  const column = COLUMN[EUROPE.includes(title) ? 'europe' : LEAGUES.includes(title) ? 'league' : 'cup'];
-  const played = seasonsPlayed(seasons).filter(({ counted }) => counted.some((cell) => / [1-9]\d*$/.test(cell) && !DIVISION.test(cell) && column.test(cell)));
+  const league = LEAGUES.some((known) => known.includes(names[0]!));
+  const column = COLUMN[EUROPE.includes(names[0]!) ? 'europe' : league ? 'league' : 'cup'];
+  // A club abroad can have a league of the same name: the table names the division he played in.
+  const played = seasonsPlayed(seasons).filter(({ counted }) => counted.some((cell) => / [1-9]\d*$/.test(cell) && !DIVISION.test(cell) && column.test(cell))
+    && (!league || counted.some((cell) => names.some((name) => name.endsWith(fold(cell)) && fold(cell).length > 5))));
   return new Set(years.filter(([start, end]) => played.some(({ from, to }) => (end ? from === start && to === end : from === start || to === start))).map(([start, end]) => end ?? start)).size;
 }
 /** The honours and the table show the title the clue asks for. */
 function titleProven(own: PageEvidence, clue: PageClue): boolean {
   if (/titles-multiple-countries$/.test(clue.key)) return LEAGUES.filter((league) => seasonsWon(own, league) > 0).length >= 2;
-  if (clue.family === 'trophy_award') return seasonsWon(own, fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, '')) > 0;
-  return seasonsWon(own, 'champions league') >= (/champions-league-2plus$/.test(clue.key) ? 2 : 1);
+  if (clue.family === 'trophy_award') return seasonsWon(own, namesOf(fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, ''))) > 0;
+  return seasonsWon(own, namesOf('champions league')) >= (/champions-league-2plus$/.test(clue.key) ? 2 : 1);
 }
 
 /** Where a foreigner who stays long enough often takes the passport. */

@@ -1,15 +1,21 @@
 import { sql } from '../../db/index.js';
 import type { UniversePlayer } from './footballers.universe.js';
 
+/** The list of links this code judges by. Raised together with a migration that freezes the next one, never by itself. */
+export const SAME_MAN_VERSION = 1;
+
 /**
- * Footballers a release, a version of its Russian, Greek or Arabic names, or Pass Chain's pool holds under several ids.
- * Written once with it (footballer_same_man), so every server joins the same records. A failed read is thrown: the load fails and is tried
- * again, for a server that joined nobody would judge unlike the others until its restart.
+ * Footballers the name games hold under several ids: one frozen list (footballer_same_man) for every release, every
+ * alphabet and Pass Chain, so who a name means and who was played already never disagree. A failed read, or a list that is
+ * not there, is thrown: the load fails and is tried again, for a server that joined nobody would judge unlike the others
+ * until its restart.
  */
-export async function recordsOfOneMan(kind: 'release' | 'ru' | 'el' | 'ar' | 'pass_chain', version: string): Promise<string[][]> {
-  const links = await sql<Array<{ pid: string; same_as: string }>>`
-    SELECT pid, same_as FROM footballer_same_man WHERE kind = ${kind} AND version = ${version} ORDER BY pid, same_as`;
-  return joined(links.map((link) => [link.pid, link.same_as]));
+export async function recordsOfOneMan(): Promise<string[][]> {
+  const links = await sql<Array<{ pid: string | null; same_as: string | null }>>`
+    SELECT s.pid, s.same_as FROM footballer_same_man_maps m LEFT JOIN footballer_same_man s ON s.version = m.version
+     WHERE m.version = ${SAME_MAN_VERSION} ORDER BY s.pid, s.same_as`;
+  if (links.length === 0) throw new Error('footballer_same_man_missing');
+  return joined(links.flatMap(({ pid, same_as: sameAs }) => (pid && sameAs ? [[pid, sameAs]] : [])));
 }
 
 /** Lists that share an id are one man's. */

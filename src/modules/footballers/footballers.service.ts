@@ -21,7 +21,7 @@ async function load(releaseId: string): Promise<Universe> {
   if (release.matcher_version !== MATCHER_VERSION) throw new FootballersError('wordgame_release_matcher');
   const players = await footballersRepo.players(releaseId);
   if (players.length !== release.players) throw new FootballersError('wordgame_release_incomplete');
-  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan('release', releaseId)), 'latin');
+  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan()), 'latin');
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
 }

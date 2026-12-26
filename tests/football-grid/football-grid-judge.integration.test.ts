@@ -847,6 +847,55 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     expect((await decadesOf((await extend('corrected', await labelOf(laterId), true))!))[0]).toEqual(['1990']);
   });
 
+  it('takes a wrong fact off a man in the build that folds his second record, whichever of the two holds it', async (context) => {
+    if (!ready(context)) return;
+    const dir = mkdtempSync(join(tmpdir(), 'grid-judge-fold-retract-'));
+    const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
+    const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
+    const stamp = Date.now();
+    const labels = new Map<string, string>();
+    const extend = async (label: string, from: string, allowRetract = true) => {
+      const id = (await m.builder.extend(db, { label: `it-fold-retract-${label}-${stamp}`, extend: from, facts: dir, approvedLinks: join(dir, 'approved.jsonl'), compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract }))!;
+      labels.set(id, `it-fold-retract-${label}-${stamp}`);
+      return id;
+    };
+    const player = (name: string) => ({ player_id: randomUUID(), name_en: name, name_ka: 'ორლ ბრენი', name_ru: 'Орл Брен', name_el: 'Ορλ Μπρεν', name_ar: 'أورل برين' });
+    const fact = (man: { player_id: string }, key: string, more: object = {}) => ({ player_id: man.player_id, criterion_key: key, family: key.includes(':club:') ? 'club' : 'country', ...more });
+    // The wrong country stands on the second record, on both, and on the first.
+    const men = [player('Orl Brenn'), player('Tiv Sorn'), player('Hask Udell')];
+    const seconds = [player('Brenn Orl'), player('Sorn Tiv'), player('Udell Hask')];
+    put('approved.jsonl', []);
+    put('players.jsonl', [...men, ...seconds]);
+    put('facts.jsonl', [...[...men, ...seconds].map((man) => fact(man, COL_KEYS[0])), ...[seconds[0], men[1], seconds[1], men[2]].map((man) => fact(man, ROW_KEYS[0]))]);
+    const firstId = await extend('first', base.label, false);
+    const links = men.map((man, i) => ({ stub_player_id: seconds[i].player_id, identified_player_id: man.player_id, proof: 'read' }));
+    put('players.jsonl', []);
+    put('identity.jsonl', links);
+    put('approved.jsonl', links);
+    const wrong = [...men.slice(0, 2), seconds[2]].map((man) => fact(man, ROW_KEYS[0], { op: 'retract' }));
+    put('facts.jsonl', wrong);
+    const foldedId = await extend('folded', labels.get(firstId)!);
+    const held = async (version: string) => (await db<{ id: string; key: string }[]>`
+      SELECT DISTINCT cp.football_player_id::text AS id, c.criterion_key AS key
+        FROM football_grid_criterion_players cp
+        JOIN football_grid_criterion_bindings b ON b.judge_version_id = cp.judge_version_id AND b.definition_id = cp.definition_id AND b.status = 'bound'
+        JOIN football_grid_criteria c ON c.id = b.criterion_id
+       WHERE cp.judge_version_id = ${version} AND c.criterion_key IN (${ROW_KEYS[0]}, ${COL_KEYS[0]}) AND cp.football_player_id = ANY(${men.map((man) => man.player_id)}::uuid[])`)
+      .map((row) => `${men.findIndex((man) => man.player_id === row.id)}|${row.key}`).sort();
+    const right = men.map((_, i) => `${i}|${COL_KEYS[0]}`);
+    expect(await held(foldedId)).toEqual(right);
+    const [{ source }] = await db<{ source: { takenBack: string[] } }[]>`SELECT source FROM football_grid_judge_versions WHERE id = ${foldedId}`;
+    expect(source.takenBack).toEqual(expect.arrayContaining(men.map((man) => `${ROW_KEYS[0]}|${man.player_id}`)));
+
+    // The next night does not bring it back, and what nobody holds is still refused.
+    put('identity.jsonl', []);
+    put('facts.jsonl', [fact(seconds[0], ROW_KEYS[0]), fact(men[1], COL_KEYS[1])]);
+    const laterId = await extend('later', labels.get(foldedId)!, false);
+    expect(await held(laterId)).toEqual(right);
+    put('facts.jsonl', wrong.slice(0, 1));
+    await expect(extend('nothing', labels.get(laterId)!)).rejects.toThrow(/nothing to retract/);
+  });
+
   it('adds a footballer who was never on the list: in every language, under the record he already has', async (context) => {
     if (!ready(context)) return;
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-join-'));

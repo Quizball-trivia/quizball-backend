@@ -76,8 +76,8 @@ export function pickStart(universe: Universe, played: ReadonlySet<string>, bucke
     if (count === undefined) { count = unusedOn(universe, letter, used); open.set(letter, count); }
     return count;
   };
-  // A name that can answer its own last letter must not count itself as its continuation.
-  const options = (pid: string) => openOn(universe.last(pid)) - (universe.starts(pid).includes(universe.last(pid)) ? 1 : 0);
+  // A name that can answer its own last letter, under any record of the man, must not count itself as its continuation.
+  const options = (pid: string) => openOn(universe.last(pid)) - ((universe.player(pid)?.records ?? [pid]).some((id) => universe.starts(id).includes(universe.last(pid))) ? 1 : 0);
   // The caller's half first, however little is left of it: the other half is the last resort.
   const tiers: Array<[StartBucket | null, number, number]> = [[bucket, START_MIN_FAME, MIN_OPTIONS], [bucket, 0, MIN_OPTIONS], [bucket, 0, 1], [null, 0, 1]];
   for (const [from, minFame, minOptions] of tiers) {

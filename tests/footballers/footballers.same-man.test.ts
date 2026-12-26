@@ -6,7 +6,7 @@ import { buildUniverse, eachOnce, type UniversePlayer } from '../../src/modules/
 import { nameList, nearestKnown, readName } from '../../src/modules/name-reader/name-reader.js';
 import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { othersOf } from '../../src/modules/shared-player-daily/shared-player-daily.rules.js';
-import { examplesOn, judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+import { examplesOn, judge as nameChain, letterExhausted, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import { applyCommand, INTRO_MS, startMatch, tick } from '../../src/modules/room/games/tenable/tenable.engine.js';
 import * as top10 from '../../src/modules/tenable-daily/tenable-daily.rules.js';
 import type { TenableList } from '../../src/modules/tenable/tenable.content.js';
@@ -247,6 +247,16 @@ describe('a footballer held twice in the games that read names', () => {
     } finally {
       installFootballerNames(null);
     }
+  });
+
+  it('Name Chain never opens with a name only his own other record could answer', () => {
+    const twice = [P('lone', 'Dag Ulmex', 'Ulmex', 60), P('lone-2', 'Xaro Ulmek', 'Ulmek', 5)];
+    const free = P('free', 'Bo Tamun', 'Tamun', 50);
+    const universe = (groups: string[][]) => buildUniverse('rel', sharedNames([...twice, free, P('next', 'Nilo', 'Nilo', 1)], groups));
+    const starts = (groups: string[][]) => new Set([0, 0.3, 0.6, 0.99].map((random) => pickStart(universe(groups), new Set(), startBucket('lone'), random)));
+    expect(starts([])).toContain('lone');
+    expect(starts([['lone', 'lone-2']])).not.toContain('lone');
+    expect(letterExhausted(universe([['lone', 'lone-2']]), new Set(['lone']), 'X')).toBe(true);
   });
 
   it('Name Chain shows him once among the examples', () => {

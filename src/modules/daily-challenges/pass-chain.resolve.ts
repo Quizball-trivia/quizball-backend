@@ -91,14 +91,9 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   step: PassChainStep<Row> = {},
   names: FootballerNames | null = currentFootballerNames(),
 ): PassChainRead<Row> {
-  const { records, links } = step;
-  const his = names && records ? withRecords(names, records) : names;
+  const his = names && step.records ? withRecords(names, step.records) : names;
   const own = resolveByOwnRules(players, text, step, his);
-  const read = own.row || !his ? own : fitsStep(players, text, step, his) ?? own;
-  const { row } = read;
-  if (!row || !records || !links || links(row)) return read;
-  const other = records(row.id).length > 1 ? players.find((one) => records(row.id).includes(one.id) && links(one)) : undefined;
-  return other ? { row: other, why: null } : read;
+  return own.row || !his ? own : fitsStep(players, text, step, his) ?? own;
 }
 
 const views = new WeakMap<NonNullable<PassChainStep<never>['records']>, { names: FootballerNames; view: FootballerNames }>();

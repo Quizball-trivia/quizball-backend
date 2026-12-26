@@ -116,7 +116,7 @@ export const tenableDirectories = {
         asked.catch(() => { if (aliasPins.get(key) === asked) aliasPins.delete(key); });
       }
       // A footballer the release holds twice goes by the names of both records, in every script.
-      const twice = kind === 'player' ? await recordsOfOneMan('release', releaseId) : [];
+      const twice = kind === 'player' ? await recordsOfOneMan() : [];
       const shared = (held: TenableEntity[]) => withSharedNames(held, twice, (row) => row.eid, (row) => [row.name, row.known]);
       const entities = shared(await withAliases(sql, kind, own, await pins));
       // Managers were footballers: another footballer's own name is not a misspelt manager.

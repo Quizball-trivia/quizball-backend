@@ -35,7 +35,7 @@ async function load(version: string): Promise<ScopableIndex> {
   if (!meta) throw new Error('wordgame_el_version_missing');
   const rows = await loadRows(version);
   if (rows.length !== meta.players) throw new Error('wordgame_el_version_incomplete');
-  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan('el', version)), 'greek');
+  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan()), 'greek');
   logger.info({ version, players: rows.length, ms: Date.now() - started }, 'Word game Greek names loaded');
   return index;
 }

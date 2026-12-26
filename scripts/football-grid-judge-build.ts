@@ -985,7 +985,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   for (const entry of removedNames) takenBackNames.add(entry);
   for (const entry of lastWords) if (!given.includes(entry)) takenBackNames.add(entry);
   // A wrong fact is taken off the copy of the base; the base and the games pinned to it stay as they were.
-  const retracts = await retractions(sql, base.id, facts.filter((fact) => fact.op === 'retract').map((fact) => ({ ...fact, player_id: canonical(fact.player_id) })));
+  const retracts = await retractions(sql, base.id, facts.filter((fact) => fact.op === 'retract').map((fact) => ({ ...fact, player_id: canonical(fact.player_id) })), folds);
   facts = facts.filter((fact) => fact.op !== 'retract');
   const entry = (row: { criterion_key: string; player_id: string }) => `${row.criterion_key}|${canonical(row.player_id)}`;
   const decades = await oneDecadeEach(sql, base.id, folds, facts, retracts);
@@ -993,7 +993,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (wrongDecade.length > 0 && args.allowRetract) throw new Error(`${factId(wrongDecade[0])}: he holds another decade of birth; take that one off in the same file`);
   if (wrongDecade.length > 0) console.log(`Another decade of birth than the one he has, left out: ${wrongDecade.length} facts`);
   facts = facts.filter((fact) => !wrongDecade.includes(fact));
-  const seconds = await secondRecords(sql, base.id, folds, canonical, decades, base.source.takenBack ?? [], takenBackNames);
+  const seconds = await secondRecords(sql, base.id, folds, canonical, decades, [...new Set([...(base.source.takenBack ?? []), ...retracts.map(entry)])], takenBackNames);
   const takenBack = new Set(seconds.takenBack);
   if (!args.allowRetract) {
     // Only a person puts back what a person took away.
@@ -1006,7 +1006,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (unplaced.length > 0) throw new Error(`${unplaced[0].player_id}: a new footballer without a fact`);
   for (const fact of facts) takenBack.delete(entry(fact));
   for (const row of retracts) takenBack.add(entry(row));
-  for (const fact of facts) if (retracts.some((row) => row.criterion_key === fact.criterion_key && row.player_id === canonical(fact.player_id))) throw new Error(`${factId(fact)} is both added and retracted`);
+  for (const fact of facts) if (retracts.some((row) => row.criterion_key === fact.criterion_key && canonical(row.player_id) === canonical(fact.player_id))) throw new Error(`${factId(fact)} is both added and retracted`);
   for (const fact of facts) {
     if ((fact.family === 'trophy_award' || fact.criterion_key.startsWith('trophy:')) && !trophyFactMeetsAppearanceRule({ ...fact, family: 'trophy_award' }, new Set(args.appearanceOrigins ?? []))) throw new Error(`${factId(fact)}: a trophy fact needs evidence of an appearance in the winning campaign`);
     const teammateOf = fact.criterion_key.startsWith('teammate:') ? fact.criterion_key.slice('teammate:'.length) : null;
@@ -1092,14 +1092,16 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   }
   log(`Facts: ${facts.length} read, ${added} memberships added`);
   if (folds.size > 0) await foldInto(sql, version.id, base.id, folds, seconds, log);
+  // What a second record held alone was never copied (foldInto).
+  const own = retracts.filter((row) => !folds.has(row.player_id));
   if (retracts.length > 0) {
     const { count } = await sql`
       DELETE FROM football_grid_criterion_players cp
-       USING unnest(${retracts.map((row) => row.definition_id)}::uuid[], ${retracts.map((row) => row.player_id)}::uuid[]) AS r(definition_id, player_id)
+       USING unnest(${own.map((row) => row.definition_id)}::uuid[], ${own.map((row) => row.player_id)}::uuid[]) AS r(definition_id, player_id)
        WHERE cp.judge_version_id = ${version.id} AND cp.definition_id = r.definition_id AND cp.football_player_id = r.player_id`;
-    if (count !== retracts.length) throw new Error(`${retracts.length} memberships to retract, ${count} removed`);
-    log(`Wrong facts: ${count} memberships retracted`);
-    log(`Well-known answers replaced: ${await replaceHints(sql, version.id, retracts)}`);
+    if (count !== own.length) throw new Error(`${own.length} memberships to retract, ${count} removed`);
+    log(`Wrong facts: ${retracts.length} memberships retracted`);
+    log(`Well-known answers replaced: ${await replaceHints(sql, version.id, own)}`);
   }
   if (wrongNames.length > 0) {
     await sql`
@@ -1486,16 +1488,18 @@ async function keepTakenBack(sql: postgres.Sql, versionId: string, canonicalOf: 
   return stillHeld(sql, [...known, ...own], versionId);
 }
 
-/** The base's memberships that wrong facts stand for, under every definition their key is bound to. Each must be there. */
-export async function retractions(sql: postgres.Sql, baseId: string, facts: FactRecord[]): Promise<Array<{ criterion_key: string; definition_id: string; player_id: string }>> {
-  if (facts.length === 0) return [];
+/** The base's memberships that wrong facts stand for, under every definition their key is bound to. Each must be there,
+ *  under him or under a second record that goes into him in the same build. */
+export async function retractions(sql: postgres.Sql, baseId: string, named: FactRecord[], folds: ReadonlyMap<string, string> = new Map()): Promise<Array<{ criterion_key: string; definition_id: string; player_id: string }>> {
+  if (named.length === 0) return [];
+  const facts = named.flatMap((fact) => [fact, ...[...folds].flatMap(([stub, real]) => (real === fact.player_id ? [{ ...fact, player_id: stub }] : []))]);
   const rows = await sql<Array<{ criterion_key: string; definition_id: string; player_id: string }>>`
     SELECT DISTINCT c.criterion_key, cp.definition_id::text, cp.football_player_id::text AS player_id
       FROM unnest(${facts.map((fact) => fact.criterion_key)}::text[], ${facts.map((fact) => fact.player_id)}::uuid[]) AS r(criterion_key, player_id)
       JOIN football_grid_criteria c ON c.criterion_key = r.criterion_key
       JOIN football_grid_criterion_bindings b ON b.criterion_id = c.id AND b.judge_version_id = ${baseId} AND b.status = 'bound'
       JOIN football_grid_criterion_players cp ON cp.judge_version_id = ${baseId} AND cp.definition_id = b.definition_id AND cp.football_player_id = r.player_id`;
-  const missing = facts.find((fact) => !rows.some((row) => row.criterion_key === fact.criterion_key && row.player_id === fact.player_id));
+  const missing = named.find((fact) => !rows.some((row) => row.criterion_key === fact.criterion_key && (folds.get(row.player_id) ?? row.player_id) === fact.player_id));
   if (missing) throw new Error(`${factId(missing)}: nothing to retract, the footballer does not hold it`);
   return rows;
 }

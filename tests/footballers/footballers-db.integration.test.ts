@@ -14,6 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 
 const { footballersService } = await import('../../src/modules/footballers/footballers.service.js');
 const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
+const { joined } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { activeSpellings } = await import('../../src/modules/footballers/footballers.spellings.js');
 
 // Invented footballers only: the repository is public.
@@ -36,7 +37,6 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
   beforeEach(async () => {
     footballersService.forget();
     await db.sql`DELETE FROM wordgame_releases WHERE id LIKE 'it-release-%'`;
-    await db.sql`DELETE FROM footballer_same_man_maps WHERE version LIKE 'it-release-%'`;
   });
 
   it('loads exactly the release asked for, once per process', async () => {
@@ -70,7 +70,7 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       .rejects.toMatchObject({ constraint_name: 'chk_wordgame_players_aliases' });
   });
 
-  it('freezes who stands in it twice with the release, whatever becomes active later', async () => {
+  it('freezes who is held twice once per version, whatever becomes active later', async () => {
     const [stub, his, late, apart, younger] = ['a1', 'a2', 'a3', 'a4', 'a5'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
     const [one, two] = ['b1', 'b2'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
     const link = (version: string, from: string, to: string) => db.sql`
@@ -82,8 +82,8 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
     // A built version refuses to be deleted: the test takes its own away without the triggers.
     const clear = () => db.sql.begin(async (tx) => {
       await tx`SET LOCAL session_replication_role = replica`;
-      await tx`DELETE FROM footballer_same_man WHERE version LIKE 'it-release-%'`;
-      await tx`DELETE FROM footballer_same_man_maps WHERE version LIKE 'it-release-%'`;
+      await tx`DELETE FROM footballer_same_man WHERE version >= 900`;
+      await tx`DELETE FROM footballer_same_man_maps WHERE version >= 900`;
       await tx`DELETE FROM football_grid_judge_player_identities WHERE judge_version_id IN (${one}, ${two})`;
       await tx`DELETE FROM football_grid_judge_versions WHERE id IN (${one}, ${two})`;
       await tx`DELETE FROM football_players WHERE id IN (${stub}, ${his}, ${late}, ${apart}, ${younger})`;
@@ -97,13 +97,14 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       await link(one, stub, his);
       await link(one, apart, younger);
       await activate(one);
-      const load = async (id: string) => {
-        await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES (${id}, 'fingerprint-0001', ${MATCHER_VERSION}, 5)`;
-        for (const [pid, fame] of [[his, 60], [stub, 5], [late, 4], [apart, 3], ['wd:Q900000001', 2]] as const) {
-          await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) VALUES (${id}, ${pid}, 'Tarin Orlen', 'Orlen', ${fame}, '{}')`;
-        }
+      const mapOf = async (version: number) => {
+        await db.sql`SELECT freeze_footballer_same_man(${version})`;
+        const rows = await db.sql<Array<{ pid: string; same_as: string }>>`SELECT pid, same_as FROM footballer_same_man WHERE version = ${version} ORDER BY pid, same_as`;
+        return joined(rows.map((row) => [row.pid, row.same_as])).map((ids) => ids.sort());
       };
-      await load(RELEASE);
+      // His Wikidata number is him too; men born years apart are two men.
+      const first = [[stub, his, 'wd:Q900000001']];
+      expect(await mapOf(900)).toEqual(first);
       await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${one}`;
       await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${two}, 'it-two')`;
       await link(two, late, his);
@@ -111,15 +112,8 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       await link(two, apart, stub);
       await link(two, younger, stub);
       await activate(two);
-      const records = async (id: string) => { footballersService.forget(); return (await footballersService.universe(id)).player(his)!.records; };
-      // Frozen once, also when it joined nobody.
-      await db.sql`SELECT freeze_footballer_same_man('release', ${RELEASE})`;
-      // His Wikidata number is him too; men born years apart are two men.
-      expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
-      await load(OTHER);
-      expect(await records(OTHER)).toEqual([his, late]);
-      expect((await footballersService.universe(OTHER)).player(apart)!.records).toBeUndefined();
-      expect(await records(RELEASE)).toEqual([his, stub, 'wd:Q900000001']);
+      expect(await mapOf(900)).toEqual(first);
+      expect(await mapOf(901)).toEqual([[his, late]]);
     } finally {
       await clear();
     }

@@ -76,8 +76,17 @@ describe('a footballer the pool holds twice', () => {
     rows.players = [...players, man('a2', 5, 'Aro Bentil', ['z']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['z'])];
     vi.setSystemTime(now += 11 * 60_000);
     // Only 'a2' shares a club with this end of the chain; the name typed is the other record's.
-    expect(await judge('Aro Bent', 'e')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
+    expect(await judge('Aro Bent', 'e')).toMatchObject({ status: 'linked', player: { id: 'a' }, viaClub: 'Club z' });
     expect((await judge('Cid Dorn', 'e')).status).toBe('noLink');
+  });
+
+  it('ends the chain when one record has the club he comes by and the other the club of the target', async () => {
+    map.records = [['c', 'c2']];
+    rows.players = [...players.filter((row) => (row as { id: string }).id !== 'c'), man('c', 3, 'Eli Farr', ['x']), man('c2', 8, 'Farr Elio', ['y'])];
+    vi.setSystemTime(now += 11 * 60_000);
+    for (const text of ['Eli Farr', 'Farr Elio']) expect(await judge(text), text).toMatchObject({ status: 'linked', reachesTarget: true, viaClub: 'Club x', targetClub: 'Club y' });
+    // The next man may be linked by the record that was not named.
+    expect(await judge('Cid Dorn', 'c')).toMatchObject({ status: 'linked', viaClub: 'Club y' });
   });
 
   it('reads a name he shares with an outsider the same on servers with different releases', async () => {

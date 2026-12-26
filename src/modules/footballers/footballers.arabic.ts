@@ -35,7 +35,7 @@ async function load(version: string): Promise<ScopableIndex> {
   if (!meta) throw new Error('wordgame_ar_version_missing');
   const rows = await loadRows(version);
   if (rows.length !== meta.players) throw new Error('wordgame_ar_version_incomplete');
-  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan('ar', version)), 'arabic');
+  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan()), 'arabic');
   logger.info({ version, players: rows.length, ms: Date.now() - started }, 'Word game Arabic names loaded');
   return index;
 }

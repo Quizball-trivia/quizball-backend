@@ -1,26 +1,20 @@
--- Footballers a word-game release holds under two ids: which ids are one man. Frozen with every release and every
--- version of its Russian, Greek and Arabic names, in the transaction that writes them, from the links Tic Tac Toe's
--- active answers keep at that moment: every server reads the same map for as long as the release lives, whatever
--- becomes active later. Ids only; the names stay in the release. Newer links come in with a new release or version;
--- for one in use, a migration that takes its map away and freezes it again, so that they arrive with a deploy. Pass Chain's
--- players have no version: their map is frozen here, once.
+-- Footballers the name games know under two ids: which ids are one man. One frozen list for every release, every version of
+-- the Russian, Greek and Arabic names and Pass Chain, written here from the links Tic Tac Toe's active answers keep today:
+-- a name read in one list and a repeat looked up in another always mean the same man, whatever becomes active later. A
+-- server reads the version its code names (footballers.same-man.ts); newer links come as a new version, with a deploy.
+-- Ids only. Nothing on the tables the games read is touched, here or in the rollback.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
--- One row per frozen map, also for one that joins nobody.
 CREATE TABLE IF NOT EXISTS public.footballer_same_man_maps (
-  kind text NOT NULL CHECK (kind IN ('release', 'ru', 'el', 'ar', 'pass_chain')),
-  version text NOT NULL,
-  frozen_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (kind, version)
+  version integer PRIMARY KEY CHECK (version > 0),
+  frozen_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS public.footballer_same_man (
-  kind text NOT NULL,
-  version text NOT NULL,
+  version integer NOT NULL REFERENCES public.footballer_same_man_maps (version) ON DELETE CASCADE,
   pid text NOT NULL,
   same_as text NOT NULL CHECK (same_as <> pid),
-  PRIMARY KEY (kind, version, pid, same_as),
-  FOREIGN KEY (kind, version) REFERENCES public.footballer_same_man_maps (kind, version) ON DELETE CASCADE
+  PRIMARY KEY (version, pid, same_as)
 );
 ALTER TABLE public.footballer_same_man_maps ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.footballer_same_man ENABLE ROW LEVEL SECURITY;
@@ -30,13 +24,13 @@ GRANT ALL ON public.footballer_same_man_maps, public.footballer_same_man TO serv
 -- A release id is a record's own id, or its Wikidata number for a footballer who had no record. The number written on a
 -- legend's card is not checked, so it links nobody. Nor does a link between men born years apart, and where the record
 -- that stays has no birthday, all who go to it must have been born together.
--- A version that has its map keeps it: links of two moments are never mixed.
-CREATE OR REPLACE FUNCTION public.freeze_footballer_same_man(of_kind text, of_version text) RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+-- A version that is written stays as it is: links of two moments are never mixed.
+CREATE OR REPLACE FUNCTION public.freeze_footballer_same_man(of_version integer) RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
-  INSERT INTO public.footballer_same_man_maps (kind, version) VALUES (of_kind, of_version) ON CONFLICT DO NOTHING;
+  INSERT INTO public.footballer_same_man_maps (version) VALUES (of_version) ON CONFLICT DO NOTHING;
   IF NOT FOUND THEN RETURN; END IF;
-  INSERT INTO public.footballer_same_man (kind, version, pid, same_as)
-  SELECT DISTINCT of_kind, of_version, link.s_id, other.id
+  INSERT INTO public.footballer_same_man (version, pid, same_as)
+  SELECT DISTINCT of_version, link.s_id, other.id
     FROM (
       SELECT s.id::text AS s_id, c.id::text AS c_id,
              CASE WHEN s.transfermarkt_id LIKE 'legend:%' THEN NULL ELSE 'wd:' || s.wikidata_id END AS s_wd,
@@ -54,27 +48,7 @@ BEGIN
      AND CASE WHEN link.c_born IS NULL THEN coalesce(link.last_born - link.first_born, 0) <= 1
               ELSE link.s_born IS NULL OR abs(link.s_born - link.c_born) <= 1 END;
 END $$;
+REVOKE ALL ON FUNCTION public.freeze_footballer_same_man(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.freeze_footballer_same_man(integer) TO service_role;
 
-CREATE OR REPLACE FUNCTION public.footballer_same_man_frozen() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
-BEGIN
-  PERFORM public.freeze_footballer_same_man(TG_ARGV[0], CASE WHEN TG_ARGV[0] = 'release' THEN to_jsonb(NEW)->>'id' ELSE to_jsonb(NEW)->>'version' END);
-  RETURN NULL;
-END $$;
-REVOKE ALL ON FUNCTION public.freeze_footballer_same_man(text, text), public.footballer_same_man_frozen() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.freeze_footballer_same_man(text, text), public.footballer_same_man_frozen() TO service_role;
-
--- CREATE OR REPLACE, never DROP: dropping a trigger would hold up the servers' reads of the table until the commit.
-CREATE OR REPLACE TRIGGER footballer_same_man_frozen AFTER INSERT ON public.wordgame_releases
-  FOR EACH ROW EXECUTE FUNCTION public.footballer_same_man_frozen('release');
-CREATE OR REPLACE TRIGGER footballer_same_man_frozen AFTER INSERT ON public.wordgame_ru_versions
-  FOR EACH ROW EXECUTE FUNCTION public.footballer_same_man_frozen('ru');
-CREATE OR REPLACE TRIGGER footballer_same_man_frozen AFTER INSERT ON public.wordgame_el_versions
-  FOR EACH ROW EXECUTE FUNCTION public.footballer_same_man_frozen('el');
-CREATE OR REPLACE TRIGGER footballer_same_man_frozen AFTER INSERT ON public.wordgame_ar_versions
-  FOR EACH ROW EXECUTE FUNCTION public.footballer_same_man_frozen('ar');
-
-SELECT public.freeze_footballer_same_man('release', id) FROM public.wordgame_releases;
-SELECT public.freeze_footballer_same_man('ru', version) FROM public.wordgame_ru_versions;
-SELECT public.freeze_footballer_same_man('el', version) FROM public.wordgame_el_versions;
-SELECT public.freeze_footballer_same_man('ar', version) FROM public.wordgame_ar_versions;
-SELECT public.freeze_footballer_same_man('pass_chain', 'pool');
+SELECT public.freeze_footballer_same_man(1);

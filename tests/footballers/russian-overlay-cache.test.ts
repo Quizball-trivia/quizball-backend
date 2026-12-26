@@ -17,7 +17,7 @@ db.sql.mockImplementation(async (strings: TemplateStringsArray, ...values: unkno
   }
   if (text.includes('FROM footballer_same_man')) {
     if (db.failNext.delete('same man')) throw new Error('CONNECTION_CLOSED');
-    return [];
+    return db.failNext.delete('no list') ? [] : [{ pid: null, same_as: null }];
   }
   return [{ pid: `p-${version}`, name_ru: 'Лионель Месси', game_name_ru: 'Месси', fame: 90 }];
 });
@@ -46,8 +46,10 @@ describe('word game Russian names: the per-process cache', () => {
     db.failNext.add('same man');
     await expect(russianIndex('a')).rejects.toThrow('CONNECTION_CLOSED');
     expect(heldRussianIndex('a')).toBeUndefined();
+    db.failNext.add('no list');
+    await expect(russianIndex('a')).rejects.toThrow('footballer_same_man_missing');
     await russianIndex('a');
-    expect(loadsOf('a')).toBe(2);
+    expect(loadsOf('a')).toBe(3);
   });
 
   it('a load in flight is shared, even after other versions loaded meanwhile', async () => {

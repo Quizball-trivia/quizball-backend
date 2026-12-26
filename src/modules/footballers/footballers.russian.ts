@@ -37,7 +37,7 @@ async function load(version: string): Promise<ScopableIndex> {
   if (!meta) throw new Error('wordgame_ru_version_missing');
   const rows = await loadRows(version);
   if (rows.length !== meta.players) throw new Error('wordgame_ru_version_incomplete');
-  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan('ru', version)), 'cyrillic');
+  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan()), 'cyrillic');
   logger.info({ version, players: rows.length, ms: Date.now() - started }, 'Word game Russian names loaded');
   return index;
 }

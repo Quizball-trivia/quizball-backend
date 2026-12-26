@@ -1155,6 +1155,7 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], approved: Ap
     if (folds.has(stub) && folds.get(stub) !== real) throw new Error(`identity.jsonl maps ${stub} to two records`);
     if (!known.has(real)) throw new Error(`${real} is not a footballer of ${base}: no record can be folded into it`);
     if (approvedOf.get(stub)?.identified_player_id !== named) throw new Error(`${stub} -> ${named} is not on the approved list of second records`);
+    if (!approvedOf.get(stub)!.proof?.trim()) throw new Error(`${stub} -> ${named} is approved without a written proof`);
     folds.set(stub, real);
   }
   const lacking = approved.filter((link) => !folds.has(link.stub_player_id) && canonical(link.stub_player_id) !== canonical(link.identified_player_id));
@@ -1171,7 +1172,7 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], approved: Ap
     const link = approvedOf.get(stub)!;
     // What a pair was approved despite: the kind for the pair itself, the kind and the id for another record of the man.
     const third = [a, b].find((id) => id !== stub && id !== folds.get(stub));
-    const despite = (kind: string) => Boolean(link.proof?.trim()) && (link.despite ?? []).includes(third ? `${kind} ${third}` : kind);
+    const despite = (kind: string) => (link.despite ?? []).includes(third ? `${kind} ${third}` : kind);
     const differ = (x: string | null, y: string | null, number: RegExp) => Boolean(x && y && number.test(x) && number.test(y) && x !== y);
     if (differ(one.tm, other.tm, /^\d+$/)) throw new Error(`${a} and ${b} have different Transfermarkt numbers: two footballers`);
     if (differ(one.wd, other.wd, /^Q\d+$/) && !despite('wikidata')) throw new Error(`${a} and ${b} have different Wikidata numbers: two footballers`);
@@ -1189,6 +1190,11 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], approved: Ap
       if (old.was !== real) oneManOrStop(old.stub, real, stub);
     }
     oneMan.set(real, [...(oneMan.get(real) ?? []), stub]);
+  }
+  // The older second records of two men who become one now.
+  const read = older.filter(({ stub }) => people.has(stub));
+  for (const [i, one] of read.entries()) for (const other of read.slice(i + 1)) {
+    if (one.real === other.real && one.was !== other.was) oneManOrStop(one.stub, other.stub, folds.has(one.was) ? one.was : other.was);
   }
   return folds;
 }
@@ -1209,8 +1215,8 @@ const DECADE = /:born-\d{4}s$/;
 type DecadeOf = (playerId: string, key: string) => boolean;
 
 /**
- * A man is born in one decade. The one the record that stays holds counts; without it, the one of his birthday, the one
- * his second records agree on, or the only one these facts name. With none of these he gets none.
+ * A man is born in one decade. The one the record that stays holds counts; without it, the one of his birthday and no
+ * other; without a birthday, the one his second records agree on, or the only one these facts name; else he gets none.
  */
 async function oneDecadeEach(sql: postgres.Sql, baseId: string, folds: ReadonlyMap<string, string>, facts: FactRecord[], retracts: Array<{ criterion_key: string; player_id: string }>): Promise<DecadeOf> {
   const told = facts.filter((fact) => DECADE.test(fact.criterion_key));
@@ -1228,8 +1234,10 @@ async function oneDecadeEach(sql: postgres.Sql, baseId: string, folds: ReadonlyM
     const held = new Set(rows.filter((row) => row.id === man).map((row) => row.key));
     const second = new Set(rows.filter((row) => folds.get(row.id) === man).map((row) => row.key));
     const all = new Set([...second, ...told.filter((fact) => fact.player_id === man).map((fact) => fact.criterion_key)]);
-    const birthday = [...all].filter((key) => key.endsWith(`:born-${Math.floor((born.get(man) ?? 0) / 10) * 10}s`));
-    his.set(man, [held, new Set(birthday), second, all].find((keys, i) => (i === 0 ? keys.size > 0 : keys.size === 1)) ?? new Set());
+    const year = born.get(man);
+    if (held.size > 0) his.set(man, held);
+    else if (year) his.set(man, new Set([...all].filter((key) => key.endsWith(`:born-${Math.floor(year / 10) * 10}s`))));
+    else his.set(man, [second, all].find((keys) => keys.size === 1) ?? new Set());
   }
   return (playerId, key) => his.get(playerId)?.has(key) ?? false;
 }

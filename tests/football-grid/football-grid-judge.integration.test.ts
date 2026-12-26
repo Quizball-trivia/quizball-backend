@@ -709,11 +709,11 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       [[twin(days)], /different birthdays/],
       [[twin(year)], /different birthdays/],
       [[twin(days)], /different birthdays/, [{ ...twin(days), proof: 'read', despite: ['wikidata'] }]],
-      [[twin(days)], /different birthdays/, [{ ...twin(days), proof: ' ', despite: ['birthday'] }]],
+      [[twin(days)], /without a written proof/, [{ ...twin(days), proof: ' ', despite: ['birthday'] }]],
       [[link], /not on the approved list/, []],
       [[link], /not on the approved list/, [{ ...link, identified_player_id: first, proof: 'read' }]],
       [[], /is short: 1 of 1/, [link]],
-      [[link], /is short: 1 of 2/, [link, { stub_player_id: other, identified_player_id: first, proof: 'read' }]],
+      [[link], /is short: 1 of 2/, [{ ...link, proof: 'read' }, { stub_player_id: other, identified_player_id: first, proof: 'read' }]],
       [[{ ...link, stub_player_id: man.player_id }], /to itself/],
       [[link, { ...link, identified_player_id: first }], /to two records/, [{ ...link, proof: 'read' }]],
       [[link, { stub_player_id: man.player_id, identified_player_id: first }], /chains through/],
@@ -771,6 +771,15 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     for (const text of ['Sorrel Heubin', 'Heubinho']) expect(await reads(laterId, 0, text)).toMatchObject({ outcome: 'correct', playerId: man.player_id });
     const links = await db<{ stub: string; real: string }[]>`SELECT stub_player_id::text AS stub, canonical_player_id::text AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${laterId}`;
     expect(new Map(links.map((row) => [row.stub, row.real]))).toEqual(new Map([[TWIN_STUB, first], [second.player_id, man.player_id], [other, first]]));
+
+    // The two who stay fit each other, but a second record of the one and a second record of the other are two men.
+    await db`UPDATE football_players SET transfermarkt_id = NULL WHERE id = ANY(${[man.player_id, first]}::uuid[])`;
+    await db`UPDATE football_players SET transfermarkt_id = ${`${stamp + 7}`} WHERE id = ${second.player_id}`;
+    await db`UPDATE football_players SET transfermarkt_id = ${`${stamp + 8}`} WHERE id = ${other}`;
+    const joined = { stub_player_id: man.player_id, identified_player_id: first };
+    put('identity.jsonl', [joined]);
+    put('approved.jsonl', [{ ...joined, proof: 'read', despite: ['birthday', 'wikidata'] }]);
+    await expect(extend('joined', await labelOf(laterId))).rejects.toThrow(/different Transfermarkt numbers/);
   });
 
   it('gives a man neither a name taken off him nor a second decade of birth through his second record', async (context) => {
@@ -816,20 +825,20 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     put('players.jsonl', []);
     put('identity.jsonl', links);
     put('approved.jsonl', links);
-    // The night says 1980s for three of them: by his birthday it is right for the second, the third's own second record says otherwise.
-    put('facts.jsonl', [men[1], men[2]].map((man) => fact(man, decade('1980'))));
+    // The night says 1980s for the third, whose second record says otherwise. The second gets no decade but that of his birthday.
+    put('facts.jsonl', [fact(men[2], decade('1980'))]);
     const foldedId = (await extend('folded', await labelOf(firstId)))!;
     const decadesOf = async (version: string) => {
       const rows = await db<{ id: string; key: string }[]>`SELECT football_player_id::text AS id, d.definition_key AS key FROM football_grid_criterion_players cp JOIN football_grid_criterion_definitions d ON d.id = cp.definition_id WHERE cp.judge_version_id = ${version} AND d.definition_key ~ ':born-'`;
       return men.map((man) => rows.filter((row) => row.id === man.player_id).map((row) => row.key.slice(-5, -1)));
     };
-    expect(await decadesOf(foldedId)).toEqual([['1980'], ['1980'], ['1990'], ['1990']]);
+    expect(await decadesOf(foldedId)).toEqual([['1980'], [], ['1990'], ['1990']]);
     const shown = await db<{ id: string; ru: string | null }[]>`SELECT football_player_id::text AS id, name_ru AS ru FROM football_grid_judge_players WHERE judge_version_id = ${foldedId}`;
     expect([men[0], men[1]].map((man) => shown.find((row) => row.id === man.player_id)!.ru)).toEqual([null, 'Дорн Велл']);
     expect(await db`SELECT 1 FROM football_grid_judge_aliases WHERE judge_version_id = ${foldedId} AND football_player_id = ${men[0].player_id} AND alias = 'Дорн Велл'`).toHaveLength(0);
 
     // Another night, nothing to fold: still one decade, under either record. A person has to take the old one off first.
-    put('facts.jsonl', [fact(men[0], decade('1990')), fact(seconds[3], decade('1980')), fact(men[2], ROW_KEYS[1])]);
+    put('facts.jsonl', [fact(men[0], decade('1990')), fact(seconds[3], decade('1980')), fact(men[1], decade('1980'))]);
     const laterId = (await extend('later', await labelOf(foldedId)))!;
     expect(await decadesOf(laterId)).toEqual([['1980'], ['1980'], ['1990'], ['1990']]);
     put('facts.jsonl', [fact(men[0], decade('1990'))]);

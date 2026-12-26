@@ -1,22 +1,31 @@
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
-import { hostedGoalVideoUrl } from '../guess-the-goal/guess-the-goal.video.js';
+import { HOSTED_CLIP_ORIGINS, hostedGoalVideoUrl } from '../guess-the-goal/guess-the-goal.video.js';
 
 // Before anybody looks at the clip of a goal, it is copied to goal-clips/<slug>-<sha256 of the file>.mp4, where the game
 // plays it. Nobody writes a second file under such a name, so the one who draws, everybody who checks, the person who
 // says yes and the players all have the same pictures.
 
-const FIXED = /\/goal-clips\/[a-z0-9_-]+-([0-9a-f]{64})\.mp4$/;
+const FIXED = /^\/storage\/v1\/object\/public\/goal-clips\/[a-z0-9_-]+-([0-9a-f]{64})\.mp4$/;
 /** Where new clips are put first; the game does not play these. */
-const RELEASED = /\/goal-clips\/releases\/[0-9a-f]{64}\/([0-9a-f]{64})\.mp4$/;
+const RELEASED = /^\/storage\/v1\/object\/public\/goal-clips\/releases\/[0-9a-f]{64}\/([0-9a-f]{64})\.mp4$/;
 const MOST_BYTES = 80 * 1024 * 1024;
 const sha = (file: Buffer) => createHash('sha256').update(file).digest('hex');
 
+/** Pure: the path of a file in our store. The store reads only the path, so an address with anything else in it proves nothing by its name. */
+function pathIn(clip: string | null): string {
+  try {
+    const url = new URL(clip ?? '');
+    return HOSTED_CLIP_ORIGINS.has(url.origin) && `${url.origin}${url.pathname}` === clip ? url.pathname : '';
+  } catch {
+    return '';
+  }
+}
 /** Pure: the sha256 in the name of the clip every goal on its way has; null for any other address. */
-export const clipSha = (clip: string | null): string | null => (hostedGoalVideoUrl(clip) ? FIXED.exec(clip!)?.[1] ?? null : null);
+export const clipSha = (clip: string | null): string | null => FIXED.exec(pathIn(clip))?.[1] ?? null;
 /** Pure: the sha256 of the file this address was given to, also where new clips are put first. */
-export const bytesNamed = (clip: string | null): string | null => clipSha(clip) ?? RELEASED.exec(clip ?? '')?.[1] ?? null;
+export const bytesNamed = (clip: string | null): string | null => clipSha(clip) ?? RELEASED.exec(pathIn(clip))?.[1] ?? null;
 
 async function fileAt(url: string): Promise<Buffer> {
   const unread = (why: unknown) => new ExternalServiceError(`The clip could not be read (${String(why)}). Nothing was changed; try again.`);
@@ -45,7 +54,7 @@ export async function fixedClip(slug: string, clip: string): Promise<string> {
   if (clipSha(clip)) return clip;
   const key = config.SUPABASE_SERVICE_ROLE_KEY;
   if (!config.SUPABASE_URL || !key) throw new ExternalServiceError('The clip cannot be copied: file storage is not set up for it here.');
-  if (!RELEASED.test(clip) && !hostedGoalVideoUrl(clip)) throw new ExternalServiceError('The clip does not lie where our clips are.');
+  if (!bytesNamed(clip) && !hostedGoalVideoUrl(clip)) throw new ExternalServiceError('The clip does not lie where our clips are.');
   if (new URL(clip).origin !== new URL(config.SUPABASE_URL).origin) throw new ExternalServiceError('The clip lies in another store than this server writes to.');
   const file = await fileAt(clip);
   const name = sha(file);

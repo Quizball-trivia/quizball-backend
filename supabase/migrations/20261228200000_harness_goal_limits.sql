@@ -87,7 +87,7 @@ $$;
 CREATE FUNCTION harness.goal_gate_version() RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = harness, pg_temp AS $$ SELECT 2 $$;
 CREATE FUNCTION harness.goal_gate_only() RETURNS trigger LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
 BEGIN
-  IF NEW.said ->> 'gate_version' IS DISTINCT FROM harness.goal_gate_version()::text OR NEW.clip !~ '/goal-clips/[a-z0-9_-]+-[0-9a-f]{64}\.mp4$' THEN
+  IF NEW.said ->> 'gate_version' IS DISTINCT FROM harness.goal_gate_version()::text OR NEW.clip !~ '^https://[a-z0-9]+\.supabase\.co/storage/v1/object/public/goal-clips/[a-z0-9_-]+-[0-9a-f]{64}\.mp4$' THEN
     RAISE EXCEPTION 'goal gate: this server does not have the gate the database asks for' USING ERRCODE = 'P0001';
   END IF;
   RETURN NEW;

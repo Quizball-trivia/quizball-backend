@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { clipSha } from './harness.goal-clip.js';
+import { bytesNamed, clipSha } from './harness.goal-clip.js';
 import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
@@ -34,7 +34,15 @@ export interface Goal {
   id: string; slug: string; status: string; difficulty: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown;
   players: unknown; steps: unknown; scorer: string; match_label: string; year: number; goal_ordinal: number; schema_version: number;
   video_url: string | null; mirrored_url: string | null; clip_start_s: number | null; clip_end_s: number | null;
+  copied_from?: string | null;
 }
+/** A board may stand on a copy of the goal's clip, under a name of its own (`from`: the address it was copied from). Players get the copy only with the board. */
+type OnClip = { clip: string; said: unknown };
+const from = (row: OnClip): string => str(obj(row.said).from);
+/** Pure: whether the goal still has the clip this board is about. */
+export const sameClip = (goal: Pick<Goal, 'mirrored_url'>, row: OnClip): boolean => goal.mirrored_url !== null && (goal.mirrored_url === row.clip || goal.mirrored_url === from(row));
+/** Pure: the goal as players would get it with this board. */
+export const withClipOf = (goal: Goal, row: OnClip): Goal => (sameClip(goal, row) ? { ...goal, mirrored_url: row.clip, copied_from: bytesNamed(from(row)) ? from(row) : null } : goal);
 
 const point = z.tuple([z.number(), z.number()]);
 const player = z.object({ id: z.string().min(1).max(32), team: z.enum(['attack', 'defense', 'keeper']), at: point });
@@ -325,21 +333,28 @@ export interface GoalCard {
   leftOut: Array<{ about: string; why: string }>;
   sources: string[]; rounds: number; reason: string; by: string; at: string;
 }
+/** Pure: why no agent is asked about this goal any more, and how it goes on. */
+export const usedUp = (goal: Goal, said: unknown, calls: number): string => `${calls} calls of an AI went into it, the most for one goal, so nobody is asked about it any more. ${sameWords(goal, obj(said).claims) ? 'You can put it in the game as it is, or turn it down' : 'Its texts are not checked, so it cannot go in the game yet'}. To go on with it, raise the limit goals.calls_per_goal in HQ above ${calls}; it then goes on where it stopped.`;
 /** A person's yes is about one file, as every look before it. */
 export const NO_SHA = 'It is not known which file of the clip was looked at, so it cannot go in the game. Send it back to be drawn again; its clip gets a name of its own first.';
 /** Whoever took it out saw something the gate did not. */
 const HAND = 'A person sent it back before, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
-/** Pure: a goal on its way as HQ shows it. */
-export function goalCard(r: GoalCardRow): GoalCard {
+/** Pure: the gate's word on a goal that waits for a person, whether the gate is on or not: that all proofs hold, or what is missing. */
+export function gateNotes(said: unknown, now: GateWord): string[] {
+  if (now.ok) return [`The gate: all proofs hold. It is this goal: ${now.proof.join(', ')}.`];
+  const before = obj(obj(said).gate);
+  return [...new Set([...now.reasons, ...(before.ok === false ? list(before.reasons) : [])])].slice(0, 16).map((w) => `The gate misses: ${w}`);
+}
+/** Pure: a goal on its way as HQ shows it. `now`: what the gate says of a waiting one. */
+export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
   const said = obj(r.said);
   const [draw, check] = [obj(said.draw), obj(said.check)];
   const board = drawnSchema.safeParse(r.game);
   const bonus = obj(r.bonus);
-  const word = obj(said.gate);
   const alone = r.state === 'waiting' ? [
     ...(said.held ? [`Its repair stopped because the gate is switched off. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
-    ...(typeof said.spent === 'number' ? [`${said.spent} calls of an AI went into it, the most for one goal, so nobody is asked about it any more.`] : []),
+    ...(typeof said.spent === 'number' ? [usedUp(r as unknown as Goal, said, said.spent)] : []),
     ...(clipSha(r.clip) ? [] : [NO_SHA]),
     ...(said.draw && !said.check ? ['Nobody has compared this drawing with the clip yet.'] : []),
   ] : [];
@@ -347,7 +362,7 @@ export function goalCard(r: GoalCardRow): GoalCard {
     // For who looks at the page the second read and the second look are more comparisons with the clip.
     id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [...alone, ...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
+    notes: [...alone, ...(now ? gateNotes(said, now) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
     rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: cardAt(r.updated_at, shownMark(r)),

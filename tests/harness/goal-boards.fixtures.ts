@@ -17,8 +17,9 @@ export const named = (name: string, ...more: string[]) => {
   const say = Object.fromEntries(LANGS.map((l) => [l, LETTERS[l] ? name.replace(/[a-z]/gi, (c) => LETTERS[l]![c.toLowerCase().charCodeAt(0) - 97]!) : name]));
   return { latin: [name, ...more], ...Object.fromEntries(Object.keys(LETTERS).map((l) => [l, [say[l]!]])), say };
 };
+export const person = (name: string) => ({ id: `wd:${name.replace(/ /g, '')}`, name });
 /** A goal as our football database has it for a wrong answer. */
-export const scored = (scorer: string, home: string, away: string, played: string) => ({ scorer: named(scorer), home: named(home), away: named(away), played, source: 'Moon records' });
+export const scored = (scorer: string, home: string, away: string, played: string) => ({ scorer: named(scorer), person: person(scorer), home: named(home), away: named(away), played, source: 'Moon records' });
 
 export const PLAYERS = [
   { id: 'a1', team: 'attack', at: [20, 60] }, { id: 'lunardi', team: 'attack', at: [30, 80] }, { id: 'd1', team: 'defense', at: [32, 88] }, { id: 'gk', team: 'keeper', at: [34, 103] },
@@ -45,7 +46,7 @@ export const READ = {
 };
 export const KNOWN = {
   scorer: 'Vexo Lunardi', assist: 'Oro Crater', played: '2041-05-17', minute: 63, added: null, score: [1, 0], side: 'home', home: 'Dust United', away: 'Crater City', names: { scorer: named('Vexo Lunardi'), home: named('Dust United'), away: named('Crater City', 'Crater City FC') },
-  shirt: 41, assist_shirt: 6, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater']], nth: 1, of: 1, all: 1, source: 'Moon records',
+  person: person('Vexo Lunardi'), shirt: 41, assist_shirt: 6, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater']], nth: 1, of: 1, all: 1, source: 'Moon records',
   asked: { scorer: 'Vexo Lunardi', match_label: 'Dust United vs Crater City, Moon Cup final', year: 2041 }, elsewhere: [] as object[],
   wrong: [scored('Oro Crater', 'Dust United', 'Tide Rovers', '2039-04-02'), scored('Milo Vantor', 'Tide Rovers', 'Dust United', '2040-10-11'), scored('Vexo Lunardi', 'Moon Town', 'Crater City', '2038-08-20')],
 };

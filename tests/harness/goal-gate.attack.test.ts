@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { CLIP, DRAWN, FILE, KNOWN, LANGS, LOOK, MEASURED, READ, all, clipAt, goal, named, scored } from './goal-boards.fixtures.js';
+import { CLIP, DRAWN, FILE, KNOWN, LANGS, LOOK, MEASURED, READ, all, clipAt, goal, named, person, scored } from './goal-boards.fixtures.js';
 
 // One good goal, and every field of it dropped, broken or taken from another goal, one by one and then two at a time.
 // Whatever still gets in must be a field that says nothing about which answer is right.
@@ -48,7 +48,7 @@ const OTHER = () => copy(whole(
     fun_fact: all('It rained dust.'), bonus: { question: all('How many goals did he score that year?'), options: ['12', '63', '9', '7'].map((t, i) => ({ id: `c${i}`, text: all(t), is_correct: i === 0 })) } },
   { ...MEASURED, build_start_s: 7, goal_s: 10, orientation: { attack_on_screen: 'left' }, players: men, steps: moved(MEASURED.steps, 14) }, { ...DRAWN, players: men, steps: moved(MEASURED.steps, 14, 1.9), start: 7, goal: 10, pace: 1.9 },
   { ...READ, attack_on_screen: 'left', goal_s: 10, finish: { with: 'head', side: 'left' }, ball: [{ s: 7.1, do: 'pass', man: 'B', from: [49, 69], to: [17, 79] }, { s: 8.3, do: 'carry', man: 'A', from: [17, 79], to: [20, 91] }, { s: 9.5, do: 'shot', man: 'A', from: [20, 91], to: [31.5, 105] }], men: { A: 9, B: 7 }, clock: '11:40', clock_s: 7, score_before: '0-2', score_after: '1-2', caption: 'Oro Crater', sides: { scoring: 'Dust United', other: 'Tide Rovers', by: 'stadium' } },
-  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records', asked, wrong }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records', asked, wrong }]));
+  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, person: person('Oro Crater'), shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records', asked, wrong }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, person: person('Oro Crater'), shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records', asked, wrong }]));
 
 /** What the gate says, and then the game itself, which has the last word on what goes in (putIn). */
 function letsIn(w: Whole): 'no' | 'yes' | 'with the extra question' {
@@ -96,7 +96,7 @@ function changed(w: Whole, c: Change): Whole {
 /** “Compared, and it passes” reads the same for every goal: only its stamp says which one, and `bound` makes that afresh. A stale one has its own test. */
 const sameWord = (c: Change, again: boolean) => again && c.how === 'taken from another' && /^said\.(draw|check)$/.test(c.path.join('.'));
 /** `mine`: which row is the goal that is asked. */
-const nameOf = (c: Change, mine = 1) => c.path.map((k, i) => (typeof k !== 'number' ? k : i === 1 && c.path[0] === 'facts' && k !== mine && /^(names|asked)$/.test(String(c.path[2])) ? 'other' : '#')).join('.').replace(/((?:text|title|question|fun_fact)\.)(?!en\b)\w\w$/, '$1xx');
+const nameOf = (c: Change, mine = 1) => c.path.map((k, i) => (typeof k !== 'number' ? k : i === 1 && c.path[0] === 'facts' && k !== mine && /^(names|asked|person)$/.test(String(c.path[2])) ? 'other' : '#')).join('.').replace(/((?:text|title|question|fun_fact)\.)(?!en\b)\w\w$/, '$1xx');
 
 /** Fields that may be another way and the same answer is still the right one, each with its reason. */
 const FREE: ReadonlyArray<readonly [RegExp, string]> = [
@@ -215,6 +215,23 @@ describe('the gate under attack', () => {
     ];
     expect(attacks).toHaveLength(26);
     expect(attacks.filter(([, change]) => { const w = ONE(); change(w); return letsIn(bound(w)) !== 'no'; }).map(([name]) => name)).toEqual([]);
+  });
+
+  it('does not take the five of the third review', () => {
+    const attacks: Attack[] = [
+      ['6: his number is seen away from the ball, and his name stands on the screen', (w) => { only({ caption: 'Vexo Lunardi', clock: '62:10', clock_s: 2, sides: both })(w); w.said.read.off_ball = [41]; }],
+      ['7: his own side and the score, and he had the same score against another side', only({ men: his, score_before: '0-0', score_after: '1-0', sides: { ...both, other: null } })],
+      ['8: a video whose title names a second man, whom nobody of us knows', (w) => { Object.assign(w, BY_VIDEO()); w.facts[0]!.video.title = 'Vexo Lunardi celebrates Milo Vantor goal | Dust United vs Crater City 2041'; }],
+      ['9: the bytes stand behind the address and not in it', (w) => { w.goal.mirrored_url = `${CLIP.replace(/moon-\w+\.mp4$/, 'mutable.mp4')}?x=/goal-clips/moon-${FILE}.mp4`; }],
+      ['10: a country for a man', (w) => { w.facts[0]!.wrong[0].scorer = named('Germany'); }],
+      ['10: a man who is not among our people', (w) => { w.facts[0]!.wrong[0].person = null; }],
+      ['10: two names of one man', (w) => { w.facts[0]!.wrong[0].person.id = w.facts[0]!.wrong[1].person.id; }],
+    ];
+    expect(attacks.filter(([, change]) => { const w = ONE(); change(w); return letsIn(bound(w)) !== 'no'; }).map(([name]) => name)).toEqual([]);
+    const alone = ONE(); attacks[1]![1](alone); alone.facts[0]!.only_step = true;
+    expect(letsIn(bound(alone))).toBe('yes');
+    const there = ONE(); only({ men: his, score_before: '0-0', score_after: '1-0', sides: { ...both, scoring: null } })(there);
+    expect(letsIn(bound(there))).toBe('yes');
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {

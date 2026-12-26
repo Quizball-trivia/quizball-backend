@@ -49,8 +49,8 @@ describe('the clip of a goal that goes into the game', () => {
 
   it('is known by its name only where the game plays it', () => {
     expect(clipSha(fixed)).toBe(name);
-    for (const bad of [null, '', loose, long, `${open}/moon-goal-${name.slice(0, 12)}.mp4`, fixed.replace(BASE, 'https://moon.example'), `${fixed}?x=1`, `${fixed}#t`, fixed.replace('goal-clips', 'other'), `${open}/${name}.mp4`]) expect(clipSha(bad), String(bad)).toBeNull();
-    expect([bytesNamed(long), bytesNamed(fixed), bytesNamed(loose)]).toEqual([name, name, null]);
+    for (const bad of [null, '', loose, long, `${open}/moon-goal-${name.slice(0, 12)}.mp4`, fixed.replace(BASE, 'https://moon.example'), `${fixed}?x=1`, `${fixed}#t`, `${open}/mutable.mp4?x=/goal-clips/moon-goal-${name}.mp4`, `${open}/x/../moon-goal-${name}.mp4`, fixed.replace('goal-clips', 'other'), `${open}/${name}.mp4`]) expect(clipSha(bad), String(bad)).toBeNull();
+    expect([bytesNamed(long), bytesNamed(fixed), bytesNamed(loose), bytesNamed(`${loose}?x=/goal-clips/releases/${'a'.repeat(64)}/${name}.mp4`), bytesNamed(long.replace(BASE, 'https://moon.example'))]).toEqual([name, name, null, null, null]);
   });
 
   it('is not taken when a byte is another, on the way in or on the way out', async () => {

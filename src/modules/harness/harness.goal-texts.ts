@@ -23,7 +23,9 @@ export const isNamed = (text: string, who: Named): boolean => has(who.latin, tex
 const sameOne = (a: Named, b: Named) => a.latin.some((n) => isNamed(n, b));
 
 /** A goal that was scored, as an answer names it. */
-export const goalNamedSchema = z.object({ scorer: namedSchema, home: namedSchema, away: namedSchema, played: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), source: z.string().min(1) });
+/** The footballer behind a name: his row among the people of our football database, which holds no country and no club. */
+export const personSchema = z.object({ id: z.string().regex(/^(?:pid|wd|tm):\S+$/), name: z.string().min(1) }).nullable().default(null);
+export const goalNamedSchema = z.object({ scorer: namedSchema, person: personSchema, home: namedSchema, away: namedSchema, played: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), source: z.string().min(1) });
 export type GoalNamed = z.infer<typeof goalNamedSchema>;
 
 /** Between the two sides: a sign or a word after which no language bends the name. */
@@ -49,7 +51,9 @@ export function builtTexts(goal: GoalNamed, wrong: readonly GoalNamed[]): Built 
   for (const g of all) {
     if (sameOne(g.home, g.away)) return no(`Our football database has ${g.home.latin[0]} on both sides of one match`);
     if (sides.some((s) => sameOne(g.scorer, s))) return no(`${g.scorer.latin[0]} is the name of a side, not of a man`);
+    if (!g.person || !isNamed(g.person.name, g.scorer)) return no(`Our football database has no footballer behind the name ${g.scorer.latin[0]}`);
   }
+  if (all.some((a) => all.some((b) => (a.person!.id === b.person!.id) !== sameOne(a.scorer, b.scorer)))) return no('Two footballers of the answers have one name, or one has two');
   // The same man against the same side in the same year would be a second right answer.
   const same = (a: GoalNamed, b: GoalNamed) => sameOne(a.scorer, b.scorer) && year(a) === year(b) && ((sameOne(a.home, b.home) && sameOne(a.away, b.away)) || (sameOne(a.home, b.away) && sameOne(a.away, b.home)));
   if (all.some((a, i) => all.some((b, j) => j > i && same(a, b)))) return no('Two of the answers name the same goal');

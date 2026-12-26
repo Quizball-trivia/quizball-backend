@@ -342,7 +342,7 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     const [find] = await finds();
     const game = bankGame();
     let opened = 0;
-    trial.games = [{ ...game, open: async () => { if ((opened += 1) > 1) throw new Error('no connection'); return game.open(); } }];
+    trial.games = [{ ...game, open: async () => { if ((opened += 1) > 2) throw new Error('no connection'); return game.open(); } }];
     expect(await answerTester.decide(find!.id, { action: 'add' }, 'u')).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });
     expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
     expect((await finds())[0]).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });

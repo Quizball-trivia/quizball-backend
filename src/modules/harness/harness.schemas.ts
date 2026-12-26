@@ -155,6 +155,17 @@ export const createCountryOrderBodySchema = z.object({
   difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
   count: z.number().int().min(1).max(40),
 });
+/** HQ → Content → Games → Ask for content (harness.wishes.ts). */
+export const createWishBodySchema = z.object({
+  game: z.string().regex(/^[a-z0-9_-]{1,40}$/),
+  market: marketCode.nullable(),
+  amount: z.number().int().min(1).max(40),
+  about: z.string().trim().max(300).optional(),
+  categoryId: z.string().uuid().optional(),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+}).strict();
+export const wishCategoriesQuerySchema = z.object({ order: z.enum(['kick-off', 'quiz']) });
+export type CreateWishBody = z.infer<typeof createWishBodySchema>;
 export type CountryParam = z.infer<typeof countryParamSchema>;
 export type CountryGameParam = z.infer<typeof countryGameParamSchema>;
 export type CountryOrderParam = z.infer<typeof countryOrderParamSchema>;

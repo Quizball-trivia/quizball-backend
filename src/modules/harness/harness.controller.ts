@@ -23,6 +23,7 @@ import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks
 import { countries } from './harness.countries.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
+import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -31,6 +32,7 @@ import type {
   CountryOrderParam,
   CountryParam,
   CreateCountryOrderBody,
+  CreateWishBody,
   SetCountryLevelsBody,
   CreateGameChangeBody,
   AcceptIdeaBody,
@@ -138,6 +140,20 @@ export const harnessController = {
   async setCountryLevels(req: Request, res: Response): Promise<void> {
     const { market, game } = req.validated.params as CountryGameParam;
     res.json(await countries.setLevels(market, game, req.validated.body as SetCountryLevelsBody, (req.validated.query as CountryDaysQuery).days, userId(req)));
+  },
+  /** Every game: what a person can ask for in it, and what was asked for lately. */
+  async desk(_req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.desk());
+  },
+  /** The categories new questions can go to. */
+  async wishCategories(req: Request, res: Response): Promise<void> {
+    res.json({ categories: await countryOrders.categories((req.validated.query as { order: OrderGame }).order) });
+  },
+  async createWish(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await contentWishes.create(req.validated.body as CreateWishBody, userId(req)));
+  },
+  async cancelWish(req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.cancel((req.validated.params as IdParam).id, userId(req)));
   },
   async createCountryOrder(req: Request, res: Response): Promise<void> {
     res.status(201).json(await countryOrders.create((req.validated.params as CountryParam).market, req.validated.body as CreateCountryOrderBody, userId(req)));

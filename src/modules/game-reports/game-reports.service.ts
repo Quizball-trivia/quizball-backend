@@ -30,7 +30,7 @@ export const gameReportsService = {
       const { game, place, context, round, locale } = body;
       // Not known to have been refused: a person reads it, and it never reaches the answer check as a refused answer.
       const words = found.unproven
-        ? { kind: 'other' as const, typed: null, comment: typed }
+        ? { kind: 'other' as const, typed: null, comment: keptText([typed, body.comment].filter(Boolean).join(' · '), COMMENT_MAX) }
         : { kind: body.kind, typed: found.typed === undefined ? typed : keptText(found.typed, TYPED_MAX), comment: keptText(body.comment, COMMENT_MAX) };
       if (words.kind === 'answer_right' && !words.typed) return false;
       return await gameReportsRepo.file({ game, place, context, round, locale, platform, ...words, item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);

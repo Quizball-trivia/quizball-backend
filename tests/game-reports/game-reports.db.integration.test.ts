@@ -158,8 +158,8 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
   it('gives "I was right" without the round it was about to a person, never to the answer check', async () => {
     const me = await user();
     const id = await roomMatch('shared_player', ['sp0', 'sp1'], [me.userId]);
-    expect(await file({ game: 'shared-player', context: id, kind: 'answer_right', typed: 'Milo Vantar' }, me)).toBe(true);
-    expect((await db.sql`SELECT kind, typed, comment, item_id FROM game_reports`).map((r) => ({ ...r }))).toEqual([{ kind: 'other', typed: null, comment: 'Milo Vantar', item_id: null }]);
+    expect(await file({ game: 'shared-player', context: id, kind: 'answer_right', typed: 'Milo Vantar', comment: 'he was at both' }, me)).toBe(true);
+    expect((await db.sql`SELECT kind, typed, comment, item_id FROM game_reports`).map((r) => ({ ...r }))).toEqual([{ kind: 'other', typed: null, comment: 'Milo Vantar · he was at both', item_id: null }]);
     expect((await playerReports.answers(10)).answers).toEqual([]);
   });
 

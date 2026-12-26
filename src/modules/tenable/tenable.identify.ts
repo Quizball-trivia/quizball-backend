@@ -845,6 +845,9 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     named,
     another: (text, own) => {
       const typed = teamWords(text);
+      // Typed with the article of an alias ("La Dalvia") it is that team, not a word of any other.
+      const withArticle = aliasKey(text) === typed.join('') ? [] : aliases.get(aliasKey(text)) ?? [];
+      if (withArticle.length > 0 && !withArticle.some((eid) => own.has(eid))) return true;
       const ownFame = Math.max(0, ...[...own].map(fame));
       const held = names.get(typed.join('')) ?? [];
       const namesakes = held.filter((eid) => !own.has(eid));

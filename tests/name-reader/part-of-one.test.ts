@@ -117,6 +117,13 @@ describe('what a better known team goes by', () => {
     expect(matchOpenAnswer(category(['Falcons Wanderers'], ['Obrin City']), 'Falcons', [])).toEqual({ kind: 'none' });
   });
 
+  it('an alias with its article is that team, not a better known one with the word', () => {
+    expect(said(['rk', 'ob'], 'La Real')).not.toBe('rk');
+    expect(said(['rk', 'rs'], 'La Real')).toBe('rs');
+    expect(said(['rk', 'ob'], 'Real')).toBe('rk');
+    expect(matchOpenAnswer(category(['Real Kestrin'], ['Obrin City']), 'La Real', [])).toEqual({ kind: 'none' });
+  });
+
   it('stays a word of a team as well known, and of each of several that go by it', () => {
     expect(said(['ak', 'ob'], 'Kestrin')).toBe('ak');
     expect(said(['rk', 'ak'], 'Kestrin', [0])).toBe('ak');

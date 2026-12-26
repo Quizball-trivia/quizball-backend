@@ -1150,10 +1150,13 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
      WHERE cp.judge_version_id = ${baseId} AND cp.football_player_id = ANY(${both}::uuid[])`;
   const held = new Set(rows.flatMap((row) => row.keys.map((key) => `${key}|${folds.get(row.id) ?? row.id}`)));
   const removed = new Set(takenBack);
+  // One man, one decade of birth: the record that stays knows it, a second record may have it wrong.
+  const decade = (row: { keys: string[] }) => row.keys.some((key) => /:born-\d{4}s$/.test(key));
+  const dated = new Set(rows.filter((row) => !folds.has(row.id) && decade(row)).map((row) => row.id));
   const facts = rows.filter((row) => folds.has(row.id)).map((row) => {
     const real = folds.get(row.id)!;
     const himself = row.entity === `teammate:${row.id}` || row.entity === `teammate:${real}`;
-    return { definition_id: row.definition_id, stub: row.id, moves: !himself && !row.keys.some((key) => removed.has(`${key}|${real}`)) };
+    return { definition_id: row.definition_id, stub: row.id, moves: !himself && !(decade(row) && dated.has(real)) && !row.keys.some((key) => removed.has(`${key}|${real}`)) };
   });
   // A fact taken off a second record because the first one has it was never wrong for the man.
   const list = takenBack.flatMap((entry) => {

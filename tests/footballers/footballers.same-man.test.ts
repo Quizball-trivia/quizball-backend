@@ -4,6 +4,7 @@ import { footballerNamesOf } from '../../src/modules/footballers/footballers.nam
 import { joined, sharedNames, withSharedNames } from '../../src/modules/footballers/footballers.same-man.js';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public. Voro Tamsel stands in the release twice.
@@ -54,6 +55,18 @@ describe('a footballer held twice in the games that read names', () => {
 
   it('Darts scores him once', () => {
     expect(dart(board(after, ['voro']), 'Tamsel Voro', ['voro'])).toMatchObject({ free: true, verdict: 'repeat', eid: 'voro' });
+    // Also in a category that holds both records.
+    const both = board(after, ['voro', 'twin']);
+    for (const thrown of ['voro', 'twin']) for (const text of ['Voro Tamsel', 'Tamsel Voro']) expect(dart(both, text, [thrown])).toMatchObject({ free: true, verdict: 'repeat' });
+  });
+
+  it('Name Chain takes him once, whichever record answered', () => {
+    const universe = buildUniverse('rel', sharedNames(PLAYERS, GROUPS));
+    for (const text of ['Voro Tamsel', 'Tamsel Voro']) {
+      const { verdict, pid } = nameChain(universe, new Set(), 'V', text);
+      expect(verdict, text).toBe('ok');
+      for (const again of ['Voro Tamsel', 'Tamsel Voro']) expect(nameChain(universe, new Set([pid!]), 'V', again), again).toMatchObject({ verdict: 'repeat' });
+    }
   });
 
   it('two men of one surname are still two men', () => {

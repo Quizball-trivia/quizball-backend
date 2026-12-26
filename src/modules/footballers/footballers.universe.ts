@@ -28,6 +28,10 @@ export interface UniversePlayer {
   records?: readonly string[];
 }
 
+/** Used under one record, a footballer is used under all of his. */
+export const everyRecord = (ids: Iterable<string>, of: (id: string) => { records?: readonly string[] } | undefined): Set<string> =>
+  new Set([...ids].flatMap((id) => of(id)?.records ?? [id]));
+
 /**
  * Every footballer of one release, indexed for the word games. Immutable and pure: two processes that load the same
  * release judge every text the same way.

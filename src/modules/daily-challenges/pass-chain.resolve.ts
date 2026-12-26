@@ -127,11 +127,11 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   // outsider may mean the outsider.
   const own = names?.holders(text) ?? [];
   const holders = names && own.length === 0 ? holdersOfText(names, text) : own;
-  const ids = new Set(holders);
-  if (own.length > 0) {
-    const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return oneOf(named);
-  }
+  const recordsOf = (id: string): readonly string[] => names?.player?.(id)?.records ?? [id];
+  const ids = new Set(holders.flatMap(recordsOf));
+  const inPool = new Set(players.filter((p) => ids.has(p.id)).map((p) => p.id));
+  const onlyPool = holders.every((id) => recordsOf(id).some((record) => inPool.has(record)));
+  if (own.length > 0 && onlyPool) return oneOf(players.filter((p) => ids.has(p.id)));
   // A text that is, as typed, somebody's own name never stands for several words inside a longer name; nor for a typo,
   // also when its spaces placed anew name somebody who is not in the pool.
   const someone = own.length > 0 || (holders.length > 0 && !players.some((p) => ids.has(p.id)));
@@ -143,10 +143,7 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   const respaced = own.length > 0 ? [] : players.filter((p) => keys(p).some((key) => key.replace(/ /g, '') === spaceless));
   if (respaced.length > 0) return oneOf(respaced);
   // With its spaces placed anew it names only players of the pool: it is them, never a typo of another one.
-  if (own.length === 0 && holders.length > 0) {
-    const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return oneOf(named);
-  }
+  if (own.length === 0 && holders.length > 0 && onlyPool) return oneOf(players.filter((p) => ids.has(p.id)));
   // While the names are loading no typo is forgiven: it cannot be told from somebody else's name yet.
   if (input.length < 4 || someone || namesPending(names, text)) return { row: null, why: null };
   const allowed = (target: string) => (target.length < 5 ? 0 : target.length > 6 ? 2 : 1);

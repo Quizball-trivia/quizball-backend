@@ -886,5 +886,6 @@ function nearestMan(names: FootballerNames, text: string): NearName | null {
   const fame = (man: { pid: string }): number => fameOf(names, [man.pid]);
   const top = nearest.reduce((best, man) => (fame(man) > fame(best) ? man : best), nearest[0]);
   if (!top || top.careful || top.distance === 0 || fame(top) < NAME_RULES.wellKnown) return null;
-  return nearest.every((man) => man === top || fame(man) <= fame(top) / 2) ? top : null;
+  const his = names.player?.(top.pid)?.records;
+  return nearest.every((man) => man === top || his?.includes(man.pid) || fame(man) <= fame(top) / 2) ? top : null;
 }

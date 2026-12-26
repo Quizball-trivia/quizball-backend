@@ -292,9 +292,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   lastOther.clear();
   other.clear();
   /** Best known first, a footballer with several records once: by his best-known one. */
-  const men = (holders: Iterable<number>): number[] => {
+  const men = (holders: Iterable<number>): number[] => once([...new Set(holders)].sort((a, b) => a - b));
+  const once = (holders: readonly number[]): number[] => {
     const seen = new Set<string>();
-    return [...new Set(holders)].sort((a, b) => a - b).filter((i) => {
+    return holders.filter((i) => {
       const { eid, records } = all[i];
       if (seen.has(eid)) return false;
       for (const id of records ?? [eid]) seen.add(id);
@@ -428,8 +429,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const candidates = (text: string): string[] => {
     const found = lookup(text.slice(0, 80));
     if (!found) return [];
-    const ids = found.tier === 'held' ? [...new Set(found.holders)] : [...found.near];
-    return ids.sort((x, y) => x - y).slice(0, 10).map((i) => all[i].eid);
+    return men(found.tier === 'held' ? found.holders : found.near).slice(0, 10).map((i) => all[i].eid);
   };
 
   const cache = new Map<string, Reading>();
@@ -521,7 +521,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     for (let i = lo; i < prefixKeys.length && prefixKeys[i].startsWith(q); i += 1) for (const h of holdersOf(prefixKeys[i])) found.add(h);
     const first: number[] = [];
     const rest: number[] = [];
-    for (const i of [...found].sort((a, b) => a - b)) {
+    for (const i of men(found)) {
       if (first.length >= max) break;
       const shown = [...visibleKeys([normalizeName(all[i].name), normalizeName(all[i].known)], particles)].some((k) => k.startsWith(q));
       if (shown) first.push(i);
@@ -534,7 +534,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];
     const max = Math.max(0, Math.min(limit, SUGGEST_LIMIT));
-    const top = q.length <= SHORT_PREFIX ? shortTop(q).slice(0, max) : rank(q, max);
+    const top = q.length <= SHORT_PREFIX ? once(shortTop(q)).slice(0, max) : rank(q, max);
     return top.map((i) => ({ eid: all[i].eid, label: all[i].name, qualifier: all[i].qualifier }));
   };
 
@@ -707,7 +707,8 @@ const endingsOf = (words: readonly string[]): string[][] => {
 export function ownNameFirst(directory: Directory, text: string, released: string, open: (eid: string) => boolean): string {
   const key = normalizeLatin(text);
   if (directory.kind !== 'player' || !key || !LATIN_TEXT.test(text)) return released;
-  const names = (eid: string) => { const e = directory.entity(eid); return e ? [e.name, e.known].map((name) => name.trim().split(/\s+/)) : []; };
+  const names = (eid: string) => (directory.entity(eid)?.records ?? [eid])
+    .flatMap((id) => { const e = directory.entity(id); return e ? [e.name, e.known].map((name) => name.trim().split(/\s+/)) : []; });
   const compact = (name: string) => normalizeLatin(name).replaceAll(' ', '');
   const surname = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => ending.length < words.length && normalizeLatin(ending.join(' ')) === key));
   const owns = (eid: string) => names(eid).some((words) => normalizeLatin(words.join(' ')) === key) || surname(eid);
@@ -746,9 +747,9 @@ export function sharedReadings(directory: Directory, text: string): readonly str
 /** True when the shared readings of a text are a typo's near spellings, not holders of the name itself. */
 export const isTypoReading = (directory: Directory, text: string): boolean => directory.namesakes(text).length === 0;
 
-/** Of a footballer's records, the one that `fits` (stands on the board, say), or the one given. */
+/** Of a footballer's records, the one that `fits` (stands on the board, say); else the best known, so he is one answer whichever was named. */
 export const recordThat = (directory: Directory, eid: string, fits: (eid: string) => boolean): string =>
-  (fits(eid) ? eid : directory.entity(eid)?.records?.find(fits) ?? eid);
+  (fits(eid) ? eid : directory.entity(eid)?.records?.find(fits) ?? directory.entity(eid)?.records?.[0] ?? eid);
 
 /** A typo is right only when exactly one of its near spellings is on the board; two is still a guess. */
 export const onlyOne = (onBoard: readonly string[]): readonly string[] => (onBoard.length === 1 ? onBoard : []);

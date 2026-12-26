@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { judgingUniverse, type ChainAlphabet } from '../../../footballers/footballers.overlay.js';
 import { NAME_RULES } from '../../../name-reader/name-reader.js';
-import type { Universe } from '../../../footballers/footballers.universe.js';
+import { eachOnce, type Universe } from '../../../footballers/footballers.universe.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange, RoomStartContext } from '../../room.engine.js';
 import type { RoomLocale } from '../../room.types.js';
 
@@ -304,12 +304,13 @@ export function viewOf(s: SharedPlayerState, content: SharedPlayerContent, seat:
   const pairOf = (round: number) => content.pack.pairs[round];
   const resultView = (r: Round, round: number) => {
     const pair = pairOf(round);
-    const shown = pair.accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES));
+    const accepted = eachOnce(pair.accepted, universe.player);
+    const shown = accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES));
     // An accepted answer outside the examples is shown too, so nobody wonders why it counted.
     const given = r.answers.filter((pid): pid is string => pid !== null && !shown.includes(pid));
     return {
       round, clubs: [clubView(pair.a, locale), clubView(pair.b, locale)], winners: r.winners, answers: r.answers.map(nameOf), gains: r.gains,
-      examples: [...new Set([...shown, ...given])].map(nameOf).filter((name): name is string => name !== null), total: pair.accepted.length,
+      examples: eachOnce([...shown, ...given], universe.player).map(nameOf).filter((name): name is string => name !== null), total: accepted.length,
     };
   };
   const racing = s.phase === 'race' || s.phase === 'settle';

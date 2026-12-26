@@ -32,6 +32,16 @@ export interface UniversePlayer {
 export const everyRecord = (ids: Iterable<string>, of: (id: string) => { records?: readonly string[] } | undefined): Set<string> =>
   new Set([...ids].flatMap((id) => of(id)?.records ?? [id]));
 
+/** The list with each footballer once, under the record that comes first. */
+export function eachOnce(ids: readonly string[], of: (id: string) => { records?: readonly string[] } | undefined): string[] {
+  const seen = new Set<string>();
+  return ids.filter((id) => {
+    if (seen.has(id)) return false;
+    for (const record of of(id)?.records ?? [id]) seen.add(record);
+    return true;
+  });
+}
+
 /**
  * Every footballer of one release, indexed for the word games. Immutable and pure: two processes that load the same
  * release judge every text the same way.

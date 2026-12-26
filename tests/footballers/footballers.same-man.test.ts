@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
 import { footballerNamesOf } from '../../src/modules/footballers/footballers.names.js';
 import { joined, sharedNames, withSharedNames } from '../../src/modules/footballers/footballers.same-man.js';
-import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
-import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { buildUniverse, eachOnce, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { nameList, nearestKnown, readName } from '../../src/modules/name-reader/name-reader.js';
+import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
+import { othersOf } from '../../src/modules/shared-player-daily/shared-player-daily.rules.js';
 import { judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
@@ -25,9 +27,9 @@ describe('records of one man', () => {
 
   it('share their names and their fame, and nobody else changes', () => {
     const [voro, twin, other] = sharedNames(PLAYERS, GROUPS);
-    expect(voro).toMatchObject({ name: 'Voro Tamsel', fame: 60, records: ['twin', 'voro'] });
+    expect(voro).toMatchObject({ name: 'Voro Tamsel', fame: 60, records: ['voro', 'twin'] });
     expect(voro.aliases).toEqual(['Voro Tamsel Quindo', 'Tamsel Voro', 'ვორო ტამსელი']);
-    expect(twin).toMatchObject({ name: 'Tamsel Voro', fame: 60, records: ['twin', 'voro'] });
+    expect(twin).toMatchObject({ name: 'Tamsel Voro', fame: 60, records: ['voro', 'twin'] });
     expect(other).toEqual(PLAYERS[2]);
   });
 
@@ -87,5 +89,38 @@ describe('a footballer held twice in the games that read names', () => {
     const list = nameList([{ names: ['Voro Tamsel'], aliases: [], pid: 'voro' }, { names: ['Kai Morrow'], aliases: [], pid: 'kai' }], { people: true });
     for (const text of ['Tamsel Voro', 'ვორო ტამსელი', 'Voro Tamsel Quindo']) expect(readName(list, text, names), text).toMatchObject({ kind: 'one', index: 0 });
     expect(readName(list, 'Ilo Tamsel', names).kind).not.toBe('one');
+  });
+
+  it('is suggested once, and is one wrong answer whichever record is picked', () => {
+    for (const query of ['tam', 'tamsel', 'vor']) {
+      expect(after.suggest(query).filter(({ eid }) => GROUPS[0].includes(eid)), query).toHaveLength(1);
+      expect(before.suggest(query).filter(({ eid }) => GROUPS[0].includes(eid)), query).toHaveLength(2);
+    }
+    for (const picked of ['voro', 'twin']) expect(judge(after, ['kai'], new Set(), 'Voro Tamsel', picked), picked).toEqual({ kind: 'wrong', eid: 'voro' });
+    for (const picked of ['voro', 'twin']) expect(judge(after, ['twin'], new Set(), 'Voro Tamsel', picked), picked).toEqual({ kind: 'right', slot: 0, eid: 'twin' });
+  });
+
+  it('his second record is no rival for a misspelt name', () => {
+    const known = [P('star', 'Quenvardo Brisk', 'Brisk', 90), P('same', 'Quenvardo Brisk', 'Brisk', 90), P('kai', 'Kai Morrow', 'Morrow', 40)];
+    const read = (groups: string[][]) => nearestKnown(footballerNamesOf(buildUniverse('rel', sharedNames(known, groups))), 'Quenvarbo Brisk');
+    expect(read([])).toBeNull();
+    expect(['star', 'same']).toContain(read([['star', 'same']]));
+  });
+
+  it('Pass Chain knows him by the record it has', () => {
+    const names = (groups: string[][]) => footballerNamesOf(buildUniverse('rel', sharedNames(PLAYERS, groups)));
+    const row = { id: 'voro', normalized_aliases: ['voro tamsel'] };
+    const pool = [row, { id: 'kai', normalized_aliases: ['kai morrow'] }];
+    const read = (groups: string[][], text: string) => resolvePassChainPlayer(pool, text, {}, names(groups)).row;
+    for (const text of ['Tamsel Voro', 'Voro Tamsel Quindo']) expect(read(GROUPS, text), text).toBe(row);
+    expect(read(GROUPS, 'Ilo Tamsel')).toBeNull();
+  });
+
+  it('Played for Both shows and counts him once', () => {
+    const universe = buildUniverse('rel', sharedNames(PLAYERS, GROUPS));
+    expect(eachOnce(['kai', 'twin', 'voro', 'other', 'kai'], universe.player)).toEqual(['kai', 'twin', 'other']);
+    const pair = { accepted: ['twin', 'kai', 'voro', 'other'], examples: 2 } as unknown as Parameters<typeof othersOf>[0];
+    expect(othersOf(pair, 'voro', universe)).toEqual(['kai', 'other']);
+    expect(othersOf(pair, null, universe)).toEqual(['twin', 'kai', 'other']);
   });
 });

@@ -35,7 +35,7 @@ export function joined(links: ReadonlyArray<readonly string[]>): string[][] {
 
 /**
  * Every record of a man is also called what his other records are called, is as well known as the best known of them,
- * and names them all (`records`, in one order).
+ * and names them all (`records`, the best-known one first).
  */
 export function withSharedNames<Row extends { aliases: readonly string[]; fame: number }>(
   rows: Row[],
@@ -51,14 +51,14 @@ export function withSharedNames<Row extends { aliases: readonly string[]; fame: 
     const men = group.flatMap((id) => held.get(id) ?? []);
     if (men.length < 2) continue;
     const names = [...new Set(men.flatMap((man) => [...namesOf(man), ...man.aliases]))];
-    const records = men.map(idOf).sort();
+    const records = [...men].sort((a, b) => b.fame - a.fame || (idOf(a) < idOf(b) ? -1 : 1)).map(idOf);
     const fame = Math.max(...men.map((man) => man.fame));
     for (const man of men) {
       const own = new Set([...namesOf(man), ...man.aliases]);
       shared.set(idOf(man), { aliases: [...man.aliases, ...names.filter((name) => !own.has(name))], fame, records });
     }
   }
-  return rows.map((row) => ({ ...row, ...shared.get(idOf(row)) }));
+  return rows.map((row) => { const his = shared.get(idOf(row)); return his ? { ...row, ...his } : row; });
 }
 
 export const sharedNames = (players: UniversePlayer[], groups: ReadonlyArray<readonly string[]>): UniversePlayer[] =>

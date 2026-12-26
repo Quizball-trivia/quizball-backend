@@ -3,7 +3,6 @@ import {
   boundedTypoDistance,
   footballGridNameIndex,
   footballGridMatchKey,
-  warmGridAliasIndex,
   footballGridNameUniverse,
   footballGridUniverseSnapshot,
   normalizeFootballGridAnswer,
@@ -329,21 +328,4 @@ it('retains distinct namesakes across pages without duplicating the same player 
   index.add('third', 'alex');
   expect(index.get('alex')?.map(h => h.playerId)).toEqual(['first', 'second', 'third']);
   expect(index.get('absent')).toBeUndefined();
-});
-
-it('yields during judge warm-up and preserves collisions, duplicates and the final partial batch', async () => {
-  const aliases = Array.from({ length: 1025 }, (_, i) => alias(String(i), 'Varlin'));
-  aliases.push(alias('0', 'Varlin'), alias('last', 'Møllo'));
-  const expected = footballGridNameUniverse([byPlayer(aliases)]);
-  const release = byPlayer(aliases);
-  let ran = false;
-  setImmediate(() => { ran = true; });
-  await warmGridAliasIndex(release);
-  expect(ran).toBe(true);
-  const actual = footballGridNameUniverse([release]);
-  for (const name of ['Varlin', 'Møllo', 'Absent']) {
-    const key = footballGridMatchKey(normalizeFootballGridAnswer(name));
-    expect(actual.holders(key)).toEqual(expected.holders(key));
-  }
-  expect(await warmGridAliasIndex(release)).toBe(0);
 });

@@ -625,8 +625,10 @@ function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedA
   const his = new Set(own.flatMap((pid) => { const key = keyOf(names.player!(pid)?.name ?? ''); return key ? universe.holders(key).map((holder) => holder.playerId).filter((id) => valid.has(id)) : []; }));
   if (his.size !== 1) return read;
   const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
-  const typed = footballGridMatchKey(read.normalizedInput);
-  const called = men.filter((player) => his.has(player.playerId) || ownNames(player).some((name) => name === typed || name.startsWith(`${typed} `) || name.endsWith(` ${typed}`)));
+  // Without spaces, as the spelling list was asked: "Jo hn" is somebody's first name too.
+  const typed = footballGridMatchKey(read.normalizedInput).replace(/ /g, '');
+  const opensOrEnds = (name: string): boolean => name.split(' ').some((_, i, words) => words.slice(0, i + 1).join('') === typed || words.slice(i).join('') === typed);
+  const called = men.filter((player) => his.has(player.playerId) || ownNames(player).some(opensOrEnds));
   if (called.length !== 1) return read;
   return classifyCandidates({
     candidates: [universeRecord({ playerId: called[0].playerId, raw: read.normalizedInput })],

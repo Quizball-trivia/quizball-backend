@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { namesFootballer } from '../../src/modules/name-reader/accepted-answer.js';
 import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { spellingsOf } from '../../src/modules/footballers/footballers.spellings.js';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
-import { buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 import { footballGridNameUniverse, normalizeFootballGridAnswer, resolveFootballGridAnswer } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
 import type { FootballGridAliasRecord } from '../../src/modules/football-grid/football-grid.types.js';
 
@@ -35,6 +36,12 @@ describe('a text that means a footballer only in his own question', () => {
     expect(readName(listOf('mine', 'dov'), 'olik', names)).toMatchObject({ kind: 'one', index: 0 });
     expect(readName(listOf('mine', 'dov'), 'olikk', names).kind).toBe('unknown');
     expect(readName(listOf('mine', 'dov'), 'olik', names, { typing: true }).kind).toBe('unknown');
+  });
+
+  it('spaces in the text make no first name of somebody else his', () => {
+    const list = listOf('mine', 'star');
+    for (const text of ['Olo', 'O lo', 'Ol o', 'o-lo']) expect(readName(list, text, names), text).not.toMatchObject({ kind: 'one', index: 0 });
+    expect(readName(listOf('mine', 'dov'), 'Ol o', names)).toMatchObject({ kind: 'one', index: 0 });
   });
 
   it('Played for Both and Name Chain read it', () => {
@@ -75,27 +82,36 @@ describe('a text that means a footballer only in his own question', () => {
     const grid = footballGridNameUniverse([new Map(all.map(({ playerId, nameEn }): [string, FootballGridAliasRecord[]] => [playerId, [{
       id: `a:${playerId}`, playerId, alias: nameEn, normalizedAlias: normalizeFootballGridAnswer(nameEn), locale: 'en', acceptancePolicy: 'exact',
     }]]))]);
-    const say = (valid: string[], withNames = names) => resolveFootballGridAnswer({
-      submittedText: 'Olo', aliases: [], validPlayerIds: valid, boardPlayerIds: valid, usedPlayerIds: [], universe: grid, names: withNames,
+    const say = (valid: string[], withNames = names, submittedText = 'Olo') => resolveFootballGridAnswer({
+      submittedText, aliases: [], validPlayerIds: valid, boardPlayerIds: valid, usedPlayerIds: [], universe: grid, names: withNames,
       validPlayerNames: all.filter((p) => valid.includes(p.playerId)), boardPlayerNames: all,
       renown: new Map([['g-star', 95], ['g-mine', 45], ['g-dov', 70], ['g-alone', 80]]),
     });
     expect(say(['g-mine', 'g-dov'], plain).outcome).toBe('wrong');
     expect(say(['g-mine', 'g-dov'])).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
     expect(say(['g-dov']).outcome).toBe('wrong');
-    expect(say(['g-mine', 'g-star']).playerId).not.toBe('g-mine');
+    for (const text of ['Olo', 'O lo', 'Ol o']) expect(say(['g-mine', 'g-star'], names, text).playerId, text).not.toBe('g-mine');
   });
 });
 
-describe('a misspelt club or country', () => {
-  const list = nameList(['Marvenal Town', 'Dostrova', 'Germany', 'Quellhaven'].map((name) => ({ names: [name] })));
+describe('a slip of a club', () => {
+  const club = (eid: string, name: string, aliases: string[] = []): TenableEntity => ({ eid, name, known: name, fame: 50, aliases, qualifier: null });
+  const all = buildDirectory('club', 'rel', [club('ma', 'Marvenal', ['The Quills']), club('mo', 'Marvenol'), club('do', 'Dostrova'), club('qu', 'Quellhaven FC', ['Quellhavon'])]);
+  const list = nameList(['Marvenal', 'Dostrova', 'Quellhaven'].map((name) => ({ names: [name] })));
   const read = (text: string) => { const r = readName(list, text, plain); return r.kind === 'one' ? r.index : null; };
-  it('is the one listed that is that near', () => {
-    for (const text of ['Dostorva', 'Dosstrofa', 'Dotsrovva']) expect(read(text), text).toBe(1);
-    expect(read('Quelhavne')).toBe(3);
+  beforeEach(() => installTeamNames('club', teamNamesOf(all)[0]!));
+  afterEach(() => installTeamNames('club', null));
+
+  it('is never another real club, however near its name is', () => {
+    expect(read('Marvenol')).toBeNull();
+    expect(read('FC Marvenol')).toBeNull();
+    installTeamNames('club', null);
+    expect(read('Marvenol')).toBe(0);
   });
-  it('is not one that opens otherwise, is further off, or is another country', () => {
-    for (const text of ['Postorva', 'Dolstavra', 'Dostr', 'Romania', 'Armenia', 'Quellbroken']) expect(read(text), text).toBeNull();
+  it('is still that club when nobody is called so, and its own other name always is', () => {
+    expect(read('Marvenla')).toBe(0);
+    expect(read('Dostorva')).toBe(1);
+    expect(read('Quellhavon')).toBe(2);
   });
 });
 
@@ -108,6 +124,18 @@ describe('Pass Chain and one accepted name', () => {
     expect(resolvePassChainPlayer(players, 'dovinho', step, names).row).toBeNull();
     // "Olo" is all of another footballer's name.
     expect(resolvePassChainPlayer([players[0]], 'olo', step, names).row).toBeNull();
+  });
+  it('Pass Chain lets no list answer where it asks which one or for the surname, nor for a text too short', () => {
+    const two = [{ id: 'dov', normalized_aliases: ['pim dovarel'] }, { id: 'son', normalized_aliases: ['teo dovarel'] }];
+    const listed = (text: string) => footballerNamesOf(universe, null, { spellings: spellingsOf('v2', [{ pid: 'dov', spellings: [text] }]) });
+    const step = { links: () => false };
+    for (const [text, why] of [['tim', 'which_one'], ['pim', 'surname_needed']] as const) {
+      const pool = [...two, { id: 'tk', normalized_aliases: ['tim'] }, { id: 'tl', normalized_aliases: ['tim'] }, { id: 'po', normalized_aliases: ['pim orsal'] }];
+      expect(resolvePassChainPlayer(pool, text, step, plain), text).toEqual({ row: null, why });
+      expect(resolvePassChainPlayer(pool, text, step, listed(text)), text).toEqual({ row: null, why });
+    }
+    expect(resolvePassChainPlayer(two, 'pd', step, listed('pd')).row).toBeNull();
+    expect(resolvePassChainPlayer(two, 'pdv', step, listed('pdv')).row?.id).toBe('dov');
   });
   it('a man shown by his long first name is also read by the short one everybody uses, and only he is', () => {
     const long = ['Pimentel Dovarel', 'P. Dovarel', 'Dovarel'];

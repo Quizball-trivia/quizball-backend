@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 
@@ -124,7 +125,12 @@ describe.skipIf(!url)('the spelling list on real Postgres', () => {
     await activate('sp-it-e');
     const list = (await activeSpellings())!;
     expect([list.of('tarin'), list.inPlace('Tarin'), list.of('orlinho'), list.inPlace('orlinho'), list.inPlace('emir'), list.by('p1')]).toEqual([[], ['p0'], ['p0'], [], ['p1'], []]);
+    // Going back: only with a list without such texts active, and the texts of this one stay.
+    const undo = readFileSync(new URL('../../supabase/rollback/20261228160000_footballer_spellings_in_place_rollback.sql', import.meta.url), 'utf8');
+    await expect(db.sql.unsafe(undo)).rejects.toThrow('activate an older one first');
     await activate(null);
+    await db.sql.unsafe(undo);
+    expect((await db.sql`SELECT in_place FROM footballer_spellings WHERE version = 'sp-it-e' ORDER BY pid`).map((row) => row.in_place)).toEqual([['tarin'], ['emir']]);
   });
 
   it('refuses a half-written list, and a sealed one never changes', async () => {

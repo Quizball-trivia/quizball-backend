@@ -90,11 +90,14 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   names: FootballerNames | null = currentFootballerNames(),
 ): PassChainRead<Row> {
   const read = resolveByOwnRules(players, text, step, names);
-  return read.row || !names ? read : fitsStep(players, text, step, names) ?? listedSpelling(players, text, names) ?? read;
+  if (read.row || !names) return read;
+  // (Several it may be, or a first name: the player is asked, and no list answers for him.)
+  return fitsStep(players, text, step, names) ?? (read.why === null ? listedSpelling(players, text, names) : null) ?? read;
 }
 
 /** The one player of the pool the spelling list has the text for, whether he fits the step or not; never another footballer's own name. */
 function listedSpelling<Row extends PassChainNamed>(players: readonly Row[], text: string, names: FootballerNames): PassChainRead<Row> | null {
+  if ((normalizeAnswerString(text)?.length ?? 0) < PASS_CHAIN_MIN_INPUT) return null;
   const own = new Set([...names.spelled?.(text) ?? [], ...names.inPlace?.(text) ?? []]);
   if (own.size === 0 || names.holders(text).some((pid) => !own.has(pid))) return null;
   const found = players.filter((row) => own.has(row.id));

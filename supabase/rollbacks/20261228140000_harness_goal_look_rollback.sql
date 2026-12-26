@@ -1,4 +1,4 @@
--- Undoes 20261228120000_harness_goal_look.sql (and its validation). Roll the server and the agents back first, and before
+-- Undoes 20261228140000_harness_goal_look.sql (and its validation). Roll the server and the agents back first, and before
 -- 20261228110000 is undone.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -27,7 +27,7 @@ END $$;
 UPDATE harness.agents SET status = 'paused' WHERE slug = 'goal-looker';
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20261228120000', '20261228120100');
+    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20261228140000', '20261228140100');
   END IF;
 END $$;
 COMMIT;

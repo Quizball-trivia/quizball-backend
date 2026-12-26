@@ -7,7 +7,7 @@ ALTER TABLE harness.goal_boards ADD CONSTRAINT goal_boards_state_check CHECK (st
 DROP INDEX harness.harness_goal_boards_open;
 CREATE UNIQUE INDEX harness_goal_boards_open ON harness.goal_boards (goal_id) WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting', 'live');
 
--- As in 20261228110000: the rule only gets wider, and 20261228120100 validates it.
+-- As in 20261228110000: the rule only gets wider, and 20261228140100 validates it.
 DO $$
 DECLARE
   kinds text := (SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conrelid = 'harness.jobs'::regclass AND conname = 'harness_jobs_kind');

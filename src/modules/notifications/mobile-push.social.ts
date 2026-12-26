@@ -1,8 +1,8 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { friendAcceptedCopy, friendRequestCopy, gameInviteCopy } from './mobile-push.copy.js';
-import { mobilePushRepo } from './mobile-push.repo.js';
-import { nudgeMobilePush, pushUserAllowed } from './mobile-push.worker.js';
+import { inviteSourceKey, mobilePushRepo } from './mobile-push.repo.js';
+import { nudgeMobilePush, pushTickErrorCode, pushUserAllowed } from './mobile-push.worker.js';
 
 const DAY_MS = 86_400_000;
 const FRIENDS_ROUTE = '/(tabs)/social';
@@ -19,7 +19,7 @@ async function queue(userId: string, message: () => Promise<Parameters<typeof mo
     const input = await message();
     if (input && await mobilePushRepo.queueSocial(input)) nudgeMobilePush();
   } catch (err) {
-    logger.warn({ err }, 'Phone message to a friend was not queued');
+    logger.warn({ code: pushTickErrorCode(err) }, 'Phone message to a friend was not queued');
   }
 }
 
@@ -33,7 +33,7 @@ export const mobilePushSocial = {
   async friendAccepted(requestId: string) {
     if (!config.PUSH_DELIVERY_ENABLED) return;
     const accepted = await mobilePushRepo.acceptedRequest(requestId).catch((err: unknown) => {
-      logger.warn({ err }, 'Phone message to a friend was not queued');
+      logger.warn({ code: pushTickErrorCode(err) }, 'Phone message to a friend was not queued');
       return null;
     });
     if (!accepted) return;
@@ -45,7 +45,7 @@ export const mobilePushSocial = {
 
   gameInvite: (input: { invitationId: string; toUserId: string; fromUserId: string; fromName: string | null | undefined; expiresAt: string | Date }) =>
     queue(input.toUserId, async () => ({
-      userId: input.toUserId, fromUserId: input.fromUserId, category: 'invite', sourceKey: input.invitationId,
+      userId: input.toUserId, fromUserId: input.fromUserId, category: 'invite', sourceKey: inviteSourceKey(input.fromUserId, input.invitationId),
       copy: gameInviteCopy(shortName(input.fromName)), route: '/(tabs)', expiresAt: new Date(input.expiresAt),
     })),
 };

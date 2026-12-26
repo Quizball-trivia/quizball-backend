@@ -34,6 +34,9 @@ export interface PushPayload {
 const STREAK_REMINDER_MIN_DAYS = 2;
 const FRIEND_PUSHES_PER_DAY = 5;
 const INVITES_PER_SENDER_PER_HOUR = 3;
+const REMINDERS_PER_COMMIT = 100;
+/** Keeps the sender: the invitation itself is deleted with its room, and the hourly cap must still count it. */
+export const inviteSourceKey = (fromUserId: string, invitationId: string) => `${fromUserId}:${invitationId}`;
 
 async function queueJobs(tx: typeof sql, eventIds: string[]) {
   if (eventIds.length === 0) return;
@@ -229,30 +232,31 @@ export const mobilePushRepo = {
         AND NOT EXISTS(SELECT 1 FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category IN ('daily','streak') AND e.local_day = ${day}::date)`;
     if (due.length === 0) return;
     const streaks = await streaksWaiting(due.filter(row => row.streak).map(row => row.user_id), day, STREAK_REMINDER_MIN_DAYS);
-    const daily: string[] = [];
-    const byLength = new Map<number, string[]>();
+    const reminders: { userId: string; category: 'daily' | 'streak'; copy: PushCopy; route: string }[] = [];
     for (const row of due) {
       const days = streaks.get(row.user_id);
       const when = days === undefined ? 'over' : windows.get(row.timezone);
-      if (when === 'open') byLength.set(days!, [...(byLength.get(days!) ?? []), row.user_id]);
-      else if (when !== 'ahead' && row.daily) daily.push(row.user_id);
+      if (when === 'open') reminders.push({ userId: row.user_id, category: 'streak', copy: streakCopy(days!), route: '/play/game/sky-shot' });
+      else if (when !== 'ahead' && row.daily) reminders.push({ userId: row.user_id, category: 'daily', copy: dailyCopy, route: '/(tabs)' });
     }
+    // Each row share-locks its player until commit, and a match that settles locks the same players in id order: so the
+    // same order here, and never many players at once. What a failed part leaves out, the next tick finds again.
+    reminders.sort((a, b) => (a.userId < b.userId ? -1 : 1));
     const expires = new Date(Math.min(now.getTime() + REMINDER_WINDOW_MS, dayEnd.getTime()));
-    await sql.begin(async transaction => {
-      const tx = transaction as unknown as typeof sql;
-      const queue = async (users: string[], category: 'daily' | 'streak', copy: PushCopy, route: string) => {
-        if (users.length === 0) return;
+    for (let at = 0; at < reminders.length; at += REMINDERS_PER_COMMIT) {
+      const part = reminders.slice(at, at + REMINDERS_PER_COMMIT);
+      await sql.begin(async transaction => {
+        const tx = transaction as unknown as typeof sql;
         const events = await tx<{ id: string }[]>`
           INSERT INTO mobile_push_events(user_id,category,local_day,source_key,consent_epoch,title,body,route,expires_at)
-          SELECT p.user_id,${category},${day}::date,${`${category}:${day}`},p.consent_epoch,${tx.json(copy.title)},${tx.json(copy.body)},${route},${expires}::timestamptz
-          FROM mobile_push_preferences p WHERE p.user_id = ANY(${users}::uuid[]) ORDER BY p.user_id
-          ON CONFLICT DO NOTHING RETURNING id`;
+          SELECT p.user_id,r.category,${day}::date,r.category || ':' || ${day}::text,p.consent_epoch,r.title::jsonb,r.body::jsonb,r.route,${expires}::timestamptz
+          FROM unnest(${part.map(x => x.userId)}::uuid[],${part.map(x => x.category)}::text[],${part.map(x => JSON.stringify(x.copy.title))}::text[],
+            ${part.map(x => JSON.stringify(x.copy.body))}::text[],${part.map(x => x.route)}::text[]) AS r(user_id,category,title,body,route)
+            JOIN mobile_push_preferences p ON p.user_id = r.user_id
+          ORDER BY p.user_id ON CONFLICT DO NOTHING RETURNING id`;
         await queueJobs(tx, events.map(event => event.id));
-      };
-      // One order on every server, so two of them never wait for each other.
-      for (const [days, users] of [...byLength].sort(([a], [b]) => a - b)) await queue(users, 'streak', streakCopy(days), '/play/game/sky-shot');
-      await queue(daily, 'daily', dailyCopy, '/(tabs)');
-    });
+      });
+    }
   },
   /** The names a friend message needs; null when the request is gone or was not accepted. */
   async acceptedRequest(requestId: string) {
@@ -281,8 +285,8 @@ export const mobilePushRepo = {
               AND (SELECT count(*) FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category = 'friend'
                 AND e.created_at > now() - interval '24 hours') < ${FRIEND_PUSHES_PER_DAY}
             ELSE p.match_invites_enabled AND extract(hour FROM now() AT TIME ZONE p.timezone) >= 8
-              AND (SELECT count(*) FROM mobile_push_events e JOIN lobby_challenge_invitations i ON i.id = CASE WHEN e.category = 'invite' THEN e.source_key::uuid END
-                WHERE e.user_id = p.user_id AND e.category = 'invite' AND i.from_user_id = ${input.fromUserId}
+              AND (SELECT count(*) FROM mobile_push_events e
+                WHERE e.user_id = p.user_id AND e.category = 'invite' AND split_part(e.source_key, ':', 1) = ${input.fromUserId}
                 AND e.created_at > now() - interval '1 hour') < ${INVITES_PER_SENDER_PER_HOUR} END
         ON CONFLICT DO NOTHING RETURNING id`;
       await queueJobs(tx, events.map(event => event.id));
@@ -322,7 +326,7 @@ export const mobilePushRepo = {
               AND NOT EXISTS(SELECT 1 FROM streak_days s WHERE s.user_id = e.user_id AND s.local_day = e.local_day)
             WHEN 'invite' THEN p.match_invites_enabled
               AND EXISTS(SELECT 1 FROM lobby_challenge_invitations i JOIN lobbies l ON l.id = i.lobby_id
-                WHERE i.id = CASE WHEN e.category = 'invite' THEN e.source_key::uuid END AND i.to_user_id = e.user_id AND i.status = 'pending'
+                WHERE i.id = CASE WHEN e.category = 'invite' THEN split_part(e.source_key, ':', 2)::uuid END AND i.to_user_id = e.user_id AND i.status = 'pending'
                   AND l.status = 'waiting' AND l.host_user_id = i.from_user_id)
             WHEN 'friend' THEN p.friend_requests_enabled AND CASE split_part(e.source_key, ':', 1)
               WHEN 'request' THEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.receiver_user_id = e.user_id AND r.status = 'pending'

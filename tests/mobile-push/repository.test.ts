@@ -46,7 +46,7 @@ beforeAll(async()=>{
   await sql.unsafe('DROP TABLE IF EXISTS mobile_push_jobs,mobile_push_events,mobile_push_campaigns,mobile_push_consent_log,mobile_push_preferences,mobile_push_devices,mobile_push_provider_state CASCADE');
   await sql.unsafe(await readFile(new URL('../../supabase/migrations/20261007080112_mobile_push_delivery.sql',import.meta.url),'utf8'));
   await sql.unsafe(`ALTER TABLE mobile_push_devices DROP CONSTRAINT mobile_push_devices_locale_check;`);
-  const friends=await readFile(new URL('../../supabase/migrations/20261228160000_mobile_push_friends_and_streak.sql',import.meta.url),'utf8');
+  const friends=await readFile(new URL('../../supabase/migrations/20261226260000_mobile_push_friends_and_streak.sql',import.meta.url),'utf8');
   await sql.begin(async tx=>{await tx.unsafe(friends);});
 });
 beforeEach(async()=>{
@@ -278,6 +278,18 @@ it('sends the streak reminder in place of the daily one, once, and never both',a
   await repo.updatePreferences(alice,{dailyReminderHour:20});
   await repo.queueReminders(undefined,streakTime);expect(await queued()).toHaveLength(1);
 });
+it('reminds a large group in parts: everybody once, each with the right message',async()=>{
+  await repo.register(alice,tbilisi);await repo.updatePreferences(alice,{dailyRemindersEnabled:true,streakRemindersEnabled:true,dailyReminderHour:20});
+  await sql`INSERT INTO users(id) SELECT gen_random_uuid() FROM generate_series(1,250)`;
+  await sql`INSERT INTO mobile_push_preferences SELECT (jsonb_populate_record(p,jsonb_build_object('user_id',u.id))).* FROM mobile_push_preferences p,users u WHERE u.id NOT IN (${alice},${bob})`;
+  await sql`INSERT INTO mobile_push_devices SELECT (jsonb_populate_record(d,jsonb_build_object('id',gen_random_uuid(),'user_id',u.id,'token_fingerprint',u.id::text))).*
+    FROM mobile_push_devices d,users u WHERE u.id NOT IN (${alice},${bob})`;
+  await streakOf(alice,['2026-12-22','2026-12-23','2026-12-24']);
+  await Promise.all([repo.queueReminders(undefined,streakTime),repo.queueReminders(undefined,streakTime)]);
+  const events=await queued();expect(events).toHaveLength(251);
+  expect(events.filter(e=>e.category==='streak')).toMatchObject([{user_id:alice,title:{en:'Keep your 3-day streak'}}]);
+  const [jobs]=await sql`SELECT count(*)::int AS n FROM mobile_push_jobs`;expect(jobs.n).toBe(251);
+});
 it('falls back to the daily reminder when the streak is safe, short, lost or not wanted',async()=>{
   await repo.register(alice,tbilisi);await repo.updatePreferences(alice,{dailyRemindersEnabled:true,streakRemindersEnabled:true});
   const daily=async()=>{await sql`TRUNCATE mobile_push_events CASCADE`;await repo.queueReminders(undefined,dailyTime);return (await queued()).map(e=>e.category);};
@@ -350,7 +362,7 @@ it('sends a game invite only by day, while it is open, and at most three an hour
   const zone=await awake();await repo.register(alice,{...device,timezone:zone});await repo.updatePreferences(alice,{matchInvitesEnabled:true,timezone:zone});
   const lobby=randomUUID();await sql`INSERT INTO lobbies VALUES(${lobby},${bob},'waiting')`;
   const invite=async()=>{const id=randomUUID();await sql`INSERT INTO lobby_challenge_invitations VALUES(${id},${bob},${alice},'pending',${lobby})`;
-    return repo.queueSocial({userId:alice,fromUserId:bob,category:'invite',sourceKey:id,copy,route:'/(tabs)',expiresAt:hour()});};
+    return repo.queueSocial({userId:alice,fromUserId:bob,category:'invite',sourceKey:`${bob}:${id}`,copy,route:'/(tabs)',expiresAt:hour()});};
   expect(await invite()).toBe(true);
   const job=await repo.claim();expect(await repo.payload(job!)).toMatchObject({category:'invite',kind:'invite'});
   await sql`UPDATE lobbies SET host_user_id=${alice}`;expect(await repo.payload(job!)).toBeNull();
@@ -358,6 +370,8 @@ it('sends a game invite only by day, while it is open, and at most three an hour
   await sql`UPDATE lobbies SET status='waiting'`;expect(await repo.payload(job!)).not.toBeNull();
   await sql`UPDATE lobby_challenge_invitations SET status='canceled'`;expect(await repo.payload(job!)).toBeNull();
   expect(await invite()).toBe(true);expect(await invite()).toBe(true);expect(await invite()).toBe(false);
+  // The invitations go with their room; the friend who opens room after room still gets three.
+  await sql`DELETE FROM lobby_challenge_invitations`;expect(await invite()).toBe(false);
   const [night]=await sql`SELECT name FROM pg_timezone_names WHERE extract(hour FROM now() AT TIME ZONE name)=3 LIMIT 1`;
   await sql`TRUNCATE mobile_push_events CASCADE`;await repo.updatePreferences(alice,{timezone:night.name});expect(await invite()).toBe(false);
 });

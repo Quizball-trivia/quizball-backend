@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ queue: vi.fn(), accepted: vi.fn(), nudge: vi.fn(), allowed: vi.fn() }));
-vi.mock('../../src/modules/notifications/mobile-push.repo.js', () => ({ mobilePushRepo: { queueSocial: mocks.queue, acceptedRequest: mocks.accepted } }));
-vi.mock('../../src/modules/notifications/mobile-push.worker.js', () => ({ nudgeMobilePush: mocks.nudge, pushUserAllowed: mocks.allowed }));
+vi.mock('../../src/modules/notifications/mobile-push.repo.js', () => ({ inviteSourceKey: (from: string, id: string) => `${from}:${id}`, mobilePushRepo: { queueSocial: mocks.queue, acceptedRequest: mocks.accepted } }));
+vi.mock('../../src/modules/notifications/mobile-push.worker.js', () => ({ nudgeMobilePush: mocks.nudge, pushUserAllowed: mocks.allowed, pushTickErrorCode: () => 'SQLSTATE_00000' }));
 import { mobilePushSocial } from '../../src/modules/notifications/mobile-push.social.js';
 import { config } from '../../src/core/config.js';
 
@@ -26,7 +26,7 @@ it('tells the one who asked when the request is accepted', async () => {
 it('lets a game invite expire with the invitation', async () => {
   const expiresAt = new Date(Date.now() + 300_000).toISOString();
   await mobilePushSocial.gameInvite({ ...request, invitationId: 'invite-id', expiresAt });
-  expect(mocks.queue).toHaveBeenCalledWith(expect.objectContaining({ category: 'invite', sourceKey: 'invite-id', expiresAt: new Date(expiresAt) }));
+  expect(mocks.queue).toHaveBeenCalledWith(expect.objectContaining({ category: 'invite', sourceKey: 'bob:invite-id', expiresAt: new Date(expiresAt) }));
 });
 it('shortens a long name and has a word for a missing one', async () => {
   await mobilePushSocial.friendRequest({ ...request, fromName: 'A name that is far too long for a phone' });
@@ -43,7 +43,7 @@ it('does nothing while phone messages are off or for an account outside the test
   await mobilePushSocial.friendRequest(request);
   expect(mocks.queue).not.toHaveBeenCalled();
   mocks.allowed.mockReturnValue(true);
-  mocks.queue.mockRejectedValue(new Error('database down'));
+  mocks.queue.mockRejectedValue(new Error('database down: Bruno'));
   await expect(mobilePushSocial.friendRequest(request)).resolves.toBeUndefined();
   mocks.accepted.mockRejectedValue(new Error('database down'));
   await expect(mobilePushSocial.friendAccepted('request-id')).resolves.toBeUndefined();

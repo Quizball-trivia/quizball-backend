@@ -40,7 +40,7 @@ The mobile client journals unacknowledged cleanup without retaining bearer crede
 
 ## Streak, friend and invite messages (December 25)
 
-Migration `20261228160000_mobile_push_friends_and_streak.sql` adds the kinds `streak`, `friend` and `invite` and two preferences (`streak_reminders_enabled`, `friend_requests_enabled`, both off by default). Texts for all 12 languages are in `mobile-push.copy.ts`.
+Migration `20261226260000_mobile_push_friends_and_streak.sql` adds the kinds `streak`, `friend` and `invite` and two preferences (`streak_reminders_enabled`, `friend_requests_enabled`, both off by default). Texts for all 12 languages are in `mobile-push.copy.ts`.
 
 - **One reminder per games day** (ends 07:00 Asia/Tbilisi): a unique index allows one of `daily` or `streak` per player. A streak of two days or more that still waits for today's Longshot replaces the daily reminder.
 - **Streak reminder time:** five hours before the games day ends; where that falls outside 9:00–21:00 local time, 20:00 the evening before.

@@ -179,7 +179,7 @@ const withChips = (part: Json, chips: ChipTexts): Json => ({
   ...part,
   clues: (part.clues as Json[]).map((c) => {
     const known = c.kind === 'fact' ? undefined : chips.get(chipKey(c.kind, c.icon));
-    return known ? { ...c, text: { ...c.text, ...Object.fromEntries(DAY_LOCALES.filter((l) => lacks(c.text, l)).map((l) => [l, known[l]])) } } : c;
+    return known && known.en === c.text?.en ? { ...c, text: { ...c.text, ...Object.fromEntries(DAY_LOCALES.filter((l) => lacks(c.text, l)).map((l) => [l, known[l]])) } } : c;
   }),
 });
 

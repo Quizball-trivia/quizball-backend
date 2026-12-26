@@ -9,13 +9,14 @@ export const DARK_ART_GOALS = ['binday', 'funeral', 'selfie', 'tissue', 'eyetest
 
 export const MOMENTS = {
   kickoffSave: ['nottoday', 'autograph'],
-  kickoffWon: ['pramexit', 'doormat'],
-  auctionWon: ['moneyrain', 'emptypockets', 'hammertime'],
-  auctionGoal: ['benchdance', 'alarmclock'],
-  auctionTitle: ['trophytease', 'podiumkick'],
+  kickoffWon: ['doormat'],
+  // (The auction's three and the rival's miss have none now, owner 12-26: the games still play one there once there is.)
+  auctionWon: [],
+  auctionGoal: [],
+  auctionTitle: [],
   gridSquare: ['stamp', 'undernose'],
-  gridMiss: ['slowclap', 'duncecap'],
-  gridWon: ['caught', 'spraypaint', ...DARK_ART_GOALS],
+  gridMiss: [],
+  gridWon: DARK_ART_GOALS,
 } as const satisfies Record<string, readonly string[]>;
 export type Moment = keyof typeof MOMENTS;
 export const MOMENT_IDS = Object.keys(MOMENTS) as [Moment, ...Moment[]];

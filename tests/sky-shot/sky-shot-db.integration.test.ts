@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({ sql: new Proxy(function () {}, { apply
 
 import { config } from '../../src/core/config.js';
 import { takeCheck } from '../../src/modules/open-answers/open-answers.budget.js';
-import { judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { doubtful, judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
 import { learn } from '../../src/modules/sky-shot/sky-shot.learn.js';
 import { reviewedVersion } from '../../src/modules/sky-shot/sky-shot.origin.js';
@@ -117,6 +117,24 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(await hq().buildDays(5)).toMatchObject({ built: 0 });
     await db.sql`UPDATE sky_shot_days SET day = '2026-12-25'`;
     await expect(hq().swap('2026-12-25', 0, 'league-9', 'league-0')).rejects.toThrow(/not ready/);
+  });
+
+  it('knows the questions whose answers the model mostly does not know, once a few were judged', async () => {
+    await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
+    const put = (n: number, over: object) => judgementStore.put('league-0', `text-${n}`, { typed: `Text ${n}`, fits: false, name: null, tier: null, answerId: null, unsure: false, searched: false, refused: false, source: null, model: 'test', ...over });
+    await put(1, { searched: true });
+    await put(2, { unsure: true });
+    await put(3, {});
+    await put(4, {});
+    expect(await doubtful('league-0')).toBe(false);
+    await put(5, {});
+    expect(await doubtful('league-0')).toBe(true);
+    // A listed answer in another spelling says nothing about what the model knows.
+    await put(6, { fits: true, answerId: 'varen', name: 'Varen' });
+    expect(await doubtful('league-0')).toBe(true);
+    await put(7, {});
+    expect(await doubtful('league-0')).toBe(false);
+    expect(await doubtful('league-1')).toBe(false);
   });
 
   it('stores a searched verdict once, reuses it, and shows it in HQ with its page', async () => {

@@ -1,11 +1,20 @@
 import type postgres from 'postgres';
 import { bounded } from '../../db/bounded.js';
 import { READ_MS } from './football-grid-coverage.js';
+import type { PageEvidence } from './football-grid-pages.js';
 import type { FootballGridCriterionView } from './football-grid.types.js';
 
 export type ClueVerdict = 'yes' | 'no' | 'unsure';
-export interface CareerSheet { url: string; sheet: Record<string, unknown> }
+/** `evidence`: more of the same page; null until the career store has cut it out. */
+export interface CareerSheet { url: string; sheet: Record<string, unknown>; evidence?: PageEvidence | null }
 export interface SheetEvidence { player: CareerSheet; clues: [CareerSheet | null, CareerSheet | null] }
+
+/** Clues that name a man: he has a page of his own. */
+export const FAMILIES_NAMING_A_MAN: ReadonlySet<FootballGridCriterionView['family']> = new Set(['manager', 'teammate']);
+const COUNTED = /^(?:wildcard:)?(treble-winner|champions-league-2plus|titles-multiple-countries)$/;
+/** Clues that years and league games alone never prove: a man can miss a cup run, or his years only touch another's. */
+export const needsMoreThanYears = ({ family, key }: Pick<FootballGridCriterionView, 'family' | 'key'>): boolean =>
+  FAMILIES_NAMING_A_MAN.has(family) || family === 'trophy_award' || COUNTED.test(key);
 
 /** The sheet a clue about a person needs: a teammate is a footballer with a sheet of his own, a manager has one by clue. */
 export function clueSheetKey(criterion: Pick<FootballGridCriterionView, 'family' | 'key'>): string | null {
@@ -33,11 +42,11 @@ export async function careerSheets(db: postgres.Sql, playerId: string, row: Foot
   const needed = [clueSheetKey(row), clueSheetKey(column)];
   const keys = [...new Set([own, ...needed.filter((key): key is string => key !== null)])];
   const rows = await bounded(db, READ_MS, (tx) => tx<Array<CareerSheet & { key: string; name: string | null; dob: string | null }>>`
-    SELECT s.key, s.page_url AS url, s.sheet, p.name, p.date_of_birth::text AS dob
+    SELECT s.key, s.page_url AS url, s.sheet, s.evidence, p.name, p.date_of_birth::text AS dob
       FROM football_grid_sheets s
       LEFT JOIN football_players p ON p.id = CASE WHEN s.key LIKE 'player:%' THEN substr(s.key, 8)::uuid END
      WHERE s.key IN (SELECT jsonb_array_elements_text(${JSON.stringify(keys)}::text::jsonb)) AND s.expires_at > now()`);
-  const held = new Map(rows.filter(({ key, sheet, name, dob }) => sheetIsHis(key, sheet, name, dob)).map(({ key, url, sheet }) => [key, { url, sheet }]));
+  const held = new Map(rows.filter(({ key, sheet, name, dob }) => sheetIsHis(key, sheet, name, dob)).map(({ key, url, sheet, evidence }) => [key, { url, sheet, evidence }]));
   if (keys.some((key) => !held.has(key))) return null;
   const of = (key: string | null): CareerSheet | null => (key ? held.get(key)! : null);
   return { player: held.get(own)!, clues: [of(needed[0]!), of(needed[1]!)] };
@@ -65,19 +74,19 @@ export function sheetQuestion(playerName: string, evidence: SheetEvidence,
   return JSON.stringify({ footballer: playerName, sheet: evidence.player.sheet, clue1: clue(0), clue2: clue(1) });
 }
 
-interface Spell { name: string; club: string; from: number; to: number; now: boolean; loan: boolean; games: number }
+export interface Spell { name: string; club: string; from: number; to: number; now: boolean; loan: boolean; games: number }
 
 /** What is left of "2018-2020 Lumen (the club Lumen F.C.) (loan) [22 league games, about 11 a season]" without its end. */
 const LINE = /^(\d{4})(?:-(\d{4}|now))? (.+?)(?: \(the club (.+)\))?$/;
 /** Unlike `plain`, what stands in brackets and accents stay: "Lumen (youth)" is not Lumen, Lumení is not Lumeni. "F.C." is FC, not a C team. */
-const clubName = (name: string): string => name.normalize('NFC').replace(/\./g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+export const clubName = (name: string): string => name.normalize('NFC').replace(/\./g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 /** Not a first team, or no club at all. */
-const RESERVES = /(^|-)(b|c|ii|iii|[2-4]|u-?\d\d|under-\d\d|jong|reserves?|youth|academy|juniors?|amateure?s?|castilla|mestalla|atlètic|futuro|next-gen|primavera|assistant|unnamed)(-|$)/;
+export const RESERVES = /(^|-)(b|c|ii|iii|[2-4]|u-?\d\d|under-\d\d|jong|reserves?|youth|academy|juniors?|amateure?s?|castilla|mestalla|atlètic|futuro|next-gen|primavera|assistant|unnamed)(-|$)/;
 
 const thisYear = (): number => new Date().getUTCFullYear();
 
 /** Pure: a sheet's dated spells, or null when a line cannot be read: it may be the loan that took him away. */
-function spellsOf(list: unknown): Spell[] | null {
+export function spellsOf(list: unknown): Spell[] | null {
   if (!Array.isArray(list)) return null;
   const spells = list.map((value): Spell | null => {
     const line = String(value);
@@ -104,7 +113,7 @@ const active = (spell: Spell, all: readonly Spell[], played: boolean): boolean =
 /** The first year he counts for the first team: a spell can begin in the club's academy. */
 const grownFrom = (sheet: Record<string, unknown>): number => (Number(String(sheet.born ?? '').slice(0, 4)) || 0) + 18;
 /** A manager's page writes only the short name, which can be another club's: it has to be all there is to the full one. */
-const shortOf = (club: string): string => club.split('-').filter((word) => !/^(fc|cf|afc|ssc)$/.test(word)).join('-');
+export const shortOf = (club: string): string => club.split('-').filter((word) => !/^(fc|cf|afc|ssc)$/.test(word)).join('-');
 
 /**
  * Pure: whether the dates on the pages prove that the footballer and the man of the clue were at one club together:
@@ -131,15 +140,15 @@ export function provenTogether(family: FootballGridCriterionView['family'], own:
 }
 
 /**
- * Pure: a "yes" for a clue about playing with or under someone counts only when the dates on the pages prove it
- * too. One about a winning campaign stays open: a page gives league games only, and a man can miss a cup run.
+ * Pure: a "yes" for a clue about playing with or under someone, or about a winning campaign, counts only when the pages
+ * back it (`proven`, asked for every clue when the pages were read), or for a man when the years on them prove it.
  */
-export const provableVerdicts = (verdicts: readonly ClueVerdict[], clues: ReadonlyArray<Pick<FootballGridCriterionView, 'family' | 'key'>>, evidence: SheetEvidence): ClueVerdict[] =>
+export const provableVerdicts = (verdicts: readonly ClueVerdict[], clues: ReadonlyArray<Pick<FootballGridCriterionView, 'family' | 'key'>>, evidence: SheetEvidence,
+  proven?: (i: number) => boolean): ClueVerdict[] =>
   verdicts.map((verdict, i) => {
-    const { family, key } = clues[i]!;
-    if (verdict !== 'yes') return verdict;
-    if (family === 'manager' || family === 'teammate') return provenTogether(family, evidence.player.sheet, evidence.clues[i]?.sheet ?? null) ? 'yes' : 'unsure';
-    return family === 'trophy_award' || /^(?:wildcard:)?(treble-winner|champions-league-2plus|titles-multiple-countries)$/.test(key) ? 'unsure' : 'yes';
+    const clue = clues[i]!;
+    if (verdict !== 'yes' || (proven ? proven(i) : !needsMoreThanYears(clue))) return verdict;
+    return provenTogether(clue.family, evidence.player.sheet, evidence.clues[i]?.sheet ?? null) ? 'yes' : 'unsure';
   });
 
 /**

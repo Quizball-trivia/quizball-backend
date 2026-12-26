@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import { clueWords, pageQuestion, pagesCanProve, seasonsPlayed, sentencesWith, type PageClue, type PageEvidence } from '../../src/modules/football-grid/football-grid-pages.js';
+import { provableVerdicts, type SheetEvidence } from '../../src/modules/football-grid/football-grid-sheets.js';
+
+const clue = (family: PageClue['family'], label: string, key = `${family}:x`): PageClue => ({ family, key, label, rule: 'it counts' });
+const mate = clue('teammate', 'Club teammate of Jude Quíll');
+const boss = clue('manager', 'Oskar Vesper');
+const cup = clue('trophy_award', 'Lumen Cup winner');
+const club = clue('club', 'Lumen FC');
+const url = 'https://en.wikipedia.org/wiki/Ivo_Lumen';
+const page = (sheet: Record<string, unknown>, evidence?: PageEvidence | null) => ({ url, sheet, evidence });
+const pages = (own: PageEvidence | null, first: ReturnType<typeof page> | null = null): SheetEvidence => ({ player: page({ page: 'Ivo Lumen', clubs: ['2010-2012 Lumen'], honours: ['Lumen: Lumen Cup 2011'] }, own), clues: [first, null] });
+const seasons = ['2010–11 | Lumen | League 30'];
+
+describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
+  it('finds whole words only, whatever the accents, in the page\'s order', () => {
+    const said = ['He met Quill there.', 'A quillwork museum.', 'QUÍLL and he won it.', 'Nothing.'];
+    expect(sentencesWith(said, ['quill'], 8)).toEqual([said[0], said[2]]);
+    expect(sentencesWith(said, ['quill'], 1)).toEqual([said[0]]);
+    expect(sentencesWith(said, [], 8)).toEqual([]);
+    expect(sentencesWith(undefined, ['quill'], 8)).toEqual([]);
+  });
+
+  it('looks for the man, the title or the position a clue names, and for nothing his clubs already settle', () => {
+    expect(clueWords(mate)).toEqual([['quill'], 8]);
+    expect(clueWords(cup)).toEqual([['lumen cup'], 8]);
+    expect(clueWords(clue('wildcard', 'Midfielder'))[0]).toContain('midfield');
+    expect(clueWords(clue('wildcard', 'Treble winner'))[0]).toContain('treble');
+    for (const settled of [club, clue('wildcard', 'Born in the 1990s'), clue('wildcard', '100+ international caps')]) expect(clueWords(settled)).toEqual([[], 0]);
+  });
+
+  it('asks with both men\'s seasons and the sentences about each other, and shows of the other man no honours', () => {
+    const quill = page({ page: 'Jude Quíll', clubs: ['2010-2015 Lumen'], honours: ['Quill Shield'] }, { seasons, honours: 'Quill Shield', said: ['Quill was born.', 'Ivo Lumen passed to him.'] });
+    const asked = JSON.parse(pageQuestion('Ivo Lumen', pages({ seasons, honours: 'Lumen Cup: 2010–11', said: ['One.', 'Two.', 'Three.', 'He played beside Quill.'] }, quill), [mate, club])!);
+    expect(asked.sheet).toMatchObject({ start: ['One.', 'Two.', 'Three.'], seasons, honours: 'Lumen Cup: 2010–11' });
+    expect(asked.clue1).toMatchObject({ 'his page': { page: 'Jude Quíll', clubs: ['2010-2015 Lumen'] }, 'his seasons': seasons,
+      'footballer page on him': ['He played beside Quill.'], 'his page on the footballer': ['Ivo Lumen passed to him.'] });
+    expect(JSON.stringify(asked.clue1)).not.toContain('Quill Shield');
+    expect(asked.clue2).toEqual({ clue: 'Lumen FC', 'counts when': 'it counts' });
+  });
+
+  it('gives the manager\'s exact dates, keeps the sheet\'s honours when the page text has none, and is not asked without a page', () => {
+    const vesper = page({ page: 'Oskar Vesper', managed: ['2010-2012 Lumen'] }, { record: ['Lumen | 1 July 2010 | 3 May 2012'] });
+    const asked = JSON.parse(pageQuestion('Ivo Lumen', pages({ seasons }, vesper), [boss, club])!);
+    expect(asked.clue1).toMatchObject({ 'his page': { managed: ['2010-2012 Lumen'] }, 'his teams, exact dates': ['Lumen | 1 July 2010 | 3 May 2012'], 'footballer page on him': [] });
+    expect(asked.sheet.honours).toEqual(['Lumen: Lumen Cup 2011']);
+    expect(pageQuestion('Ivo Lumen', pages(null, vesper), [boss, club])).toBeNull();
+    expect(pageQuestion('Ivo Lumen', pages({ said: ['x'.repeat(60_000)] }, vesper), [boss, club])).toBeNull();
+  });
+
+  it('reads which seasons he played in: a division that ends in a number is no appearance', () => {
+    expect(seasonsPlayed(['Lumen FC (loan) | 2016–17 | Ligue 1 | League 3 | Total 3', '2016 | Lumen | League 9', 'Lumen | 1999–2000 | First League | Total 1'])
+      .map(({ names, from, to }) => [names[0], from, to])).toEqual([['lumen', 2016, 2017], ['lumen', 2016, 2016], ['lumen', 1999, 2000]]);
+    expect(seasonsPlayed(['Lumen | 2016–17 | Ligue 1', 'Lumen | 2016–17', 'Lumen | League 9', 'Lumen | 2016–17 | First League'])).toEqual([]);
+    expect(seasonsPlayed(undefined)).toEqual([]);
+  });
+
+  describe('a yes counts only when the pages back it', () => {
+    const man = (evidence: PageEvidence | null, sheet: Record<string, unknown> = {}) => page(sheet, evidence);
+    const proves = (c: PageClue, own: ReturnType<typeof page>, his: ReturnType<typeof page> | null = null) => pagesCanProve(c, 0, 'Ivo Lumen', { player: own, clues: [his, null] });
+    const table = (...lines: string[]) => man({ seasons: lines });
+    const year = new Date().getUTCFullYear();
+
+    it.each<[string, string[], string[], boolean]>([
+      ['one season at one club', ['Lumen FC | 2010–11 | First League | League 3'], ['Lumen (loan) | 2010–11 | First League | League 9'], true],
+      ['a season apart', ['Lumen | 2010–11 | First League | League 3'], ['Lumen | 2011–12 | First League | League 9'], false],
+      ['on its books without a game', ['Lumen | 2010–11 | First League'], ['Lumen | 2010–11 | First League | League 9'], false],
+      ['the same division, other clubs', ['Lumen | 2010–11 | First League | League 3'], ['Vesper | 2010–11 | First League | League 9'], false],
+      ['the division written before the club', ['2010–11 | First League | Lumen | League 3'], ['2010–11 | First League | Vesper | League 9'], false],
+      ['a second team', ['Lumen II | 2010–11 | Third League | League 3'], ['Lumen II | 2010–11 | Third League | League 9'], false],
+      ['no table', [], ['Lumen | 2010–11 | First League | League 9'], false],
+    ])('teammate: %s', (_case, own, his, proven) => {
+      expect(proves(mate, table(...own), table(...his))).toBe(proven);
+      expect(proves(mate, table(...his), table(...own))).toBe(proven);
+    });
+
+    it('teammate: a national team is no club', () => {
+      const lumenia = (...lines: string[]) => man({ seasons: lines }, { 'national teams': ['2008-2014 Lumenia [20 caps]'] });
+      expect(proves(mate, lumenia('Lumenia | 2010 | 5'), lumenia('Lumenia | 2010 | 7'))).toBe(false);
+    });
+
+    it('teammate: a sentence about the other man counts beside years that overlap, not beside years that only touch', () => {
+      const own = (said: string[]) => man({ said }, { clubs: ['2010-2012 Lumen'] });
+      const his = (from: string, said: string[] = []) => man({ said }, { clubs: [`${from} Lumen`] });
+      expect(proves(mate, own(['He played beside Quill.']), his('2011-2013'))).toBe(true);
+      expect(proves(mate, own(['He made way for Quill.']), his('2012-2013'))).toBe(false);
+      expect(proves(mate, own([]), his('2011-2013'))).toBe(false);
+      expect(proves(mate, own([]), his('2011-2013', ['Ivo Lumen passed to him.']))).toBe(true);
+    });
+
+    it.each<[string, string, string, boolean]>([
+      ['a whole season', '2010–11', 'Lumen F.C. | 1 July 2010 | 30 May 2011', true],
+      ['he came in October', '2010–11', 'Lumen | 4 October 2010 | 30 May 2012', false],
+      ['he left in March', '2010–11', 'Lumen | 1 July 2010 | 3 March 2011', false],
+      ['a season inside one year', '2010', 'Lumen | 2 January 2010 | 1 December 2010', true],
+      ['another club', '2010–11', 'Vesper | 1 July 2010 | 30 May 2011', false],
+      ['dates that cannot be read', '2010–11', 'Lumen | July 2010 | May 2011', false],
+      ['there today, the season being played', `${year}`, `Lumen | 1 July ${year - 1} | Present`, true],
+    ])('manager: %s', (_case, season, record, proven) => {
+      expect(proves(boss, table(`Lumen | ${season} | First League | League 3`), man({ record: [record] }))).toBe(proven);
+    });
+
+    it('manager: a sentence about him counts beside a team they shared, a national one too', () => {
+      const own = man({ said: ['Vesper called him up.'] }, { 'national teams': ['2008-2014 Lumenia [20 caps]'] });
+      expect(proves(boss, own, man({}, { managed: ['2010-2012 Lumenia'] }))).toBe(true);
+      expect(proves(boss, own, man({}, { managed: ['2015-2016 Lumenia'] }))).toBe(false);
+      expect(proves(boss, own, man({}, { managed: ['2010-2012 Vesperia'] }))).toBe(false);
+    });
+
+    it('a title needs the honours beside the seasons, a count of leagues their names in the table', () => {
+      expect(proves(cup, man({ seasons, honours: 'Lumen Cup' }))).toBe(true);
+      expect(proves(cup, man({ honours: 'Lumen Cup' }))).toBe(false);
+      expect(proves(cup, man({ seasons, honours: 'Quill Shield' }))).toBe(false);
+      expect(proves(cup, man(null))).toBe(false);
+      // Under the name it had then.
+      expect(proves(clue('trophy_award', 'UEFA Champions League winner'), man({ seasons, honours: 'European Cup: 1988–89' }))).toBe(true);
+      expect(proves(clue('wildcard', '2+ Champions League titles', 'wildcard:champions-league-2plus'), man({ seasons, honours: 'Lumen Cup: 1989' }))).toBe(false);
+      expect(proves(clue('wildcard', 'League champion in multiple countries', 'wildcard:titles-multiple-countries'), man({ seasons, honours: 'First League: 1989' }))).toBe(true);
+      const three = clue('wildcard', 'Played in 3+ major leagues', 'wildcard:major-leagues-3');
+      const two = ['A | 2010–11 | Serie A | League 3', 'B | 2011–12 | Premier League | League 3', 'C | 2012–13 | Bundesliga'];
+      expect(proves(three, table(...two))).toBe(false);
+      expect(proves(three, table(...two, 'C | 2013–14 | Bundesliga | League 1'))).toBe(true);
+      expect(proves(club, man({}))).toBe(true);
+    });
+
+    it('what the pages do not back stays open, unless the years prove it; a no always counts', () => {
+      const evidence = pages({ honours: 'Lumen Cup' });
+      expect(provableVerdicts(['yes', 'yes'], [cup, club], evidence, (i) => i === 1)).toEqual(['unsure', 'yes']);
+      expect(provableVerdicts(['yes', 'no'], [cup, cup], evidence, () => true)).toEqual(['yes', 'no']);
+      const regular = page({ clubs: ['2010-2015 Lumen [120 league games]'] });
+      expect(provableVerdicts(['yes', 'yes'], [mate, mate], { player: regular, clues: [regular, regular] }, () => false)).toEqual(['yes', 'yes']);
+    });
+  });
+});

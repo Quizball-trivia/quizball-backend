@@ -630,6 +630,26 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { Object.assign(config, { ANSWER_CHECKER_URL: undefined, FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: wait }); }
     });
 
+    it('ranked: a teammate whose seasons are on both pages is accepted without a search; without them the web is asked', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      const mate = { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: '1980-01-02',
+        sheet: { page: 'Jory Vesper', born: '1980-01-02', clubs: ['2005-2006 Lumen FC [9 league games]'] } };
+      const evidence = { seasons: ['2005–06 | Lumen FC | League 9'] };
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      hold({ ...own, evidence }, { ...mate, evidence });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+      const asked = model.readEvidence.mock.calls[0]!;
+      expect(asked[0]).toContain('season-by-season table');
+      expect(JSON.parse(asked[1]).clue1['his seasons']).toEqual(evidence.seasons);
+      db.replies.pop();
+      hold({ ...own, evidence }, { ...mate, evidence: null });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
     it('ranked: a teammate the dates prove is accepted without a search', async () => {
       const teammate = state();
       teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');

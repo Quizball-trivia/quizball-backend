@@ -21,7 +21,7 @@ import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '..
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
 import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
-import { bringForward, withWishes, type Leans } from './harness.wishes.days.js';
+import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harness.wishes.days.js';
 import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
@@ -144,7 +144,9 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
     await makerOf(game)?.stored?.(tx, r);
   }
   const maker = makerOf(game);
-  await bringForward(tx, game, def.table, releaseDay(now), added, maker?.moved && ((from, to) => maker.moved!(tx, from, to)));
+  const today = releaseDay(now);
+  await markPlain(tx, game, rows.filter((r) => r.plain && added.includes(r.day)).map((r) => r.day));
+  await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
     const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
     await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
@@ -179,7 +181,10 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
-    const made = await maker.rows(sql, round, today, undefined, plan.make.avoid, plan.make.kept, plan.make.leans);
+    const leanOf = (day: string) => codeOf(plan.make!.leans.get(day));
+    // What stayed of a day that was made for another country, or for nobody, does not stay in it.
+    const kept = new Map([...plan.make.kept].filter(([day, k]) => (k.row.lean ?? '') === leanOf(day)));
+    const made = (await maker.rows(sql, round, today, undefined, plan.make.avoid, kept, plan.make.leans)).map((r) => (leanOf(r.day) ? { ...r, lean: leanOf(r.day) } : r));
     if (made.length < round.length) {
       // Until the game's next day begins: 00:00 in Buenos Aires.
       restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
@@ -189,15 +194,18 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const puzzles = await maker.items(sql, made);
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const missing = new Set((await missingNow(tx, game, now))?.days);
+      const next = await missingNow(tx, game, now);
+      const missing = new Set(next?.days);
       // Somebody stored days meanwhile: these were made without knowing them, so they could ask the same. The next round makes new ones.
       if (made.some((r) => !missing.has(r.day))) return [];
       const spoilt = await maker.spoilt?.(tx, made);
-      const items = puzzles.filter((_, i) => !spoilt?.has(made[i]!.day));
-      const rows = made.filter((r) => !spoilt?.has(r.day));
+      // Given to a wish while it was made: the next round makes it about that country.
+      const good = (r: MadeDay) => !spoilt?.has(r.day) && (r.lean ?? '') === codeOf(next?.leans.get(r.day));
+      const items = puzzles.filter((_, i) => good(made[i]!));
+      const rows = made.filter(good);
       if (rows.length === 0) return [];
       if (!(await judging(tx))) return store(tx, game, maker.column, rows, by, now);
-      return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, plan.make!), by, now);
+      return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, { kept, seen: plan.make!.seen }), by, now);
     }) as string[];
   } catch (err) {
     restsUntil.set(game, now.getTime() + 3 * HOUR_MS);

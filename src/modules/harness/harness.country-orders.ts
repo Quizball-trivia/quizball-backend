@@ -95,6 +95,11 @@ async function countryOf(code: string): Promise<{ code: string; name: string }> 
 }
 
 export const countryOrders = {
+  /** The categories an order can go to: every one people of some country see, by name. `only`: just that country sees it. */
+  async categories(game: keyof typeof SAID): Promise<Array<Pick<OrderCategory, 'id' | 'name' | 'home' | 'only' | 'questions'>>> {
+    return (await categoriesFor(game)).filter((c) => c.fits).map(({ id, name, home, only, questions }) => ({ id, name, home, only, questions })).sort((a, b) => a.name.localeCompare(b.name));
+  },
+
   async list(market: string | null): Promise<Array<CountryOrder & { market: string | null }>> {
     return (await harnessRepo.orders(market)).map((o) => ({ ...orderView(o), market: o.market }));
   },

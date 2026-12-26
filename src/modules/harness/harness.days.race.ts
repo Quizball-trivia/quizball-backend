@@ -58,7 +58,7 @@ export function cutRace(data: RaceTournamentData, racers: readonly string[]): Da
   });
 }
 
-export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace }
+export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true }
 
 /**
  * Pure: a race for one day. Tournaments are tried in the game's own weighted order (the big ones more often);
@@ -82,7 +82,8 @@ export function raceDay(day: string, tournaments: readonly RaceTournamentData[],
     }
   }
   if (fallback) return rowOf(day, cutRace(fallback.data, fallback.racers));
-  return home.length ? raceDay(day, tournaments, used, seed) : null;
+  const other = home.length ? raceDay(day, tournaments, used, seed) : null;
+  return other && { ...other, plain: true };
 }
 
 function rowOf(day: string, content: DayRace): RaceRow {

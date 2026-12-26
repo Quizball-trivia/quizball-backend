@@ -86,6 +86,12 @@ const policy = async <T>(name: 'on' | 'add' | 'add_per_day', fallback: T): Promi
 const say = (db: Db, message: string, level: 'info' | 'warn' = 'info') => db`INSERT INTO harness.events (type, level, message) VALUES ('answer_tester', ${level}, ${message.slice(0, 1000)})`;
 const gameOf = (id: string): TrialGame | undefined => TRIAL_GAMES.find((g) => g.id === id);
 
+/** The question that was asked. Null: it is gone, or its day changed places with another one and something else stands there now. */
+async function openAsked(game: TrialGame | undefined, id: string, title: string): Promise<TrialQuestion | null> {
+  const question = (await game?.open(id)) ?? null;
+  return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
+}
+
 /** The next questions of a game: the coming days first, then any it was not asked lately. */
 async function pick(game: TrialGame, now: Date): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
   const tomorrow = trialToday(new Date(now.getTime() + 86_400_000));
@@ -164,7 +170,7 @@ async function tryAll(hunt: Hunt, found: readonly Found[]): Promise<{ tried: num
   let taken = 0;
   for (const [i, asked] of hunt.questions.entries()) {
     const mine = found.filter((f) => f.n === i + 1);
-    const question = mine.length ? await game.open(asked.id) : null;
+    const question = mine.length ? await openAsked(game, asked.id, asked.title) : null;
     if (!question) continue;
     const seen = new Set<string>();
     for (const f of mine) {
@@ -207,7 +213,7 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
   const asks = new Map<number, string>();
   for (const i of new Set(all.refused.map((r) => r.question))) {
     // Never the title in its place: it may be the answer.
-    const ask = (await game.open(hunt.questions[i]!.id))?.ask;
+    const ask = (await openAsked(game, hunt.questions[i]!.id, hunt.questions[i]!.title))?.ask;
     if (ask) asks.set(i, ask);
   }
   const known = new Set((await sql<Array<{ key: string }>>`SELECT question_id || ' ' || lower(answer) AS key FROM harness.answer_finds WHERE game = ${hunt.game} AND question_id = ANY(${hunt.questions.map((q) => q.id)}::text[])`).map((r) => r.key));
@@ -230,7 +236,7 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
   return true;
 }
 
-interface Findable { id: string; game: string; question_id: string; answer: string; forms: string[]; source: string | null; state: FindState }
+interface Findable { id: string; game: string; question_id: string; question: string; answer: string; forms: string[]; source: string | null; state: FindState }
 const FULL = 'The most a day was reached: it is added tomorrow.';
 const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has begun, or Sky Shot holds a verdict on it already. That one is changed on the Sky Shot page.' : 'Not added: this game keeps no list for it, it is there already, or the day has begun.');
 
@@ -254,6 +260,7 @@ class NotOut extends Error {}
 async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
   let change: Change | string;
   try {
+    if (!(await openAsked(gameOf(find.game), find.question_id, find.question))) return { added: false, note: 'This question is not in the game any more, or was changed since.' };
     const plan = await answerAdds.plan({ game: find.game, questionId: find.question_id, answer: find.answer, forms: find.forms, means, source: find.source, model });
     if (!plan) return { added: false, note: nowhere(find.game) };
     change = await sql.begin(async (t) => {
@@ -297,7 +304,7 @@ async function put(find: Findable, means: string | null, by: string, model: stri
 
 async function stillRefused(find: Findable, change: Change): Promise<boolean> {
   const game = gameOf(find.game)!;
-  const question = await game.open(find.question_id);
+  const question = await openAsked(game, find.question_id, find.question);
   if (!question) return true;
   // Played for Both keeps the footballer's id, not the text.
   for (const text of find.game === 'shared-player' ? [find.answer] : change.added) if ((await tryOn(game, question, text)).verdict !== 'accepted') return true;
@@ -314,11 +321,11 @@ async function putByItself(find: Findable, means: string | null, model: string):
 async function addLeftOver(): Promise<void> {
   if (!(await policy('add', false))) return;
   const left = await sql<Array<Findable & { checked_by: string | null }>>`
-    SELECT f.id, f.game, f.question_id, f.answer, f.forms, f.source, f.state, h.checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
+    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, h.checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
      WHERE f.state = 'waiting' AND f.note = ${FULL} ORDER BY f.created_at, f.id LIMIT 100`;
   if (left.length === 0 || (await addedSince(sql, midnightInTbilisi(new Date()))) >= Number(await policy('add_per_day', 60))) return;
   for (const { checked_by, ...find } of left) {
-    const question = await gameOf(find.game)?.open(find.question_id);
+    const question = await openAsked(gameOf(find.game), find.question_id, find.question);
     const means = question && find.forms.length ? (await question.judge(find.answer)).means : null;
     await putByItself(find, means, checked_by ?? '');
   }
@@ -345,7 +352,7 @@ async function afterCheck(hunt: Hunt): Promise<void> {
       INSERT INTO harness.answer_finds (hunt_id, game, question_id, question, day, answer, forms, cause, verdict, proved, source, quote, why, state)
       SELECT ${hunt.id}, ${hunt.game}, r.question_id, r.question, r.day, r.answer, ARRAY(SELECT jsonb_array_elements_text(r.forms)), r.cause, r.verdict, r.proved, r.source, r.quote, r.why, r.state
         FROM jsonb_to_recordset(${tx.json(rows as never)}) AS r(question_id text, question text, day date, answer text, forms jsonb, cause text, verdict text, proved boolean, source text, quote text, why text, state text)
-      ON CONFLICT (game, question_id, answer) DO NOTHING RETURNING id, game, question_id, answer, forms, source, state, verdict, cause`;
+      ON CONFLICT (game, question_id, answer) DO NOTHING RETURNING id, game, question_id, question, answer, forms, source, state, verdict, cause`;
   })) as Saved[];
   if (saved.length === 0) return;
   let added = 0;
@@ -457,11 +464,11 @@ export const answerTester = {
     const me = await hqService.actingMember(userId);
     if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError('Only active team members can decide this.');
     const [find] = await sql<Array<Findable & { verdict: string; change: Change | null }>>`
-      SELECT id, game, question_id, answer, forms, source, state, verdict, change FROM harness.answer_finds WHERE id = ${id}`;
+      SELECT id, game, question_id, question, answer, forms, source, state, verdict, change FROM harness.answer_finds WHERE id = ${id}`;
     if (!find) throw new NotFoundError('Answer not found');
     if (action === 'add') {
       if (find.verdict !== 'right' || find.state === 'added') throw new ConflictError(find.state === 'added' ? 'The game has it already.' : 'It was not found right, so it cannot be added.');
-      const question = await gameOf(find.game)?.open(find.question_id);
+      const question = await openAsked(gameOf(find.game), find.question_id, find.question);
       if (!question) throw new ConflictError('This question is not in the game any more.');
       const means = find.forms.length ? (await question.judge(find.answer)).means : null;
       const { added, note } = await put(find, means, me.name, 'approved in HQ');

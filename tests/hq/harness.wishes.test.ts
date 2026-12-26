@@ -4,11 +4,11 @@ import { inventedPlaces, listsOf, text, universe } from './daily-makers.fixtures
 
 vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
-const { earlierDay, giveDays, PLACES } = await import('../../src/modules/harness/harness.wishes.days.js');
+const { bestDay, codeOf, earlierDays, giveDays, PLACES } = await import('../../src/modules/harness/harness.wishes.days.js');
 const { offerFor, wishStatus } = await import('../../src/modules/harness/harness.wishes.js');
 const { wantOf } = await import('../../src/modules/harness/harness.days.js');
-const { forPlace } = await import('../../src/modules/harness/harness.days.top10.js');
-const { pairClubs, pairOptions, pickPairs } = await import('../../src/modules/harness/harness.days.pairs.js');
+const { forPlace, swapClash } = await import('../../src/modules/harness/harness.days.top10.js');
+const { pairClubs, pairOptions, pickPairs, swapClash: swapPairs } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { categoryFor } = await import('../../src/modules/harness/harness.country-orders.js');
 
 const TODAY = '2027-03-01';
@@ -29,10 +29,28 @@ describe('Days the team asked for', () => {
   it('brings a new day forward to the first ordinary one from three days on, never beside another wished day', () => {
     const stored = new Set(days(0, 20));
     const late = days(19, 1)[0]!;
-    expect(earlierDay(late, TODAY, stored, new Set())).toBe(days(3, 1)[0]);
-    expect(earlierDay(late, TODAY, stored, new Set(days(4, 1)))).toBe(days(6, 1)[0]);
-    expect(earlierDay(days(4, 1)[0]!, TODAY, stored, new Set(days(3, 1)))).toBeNull();
-    expect(earlierDay(days(2, 1)[0]!, TODAY, stored, new Set())).toBeNull();
+    expect(earlierDays(late, TODAY, stored, new Set())).toEqual(days(3, 16));
+    expect(earlierDays(late, TODAY, stored, new Set(days(4, 1)))).toEqual(days(6, 13));
+    expect(earlierDays(days(4, 1)[0]!, TODAY, stored, new Set(days(3, 1)))).toEqual([]);
+    expect(earlierDays(days(2, 1)[0]!, TODAY, stored, new Set())).toEqual([]);
+    expect(bestDay(late, days(3, 16))).toBe(days(3, 1)[0]);
+    // A few days later is better than a bad place; far later is not.
+    expect(bestDay(late, days(3, 16), (_, to) => (to < days(5, 1)[0]! ? 30 : 0))).toBe(days(5, 1)[0]);
+    expect(bestDay(late, days(3, 16), (_, to) => (to < days(18, 1)[0]! ? 30 : 0))).toBe(days(3, 1)[0]);
+    expect(bestDay(late, [])).toBeUndefined();
+  });
+
+  it('sees whom two days would stand beside after they changed places', () => {
+    const [d0, d1, d2, d3, d4] = days(0, 5) as [string, string, string, string, string];
+    const list = (day: string, family: string, about: string[]) => ({ day, kind: 'player' as const, tier: 'easy' as const, family, about, eids: [day] });
+    const lists = [list(d0, 'a', []), list(d1, 'b', ['league:tr1']), list(d2, 'c', []), list(d3, 'd', []), list(d4, 'e', ['league:tr1'])];
+    // Beside the other one about Turkey, or two days from it.
+    expect(swapClash(lists)(d4, d2)).toBeGreaterThan(swapClash(lists)(d4, d3) + 15);
+    const pair = (day: string, a: string, b: string) => ({ day, a, b, stars: [] });
+    expect(swapPairs([pair(d0, 'x', 'y'), pair(d1, 'm', 'n'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d1)).toBe(6);
+    expect(swapPairs([pair(d0, 'x', 'y'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d2)).toBe(0);
+    expect(codeOf(PLACES.tr)).toBe('tr');
+    expect(codeOf(undefined)).toBe('');
   });
 
   it('puts clubs of the country into most pairs of a Played for Both day', () => {

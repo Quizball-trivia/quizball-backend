@@ -45,6 +45,10 @@ export const PLACES: Readonly<Record<string, Place>> = {
 
 /** The country each of these days leans towards. Days nobody asked anything for are not in it. */
 export type Leans = ReadonlyMap<string, Place>;
+/** Pure: the country a place is, by markets.code; empty for none. */
+export const codeOf = (place: Place | undefined): string => Object.keys(PLACES).find((code) => PLACES[code] === place) ?? '';
+/** Days that were made for a wish but hold nothing about its country: too little was left. The wish says so. */
+export const markPlain = (tx: Db, game: string, days: readonly string[]) => (days.length ? tx`UPDATE harness.day_wish_days SET plain = true WHERE game = ${game} AND day = ANY(${[...days]}::date[])` : undefined);
 
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
@@ -73,8 +77,10 @@ export function giveDays(today: string, stored: ReadonlySet<string>, closed: Rea
  * takes the first free days, so it can reach past the days HQ keeps ready anyway. Runs under the game's own lock.
  */
 export async function withWishes(tx: Db, game: string, table: string, today: string, missing: readonly string[], stored: ReadonlySet<string>, lastAllowed: string): Promise<{ days: string[]; leans: Leans }> {
-  // A day that went by without content is given back.
-  await tx.unsafe(`DELETE FROM harness.day_wish_days d WHERE d.game = $1 AND d.day < $2::date AND NOT EXISTS (SELECT 1 FROM public.${table} t WHERE t.day = d.day)`, [game, today]);
+  // A day that went by without content is given back, and so is one whose wish was cancelled meanwhile.
+  await tx.unsafe(`
+    DELETE FROM harness.day_wish_days d USING harness.day_wishes w
+     WHERE w.id = d.wish_id AND d.game = $1 AND (d.day < $2::date OR w.state = 'cancelled') AND NOT EXISTS (SELECT 1 FROM public.${table} t WHERE t.day = d.day)`, [game, today]);
   const given = await tx<Array<{ day: string; market: string }>>`
     SELECT d.day::text AS day, w.market FROM harness.day_wish_days d JOIN harness.day_wishes w ON w.id = d.wish_id
      WHERE d.game = ${game} AND w.state = 'open' AND d.day >= ${today}::date`;
@@ -96,43 +102,72 @@ export async function withWishes(tx: Db, game: string, table: string, today: str
 
 /** The first days stay as they are: servers and players' phones may have looked at them already. */
 const FIRST_MOVE = 3;
+/** What a day later counts against how badly a day would sit beside its new neighbours. */
+const LATER = 5;
 
 /**
- * Pure: where a new wished day goes: the first day from three days on that no wish holds, with a day between two wished
- * ones, so everybody else keeps getting what they know. Null: nothing before it is free.
+ * Pure: where a new wished day can go: any day from three days on that no wish holds, with a day between two wished
+ * ones, so everybody else keeps getting what they know. The nearest first.
  */
-export function earlierDay(day: string, today: string, stored: ReadonlySet<string>, wished: ReadonlySet<string>): string | null {
+export function earlierDays(day: string, today: string, stored: ReadonlySet<string>, wished: ReadonlySet<string>): string[] {
+  const out: string[] = [];
   for (let at = addDays(today, FIRST_MOVE); at < day; at = addDays(at, 1)) {
-    if (stored.has(at) && ![at, addDays(at, -1), addDays(at, 1)].some((d) => wished.has(d))) return at;
+    if (stored.has(at) && ![at, addDays(at, -1), addDays(at, 1)].some((d) => wished.has(d))) out.push(at);
   }
-  return null;
+  return out;
 }
+
+/** How badly two days would sit beside their new neighbours if they changed places; zero: nothing speaks against it. */
+export type Unfit = (from: string, to: string) => number;
+/** Pure: the best of those days: soon, and beside days it goes with. */
+export const bestDay = (day: string, options: readonly string[], unfit: Unfit = () => 0): string | undefined =>
+  options.map((to, i) => ({ to, bad: i * LATER + unfit(day, to) })).sort((a, b) => a.bad - b.bad)[0]?.to;
 
 /** A day no calendar has, held while two days change places. */
 const ASIDE = '2999-01-01';
+/** How two days change places where one place takes one day: each step renames the first to the second. */
+const steps = (a: string, b: string) => [[a, ASIDE], [b, a], [ASIDE, b]] as const;
+
+/** What HQ keeps under the day's name follows it: what was read and marked there, and the answers that were tried and added. */
+async function moveNotes(tx: Db, game: string, a: string, b: string): Promise<void> {
+  for (const [from, to] of steps(a, b)) {
+    await tx`UPDATE harness.quality_readings SET item_id = ${to}::text || substr(item_id, 11), item_group = replace(item_group, ${from}, ${to}) WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ${from}`;
+    await tx`UPDATE harness.content_marks SET item_id = ${to}::text || substr(item_id, 11) WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ${from}`;
+    await tx`UPDATE harness.answer_finds SET question_id = ${to}::text || substr(question_id, 11), day = ${to}::date, change = replace(change::text, ${from}, ${to})::jsonb WHERE game = ${game} AND left(question_id, 10) = ${from}`;
+    await tx`UPDATE harness.answer_hunts SET questions = replace(questions::text, ${from}, ${to})::jsonb WHERE game = ${game} AND strpos(questions::text, ${from}) > 0`;
+    await tx`UPDATE harness.day_readings SET made = replace(made::text, ${from}, ${to})::jsonb, result = replace(result::text, ${from}, ${to})::jsonb WHERE game = ${game} AND status = 'done' AND result->'stored' ? ${from}`;
+  }
+}
+
+export interface Moving {
+  /** Read again for each move: how the days stand now. */
+  unfit?: () => Promise<Unfit>;
+  /** What else the game keeps by day. */
+  moved?: (from: string, to: string) => Promise<void>;
+}
 
 /**
  * New days somebody asked for are played soon: each changes places with an ordinary day nobody has played yet, which
- * moves to the end instead. Nothing is lost and no day stays empty. Runs in the transaction that stored them. `moved`:
- * what else the game keeps by day.
+ * moves to the end instead. Nothing is lost and no day stays empty. Runs in the transaction that stored them.
  */
-export async function bringForward(tx: Db, game: string, table: string, today: string, added: readonly string[], moved?: (from: string, to: string) => Promise<void>): Promise<void> {
+export async function bringForward(tx: Db, game: string, table: string, today: string, added: readonly string[], { unfit, moved }: Moving = {}): Promise<void> {
   if (added.length === 0) return;
   const wished = new Set((await tx<Array<{ day: string }>>`
     SELECT d.day::text AS day FROM harness.day_wish_days d JOIN harness.day_wishes w ON w.id = d.wish_id
      WHERE d.game = ${game} AND w.state = 'open' AND d.day >= ${today}::date`).map((r) => r.day));
   const late = added.filter((d) => wished.has(d)).sort();
   if (late.length === 0) return;
-  const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [today])).map((r) => [r.day, r.number]));
+  // The days players open now are not locked.
+  const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [addDays(today, FIRST_MOVE)])).map((r) => [r.day, r.number]));
   const stored = new Set(numbers.keys());
-  const move = (from: string, to: string, number: number) => tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number]);
   for (const day of late) {
-    const to = earlierDay(day, today, stored, new Set([...wished].filter((d) => d !== day)));
-    if (!to) continue;
-    await move(day, ASIDE, numbers.get(day)!);
-    await move(to, day, numbers.get(day)!);
-    await move(ASIDE, to, numbers.get(to)!);
+    const options = earlierDays(day, today, stored, new Set([...wished].filter((d) => d !== day)));
+    if (options.length === 0) continue;
+    const to = bestDay(day, options, await unfit?.())!;
+    const number = new Map([[day, numbers.get(day)!], [to, numbers.get(to)!], [ASIDE, numbers.get(day)!]]);
+    for (const [from, at] of steps(day, to)) await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, at, number.get(at)!]);
     await tx`UPDATE harness.day_wish_days SET day = ${to}::date WHERE game = ${game} AND day = ${day}::date`;
+    await moveNotes(tx, game, day, to);
     await moved?.(day, to);
     wished.delete(day);
     wished.add(to);

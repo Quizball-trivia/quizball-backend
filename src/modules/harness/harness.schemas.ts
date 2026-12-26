@@ -164,6 +164,7 @@ export const createWishBodySchema = z.object({
   categoryId: z.string().uuid().optional(),
   difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
 }).strict();
+export const wishCategoriesQuerySchema = z.object({ order: z.enum(['kick-off', 'quiz']) });
 export type CreateWishBody = z.infer<typeof createWishBodySchema>;
 export type CountryParam = z.infer<typeof countryParamSchema>;
 export type CountryGameParam = z.infer<typeof countryGameParamSchema>;

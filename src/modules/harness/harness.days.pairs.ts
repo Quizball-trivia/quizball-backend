@@ -5,7 +5,7 @@ import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { clubPages, mentions, type Spell } from './harness.days.careers.js';
 import { clubNames, countryOf } from './harness.days.places.js';
-import type { Leans, Place } from './harness.wishes.days.js';
+import type { Leans, Place, Unfit } from './harness.wishes.days.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
@@ -201,7 +201,8 @@ async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; c
         SELECT unnest(ARRAY[p->'a', p->'b']) AS c FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p
         UNION ALL SELECT unnest(ARRAY[payload->'a', payload->'b']) FROM room_pool WHERE game = 'shared_player') pairs
     ) all_clubs ORDER BY key, (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
-  const [last] = await tx<Array<{ release: string | null }>>`SELECT pairs->>'release' AS release FROM shared_player_days ORDER BY day DESC LIMIT 1`;
+  // Not that of the last day: a day somebody asked for may have changed places with an older one.
+  const [last] = await tx<Array<{ release: string | null }>>`SELECT max(pairs->>'release') AS release FROM shared_player_days`;
   return { shown, rooms: new Set(rooms.map((r) => clubPairKey(r.a, r.b))), clubs, release: last?.release ?? null };
 }
 
@@ -217,6 +218,25 @@ async function reviewed(tx: Db, release: string, clubs: readonly string[]): Prom
     SELECT s.key, array_agg(DISTINCT x) AS players FROM sides s CROSS JOIN LATERAL jsonb_array_elements_text(s.accepted) AS x
      WHERE s.key = ANY(${tx.array([...clubs])}::text[]) GROUP BY s.key`;
   return new Map(rows.map((r) => [r.key, r.players]));
+}
+
+/** Pure: how badly two stored days would sit if they changed places: a pair that comes back too soon above all. */
+export function swapClash(shown: readonly ShownPair[]): Unfit {
+  return (from, to) => {
+    const after = shown.map((s) => (s.day === from ? { ...s, day: to } : s.day === to ? { ...s, day: from } : s));
+    let bad = 0;
+    for (const s of after) {
+      if (s.day !== from && s.day !== to) continue;
+      for (const near of after) {
+        const gap = Math.abs(daysApart(near.day, s.day));
+        if (gap === 0) continue;
+        if (gap < PAIR_REST_DAYS && clubPairKey(near.a, near.b) === clubPairKey(s.a, s.b)) bad += 1_000;
+        if (gap < CLUB_REST_DAYS) bad += 6 * [s.a, s.b].filter((c) => c === near.a || c === near.b).length;
+        if (gap < STAR_REST_DAYS) bad += 5 * s.stars.filter((p) => near.stars.includes(p)).length;
+      }
+    }
+    return bad;
+  };
 }
 
 export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
@@ -302,4 +322,5 @@ async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Prom
 
 export const SHARED_PLAYER: DayMaker = {
   label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: pairItems,
+  unfit: async (tx) => swapClash((await used(tx)).shown),
 };

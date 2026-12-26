@@ -21,6 +21,8 @@ CREATE TABLE harness.day_wish_days (
   game    text NOT NULL,
   day     date NOT NULL,
   wish_id uuid NOT NULL REFERENCES harness.day_wishes (id) ON DELETE CASCADE,
+  -- Too little about the country was left, so the day is like any other.
+  plain   boolean NOT NULL DEFAULT false,
   PRIMARY KEY (game, day)
 );
 CREATE INDEX harness_day_wish_days_wish ON harness.day_wish_days (wish_id);

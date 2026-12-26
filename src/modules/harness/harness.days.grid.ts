@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
-import { bringForward, withWishes } from './harness.wishes.days.js';
+import { bringForward, markPlain, withWishes } from './harness.wishes.days.js';
 
 // Daily Tic Tac Toe days, drawn by HQ. A day is one board from the pool the online game already plays.
 //
@@ -77,7 +77,9 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
     const reserveFor = async (theme: string, wanted: string[]) => { for (const day of await reserveBoards(tx, token, theme, minScore, wanted)) given.add(day); };
     for (const theme of new Set([...leans.values()].flatMap((p) => p.boards ?? []))) await reserveFor(theme, days.filter((d) => leans.get(d)?.boards === theme));
     // Every other day, and those a country has too few good boards for.
-    await reserveFor(EVERYWHERE, days.filter((d) => !given.has(d)));
+    const rest = days.filter((d) => !given.has(d));
+    await reserveFor(EVERYWHERE, rest);
+    await markPlain(tx, 'grid-daily', rest.filter((d) => leans.has(d) && given.has(d)));
     return { reserved: given.size, short: days.length - given.size };
   }) as Promise<{ reserved: number; short: number }>;
 }
@@ -168,6 +170,7 @@ async function settle(token: string, now: Date): Promise<{ published: string[]; 
   if (!(await earlierTransactionsEnded(clock!.since))) return { published: [], dropped: [], waiting: true };
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
+    await tx`SET LOCAL lock_timeout = '5s'`;
     // The switch again, under a lock held to the end: turned off during the wait, the picked days stay reserved
     // (not playable) and nothing is published after an owner read "off".
     if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { published: [], dropped: [], waiting: false };

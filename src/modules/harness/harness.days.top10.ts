@@ -7,7 +7,7 @@ import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type Te
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
-import type { Leans, Place } from './harness.wishes.days.js';
+import type { Leans, Place, Unfit } from './harness.wishes.days.js';
 import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
@@ -42,17 +42,18 @@ const SAME_LIST = 8;
 const NEAR_DAYS = 30;
 
 /** Pure: how badly a list fits on a day, from the lists of the days around it. Zero: nothing speaks against it. */
-export function clash(day: string, option: TopList, around: readonly NearList[]): number {
+export const clash = (day: string, option: TopList, around: readonly NearList[]): number => clashOf(nearOf(day, option), around);
+function clashOf({ day, ...option }: NearList, around: readonly NearList[]): number {
   let bad = 0;
-  const names = new Set(option.list.slots.map((s) => s.eid));
+  const names = new Set(option.eids);
   for (const near of around) {
     const gap = Math.abs(daysApart(near.day, day));
     if (gap === 0 || gap > NEAR_DAYS) continue;
-    if (near.kind === option.list.kind) bad += gap === 1 ? 14 : gap === 2 ? 6 : 0;
+    if (near.kind === option.kind) bad += gap === 1 ? 14 : gap === 2 ? 6 : 0;
     // Coaches and countries are the smallest shelves and the least played: they are spread out.
-    if (near.kind === option.list.kind && option.list.kind !== 'player' && gap <= 5) bad += 14;
-    if (near.family === option.family) bad += gap <= 2 ? 30 : gap <= 6 ? 12 : 0;
-    if (near.tier === option.list.tier) bad += gap === 1 && near.tier === 'hard' ? 40 : gap === 1 ? 6 : 0;
+    if (near.kind === option.kind && option.kind !== 'player' && gap <= 5) bad += 14;
+    if (near.family !== null && near.family === option.family) bad += gap <= 2 ? 30 : gap <= 6 ? 12 : 0;
+    if (near.tier === option.tier) bad += gap === 1 && near.tier === 'hard' ? 40 : gap === 1 ? 6 : 0;
     const same = option.about.filter((a) => near.about.includes(a)).length;
     if (same) bad += same * (gap <= 1 ? 40 : gap <= 3 ? 22 : gap <= 10 ? 7 : 0);
     const shared = near.eids.filter((e) => names.has(e)).length;
@@ -146,15 +147,28 @@ export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<
   }).map((m) => m.row.day));
 }
 
+/** The stored lists from a month before one day to a month after another. */
+const listsAround = (tx: Db, first: string, last: string) => tx<NearList[]>`
+  SELECT d.day::text AS day, d.list->>'kind' AS kind, d.list->>'tier' AS tier, t.family, coalesce(t.about, '{}') AS about, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(d.list->'slots') AS s) AS eids
+    FROM tenable_days d LEFT JOIN harness.top_lists t ON t.topic_key = d.list->>'topicKey'
+   WHERE d.day BETWEEN ${first}::date - ${NEAR_DAYS}::int AND ${last}::date + ${NEAR_DAYS}::int`;
+
+/** Pure: how badly two stored lists would sit if they changed places. */
+export function swapClash(lists: readonly NearList[]): Unfit {
+  const at = new Map(lists.map((l) => [l.day, l]));
+  return (from, to) => {
+    const pair = [{ ...at.get(from)!, day: to }, { ...at.get(to)!, day: from }];
+    const after = [...lists.filter((l) => l.day !== from && l.day !== to), ...pair];
+    return pair.reduce((bad, l) => bad + clashOf(l, after), 0);
+  };
+}
+
 export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
   if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
   const used = await usedLists(tx);
-  const near = await tx<NearList[]>`
-    SELECT d.day::text AS day, d.list->>'kind' AS kind, d.list->>'tier' AS tier, t.family, coalesce(t.about, '{}') AS about, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(d.list->'slots') AS s) AS eids
-      FROM tenable_days d LEFT JOIN harness.top_lists t ON t.topic_key = d.list->>'topicKey'
-     WHERE d.day BETWEEN ${days[0]!}::date - ${NEAR_DAYS}::int AND ${days[days.length - 1]!}::date + ${NEAR_DAYS}::int`;
+  const near = await listsAround(tx, days[0]!, days[days.length - 1]!);
   const turn = pacer();
   const stands = standingOf(used);
   let free = all.filter((o) => !avoid.has(o.key) && stands(o.key, eidsOf(o.list)) === 'free');
@@ -175,7 +189,8 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
       if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);
-      const row = by && topDay(day, by, o);
+      const place = leans.get(day);
+      const row = by && { ...topDay(day, by, o), ...(place && !isAboutPlace(o, place) && { plain: true as const }) };
       await turn();
       // A name the game cannot read makes the list unplayable: the next best takes the day.
       if (!row || !everyAlphabet(row.content as TenableList, await tenableDirectories.get(o.list.kind, by))) { unreadable.push(o.key); continue; }
@@ -217,6 +232,7 @@ export const TOP_TEN: DayMaker = {
     const list = row.content as TenableList;
     await tx`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, day) VALUES ('day', ${list.id}, ${list.topicKey}, ${list.kind}, ${tx.array(list.slots.map((s) => s.eid))}, ${row.day})`;
   },
+  unfit: async (tx, today) => swapClash(await listsAround(tx, today, tenableCalendar.LAST_DAY)),
   moved: async (tx, from, to) => {
     await tx`UPDATE tenable_content_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'day' AND day IN (${from}::date, ${to}::date)`;
   },

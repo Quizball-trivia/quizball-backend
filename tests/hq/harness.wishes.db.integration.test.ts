@@ -15,6 +15,8 @@ const url = process.env.WISHES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { contentWishes } = await import('../../src/modules/harness/harness.wishes.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { bringForward } = await import('../../src/modules/harness/harness.wishes.days.js');
+const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
 const { dayBuilder } = await import('../../src/modules/harness/harness.days.js');
 const { releaseDay } = await import('../../src/modules/grid-daily/grid-daily.days.js');
 const { invalidateMarketsCache } = await import('../../src/modules/markets/index.js');
@@ -38,7 +40,7 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     await db.sql`INSERT INTO harness.agents (slug, name, team, provider, model, primary_account) VALUES ('day-builder', 'Day Builder', 'making', 'codex', 'gpt-9-sol', 'moon-test') ON CONFLICT DO NOTHING`;
   });
   beforeEach(async () => {
-    for (const t of ['harness.day_wish_days', 'harness.day_wishes', 'tenable_days', 'tenable_content_ledger', 'harness.top_lists', 'harness.day_rounds', 'pistas_days', 'grid_daily_days']) await db.sql`DELETE FROM ${db.sql(t)}`;
+    for (const t of ['harness.day_wish_days', 'harness.day_wishes', 'tenable_days', 'tenable_content_ledger', 'harness.top_lists', 'harness.day_rounds', 'pistas_days', 'grid_daily_days', 'shared_player_days', 'harness.answer_finds', 'harness.answer_hunts', 'harness.quality_readings', 'harness.content_marks', 'harness.day_readings']) await db.sql`DELETE FROM ${db.sql(t)}`;
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan'`;
     await db.sql`DELETE FROM room_pool WHERE game = 'tenable'`;
     member.mockResolvedValue({ kind: 'human', status: 'active', name: 'Ann' });
@@ -60,7 +62,7 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
   it('makes a Top 10 day about the country and brings it forward; the day it takes moves, and nothing is lost', async () => {
     // Every day HQ keeps ready is stored already, with ordinary lists.
     for (let i = 0; i < 10; i += 1) {
-      await wait(`plain-${i}`, 'league:moon', i);
+      await wait(`plain-${i}`, `league:moon-${i}`, i);
       const stored = { id: `plain-${i}`, topicKey: `plain-${i}`, release: RELEASE, matcher: 1, ...list(i) };
       await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day(i)}, ${100 + i}, ${i + 1}, ${db.sql.json(stored as never)})`;
       await db.sql`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, day) VALUES ('day', ${`plain-${i}`}, ${`plain-${i}`}, 'player', ${db.sql.array(eids(i))}, ${day(i)})`;
@@ -89,6 +91,40 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     await expect(contentWishes.cancel(id, 'ann')).rejects.toThrow('already finished');
   });
 
+  it('takes along all HQ keeps under a day’s name, and an answer added there can still be taken out', async () => {
+    const pair = (n: number) => {
+      const side = (c: string) => ({ key: `${c}${n}`, label: text(`Moon ${c}${n}`), crest: `club:${c}${n}` });
+      return { id: `sp-${String(n).padStart(22, '0')}`, release: RELEASE, a: side('a'), b: side('b'), accepted: eids(n), examples: 4 };
+    };
+    const pairs = (n: number) => ({ release: RELEASE, pairs: Array.from({ length: 10 }, (_, i) => pair(n * 10 + i)) });
+    for (let i = 0; i < 6; i += 1) await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${day(i)}, ${50 + i}, ${i + 1}, ${db.sql.json(pairs(i) as never)})`;
+    const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('shared-player', 'tr', 1, 'Ann') RETURNING id`;
+    await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('shared-player', ${day(5)}, ${wish.id})`;
+    const change = { table: 'shared_player_days' as const, key: day(3), at: pair(32).id, added: [eids(32)[9]!] };
+    for (const n of [3, 5]) {
+      await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, verdict, model) VALUES ('shared-player', 'days', ${`${day(n)}:2`}, ${day(n)}, ${`Pair ${n}`}, 'good', 'test')`;
+      await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('shared-player', 'days', ${`${day(n)}:2`}, 'bad', ${`Pair ${n}`}, 'Ann', 'ann')`;
+      await db.sql`INSERT INTO harness.answer_finds (game, question_id, question, day, answer, cause, verdict, state, change) VALUES ('shared-player', ${`${day(n)}:2`}, ${`Pair ${n}`}, ${day(n)}, 'Zorquib', 'missing', 'right', 'added', ${db.sql.json({ ...change, key: day(n) } as never)})`;
+      await db.sql`INSERT INTO harness.answer_hunts (game, step, questions) VALUES ('shared-player', 'done', ${db.sql.json([{ id: `${day(n)}:2`, day: day(n), title: `Pair ${n}`, kind: 'many' }])})`;
+      await db.sql`INSERT INTO harness.day_readings (game, status, made, seen, result, finished_at) VALUES ('shared-player', 'done', ${db.sql.json([{ day: day(n), version: String(n + 1), items: [] }])}, '', ${db.sql.json({ stored: [day(n)], kept: [], again: [] })}, now())`;
+    }
+    await db.sql.begin((tx) => bringForward(tx as never, 'shared-player', 'shared_player_days', TODAY, [day(5)]));
+
+    expect(await db.sql`SELECT day::text AS day, content_version::int AS v, number FROM shared_player_days WHERE day IN (${day(3)}, ${day(5)}) ORDER BY day`).toEqual([{ day: day(3), v: 6, number: 53 }, { day: day(5), v: 4, number: 55 }]);
+    const gone = [{ n: 'Pair 3', id: `${day(5)}:2` }, { n: 'Pair 5', id: `${day(3)}:2` }];
+    expect(await db.sql`SELECT title AS n, item_id AS id FROM harness.quality_readings WHERE left(item_id, 10) = item_group ORDER BY 1`).toEqual(gone);
+    expect(await db.sql`SELECT title AS n, item_id AS id FROM harness.content_marks ORDER BY 1`).toEqual(gone);
+    expect(await db.sql`SELECT question AS n, question_id AS id FROM harness.answer_finds WHERE left(question_id, 10) = day::text AND change->>'key' = day::text ORDER BY 1`).toEqual(gone);
+    expect(await db.sql`SELECT q->>'title' AS n, q->>'id' AS id FROM harness.answer_hunts, jsonb_array_elements(questions) q WHERE left(q->>'id', 10) = q->>'day' ORDER BY 1`).toEqual(gone);
+    expect(await db.sql`SELECT made->0->>'version' AS v, result->'stored'->>0 AS day FROM harness.day_readings WHERE made->0->>'day' = result->'stored'->>0 ORDER BY 1`).toEqual([{ v: '4', day: day(5) }, { v: '6', day: day(3) }]);
+
+    // Even one written down under the old day finds its pair.
+    expect(await db.sql.begin((tx) => answerAdds.write(tx as never, change, 'remove'))).toEqual(change.added);
+    expect(await db.sql`SELECT jsonb_array_length(pairs->'pairs'->2->'accepted') AS n FROM shared_player_days WHERE day = ${day(5)}`).toEqual([{ n: 9 }]);
+    // A pair that is nowhere is not "gone already".
+    expect(await db.sql.begin((tx) => answerAdds.write(tx as never, { ...change, at: 'sp-nowhere' }, 'remove'))).toBeNull();
+  });
+
   it('gives the days of a cancelled wish back, but leaves what is made', async () => {
     for (const i of [13, 14, 15]) await wait(`home-${i}`, 'league:tr1', i);
     const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('tenable', 'tr', 3, 'Ann') RETURNING id`;
@@ -112,6 +148,7 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
       await db.sql`INSERT INTO football_grid_board_difficulty (board_id, answers, correct, predicted_rate, score, weakest_cell_index, weakest_cell_rate, basis, suggested, verdict, cells) VALUES (${b.id}, 0, 0, 0.8, 0.8, 0, 0.5, 'predicted', 'easy', 'keep', '[]')`;
       return b.id;
     };
+    const wishes = () => db.sql`SELECT day::text AS day, plain FROM harness.day_wish_days ORDER BY plain`;
     const home = await board('argentina');
     for (let i = 0; i < 6; i += 1) await board('european');
     await set('days.grid-daily.ahead', 4);
@@ -120,6 +157,9 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(await drawnDays.build('grid-daily', 'test')).toHaveLength(2);
     const rows = await db.sql<Array<{ day: string; id: string }>>`SELECT day::text AS day, board->>'boardId' AS id FROM grid_daily_days ORDER BY day`;
     expect(rows).toHaveLength(7);
+    // One of the two has nothing of the country, and the wish says so.
+    expect(await wishes()).toMatchObject([{ day: day(3), plain: false }, { plain: true }]);
+    expect((await contentWishes.desk()).asked[0]).toMatchObject({ status: 'done', ready: 2, plain: 1 });
     expect(rows[3]).toEqual({ day: day(3), id: home });
     expect(new Set(rows.map((r) => r.id)).size).toBe(7);
   });

@@ -88,6 +88,16 @@ async function left(): Promise<Map<string, Map<string, number>>> {
     ['grid-daily', count((p) => boards.get(p.boards ?? '') ?? 0)],
   ]);
 }
+/** Without what open wishes have been promised already: another server may have taken those. */
+async function leftNow(): Promise<Map<string, Map<string, number>>> {
+  const [all, wishes] = await Promise.all([leftCache.get('left', left), wishRows().then(async (rows) => wishesAsked(rows.filter((r) => r.state === 'open' && r.game !== 'pistas')))]);
+  const out = new Map([...all].map(([game, by]) => [game, new Map(by)]));
+  for (const w of wishes) {
+    const by = out.get(w.game);
+    if (by && w.market && w.status !== 'done') by.set(w.market, Math.max(0, (by.get(w.market) ?? 0) - (w.wanted - w.ready)));
+  }
+  return out;
+}
 
 /** Pure: what can be asked for in a game. `store`: HQ stores its days now. */
 export function offerFor(game: string, leftOf: ReadonlyMap<string, ReadonlyMap<string, number>>, store: (game: string) => boolean): WishOffer {
@@ -106,6 +116,8 @@ export function offerFor(game: string, leftOf: ReadonlyMap<string, ReadonlyMap<s
 export interface Asked {
   id: string; kind: WishKind; game: string; market: string | null; about: string; category: string | null; unit: [string, string];
   wanted: number; made: number; ready: number; out: number; days: string[];
+  /** How many of its days are like any other: too little about the country was left. */
+  plain: number;
   status: CountryOrder['status']; by: string | null; at: string;
 }
 interface WishRow { id: string; game: string; market: string | null; about: string; amount: number; state: 'open' | 'cancelled'; by: string; at: Date }
@@ -123,7 +135,7 @@ export function wishStatus(w: Pick<WishRow, 'amount' | 'state'>, made: number, r
 
 async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
   if (rows.length === 0) return [];
-  const given = await sql<Array<{ wish: string; game: string; day: string }>>`SELECT wish_id AS wish, game, day::text AS day FROM harness.day_wish_days WHERE wish_id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY day`;
+  const given = await sql<Array<{ wish: string; game: string; day: string; plain: boolean }>>`SELECT wish_id AS wish, game, day::text AS day, plain FROM harness.day_wish_days WHERE wish_id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY day`;
   const stored = new Set<string>();
   for (const game of new Set(given.map((g) => g.game))) {
     const def = DRAWN_GAMES[game as DrawnGame];
@@ -144,13 +156,13 @@ async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
     const over = p !== undefined && p.plans >= WISH_PLANS && !p.planning && ready + out >= made;
     return {
       id: w.id, kind: w.game === 'pistas' ? 'people' : 'days', game: w.game, market: w.market, about: w.about, category: null, unit: w.game === 'pistas' ? PEOPLE.unit : ['day', 'days'],
-      wanted: w.amount, made, ready, out, days, status: wishStatus(w, made, ready, over), by: w.by, at: new Date(w.at).toISOString(),
+      wanted: w.amount, made, ready, out, days, plain: mine.filter((g) => g.plain).length, status: wishStatus(w, made, ready, over), by: w.by, at: new Date(w.at).toISOString(),
     };
   });
 }
 const orderAsked = (o: CountryOrder & { market: string | null }): Asked => ({
   id: o.id, kind: 'questions', game: o.game === 'kick-off' ? 'zone-match' : o.game, market: o.market, about: o.about, category: o.category, unit: ['question', 'questions'],
-  wanted: o.wanted, made: o.made, ready: o.live, out: o.out, days: [], status: o.status, by: o.by, at: o.at,
+  wanted: o.wanted, made: o.made, ready: o.live, out: o.out, days: [], plain: 0, status: o.status, by: o.by, at: o.at,
 });
 
 /** What the `days.*` settings say: whether HQ stores a game's days, and how many it keeps ready. */
@@ -176,17 +188,18 @@ function startMaker(game: string, by: string): void {
 
 export const contentWishes = {
   /** Every game: what can be asked for in it and how many days HQ keeps ready by itself (null: it does not store its days). And everything that was asked for lately, the newest first. */
-  async desk(): Promise<{ games: Record<string, { offer: WishOffer; keeps: number | null }>; asked: Asked[] }> {
-    const [leftOf, days, orders, wishes] = await Promise.all([leftCache.get('left', left), daySettings(), countryOrders.list(null), wishRows().then(wishesAsked)]);
+  async desk(): Promise<{ games: Record<string, { name: string; offer: WishOffer; keeps: number | null }>; markets: Array<{ code: string; name: string }>; asked: Asked[] }> {
+    const [leftOf, days, markets, orders, wishes] = await Promise.all([leftNow(), daySettings(), marketsService.list(), countryOrders.list(null), wishRows().then(wishesAsked)]);
     return {
-      games: Object.fromEntries(GAMES.map(({ key }) => [key, { offer: offerFor(key, leftOf, days.store), keeps: key === 'sky-shot' ? config.SKY_SHOT_DAYS_AHEAD : days.keeps(key) }])),
+      markets: markets.map(({ code, name }) => ({ code, name })).sort((a, b) => a.name.localeCompare(b.name)),
+      games: Object.fromEntries(GAMES.map(({ key, name }) => [key, { name, offer: offerFor(key, leftOf, days.store), keeps: key === 'sky-shot' ? config.SKY_SHOT_DAYS_AHEAD : days.keeps(key) }])),
       asked: [...orders.map(orderAsked), ...wishes].sort((a, b) => b.at.localeCompare(a.at)),
     };
   },
 
   async create(body: CreateWishBody, userId: string | null | undefined): Promise<Asked> {
     const by = await member(userId);
-    const offer = offerFor(body.game, await leftCache.get('left', left), (await daySettings()).store);
+    const offer = offerFor(body.game, await leftNow(), (await daySettings()).store);
     if (!offer.kind) throw new ValidationError(offer.says, { field: 'game' });
     const market = body.market === null ? null : (await marketsService.list()).find((m) => m.code === body.market);
     if (market === undefined) throw new NotFoundError('Country not found');

@@ -23,7 +23,7 @@ import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks
 import { countries } from './harness.countries.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
-import { contentWishes } from './harness.wishes.js';
+import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -144,6 +144,10 @@ export const harnessController = {
   /** Every game: what a person can ask for in it, and what was asked for lately. */
   async desk(_req: Request, res: Response): Promise<void> {
     res.json(await contentWishes.desk());
+  },
+  /** The categories new questions can go to. */
+  async wishCategories(req: Request, res: Response): Promise<void> {
+    res.json({ categories: await countryOrders.categories((req.validated.query as { order: OrderGame }).order) });
   },
   async createWish(req: Request, res: Response): Promise<void> {
     res.status(201).json(await contentWishes.create(req.validated.body as CreateWishBody, userId(req)));

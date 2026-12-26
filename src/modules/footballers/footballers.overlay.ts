@@ -17,19 +17,19 @@ export class RoomContentUnavailable extends Error {
   }
 }
 
-export interface VersionCache {
+export interface VersionCache<Index = ScopableIndex> {
   /** The version if this process already holds it: lets a caller under a transaction avoid a database read. */
-  held(version: string): ScopableIndex | undefined;
+  held(version: string): Index | undefined;
   /** One version, loaded once per process (a failed load is not remembered); concurrent callers share the load. */
-  get(version: string): Promise<ScopableIndex>;
+  get(version: string): Promise<Index>;
   forget(): void;
 }
 
 /** Loaded versions, least recently used first. Loads in flight are kept apart so eviction never duplicates one. */
-export function createVersionCache(load: (version: string) => Promise<ScopableIndex>, maxHeld: number): VersionCache {
-  const held = new Map<string, ScopableIndex>();
-  const loading = new Map<string, Promise<ScopableIndex>>();
-  const heldIndex = (version: string): ScopableIndex | undefined => {
+export function createVersionCache<Index = ScopableIndex>(load: (version: string) => Promise<Index>, maxHeld: number): VersionCache<Index> {
+  const held = new Map<string, Index>();
+  const loading = new Map<string, Promise<Index>>();
+  const heldIndex = (version: string): Index | undefined => {
     const index = held.get(version);
     if (index) {
       held.delete(version);
@@ -145,6 +145,7 @@ export function judgingUniverse(universe: Universe, russian: Universe | null, al
     named: (text) => readerOf(text).named(text),
     surnamed: (text) => readerOf(text).surnamed(text),
     near: (text) => readerOf(text).near(text),
+    rivals: (text, limit) => readerOf(text).rivals(text, limit),
     heard: (text) => readerOf(text).heard(text),
     firstNamed: (word) => readerOf(word).firstNamed(word),
   };

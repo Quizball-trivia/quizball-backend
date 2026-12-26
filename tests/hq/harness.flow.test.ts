@@ -101,6 +101,11 @@ describe('live map', () => {
     expect(at(null).state).toBe('quiet');
   });
 
+  it('does not take a new day as a sign that missing answers were added', () => {
+    const answers = MAKERS.find((m) => m.key === 'answerer')!;
+    expect(makerView(answers, [], agents, () => false, '2026-12-23T08:00:00.000Z', now)).toMatchObject({ state: 'quiet', lastAt: null });
+  });
+
   it('takes the daily draw at its last stored day too, with its reader at work, idle or switched off', () => {
     const draw = MAKERS.find((m) => m.key === 'draw')!;
     const at = (counts: ReturnType<typeof count>[], stored: string | null, status = 'active') =>

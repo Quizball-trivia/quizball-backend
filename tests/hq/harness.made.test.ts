@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(vi.fn(), { json: (v: unknown) => v }) }));
-const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf, textsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
+const { dayInGeorgia, lineOf, madeQuerySchema, notInKickOff, stepsOf, textsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
+const { kickOffWhy } = await import('../../src/modules/harness/harness.content-care.js');
 type Track = Parameters<typeof stepsOf>[0];
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 25, 8, minutes));
@@ -54,6 +55,18 @@ describe('the steps of a question', () => {
     expect(states({ state: 'person', verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'pass', 6)] })).toBe('done done done waits next');
   });
 
+  it('calls a ready question waiting only when Kick Off can still take it', () => {
+    expect(notInKickOff('waits')).toMatchObject({ state: 'waits', says: expect.stringContaining('It waits for its turn') });
+    expect(notInKickOff('practice')).toMatchObject({ state: 'done', says: expect.stringContaining('practice games') });
+    expect(notInKickOff(undefined)).toMatchObject({ state: 'done', says: expect.stringContaining('Kick Off does not ask it') });
+  });
+  it('gives the reason by the rules of the daily check', () => {
+    // The md5 of the second starts with 0: the quarter kept for practice.
+    const [free, practice] = ['moon-2', 'moon-4'];
+    const q = { bankId: free!, open: true, pooled: false, asked: false, judged: undefined, made: true, inCategory: 12 };
+    expect([q, { ...q, pooled: true }, { ...q, pooled: true, pending: true }, { ...q, bankId: practice! }, { ...q, open: false }, { ...q, asked: true }, { ...q, judged: 'medium' }, { ...q, made: false }, { ...q, judged: 'good', made: false }, { ...q, inCategory: 0 }, { ...q, inCategory: 300 }].map(kickOffWhy))
+      .toEqual(['waits', 'off', 'waits', 'practice', 'shape', 'said-no', 'not-good', 'not-judged', 'waits', 'no-category', 'full']);
+  });
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
   });

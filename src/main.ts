@@ -13,6 +13,7 @@ import { startAudienceWorker, stopAudienceWorker } from './modules/audience/inde
 import { startPlayerEventsWorker, stopPlayerEventsWorker } from './modules/player-events/player-events.worker.js';
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
+import { startAnswerSeat } from './modules/open-answers/open-answers.seat.js';
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
@@ -142,6 +143,7 @@ startTableDerbyStatsSync();
 startHqLinkedGuestWorker();
 startShowPackLoop();
 startMakerSwitches();
+startAnswerSeat();
 for (const game of ['zone_match', 'quiz', 'free_kicks', 'daily_challenges']) marketMixService.warm(game);
 startReportsLoop();
 startCountryPlaysLoop();

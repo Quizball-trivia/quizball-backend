@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({ sql: new Proxy(function () {}, { apply
 
 import { config } from '../../src/core/config.js';
 import { takeCheck } from '../../src/modules/open-answers/open-answers.budget.js';
-import { judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { doubtful, judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
 import { learn } from '../../src/modules/sky-shot/sky-shot.learn.js';
 import { reviewedVersion } from '../../src/modules/sky-shot/sky-shot.origin.js';
@@ -119,6 +119,24 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     await expect(hq().swap('2026-12-25', 0, 'league-9', 'league-0')).rejects.toThrow(/not ready/);
   });
 
+  it('knows the questions whose answers the model mostly does not know, once a few were judged', async () => {
+    await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
+    const put = (n: number, over: object) => judgementStore.put('league-0', `text-${n}`, { typed: `Text ${n}`, fits: false, name: null, tier: null, answerId: null, unsure: false, searched: false, refused: false, source: null, model: 'test', ...over });
+    await put(1, { searched: true });
+    await put(2, { unsure: true });
+    await put(3, {});
+    await put(4, {});
+    expect(await doubtful('league-0')).toBe(false);
+    await put(5, {});
+    expect(await doubtful('league-0')).toBe(true);
+    // A listed answer in another spelling says nothing about what the model knows.
+    await put(6, { fits: true, answerId: 'varen', name: 'Varen' });
+    expect(await doubtful('league-0')).toBe(true);
+    await put(7, {});
+    expect(await doubtful('league-0')).toBe(false);
+    expect(await doubtful('league-1')).toBe(false);
+  });
+
   it('stores a searched verdict once, reuses it, and shows it in HQ with its page', async () => {
     await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
     const prompt = { ...content(0), id: 'league-0' } as SkyShotPrompt;
@@ -153,7 +171,7 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     await typed('a wrong one', { name: 'Nobody' });
     const said: Record<string, [string, 'yes' | 'no']> = { brenmor: ['Brenmoor', 'yes'], northfild: ['Northfield', 'yes'], tarnwick: ['Tarnwick', 'no'], oldcross: ['Oldcross', 'yes'] };
     const deps = {
-      sql: db.sql as never, take: async () => true, takeIn: hq().learned, now: () => NOW,
+      sql: db.sql as never, take: async () => true, open: () => true, takeIn: hq().learned, now: () => NOW,
       search: vi.fn(async (_question: unknown, text: string) => ({ name: said[text][0], verdict: said[text][1], rarity: 4, source: 'https://example.test/proof' })),
     };
     expect(await learn(deps)).toEqual({ looked: 4, answers: 1, spellings: 1, settled: 1, disputed: 1, spent: false });
@@ -177,7 +195,7 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
   });
 
   const learner = (look: (typed: string) => [name: string, verdict: 'yes' | 'no'], now = NOW) => ({
-    sql: db.sql as never, take: async () => true, takeIn: hq().learned, now: () => now,
+    sql: db.sql as never, take: async () => true, open: () => true, takeIn: hq().learned, now: () => now,
     search: async (_question: unknown, typed: string) => ({ name: look(typed)[0], verdict: look(typed)[1], rarity: 1, source: 'https://example.test/proof' }),
   });
   const verdict = (over: object) => ({ typed: 'x', fits: true, name: 'Brenmoor', tier: 3, answerId: null, unsure: false, refused: false, searched: false, source: null, model: 'test', ...over });
@@ -318,6 +336,10 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(await learn({ ...learner(() => ['Brenmoor', 'yes']), take: async () => false })).toMatchObject({ looked: 0 });
     const [row] = await db.sql`SELECT learned_at, learn_tries FROM sky_shot_judgements`;
     expect(row).toMatchObject({ learned_at: null, learn_tries: 0 });
+    let open = true;
+    const search = async () => { open = false; return null; };
+    expect(await learn({ ...learner(() => ['Brenmoor', 'yes']), open: () => open, search })).toMatchObject({ looked: 0, spent: true });
+    expect((await db.sql`SELECT learned_at, learn_tries FROM sky_shot_judgements`)[0]).toMatchObject({ learned_at: null, learn_tries: 0 });
     expect(await learn(learner(() => ['Brenmoor', 'yes']))).toMatchObject({ looked: 1, answers: 1 });
   });
 

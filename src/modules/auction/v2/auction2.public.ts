@@ -120,8 +120,6 @@ export interface PublicAuction2Lot {
   winnerSeatId: string | null;
   winningBid: number;
   penalties: Auction2Penalty[];
-  /** Once settled: the seats whose "guess the price" was right. */
-  scoutHits?: string[];
   /** The silent auction: when the numbers can be written, and who has written one (never how much, until the lot settles: then `bids` holds them all). */
   silent?: { from: string; seatIds: string[] };
 }
@@ -173,8 +171,6 @@ export interface PublicAuction2MatchState {
   tournamentRevisions: number;
   /** `transferAfterMatchday`: the talk after this matchday is the January transfer window (`transferMs` long). */
   tournamentTimeline: Auction2Timeline & { transferAfterMatchday?: number };
-  /** Scout points ("guess the price" answers that were right), by seat. Absent until somebody has one. */
-  scout?: Record<string, number>;
   /** What the table can see of the pack: players left per line, and the next lots of the line being bought. */
   market?: Auction2Market;
   /** A friendly table: the seat that may set how fast the league plays. */
@@ -319,7 +315,6 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     clockEndsAt: lot.clockEndsAt,
     ...(lot.clockMs ? { clockMs: lot.clockMs } : {}),
     ...(lot.pricedOutSeatIds?.length ? { pricedOutSeatIds: [...lot.pricedOutSeatIds] } : {}),
-    ...(lot.resolution !== null && lot.scoutHits?.length ? { scoutHits: [...lot.scoutHits] } : {}),
     ...(lot.silentFrom ? { silent: { from: lot.silentFrom, seatIds: Object.keys(lot.sealed ?? {}) } } : {}),
     resolution: lot.resolution,
     winnerSeatId: lot.winnerSeatId,
@@ -405,7 +400,6 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     tournamentTimeline: state.transferWindow
       ? { ...auction2TimelineOf(state), transferAfterMatchday: state.transferWindow.matchday }
       : auction2TimelineOf(state),
-    ...(state.scout && Object.keys(state.scout).length > 0 ? { scout: { ...state.scout } } : {}),
     // The pack is only of interest while it is being bought.
     ...(state.market && (state.phase === 'bidding' || state.phase === 'lot_result') ? { market: state.market } : {}),
     ...(hostSeatOf(state) ? { hostSeatId: hostSeatOf(state)!.seatId } : {}),

@@ -745,6 +745,9 @@ const configSchema = z.object({
     z.string().min(1).optional(),
   ),
   ANSWER_CHECK_MODEL: z.string().min(1).default('claude-sonnet-5-6'),
+  /** The checker service that runs the checks on one HQ subscription (quizball-question-agents src/answer-checker). Set, it is used instead of the key. */
+  ANSWER_CHECKER_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
+  ANSWER_CHECKER_KEY: z.preprocess((value) => value === '' ? undefined : value, z.string().min(32).optional()),
   /** The longest a player waits for a verdict; a web search that takes longer finishes without them. */
   ANSWER_CHECK_WAIT_MS: z.coerce.number().int().min(1_000).max(15_000).default(6_000),
   /** Checks a day per game, over all servers: what the model knows, and web searches (the costly ones). */

@@ -1,0 +1,45 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const club = (key: string) => ({ key, kind: 'club', en: `Club ${key}` });
+const man = (id: string, tm: number, name: string, clubs: string[]) => ({ id, tm_id: tm, name: { en: name }, aliases: [name], normalized_aliases: [name.toLowerCase()], clubs: clubs.map(club), managers: [], image_url: null });
+const rows = vi.hoisted(() => ({ players: [] as unknown[], puzzle: null as unknown }));
+const record = vi.hoisted(() => vi.fn());
+vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ dailyChallengesRepo: { listAllPassChainPlayers: async () => rows.players, getQuestionPayload: async () => rows.puzzle } }));
+vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
+const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+
+// Invented footballers and clubs.
+rows.puzzle = { type: 'pass_chain', payload: { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, via: { en: 'Club x' } }] } };
+rows.players = [man('a', 1, 'Aro Bent', ['x']), man('b', 2, 'Cid Dorn', ['y']), man('c', 3, 'Eli Farr', ['x', 'y']), man('d', 4, 'Gus Holt', ['z'])];
+const judge = (text: string, fromPlayerId = 'a', chain?: string[]) => dailyChallengesService.judgePassChainLink({ puzzleId: 'p1', fromPlayerId, targetPlayerId: 'b', chain, text });
+
+describe('what Pass Chain writes down for the people who repair its data', () => {
+  beforeEach(() => record.mockClear());
+
+  it('notes a footballer who is known but shares nothing, with who he is and the end of the chain', async () => {
+    expect((await judge('Gus Holt')).status).toBe('noLink');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ game: 'pass_chain', verdict: 'miss', boardKey: 'p1#a', text: 'Gus Holt', resolvedId: 'd' }));
+    await judge('Gus Holt');
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('notes a right answer on the puzzle itself, also when the same name was refused at another end', async () => {
+    expect((await judge('Eli Farr', 'd')).status).toBe('noLink');
+    expect((await judge('Eli Farr')).status).toBe('linked');
+    expect(record.mock.calls.map(([o]) => [o.verdict, o.boardKey])).toEqual([['miss', 'p1#d'], ['accepted', 'p1']]);
+  });
+
+  it('notes nothing for the chain’s own end, the target tried too early or somebody already in the chain', async () => {
+    expect((await judge('Aro Bent')).status).toBe('noLink');
+    expect((await judge('Cid Dorn')).status).toBe('noLink');
+    expect((await judge('Gus Holt', 'a', ['d', 'a'])).status).toBe('noLink');
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('does the same on the route that asks for the puzzle by its id', async () => {
+    const answer = await dailyChallengesService.linkPassChain('u1', { puzzleId: 'p2', fromPlayerId: 'a', text: 'Gus Holt' });
+    expect(answer.status).toBe('noLink');
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'miss', boardKey: 'p2#a', resolvedId: 'd' }));
+  });
+});

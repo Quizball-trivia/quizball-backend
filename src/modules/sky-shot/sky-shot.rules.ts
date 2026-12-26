@@ -14,8 +14,8 @@ import { answerKey, type Matcher } from './sky-shot.match.js';
 export const KICKS_PER_DAY = 7;
 export const KICK_MS = 25_000;
 export const WRONG_LOCK_MS = 1_000;
-/** Waiting for the judge is given back to the clock, up to this much a kick: more would be thinking time for free. */
-export const GIVE_BACK_MS = 6_000;
+/** Waiting for the judge is given back to the clock, up to this much a kick (one web search, SEAT_WAIT_MS): more would be thinking time for free. */
+export const GIVE_BACK_MS = 11_000;
 /** Points by tier, most obvious first: the answer everyone gives, up to the one almost nobody does. */
 export const TIER_POINTS = [10, 30, 60, 85, 100] as const;
 export const TIERS = TIER_POINTS.length;

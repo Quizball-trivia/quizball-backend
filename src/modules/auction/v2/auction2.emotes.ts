@@ -5,9 +5,9 @@ import { AUCTION2_FREE_REACTIONS, AUCTION2_REACTIONS, type Auction2Reaction } fr
 const READ_MS = 1_500;
 
 /**
- * What a manager may send to the auction room. Three faces are everybody's; the word emotes come from the store
- * (owner 2026-12-25; not on sale yet). Nothing needs changing here when they are: a store product whose metadata says
- * `{"auctionEmotes": ["overpaid", "steal"]}` unlocks those for whoever has it in his inventory.
+ * What a manager may send to the auction room. The three faces and the two words ("Steal!", "Overpaid!")
+ * are everybody's (owner 2026-12-26). An emote that is not free comes from the store: a product whose metadata names it
+ * under `auctionEmotes` unlocks it for whoever has it in his inventory.
  */
 export async function ownedAuctionEmotes(userIds: readonly string[]): Promise<Map<string, Auction2Reaction[]>> {
   let timer: NodeJS.Timeout | undefined;
@@ -29,7 +29,7 @@ async function readOwned(userIds: readonly string[]): Promise<Map<string, Auctio
       owned.set(row.user_id, [...new Set([...(owned.get(row.user_id) ?? []), ...kinds])]);
     }
   } catch (error) {
-    // The faces are left to everybody; a table never waits or fails for an emote.
+    // The free ones are left to everybody; a table never waits or fails for an emote.
     logger.warn({ err: error }, 'Auction 2.0: the emotes of a table could not be read');
   }
   return owned;

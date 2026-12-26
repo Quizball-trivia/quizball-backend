@@ -6,6 +6,8 @@ import { sql } from '../../db/index.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
 import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
+import { ttlCache } from '../hq/hq.cache.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { rankedBankSql } from '../room/room.repo.js';
 import { zoneCategoryCatalog, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '../room/games/zone-match/zone-match.categories.js';
 import { zoneMcqPoolItemSchema, zoneStatPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
@@ -413,6 +415,61 @@ async function settleRequests(db: Db): Promise<void> {
     UPDATE harness.content_write_requests r SET passed = c.added, updated_at = now()
       FROM (SELECT request_id, count(*) FILTER (WHERE status = 'added')::int AS added FROM harness.content_write_items WHERE game = ${GAME} GROUP BY request_id) c
      WHERE r.id = c.request_id AND r.status IN ('failed', 'cancelled') AND r.passed <> c.added`;
+}
+
+export type KickOffWhy = 'waits' | 'held' | 'off' | 'practice' | 'shape' | 'said-no' | 'not-good' | 'not-judged' | 'no-category' | 'full';
+/** Pure: why a ready question of the bank is not in Kick Off, by the rules newQuestions follows. */
+export function kickOffWhy(q: { bankId: string; open: boolean; pooled: boolean; /** Loaded switched off, only until two checkers agree with it. */ pending?: boolean; asked: boolean; judged: string | undefined; made: boolean; inCategory: number }): KickOffWhy {
+  if (q.pooled) return q.pending ? 'waits' : 'off';
+  if (/^[0-3]/.test(createHash('md5').update(q.bankId).digest('hex'))) return 'practice';
+  if (!q.open) return 'shape';
+  if (q.asked) return 'said-no';
+  if (q.judged !== undefined ? q.judged !== 'good' : !q.made) return q.judged === undefined ? 'not-judged' : 'not-good';
+  if (q.inCategory === 0) return 'no-category';
+  return q.inCategory >= ENOUGH ? 'full' : 'waits';
+}
+const inCategories = ttlCache<string, Map<string, { n: number; category: Record<string, unknown> }>>(600_000);
+/** The same for many at once; those Kick Off asks now are left out. Only HQ's list reads it. */
+export async function whyNotInKickOff(bankIds: readonly string[]): Promise<Map<string, KickOffWhy>> {
+  if (!bankIds.length) return new Map();
+  const db = sql as unknown as Db;
+  const poolIds = bankIds.map(poolIdOf);
+  const [rows, pool, pending, asked, judged, made, categories] = await boundedAll([
+    () => db<Array<BankRow & { open: boolean }>>`
+      SELECT q.id::text AS id, q.category_id::text AS category_id, q.difficulty, q.prompt, qp.payload, (${rankedBankSql(false).open}) IS TRUE AS open
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${bankIds as string[]}::uuid[])`,
+    () => db<Array<{ item_id: string; enabled: boolean }>>`SELECT item_id, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[])`,
+    () => db<Array<{ item_id: string }>>`SELECT item_id FROM content_pending WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[])`,
+    () => db<Array<{ item_id: string; content_hash: string }>>`SELECT DISTINCT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[]) AND (checker = ANY(${DAILY}::text[]) OR verdict NOT IN ('ok', 'unsure'))`,
+    () => judgements(db, poolIds),
+    () => madeByTheRules(db, bankIds),
+    () => inCategories.get('all', async () => new Map((await db<Array<{ id: string; n: number; category: Record<string, unknown> }>>`
+      SELECT payload->'category'->>'id' AS id, count(*)::int AS n, (array_agg(payload->'category'))[1] AS category FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] GROUP BY 1`).map((r) => [r.id, r]))),
+  ], 2);
+  const state = new Map(pool.map((p) => [p.item_id, p.enabled]));
+  const soon = new Set(pending.map((p) => p.item_id));
+  // A no counts for the wording it was said to: an editor may have put it right since.
+  const said = new Set(asked.map((a) => `${a.item_id}:${a.content_hash}`));
+  const out = new Map(rows.filter((r) => state.get(poolIdOf(r.id)) !== true).map((r): [string, KickOffWhy] => {
+    const [id, its] = [poolIdOf(r.id), categories.get(r.category_id)];
+    const payload = fromBank(r, its?.category ?? { id: r.category_id })?.payload;
+    const now = payload && englishHash(payload);
+    const verdict = judged.get(id);
+    return [r.id, kickOffWhy({
+      bankId: r.id, open: r.open && Boolean(payload ?? !its), pooled: state.has(id), pending: soon.has(id), asked: Boolean(payload) && said.has(`${id}:${contentHash(payload!)}`),
+      judged: !now || verdict?.text_hash === now ? verdict?.verdict : undefined, made: now ? (made.get(r.id) ?? []).includes(now) : made.has(r.id), inCategory: its?.n ?? 0,
+    })];
+  }));
+  // What a show or the league holds is slow to read, so only for those nothing else keeps out.
+  const waits = [...out].flatMap(([id, why]) => (why === 'waits' && !soon.has(poolIdOf(id)) ? [id] : []));
+  if (waits.length) {
+    const bank = rankedBankSql(await hasShowDrafts());
+    const free = new Set((await db<Array<{ id: string }>>`
+      WITH ${bank.held}
+      SELECT q.id::text AS id FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${waits}::uuid[]) AND ${bank.allowed}`).map((r) => r.id));
+    for (const id of waits) if (!free.has(id)) out.set(id, 'held');
+  }
+  return out;
 }
 
 async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[] = []): Promise<Asked[]> {

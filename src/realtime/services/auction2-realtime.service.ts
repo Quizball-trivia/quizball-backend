@@ -40,7 +40,6 @@ import {
 import {
   applyAway,
   applyBid,
-  applyGuess,
   applyLeagueSpeed,
   applyFormation,
   applyLineup,
@@ -76,7 +75,6 @@ import { prepareTransferWindow, warmTransferMarket } from './auction2-transfer-m
 import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../../modules/auction/v2/auction2.transfers.js';
 import type {
   Auction2BidPayload,
-  Auction2GuessPayload,
   Auction2ReactPayload,
   Auction2SpeedPayload,
   Auction2FormationPayload,
@@ -1046,32 +1044,10 @@ export function ownChoices(state: Auction2MatchState, seat: AuctionPlayer): NonN
     formation: seat.team.formation.name, tactic: seat.tactic ?? null, nextTactic: seat.nextTactic ?? null,
     tacticReady: Boolean(seat.tacticReady), formationReady: Boolean(seat.formationReady), lineup: seat.lineup ?? null,
     ...(choices && seat.seatId in choices ? { transfer: choices[seat.seatId] } : {}),
-    // His "guess the price" on the lot now open: nobody else is told until the hammer falls.
     ...(seat.emotes?.length ? { emotes: emotesOf(seat) } : {}),
     // The number he wrote in the silent auction now open.
     ...(state.currentLot?.sealed?.[seat.seatId] ? { sealed: { lotId: state.currentLot.lotId, amount: state.currentLot.sealed[seat.seatId].amount } } : {}),
-    ...(state.currentLot?.guesses?.[seat.seatId] ? { guess: { lotId: state.currentLot.lotId, ...state.currentLot.guesses[seat.seatId] } } : {}),
   };
-}
-
-/** "Guess the price": the answer of a manager who cannot bid on the open lot. Only he is told it was taken. */
-export async function handleAuction2Guess(io: QuizballServer, socket: QuizballSocket, input: Auction2GuessPayload): Promise<void> {
-  try {
-    const userId = requireUserId(socket);
-    const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
-      const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
-      return saveAuction2(applyGuess(back(current, seat, context), seat.seatId, { min: input.min, max: input.max }, context), (saved) => ({ saved, seatId: seat.seatId }));
-    }, {
-      now: context.now,
-      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
-    });
-    // The table's state has a new version (the bots are planned against it); what it shows has not changed.
-    await afterSave(io, result.saved, { type: 'sync' });
-    confirmChoice(socket, result.saved, result.seatId);
-  } catch (error) {
-    emitError(socket, error);
-  }
 }
 
 const lastReactionAt = new Map<string, number>();

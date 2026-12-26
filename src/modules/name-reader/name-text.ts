@@ -71,6 +71,9 @@ export const GENERATIONS = words(
   'جونيور فيليو نيتو',
 );
 
+/** "Junior" after a name: alone it names nobody, unless he is listed by it. ("Neto" and "Filho" are also surnames.) */
+export const JUNIOR = words('junior jr', 'ჟუნიორი ჯუნიორი ჟუნიორ უმცროსი', 'жуниор джуниор юниор младший', 'τζούνιορ ζούνιορ', 'جونيور');
+
 const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 let countries: Set<string> | null = null;
 /** Every country's name in the games' languages, without spaces: one is never a typo of another, however close the two are. */

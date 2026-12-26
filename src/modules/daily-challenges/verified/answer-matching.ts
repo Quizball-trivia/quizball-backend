@@ -1,6 +1,8 @@
 import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
+import { namesFootballer } from '../../name-reader/accepted-answer.js';
+import { JUNIOR } from '../../name-reader/name-text.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
 /**
@@ -112,7 +114,8 @@ const PARTICLES = new Set([
   'де', 'да', 'ди', 'дос', 'дас', 'дель', 'ла', 'ле', 'эль', 'аль', 'ван', 'фон', 'дер', 'ден', 'тер', 'бин', 'бен', 'мак',
   'ντε', 'ντα', 'ντι', 'ντοσ', 'ντελ', 'λα', 'λε', 'ελ', 'αλ', 'βαν', 'φον', 'ντερ', 'ντεν', 'μπιν', 'μπεν', 'μακ', 'دي', 'دا', 'دو', 'فان', 'فون', 'بن', 'ال',
 ]);
-const SUFFIXES = new Set(['jr', 'junior', 'უმცროსი', 'ჟუნიორი', 'жуниор', 'джуниор', 'τζουνιορ', 'جونيور']);
+/** "Junior", in Georgian also as normalizeName writes it. */
+const SUFFIXES: ReadonlySet<string> = new Set([...JUNIOR, 'umtsrosi', 'zhuniori', 'zhunior', 'juniori']);
 
 const joined = (text: string) => text.replace(/ /g, '');
 const count = (map: Map<string, number>, word: string) => map.set(word, (map.get(word) ?? 0) + 1);
@@ -169,7 +172,12 @@ function knownBy(names: FootballerNames | null, word: string, accepted: readonly
 }
 
 /** The free-text check of Who Am I, Career Path, Football Logic and Missing XI. */
-export function fuzzyMatchesAnswer(input: string, accepted: string[], { names = currentFootballerNames(), normalize = normalizeAnswer }: AnswerReading = {}): boolean {
+export function fuzzyMatchesAnswer(input: string, accepted: string[], reading: AnswerReading = {}): boolean {
+  const names = reading.names === undefined ? currentFootballerNames() : reading.names;
+  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names);
+}
+
+function matchesByRules(input: string, accepted: string[], names: FootballerNames | null, normalize: (value: string) => string): boolean {
   const said = normalize(input);
   if (!said) return false;
   const { whole, endings, first } = namesOf(accepted.map(normalize));
@@ -179,7 +187,10 @@ export function fuzzyMatchesAnswer(input: string, accepted: string[], { names = 
   if (first.has(said)) return known(said);
   const forms = [...whole, ...endings].map(joined);
   if (!PARTICLES.has(said)) {
-    if (forms.includes(joined(said))) return true;
+    const bare = (name: string) => whole.has(name) || !name.includes(' ') || PARTICLES.has(tokens(name)[0]);
+    if ([...whole, ...endings].some((name) => bare(name) && joined(name) === joined(said))) return true;
+    // "Arlan Moss" of "Teo Arlan Moss" may be another man's whole name.
+    if (forms.includes(joined(said))) return !namesSomeoneElseThan(names, input, () => accepted, { respace: true, knownOnly: true });
     if ([...whole].some((name) => hasTokenAliasMatch(said, name))) return true;
     // Two or more of his names ("Tarvin Oleg" of "Tarvin Oleg Quellbrook") that are not another man's.
     if (tokens(said).filter((word) => !PARTICLES.has(word)).length > 1 && [...whole].some((name) => containsWholeWord(name, said))) {
@@ -218,6 +229,8 @@ export function countdownMatch(input: string, groups: CountdownGroup[], found: s
   for (const kind of ['exact', 'wholeWord', 'alias', 'typo'] satisfies MatchKind[]) {
     const ofKind = candidates.filter((candidate) => candidate.match.kind === kind);
     if (ofKind.length === 0) continue;
+    // It names an answer already found, typed again: that is no slip in another one.
+    if (kind === 'typo' && ofKind.length < candidates.length) return null;
     if (new Set(ofKind.map((candidate) => candidate.group.id)).size !== 1) return null;
     const id = ofKind[0].group.id;
     if (!foundSet.has(id)) return id;
@@ -237,7 +250,7 @@ const GEORGIAN_TO_LATIN: Record<string, string> = {
 
 function normalizeName(value: string): string {
   let out = '';
-  for (const ch of value) out += GEORGIAN_TO_LATIN[ch] ?? ch;
+  for (const ch of value) out += GEORGIAN_TO_LATIN[ch.toLowerCase()] ?? ch;
   return normalizeAnswer(out.replace(/ı/g, 'i').replace(/İ/g, 'i'));
 }
 
@@ -282,7 +295,10 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   const seen = [...new Set(accepted.filter(inClues).map(bareName))];
   // Another listed spelling of a name that was said ("Heronn") goes with it.
   const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);
-  return fuzzyMatchesAnswer(input, accepted.filter((name) => !said(bareName(name))), reading);
+  const unseen = accepted.filter((name) => !said(bareName(name)));
+  // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
+  const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, reading);
 }
 
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */

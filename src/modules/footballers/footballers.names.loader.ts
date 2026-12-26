@@ -4,9 +4,10 @@ import { logger } from '../../core/logger.js';
 import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion } from './footballers.arabic.js';
 import { activeGreekVersion, greekIndex, greekView } from './footballers.greek.js';
 import { awaitFootballerNames, footballerNamesOf, installFootballerNames, stopAwaitingFootballerNames } from './footballers.names.js';
-import { heldRussianIndex, knownActiveRussianVersion, russianView } from './footballers.russian.js';
+import { activeRussianVersion, heldRussianIndex, knownActiveRussianVersion, russianIndex, russianView } from './footballers.russian.js';
 import { footballersRepo } from './footballers.repo.js';
 import { footballersService } from './footballers.service.js';
+import { activeSpellings, heldSpellings, type Spellings } from './footballers.spellings.js';
 import { MATCHER_VERSION, type Universe } from './footballers.universe.js';
 
 /** How often a replica checks for a newer footballer release or Greek version. */
@@ -21,7 +22,7 @@ export const FOOTBALLER_NAMES_GATE_MS = 120_000;
 /** A load step that has not settled by now counts as failed (it may still finish: a later refresh then finds it cached). */
 export const FOOTBALLER_NAMES_STEP_MS = 60_000;
 
-let loaded: { release: string; greek: string | null } | null = null;
+let loaded: { release: string; greek: string | null; spellings: string | null } | null = null;
 let started = false;
 let gateOpenUntil = 0;
 // Refreshes may overlap (a stalled load must not block the next one): only a refresh started after the one that
@@ -64,26 +65,47 @@ async function greekNames(release: Universe): Promise<{ version: string | null; 
   }
 }
 
-/** The Russian names, when the word games loaded them: this loader never does. */
-function russianNames(release: Universe): Universe | null {
-  const version = knownActiveRussianVersion();
-  const index = version ? heldRussianIndex(version) : undefined;
-  return index ? russianView(release, index) : null;
+/** Every way the names are misspelt. Unreadable, the last list read stays (or none) and the refresh is retried. */
+async function spellingList(): Promise<{ list: Spellings | null; ok: boolean }> {
+  try {
+    return { list: await within(activeSpellings(), 'Footballer spellings'), ok: true };
+  } catch (error) {
+    logger.warn({ err: error }, 'Footballer spellings could not be loaded; retrying');
+    return { list: heldSpellings(), ok: false };
+  }
 }
 
-let arabicAskedAt = 0;
-/** The Arabic names, loaded on the first Arabic text: few processes ever see one. */
-function arabicNames(release: Universe): Universe | null {
-  const version = knownActiveArabicVersion();
-  const index = version ? heldArabicIndex(version) : undefined;
-  if (index) return arabicView(release, index);
-  if (Date.now() - arabicAskedAt > FOOTBALLER_NAMES_STEP_MS) {
-    arabicAskedAt = Date.now();
-    void activeArabicVersion().then((active) => (active ? arabicIndex(active) : undefined))
-      .catch((error: unknown) => logger.warn({ err: error }, 'Arabic footballer names could not be loaded'));
-  }
-  return null;
+/**
+ * Names of one script, loaded on the first text in it (a process may never see one) and from then on kept up to date:
+ * while a newer version loads, or cannot be loaded, the last one is read.
+ */
+const wanted = new Set<() => Promise<unknown>>();
+function onFirstText(script: string, { version, held, load }: { version: () => string | null; held: (version: string, release: Universe) => Universe | null; load: () => Promise<unknown> }): (release: Universe) => Universe | null {
+  let askedAt = 0;
+  let last: { release: Universe; view: Universe } | null = null;
+  return (release) => {
+    const active = version();
+    const view = active ? held(active, release) : null;
+    if (view) last = { release, view };
+    else if (!active) last = null;
+    if (!view && Date.now() - askedAt > FOOTBALLER_NAMES_STEP_MS) {
+      askedAt = Date.now();
+      wanted.add(load);
+      void load().catch((error: unknown) => logger.warn({ err: error }, `${script} footballer names could not be loaded`));
+    }
+    return view ?? (last?.release === release ? last.view : null);
+  };
 }
+const russianNames = onFirstText('Russian', {
+  version: knownActiveRussianVersion,
+  held: (version, release) => { const index = heldRussianIndex(version); return index ? russianView(release, index) : null; },
+  load: async () => { const version = await activeRussianVersion(); if (version) await russianIndex(version); },
+});
+const arabicNames = onFirstText('Arabic', {
+  version: knownActiveArabicVersion,
+  held: (version, release) => { const index = heldArabicIndex(version); return index ? arabicView(release, index) : null; },
+  load: async () => { const version = await activeArabicVersion(); if (version) await arabicIndex(version); },
+});
 
 /** True when the names are complete (nothing pending): no early retry is needed. */
 async function refresh(): Promise<boolean> {
@@ -98,13 +120,21 @@ async function refresh(): Promise<boolean> {
       return true;
     }
     const universe = await within(footballersService.universe(releaseId), 'Footballer release');
+    for (const load of wanted) void load().catch((error: unknown) => logger.warn({ err: error }, 'Footballer names of a script could not be refreshed'));
+    let waiting = true;
+    const reading = spellingList().finally(() => { waiting = false; });
     const greek = await greekNames(universe);
+    const namesWith = (list: Spellings | null) => footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil, russian: () => russianNames(universe), arabic: () => arabicNames(universe), spellings: list });
+    // The first names of a process do not wait for the spelling list.
+    if (waiting && installedBy === 0) installFootballerNames(namesWith(heldSpellings()));
+    const spellings = await reading;
+    const version = spellings.list?.version ?? null;
     const pilot = config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on';
-    if (!pilot && greek.ok && loaded?.release === releaseId && loaded.greek === greek.version) return true;
+    if (!pilot && greek.ok && loaded?.release === releaseId && loaded.greek === greek.version && loaded.spellings === version) return spellings.ok;
     // A failed Greek refresh keeps the complete install of this release (and is retried).
     if (!greek.ok && loaded?.release === releaseId) return false;
     if (seq < installedBy) return true;
-    let names = footballerNamesOf(universe, greek.view, { pendingUntil: gateOpenUntil, russian: () => russianNames(universe), arabic: () => arabicNames(universe) });
+    let names = namesWith(spellings.list);
     if (pilot) {
       const { sql } = await import('../../db/index.js');
       const rows = await within(careerSpellings(sql), 'Career spellings').catch(() => []);
@@ -113,9 +143,9 @@ async function refresh(): Promise<boolean> {
     }
     installFootballerNames(names);
     installedBy = seq;
-    loaded = greek.ok ? { release: releaseId, greek: greek.version } : null;
-    logger.info({ releaseId, greek: greek.version, complete: greek.ok }, 'Footballer names loaded for the answer matchers');
-    return greek.ok;
+    loaded = greek.ok ? { release: releaseId, greek: greek.version, spellings: version } : null;
+    logger.info({ releaseId, greek: greek.version, spellings: version, complete: greek.ok && spellings.ok }, 'Footballer names loaded for the answer matchers');
+    return greek.ok && spellings.ok;
   } catch (error) {
     logger.warn({ err: error }, 'Footballer names could not be loaded; retrying');
     return false;

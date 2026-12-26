@@ -88,8 +88,8 @@ export function categoryProblems(c: D501Category, directory: Directory, coverage
   return problems;
 }
 
-/** Darts within which a category must allow a checkout from 501. */
-export const FINISH_DARTS = 6;
+/** Darts within which a category must allow a checkout from 501: a run has ten (owner, 26 December 2026; it was six). */
+export const FINISH_DARTS = 8;
 
 /**
  * True when at most `darts` different footballers, all throwable, check out from 501 (numbers each at most 180, summing

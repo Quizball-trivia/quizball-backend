@@ -253,6 +253,39 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     }
   });
 
+  it('opens a category being prepared only when it has its picture and a name in every language', async () => {
+    const cat = randomUUID();
+    const next = (slugs: string[]) => db.sql`INSERT INTO harness.policies (key, value) VALUES ('classic.kick_off.next', ${db.sql.json(slugs)}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    const candidates = async () => {
+      await contentCare.switchOn(false, 'a test'); await contentCare.switchOn(true, 'a test'); await contentCare.runDue();
+      const [job] = await db.sql<Array<{ input: { questions: Array<{ category: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'content_check' AND status = 'queued' LIMIT 1`;
+      return job!.input.questions.filter((q) => q.category === 'Moon Harbours').length;
+    };
+    try {
+      await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${cat}::uuid, 'moon-harbours', '{"en": "Moon Harbours"}', false)`;
+      let id = randomUUID();
+      while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+      const prompt = 'Which harbour town keeps the oldest lunar anchor?';
+      await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${cat}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+      await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+      await judgeIt(id, prompt);
+      await next(['moon-harbours']);
+      expect(await candidates()).toBe(0);
+      await db.sql`UPDATE categories SET image_url = 'https://example.org/harbour.webp' WHERE id = ${cat}::uuid`;
+      expect(await candidates()).toBe(0);
+      await db.sql`UPDATE categories SET name = ${db.sql.json(L('Moon Harbours'))} WHERE id = ${cat}::uuid`;
+      expect(await candidates()).toBe(1);
+      await answer();
+      await contentCare.runDue();
+      const [row] = await db.sql<Array<{ payload: { category: object } }>>`SELECT payload FROM room_pool WHERE game = 'zone_match' AND enabled AND payload->'category'->>'id' = ${cat}`;
+      expect(row!.payload.category).toEqual({ id: cat, name: L('Moon Harbours'), imageUrl: 'https://example.org/harbour.webp', icon: null });
+      await next([]);
+    } finally {
+      await next([]);
+      await db.sql`DELETE FROM questions WHERE category_id = ${cat}::uuid`; await db.sql`DELETE FROM categories WHERE id = ${cat}::uuid`;
+    }
+  });
+
   it('lets nothing in that the quality judge turned down while the round was out, from the bank or waiting in the pool', async () => {
     await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
     const prompt = 'Which quartz keeper saved the invented Nebula Shield?';

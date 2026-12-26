@@ -487,6 +487,13 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts
       FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$'
      GROUP BY 1 HAVING count(*) < ${ENOUGH} ORDER BY count(*) < ${ZONE_PICKABLE_MIN + 10} DESC, random()`;
+  // One being prepared (classic.kick_off.next) opens here once it has a name in every language and a picture. A draft
+  // offers it from ZONE_PICKABLE_MIN questions and ZONE_PICKABLE_STATS_MIN number questions on.
+  thin.unshift(...await db<typeof thin>`
+    SELECT c.id::text AS id, jsonb_build_object('id', c.id, 'name', c.name, 'imageUrl', c.image_url, 'icon', c.icon) AS category, '{}'::text[] AS prompts
+      FROM categories c JOIN harness.policies p ON p.key = 'classic.kick_off.next' AND jsonb_typeof(p.value) = 'array' AND p.value ? c.slug
+     WHERE c.image_url IS NOT NULL AND c.name ?& ${[...ROOM_LOCALES]}::text[]
+       AND NOT EXISTS (SELECT 1 FROM room_pool r WHERE r.game = ${GAME} AND r.enabled AND r.tags @> ARRAY['mcq']::text[] AND r.payload->'category'->>'id' = c.id::text)`);
   // Which of their bank questions may be asked at all, told by ids alone.
   const ids = await db<Array<{ id: string; category_id: string }>>`
     SELECT id::text AS id, category_id::text AS category_id FROM questions
@@ -690,7 +697,8 @@ async function startRound(): Promise<boolean> {
     const payloads = new Map([...live.map((r) => [r.item_id, r.payload] as const), ...fresh.map((a) => [a.id, a.candidate!.payload] as const)]);
     const questions = asked.map((a) => {
       const payload = payloads.get(a.id)!;
-      return shown(a, payload, names.get((payload.category as { id: string }).id) ?? '');
+      const its = payload.category as { id: string; name?: Text };
+      return shown(a, payload, names.get(its.id) ?? its.name?.en ?? '');
     });
     const [round] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(asked as never)}) RETURNING id, number`;
     for (const c of CHECKERS) {

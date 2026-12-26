@@ -41,6 +41,7 @@ scripts/*
 # Languages missing in stored days of the daily games: texts come from HQ's jobs, never from this file.
 !scripts/day-languages.ts
 !scripts/kickoff-out-of-practice.ts
+!scripts/kickoff-local-categories.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts

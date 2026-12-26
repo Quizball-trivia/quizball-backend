@@ -423,8 +423,12 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     const shown = async () => (await playerReports.summary()).items.map((i) => [i.state, i.said, i.comments, i.title]);
     expect(await shown()).toEqual([['person', 'Players say something else is wrong with it', ['the shirt is violet'], 'Milo Vantar 0']]);
     const mark = (word: 'good' | 'bad') => contentMarks.set('dato-falso', 'room', { itemId: 'dato_falso:rep-df0', mark: word, reasons: [], note: '', title: 'Milo Vantar 0', lines: [], tags: [], madeBy: '' }, me.userId);
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES ('dato-falso', 'room', 'dato_falso:rep-df0', 'bad', '{wrong}', '', 'Milo Vantar 0', '[]', '{}', '', 'Report Reader', 'report-reader')`;
+    const bad = async () => (await db.sql`SELECT member_id FROM harness.content_marks WHERE item_id = 'dato_falso:rep-df0' AND mark = 'bad'`).map((m) => m.member_id);
+    expect(await bad()).toEqual(['report-reader']);
     await mark('good');
     expect((await shown())[0]!.slice(0, 2)).toEqual(['fine', 'Milo called it fine']);
+    expect(await bad()).toEqual([]);
     await mark('bad');
     expect((await shown())[0]!.slice(0, 2)).toEqual(['out', 'Milo called it wrong']);
     await db.sql`DELETE FROM harness.content_marks WHERE member_id = ${hq.member.id}`;

@@ -416,6 +416,8 @@ export const playerReports = {
     await sql`
       UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, said = ${mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`}, round_id = NULL, decided_at = now()
        WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[]))`;
+    // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
+    if (mark === 'good') await sql`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },
 
   /** The loop's step. What was asked is settled at any hour; reading and asking is for the night, on one server at a time. */

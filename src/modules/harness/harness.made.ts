@@ -246,7 +246,7 @@ export function goalSteps(r: GoalLine & { running: boolean }, nameOf: (slug: str
   };
   const [through, live, waits] = [place === GOAL_STEPS.length, r.state === 'live', r.state === 'waiting'];
   return [
-    step('write', 'draw'), step('facts', 'facts'), step('quality', 'check'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
+    step('write', 'draw'), step('facts', 'facts'), step('quality', r.state === 'read' ? 'read' : 'check'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
     { key: 'game', state: live ? 'done' : waits ? 'waits' : through ? 'out' : 'next', who: '', model: '', at: through && !waits ? at : null, says: waits ? 'Waits for a person to look at it next to the clip' : through && !live ? r.reason || `Taken out: ${r.decided_by ?? ''}` : '' },
   ];
 }
@@ -260,7 +260,7 @@ async function goalItems(ids: string[], names: Names): Promise<Map<string, Pick<
   return new Map(rows.map((r) => [r.id, { shelf: 'goals' as const, item: goalItem(r), steps: goalSteps(r, names.agent) }]));
 }
 
-const GOALS_TURN: Readonly<Record<string, StepKey[]>> = { draw: ['write'], check: ['quality'], facts: ['facts'], waiting: ['game'] };
+const GOALS_TURN: Readonly<Record<string, StepKey[]>> = { draw: ['write'], check: ['quality'], facts: ['facts'], read: ['quality'], waiting: ['game'] };
 const TURNS: Readonly<Record<string, Readonly<Record<string, StepKey[]>>>> = { bank: BANK_TURN, round: ROUND_TURN, types: TYPES_TURN, goals: GOALS_TURN };
 const turnOf = (turns: Readonly<Record<string, StepKey[]>>, stage: string): StepKey => turns[stage]?.[0] ?? 'write';
 /** Pure: how many are at each step. A question waits for its facts and its quality at once: it is counted at the first. */
@@ -280,7 +280,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
       SELECT 'bank' AS source, stage, count(*)::int AS n FROM harness.items WHERE stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
       UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2
       UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2
-      UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'waiting') GROUP BY 2`,
+      UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'read', 'waiting') GROUP BY 2`,
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
       SELECT CASE WHEN EXISTS (SELECT 1 FROM harness.events e WHERE e.item_id = i.id AND e.type = 'editor' AND e.data ->> 'action' IN ('reject', 'flag')) THEN 'person' ELSE v.kind END AS by, count(*)::int AS n FROM harness.items i

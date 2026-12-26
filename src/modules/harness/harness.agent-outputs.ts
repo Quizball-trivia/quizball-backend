@@ -54,6 +54,7 @@ export const WORK: Readonly<Record<string, Work>> = {
   goal_draw: { sort: 'write', unit: ['goal drawn', 'goals drawn'], field: 'done' },
   goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
   goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
+  goal_read: { sort: 'check', unit: ['goal read without the drawing', 'goals read without the drawing'], field: 'done' },
   transfer_news: { sort: 'check', unit: ['transfer read', 'transfers read'], field: 'found' },
   transfer_played: { sort: 'check', unit: ['footballer looked up', 'footballers looked up'], field: 'answered' },
   round_localize: { sort: 'translate', unit: ['puzzle translated', 'puzzles translated'] },
@@ -117,6 +118,7 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_draw': return 'Drawing a famous goal from its clip';
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
+    case 'goal_read': return 'Watching the clip of a goal without seeing our drawing';
     case 'transfer_news': return `Reading transfer news${line && BEAT_NAMES[line as Beat] ? `: ${BEAT_NAMES[line as Beat]}` : ''}`;
     case 'transfer_played': return `Looking whether ${many('footballer')} played for the new club`;
     case 'answer_hunt': return line === 'check' ? 'Checking the answers a game refused' : `Answering ${many('question')} to see which right answers a game refuses`;
@@ -170,6 +172,7 @@ const DRAWN: Readonly<Record<GoalStep, Record<ReturnType<typeof goalWord>, Said>
   draw: { passed: said('Drawn', 'good'), out: said('Could not be drawn', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Drawn again', 'plain'), back: said('Drawn again', 'plain'), ...NOTHING_YET },
   check: { passed: said('Matches the clip', 'good'), out: said('Does not match the clip', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Compared again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
   facts: { passed: said('Passed', 'good'), out: said('Told wrong', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain'), ...NOTHING_YET },
+  read: { passed: said('Compared with the drawing', 'good'), out: said('Turned down', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Read again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
 };
 const PLAYED: Readonly<Record<string, Said>> = { yes: said('Has played for the new club', 'good'), no: said('Has not played yet', 'plain'), unsure: said('Not sure', 'plain') };
 const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
@@ -351,7 +354,7 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
         return out(item, { ...s, why: word === 'out' || word === 'none' ? d.reason : step === 'judge' ? str(obj(spoke.judge).why) : s.why }, 'daily-challenges', shelf);
       });
     }
-    case 'goal_draw': case 'goal_check': case 'goal_facts': {
+    case 'goal_draw': case 'goal_check': case 'goal_facts': case 'goal_read': {
       const step = job.kind.slice('goal_'.length) as GoalStep;
       return found.goals.filter((g) => g.id === str(input.board)).map((g) => {
         const word = goalWord(step, g, job.id);

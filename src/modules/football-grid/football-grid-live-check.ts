@@ -3,11 +3,13 @@ import { careerDecision } from '../open-answers/career-facts.js';
 import { FootballGridJudgeUnavailableError } from './football-grid-judge.service.js';
 import { coveredMiss, READ_MS, supportedClues, ruledOutClue } from './football-grid-coverage.js';
 import { contradiction, type PlayerEvidence } from './football-grid-contradictions.js';
+import { mayHoldPassport, PAGE_TASK, pageQuestion, pagesCanProve, type PageClue } from './football-grid-pages.js';
 import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion, sheetVerdict } from './football-grid-sheets.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck } from '../open-answers/open-answers.budget.js';
+import { onSeat } from '../open-answers/open-answers.seat.js';
 import { checksEnabled, readEvidence, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState } from './football-grid.types.js';
 
@@ -64,6 +66,8 @@ export const LIVE_CHECKS_PER_DAY = 300;
 
 /** Kept free for a web search and the lookup of its allowance when a career sheet or the model's memory is asked first. */
 const SEARCH_MS = 5_750;
+/** On an HQ subscription a search takes about 8 seconds, 10 at worst (set FOOTBALL_GRID_LIVE_CHECK_WAIT_MS to 15000); what comes before it keeps 4 seconds of the wait. */
+const SEAT_SEARCH_MS = 10_000;
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -318,6 +322,9 @@ export async function runFootballGridLiveCheck(input: {
   if (!question) return false;
   const { policy } = input;
   const waitMs = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+  const searchMs = onSeat() ? Math.min(SEAT_SEARCH_MS, Math.max(waitMs - 4_000, SEARCH_MS)) : SEARCH_MS;
+  /** The least worth giving the model for a sheet or its memory: on the subscription it takes about 2 seconds. */
+  const askMs = onSeat() ? 2_500 : 1_500;
   // The wait starts now: lookups before the model share it, and none of them may run long.
   const until = input.until ?? Date.now() + waitMs;
   const left = (): number => until - Date.now();
@@ -500,35 +507,40 @@ export async function runFootballGridLiveCheck(input: {
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
   const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
     unread = true;
-    if (left() < SEARCH_MS + 1_500) return null;
+    if (left() < searchMs + askMs) return null;
     const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), undefined, READ_MS);
     if (sheets === null) unread = false;
     if (!sheets) return null;
     const source = sheets.player.url;
     if (ownTeammate(sheets, [row, column])) return { verdict: 'no', source };
     // Enough for the allowance lookup and a second for the model, or the allowance is not touched.
-    if (left() < SEARCH_MS + 1_500) return null;
+    if (left() < searchMs + askMs) return null;
     // Read beside the model, so it takes no time from it. Without its answer a refusal is not safe.
     const supported = supportedClues(sql, input.judgeVersionId, input.footballPlayerId, row.key, column.key).catch(() => null);
     const allowed = await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), undefined, 500);
     if (allowed === false) unread = false;
     if (!allowed) return null;
-    const timeout = Math.min(left() - SEARCH_MS, 4_000);
-    const clues = [row, column].map((clue) => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family }));
-    const said = await readEvidence(SHEET_TASK, sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    const timeout = Math.min(left() - searchMs, 4_000);
+    const asked = (clue: FootballGridCriterionView): PageClue => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family, key: clue.key });
+    const clues: [PageClue, PageClue] = [asked(row), asked(column)];
+    const pages = pageQuestion(input.playerName, sheets, clues);
+    const said = await readEvidence(pages ? PAGE_TASK : SHEET_TASK, pages ?? sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
     unread = !said;
-    const read = said && provableVerdicts(said, [row, column]);
+    const read = said && provableVerdicts(said, [row, column], sheets,
+      pages === null ? undefined : (i) => pagesCanProve(clues[i]!, i as 0 | 1, input.playerName, sheets));
     // Only a refusal needs it, and it may not eat into the time kept for the search.
-    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - SEARCH_MS))) ?? [row.key, column.key] : [];
-    const verdict = sheetVerdict(read, [held.includes(row.key), held.includes(column.key)]);
-    disputed = verdict === 'unsure' && Boolean(read?.includes('no'));
+    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - searchMs))) ?? [row.key, column.key] : [];
+    const open = (clue: FootballGridCriterionView) => held.includes(clue.key) || mayHoldPassport(clue, sheets);
+    const verdict = sheetVerdict(read, [open(row), open(column)]);
+    // Nor can memory settle a nationality the page cannot.
+    disputed = verdict === 'unsure' && Boolean(read && (read.includes('no') || [row, column].some((clue, i) => read[i] !== 'yes' && mayHoldPassport(clue, sheets))));
     return verdict === 'unsure' ? null : { verdict, source };
   };
   let unavailable = false;
   // Other games, and a name that settled nobody, ask the model's memory beside the sheet, so an open sheet takes no time from it and a search keeps its
   // own. Null: too slow or failed, so the search is asked instead.
   const askMemory = async (): Promise<Reading | 'spent' | null> => {
-    const limit = Math.max(Math.min(left() - SEARCH_MS, 5_000), 1_500);
+    const limit = Math.max(Math.min(left() - searchMs, 5_000), askMs);
     const end = Date.now() + limit;
     const allowed = await within<boolean | null>(takeCheck(pool, 'recall', 0.25, limit), null, limit);
     if (!allowed) return allowed === false ? 'spent' : null;

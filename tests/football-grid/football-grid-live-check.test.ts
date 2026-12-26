@@ -27,7 +27,7 @@ import {
   clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
   onFootballGridLiveCheck, runFootballGridLiveCheck, storedLiveCheck, type LiveCheckEvent,
 } from '../../src/modules/football-grid/football-grid-live-check.js';
-import { provableVerdicts, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
+import { provableVerdicts, provenTogether, sheetIsHis } from '../../src/modules/football-grid/football-grid-sheets.js';
 import type {
   FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState,
 } from '../../src/modules/football-grid/football-grid.types.js';
@@ -613,6 +613,53 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(String(model.readEvidence.mock.calls[0]![1])).toContain('2003-2005 Lumen FC');
     });
 
+    it('on the subscription: time for a web search stays free, and a sheet that has too little left is not read', async () => {
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      Object.assign(config, { ANSWER_CHECKER_URL: 'http://checker.test', FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: 15_000 });
+      hold(own);
+      model.readEvidence.mockResolvedValue(['yes', 'unsure']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      try {
+        await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
+        expect(model.readEvidence.mock.calls[0]![2]).toBeGreaterThanOrEqual(2_000);
+        expect(model.readEvidence.mock.calls[0]![2]).toBeLessThanOrEqual(4_000);
+        expect(model.search.mock.calls[0]![2]).toBeGreaterThan(10_000);
+        model.readEvidence.mockClear();
+        await expect(runFootballGridLiveCheck({ ...input('ranked'), until: Date.now() + 12_400 })).resolves.toBe(true);
+        expect(model.readEvidence).not.toHaveBeenCalled();
+      } finally { Object.assign(config, { ANSWER_CHECKER_URL: undefined, FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: wait }); }
+    });
+
+    it('ranked: a teammate whose seasons are on both pages is accepted without a search; without them the web is asked', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      const mate = { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: '1980-01-02',
+        sheet: { page: 'Jory Vesper', born: '1980-01-02', clubs: ['2005-2006 Lumen FC [9 league games]'] } };
+      const evidence = { seasons: ['2005–06 | Lumen FC | League 9'] };
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      hold({ ...own, evidence }, { ...mate, evidence });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+      const asked = model.readEvidence.mock.calls[0]!;
+      expect(asked[0]).toContain('season-by-season table');
+      expect(JSON.parse(asked[1]).clue1['his seasons']).toEqual(evidence.seasons);
+      db.replies.pop();
+      hold({ ...own, evidence }, { ...mate, evidence: null });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it('ranked: a teammate the dates prove is accepted without a search', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      hold(own, { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: '1980-01-02',
+        sheet: { page: 'Jory Vesper', born: '1980-01-02', clubs: ['2000-2005 Lumen FC [150 league games, about 30 a season]'] } });
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+    });
+
     it('nobody is his own teammate, also under a second entry, and that costs nothing', async () => {
       const teammate = state();
       teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Ivo Lumen', 'teammate');
@@ -653,11 +700,68 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(sheetIsHis('manager:ivo-lumen', { page: 'Jude Lumen' }, null, null)).toBe(false);
     });
 
-    it('a page never proves that he played with or under someone, or in a winning campaign; it can rule that out', () => {
-      for (const [family, key] of [['manager', 'manager:x'], ['teammate', 'teammate:x'], ['trophy_award', 'trophy:x'], ['wildcard', 'wildcard:treble-winner']] as const) {
-        expect(provableVerdicts(['yes', 'yes'], [{ family, key }, { family: 'club', key: 'club:x' }])).toEqual(['unsure', 'yes']);
-        expect(provableVerdicts(['no', 'yes'], [{ family, key }, { family: 'wildcard', key: 'wildcard:major-leagues-3' }])).toEqual(['no', 'yes']);
-      }
+    describe('a yes about playing with or under someone', () => {
+      const clubs = (...list: string[]) => ({ clubs: list });
+      const managed = (...list: string[]) => ({ managed: list });
+
+      it.each([
+        ['regulars through a whole year', ['2010-2013 Lumen [70 league games, about 23 a season]'], ['2011-2015 Lumen [90 league games, about 22 a season]'], true],
+        ['years that only touch', ['2010-2012 Lumen [60 league games]'], ['2012-2015 Lumen [90 league games]'], false],
+        ['one shared turn of the year', ['2010-2013 Lumen [70 league games]'], ['2012-2015 Lumen [90 league games]'], false],
+        ['a season inside the other\'s time', ['2012-2013 Lumen (loan) [25 league games]'], ['2010-2015 Lumen [120 league games]'], true],
+        ['out on loan that year', ['2010-2013 Lumen [70 league games]', '2011-2012 Vesper (loan) [30 league games]'], ['2010-2015 Lumen [120 league games]'], false],
+        ['out on loan, games unknown', ['2010-2013 Lumen [70 league games]', '2011-2012 Vesper (loan) [? league games]'], ['2010-2015 Lumen [120 league games]'], false],
+        ['out on loan, written badly', ['2010-2013 Lumen [70 league games]', '2011-2012 Vesper(loan [30]'], ['2010-2015 Lumen [120 league games]'], false],
+        ['a club whose name differs by an accent', ['2010-2013 Lumení [70 league games]'], ['2010-2015 Lumeni [120 league games]'], false],
+        ['a second team', ['2010-2013 Lumen-2 [70 league games]'], ['2010-2015 Lumen-2 [120 league games]'], false],
+        ['a young team', ['2010-2013 Jong Lumen [70 league games]'], ['2010-2015 Jong Lumen [120 league games]'], false],
+        ['a club without a name', ['2010-2013 unnamed club [70 league games]'], ['2010-2015 unnamed club [120 league games]'], false],
+        ['there today, out until next summer', [`${new Date().getUTCFullYear() - 1}-now Lumen [90 league games]`, `${new Date().getUTCFullYear()}-${new Date().getUTCFullYear() + 1} Vesper (loan) [9 league games]`], ['2023-now Lumen [120 league games]'], false],
+        ['there today, out for a part of this year', [`${new Date().getUTCFullYear()}-now Lumen [12 league games]`, `${new Date().getUTCFullYear()} Vesper (loan) [14 league games]`], [`${new Date().getUTCFullYear()}-now Lumen [11 league games]`], false],
+        ['the other one out on loan', ['2012-2013 Lumen (loan) [25 league games]'], ['2010-2015 Lumen [120 league games]', '2012-2013 Vesper (loan) [30 league games]'], false],
+        ['academy years', ['2010-2013 Lumen [70 league games]'], ['2010-2020 Lumen [150 league games, about 15 a season]'], false],
+        ['a club that shares its name', ['2010-2013 Lumen (the club Lumen S.C.) [70 league games]'], ['2010-2015 Lumen (the club Lumen FC) [120 league games]'], false],
+        ['a reserve side of the club', ['2010-2013 Lumen B (the club Lumen FC) [70 league games]'], ['2010-2015 Lumen B (the club Lumen FC) [120 league games]'], false],
+        ['both there today', [`${new Date().getUTCFullYear() - 1}-now Lumen [28 league games]`], [`${new Date().getUTCFullYear()}-now Lumen [6 league games]`], true],
+        ['there today, but out on loan', ['2025-now Lumen [28 league games]', '2026-now Vesper (loan) [9 league games]'], ['2026-now Lumen [6 league games]'], false],
+        ['there today, hardly in the team', ['2024-now Lumen [1 league games, about 0 a season]'], ['2023-now Lumen [90 league games]'], false],
+        ['years written the wrong way round', ['2014-2012 Lumen [25 league games]'], ['2010-2015 Lumen [120 league games]'], false],
+        ['a line that cannot be read', ['2010-2013 Lumen [70 league games]', '2010, 2012 Vesper (loan) [9 league games]'], ['2010-2015 Lumen [120 league games]'], false],
+      ])('teammate: %s', (_case, own, his, proven) => {
+        expect(provenTogether('teammate', clubs(...own), clubs(...his))).toBe(proven);
+        expect(provenTogether('teammate', clubs(...his), clubs(...own))).toBe(proven);
+      });
+
+      it('his academy years do not count, however many games came later', () => {
+        const star = { born: '1993-03-03', ...clubs('2009-2023 Lumen [308 league games, about 22 a season]') };
+        expect(provenTogether('teammate', { born: '1984-02-02', ...clubs('2009-2011 Lumen [65 league games]') }, star)).toBe(false);
+        expect(provenTogether('teammate', { born: '1984-02-02', ...clubs('2015-2018 Lumen [65 league games]') }, star)).toBe(true);
+      });
+
+      it.each([
+        ['a whole year under him', ['2010-2013 Lumen (the club Lumen F.C.) [70 league games]'], ['2011-2015 Lumen'], true],
+        ['another club of that name', ['2010-2013 Lumen (the club Lumen S.C.) [70 league games]'], ['2011-2015 Lumen'], false],
+        ['its youth team', ['2010-2013 Lumen [70 league games]'], ['2009-2015 Lumen (youth)'], false],
+        ['he came the year the player left', ['2010-2012 Lumen [60 league games]'], ['2012-2015 Lumen'], false],
+        ['both there today', [`${new Date().getUTCFullYear()}-now Lumen [6 league games]`], [`${new Date().getUTCFullYear()}-now Lumen`], true],
+        ['the footballer has left', ['2024-2026 Lumen [50 league games]'], ['2026-now Lumen'], false],
+      ])('manager: %s', (_case, own, his, proven) => {
+        expect(provenTogether('manager', clubs(...own), managed(...his))).toBe(proven);
+      });
+
+      it('counts only with the dates behind it; a no always counts, and a winning campaign is never proven', () => {
+        const page = (sheet: Record<string, unknown>) => ({ url: wiki, sheet });
+        const club = { family: 'club' as const, key: 'club:x' };
+        const mate = { family: 'teammate' as const, key: 'teammate:x' };
+        const regular = page(clubs('2010-2015 Lumen [120 league games]'));
+        const short = page(clubs('2015-2016 Lumen [20 league games]'));
+        expect(provableVerdicts(['yes', 'yes'], [mate, club], { player: regular, clues: [regular, null] })).toEqual(['yes', 'yes']);
+        expect(provableVerdicts(['yes', 'yes'], [mate, club], { player: regular, clues: [short, null] })).toEqual(['unsure', 'yes']);
+        expect(provableVerdicts(['unsure', 'no'], [mate, mate], { player: regular, clues: [regular, regular] })).toEqual(['unsure', 'no']);
+        for (const [family, key] of [['trophy_award', 'trophy:x'], ['wildcard', 'wildcard:treble-winner']] as const) {
+          expect(provableVerdicts(['yes', 'no'], [{ family, key }, { family, key }], { player: regular, clues: [null, null] })).toEqual(['unsure', 'no']);
+        }
+      });
     });
 
     it.each(['slow', 'failed'])('other games: a %s allowance lookup for memory leads to the web, not to a cancelled move', async (how) => {
@@ -745,6 +849,24 @@ describe('Tic Tac Toe live check: one move', () => {
       model.search.mockResolvedValue({ ...yes, source: page });
       await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
       expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it.each(['no', 'unsure'])('a long stay in a country leaves the page\'s %s on its nationality to the web, not to memory', async (said) => {
+      const spain = state();
+      spain.board.rows[0] = criterion('country:es', 'Spain', 'country');
+      const evidence = { seasons: [1, 2, 3, 4, 5].map((year) => `Lumen FC | 200${year}–0${year + 1} | La Liga | League 9`) };
+      model.recall.mockResolvedValue(no);
+      model.readEvidence.mockResolvedValue([said, 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      for (const policy of ['ranked', 'unranked'] as const) {
+        hold({ ...own, evidence });
+        await expect(runFootballGridLiveCheck({ ...input(policy), state: spain })).resolves.toBe(true);
+        db.replies.pop();
+      }
+      expect(model.search).toHaveBeenCalledTimes(2);
+      hold({ ...own, evidence: { seasons: evidence.seasons.slice(1) } });
+      await expect(runFootballGridLiveCheck({ ...input('unranked'), state: spain })).resolves.toBe(false);
+      expect(model.search).toHaveBeenCalledTimes(2);
     });
 
     it('other games: memory runs beside the sheet, so an open sheet takes no time from it or from the search', async () => {

@@ -74,18 +74,15 @@ describe('footballer names loader', () => {
   });
 
   it('reads Greek texts with the active Greek names; a Greek load that fails holds Greek typos back and is retried soon', async () => {
-    const { startFootballerNamesLoader, footballerNamesComplete, FOOTBALLER_NAMES_RETRY_MS } = await loader();
+    const { startFootballerNamesLoader, FOOTBALLER_NAMES_RETRY_MS } = await loader();
     newestRelease.mockResolvedValue('r1');
     activeGreekVersion.mockResolvedValue('el-1');
     greekIndex.mockRejectedValueOnce(new Error('incomplete'));
     startFootballerNamesLoader();
     await vi.advanceTimersByTimeAsync(0);
     expect(installed).toEqual(['r1+loading']);
-    // A new server is not given players yet: it would refuse a typo the others read.
-    expect(footballerNamesComplete()).toBe(false);
     await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_RETRY_MS[0]);
     expect(installed).toEqual(['r1+loading', 'r1+el-1']);
-    expect(footballerNamesComplete()).toBe(true);
   });
 
   it('does not wait for a spelling list that is slow, and reads with it once it is there', async () => {

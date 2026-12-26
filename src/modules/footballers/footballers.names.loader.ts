@@ -30,7 +30,6 @@ let gateOpenUntil = 0;
 let refreshes = 0;
 let installedBy = 0;
 let failures = 0;
-let complete = false;
 let retry: NodeJS.Timeout | null = null;
 
 function within<T>(work: Promise<T>, what: string): Promise<T> {
@@ -154,9 +153,8 @@ async function refresh(): Promise<boolean> {
 }
 
 function run(): void {
-  void refresh().then((done) => {
-    if (done) {
-      complete = true;
+  void refresh().then((complete) => {
+    if (complete) {
       failures = 0;
       return;
     }
@@ -168,9 +166,6 @@ function run(): void {
     retry.unref();
   });
 }
-
-/** Readiness: a new server takes players once it reads misspelt names as the servers beside it do. */
-export const footballerNamesComplete = (): boolean => complete;
 
 /**
  * Loads the newest footballer release (shared with the word games through footballersService) and the active Greek

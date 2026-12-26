@@ -18,6 +18,7 @@ const WAIT_MS = 14_000;
 
 const id = z.string().regex(/^[\w-]{1,40}$/);
 const version = z.number().int().min(1).max(999);
+const triedAt = z.string().max(40).optional();
 
 export const shortsViewSchema = z.object({
   maker: z.object({ auto: z.boolean(), perDay: z.number() }).passthrough(),
@@ -54,8 +55,8 @@ export const shortsAskBodies = {
   comment: z.object({ version, text: z.string().trim().min(3).max(1000) }).strict(),
   'take-back': z.object({}).strict(),
   decide: z.object({ version, state: z.enum(['check', 'approved', 'unused']) }).strict(),
-  /** looked: a person has seen that it is not there, after a network gave no clear answer. */
-  post: z.object({ version, networks: z.array(z.enum(['youtube', 'instagram', 'facebook'])).min(1).max(3), now: z.boolean().optional(), looked: z.boolean().optional() }).strict(),
+  /** looked: a person has seen that it is not there, after a network gave no clear answer. For each network when that try was, so that it never counts for a later one. */
+  post: z.object({ version, networks: z.array(z.enum(['youtube', 'instagram', 'facebook'])).min(1).max(3), now: z.boolean().optional(), looked: z.object({ youtube: triedAt, instagram: triedAt, facebook: triedAt }).strict().optional() }).strict(),
   unpost: z.object({}).strict(),
   /** Posted by a person. Without a network: one address for the Short, as the page did it before. */
   posted: z.object({ network: z.enum(['youtube', 'instagram', 'facebook', 'tiktok']).optional(), url: z.string().trim().max(300).regex(/^(https:\/\/[\w.-]+\/.*)?$/, 'The address must start with https://') }).strict(),

@@ -13,7 +13,7 @@ vi.mock('../../src/http/middleware/auth.js', () => ({ authMiddleware: (req: { us
 vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => h.member } }));
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 const { config } = await import('../../src/core/config.js');
-const { downloadName, shortsService, shortsViewSchema } = await import('../../src/modules/harness/harness.shorts.js');
+const { downloadName, shortsAskBodies, shortsService, shortsViewSchema } = await import('../../src/modules/harness/harness.shorts.js');
 const { adminShortsRoutes } = await import('../../src/http/routes/admin-shorts.routes.js');
 const { agentShortsRoutes } = await import('../../src/http/routes/agent-shorts.routes.js');
 const { agentMakersRoutes } = await import('../../src/http/routes/agent-makers.routes.js');
@@ -101,5 +101,13 @@ describe('Shorts in HQ', () => {
     const view = { maker: { on: true, auto: false, perDay: 2 }, videos: [{ id: 'abcdefghijk', people: null }], shorts: [{ id: 's1', title: 'A', versions: [{ n: 1, at: 'x' }], comments: [] }] };
     expect(shortsViewSchema.parse(view)).toEqual(view);
     expect(shortsViewSchema.safeParse({ ...view, shorts: [{ id: 's1', title: 'A', versions: [] }] }).success).toBe(false);
+  });
+});
+
+describe('posting again after an unclear try', () => {
+  const body = (looked?: unknown) => shortsAskBodies.post.safeParse({ version: 1, networks: ['youtube'], now: true, ...(looked === undefined ? {} : { looked }) }).success;
+  it('takes which try a person looked after, never a bare yes', () => {
+    expect([body(), body({}), body({ youtube: '2026-12-27T00:00:00+00:00' })]).toEqual([true, true, true]);
+    expect([body(true), body({ tiktok: 'x' }), body({ youtube: 'x'.repeat(41) })]).toEqual([false, false, false]);
   });
 });

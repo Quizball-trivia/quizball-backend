@@ -396,6 +396,8 @@ interface CountdownState extends ItemStateBase {
   tried: string[];
   /** As typed, every guess that was refused and names no answer found before it (none in an attempt started before this was kept). */
   refused?: string[];
+  /** Something like a phone number or an email was typed. */
+  hidden?: boolean;
 }
 
 const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess'; text: string } | { type: 'skip' }, Record<string, never>> = {
@@ -421,12 +423,9 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
     const id = readCountdown(action.text, item.answerGroups, s.found);
     if (!id) {
-      // Contact details typed by mistake are kept nowhere, nor what was typed on the way to them.
+      // Contact details typed by mistake: from then on nothing refused in this round is kept, only how many guesses it was.
       const typed = storable(action.text, 120);
-      if (looksPrivate(typed)) {
-        const other = (text: string) => !key.startsWith(normalizeAnswer(text));
-        return { state: { ...s, tried: s.tried.filter(other), refused: s.refused?.filter(other) }, feedback: { accepted: false } };
-      }
+      if (s.hidden || looksPrivate(typed)) return { state: { ...s, hidden: true, refused: [], tried: [...s.tried, ''].map((_, i) => `#${i}`) }, feedback: { accepted: false } };
       const known = seen || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
       return { state: known ? next : { ...next, refused: [...(s.refused ?? []), typed] }, feedback: { accepted: false } };
     }

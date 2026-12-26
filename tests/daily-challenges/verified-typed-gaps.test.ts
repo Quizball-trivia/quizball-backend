@@ -55,10 +55,18 @@ describe('typed answers of the dailies → content gaps', () => {
     });
 
     it('never keeps contact details, whole or half typed', async () => {
-      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', '555/123/456', '555‑123‑4567', '555\u0000123456', '5551234', '55512345', 'Wrongi\u0000nald'];
-      const { left, state } = await play(typed);
-      expect(left.map((gap) => gap.text)).toEqual(['Wronginald']);
-      expect(JSON.stringify(state)).not.toMatch(/555|example|u0000/);
+      // Typed letter by letter, deleted again the same way: nothing refused in that round is kept.
+      for (const typed of [
+        ['ollo', 'ollo@', 'ollo@brindle.example', 'ollo@', 'ollo'], ['www.brindle.example'], ['+99 555 123 456'], ['555/123/456'], ['555‑123‑4567'], ['555\u0000123456'],
+        ['5551234', '55512345', '5551234'],
+      ]) {
+        const { left, state } = await play([...typed, 'Wronginald']);
+        expect(left).toEqual([]);
+        expect(JSON.stringify(state)).not.toMatch(/555|ollo|example|u0000/);
+        expect((state as unknown as { tried: string[] }).tried).toHaveLength(typed.length + 1);
+      }
+      expect((await play(['Wrongi\u0000nald'])).left.map((gap) => gap.text)).toEqual(['Wronginald']);
+      expect((await play(['5551234567', 'Tarvin Quellbrook'])).accepted).toEqual([false, true]);
     });
   });
 

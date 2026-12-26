@@ -197,7 +197,7 @@ type Searched = { ran: boolean; verdict: Verdict | null; joined?: boolean };
 const searching = new Map<string, Promise<Searched>>();
 const NOT_RUN: Searched = { ran: false, verdict: null };
 /** Loses every race. */
-const NEVER = new Promise<never>(() => undefined);
+const never = (): Promise<never> => new Promise(() => undefined);
 /** How long a player waits for a search: not at all for one that cannot end in time, unless it is already under way. */
 const searchWait = (flight: string, left: number): number => (onSeat() && left < SEAT_SEARCH_MS && !searching.has(flight) ? 0 : left);
 
@@ -254,13 +254,14 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   const other = searching.get(flight);
   if (other) {
     const works = POOLS.map((pool) => inFlight.get(`${flight}|${pool}`)).filter((work) => work !== undefined);
-    const result = await within(Promise.race([other, ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : NEVER), () => NEVER))]), left());
+    const result = await within(Promise.race([other, ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : never()), never))]), left());
     if (result?.verdict) {
       void deps.store.touch(prompt.id, key).catch(() => undefined);
       return result.verdict;
     }
-    // It brought nothing in time: what was stored meanwhile (the model may have known) still answers, and counts them.
+    // It brought nothing: what the model still being asked for another pool knows, stored by then, answers and counts them.
     if (!result || result.ran) {
+      await within(Promise.allSettled(works), left());
       const now = await deps.store.get(prompt.id, key);
       return now && storedVerdict(prompt, matcher, now);
     }
@@ -285,15 +286,17 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
     () => searchAndSave(prompt, matcher, typed, key, doubt, deps, false, doubt === null));
   // Started beside the memory question it can end in time; whichever settles the answer first is the verdict. Not while
   // footballers' names still load: a typo refused for now must not be stored as a search's "no".
+  const names = isPeople(prompt.kind) ? currentFootballerNames() : null;
+  const namesReady = !isPeople(prompt.kind) || (names !== null && !namesPending(names, typed));
   let beside = false;
-  const ahead: Promise<Searched | null> = prompt.open && onSeat() && deps.doubtful && left() >= SEAT_SEARCH_MS && (!isPeople(prompt.kind) || currentFootballerNames())
+  const ahead: Promise<Searched | null> = prompt.open && onSeat() && deps.doubtful && left() >= SEAT_SEARCH_MS && namesReady
     ? deps.doubtful(prompt.id).catch(() => false).then((yes) => { beside = yes; return yes ? lookUp(null) : null; })
       .then((r) => { if (r?.joined) void deps.store.touch(prompt.id, key).catch(() => undefined); return r; })
       .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search beside memory failed'); return NOT_RUN; })
     : Promise.resolve(null);
   // Whichever of the two is stored first counts the player.
   const save = (said: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, said, searched, beside, deps);
-  return Promise.race([ahead.then((r) => r?.verdict ?? NEVER), remember()]);
+  return Promise.race([ahead.then((r) => r?.verdict ?? never()), remember()]);
 
   async function remember(): Promise<Verdict | null> {
     const recalled = await deps.recall(question, typed, Math.max(1_000, left()));

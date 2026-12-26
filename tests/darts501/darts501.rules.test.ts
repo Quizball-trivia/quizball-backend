@@ -58,6 +58,23 @@ describe('readDart: who first, then the category', () => {
     expect(read(rows, 'Xetvranok')).toMatchObject({ free: true, verdict: 'unknown' });
     expect(read([...rows, { eid: 'start', name: 'Metvranikosta', known: 'Metvranikosta', fame: 80, aliases: [], qualifier: null }], 'Metvranik')).toMatchObject({ free: true });
   });
+  it('reads what nobody is called against the category: it can score, never cost the dart', () => {
+    const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
+    const read = (people: Array<ReturnType<typeof P>>, text: string, inIt: string, used: string[] = []) => {
+      installFootballerNames(footballerNamesOf(buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })))));
+      try {
+        return readDart({ directory: buildDirectory('player', 'rel', people), coverage: new Set(people.map((p) => p.eid)), entries: new Map([[inIt, 40]]) }, new Set(used), 501, text, null);
+      } finally { installFootballerNames(null); }
+    };
+    const rufo = P('rufo', 'Rufo Zanderic', 30);
+    const other = P('other', 'Ivo Oskel', 60);
+    expect(read([rufo, other], 'Znderc', 'rufo')).toMatchObject({ free: false, verdict: 'score', eid: 'rufo' });
+    expect(read([rufo, other], 'Znderc', 'other')).toMatchObject({ free: true });
+    expect(read([rufo, other], 'Znderc', 'rufo', ['rufo'])).toMatchObject({ free: true, verdict: 'repeat' });
+    // Somebody else is as near, or it is his first name.
+    expect(read([rufo, P('near', 'Udo Zandrec', 20)], 'Zndric', 'rufo')).toMatchObject({ free: true });
+    expect(read([rufo, P('first', 'Zandr Morvik', 1)], 'Zandr', 'rufo')).toMatchObject({ free: true });
+  });
   it('a slip that costs a dart is a sure one: somebody else as near, or a short text and no star, stays free', () => {
     const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
     const read = (people: Array<ReturnType<typeof P>>, text: string) => {

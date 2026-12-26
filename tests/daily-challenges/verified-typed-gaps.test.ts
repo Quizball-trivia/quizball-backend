@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ATTEMPT_RULES, type AttemptRules } from '../../src/modules/daily-challenges/verified/attempt.rules.js';
-import { typedGap } from '../../src/modules/daily-challenges/verified/attempt.service.js';
+import { leftoverGaps, typedGap } from '../../src/modules/daily-challenges/verified/attempt.service.js';
 
 // Invented universe only: the repository is public.
 const answers = { acceptedAnswers: ['Tarvin Quellbrook'] };
@@ -21,6 +21,15 @@ describe('typed answers of the dailies → content gaps', () => {
     const item = { id: 'xi', slots: [{ id: 's7', ...answers }] };
     expect(gap('missingXi', item, { type: 'name', slotId: 's7', text: 'Kelbrok' }, { ok: false })).toMatchObject({ game: 'missing_xi', boardKey: 'xi#s7', verdict: 'miss' });
     expect(gap('missingXi', item, { type: 'name', slotId: 'gone', text: 'Kelbrok' }, { ok: false })).toBeNull();
+  });
+
+  it('a Countdown round keeps the whole words nobody could match, once it closes', () => {
+    const rules = ATTEMPT_RULES.countdown as AttemptRules;
+    const item = { id: 'r-1', prompt: 'x', answerGroups: [{ id: 'g', display: 'Tarvin Quellbrook', acceptedAnswers: ['Tarvin Quellbrook'] }] };
+    const state = { resolved: true, found: ['g'], tried: ['tar', 'tarvin quellbrook', 'osk', 'oskar', 'oskarvel', 'ze'] };
+    expect(leftoverGaps(rules, item, state)).toMatchObject([{ game: 'countdown', boardKey: 'r-1', verdict: 'miss', text: 'oskarvel' }]);
+    expect(leftoverGaps(rules, item, { ...state, resolved: false })).toEqual([]);
+    expect(leftoverGaps(ATTEMPT_RULES.careerPath as AttemptRules, item, state)).toEqual([]);
   });
 
   it('keeps nothing of a skip, a tap or a game that names no answers', () => {

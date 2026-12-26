@@ -303,10 +303,23 @@ async function afterSettle(row: AttemptRow, wasPlaying: boolean): Promise<void> 
     .catch((error) => logger.warn({ err: error, attemptId: row.id }, 'Guest daily best score could not be kept'));
 }
 
+const gameName = (rules: AttemptRules): string => rules.type.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+
+/** What stayed unmatched on an item that has just closed, in a game that reads the box while it is typed in. */
+export function leftoverGaps(rules: AttemptRules, item: unknown, state: ItemStateBase | null | undefined): GapSeen[] {
+  if (!rules.leftover || !state?.resolved) return [];
+  return safeGap(() => rules.leftover!(item, state).map((typed): GapSeen => (
+    { game: gameName(rules), boardKey: typed.unit, context: revisionOf(typed.answers), verdict: 'miss', text: typed.text }
+  ))) ?? [];
+}
+
 async function inAttempt<T>(player: AttemptPlayer, id: string, fn: (tx: TransactionSql, row: AttemptRow, rules: AttemptRules, now: number, seenVersion: number) => Promise<T>): Promise<T> {
   let settled: { row: AttemptRow; wasPlaying: boolean } | null = null;
+  let left: GapSeen[] = [];
   const out = await sql.begin(async (tx) => {
     const row = await lockAttempt(tx, player, id);
+    const at = row.current_index;
+    const wasOpen = row.item_states[at]?.resolved === false;
     const wasPlaying = row.state === 'playing';
     const rules = rulesOf(row.challenge_type);
     const now = await dbNow(tx);
@@ -315,11 +328,13 @@ async function inAttempt<T>(player: AttemptPlayer, id: string, fn: (tx: Transact
     await withClock(tx, rules, row, now);
     const result = await fn(tx, row, rules, now, seenVersion);
     settled = { row, wasPlaying };
+    left = wasOpen ? leftoverGaps(rules, row.items[at], row.item_states[at]) : [];
     return result;
   }) as T;
   if (settled) {
     const { row, wasPlaying } = settled as { row: AttemptRow; wasPlaying: boolean };
     await afterSettle(row, wasPlaying);
+    contentGaps.recordAll(left.map((gap) => ({ ...gap, mode: 'daily', locale: row.locale })));
   }
   return out;
 }
@@ -430,7 +445,7 @@ export function typedGap(rules: AttemptRules, item: unknown, action: unknown, fe
     const said = feedback as { correct?: boolean; ok?: boolean; stale?: boolean } | null;
     if (!typed || !said || said.stale) return null;
     return {
-      game: rules.type.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), boardKey: typed.unit, context: revisionOf(typed.answers),
+      game: gameName(rules), boardKey: typed.unit, context: revisionOf(typed.answers),
       verdict: said.correct || said.ok ? 'accepted' : 'miss', text: typed.text,
     };
   });

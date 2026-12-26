@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
 import type { RoomEngine } from '../../room.engine.js';
 import { acceptedOf, claimSeatsChanged, textIn, textsSchema } from '../claim-duel/claim-duel.js';
 import {
@@ -59,4 +60,11 @@ export const careerPathRoomEngine: RoomEngine<CareerPathContent, CareerPathState
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
+
+  gaps(before, after, content, seat, command) {
+    if (command.type !== 'guess' || after.tries[seat] === before.tries[seat]) return [];
+    const career = content.careers[before.career];
+    const right = after.phase === 'reveal' && after.results[after.results.length - 1]?.winner === seat;
+    return [{ game: 'career_path', boardKey: career.id, context: revisionOf(career, (c: Career) => c.accepted), verdict: right ? 'accepted' : 'miss', text: command.text }];
+  },
 };

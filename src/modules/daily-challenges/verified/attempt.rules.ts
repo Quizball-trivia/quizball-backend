@@ -71,6 +71,8 @@ export interface AttemptRules<I = any, S extends ItemStateBase = any, A = any, R
   act(item: I, s: S, action: A, ctx: StepContext<R>): StepResult<S, R> | Promise<StepResult<S, R>>;
   /** The answers a typed text was judged against, for the record of refused texts (content gaps); null for any other step. */
   typed?(item: I, action: A): TypedAgainst | null;
+  /** Where the box is read while it is typed in: what stayed unmatched, asked once, when the item closes. */
+  leftover?(item: I, s: S): TypedAgainst[];
   close(item: I, s: S, cause: EndCause, run: R, ctx: { index: number; itemCount: number }): { state: S; run?: R; runEnds?: boolean };
   /** The answer fields of a resolved item, named as the legacy session named them. */
   reveal(item: I, s: S): unknown;
@@ -424,6 +426,12 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
       state: { ...next, found, answered: true, ...(done ? { resolved: true, cause: 'answered' as const } : {}) },
       feedback: { accepted: true, display },
     };
+  },
+  leftover(item, s) {
+    // "ron", "rona", "ronal" are one name being typed: only the longest of them was an answer.
+    const whole = s.tried.filter((key) => key.length >= 3 && !s.tried.some((other) => other !== key && other.startsWith(key)));
+    const answers = item.answerGroups.flatMap((g) => g.acceptedAnswers);
+    return whole.filter((key) => !readCountdown(key, item.answerGroups, [])).map((text) => ({ unit: item.id, answers, text }));
   },
   close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause } }),
   reveal: (item, s) => ({

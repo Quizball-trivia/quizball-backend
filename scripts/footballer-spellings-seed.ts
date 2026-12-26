@@ -71,18 +71,23 @@ async function store(file: string): Promise<void> {
 }
 
 async function activate(version: string): Promise<void> {
-  const before = await sql<Array<{ version: string }>>`SELECT version FROM footballer_spelling_versions WHERE active`;
-  console.log({ target: target.label, active: before[0]?.version ?? null, next: version });
+  const active = async (db: typeof sql): Promise<string> => (await db<Array<{ version: string }>>`SELECT version FROM footballer_spelling_versions WHERE active`)[0]?.version ?? 'none';
+  console.log({ target: target.label, active: await active(sql), next: version });
   if (!write) return;
+  let undo = 'none';
   // One statement would meet the one-active rule half way.
   await sql.begin(async (transaction) => {
     const tx = transaction as unknown as typeof sql;
+    // One at a time, so the undo printed is the list that really was there before this one. Games go on reading.
+    await tx`SET LOCAL lock_timeout = '10s'`;
+    await tx`LOCK TABLE footballer_spelling_versions IN SHARE ROW EXCLUSIVE MODE`;
+    undo = await active(tx);
     await tx`UPDATE footballer_spelling_versions SET active = false WHERE active AND version <> ${version}`;
     if (version === 'none') return;
     const done = await tx`UPDATE footballer_spelling_versions SET active = true WHERE version = ${version} AND sealed`;
     if (done.count !== 1) throw new Error(`No sealed version ${version}`);
   });
-  console.log('Done. Undo: --activate', before[0]?.version ?? 'none');
+  console.log('Done. Undo: --activate', undo);
 }
 
 const file = arg('file');

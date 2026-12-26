@@ -63,7 +63,7 @@ import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
-import { resolvePassChainPlayer, type PassChainStep } from './pass-chain.resolve.js';
+import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
@@ -2260,12 +2260,12 @@ export const passChainTrial = {
     const from = byId.get(fromId);
     return from ? players.filter((row) => row.id !== from.id && sharedClub(from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
   },
-  async judge(fromId: string, text: string): Promise<{ status: 'unknown' | 'noLink' | 'linked'; name: string | null; via: string | null }> {
+  async judge(fromId: string, text: string): Promise<{ status: 'unknown' | 'noLink' | 'linked'; name: string | null; via: string | null; why?: PassChainUnread | null }> {
     const { byId, players } = await loadPassChainUniverse();
     const from = byId.get(fromId);
     if (!from) throw new NotFoundError('Player not found');
-    const { row } = resolvePassChainPlayer(players, text, { ...passChainStep(from, from), reaches: undefined });
-    if (!row) return { status: 'unknown', name: null, via: null };
+    const { row, why } = resolvePassChainPlayer(players, text, { ...passChainStep(from, from), reaches: undefined });
+    if (!row) return { status: 'unknown', name: null, via: null, why };
     const via = row.id === from.id ? null : sharedClub(from, row);
     return { status: via ? 'linked' : 'noLink', name: getLocalizedText(row.name, 'Player', 'en'), via: via && getLocalizedText(via as unknown as Json, 'Club', 'en') };
   },

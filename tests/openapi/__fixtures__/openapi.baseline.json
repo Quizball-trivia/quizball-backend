@@ -45437,6 +45437,12 @@
                     "newGamesEnabled": {
                       "type": "boolean"
                     },
+                    "streakRemindersEnabled": {
+                      "type": "boolean"
+                    },
+                    "friendRequestsEnabled": {
+                      "type": "boolean"
+                    },
                     "dailyReminderHour": {
                       "type": "integer",
                       "minimum": 0,
@@ -45451,6 +45457,8 @@
                     "matchInvitesEnabled",
                     "dailyRemindersEnabled",
                     "newGamesEnabled",
+                    "streakRemindersEnabled",
+                    "friendRequestsEnabled",
                     "dailyReminderHour",
                     "timezone"
                   ]
@@ -45536,6 +45544,12 @@
                   "newGamesEnabled": {
                     "type": "boolean"
                   },
+                  "streakRemindersEnabled": {
+                    "type": "boolean"
+                  },
+                  "friendRequestsEnabled": {
+                    "type": "boolean"
+                  },
                   "dailyReminderHour": {
                     "type": "integer",
                     "minimum": 0,
@@ -45568,6 +45582,12 @@
                     "newGamesEnabled": {
                       "type": "boolean"
                     },
+                    "streakRemindersEnabled": {
+                      "type": "boolean"
+                    },
+                    "friendRequestsEnabled": {
+                      "type": "boolean"
+                    },
                     "dailyReminderHour": {
                       "type": "integer",
                       "minimum": 0,
@@ -45582,6 +45602,8 @@
                     "matchInvitesEnabled",
                     "dailyRemindersEnabled",
                     "newGamesEnabled",
+                    "streakRemindersEnabled",
+                    "friendRequestsEnabled",
                     "dailyReminderHour",
                     "timezone"
                   ]

@@ -3,27 +3,44 @@ import { config } from '../../core/config.js';
 import type { Json } from '../../db/types.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { encryptPushToken, pushTokenFingerprint, pushFingerprintKeyIdentity } from './mobile-push.crypto.js';
+import { addDays, dayEndsAt, releaseDay } from '../daily/daily.calendar.js';
+import { streaksWaiting } from '../rewards/streak.service.js';
+import { dailyCopy, streakCopy, type PushCopy, type PushLocale } from './mobile-push.copy.js';
+import { REMINDER_WINDOW_MS, awake, localHour, streakWindow } from './mobile-push.schedule.js';
 import type { PushDeviceInput, PushUnregisterInput, PushPreferences, PushPreferencesUpdate, PushCampaignInput } from './mobile-push.schemas.js';
 
 interface PreferenceRow {
   match_invites_enabled: boolean; daily_reminders_enabled: boolean; new_games_enabled: boolean;
-  daily_reminder_hour: number; timezone: string;
+  streak_reminders_enabled: boolean; friend_requests_enabled: boolean;
+  daily_reminder_hour: number; timezone: string; consent_epoch: string | number;
 }
 function preferences(row?: PreferenceRow): PushPreferences {
   return { matchInvitesEnabled: row?.match_invites_enabled ?? false, dailyRemindersEnabled: row?.daily_reminders_enabled ?? false,
-    newGamesEnabled: row?.new_games_enabled ?? false, dailyReminderHour: row?.daily_reminder_hour ?? 19, timezone: row?.timezone ?? 'UTC' };
+    newGamesEnabled: row?.new_games_enabled ?? false, streakRemindersEnabled: row?.streak_reminders_enabled ?? false,
+    friendRequestsEnabled: row?.friend_requests_enabled ?? false, dailyReminderHour: row?.daily_reminder_hour ?? 19, timezone: row?.timezone ?? 'UTC' };
 }
 export interface PushJob {
   id: string; event_id: string; device_id: string; device_generation: number; lease_token: string;
   attempts: number; ticket_id: string | null; receipt_checks: number;
 }
+export type PushCategory = 'daily'|'new_games'|'test'|'streak'|'friend'|'invite';
 export interface PushPayload {
-  token_encrypted: string; locale: 'en'|'ka'|'es'|'tr'|'pt'|'de'|'fr'|'el'|'it'|'id'|'ar'; title: Record<string,string>; body: Record<string,string>;
-  route: string; user_id: string; category: 'daily'|'new_games'|'test'; expires_at: Date;
+  token_encrypted: string; locale: PushLocale; title: Record<string,string>; body: Record<string,string>;
+  route: string; user_id: string; category: PushCategory; expires_at: Date;
+  /** What the app is told: the category, and for a friend message whether it is a 'request' or was 'accepted'. */
+  kind: string;
 }
-const reminderTitle = { en: 'Your daily games are ready', ka: 'დღის თამაშები გელოდება', es: 'Tus juegos diarios están listos', tr: 'Günlük oyunların hazır', ru: 'Твои ежедневные игры готовы', pt: 'Seus jogos diários estão prontos', de: 'Deine täglichen Spiele sind bereit', id: "Game harianmu siap dimainkan", ar: "ألعابك اليومية جاهزة", it: 'I giochi di oggi sono pronti', fr: 'Tes jeux du jour sont prêts', el: 'Τα καθημερινά παιχνίδια σου είναι έτοιμα' };
-const reminderBody = { en: 'Take a football quiz break. Play today’s challenges.', ka: 'შეისვენე ფეხბურთის ქვიზით — ითამაშე დღევანდელი გამოწვევები.',
-  es: 'Haz una pausa con fútbol. Juega los retos de hoy.', tr: 'Futbol bilgini test et. Bugünün görevlerini oyna.', ru: 'Сделай перерыв на футбольную викторину. Играй в сегодняшние испытания.', pt: 'Faça uma pausa para um quiz de futebol. Jogue os desafios de hoje.', de: 'Leg eine Fußballquiz-Pause ein. Spiel die heutigen Tages-Challenges.', id: "Sempatkan diri untuk kuis sepak bola. Mainkan tantangan hari ini.", ar: "خذ استراحة مع اختبار في كرة القدم. العب تحديات اليوم.", it: 'Fai una pausa con un quiz di calcio. Prova le sfide di oggi.', fr: 'Fais une pause quiz foot. Joue aux défis du jour.', el: 'Κάνε ένα διάλειμμα με ένα ποδοσφαιρικό κουίζ. Παίξε τις σημερινές προκλήσεις.' };
+/** One reminder a day at most, so a shorter streak than this is not worth it. */
+const STREAK_REMINDER_MIN_DAYS = 2;
+const FRIEND_PUSHES_PER_DAY = 5;
+const INVITES_PER_SENDER_PER_HOUR = 3;
+
+async function queueJobs(tx: typeof sql, eventIds: string[]) {
+  if (eventIds.length === 0) return;
+  await tx`INSERT INTO mobile_push_jobs(event_id,device_id,device_generation)
+    SELECT e.id,d.id,d.generation FROM mobile_push_events e JOIN mobile_push_devices d ON d.user_id = e.user_id AND d.active
+    WHERE e.id = ANY(${eventIds}::uuid[]) ON CONFLICT DO NOTHING`;
+}
 
 export const mobilePushRepo = {
   async ensureProviderKey() {
@@ -53,7 +70,7 @@ export const mobilePushRepo = {
       await tx`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
       const [zone] = await tx`SELECT name FROM pg_timezone_names WHERE name = ${input.timezone}`;
       if (!zone) throw new AppError('Unsupported timezone', 422, ErrorCode.VALIDATION_ERROR);
-      const [existing] = await tx<{ id: string; user_id: string; active: boolean; client_revision: string }[]>`SELECT id, user_id, active, client_revision FROM mobile_push_devices WHERE token_fingerprint = ${fingerprint} FOR UPDATE`;
+      const [existing] = await tx<{ id: string; user_id: string; active: boolean; client_revision: string; timezone: string | null }[]>`SELECT id, user_id, active, client_revision, timezone FROM mobile_push_devices WHERE token_fingerprint = ${fingerprint} FOR UPDATE`;
       if (existing && Number(existing.client_revision) >= input.clientRevision) {
         return Number(existing.client_revision) === input.clientRevision && existing.user_id === userId && existing.active;
       }
@@ -72,6 +89,10 @@ export const mobilePushRepo = {
           locale = EXCLUDED.locale, timezone = EXCLUDED.timezone, client_revision = EXCLUDED.client_revision, active = true, last_seen_at = now()`;
       await tx`INSERT INTO mobile_push_preferences(user_id, timezone) VALUES(${userId},${input.timezone})
         ON CONFLICT(user_id) DO NOTHING`;
+      // The phone travelled: every time rule follows it. A second phone elsewhere does not move the first one's clock.
+      if (existing?.user_id === userId && existing.timezone && existing.timezone !== input.timezone) {
+        await tx`UPDATE mobile_push_preferences SET timezone = ${input.timezone}, updated_at = now() WHERE user_id = ${userId} AND timezone = ${existing.timezone}`;
+      }
       return true;
     });
   },
@@ -108,13 +129,21 @@ export const mobilePushRepo = {
         match_invites_enabled = COALESCE(${input.matchInvitesEnabled ?? null}, match_invites_enabled),
         daily_reminders_enabled = COALESCE(${input.dailyRemindersEnabled ?? null}, daily_reminders_enabled),
         new_games_enabled = COALESCE(${input.newGamesEnabled ?? null}, new_games_enabled),
+        streak_reminders_enabled = COALESCE(${input.streakRemindersEnabled ?? null}, streak_reminders_enabled),
+        friend_requests_enabled = COALESCE(${input.friendRequestsEnabled ?? null}, friend_requests_enabled),
         daily_reminder_hour = COALESCE(${input.dailyReminderHour ?? null}, daily_reminder_hour),
         timezone = COALESCE(${input.timezone ?? null}, timezone), consent_epoch = consent_epoch + 1, updated_at = now()
         WHERE user_id = ${userId} RETURNING *`;
       await tx`INSERT INTO mobile_push_consent_log(user_id, choices) VALUES(${userId},${tx.json(input as Json)})`;
+      const next = preferences(row);
+      const wanted = ([['new_games', next.newGamesEnabled], ['daily', next.dailyRemindersEnabled], ['streak', next.streakRemindersEnabled],
+        ['friend', next.friendRequestsEnabled], ['invite', next.matchInvitesEnabled]] as const).filter(([, on]) => on).map(([category]) => category);
       await tx`UPDATE mobile_push_jobs j SET status = 'cancelled', lease_token = NULL FROM mobile_push_events e
-        WHERE e.id = j.event_id AND e.user_id = ${userId} AND e.category <> 'test' AND j.status IN ('pending','sending')`;
-      return preferences(row);
+        WHERE e.id = j.event_id AND e.user_id = ${userId} AND e.category <> 'test' AND e.category <> ALL(${wanted}::text[]) AND j.status IN ('pending','sending')`;
+      // What is still wanted carries on under the new consent.
+      await tx`UPDATE mobile_push_events SET consent_epoch = ${row.consent_epoch}
+        WHERE user_id = ${userId} AND category = ANY(${wanted}::text[]) AND consent_epoch = ${Number(row.consent_epoch) - 1} AND expires_at > now()`;
+      return next;
     });
   },
   async previewCampaign() {
@@ -166,28 +195,98 @@ export const mobilePushRepo = {
       return { queued: events.length, duplicate: false };
     });
   },
-  async queueReminders(allowedUsers?:string[]) {
+  /**
+   * The day's one reminder: the streak's while a streak still needs today's Longshot, else the daily challenges' at the
+   * player's own hour. Both follow the games' day, which ends at one moment for everyone. Neither goes out at night.
+   */
+  async queueReminders(allowedUsers?: string[], now = new Date()) {
+    const day = releaseDay(now), dayEnd = dayEndsAt(day), dayStart = dayEndsAt(addDays(day, -1));
+    const zones = await sql<{ timezone: string }[]>`SELECT DISTINCT timezone FROM mobile_push_preferences
+      WHERE daily_reminders_enabled OR streak_reminders_enabled`;
+    const windows = new Map(zones.map(({ timezone }) => [timezone, streakWindow(now, dayEnd, timezone)]));
+    const known = zones.map(z => z.timezone).filter(zone => awake(localHour(now, zone)));
+    if (known.length === 0) return;
+    const open = known.filter(zone => windows.get(zone) === 'open');
+    const hours = known.map(zone => localHour(now, zone)!);
+    // Within two hours of the chosen hour, both inside today's games day: where that day ends between them, the later hour
+    // would remind a second time, of games that opened a minute ago.
+    const since = sql`(z.hour - LEAST(21, GREATEST(9, p.daily_reminder_hour)))`;
+    const dailyDue = sql`(p.daily_reminders_enabled AND ${since} IN (0, 1)
+      AND (date_trunc('hour', ${now}::timestamptz AT TIME ZONE p.timezone) - make_interval(hours => ${since})) AT TIME ZONE p.timezone >= ${dayStart}::timestamptz)`;
+    const streakWanted = sql`(p.streak_reminders_enabled AND NOT EXISTS(SELECT 1 FROM streak_days s WHERE s.user_id = p.user_id AND s.local_day = ${day}::date))`;
+    const due = await sql<{ user_id: string; timezone: string; streak: boolean; daily: boolean }[]>`
+      SELECT p.user_id, p.timezone, ${streakWanted} AS streak,
+        (${dailyDue}
+          AND NOT EXISTS(SELECT 1 FROM reward_finishes f WHERE f.user_id = p.user_id AND f.kind = 'daily' AND f.created_at >= ${dayStart}::timestamptz)
+          AND NOT EXISTS(SELECT 1 FROM daily_challenge_reminders r WHERE r.user_id = p.user_id AND r.status = 'sent' AND r.sent_at >= ${now}::timestamptz - interval '24 hours')) AS daily
+      FROM mobile_push_preferences p JOIN users u ON u.id = p.user_id
+        JOIN unnest(${known}::text[], ${hours}::int[]) AS z(name, hour) ON z.name = p.timezone
+      WHERE (${allowedUsers === undefined} OR p.user_id = ANY(${allowedUsers ?? []}::uuid[]))
+        AND ((p.timezone = ANY(${open}::text[]) AND ${streakWanted}) OR ${dailyDue})
+        AND NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_banned
+        AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL AND (to_jsonb(u)->>'partner_slug') IS NULL AND u.role::text <> 'partner_staff'
+        AND EXISTS(SELECT 1 FROM mobile_push_devices d WHERE d.user_id = p.user_id AND d.active)
+        AND NOT EXISTS(SELECT 1 FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category IN ('daily','streak') AND e.local_day = ${day}::date)`;
+    if (due.length === 0) return;
+    const streaks = await streaksWaiting(due.filter(row => row.streak).map(row => row.user_id), day, STREAK_REMINDER_MIN_DAYS);
+    const daily: string[] = [];
+    const byLength = new Map<number, string[]>();
+    for (const row of due) {
+      const days = streaks.get(row.user_id);
+      const when = days === undefined ? 'over' : windows.get(row.timezone);
+      if (when === 'open') byLength.set(days!, [...(byLength.get(days!) ?? []), row.user_id]);
+      else if (when !== 'ahead' && row.daily) daily.push(row.user_id);
+    }
+    const expires = new Date(Math.min(now.getTime() + REMINDER_WINDOW_MS, dayEnd.getTime()));
     await sql.begin(async transaction => {
       const tx = transaction as unknown as typeof sql;
-      await tx`INSERT INTO mobile_push_events(user_id,category,local_day,source_key,consent_epoch,title,body,route,expires_at)
-        SELECT p.user_id,'daily',(now() AT TIME ZONE p.timezone)::date, 'daily:' || (now() AT TIME ZONE p.timezone)::date,
-          p.consent_epoch,${tx.json(reminderTitle)},${tx.json(reminderBody)},'/(tabs)',
-          LEAST(now() + interval '2 hours', (((now() AT TIME ZONE p.timezone)::date + make_interval(hours => p.daily_reminder_hour) + interval '2 hours') AT TIME ZONE p.timezone))
+      const queue = async (users: string[], category: 'daily' | 'streak', copy: PushCopy, route: string) => {
+        if (users.length === 0) return;
+        const events = await tx<{ id: string }[]>`
+          INSERT INTO mobile_push_events(user_id,category,local_day,source_key,consent_epoch,title,body,route,expires_at)
+          SELECT p.user_id,${category},${day}::date,${`${category}:${day}`},p.consent_epoch,${tx.json(copy.title)},${tx.json(copy.body)},${route},${expires}::timestamptz
+          FROM mobile_push_preferences p WHERE p.user_id = ANY(${users}::uuid[]) ORDER BY p.user_id
+          ON CONFLICT DO NOTHING RETURNING id`;
+        await queueJobs(tx, events.map(event => event.id));
+      };
+      // One order on every server, so two of them never wait for each other.
+      for (const [days, users] of [...byLength].sort(([a], [b]) => a - b)) await queue(users, 'streak', streakCopy(days), '/play/game/sky-shot');
+      await queue(daily, 'daily', dailyCopy, '/(tabs)');
+    });
+  },
+  /** The names a friend message needs; null when the request is gone or was not accepted. */
+  async acceptedRequest(requestId: string) {
+    const [row] = await sql<{ sender: string; friend: string; name: string | null }[]>`
+      SELECT r.sender_user_id AS sender, r.receiver_user_id AS friend, u.nickname AS name
+      FROM friend_requests r JOIN users u ON u.id = r.receiver_user_id WHERE r.id = ${requestId} AND r.status = 'accepted'`;
+    return row ?? null;
+  },
+  /**
+   * A message about one other player. `friend` waits for the morning (the worker defers it) and is sent once per person
+   * and kind; `invite` is only worth sending now, so in the night it is not sent at all.
+   */
+  async queueSocial(input: { userId: string; fromUserId: string; category: 'friend' | 'invite'; sourceKey: string; copy: PushCopy; route: string; expiresAt: Date }) {
+    return sql.begin(async transaction => {
+      const tx = transaction as unknown as typeof sql;
+      // One at a time per player, so the caps below count every message before this one.
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`push-social:${input.userId}`}, 0))`;
+      const events = await tx<{ id: string }[]>`
+        INSERT INTO mobile_push_events(user_id,category,local_day,source_key,consent_epoch,title,body,route,expires_at)
+        SELECT p.user_id,${input.category},(now() AT TIME ZONE p.timezone)::date,${input.sourceKey},p.consent_epoch,
+          ${tx.json(input.copy.title)},${tx.json(input.copy.body)},${input.route},${input.expiresAt}::timestamptz
         FROM mobile_push_preferences p JOIN users u ON u.id = p.user_id
-        WHERE p.daily_reminders_enabled AND NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_banned
-          AND (${allowedUsers === undefined} OR p.user_id=ANY(${allowedUsers ?? []}::uuid[]))
-          AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL AND (to_jsonb(u)->>'partner_slug') IS NULL AND u.role::text <> 'partner_staff'
-          AND now() AT TIME ZONE p.timezone >= (now() AT TIME ZONE p.timezone)::date + make_interval(hours => p.daily_reminder_hour)
-          AND now() AT TIME ZONE p.timezone < (now() AT TIME ZONE p.timezone)::date + make_interval(hours => p.daily_reminder_hour) + interval '2 hours'
-          AND EXISTS(SELECT 1 FROM daily_challenge_configs WHERE is_active)
+        WHERE p.user_id = ${input.userId} AND NOT u.is_ai
           AND EXISTS(SELECT 1 FROM mobile_push_devices d WHERE d.user_id = p.user_id AND d.active)
-          AND NOT EXISTS(SELECT 1 FROM daily_challenge_completions c WHERE c.user_id = p.user_id AND c.challenge_day = (now() AT TIME ZONE 'UTC')::date)
-          AND NOT EXISTS(SELECT 1 FROM daily_challenge_reminders r WHERE r.user_id = p.user_id AND r.status = 'sent' AND r.sent_at >= now() - interval '24 hours')
-        ON CONFLICT DO NOTHING`;
-      await tx`INSERT INTO mobile_push_jobs(event_id,device_id,device_generation)
-        SELECT e.id,d.id,d.generation FROM mobile_push_events e JOIN mobile_push_devices d ON d.user_id = e.user_id AND d.active
-        WHERE e.category = 'daily' AND e.created_at > now() - interval '3 hours' AND e.expires_at > now()
-          AND (${allowedUsers === undefined} OR e.user_id=ANY(${allowedUsers ?? []}::uuid[])) ON CONFLICT DO NOTHING`;
+          AND CASE WHEN ${input.category} = 'friend' THEN p.friend_requests_enabled
+              AND (SELECT count(*) FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category = 'friend'
+                AND e.created_at > now() - interval '24 hours') < ${FRIEND_PUSHES_PER_DAY}
+            ELSE p.match_invites_enabled AND extract(hour FROM now() AT TIME ZONE p.timezone) >= 8
+              AND (SELECT count(*) FROM mobile_push_events e JOIN lobby_challenge_invitations i ON i.id = CASE WHEN e.category = 'invite' THEN e.source_key::uuid END
+                WHERE e.user_id = p.user_id AND e.category = 'invite' AND i.from_user_id = ${input.fromUserId}
+                AND e.created_at > now() - interval '1 hour') < ${INVITES_PER_SENDER_PER_HOUR} END
+        ON CONFLICT DO NOTHING RETURNING id`;
+      await queueJobs(tx, events.map(event => event.id));
+      return events.length > 0;
     });
   },
   async claim(receipts = false): Promise<PushJob | null> {
@@ -196,7 +295,7 @@ export const mobilePushRepo = {
       WHERE j.status = ${receipts ? 'ticketed' : 'pending'} AND j.next_attempt_at <= now()
         AND (j.lease_until IS NULL OR j.lease_until < now())
         AND CASE WHEN ${receipts} THEN j.ticketed_at > now() - interval '23 hours' ELSE e.expires_at > now() END
-      ORDER BY CASE e.category WHEN 'test' THEN 0 WHEN 'daily' THEN 1 ELSE 2 END,
+      ORDER BY CASE e.category WHEN 'test' THEN 0 WHEN 'invite' THEN 0 WHEN 'new_games' THEN 2 ELSE 1 END,
         e.expires_at,j.next_attempt_at FOR UPDATE OF j SKIP LOCKED LIMIT 1)
       UPDATE mobile_push_jobs j SET lease_token = gen_random_uuid(), lease_until = now() + interval '2 minutes',
         status = ${receipts ? 'ticketed' : 'sending'}, attempts = attempts + ${receipts ? 0 : 1}, receipt_checks = receipt_checks + ${receipts ? 1 : 0}
@@ -204,7 +303,8 @@ export const mobilePushRepo = {
     return job ?? null;
   },
   async payload(job: PushJob): Promise<PushPayload | null> {
-    const [row] = await sql<PushPayload[]>`SELECT d.token_encrypted,d.locale,e.title,e.body,e.route,e.user_id,e.category,e.expires_at
+    const [row] = await sql<PushPayload[]>`SELECT d.token_encrypted,d.locale,e.title,e.body,e.route,e.user_id,e.category,e.expires_at,
+        CASE WHEN e.category = 'friend' THEN split_part(e.source_key, ':', 1) ELSE e.category END AS kind
       FROM mobile_push_jobs j JOIN mobile_push_events e ON e.id = j.event_id
       JOIN mobile_push_devices d ON d.id = j.device_id JOIN users u ON u.id = e.user_id
       JOIN mobile_push_preferences p ON p.user_id = e.user_id
@@ -213,7 +313,23 @@ export const mobilePushRepo = {
         AND NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_banned AND u.deleted_at IS NULL
         AND u.pending_deletion_at IS NULL AND (to_jsonb(u)->>'partner_slug') IS NULL AND u.role::text <> 'partner_staff'
         AND (e.category = 'test' OR (p.consent_epoch = e.consent_epoch AND
-          ((e.category = 'daily' AND p.daily_reminders_enabled) OR (e.category = 'new_games' AND p.new_games_enabled))))`;
+          CASE e.category
+            WHEN 'new_games' THEN p.new_games_enabled
+            -- Played, answered or taken back since it was queued: no longer worth a message.
+            WHEN 'daily' THEN p.daily_reminders_enabled
+              AND NOT EXISTS(SELECT 1 FROM reward_finishes f WHERE f.user_id = e.user_id AND f.kind = 'daily' AND f.created_at >= e.created_at - interval '1 minute')
+            WHEN 'streak' THEN p.streak_reminders_enabled
+              AND NOT EXISTS(SELECT 1 FROM streak_days s WHERE s.user_id = e.user_id AND s.local_day = e.local_day)
+            WHEN 'invite' THEN p.match_invites_enabled
+              AND EXISTS(SELECT 1 FROM lobby_challenge_invitations i JOIN lobbies l ON l.id = i.lobby_id
+                WHERE i.id = CASE WHEN e.category = 'invite' THEN e.source_key::uuid END AND i.to_user_id = e.user_id AND i.status = 'pending'
+                  AND l.status = 'waiting' AND l.host_user_id = i.from_user_id)
+            WHEN 'friend' THEN p.friend_requests_enabled AND CASE split_part(e.source_key, ':', 1)
+              WHEN 'request' THEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.receiver_user_id = e.user_id AND r.status = 'pending'
+                AND r.sender_user_id::text = split_part(e.source_key, ':', 2))
+              ELSE EXISTS(SELECT 1 FROM friendships f WHERE (f.user_low_id = e.user_id AND f.user_high_id::text = split_part(e.source_key, ':', 2))
+                OR (f.user_high_id = e.user_id AND f.user_low_id::text = split_part(e.source_key, ':', 2))) END
+            ELSE false END))`;
     return row ?? null;
   },
   async settle(job: PushJob, status: string, code: string | null = null, ticket: string | null = null, delaySeconds = 0) {

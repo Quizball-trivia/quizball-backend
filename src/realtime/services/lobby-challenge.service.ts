@@ -7,6 +7,7 @@ import { isPartnerOrStaff } from '../../modules/users/account-kind.js';
 import { isPersistentBot } from '../../modules/users/ai-classification.js';
 import { config } from '../../core/config.js';
 import { friendsRepo } from '../../modules/friends/friends.repo.js';
+import { mobilePushSocial } from '../../modules/notifications/mobile-push.social.js';
 import { acquireLock, releaseLock } from '../locks.js';
 import { clearKicked, markKicked, wasKicked } from '../lobby-kicks.js';
 import { logger } from '../../core/logger.js';
@@ -195,6 +196,11 @@ export async function challengeFriend(
       expiresAt: invite.expires_at,
       gameMode,
     });
+    if (!targetUser?.is_ai) {
+      void mobilePushSocial.gameInvite({
+        invitationId: invite.id, toUserId, fromUserId: userId, fromName: socket.data.user.nickname, expiresAt: invite.expires_at,
+      });
+    }
   }
 
   if (payload.existingLobbyId) {

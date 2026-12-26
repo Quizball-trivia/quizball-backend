@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { logger } from '../../core/logger.js';
+import { mobilePushSocial } from '../notifications/mobile-push.social.js';
 import { friendsRepo, type PendingAiFriendRequestRow } from './friends.repo.js';
 
 export const AI_FRIEND_RESPONDER_INTERVAL_MS = 10 * 60 * 1000;
@@ -110,6 +111,7 @@ export async function runAiFriendResponderTick(
       switch (acceptResult) {
         case 'accepted':
           result.accepted++;
+          void mobilePushSocial.friendAccepted(request.id);
           break;
         case 'not_found':
           result.alreadyHandled++;

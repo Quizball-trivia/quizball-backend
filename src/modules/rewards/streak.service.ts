@@ -605,6 +605,32 @@ function standaloneIssue(tx: Q, userId: string, finish: { source: string; ref: s
   };
 }
 
+/**
+ * Of these players, those whose streak still waits for `today` (a streak day): its length so far. Reads only: missed
+ * days the held freezes would cover count as kept, and nothing is settled here.
+ */
+export async function streaksWaiting(userIds: string[], today: string, minDays: number, q: Q = sql): Promise<Map<string, number>> {
+  if (userIds.length === 0 || !isRewardsEnabled() || !(await streakReady(q))) return new Map();
+  const rows = await db(q)<Array<{ user_id: string; length: number }>>`
+    WITH all_days AS (
+      SELECT user_id, local_day, true AS won FROM streak_days WHERE user_id = ANY(${userIds}::uuid[])
+      UNION ALL
+      SELECT user_id, local_day, false AS won FROM streak_cover_days WHERE user_id = ANY(${userIds}::uuid[])
+    ), d AS (
+      SELECT user_id, local_day, won, local_day - (ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY local_day))::int AS grp FROM all_days
+    ), runs AS (
+      SELECT user_id, (COUNT(*) FILTER (WHERE won))::int AS length, MAX(local_day) AS "end", MAX(local_day) FILTER (WHERE won) AS last_won
+      FROM d GROUP BY user_id, grp
+    ), latest AS (
+      SELECT DISTINCT ON (user_id) * FROM runs ORDER BY user_id, "end" DESC
+    )
+    SELECT l.user_id, l.length FROM latest l JOIN streak_profiles p ON p.user_id = l.user_id
+    WHERE l."end" < ${today}::date AND ${today}::date - l."end" - 1 <= p.freezes AND l.length >= ${minDays}
+      AND (p.lost_run_end IS NULL OR l.last_won > p.lost_run_end)
+      AND EXISTS (SELECT 1 FROM sky_shot_days WHERE day = ${today}::date)`;
+  return new Map(rows.map((row) => [row.user_id, row.length]));
+}
+
 /** Best and current streak for the cabinet ("On Fire"), from the streak days. */
 export async function streakBest(q: Q, userId: string): Promise<{ best: number; current: number; currentEnd: string | null } | null> {
   if (!(await streakReady(q))) return null;

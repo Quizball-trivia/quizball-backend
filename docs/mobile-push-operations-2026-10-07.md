@@ -28,7 +28,7 @@ The mobile client journals unacknowledged cleanup without retaining bearer crede
 
 ## Sending safeguards
 
-- Preferences default off. Daily reminders start at 19:00 in the chosen valid IANA timezone, configurable for all 24 hours.
+- Preferences default off. Daily reminders start at 19:00 in the phone's IANA timezone, configurable from 9:00 to 21:00 (an hour outside that, saved by an older app, counts as the nearest one).
 - The reminder catch-up window is less than two hours. Already-played daily challenges and a recently sent reminder email suppress duplicate reminder scheduling.
 - New-game campaign text must have all four translations and a whitelisted route. No automatic broadcast is triggered by deployment or game creation.
 - `PUSH_CAMPAIGN_MAX_DEVICES` defaults to 1,000 and permits 1–10,000. Above-cap audiences roll back entirely. Confirm actual capacity before raising the cap.
@@ -37,6 +37,21 @@ The mobile client journals unacknowledged cleanup without retaining bearer crede
 - Expo tickets are checked for receipts after approximately 15 minutes; checks stop within 23 hours of ticketing. An accepted receipt does not prove the player saw a notification.
 - Ambiguous network/process failures can duplicate delivery: this is bounded at-least-once dispatch, not exactly-once delivery. Tap event IDs are deduplicated client-side.
 - Jobs/events expire; event retention is 30 days and stale devices are removed after 90 days. Disabling delivery stops the worker but does not itself delete account preferences.
+
+## Streak, friend and invite messages (December 25)
+
+Migration `20261228160000_mobile_push_friends_and_streak.sql` adds the kinds `streak`, `friend` and `invite` and two preferences (`streak_reminders_enabled`, `friend_requests_enabled`, both off by default). Texts for all 12 languages are in `mobile-push.copy.ts`.
+
+- **One reminder per games day** (ends 07:00 Asia/Tbilisi): a unique index allows one of `daily` or `streak` per player. A streak of two days or more that still waits for today's Longshot replaces the daily reminder.
+- **Streak reminder time:** five hours before the games day ends; where that falls outside 9:00–21:00 local time, 20:00 the evening before.
+- **Friend messages:** one per person and kind, at most five in 24 hours, held back between 22:00 and 9:00 local time.
+- **Game invites:** sent at once, only between 8:00 and midnight local time, at most three an hour from one sender. They expire with the invite.
+- **Re-check before sending:** a streak already kept, a daily reminder after a game was played, an answered request, a friendship that ended and an invite that is no longer open are cancelled.
+- **No reminder between 22:00 and 8:00 local time**, also not a late one.
+- **Time zone:** follows the phone when that phone registers from another zone. A second phone does not change it.
+- **Changing a setting** cancels only the messages of kinds that are now off.
+- **Switches:** friend and invite messages depend on `PUSH_DELIVERY_ENABLED` alone; `PUSH_REMINDERS_ENABLED` covers `daily` and `streak`. Switch delivery on only after every server from before this change has stopped: an old one cancels the new kinds.
+- Friend and invite messages are fire-and-forget: a failure never reaches the friend request or the invite.
 
 ## Verification boundaries
 

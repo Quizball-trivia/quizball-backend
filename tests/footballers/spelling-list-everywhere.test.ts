@@ -49,7 +49,7 @@ describe('the spelling list reaches every typing game', () => {
 
   it('Darts wants as many letters of a listed spelling as of any other slip, unless it can only score', () => {
     const directory = people('player', [['orl', 'Tarin Orlenqvist', 80], ['nob', 'Uwe Nobertin', 25]]);
-    const boardOf = (...eids: string[]): Board => ({ directory, coverage: new Set(['orl', 'nob']), entries: entriesOf({ entries: eids.map((eid) => ({ eid, value: 20 })) }) });
+    const boardOf = (...eids: string[]): Board => ({ directory, coverage: new Set(['orl', 'nob']), entries: entriesOf({ entries: eids.map((eid) => ({ eid, value: 20 })) }), solo: true });
     listed([{ pid: 'orl', spellings: ['zuk', 'zukk'] }, { pid: 'nob', spellings: ['wixxi', 'wixxibo'] }]);
     const read = (text: string, board = boardOf('orl')) => readDart(board, new Set(), 501, text, null);
     expect(read('zuk')).toMatchObject({ free: true });

@@ -61,6 +61,8 @@ export interface Board {
   /** Footballers our source has complete numbers for: only they can be a miss. */
   coverage: ReadonlySet<string>;
   entries: Entries;
+  /** One player against the board. A room never says so: `knownInCategory` needs names that only this process may have loaded, and two servers must judge a dart alike. */
+  solo?: true;
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
@@ -363,7 +365,7 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
     && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= man.fame * DOMINANT_RATIO));
 }
 
-/** What would be a free "not known" read against the category, as every other list is: it can only score, never cost the dart. */
+/** What would be a free "not known" read against the category, as every other list is. */
 function knownInCategory(board: Board, text: string): string | null {
   const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
   return eid && !maybeAnother(board, text, eid) ? eid : null;
@@ -389,9 +391,12 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
     const meant = wholeSlip(board.directory, text);
     if (meant) identity = { kind: 'entity', eid: meant };
   }
-  if (identity.kind !== 'entity' && !byPick) {
+  if (identity.kind !== 'entity' && !byPick && board.solo) {
+    // It can only score: a number that would cost the dart leaves the text what it was, free and not known.
     const there = knownInCategory(board, text);
-    if (there) identity = { kind: 'entity', eid: there };
+    const value = there && board.coverage.has(there) && !used.has(there) ? board.entries.get(there) ?? null : null;
+    const scored = scoreDart(remaining, value, pro);
+    if (there && (scored.verdict === 'score' || scored.verdict === 'checkout')) return { free: false, eid: there, value, ...scored };
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
   let eid = identity.eid;

@@ -416,7 +416,7 @@ function spelledForms(list: NameList, names: FootballerNames, text: string): Map
 }
 
 /** A first name alone is enough for the man it makes everybody think of. */
-function knownByFirstName(names: FootballerNames | null, word: string, entry: NameEntry, among = false): boolean {
+function knownByFirstName(names: FootballerNames | null, word: string, entry: NameEntry): boolean {
   if (!names?.firstNamed || !names.player) return false;
   const meant = identity(names, word, entry);
   const fame = fameOf(names, meant);
@@ -426,10 +426,24 @@ function knownByFirstName(names: FootballerNames | null, word: string, entry: Na
   const rival = fameOf(names, [...called, ...holders, ...(names.surnamed?.(word) ?? [])].filter((pid) => !meant.has(pid)));
   // It is on file as a name of his.
   if (holders.some((pid) => meant.has(pid)) && fame >= NAME_RULES.household && rival * 2 <= fame) return true;
-  // Among the answers of a question the only one called so counts, unless somebody called so is better known.
-  if (among && [...holders, ...(names.spelled?.(word) ?? [])].some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && rival <= fame) return true;
   return called.some((pid) => meant.has(pid)) && !holders.some((pid) => !meant.has(pid) && fameOf(names, [pid]) >= NAME_RULES.wellKnown && normalizeAnswer(names.player!(pid)?.game ?? '') === word)
     && rival <= Math.min(fame / 2, NAME_RULES.household);
+}
+
+/**
+ * The one answer of a question that is called by this word: it is on file as a name of his, or in the spelling list, and
+ * nobody else, in the question or better known outside it, is called so. Two in the question are nobody, whoever is better known.
+ */
+function onlyOneCalled(list: NameList, names: FootballerNames | null, word: string, called: readonly number[]): number | null {
+  if (!names?.firstNamed || !names.player || list.entries.length < 2) return null;
+  const onFile = [...names.holders(word), ...(names.spelled?.(word) ?? [])];
+  const people = list.entries.map((entry) => identity(names, word, entry));
+  const so = people.flatMap((meant, i) => (called.includes(i) || onFile.some((pid) => meant.has(pid)) ? [i] : []));
+  if (so.length !== 1) return null;
+  const meant = people[so[0]];
+  const fame = fameOf(names, meant);
+  const others = [...onFile, ...names.firstNamed(word), ...(names.surnamed?.(word) ?? [])].filter((pid) => !meant.has(pid));
+  return onFile.some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && fameOf(names, others) <= fame ? so[0] : null;
 }
 
 /**
@@ -789,8 +803,10 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   if (middle.length > 0) return pick(middle, 'surname');
   if (single && people) {
     const called = index.first.get(typed);
-    const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i], list.entries.length > 1)) ?? [];
+    const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i])) ?? [];
     if (known.length === 1) return { kind: 'one', index: known[0], how: 'first_name' };
+    const only = called && known.length === 0 ? onlyOneCalled(list, names, typed, called) : null;
+    if (only !== null) return { kind: 'one', index: only, how: 'first_name' };
     // Another spelling of a one-word name, though it opens a longer one ("Marvinyo Gaspo" of "Marvinho").
     const alone = called?.filter((i) => list.entries[i].names.some((name) => !name.trim().includes(' ') && slipsFrom(key, normalizeAnswer(name))) && !anotherMan(names, text, list.entries[i], people, true)) ?? [];
     if (alone.length > 0 && !pending) return pick(alone, 'typo');

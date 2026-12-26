@@ -72,6 +72,11 @@ describe('who a text means when a surname alone is enough', () => {
     expect(men(['z', 'Rufo Zanderic', 30], ['o', 'Ivo Oskel', 60]).understood('Zndercc')).toEqual(['z']);
     expect(men(['z', 'Rufo Zanderic', 9], ['o', 'Ivo Oskel', 60]).understood('Zndercc')).toEqual([]);
     expect(men(['z', 'Rufo Zanderic', 30], ['y', 'Udo Zonderic', 40]).understood('Zndercc')).toEqual([]);
+    // Two men spelt the same are as near as each other, whoever is better known; typed right, both are still understood.
+    const two = men(['z', 'Rufo Zanderic', 30], ['y', 'Udo Zanderic', 30]);
+    expect(two.understood('Zndercc')).toEqual([]);
+    expect(two.understood('Zanderic')).toHaveLength(2);
+    expect(men(['z', 'Rufo Zanderic', 38], ['y', 'Udo Zanderic', 12]).understood('Zndercc')).toEqual([]);
   });
   it('keeps the exact holders and the typos resolve forgives', () => {
     expect(u.understood('NESTO')).toEqual(['p-nesto', 'p-nesto2']);

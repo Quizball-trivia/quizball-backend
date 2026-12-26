@@ -82,18 +82,19 @@ BEGIN
 END;
 $$;
 
--- The gate of an older server knows less than this one. So a goal goes into the game without a person only from a server
--- that names this gate, and with a clip that has its bytes in its name. A gate that asks for more gets the next number.
+-- An older server knows less than this one, also when a person puts a goal in: it compares no bytes, does not look which
+-- part of the clip is played, and does not show every note. So a goal goes into the game only from a server that names this
+-- gate, and with a clip that has its bytes in its name. A gate that asks for more gets the next number.
 CREATE FUNCTION harness.goal_gate_version() RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = harness, pg_temp AS $$ SELECT 2 $$;
 CREATE FUNCTION harness.goal_gate_only() RETURNS trigger LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
 BEGIN
   IF NEW.said ->> 'gate_version' IS DISTINCT FROM harness.goal_gate_version()::text OR NEW.clip !~ '^https://[a-z0-9]+\.supabase\.co/storage/v1/object/public/goal-clips/[a-z0-9_-]+-[0-9a-f]{64}\.mp4$' THEN
-    RAISE EXCEPTION 'goal gate: this server does not have the gate the database asks for' USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'goal gate: this server is older than the database and may not put a goal in the game; try again in half an hour' USING ERRCODE = 'P0001';
   END IF;
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER goal_gate_only BEFORE UPDATE OF state ON harness.goal_boards FOR EACH ROW WHEN (NEW.state = 'live' AND OLD.state <> 'live' AND NEW.decided_by = 'Goal gate') EXECUTE FUNCTION harness.goal_gate_only();
+CREATE TRIGGER goal_gate_only BEFORE UPDATE OF state ON harness.goal_boards FOR EACH ROW WHEN (NEW.state = 'live' AND OLD.state <> 'live') EXECUTE FUNCTION harness.goal_gate_only();
 
 -- Whoever writes or takes back a mark on a goal waits until a server that is putting that goal in the game is done, and
 -- the other way round (badMarks in harness.goal-boards.ts).

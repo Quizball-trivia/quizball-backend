@@ -96,6 +96,8 @@ describe('the clip of a goal that goes into the game', () => {
     await expect(clipStands(fixed)).rejects.toThrow('larger than any clip');
     expect(sent).toBeLessThan(14);
     expect(closed).toBe(true);
+    // As many bytes as the agents take (withClip in goal-board.ts there): what one side reads the other reads too.
+    for (const [over, says] of [[0, 'Another file lies at the address'], [1, 'larger than any clip']] as const) { store({ [fixed]: Buffer.alloc(83_886_080 + over) }); await expect(clipStands(fixed), says).rejects.toThrow(says); }
     store({ [fixed]: Buffer.alloc(0) });
     await expect(clipStands(fixed)).rejects.toThrow('an empty file');
   });

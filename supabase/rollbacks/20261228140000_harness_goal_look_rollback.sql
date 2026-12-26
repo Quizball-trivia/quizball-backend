@@ -7,9 +7,12 @@ SET LOCAL lock_timeout = '2s';
 UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'goals.auto';
 UPDATE harness.goal_boards SET said = said || jsonb_build_object('hand', true, 'set_aside', coalesce(decided_at::text, '')), updated_at = now()
  WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand';
--- The server before it knows a board only by the address its goal has.
+-- The server before it knows a board only by the address its goal has, and there may be another video by now. So a drawing
+-- that is still on its way keeps the address of its copy: that server then does not put it in the game (“another clip since
+-- it was drawn”), and draws it again when a person sends it back. What came to an end gets the old address, or it would be
+-- taken for a goal nobody has drawn.
 UPDATE harness.goal_boards b SET clip = g.mirrored_url FROM public.goal_choreographies g
- WHERE g.id = b.goal_id AND b.state <> 'live' AND b.said ->> 'from' = g.mirrored_url AND b.clip <> g.mirrored_url;
+ WHERE g.id = b.goal_id AND b.state IN ('refused', 'no_clip', 'dropped', 'undone') AND b.said ->> 'from' = g.mirrored_url AND b.clip <> g.mirrored_url;
 COMMIT;
 
 BEGIN;

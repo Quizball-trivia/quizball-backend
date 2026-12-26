@@ -239,6 +239,19 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     store.down = false; store.copied = [];
     await goalBoards.runDue(late());
     expect(store.copied).toEqual([]);
+    // Other words, a switch or a higher limit do not send it to an agent who cannot get it (fifth review, 1).
+    const { title } = await goalNow(id);
+    await s()`UPDATE goal_choreographies SET title = ${s().json({ ...title, en: 'Vexo Lunardi — Dust United vs Crater City, once more' })} WHERE id = ${id}`;
+    for (const more of [{}, { held: 'check' }, { spent: 3, stood: 'facts' }]) {
+      await s()`UPDATE harness.goal_boards SET said = said || ${s().json(more as never)} WHERE id = ${row}`;
+      expect(await through(), JSON.stringify(more)).toEqual([]);
+      expect(await line(id)).toMatchObject({ state: 'waiting', job_id: null });
+      expect((await cardOf(row))!.notes[0]).toContain('Could not copy the video, 4 times');
+    }
+    await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow('Send it back to be drawn again');
+    // Turning it down is the other way out.
+    await s()`UPDATE harness.goal_boards SET said = said - '{spent,stood,held}'::text[] WHERE id = ${row}`;
+    expect(await decide(row, { action: 'refuse' }, 'Moon editor')).toEqual({ state: 'refused' });
     await decide(row, { action: 'again', note: 'The video is back' }, 'Moon editor');
     expect(await through()).toEqual(['draw', 'check', 'facts']);
     expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
@@ -507,7 +520,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = said - '{person,silent,ended,twice,gate,read}'::text[], rounds = 0, job_id = NULL, answer = NULL, decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
     await through();
     await s()`UPDATE goal_choreographies SET status = 'published' WHERE id = ${id}`;
-    await s()`UPDATE harness.goal_boards SET state = 'live', before = '{"status": "draft"}', decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
+    await s()`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 2}', before = '{"status": "draft"}', decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
     expect(await goalBoards.tidy()).toBe(0);
     expect((await goalNow(id)).status).toBe('published');
     // A new mark still does.
@@ -664,13 +677,15 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         const { id: row } = await line(id);
         // What the server before this one writes (its putIn).
         const old = (by: string, more: J = {}) => s()`UPDATE harness.goal_boards SET state = 'live', said = said || ${s().json(more as never)}, before = '{}', decided_by = ${by}, decided_at = now(), updated_at = now() WHERE id = ${row}`;
-        await expect(old('Goal gate')).rejects.toThrow('does not have the gate the database asks for');
+        // By hand too: it compares no bytes and does not show every note (fifth review).
+        for (const by of ['Goal gate', 'Moon editor']) await expect(old(by), by).rejects.toThrow('this server is older than the database');
         for (const v of [1, '2 ', null]) await expect(old('Goal gate', { gate_version: v }), String(v)).rejects.toThrow('goal gate');
         expect((await line(id)).state).toBe('waiting');
         await s().begin(async (tx) => { await tx`UPDATE harness.goal_boards SET clip = ${LOOSE} WHERE id = ${row}`; await expect(tx.savepoint((sp) => sp`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 2}', decided_by = 'Goal gate' WHERE id = ${row}`)).rejects.toThrow('goal gate'); throw new Error('back'); }).catch((e: Error) => { if (e.message !== 'back') throw e; });
-        // A person’s yes is not the gate’s.
-        await old('Moon editor');
-        expect((await line(id)).state).toBe('live');
+        expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+        // The word for this server does not stay for the next one.
+        await undo(row); await decide(row, { action: 'again', note: 'The other foot' }, 'Moon editor');
+        expect((await line(id)).said).not.toHaveProperty('gate_version');
       });
 
       it('draws again what a person asked for there, also with the gate off', async () => {
@@ -1163,9 +1178,10 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     });
 
     it('leaves to a person what they took over while it was rolled back (review 8)', async () => {
-      const [ours, theirs] = [await add(), await add({ mirrored_url: RELEASED })];
-      for (const id of [ours, theirs]) await knows(id);
+      const [ours, theirs, loose, over] = [await add(), await add({ mirrored_url: RELEASED }), await add({ mirrored_url: LOOSE }), await add({ mirrored_url: LOOSE })];
+      for (const id of [ours, theirs, loose, over]) await knows(id);
       await set('goals.auto_per_day', 0); await through(measured);
+      await decide((await line(over)).id, { action: 'refuse' }, 'Moon editor');
       const sql = (dir: string, name: string) => readFileSync(new URL(`../../supabase/${dir}/${name}.sql`, import.meta.url), 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
       await s().begin(async (tx) => {
         await tx.unsafe(sql('rollbacks', '20261228140000_harness_goal_look_rollback'));
@@ -1175,8 +1191,9 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         const hand = await tx<J[]>`SELECT goal_id, said ? 'hand' AS hand, said ? 'set_aside' AS aside FROM harness.goal_boards`;
         expect(hand.find((h) => h.goal_id === ours)).toMatchObject({ hand: false, aside: false });
         expect(hand.find((h) => h.goal_id === theirs)).toMatchObject({ hand: true, aside: false });
-        const clips = await tx<J[]>`SELECT b.clip = g.mirrored_url AS same FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id`;
-        expect(clips.map((c) => c.same)).toEqual([true, true]);
+        // The older server puts in what has the address of its goal, and there may be another video by now: only what is over gets it back (fifth review, 2).
+        const clips = await tx<J[]>`SELECT g.id, b.clip = g.mirrored_url AS same FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id`;
+        expect(new Map(clips.map((c) => [c.id, c.same]))).toEqual(new Map([[ours, true], [theirs, false], [loose, false], [over, true]]));
         throw new Error('put it all back');
       }).catch((e: Error) => { if (e.message !== 'put it all back') throw e; });
     });

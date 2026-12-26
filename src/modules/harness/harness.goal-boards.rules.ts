@@ -24,7 +24,7 @@ export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-anal
 const MOST = { rounds: 3, lost: 3 };
 /** So often a drawing goes back to the one who drew it because others saw the clip differently. How many goals a day begin with it is in the database (harness.goal_calls_most). */
 export const REPAIRS = 3;
-/** Which gate this is. The database takes a goal from no other one (harness.goal_gate_version): an older server cannot let one in. */
+/** Which gate this is. The database takes a goal from no other one (harness.goal_gate_version), by itself or by hand: an older server cannot put one in. */
 export const GATE_VERSION = 2;
 /** Whose name stands beside a goal that no person put in. */
 export const GATE = 'Goal gate';

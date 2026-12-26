@@ -18,7 +18,8 @@ ALTER TABLE harness.refused_days
   -- Of the judged ones: read by one outside reader, by two. The rest was clear from our own football database.
   ADD COLUMN read_once  integer,
   ADD COLUMN read_twice integer;
-ALTER TABLE harness.refused_days ADD CONSTRAINT refused_days_readers CHECK (read_once >= 0 AND read_twice >= 0 AND read_once + read_twice <= judged) NOT VALID;
+-- (No more than were judged is checked by the server: one that does not know these two yet still changes `judged` alone.)
+ALTER TABLE harness.refused_days ADD CONSTRAINT refused_days_readers CHECK (least(read_once, read_twice) >= 0) NOT VALID;
 ALTER TABLE harness.refused_checks
   -- The random check over all games, each weighted by how many refusals it has: {days, read, wrong: {share, low, high}, open: {…}} in percent.
   ADD COLUMN sample        jsonb CHECK (jsonb_typeof(sample) = 'object'),

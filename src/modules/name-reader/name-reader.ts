@@ -1,6 +1,7 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
+import { aliasKey, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -43,6 +44,8 @@ export interface NameEntry {
   aliases?: readonly string[];
   /** The footballer, when the game knows him by the release's id. */
   pid?: string;
+  /** The clubs or national teams it is, by the release's ids. */
+  teams?: readonly string[];
 }
 
 export type Reading =
@@ -90,6 +93,8 @@ export interface NameList {
   known?: { names: FootballerNames; byScript: Map<string, Map<string, number[]>> };
   /** The listed men's names in the spelling list by length, per script, for slips. */
   spelled?: { names: FootballerNames; byScript: Map<string, Map<number, Form[]>> };
+  /** Of which teams it is a list, if of any, and per entry its names word by word. */
+  teams?: { asked: readonly TeamNames[]; kind: TeamNames | null; parts: string[][] };
 }
 
 /** Which letters a key has, as bits: a slip changes at most two, so most names are ruled out without comparing them. */
@@ -626,6 +631,55 @@ function readAnywhere(list: NameList, given: string, names: FootballerNames | nu
   }
   const far = farOff(list, typed, names);
   return far === null ? read : { kind: 'one', index: far, how: 'typo' };
+}
+
+/** Its names, and its aliases in a script none of them is in: those are the only names it has there. */
+const partsOf = (entry: NameEntry): string[] => {
+  const scripts = new Set(entry.names.map(scriptOf));
+  const names = [...entry.names, ...(entry.aliases ?? []).filter((alias) => !scripts.has(scriptOf(alias)))];
+  return [...new Set(names.map((name) => ` ${teamWords(name).join(' ')} `))];
+};
+
+/** The clubs or the national teams, when at least half of the entries are some. */
+function teamsOf(list: NameList, asked: readonly TeamNames[]): NonNullable<NameList['teams']> {
+  if (list.teams?.asked === asked) return list.teams;
+  const held = (entry: NameEntry, names: TeamNames): number => [...entry.names, ...(entry.aliases ?? [])].filter((name) => names.holds(name)).length;
+  const [best] = asked.map((names) => ({ names, known: list.entries.filter((entry) => held(entry, names) > 0).length })).sort((a, b) => b.known - a.known);
+  const kind = best && best.known * 2 >= list.entries.length ? best.names : null;
+  // A national team among clubs, or a club among them, is not what a word of its name makes anybody think of.
+  const stranger = (entry: NameEntry): boolean => asked.some((names) => names !== kind && held(entry, names) > held(entry, kind!));
+  return (list.teams = { asked, kind, parts: kind ? list.entries.map((entry) => (stranger(entry) ? [] : partsOf(entry))) : [] });
+}
+
+/**
+ * On a fixed list of clubs or national teams, a word (or some in a row) of the name of exactly one entry still open is
+ * enough: "Rovers" when one Rovers is left. Never a word any team may have ("Club"), nor one that is all of a team's own
+ * name, listed or not: "Vellmora" is not Real Vellmora when a FC Vellmora exists, nor what an answer already found or a
+ * better known team goes by. Ask it for a text `readName` places nowhere open. `all`: every team loaded, when `teams` are
+ * only those of the list's own release.
+ */
+export function readPartOfOne(list: NameList, given: string, open: (index: number) => boolean, teams: readonly TeamNames[], all = teams): number | null {
+  const words = teamWords(given);
+  // (A list of footballers can have as many surnames that are also clubs.)
+  if (!tellsTeam(words) || list.index?.people) return null;
+  const { kind, parts } = teamsOf(list, teams);
+  if (!kind) return null;
+  const part = ` ${words.join(' ')} `;
+  const holders = parts.flatMap((names, i) => (names.some((name) => name.includes(part)) ? [i] : []));
+  // What an answer already found goes by is that one again.
+  const whole = words.join('');
+  const asGiven = aliasKey(given);
+  if (list.entries.some((entry, i) => !open(i) && (parts[i]!.some((name) => name.replaceAll(' ', '') === whole)
+    || [...entry.names, ...(entry.aliases ?? [])].some((name) => { const key = aliasKey(name); return key === whole || key === asGiven; })))) return null;
+  const left = holders.filter(open);
+  if (left.length !== 1) return null;
+  // ("Vellmora del" is Vellmora del Norte, unfinished, not Vellmora.)
+  if (parts[left[0]!]!.includes(part) && PARTICLES.has(normalizeAnswer(given).split(' ').at(-1)!)) return null;
+  const entry = list.entries[left[0]!]!;
+  const teamsBy = (names: readonly string[]): string[] => names.flatMap((name) => all.flatMap((team) => team.of(name)));
+  // (An alias two teams go by says of neither that it is the entry, when another of its names does.)
+  const own = entry.teams ?? [teamsBy(entry.names), entry.aliases?.flatMap((name) => all.flatMap((team) => team.named(name))) ?? [], teamsBy(entry.aliases ?? [])].find((ids) => ids.length > 0) ?? [];
+  return meansAnother(all, given, new Set(own)) ? null : left[0]!;
 }
 
 /**

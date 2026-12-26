@@ -20,7 +20,7 @@ import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
 import { brokenStep } from './harness.try-again.js';
-import { cardOfSeat, seatOpen } from '../open-answers/open-answers.seat.js';
+import { cardOfSeat, seatNow, seatOpen } from '../open-answers/open-answers.seat.js';
 import {
   askActionSchema,
   EDITABLE_POLICIES,
@@ -98,6 +98,17 @@ function questionView(payload: unknown) {
 const issuesView = (v: unknown) =>
   (Array.isArray(v) ? v : []).map((i: any) => String(i?.problem ?? i?.message ?? i ?? '')).filter(Boolean).slice(0, 6);
 
+/** What the card of the checking subscription shows: today in all and per game, the week per day, and whether it has room. */
+function liveChecksOf(rows: Awaited<ReturnType<typeof harnessRepo.liveChecks>>) {
+  const total = (list: typeof rows) => ({ memory: list.reduce((n, r) => n + r.memory, 0), searches: list.reduce((n, r) => n + r.searches, 0) });
+  const today = rows.filter((r) => r.today);
+  return {
+    ...total(today), open: seatOpen(), ...seatNow(),
+    games: today.map(({ game, memory, searches }) => ({ game, memory, searches })),
+    days: [...new Set(rows.map((r) => r.day))].map((day) => ({ day, ...total(rows.filter((r) => r.day === day)) })),
+  };
+}
+
 export const harnessService = {
   async overview() {
     const cap = await harnessRepo.classicCap();
@@ -129,7 +140,7 @@ export const harnessService = {
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
-    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecksToday() : null]);
+    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null]);
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
@@ -300,7 +311,7 @@ export const harnessService = {
         running: num(a.running),
         runsToday: num(a.runs_today),
         /** Set on the subscription that also checks players' answers while they play. */
-        liveChecks: a.id === checkSeat && liveChecks ? { ...liveChecks, open: seatOpen() } : null,
+        liveChecks: a.id === checkSeat && liveChecks ? liveChecksOf(liveChecks) : null,
       })),
       /** The queue right now, so the page can say why agents are quiet. */
       queue: {

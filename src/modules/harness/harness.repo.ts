@@ -56,12 +56,14 @@ export const harnessRepo = {
         FROM harness.accounts a ORDER BY a.reserved_for_people, a.id`;
   },
 
-  /** Live answer checks of today (UTC, as they are counted), over all games. */
-  async liveChecksToday(): Promise<{ memory: number; searches: number }> {
-    const [row] = await sql<Array<{ memory: number; searches: number }>>`
-      SELECT coalesce(sum(used) FILTER (WHERE step = 'recall'), 0)::int AS memory, coalesce(sum(used) FILTER (WHERE step = 'search'), 0)::int AS searches
-        FROM open_answer_checks WHERE day = (now() AT TIME ZONE 'UTC')::date`;
-    return row;
+  /** Live answer checks of the last seven days (UTC, as they are counted), per day and game, newest day first. */
+  async liveChecks(): Promise<Array<{ day: string; today: boolean; game: string; memory: number; searches: number }>> {
+    return sql<Array<{ day: string; today: boolean; game: string; memory: number; searches: number }>>`
+      SELECT day::text AS day, day = (now() AT TIME ZONE 'UTC')::date AS today,
+             CASE WHEN game LIKE 'football_grid%' THEN 'Tic Tac Toe' WHEN game LIKE 'sky_shot%' THEN 'Sky Shot' ELSE 'Monday show and others' END AS game,
+             coalesce(sum(used) FILTER (WHERE step = 'recall'), 0)::int AS memory, coalesce(sum(used) FILTER (WHERE step = 'search'), 0)::int AS searches
+        FROM open_answer_checks WHERE day > (now() AT TIME ZONE 'UTC')::date - 7
+       GROUP BY 1, 2, 3 ORDER BY 1 DESC, 3`;
   },
 
   async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {

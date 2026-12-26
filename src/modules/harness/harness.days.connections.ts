@@ -11,8 +11,8 @@ import {
 } from './harness.days.facts.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
-// Connections days, made by HQ. A board is sixteen footballers in four groups: a club, a national team, a trophy,
-// a manager or a year of birth.
+// Connections days, made by HQ. A board is sixteen footballers in four groups: national teams, clubs, a trophy or a
+// manager. Years of birth stay in the rooms: nobody finds them.
 //
 // Each of the sixteen is looked at against all four links:
 //   yes    the answer set lists him and his career page agrees;
@@ -43,19 +43,26 @@ export interface Shown { day: string | null; board: string; group: string; link:
 export interface Person { p: Footballer; career: Career; name: string }
 
 const MIN_FAME = 25;
-interface Rests { player: number; sameLink: number }
-/** Days before a footballer comes back, and before he is under the same link again. The second pair is for a day the first leaves empty. */
-const RESTS: readonly Rests[] = [{ player: 14, sameLink: 240 }, { player: 10, sameLink: 120 }];
+/** `links`: how much of its own rest a link gets. */
+interface Rests { player: number; sameLink: number; links?: number }
+/** Days before a footballer comes back, and before he is under the same link again. The later ones are for a day the first leaves empty. */
+const RESTS: readonly Rests[] = [{ player: 14, sameLink: 240 }, { player: 10, sameLink: 120 }, { player: 7, sameLink: 60 }, { player: 5, sameLink: 45, links: 0.5 }];
 /** Days before a link comes back. */
-const LINK_REST_DAYS: Record<LinkKind, number> = { club: 7, nation: 7, trophy: 4, manager: 20, born: 7 };
-/** What a board is made of, and how often. A year of birth is something nobody knows by heart: seldom, and only beside three real links. */
+const LINK_REST_DAYS: Record<LinkKind, number> = { club: 7, nation: 5, trophy: 4, manager: 20, born: 7 };
+/**
+ * What a board is made of, and how often. Measured on 3,594 finished runs (26 October to 25 December 2026): a national team
+ * was found by 63 of 100, a club by 27, a trophy by 18, a year of birth by 11, and four groups by 10. No board had a manager.
+ */
 const MIXES: ReadonlyArray<readonly [number, readonly LinkKind[]]> = [
-  [4, ['club', 'nation', 'trophy', 'manager']], [4, ['club', 'club', 'trophy', 'manager']], [3, ['club', 'club', 'nation', 'trophy']], [3, ['club', 'club', 'nation', 'manager']], [1, ['club', 'nation', 'trophy', 'born']],
+  [6, ['nation', 'nation', 'club', 'club']], [2, ['nation', 'nation', 'club', 'trophy']], [2, ['nation', 'club', 'club', 'trophy']], [1, ['nation', 'club', 'club', 'manager']],
 ];
 const TRIES = 60;
-const TRAPS = [0, 1, 1, 2, 2, 3] as const;
+const TRAPS = [0, 0, 1, 1, 1, 2] as const;
 /** How much sooner a famous footballer is drawn than a lesser one. */
-const FAME_PULL = 1.3;
+const FAME_PULL = 2;
+/** From this fame up most fans know a footballer, and so many of a group have to be. */
+const WELL_KNOWN = 40;
+const KNOWN_OF_FOUR = 3;
 
 const MANAGER_LINES: Record<Lang, (x: string) => string> = {
   en: (x) => `Played under ${x}`, es: (x) => `Entrenados por ${x}`, ka: (x) => `მათი მწვრთნელი: ${x}`, tr: (x) => `Teknik direktörleri: ${x}`, ru: (x) => `Их тренер: ${x}`, pt: (x) => `Treinados por ${x}`,
@@ -177,7 +184,7 @@ async function seatAll(links: readonly Link[], people: readonly Person[], cellOf
     }
     if (seats.length !== 16 || !standsAnyMove(seats)) continue;
     // Four names nobody knows are a guess, not a group.
-    if ([0, 1, 2, 3].some((g) => seats.filter((s) => s.group === g && s.person.p.fame >= 40).length < 2)) continue;
+    if ([0, 1, 2, 3].some((g) => seats.filter((s) => s.group === g && s.person.p.fame >= WELL_KNOWN).length < KNOWN_OF_FOUR)) continue;
     if (countPartitions(seats.map((s) => s.person.p.id), ['0', '1', '2', '3'], Object.fromEntries(seats.map((s) => [s.person.p.id, s.fits.map(String)]))) === 1) return seats;
   }
   return null;
@@ -223,9 +230,10 @@ async function boardWith(rests: Rests, day: string, links: readonly Link[], peop
   const rested = (key: string, days: number) => (nearest.get(key) ?? Infinity) >= days;
   const free = people.filter((x) => whos(x).every((w) => rested(w, rests.player)));
   const excluded = (x: Person, link: Link) => whos(x).some((w) => inRooms.has(`${w}|${link.key}`) || !rested(`${w}|${link.key}`, rests.sameLink));
-  const open = links.filter((l) => rested(l.key, LINK_REST_DAYS[l.kind]));
-  // A link that has rested long comes before one just off its rest, a famous one before a small one.
-  const chance = (l: Link) => l.known * Math.min(60, nearest.get(l.key) ?? 60);
+  const open = links.filter((l) => rested(l.key, LINK_REST_DAYS[l.kind] * (rests.links ?? 1)));
+  // A link that has rested long comes before one just off its rest, a famous one well before a small one: how known a club
+  // is says most about whether it is found (correlation 0.58).
+  const chance = (l: Link) => l.known ** 3 * Math.min(60, nearest.get(l.key) ?? 60);
   const oneOf = <T>(from: readonly T[], weight: (x: T) => number): T | undefined => {
     let left = random() * from.reduce((s, x) => s + weight(x), 0);
     return from.find((x) => (left -= weight(x)) <= 0) ?? from.at(-1);
@@ -265,7 +273,7 @@ function asBoard(day: string, four: readonly Link[], seats: readonly Seat[], lin
   });
   const parsed = dayBoardSchema.safeParse({ board: {
     id, difficulty: 'medium',
-    tiles: shuffled(seats.map((s) => s.person)).map((x) => ({ id: tileOf(x), player: x.p.id, name: { en: x.career.name!.en, ka: x.career.name!.ka, ru: x.career.name!.ru, ar: x.career.name!.ar }, portrait: portraitUrl(x.p.id) })),
+    tiles: shuffled(seats.map((s) => s.person)).map((x) => ({ id: tileOf(x), player: x.p.id, name: { en: x.career.name!.en, ka: x.career.name!.ka, ru: x.career.name!.ru, ar: x.career.name!.ar, el: x.career.name!.el }, portrait: portraitUrl(x.p.id) })),
     groups,
   } });
   return parsed.success ? parsed.data : null;
@@ -306,6 +314,7 @@ export function linksOf(texts: ReadonlyArray<{ key: string; text: unknown }>, li
 export const storedTexts = (tx: Db): Promise<Array<{ key: string; text: unknown }>> => tx<Array<{ key: string; text: unknown }>>`
     SELECT g->>'key' AS key, g->'link' AS text FROM (
       SELECT jsonb_array_elements(board->'board'->'groups') AS g FROM conexiones_days
+      UNION ALL SELECT jsonb_array_elements(content->'board'->'groups') FROM harness.replaced_days WHERE game = 'conexiones'
       UNION ALL SELECT jsonb_array_elements(payload->'groups') FROM room_pool WHERE game = 'conexiones') AS stored
      GROUP BY 1, 2 ORDER BY 1, count(*) DESC, g->'link'->>'en', (g->'link')::text`;
 
@@ -316,7 +325,8 @@ const READ_MORE = 60;
 export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const ledger = await tx<Array<{ side: string; day: string | null; board: string; group: string; link: string; pid: string; name: string }>>`
     SELECT side, day::text AS day, board_id AS board, group_id AS group, link_key AS link, player_id AS pid, player_name AS name FROM conexiones_ledger`;
-  const shown: Shown[] = ledger.filter((r) => r.side === 'daily');
+  // What a day holds now does not stand in its own way when it is made again.
+  const shown: Shown[] = ledger.filter((r) => r.side === 'daily' && !days.includes(r.day!));
   const rooms: Shown[] = ledger.filter((r) => r.side === 'room');
   const texts = await storedTexts(tx);
   const version = await answerSet(tx);
@@ -324,13 +334,15 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
   const lists = await clues(tx, version, ['club', 'country', 'trophy_award', 'manager'], everyone);
   const managers = await managerSpells(tx, lists.filter((c) => c.family === 'manager').map((c) => c.ref));
   const links = linksOf(texts, lists, managers, new Map(everyone.map((p) => [p.id, p.fame])));
+  // A day between full ones finds many of the famous resting, so it needs more to choose from.
+  const beside = new Set(shown.flatMap((r) => (r.day && days.some((d) => Math.abs(daysApart(r.day!, d)) < RESTS[0]!.player) ? [r.day] : []))).size;
   const random = seeded(seedOf());
-  const some = everyone.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1)).map((x) => x.p);
+  const some = everyone.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1 + beside)).map((x) => x.p);
   const careerOf = withoutNamesakes(await careers(tx, version, some.map((p) => p.id)), everyone, lists);
   const people = some.flatMap((p): Person[] => {
     const career = careerOf.get(p.id);
     const name = career?.name;
-    return career && name && career.portrait && [name.en, name.ka, name.ru, name.ar].every((n) => n.length <= CX_LIMITS.name) ? [{ p, career, name: foldName(name.en) }] : [];
+    return career && name && career.portrait && [name.en, name.ka, name.ru, name.ar, name.el].every((n) => n.length <= CX_LIMITS.name) ? [{ p, career, name: foldName(name.en) }] : [];
   });
   const out: MadeDay[] = [];
   const never = new Set([...avoid].flatMap((key) => key.split('\n')));

@@ -100,14 +100,16 @@ export const shortsService = {
     return { ...view, maker: { ...view.maker, on: on && view.maker.on !== false }, asks: asks.map(({ target, ...a }) => ({ ...a, about: titles.get(target) ?? null })) };
   },
 
-  /** Leaves it for the maker and waits a moment, so that a person sees at once what it said. waiting: it does it later. */
-  async ask(path: string[], body: object, by: { id: string | null; name: string }, wait = WAIT_MS): Promise<{ waiting: boolean }> {
+  /** Leaves it for the maker and waits a moment, so that a person sees at once what it said. waiting: it does it later.
+   * gone: the person closed the page, so nothing counts as told and a refusal is shown when they are back. */
+  async ask(path: string[], body: object, by: { id: string | null; name: string }, wait = WAIT_MS, gone = () => false): Promise<{ waiting: boolean }> {
     const { seen_at } = await times();
     const [row] = await sql<[{ id: string }]>`
       INSERT INTO harness.shorts_asks (path, body, by_user, by_name) VALUES (${path}, ${sql.json(body as never)}, ${by.id}, ${by.name}) RETURNING id`;
     if (!seen_at || Date.now() - seen_at.getTime() > OFF_MS) return { waiting: true };
     for (const until = Date.now() + wait; Date.now() < until; ) {
       await new Promise((r) => setTimeout(r, 700));
+      if (gone()) break;
       // It is saved. A database that is busy now must not make the person ask twice.
       const [a] = await sql<Array<{ state: string; message: string | null }>>`
         UPDATE harness.shorts_asks SET told = true WHERE id = ${row.id} AND state <> 'waiting' RETURNING state, message`.catch((err: unknown) => {

@@ -98,6 +98,20 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(boss, own, man({}, { managed: ['2011-2012 Tarn'] }))).toBe(true);
     });
 
+    it('two loans one after the other are a time away too; a loan from a club takes nothing from the national team', () => {
+      const own = man({ said: ['He played beside Quill.', 'Vesper liked him.'] }, { clubs: ['2010-2014 Lumen', '2011-2012 Tarn (loan)', '2012-2013 Quarn (loan)'], 'national teams': ['2008-2014 Vesperia'] });
+      expect(proves(mate, own, man({}, { clubs: ['2011-2013 Lumen'] }))).toBe(false);
+      expect(proves(mate, own, man({}, { clubs: ['2011-2014 Lumen'] }))).toBe(true);
+      expect(proves(boss, own, man({}, { managed: ['2011-2012 Vesperia'] }))).toBe(true);
+    });
+
+    it('a season written with a slash or spaces is one season', () => {
+      const twice = clue('wildcard', '2+ Champions League titles', 'wildcard:champions-league-2plus');
+      const seasons = ['1997–98', '1998–99'].map((season) => `Lumen | ${season} | First League | League 30 | Europe 9 | Total 39`);
+      for (const season of ['1998/1999', '1998/99', '1998 – 1999', '1998—1999']) expect(proves(twice, man({ seasons, honours: `Champions League: ${season}` }))).toBe(false);
+      expect(proves(twice, man({ seasons, honours: 'Champions League: 1997/98, 1998/99' }))).toBe(true);
+    });
+
     it('a treble needs all three titles in one season', () => {
       const treble = clue('wildcard', 'Treble winner', 'wildcard:treble-winner');
       const all = (season: string) => `Lumen | ${season} | Serie A | League 30 | National cup 4 | Europe 9 | Total 43`;

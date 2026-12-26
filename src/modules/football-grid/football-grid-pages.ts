@@ -138,9 +138,11 @@ function seasonUnder(own: SheetEvidence['player'], record: readonly string[] | u
   });
 }
 
-/** On loan elsewhere for all of these years. */
-const awayFor = (all: readonly Spell[], spell: Spell, from: number, to: number): boolean =>
-  all.some((other) => other !== spell && other.loan && other.from <= from && other.to >= to);
+/** On loan elsewhere for all of these years, at one club or at several one after another. */
+function awayFor(all: readonly Spell[], spell: Spell, from: number, to: number): boolean {
+  const lent = (start: number, end: number) => all.some((other) => other !== spell && other.loan && other.from <= start && other.to >= end);
+  return from === to ? lent(from, to) : Array.from({ length: to - from }, (_, i) => from + i).every((year) => lent(year, year + 1));
+}
 /** Both at one team in years that overlap (`touching`: or meet), by the spells on their pages. */
 const together = (mine: readonly Spell[], his: readonly Spell[], touching: boolean): boolean => mine.some((a) => his.some((b) => {
   const [from, to] = [Math.max(a.from, b.from), Math.min(a.to, b.to)];
@@ -171,7 +173,7 @@ function seasonsWon({ honours, seasons }: PageEvidence, names: readonly string[]
   // The line is the title and a year: not "Lumen Cup runner-up", "Lumen Cup Winners' Cup", "Vesperian Lumen Cup" or, without brackets, "Lumen Cup 2".
   const won = new RegExp(`^(?:uefa )?(?:${names.join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
   const years = (honours ?? '').split('\n').filter((line) => won.test(fold(line.replace(/\(x?\d{1,2}x?\)/g, ' '))))
-    .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?:[–−-](\d{4}|\d{2}))?\b/g)].flatMap(([, start, end]) => {
+    .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?: ?[–—−/-] ?(\d{4}|\d{2}))?\b/g)].flatMap(([, start, end]) => {
       const to = endOf(start!, end);
       return to === null ? [] : [[Number(start), end ? to : null] as const];
     }));
@@ -229,7 +231,7 @@ export function pagesCanProve(clue: PageClue, i: 0 | 1, playerName: string, evid
   const named = sentencesWith(own.said, ...clueWords(clue)).length > 0;
   if (clue.family === 'manager') {
     return seasonUnder(player, him.evidence?.record)
-      || (named && together([...spells(player.sheet.clubs), ...spells(player.sheet['national teams'])], spells(him.sheet.managed), true));
+      || (named && [player.sheet.clubs, player.sheet['national teams']].some((teams) => together(spells(teams), spells(him.sheet.managed), true)));
   }
   return sharedSeason(player, him)
     || ((named || sentencesWith(him.evidence?.said, [surname(playerName)], 1).length > 0) && together(spells(player.sheet.clubs), spells(him.sheet.clubs), false));

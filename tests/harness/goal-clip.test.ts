@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 import { config } from '../../src/core/config.js';
 import { hostedGoalVideoUrl } from '../../src/modules/guess-the-goal/guess-the-goal.video.js';
-import { copyClip, shortAddress } from '../../src/modules/harness/harness.goal-clip.js';
+import { copyClip, playableClip, shortAddress } from '../../src/modules/harness/harness.goal-clip.js';
 
 const FILE = Buffer.from('moon pictures');
 const name = createHash('sha256').update(FILE).digest('hex');
@@ -61,6 +61,33 @@ describe('the clip of a goal that goes into the game', () => {
     await expect(copyClip('moon-goal', long)).rejects.toThrow('The copy of the clip is not the same');
     store({});
     await expect(copyClip('moon-goal', long)).rejects.toThrow('The clip could not be read');
+  });
+
+  it('is read again when it lies where the game plays it already, and must be the file that was judged (review 7, finding 3)', async () => {
+    const hosted = `${open}/moon.mp4`;
+    const { files, calls } = store({ [hosted]: FILE });
+    expect(await playableClip('moon-goal', hosted, name)).toBe(hosted);
+    expect(await playableClip('moon-goal', hosted, null)).toBe(hosted);
+    expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+    files[hosted] = Buffer.from('other pictures');
+    await expect(playableClip('moon-goal', hosted, name)).rejects.toThrow('Another file lies at the address');
+    delete files[hosted];
+    for (const file of [name, null]) await expect(playableClip('moon-goal', hosted, file)).rejects.toThrow('The clip could not be read');
+    await expect(playableClip('moon-goal', 'https://moon.example/a.mp4', null)).rejects.toThrow('does not lie where the game plays clips');
+    store({ [long]: FILE });
+    expect(await playableClip('moon-goal', long, name)).toBe(short);
+  });
+
+  it('stops reading a file that is too large, whatever length the store names, and takes no empty one (review 7, finding 14)', async () => {
+    const hosted = `${open}/moon.mp4`;
+    const part = new Uint8Array(8 * 1024 * 1024);
+    let sent = 0; let closed = false;
+    vi.stubGlobal('fetch', async () => new Response(new ReadableStream({ pull(c) { sent += 1; if (sent > 40) c.close(); else c.enqueue(part); }, cancel() { closed = true; } }), { headers: { 'content-length': '9' } }));
+    await expect(playableClip('moon-goal', hosted, null)).rejects.toThrow('larger than any clip');
+    expect(sent).toBeLessThan(14);
+    expect(closed).toBe(true);
+    store({ [hosted]: Buffer.alloc(0) });
+    await expect(playableClip('moon-goal', hosted, null)).rejects.toThrow('an empty file');
   });
 
   it('is not copied into another project’s store', async () => {

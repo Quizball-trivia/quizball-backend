@@ -16,10 +16,32 @@ export function shortAddress(slug: string, clip: string | null): string | null {
   return name ? hostedGoalVideoUrl(clip!.replace(RELEASED, () => `/goal-clips/${slug}-${name.slice(0, 12)}.mp4`)) : null;
 }
 
+/** Pure: the sha256 that stands in the address of a released clip. */
+export const bytesNamed = (clip: string | null): string | null => RELEASED.exec(clip ?? '')?.[1] ?? null;
+
 async function fileAt(url: string): Promise<Buffer> {
+  const unread = (why: unknown) => new ExternalServiceError(`The clip could not be read (${String(why)}). Nothing was changed; try again.`);
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000), redirect: 'error' }).catch(() => null);
-  if (!res?.ok || Number(res.headers.get('content-length')) > MOST_BYTES) throw new ExternalServiceError(`The clip could not be read (${res?.status ?? 'no connection'}). Nothing was changed; try again.`);
-  return Buffer.from(await res.arrayBuffer());
+  if (!res?.ok || !res.body) throw unread(res?.status ?? 'no connection');
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  // The length a store names may be missing or wrong, so it is counted. Leaving the loop closes the connection.
+  for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += part.length;
+    if (size > MOST_BYTES) throw unread('larger than any clip of ours');
+    parts.push(part);
+  }
+  if (!size) throw unread('an empty file');
+  return Buffer.concat(parts);
+}
+
+/** Where the game plays the clip of a goal that goes in, after its bytes were read there once more. `file`: the sha256 those had who judged it, when it is known. */
+export async function playableClip(slug: string, clip: string, file: string | null): Promise<string> {
+  if (shortAddress(slug, clip)) return copyClip(slug, clip);
+  if (!hostedGoalVideoUrl(clip)) throw new ExternalServiceError('The clip does not lie where the game plays clips.');
+  const now = sha(await fileAt(clip));
+  if (file && now !== file) throw new ExternalServiceError('Another file lies at the address of the clip than the one that was looked at. It has to be drawn again.');
+  return clip;
 }
 
 /** The clip under the address the game plays. Copying it twice does no harm: a file that is there is never replaced. */

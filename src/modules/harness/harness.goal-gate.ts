@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cut, isNamed, languageFaults, notTheGoal, playedIn, sidesOf, simple, yearsIn, type Named } from './harness.goal-texts.js';
+import { cut, isNamed, languageFaults, notTheGoal, playedIn, scoresIn, sidesOf, simple, yearsIn, type Named } from './harness.goal-texts.js';
 
 // What stands in for a person's look at a drawn goal. A reader of another make than the one who drew it gets the pictures
 // of the clip, not the board and not the goal's name, and says what he sees; what our football database knows of the goal
@@ -29,8 +29,8 @@ export const readSchema = z.object({
   men: z.record(z.string().regex(LETTER), z.number().int().min(1).max(99).nullable()), goal_s: z.number().finite(), finish: z.object({ side: z.enum(['left', 'middle', 'right']) }),
   clock: z.string().regex(CLOCK).nullable(), clock_s: z.number().finite().nullable(), score_before: z.string().regex(SCORE).nullable(), score_after: z.string().regex(SCORE).nullable(), caption: z.string().trim().min(1).nullable(),
   /** The numbers of men of the scoring side who are not on the ball; and the two sides, when the screen writes them. */
-  off_ball: z.array(z.number().int().min(1).max(99)).max(22).default([]),
-  sides: z.object({ scoring: z.string().min(1).nullable(), other: z.string().min(1).nullable(), by: z.enum(['score', 'stadium']).nullable() }).nullable().default(null),
+  off_ball: z.array(z.number().int().min(1).max(99)).max(22),
+  sides: z.object({ scoring: z.string().min(1).nullable(), other: z.string().min(1).nullable(), by: z.enum(['score', 'stadium']).nullable() }).nullable(),
 }).refine((r) => r.ball.every((e) => OPPONENT.test(e.man) || e.man in r.men) && Object.keys(r.men).every((m) => r.ball.some((e) => e.man === m)), { message: 'other men than those on the ball', path: ['men'] })
   .refine((r) => !Object.values(r.men).some((n) => n !== null && r.off_ball.includes(n)), { message: 'one number on two men', path: ['off_ball'] })
   .refine((r) => (r.clock === null) === (r.clock_s === null), { message: 'a clock without its second', path: ['clock_s'] })
@@ -198,6 +198,14 @@ function captionSays(r: BlindRead, scorer: Named): 'all' | 'surname' | 'another'
   return his.some(surname) ? 'surname' : 'another';
 }
 
+/** Pure: the two sides as the reader read them. `wrong`: one he names that is not ours; `named`: how many are, by a stored name. Letters that may stand for the right one (“DUS”) are neither. */
+function sidesSeen(r: BlindRead, f: GoalFacts): { wrong: string[]; named: number } {
+  const [ours, theirs] = f.side === 'home' ? [f.names.home, f.names.away] : [f.names.away, f.names.home];
+  const seen = ([[r.sides?.scoring, ours, 'scores'], [r.sides?.other, theirs, 'plays against him']] as const).filter((s) => s[0]);
+  const named = seen.filter(([name, who]) => isNamed(name!, who, 'en'));
+  const short = (name: string, who: Named) => { const letters = plain(name); return /^[a-z]{2,4}$/.test(letters) && (who.latin ?? []).some((n) => new RegExp(`^${[...letters].join('.*')}`).test(plain(n))); };
+  return { named: named.length, wrong: seen.filter((s) => !named.includes(s) && !short(s[0]!, s[1])).map(([name, , does]) => `The clip shows that ${name} ${does}; our football database says it was ${f.home} against ${f.away}, and ${f.side === 'home' ? f.home : f.away} scored`) };
+}
 /** Channels of those who own or show the matches, and the side whose own channel it is. A handle belongs to one owner; anybody can take the name shown beside it. */
 const OFFICIAL = new Map<string, string | null>([['@fifa', null], ['@thefacup', null], ['@seriea', null], ['@cbssportsgolazo', null], ['@beinsportsusa', null], ['@england', 'England'], ['@arsenal', 'Arsenal'], ['@realmadrid', 'Real Madrid'], ['@mancity', 'Manchester City'], ['@liverpoolfc', 'Liverpool'], ['@stokecity', 'Stoke City']]);
 /** Words of a video that shows more than one goal, or not this one alone. */
@@ -245,6 +253,11 @@ export function answerFaults(goal: GoalSeen, facts: GoalFacts): string[] {
     if (not.includes('match')) out.push(`The ${what} is “${texts.en}”; our football database says it was ${facts.home} against ${facts.away}`);
     if (not.includes('year')) out.push(`The ${what} is “${texts.en}”; our football database says it was in ${year}`);
   }
+  // The pages were asked about the title and the match; our database knows the score with this goal, not the one at the end.
+  const checked = new Set(wordsOf(`${title.success ? title.data.en : ''} ${goal.match_label}`));
+  const more = wordsOf(right[0]!.text.en).filter((w) => !checked.has(w));
+  if (more.length) out.push(`The answer that counts as right also says “${more.join(' ')}”, and nobody checked that`);
+  for (const line of new Set([right[0]!.text.en, title.success ? title.data.en : ''])) if (scoresIn(line).length) out.push(`“${line}” names a score, and nobody can check that`);
   for (const o of read.data) {
     const { name, match } = cut(o.text.en);
     const years = yearsIn(match);
@@ -301,7 +314,12 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
   if (him) proof.push('his name is on the screen');
   const video = videoSays(goal, r, facts);
   if (video) proof.push(video);
+  const sides = sidesSeen(r, facts);
+  wrong.push(...sides.wrong);
+  if (sides.named === 2) proof.push(`the clip names ${r.sides!.scoring} and ${r.sides!.other}`);
   if (!him && !video && !(number !== null && number === facts.shirt)) wrong.push('Nothing on the screen shows that it is he who scores (his number, or his name with the clock or the score)');
+  // He wore his number in every match: that he scores does not say in which one. A score alone is the same in many.
+  else if (!video && clock !== true && sides.named < 2 && !(score === true && sides.named === 1)) wrong.push('Nothing on the screen shows which match it is (the clock, or both sides by their names)');
   return { wrong, proof };
 }
 
@@ -329,7 +347,7 @@ export function samePlay(board: unknown, game: unknown): boolean {
 
 /** `look`: what a new drawing could put right; empty when it could not, or when there is nothing. `leave`: lines under the goal that nobody can vouch for, so they do not go in with it. */
 export interface GateWord {
-  ok: boolean; reasons: string[]; look: string[]; proof: string[]; leave?: Array<{ about: 'bonus'; why: string }>;
+  ok: boolean; reasons: string[]; look: string[]; proof: string[]; leave?: Array<{ about: 'fun_fact' | 'bonus'; why: string }>;
   /** The second reader could follow the move, and saw what was drawn. */
   same?: boolean;
   /** Nobody has been asked for the second look at the finished animation yet. */

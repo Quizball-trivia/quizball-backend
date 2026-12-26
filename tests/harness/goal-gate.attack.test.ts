@@ -24,7 +24,8 @@ const whole = (g: J, board: J, game: J, read: J, facts: J[]): Whole => bound({
   goal: goal(g) as J, board, game, facts,
   said: { draw: { model: 'claude-x', close: 8 }, check: { pass: true, model: 'claude-x', close: 9 }, leave: [], doubt: '', sources: ['https://records.moonleague.org/2041'], read: { ...read, model: 'gpt-x' }, look: { ...LOOK, model: 'gpt-x' } },
 });
-const first = { ...KNOWN, minute: 12, nth: 1, of: 2, all: 2 };
+// The names of the others are read from the goal that is asked.
+const first = { ...KNOWN, others: undefined, minute: 12, nth: 1, of: 2, all: 2 };
 const names = { scorer: { latin: ['Oro Crater'] }, home: { latin: ['Dust United'] }, away: { latin: ['Tide Rovers'] } };
 /** The second of his two goals in the match; and a whole other goal, by the man of a wrong answer. */
 const GOOD = () => copy(whole({ goal_ordinal: 2, title: all(LINES[0]!), options: answers(LINES) }, MEASURED, DRAWN, { ...READ, caption: 'Vexo Lunardi', score_before: '1-1', score_after: '2-1', men: { A: 6, B: 41 } }, [first, { ...KNOWN, nth: 2, of: 2, all: 2, score: [2, 1] }]));
@@ -44,8 +45,8 @@ const OTHER = () => copy(whole(
   { id: '7a7a7a7a-7777-4777-8777-7777777a7b02', slug: 'crater-moon-cup-2039', difficulty: 'hard', goal_ordinal: 1, title: all(LINES[1]!), options: answers([LINES[1]!, LINES[0]!, LINES[3]!, LINES[2]!]), scorer: 'Oro Crater', match_label: 'Dust United vs Tide Rovers, Moon Cup', year: 2039, mirrored_url: clipAt('tide'), clip_start_s: 6, clip_end_s: 20,
     fun_fact: all('It rained dust.'), bonus: { question: all('How many goals did he score that year?'), options: ['12', '63', '9', '7'].map((t, i) => ({ id: `c${i}`, text: all(t), is_correct: i === 0 })) } },
   { ...MEASURED, build_start_s: 7, goal_s: 10, orientation: { attack_on_screen: 'left' }, players: men, steps: moved(MEASURED.steps, 14) }, { ...DRAWN, players: men, steps: moved(MEASURED.steps, 14, 1.9), start: 7, goal: 10, pace: 1.9 },
-  { ...READ, attack_on_screen: 'left', goal_s: 10, finish: { with: 'head', side: 'left' }, ball: [{ s: 7.1, do: 'pass', man: 'B', from: [49, 69], to: [17, 79] }, { s: 8.3, do: 'carry', man: 'A', from: [17, 79], to: [20, 91] }, { s: 9.5, do: 'shot', man: 'A', from: [20, 91], to: [31.5, 105] }], men: { A: 9, B: 7 }, clock: '11:40', clock_s: 7, score_before: '0-2', score_after: '1-2', caption: 'Oro Crater' },
-  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records' }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records' }]));
+  { ...READ, attack_on_screen: 'left', goal_s: 10, finish: { with: 'head', side: 'left' }, ball: [{ s: 7.1, do: 'pass', man: 'B', from: [49, 69], to: [17, 79] }, { s: 8.3, do: 'carry', man: 'A', from: [17, 79], to: [20, 91] }, { s: 9.5, do: 'shot', man: 'A', from: [20, 91], to: [31.5, 105] }], men: { A: 9, B: 7 }, clock: '11:40', clock_s: 7, score_before: '0-2', score_after: '1-2', caption: 'Oro Crater', sides: { scoring: 'Dust United', other: 'Tide Rovers', by: 'stadium' } },
+  [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records', others: Object.fromEntries(['Vexo Lunardi', 'Crater City', 'Milo Vantor'].map((n) => [n, { latin: [n] }])) }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records' }]));
 
 /** What the gate says, and then the game itself, which has the last word on what goes in (putIn). */
 function letsIn(w: Whole): 'no' | 'yes' | 'with the extra question' {
@@ -77,7 +78,7 @@ function changes(good: Whole, other: Whole): Change[] {
     const from = [get(other, path)];
     // The same field of the next one in the list: the next answer, man, step or goal.
     path.forEach((k, i) => { if (typeof k === 'number') for (const by of [1, 2, 3]) from.push(get(good, [...path.slice(0, i), k + by, ...path.slice(i + 1)]), get(good, [...path.slice(0, i), k - by, ...path.slice(i + 1)])); });
-    return [{ path, how: 'dropped', drop: true as const }, ...broken(mine).map((to) => ({ path, how: 'broken', to })), ...from.filter((to) => to !== undefined && JSON.stringify(to) !== JSON.stringify(mine)).map((to) => ({ path, how: 'taken from another', to }))];
+    return [{ path, how: 'dropped', drop: true as const }, ...broken(mine).map((to) => ({ path, how: 'broken', to })).filter((c) => Number.isNaN(c.to) || JSON.stringify(c.to) !== JSON.stringify(mine)), ...from.filter((to) => to !== undefined && JSON.stringify(to) !== JSON.stringify(mine)).map((to) => ({ path, how: 'taken from another', to }))];
   });
 }
 function changed(w: Whole, c: Change): Whole {
@@ -109,6 +110,7 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^said\.look\b(?!\.seen)/, 'a small difference more or less'],
   [/^said\.(draw|check|read|look)\.of$/, 'worked out afresh; what is stale has its own test below'],
   [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*)$/, 'still one goal that fits, the asked one'],
+  [/^facts\.#\.others\.(Moon Town\b.*|[^.]+\.latin)$/, 'it stands in no answer; one more name of the same man or side'],
 ];
 
 describe('the gate under attack', () => {

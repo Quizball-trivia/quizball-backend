@@ -9,6 +9,9 @@ const four = (right: string) => [right, ...WRONG].map((t, i) => ({ id: `o${i}`, 
 export const clipAt = (name: string) => `https://lfbwhxvwubzeqkztghok.supabase.co/storage/v1/object/public/goal-clips/${name}.mp4`;
 export const CLIP = clipAt('moon');
 
+/** The sha256 of its bytes. */
+export const FILE = 'f'.repeat(64);
+
 export const PLAYERS = [
   { id: 'a1', team: 'attack', at: [20, 60] }, { id: 'lunardi', team: 'attack', at: [30, 80] }, { id: 'd1', team: 'defense', at: [32, 88] }, { id: 'gk', team: 'keeper', at: [34, 103] },
 ] as const;
@@ -30,10 +33,12 @@ export const READ = {
   followed: true, problem: '', attack_on_screen: 'right', start: 'open_play', goal_s: 4.6, finish: { with: 'left_foot', side: 'middle' },
   ball: [{ s: 2.1, do: 'pass', man: 'A', from: [22, 61], to: [31, 79] }, { s: 3, do: 'carry', man: 'B', from: [31, 79], to: [34, 91] }, { s: 4.1, do: 'shot', man: 'B', from: [34, 91], to: [35, 105] }],
   men: { A: null, B: 41 }, clock: '62:10', clock_s: 2, score_before: '0-0', score_after: '1-0', caption: null,
+  off_ball: [], sides: { scoring: 'Dust United', other: 'Crater City', by: 'score' }, file: FILE,
 };
 export const KNOWN = {
   scorer: 'Vexo Lunardi', assist: 'Oro Crater', played: '2041-05-17', minute: 63, added: null, score: [1, 0], side: 'home', home: 'Dust United', away: 'Crater City', names: { scorer: { latin: ['Vexo Lunardi'] }, home: { latin: ['Dust United'] }, away: { latin: ['Crater City', 'Crater City FC'] } },
   shirt: 41, assist_shirt: 6, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater']], nth: 1, of: 1, all: 1, source: 'Moon records',
+  others: Object.fromEntries(['Oro Crater', 'Milo Vantor', 'Tide Rovers', 'Moon Town'].map((n) => [n, { latin: [n] }])),
 };
 /** What a third look at the finished animation next to the clip brings (`of` comes from the job). */
-export const LOOK = { seen: true, problem: '', differences: [{ s: 3, what: 'The defender stands a metre deeper', noticed: false }] };
+export const LOOK = { seen: true, problem: '', differences: [{ s: 3, what: 'The defender stands a metre deeper', noticed: false }], file: FILE };

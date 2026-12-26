@@ -125,7 +125,7 @@ function onlyYear(year: number, text: string, english: string): boolean {
   return (years.length > 0 || (numbersIn(english).includes(short) && numbersIn(text).includes(short))) && years.every((y) => y === year);
 }
 const numbersIn = (text: string): string[] => text.match(/\p{Nd}+/gu) ?? [];
-const scoresIn = (text: string): string[] => [...text.matchAll(/(?<!\d|\d[-–/])(\d{1,2})\s?[-–:]\s?(\d{1,2})(?![-–/]?\d)/g)].map((m) => `${m[1]}-${m[2]}`);
+export const scoresIn = (text: string): string[] => [...text.matchAll(/(?<!\d|\d[-–/])(\d{1,2})\s?[-–:]\s?(\d{1,2})(?![-–/]?\d)/g)].map((m) => `${m[1]}-${m[2]}`);
 /** Whether a line has the numbers of its English one, no more and no fewer. A year may be written short or in full; the round of sixteen and the third place are a word in some languages and a number in others. */
 function sameNumbers(english: string, text: string): boolean {
   const said = text.replace(/(?<!\d)1\/(?:2|4|8|16)(?!\d)/g, '');
@@ -136,6 +136,15 @@ function sameNumbers(english: string, text: string): boolean {
   const full = new Set([...a, ...yearsIn(english).map(String), ...a.filter((n) => n.length === 4).flatMap((y) => a.filter((n) => n.length === 2).map((n) => y.slice(0, 2) + n))]);
   return short(a) === short(b) && b.every((n) => n.length !== 4 || full.has(n)) && scoresIn(english).join() === scoresIn(said).join();
 }
+
+/** The rounds of a cup, by what every language calls them once `simple` took its accents (also the hamza of نهائي). The first that fits: half of them have “final” in them. */
+const ROUNDS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['quarter', /quarter|cuarto|quarta|quarti|quarts? de|viertel|ceyrek|perempat|მეოთხედ|четверть|1 4 финал|προημιτελικ|ربع/], ['semi', /semi|halbfinal|demi|yari final|ნახევარ|полуфинал|1 2 финал|ημιτελικ|نصف/],
+  ['sixteen', /(?:round of|last|son|των) 16|16 besar|دور ال.?16|octavo|oitava|achtel|huitieme|ottavi|მერვედ|1 8 финал|раунд (?:лучших )?16/], ['third', /third|tercer|terceir|terzo|troisieme|platz 3|dritte|ucuncu|ketiga|მესამე|треть|3η|τριτ|الثالث/],
+  ['group', /group|grup|gironi|girone|ჯგუფ|групп|ομιλ|مجموعات/], ['final', /final|ფინალ|финал|τελικ|نهايي/],
+];
+/** Which round of a cup a line names; '' for none. */
+const roundIn = (text: string): string => { const line = simple(text); return ROUNDS.find(([, called]) => called.test(line))?.[0] ?? ''; };
 
 /** What our football database calls the goal. */
 export interface Told {
@@ -151,12 +160,12 @@ export function notTheGoal(texts: unknown, l: Locale, told: Told): Array<'scorer
   const { name, match } = cut(textOf(texts, l));
   return [...(isNamed(name, told.scorer, l) ? [] : ['scorer' as const]), ...(playedIn(match, told.home, told.away, l) ? [] : ['match' as const]), ...(onlyYear(told.year, match, textOf(texts, 'en')) ? [] : ['year' as const])];
 }
-const PART = { scorer: 'the scorer', match: 'the two sides', year: 'the year', numbers: 'the numbers' } as const;
+const PART = { scorer: 'the scorer', match: 'the two sides', year: 'the year', numbers: 'the numbers', round: 'the round' } as const;
 
-/** The names stored for whoever an English answer calls so; the English one alone when there are none. */
-function storedFor(called: string, own: readonly Named[], told: Told): Named {
+/** The names stored for whoever an English answer calls so; null when there are none. A country is known by its own name. */
+function storedFor(called: string, own: readonly Named[], told: Told): Named | null {
   const other = told.others && Object.hasOwn(told.others, called) ? told.others[called] : undefined;
-  return own.find((who) => isNamed(called, who, 'en')) ?? (other && isNamed(called, other, 'en') ? other : { latin: [called] });
+  return own.find((who) => isNamed(called, who, 'en')) ?? (other && isNamed(called, other, 'en') ? other : countryIn(called, 'es').length ? { latin: [called] } : null);
 }
 /** Pure: what in a wrong answer is not exactly what its English line says. */
 function notTheSame(texts: unknown, l: Locale, told: Told): Array<keyof typeof PART> {
@@ -164,24 +173,34 @@ function notTheSame(texts: unknown, l: Locale, told: Told): Array<keyof typeof P
   const [want, here] = [cut(english), cut(text)];
   const sides = sidesOf(want.match);
   const [home, away] = (sides ?? []).map((called) => storedFor(called, [told.home, told.away], told));
+  const who = storedFor(want.name, [told.scorer], told);
   return [
-    ...(isNamed(here.name, storedFor(want.name, [told.scorer], told), l) ? [] : ['scorer' as const]),
+    ...(who && isNamed(here.name, who, l) ? [] : ['scorer' as const]),
     // A score says which side is which.
     ...(home && away && playedIn(here.match, home, away, l, scoresIn(want.match).length > 0) ? [] : ['match' as const]),
-    ...(sameNumbers(want.match, here.match) ? [] : ['numbers' as const]),
+    ...(sameNumbers(want.match, here.match) ? [] : ['numbers' as const]), ...(roundIn(want.match) === roundIn(here.match) ? [] : ['round' as const]),
   ];
+}
+/** Pure: whom an English line names that we have no stored name for: a slip there would be copied into every language. */
+function unknownIn(english: string, told: Told): string[] {
+  const { name, match } = cut(english);
+  return [...(storedFor(name, [told.scorer], told) ? [] : [name]), ...(sidesOf(match) ?? []).filter((side) => !storedFor(side, [told.home, told.away], told))];
 }
 
 /** Pure: where a language says something else than the English answers and title do. The right answer has to be the goal in every one of them, and each of the others what its English line says. */
 export function languageFaults(title: unknown, options: readonly Option[], told: Told): string[] {
   const out: string[] = [];
   const parts = (not: ReadonlyArray<keyof typeof PART>) => not.map((p) => PART[p]).join(' and ');
+  const unknown = new Set(options.filter((o) => !o.is_correct).flatMap((o) => unknownIn(textOf(o.text, 'en'), told)));
+  if (unknown.size) return [`We have no stored name for ${[...unknown].map((n) => `“${n}”`).join(', ')} in the wrong answers, so nobody can say that it is spelled right`];
   for (const l of LANGUAGES) {
     for (const [what, texts] of [['title', title], ...options.filter((o) => o.is_correct).map((o) => ['right answer', o.text])] as Array<[string, unknown]>) {
       const text = textOf(texts, l);
       const goal = notTheGoal(texts, l, told);
       // A line with another year has other numbers too: once is enough.
-      const not = goal.includes('year') || sameNumbers(cut(textOf(texts, 'en')).match, cut(text).match) ? goal : [...goal, 'numbers' as const];
+      const english = cut(textOf(texts, 'en')).match;
+      const not: Array<keyof typeof PART> = goal.includes('year') || sameNumbers(english, cut(text).match) ? [...goal] : [...goal, 'numbers'];
+      if (roundIn(english) !== roundIn(cut(text).match)) not.push('round');
       if (not.length) out.push(`The ${what} in “${l}” is “${text}”; ${parts(not)} in it could not be shown to be this goal by a stored name`);
     }
     for (const o of options) {

@@ -81,18 +81,33 @@ describe('the texts of a goal in every language', () => {
     // A name we have only in English proves nothing in another alphabet, and one that is stored does.
     expect(say(1, 'ru', 'Оро Кратер — Dust United vs Tide Rovers, 2039')).toHaveLength(1);
     expect(say(1, 'ru', 'Оро Кратер — Dust United — Tide Rovers, 2039', { others: { ...others, 'Oro Crater': { latin: ['Oro Crater'], ru: ['Оро Кратер'] } } })).toEqual([]);
-    expect(say(1, 'ru', LINES[1]!, { others: { ...others, 'Oro Crater': { latin: ['Milo Vantor'] } } })).toEqual([]);
+    expect(say(1, 'ru', LINES[1]!, { others: { ...others, 'Oro Crater': { latin: ['Milo Vantor'] } } })).toEqual([expect.stringContaining('no stored name for “Oro Crater”')]);
     // An English line that names no two sides cannot be compared.
     expect(languageFaults(all(LINES[0]!), [{ text: all(LINES[0]!), is_correct: true }, { text: all('Oro Crater — Moon Cup, 2039'), is_correct: false }], { ...clubs, others } as never).length).toBeGreaterThan(0);
   });
 
   it('reads a year written short, and the round of sixteen in Russian', () => {
     const say = (en: string, ru: string) => { const texts = { ...all(LINE.replace('2041', en)), ru: LINE.replace('vs', '—').replace('2041', ru) }; return languageFaults(texts, [{ text: texts, is_correct: true }], { ...clubs, year: 1988 }).length; };
-    expect(say('1988', '1/8 финала, 1988')).toBe(0);
+    expect(say('1988', '1/8 финала, 1988')).toBe(2);
     expect(say('Moon Cup ’88', 'Кубок-88')).toBe(0);
-    for (const ru of ['1/8 финала, 1988', 'раунд 16, 1988', 'раунд лучших, 1988']) expect(say('Round of 16, 1988', ru), ru).toBe(0);
-    for (const [en, ru] of [['Round of 16, 1988', 'раунд 32, 1988'], ['Moon League 1988-89', 'Лига 1988-90'], ['1988', 'раунд 16, 1988']] as const) expect(say(en, ru), ru).toBe(2);
+    for (const ru of ['1/8 финала, 1988', 'раунд 16, 1988', 'раунд лучших 16, 1988']) expect(say('Round of 16, 1988', ru), ru).toBe(0);
+    for (const [en, ru] of [['Round of 16, 1988', 'раунд 32, 1988'], ['Moon League 1988-89', 'Лига 1988-90'], ['1988', 'раунд 16, 1988'], ['Round of 16, 1988', 'раунд лучших, 1988']] as const) expect(say(en, ru), ru).toBe(2);
     for (const [en, ru] of [['1988', 'Кубок-88'], ['1988', '1/7 финала, 1988'], ['Moon Cup ’88', 'Кубок-89'], ['1988', '1/8 финала']] as const) expect(say(en, ru), ru).toBe(2);
+  });
+
+  it('wants the same round of the cup in every language (review 7, finding 8)', () => {
+    const say = (en: string, l: string, other: string) => { const texts = { ...all(LINE.replace('2041', `${en}, 2041`)), [l]: LINE.replace('2041', `${other}, 2041`) }; return languageFaults(texts, [{ text: texts, is_correct: true }], clubs).join(); };
+    for (const [en, l, other] of [['Moon Cup final', 'es', 'final de la Copa Luna'], ['Moon Cup semi-final', 'de', 'Mondpokal-Halbfinale'], ['Moon Cup quarter-final', 'tr', 'Ay Kupası çeyrek finali'], ['Moon Cup final', 'fr', 'finale de la Coupe']] as const) expect(say(en, l, other), other).toBe('');
+    for (const [en, l, other] of [['Moon Cup final', 'es', 'semifinal de la Copa Luna'], ['Moon Cup semi-final', 'de', 'Mondpokal-Finale'], ['Moon Cup', 'tr', 'Ay Kupası finali'], ['Moon Cup final', 'fr', 'Coupe de la Lune']] as const) expect(say(en, l, other), other).toContain('the round');
+  });
+
+  it('wants a stored name for whoever stands in a wrong answer (review 7, finding 9)', () => {
+    // The slip stands in every language alike, so comparing them does not find it.
+    const slip = 'Oro Kratter — Dust United vs Moon Town, 2039';
+    const out = languageFaults(all(LINE), [{ text: all(LINE), is_correct: true }, { text: all(slip), is_correct: false }], { ...clubs, others: { 'Moon Town': { latin: ['Moon Town'] } } });
+    expect(out).toEqual([expect.stringContaining('no stored name for “Oro Kratter”')]);
+    // A country needs none.
+    expect(languageFaults(line(LUNARDI, COUNTRIES), [{ text: line(LUNARDI, COUNTRIES), is_correct: true }, { text: line(LUNARDI, AUSTRIA), is_correct: false }], { ...told, others: {} })).toEqual([]);
   });
 
   it('waits where a language has no stored name of its own', () => {

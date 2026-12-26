@@ -12,7 +12,7 @@ const reasons = (b: J, r: J = read(), f: unknown = known(), g = G) => { const w 
 
 describe('the gate of a drawn goal', () => {
   it('lets a drawing through that two see the same way and our database knows', () => {
-    expect(gate(G, board(), read(), known())).toEqual({ ok: true, reasons: [], look: [], proof: ['number 41 shoots', 'the clock says 62:10', 'the score goes to 1-0'], same: true });
+    expect(gate(G, board(), read(), known())).toEqual({ ok: true, reasons: [], look: [], proof: ['number 41 shoots', 'the clock says 62:10', 'the score goes to 1-0', 'the clip names Dust United and Crater City'], same: true });
   });
 
   it('stops every wrong drawing', () => {
@@ -66,6 +66,41 @@ describe('the gate of a drawn goal', () => {
       expect(reasons(board(), read({ ...bare, ...at, caption })), caption).toBe('');
       expect(reasons(board(), read({ ...bare, caption, score_before: '0-0', score_after: '1-0' })), caption).toBe('');
     }
+  });
+
+  it('wants to see which match it is: he wore his number in all of them (review 7, finding 1)', () => {
+    const bare = { men: { A: null, B: 41 }, clock: null, clock_s: null, score_before: null, score_after: null, sides: null };
+    const which = 'Nothing on the screen shows which match it is';
+    const names = (scoring: string | null, other: string | null) => ({ sides: { scoring, other, by: 'score' } });
+    expect(reasons(board(), read(bare))).toContain(which);
+    expect(reasons(board(), read({ ...bare, caption: 'Vexo Lunardi' }))).toContain(which);
+    expect(reasons(board(), read({ ...bare, clock: '62:10', clock_s: 2 }))).toBe('');
+    expect(reasons(board(), read({ ...bare, ...names('DUST UNITED', 'Crater City FC') }))).toBe('');
+    // 1-0 was the score of many matches, and one side played many.
+    const score = { score_before: '0-0', score_after: '1-0' };
+    expect(reasons(board(), read({ ...bare, ...score }))).toContain(which);
+    expect(reasons(board(), read({ ...bare, ...names('Dust United', null) }))).toContain(which);
+    expect(reasons(board(), read({ ...bare, ...score, ...names('Dust United', null) }))).toBe('');
+    // Three letters may stand for them; that stops nothing and shows nothing.
+    expect(reasons(board(), read({ ...bare, ...names('DUS', 'CRC') }))).toContain(which);
+    expect(reasons(board(), read(names('DUS', 'CRC')))).toBe('');
+  });
+
+  it('stops at sides on the screen that are not those of the goal, whatever else fits (review 7, finding 1)', () => {
+    for (const [scoring, other, says] of [['Tide Rovers', 'Crater City', 'shows that Tide Rovers scores'], ['Dust United', 'Moon Town', 'shows that Moon Town plays against him'], ['Crater City', 'Dust United', 'shows that Crater City scores'], ['MOO', 'Crater City', 'shows that MOO scores'], ['Dust City', 'Crater City', 'shows that Dust City scores']] as const) {
+      expect(reasons(board(), read({ sides: { scoring, other, by: 'score' } })), scoring).toContain(says);
+    }
+    for (const k of ['off_ball', 'sides']) { const r = read() as J; delete r[k]; expect(reasons(board(), r), k).toContain('The second reader left something open'); }
+  });
+
+  it('takes nothing in the right answer or the title that nobody checked (review 7, finding 8)', () => {
+    const right = (line: string, over: J = {}) => { const o = copy(G.options) as J[]; o[0]!.text = all(line); return reasons(board(), read(), known(), goal({ options: o, ...over })); };
+    const LINE = 'Vexo Lunardi — Dust United vs Crater City, 2041';
+    expect(right(`${LINE}, last-minute winner`)).toContain('also says “last minute winner”');
+    // The match is told in the title: the pages were asked about it.
+    expect(right('Vexo Lunardi — Dust United vs Crater City, Moon Cup, 2041')).toBe('');
+    expect(right('Vexo Lunardi — Dust United vs Crater City, 3-1, 2041')).toContain('names a score');
+    expect(right(LINE, { title: all('Vexo Lunardi — Dust United vs Crater City, 3-1, 2041') })).toContain('names a score');
   });
 
   it('takes another name on the screen for another man, whatever else fits (review, finding 3)', () => {
@@ -122,7 +157,7 @@ describe('the gate of a drawn goal', () => {
     const nothing = 'Nothing on the screen shows that it is he who scores';
     it('counts when an official title names him and the match, and the reader names the same two sides', () => {
       expect(by()).toBe('');
-      expect(gate(G, board(), read(bare), known({ video })).proof).toEqual(['“Vexo Lunardi goal | Dust United v Crater City | Moon Cup 2041” is the video of @fifa it was cut from']);
+      expect(gate(G, board(), read(bare), known({ video })).proof).toEqual(['“Vexo Lunardi goal | Dust United v Crater City | Moon Cup 2041” is the video of @fifa it was cut from', 'the clip names Dust United and Crater City']);
       // The club’s own channel stands for its side.
       expect(by({ channel: '@Arsenal', title: 'Every angle: Vexo Lunardi goal v Crater City, 2041' }, { sides: { ...bare.sides, scoring: 'Arsenal' } }, { home: 'Arsenal', names: { ...KNOWN.names, home: { latin: ['Arsenal', 'Dust United'] } } })).toBe('');
     });
@@ -147,7 +182,7 @@ describe('the gate of a drawn goal', () => {
     for (const [before, after] of [['1-0', '0-2'], ['0-1', '2-0'], ['0-1', '0-2'], ['1-0', '1-0'], ['0-0', '2-0'], ['2-0', '1-0'], ['0-0', null], [null, '1-0']] as const) expect(second(before, after)).toContain('our football database says from 1-0 to 2-0');
     for (const [before, after] of [['1-0', null], [null, '2-0']] as const) {
       const word = gate(G, board(), read({ score_before: before, score_after: after }), known({ score: [2, 0] }));
-      expect(word).toMatchObject({ ok: true, proof: ['number 41 shoots', 'the clock says 62:10'] });
+      expect(word).toMatchObject({ ok: true, proof: ['number 41 shoots', 'the clock says 62:10', 'the clip names Dust United and Crater City'] });
     }
     // The case of the review: no number, and only the score before it.
     expect(reasons(board(), read({ men: { A: null, B: null }, score_before: '0-0', score_after: null }))).toContain('Nothing on the screen');
@@ -177,7 +212,7 @@ describe('the gate of a drawn goal', () => {
     for (const change of [(b: J) => { delete b.orientation; }, (b: J) => { b.orientation = {}; }, (b: J) => { b.steps[0].player = 'nobody'; }, (b: J) => { b.players[0].id = 'lunardi'; }, (b: J) => { b.goal_s = '4.5'; }]) expect(reasons(board(change))).toContain('a part of it cannot be read');
     expect(gate(G, {}, read(), known()).ok).toBe(false);
     expect(gate(G, board(), { followed: true }, known()).ok).toBe(false);
-    for (const k of Object.keys(KNOWN)) { const [f] = known() as J[]; delete f![k]; expect(reasons(board(), read(), [f]), k).toContain('does not know this goal'); }
+    for (const k of Object.keys(KNOWN).filter((x) => x !== 'others')) { const [f] = known() as J[]; delete f![k]; expect(reasons(board(), read(), [f]), k).toContain('does not know this goal'); }
   });
 
   it('lets nothing pass that the reader saw and nobody can bear out', () => {

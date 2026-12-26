@@ -4,7 +4,7 @@ import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.sche
 import { hostedGoalClip } from '../guess-the-goal/guess-the-goal.video.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { shortAddress } from './harness.goal-clip.js';
+import { bytesNamed, shortAddress } from './harness.goal-clip.js';
 import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
@@ -105,19 +105,35 @@ export function goalInput(row: GoalRow, goal: Goal): J {
   };
   if (row.state === 'facts') return { board: row.id, items: [{ id: row.id, question: en(goal.title), claims: goalClaims(goal) }] };
   const clip = { board: row.id, clip: goal.mirrored_url, facts };
-  // Not the goal and not the drawing: only which seconds to look at.
-  if (row.state === 'read') return { board: row.id, clip: goal.mirrored_url, start: obj(row.board).build_start_s ?? null, goal: obj(row.board).goal_s ?? null };
+  // Not the goal and not the drawing: only which seconds to look at, and whose make may not answer.
+  const drew = str(obj(row.said.draw).model);
+  const other = drew ? { not_by: drew } : {};
+  if (row.state === 'read') return { board: row.id, clip: goal.mirrored_url, start: obj(row.board).build_start_s ?? null, goal: obj(row.board).goal_s ?? null, ...other };
   // The goal is not named, and nobody says that all is thought to be well.
-  if (row.state === 'look') return { board: row.id, clip: goal.mirrored_url, animation: row.game, of: stampOf('look', { clip: goal.mirrored_url, animation: row.game }) };
+  if (row.state === 'look') return { board: row.id, clip: goal.mirrored_url, animation: row.game, of: stampOf('look', { clip: goal.mirrored_url, animation: row.game }), ...other };
   if (row.state === 'check') return { ...clip, drawn: row.board };
   const fixes = arr(row.said.fixes);
   return { ...clip, ...(fixes.length ? { fixes, ...(row.board ? { before: row.board } : {}) } : {}) };
 }
 
 const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean).map((t) => t.slice(0, 400)).slice(0, most);
-const MAKES = ['claude', 'gpt'];
-/** Whose model it is; null when nobody wrote it down or we do not know the name. */
-const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
+const MAKES: Readonly<Record<string, string>> = { claude: 'claude', gpt: 'codex' };
+/** Whose model gave this answer; null when nobody wrote it down, we do not know the name, or it did not run where that make runs (`provider`, from its run). */
+const makeOf = (answer: unknown): string | null => {
+  const { model, provider } = obj(answer);
+  const make = Object.keys(MAKES).find((m) => str(model).startsWith(`${m}-`));
+  return make && (provider === undefined || provider === MAKES[make]) ? make : null;
+};
+const FILE = /^[0-9a-f]{64}$/;
+/** Pure: the bytes (sha256) of the clip that everybody had before him who judged this goal; null when one of the last two did not say, or one had another file. */
+export function clipSeen(said: J, clip: string | null): string | null {
+  const own = bytesNamed(clip);
+  const files = (['read', 'look'] as const).map((step) => obj(said[step]).file ?? own);
+  const others = (['draw', 'check'] as const).map((step) => obj(said[step]).file ?? files[0]);
+  return typeof files[0] === 'string' && FILE.test(files[0]) && [...files, ...others].every((f) => f === (own ?? files[0])) ? files[0] : null;
+}
+/** Pure: the bytes a person's yes is about, as far as somebody wrote them down. */
+export const clipKnown = (said: J, clip: string | null): string | null => bytesNamed(clip) ?? (['look', 'read', 'check', 'draw'] as const).map((step) => obj(said[step]).file).find((f): f is string => typeof f === 'string' && FILE.test(f)) ?? null;
 /** Pure: whether players get to see, after their answer, what the reader saw: the same hosted clip, with the whole stretch in it. One that lies among the releases is copied to where the game plays it when it goes in. */
 function clipShown(goal: Goal, game: unknown): boolean {
   const shown = shortAddress(goal.slug, goal.mirrored_url) ? goal.mirrored_url : hostedGoalClip(goal).video_url;
@@ -138,9 +154,16 @@ const stampNow = (step: GoalStep, row: Pick<GoalRow, 'board' | 'game' | 'said'>,
   stampOf(step, step === 'draw' ? { clip: goal.mirrored_url, board: row.board, game: row.game } : goalInput({ ...row, id: '', state: step, rounds: 0, lost: 0 }, goal));
 /** Pure: whether what this step said is about this very drawing, these texts and this clip. */
 const stands = (step: GoalStep, row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): boolean => obj(row.said[step]).of === stampNow(step, row, goal);
+/** Pure: whether the second reader said it of these seconds of this clip, and was asked for all we ask today. A reading from before is done again. */
+const readStands = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): boolean => {
+  const read = obj(row.said.read);
+  return stands('read', row, goal) && (read.followed === false || (read.off_ball !== undefined && read.sides !== undefined && (read.file !== undefined || bytesNamed(goal.mirrored_url) !== null)));
+};
+/** What a checker says of the clip itself, when that is not only “nothing”. */
+const clipFault = (check: unknown): string => { const said = str(obj(check).footage_problems); return /^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(said) ? '' : said; };
 /** Pure: the proof the gate still wants before anybody is asked for the last look. Whatever was said of another drawing, other words or another clip is asked again. */
 export function owed(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): 'check' | 'read' | null {
-  return obj(row.said.check).pass !== true || !stands('check', row, goal) ? 'check' : stands('read', row, goal) ? null : 'read';
+  return obj(row.said.check).pass !== true || !stands('check', row, goal) ? 'check' : readStands(row, goal) ? null : 'read';
 }
 /** Pure: an older drawing without a stamp. It and the name of who drew it were always written together. */
 export const drawStamp = (row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal): J => (row.said.draw && !obj(row.said.draw).of ? { draw: { ...obj(row.said.draw), of: stampNow('draw', row, goal) } } : {});
@@ -156,7 +179,7 @@ function looked(row: Pick<GoalRow, 'game' | 'said'>, goal: Goal): { need: boolea
   if (look.silent === true) return { need: false, faults: ['The second look at the finished animation brought no answer'] };
   const read = lookSchema.safeParse(look);
   if (!read.success) return { need: false, faults: [look.seen === false ? `The animation could not be compared with the clip a second time: ${str(look.problem) || 'no reason given'}` : 'The second look at the finished animation cannot be read'] };
-  const [drew, saw] = [makeOf(obj(row.said.draw).model), makeOf(look.model)];
+  const [drew, saw] = [makeOf(row.said.draw), makeOf(look)];
   return { need: false, faults: [...(!saw || drew === saw ? ['The second look at the finished animation is not by another make than the drawing'] : []), ...read.data.differences.filter((d) => d.noticed).map((d) => `${DIFFERS} ${told(d)}`)] };
 }
 /** Its texts were checked once, so it was ready for a person: from then on it is never thrown away, and all further work on it is the gate's. */
@@ -168,19 +191,23 @@ const DIFFERS = 'The finished animation differs from the clip:';
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
-  const [drew, read] = [stands('draw', row, goal) ? makeOf(obj(row.said.draw).model) : null, makeOf(obj(row.said.read).model)];
-  const [compared, seen] = [obj(row.said.check).pass === true && stands('check', row, goal), stands('read', row, goal)];
+  const [drew, read] = [stands('draw', row, goal) ? makeOf(row.said.draw) : null, makeOf(row.said.read)];
+  const [compared, seen] = [obj(row.said.check).pass === true && stands('check', row, goal), readStands(row, goal)];
+  const look = looked(row, goal);
+  const fault = clipFault(row.said.check);
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
     ...(compared ? [] : ['It is not known that the drawing was compared with the clip']),
+    ...(fault ? [`Whoever compared it says of the clip: ${fault}`] : []),
     ...(seen ? [] : ['The second reader has not seen these seconds of this clip']),
+    ...(!seen || look.need || obj(row.said.look).silent === true || clipSeen(row.said, goal.mirrored_url) ? [] : ['It is not known that all of them saw the same file of the clip']),
     ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
     ...(clipShown(goal, row.game) ? [] : ['Players would see no clip of ours, another one, or a part of it without the goal']),
     ...(row.said.doubt === '' && leaveSchema.safeParse(row.said.leave).success ? [] : [str(row.said.doubt) || 'It is not known whether a page bears the goal out']),
     ...(sameWords(goal, row.said.claims) ? [] : ['Its texts are not the ones that were checked']),
   ];
-  const leave = textsKept(goal, row.said).bonus ? [{ about: 'bonus' as const, why: 'nobody has read its words in every language; a person can add it' }] : [];
-  const look = looked(row, goal);
+  const kept = textsKept(goal, row.said);
+  const leave = [...(kept.fun_fact ? [{ about: 'fun_fact' as const, why: 'nobody has read its words in every language' }] : []), ...(kept.bonus ? [{ about: 'bonus' as const, why: 'nobody has read its words in every language; a person can add it' }] : [])];
   const wrong = [...word.reasons, ...more];
   // Whatever else is against the goal: a drawing that the reader bears out is worth a second look, so that a person gets a good one.
   const need = look.need && word.same === true && compared && seen;
@@ -223,7 +250,7 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
     // The game keeps what it knows of a drawing and nothing else.
     fresh.draw = { ...obj(fresh.draw), of: stampOf('draw', { clip: goal.mirrored_url, board: next.board, game: next.game }) };
     // The second reader never sees a drawing: what he said of the same seconds of the clip still stands.
-    if (read && stands('read', { ...next, said }, goal)) fresh.read = read;
+    if (read && readStands({ ...next, said }, goal)) fresh.read = read;
     if (faults.length === 0) return { ...next, state: 'check', said: { ...fresh, fixes: [] }, reason: '' };
     if (rounds >= MOST.rounds && ready(said)) return waits(faults.map((f) => `Its repair could not be drawn by the rules of the board: ${f}`));
     return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...fresh, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
@@ -232,10 +259,10 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
     if (typeof answer.pass !== 'boolean') return goalMoved(row, goal, null);
     if (answer.pass) {
       if (!sameWords(goal, said.claims)) return askedInVain('facts', row, goal) ? waits(['No answer came in the step “facts”'], said) : { ...stay, state: 'facts', said, lost: 0, reason: '' };
-      return stands('read', { ...row, said }, goal) ? goalMoved({ ...row, state: 'read', said }, goal, obj(said.read), known) : { ...stay, state: 'waiting', said, lost: 0, reason: '' };
+      return readStands({ ...row, said }, goal) ? goalMoved({ ...row, state: 'read', said }, goal, obj(said.read), known) : { ...stay, state: 'waiting', said, lost: 0, reason: '' };
     }
-    const footage = str(answer.footage_problems);
-    if (footage && !/^(none|no|nothing|empty|n\/a|ok|-+)[.!]?$/i.test(footage)) return ready(said) ? waits([`The clip: ${footage}`], { check: said.check }) : no('no_clip', footage);
+    const footage = clipFault(answer);
+    if (footage) return ready(said) ? waits([`The clip: ${footage}`], { check: said.check }) : no('no_clip', footage);
     const fixes = arr(answer.fixes).map(obj).map((f) => [f.row_s === undefined ? '' : `At ${String(f.row_s)} s:`, str(f.problem), str(f.fix)].filter(Boolean).join(' ')).filter(Boolean).slice(0, 12);
     // "Not right" without a word on what is wrong helps nobody.
     if (fixes.length === 0) return goalMoved(row, goal, null);
@@ -280,7 +307,7 @@ export function textsKept(goal: Goal, said: J): Pick<Goal, 'fun_fact' | 'bonus'>
 /** A row with its goal, as the page reads it. */
 export interface GoalCardRow {
   id: string; goal_id: string; state: GoalState; clip: string; game: unknown; said: unknown; rounds: number; reason: string; decided_by: string | null; updated_at: Date; job: string | null;
-  scorer: string; match_label: string; year: number; difficulty: string; goal_status: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown;
+  scorer: string; match_label: string; year: number; difficulty: string; goal_status: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown; goal_ordinal: number; mirrored_url: string | null; clip_start_s: number | null; clip_end_s: number | null;
 }
 export interface GoalCard {
   id: string; goalId: string; state: GoalState; /** An agent is on it this minute. */ busy: boolean;
@@ -319,9 +346,21 @@ export function goalCard(r: GoalCardRow): GoalCard {
     notes: [...alone, ...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS.rounds} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
-    rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: r.updated_at.toISOString(),
+    rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: cardAt(r.updated_at, shownMark(r)),
   };
 }
+
+/** Pure: stands for everything a person says yes to: the drawing, the clip, every text in every language and which answer is right. In digits, so that it can go along in `at`. */
+export function shownMark(r: Pick<GoalCardRow, 'clip' | 'game' | 'title' | 'options' | 'fun_fact' | 'scorer' | 'match_label' | 'year'> & Pick<Goal, 'bonus' | 'goal_ordinal' | 'mirrored_url' | 'clip_start_s' | 'clip_end_s'>): string {
+  const all = [r.clip, r.game, r.title, r.options, r.fun_fact, r.bonus, r.scorer, r.match_label, r.year, r.goal_ordinal, r.mirrored_url, r.clip_start_s, r.clip_end_s].map((v) => v ?? null);
+  return (BigInt(`0x${createHash('sha256').update(JSON.stringify(sorted(all))).digest('hex')}`) % 10n ** 15n).toString().padStart(15, '0');
+}
+/** `at` of a card: when its board last changed, and behind the milliseconds the mark of what it shows. It is still a time, so HQ can print it. */
+export const cardAt = (changed: Date, mark: string): string => changed.toISOString().replace('Z', `${mark}Z`);
+/** The time in `at`. Without the mark: `Date` misreads so many digits when the first of them is a 0. */
+export const timeIn = (at: string): string => new Date(at.replace(/(\.\d{3})\d+(?=Z$)/, '$1')).toISOString();
+/** The mark in `at`; empty when it is from a page before there were any. */
+export const markIn = (at: string): string => /\.\d{3}(\d{15})Z$/.exec(at)?.[1] ?? '';
 
 /** What an agent or the day's list needs of a goal on its way. */
 export type GoalLine = Pick<GoalCardRow, 'id' | 'goal_id' | 'state' | 'said' | 'reason' | 'rounds' | 'decided_by' | 'updated_at' | 'scorer' | 'match_label' | 'year' | 'difficulty' | 'goal_status' | 'title' | 'options'> & { job_id: string | null };

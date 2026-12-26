@@ -4,7 +4,7 @@ import { footballerNamesOf, installFootballerNames } from '../../src/modules/foo
 import { joined, sharedNames, withSharedNames } from '../../src/modules/footballers/footballers.same-man.js';
 import { buildUniverse, eachOnce, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { nameList, nearestKnown, readName } from '../../src/modules/name-reader/name-reader.js';
-import { resolvePassChainPlayer, samePassChainMan } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
+import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
 import { othersOf } from '../../src/modules/shared-player-daily/shared-player-daily.rules.js';
 import { examplesOn, judge as nameChain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import { applyCommand, INTRO_MS, startMatch, tick } from '../../src/modules/room/games/tenable/tenable.engine.js';
@@ -177,6 +177,18 @@ describe('a footballer held twice in the games that read names', () => {
     expect(s.found.reduce((sum, n) => sum + n, 0)).toBe(2);
   });
 
+  it('a list saved with only his second line open is complete at the next answer, and costs nothing', () => {
+    const list = LIST('kai', 'twin', 'voro');
+    for (const text of ['Tamsel Voro', 'Ilo Tamsel', 'xyz']) {
+      const daily = top10.say({ ...top10.newState(), f: ['kai', 'voro'], k: 2 }, list, after, text, null);
+      expect(daily, text).toMatchObject({ done: true, end: 'complete', l: 3, f: ['kai', 'voro'] });
+      const content = { pack: { lists: [list, list, list], seed: 0 }, directories: [after, after, after] } as unknown as Parameters<typeof startMatch>[1];
+      const s = { ...tick(startMatch(2, content, 0), INTRO_MS), claimed: [0, null, 1] };
+      const next = applyCommand(s, content, s.turn, { type: 'answer', epoch: s.epoch, attempt: s.attempts, text }, INTRO_MS + 1).state;
+      expect(next, text).toMatchObject({ phase: 'listEnd', listEnd: 'complete', lives: s.lives });
+    }
+  });
+
   it('Darts shows him as a way out once, and never when he is thrown', () => {
     const { entries } = board(after, ['voro', 'twin', 'kai']);
     expect(outs(after, entries, new Set(), 40)).toBe(2);
@@ -209,14 +221,6 @@ describe('a footballer held twice in the games that read names', () => {
     const shown = examplesOn(universe, new Set(), 'T', 4);
     expect(shown.filter((name) => ['Voro Tamsel', 'Tamsel Voro'].includes(name))).toHaveLength(1);
     expect(shown).toEqual(expect.arrayContaining(['Ilo Tamsel', 'Vik Tamsel']));
-  });
-
-  it('Pass Chain never links him to himself', () => {
-    const names = footballerNamesOf(buildUniverse('rel', sharedNames(PLAYERS, GROUPS)));
-    expect(samePassChainMan('voro', 'twin', names)).toBe(true);
-    expect(samePassChainMan('twin', 'voro', names)).toBe(true);
-    expect(samePassChainMan('voro', 'other', names)).toBe(false);
-    expect(samePassChainMan('voro', 'voro', null)).toBe(true);
   });
 
   it('a badly misspelt name is him, not nobody, when he stands in the release twice', () => {

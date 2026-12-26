@@ -257,6 +257,8 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
     eid: verdict.kind === 'right' || verdict.kind === 'wrong' || verdict.kind === 'repeat' ? verdict.eid : null,
     slot: verdict.kind === 'right' || verdict.kind === 'repeat' ? verdict.slot : null,
   };
+  // Only second records of men already named are left (a match from before they were one man): the list is over.
+  if (verdict.kind !== 'right' && allNamed(directory, list.slots.map((slot) => slot.eid), taken)) return { state: endList({ ...s, last: feedback }, 'complete', now) };
   // Free: the turn and its deadline stay; only the attempt moves on.
   if (verdict.kind === 'repeat' || verdict.kind === 'ambiguous' || verdict.kind === 'unknown') return { state: { ...s, attempts: s.attempts + 1, last: feedback } };
   if (verdict.kind === 'right') {

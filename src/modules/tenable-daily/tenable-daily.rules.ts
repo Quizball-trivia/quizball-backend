@@ -58,6 +58,10 @@ export function say(s: RunState, list: TenableList, directory: Directory, text: 
   const verdict = judge(directory, list.slots, found, text, pick, new Set(s.w));
   const k = s.k + 1;
   const trimmed = text.trim().slice(0, 60);
+  // Only second records of men already found are left (a run saved before they were one man): nothing more can be named.
+  if (allNamed(directory, eids, found)) {
+    return { ...s, k, done: true, end: 'complete', last: { kind: verdict.kind === 'wrong' ? 'unknown' : verdict.kind, text: trimmed, eid: verdict.kind === 'repeat' ? verdict.eid : null } };
+  }
   if (verdict.kind === 'right') {
     const f = [...s.f, verdict.eid];
     const complete = allNamed(directory, eids, new Set([...found, verdict.slot]));

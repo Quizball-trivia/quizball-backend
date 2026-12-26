@@ -63,7 +63,10 @@ import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
-import { resolvePassChainPlayer, samePassChainMan, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
+import { footballersRepo } from '../footballers/footballers.repo.js';
+import { recordsOfOneMan } from '../footballers/footballers.same-man.js';
+import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
+import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
@@ -881,7 +884,15 @@ function getQuestionPromptOrFallback(row: QuestionContentRow, fallback: string, 
 // --- Pass Chain helpers -------------------------------------------------------
 type PassChainClub = { key: string; kind?: 'club' | 'manager'; en: string; ka?: string; es?: string; de?: string; id?: string; ar?: string; it?: string; fr?: string; el?: string };
 const PASS_CHAIN_UNIVERSE_TTL_MS = 10 * 60 * 1000;
-let passChainUniverseCache: { loadedAt: number; players: PassChainPlayerRow[]; byId: Map<string, PassChainPlayerRow>; byTm: Map<number, PassChainPlayerRow> } | null = null;
+interface PassChainUniverse {
+  loadedAt: number;
+  players: PassChainPlayerRow[];
+  byId: Map<string, PassChainPlayerRow>;
+  byTm: Map<number, PassChainPlayerRow>;
+  /** Two ids are one footballer: he may be held twice. */
+  oneMan: (a: string, b: string) => boolean;
+}
+let passChainUniverseCache: PassChainUniverse | null = null;
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
@@ -918,14 +929,18 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
   notePassChain(universe, `${puzzleId}#${at.from.id}`, text, 'miss', locale, at.tried.id);
 }
 
-async function loadPassChainUniverse() {
+async function loadPassChainUniverse(): Promise<PassChainUniverse> {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
+  // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
+  const release = await footballersRepo.newestRelease(MATCHER_VERSION);
+  const twice = new Map((release ? await recordsOfOneMan('release', release) : []).flatMap((ids) => ids.map((id) => [id, ids] as const)));
   passChainUniverseCache = {
     loadedAt: Date.now(),
     players,
     byId: new Map(players.map((p) => [p.id, p])),
     byTm: new Map(players.map((p) => [p.tm_id, p])),
+    oneMan: (a, b) => a === b || (twice.get(a)?.includes(b) ?? false),
   };
   return passChainUniverseCache;
 }
@@ -942,12 +957,16 @@ function passChainLinks(row: PassChainPlayerRow): PassChainClub[] {
 const linkCount = (row: PassChainPlayerRow): number => (Array.isArray(row.clubs) ? row.clubs.length : 0) + (Array.isArray(row.managers) ? row.managers.length : 0);
 
 /** How a name is read at this point of the chain; of namesakes that all fit, the one with the most ways onward. */
-const passChainStep = (from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
-  links: (row) => !samePassChainMan(row.id, from.id) && sharedClub(from, row) !== null,
-  reaches: (row) => samePassChainMan(row.id, target.id) || sharedClub(row, target) !== null,
-  used: (row) => chain.some((id) => samePassChainMan(id, row.id)),
+const passChainStep = ({ oneMan }: PassChainUniverse, from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
+  links: (row) => !oneMan(row.id, from.id) && sharedClub(from, row) !== null,
+  reaches: (row) => oneMan(row.id, target.id) || sharedClub(row, target) !== null,
+  used: (row) => chain.some((id) => oneMan(id, row.id)),
   weight: linkCount,
 });
+
+/** A footballer who already stands in the puzzle under his other id is that one: the target, or a link that is used. */
+const passChainPlayerMeant = ({ byId, oneMan }: PassChainUniverse, row: PassChainPlayerRow, inPuzzle: readonly string[]): PassChainPlayerRow =>
+  byId.get(inPuzzle.find((id) => oneMan(id, row.id)) ?? row.id) ?? row;
 
 /** Shared club first, shared coach otherwise. */
 function sharedClub(a: PassChainPlayerRow, b: PassChainPlayerRow): PassChainClub | null {
@@ -1303,20 +1322,21 @@ export const dailyChallengesService = {
     if (!from || !target) throw new NotFoundError('Puzzle not found');
     logger.debug({ userId, puzzleId: body.puzzleId }, 'pass chain link attempt');
 
-    const { row: candidate, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
+    const { row, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(universe, from, target));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
-    if (!candidate) {
+    if (!row) {
       notePassChain(universe, body.puzzleId, body.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
-    const via = sharedClub(from, candidate);
+    const candidate = passChainPlayerMeant(universe, row, [from.id, target.id]);
+    const via = sharedClub(from, row) ?? sharedClub(from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
-    if (!via || samePassChainMan(candidate.id, from.id)) {
+    if (!via || candidate.id === from.id) {
       notePassChainMiss(universe, body.puzzleId, body.text, { from, target, tried: candidate }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
     notePassChain(universe, body.puzzleId, body.text, 'accepted', locale);
-    const toTarget = samePassChainMan(candidate.id, target.id) ? via : sharedClub(candidate, target);
+    const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,
       player: toPassChainSessionPlayer(candidate, locale),
@@ -1339,19 +1359,20 @@ export const dailyChallengesService = {
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
-    const { row: candidate, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
+    const { row, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(universe, from, target, input.chain));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
-    if (!candidate) {
+    if (!row) {
       notePassChain(universe, input.puzzleId, input.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
-    const via = sharedClub(from, candidate);
-    if (!via || samePassChainMan(candidate.id, from.id)) {
+    const candidate = passChainPlayerMeant(universe, row, [from.id, target.id, ...(input.chain ?? [])]);
+    const via = sharedClub(from, row) ?? sharedClub(from, candidate);
+    if (!via || candidate.id === from.id) {
       notePassChainMiss(universe, input.puzzleId, input.text, { from, target, tried: candidate, chain: input.chain }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
     notePassChain(universe, input.puzzleId, input.text, 'accepted', locale);
-    const toTarget = samePassChainMan(candidate.id, target.id) ? via : sharedClub(candidate, target);
+    const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
     return {
       status: 'linked' as const,
       player: toPassChainSessionPlayer(candidate, locale),
@@ -2256,17 +2277,18 @@ export const passChainTrial = {
     return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en') }));
   },
   async linked(fromId: string): Promise<string[]> {
-    const { byId, players } = await loadPassChainUniverse();
+    const { byId, players, oneMan } = await loadPassChainUniverse();
     const from = byId.get(fromId);
-    return from ? players.filter((row) => !samePassChainMan(row.id, from.id) && sharedClub(from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
+    return from ? players.filter((row) => !oneMan(row.id, from.id) && sharedClub(from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
   },
   async judge(fromId: string, text: string): Promise<{ status: 'unknown' | 'noLink' | 'linked'; name: string | null; via: string | null; why?: PassChainUnread | null }> {
-    const { byId, players } = await loadPassChainUniverse();
+    const universe = await loadPassChainUniverse();
+    const { byId, players, oneMan } = universe;
     const from = byId.get(fromId);
     if (!from) throw new NotFoundError('Player not found');
-    const { row, why } = resolvePassChainPlayer(players, text, { ...passChainStep(from, from), reaches: undefined });
+    const { row, why } = resolvePassChainPlayer(players, text, { ...passChainStep(universe, from, from), reaches: undefined });
     if (!row) return { status: 'unknown', name: null, via: null, why };
-    const via = samePassChainMan(row.id, from.id) ? null : sharedClub(from, row);
+    const via = oneMan(row.id, from.id) ? null : sharedClub(from, row);
     return { status: via ? 'linked' : 'noLink', name: getLocalizedText(row.name, 'Player', 'en'), via: via && getLocalizedText(via as unknown as Json, 'Club', 'en') };
   },
 };

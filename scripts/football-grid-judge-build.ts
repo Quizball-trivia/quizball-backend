@@ -927,8 +927,14 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   if (!args.allowRetract && wrongNames.length > 0) throw new Error('wrong-names.jsonl takes names away: that needs allowRetract, which no automatic update sets');
   for (const wrong of wrongNames) wrong.player_id = canonical(recordOf.get(wrong.player_id) ?? wrong.player_id);
   const { aliasIds: wrongAliasIds, gone: removedNames, lastWords } = await checkWrongNames(sql, base.id, wrongNames);
-  // A name taken off a record that now folds into another may be right for that one.
-  const takenBackNames = new Set((base.source.takenBackNames ?? []).filter((entry) => !folds.has(entry.split('|')[1])));
+  // A name taken off a second record stays off the man, unless the record that stays has it.
+  const rejected = base.source.takenBackNames ?? [];
+  const staying = await spelledAs(sql, base.id, [...new Set(rejected.flatMap((entry) => folds.get(entry.split('|')[1]) ?? []))]);
+  const takenBackNames = new Set(rejected.flatMap((entry) => {
+    const [key, player] = entry.split('|'); const real = folds.get(player); const his = real && staying.get(real);
+    if (!real) return [entry];
+    return his && (his.aliases.some((alias) => alias.keys.includes(key)) || [his.en, his.ka, his.ru, his.el, his.ar].some((name) => name && nameKeys(name).includes(key))) ? [] : [`${key}|${real}`];
+  }));
   const nameEntries = (playerId: string, name: string) => nameKeys(name).map((key) => `${key}|${canonical(playerId)}`);
   const aliasEntry = (alias: AliasRecord) => `${nameKey(alias.alias)}|${canonical(alias.player_id)}`;
   if (!args.allowRetract) {
@@ -961,6 +967,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const entry = (row: { criterion_key: string; player_id: string }) => `${row.criterion_key}|${canonical(row.player_id)}`;
   const seconds = await secondRecords(sql, base.id, folds, canonical, base.source.takenBack ?? [], takenBackNames);
   const takenBack = new Set(seconds.takenBack);
+  facts = facts.filter((fact) => !(DECADE.test(fact.criterion_key) && seconds.dated.has(fact.player_id)));
   if (!args.allowRetract) {
     // Only a person puts back what a person took away.
     const kept = facts.filter((fact) => !takenBack.has(entry(fact)));
@@ -1120,7 +1127,7 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], known: Reado
   for (const real of folds.values()) if (folds.has(real)) throw new Error(`identity.jsonl chains through ${real}: map every record to the one that stays`);
   if (folds.size === 0) return folds;
   const reals = new Set(folds.values());
-  const older = [...identities].filter(([, real]) => reals.has(real));
+  const older = [...identities].map(([stub, real]) => [stub, folds.get(real) ?? real]).filter(([, real]) => reals.has(real));
   const people = new Map((await sql<Array<{ id: string; tm: string | null; born: string | null }>>`
     SELECT id::text, transfermarkt_id AS tm, date_of_birth::text AS born FROM football_players WHERE id = ANY(${[...folds.keys(), ...reals, ...older.map(([stub]) => stub)]}::uuid[])`).map((row) => [row.id, row]));
   const twoMen = (a: string, b: string, numbersOnly = false): void => {
@@ -1135,24 +1142,28 @@ async function newFolds(sql: postgres.Sql, links: IdentityRecord[], known: Reado
   for (const [stub, real] of folds) {
     twoMen(stub, real);
     for (const before of oneMan.get(real) ?? []) twoMen(before, stub);
-    for (const [before, target] of older) if (target === real && people.has(before)) twoMen(before, stub, true);
+    for (const [before, target] of older) if (target === real && people.has(before)) for (const id of [stub, real]) twoMen(before, id, true);
     oneMan.set(real, [...(oneMan.get(real) ?? []), stub]);
   }
   return folds;
 }
 
 interface SecondRecords {
-  /** Facts of the second records; `moves` is false for one that was taken off the man, or would make him his own teammate. */
-  facts: Array<{ definition_id: string; stub: string; moves: boolean }>;
+  /** Facts of the second records; `moves` is false for one that was taken off the man, or would make him his own teammate; he then may lack it. */
+  facts: Array<{ definition_id: string; stub: string; moves: boolean; lacks: boolean }>;
+  /** Records that stay whose decade of birth is known. */
+  dated: ReadonlySet<string>;
   names: Array<{ player_id: string; alias: string; normalized: string; locale: string; type: string; policy: string }>;
   /** The full names an answer may also be somebody else's by. */
   namesakes: Array<{ player_id: string; name: string }>;
   takenBack: string[];
 }
 
+const DECADE = /:born-\d{4}s$/;
+
 /** What the base holds under the second records, and its list of facts taken back, written for the records that stay. */
 async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyMap<string, string>, canonical: (id: string) => string, takenBack: string[], takenBackNames: ReadonlySet<string>): Promise<SecondRecords> {
-  if (folds.size === 0) return { facts: [], names: [], namesakes: [], takenBack };
+  if (folds.size === 0) return { facts: [], names: [], namesakes: [], takenBack, dated: new Set() };
   const [stubs, both] = [[...folds.keys()], [...new Set([...folds.keys(), ...folds.values()])]];
   const rows = await sql<Array<{ definition_id: string; id: string; entity: string | null; keys: string[] }>>`
     SELECT cp.definition_id::text, cp.football_player_id::text AS id, CASE WHEN d.family = 'teammate' THEN d.entity_ref END AS entity,
@@ -1161,14 +1172,16 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
       FROM football_grid_criterion_players cp JOIN football_grid_criterion_definitions d ON d.id = cp.definition_id
      WHERE cp.judge_version_id = ${baseId} AND cp.football_player_id = ANY(${both}::uuid[])`;
   const held = new Set(rows.flatMap((row) => row.keys.map((key) => `${key}|${folds.get(row.id) ?? row.id}`)));
+  const holds = new Set(rows.map((row) => `${row.definition_id}|${row.id}`));
   const removed = new Set(takenBack);
   // One man, one decade of birth: the record that stays knows it, a second record may have it wrong.
-  const decade = (row: { keys: string[] }) => row.keys.some((key) => /:born-\d{4}s$/.test(key));
+  const decade = (row: { keys: string[] }) => row.keys.some((key) => DECADE.test(key));
   const dated = new Set(rows.filter((row) => !folds.has(row.id) && decade(row)).map((row) => row.id));
   const facts = rows.filter((row) => folds.has(row.id)).map((row) => {
     const real = folds.get(row.id)!;
     const himself = row.entity !== null && canonical(row.entity.slice('teammate:'.length)) === real;
-    return { definition_id: row.definition_id, stub: row.id, moves: !himself && !(decade(row) && dated.has(real)) && !row.keys.some((key) => removed.has(`${key}|${real}`)) };
+    const moves = !himself && !(decade(row) && dated.has(real)) && !row.keys.some((key) => removed.has(`${key}|${real}`));
+    return { definition_id: row.definition_id, stub: row.id, moves, lacks: !moves && (himself || !holds.has(`${row.definition_id}|${real}`)) };
   });
   // A fact taken off a second record because the first one has it was never wrong for the man.
   const list = takenBack.flatMap((entry) => {
@@ -1191,7 +1204,7 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
   const others = await sql<Array<{ id: string; name: string }>>`
     SELECT football_player_id::text AS id, normalized_name AS name FROM football_grid_judge_namesakes WHERE judge_version_id = ${baseId} AND football_player_id = ANY(${stubs}::uuid[])`;
   const namesakes = others.map((row) => ({ player_id: folds.get(row.id)!, name: row.name })).filter((row) => !takenBackNames.has(`${nameKey(row.name)}|${row.player_id}`));
-  return { facts, names, namesakes, takenBack: list };
+  return { facts, names, namesakes, takenBack: list, dated };
 }
 
 /** One footballer, one record: what the base holds under his second record goes to the one that stays, as in a full build. */
@@ -1207,6 +1220,12 @@ async function foldInto(sql: postgres.Sql, versionId: string, baseId: string, fo
       SELECT ${versionId}::uuid, m.definition_id, m.real, 'twin:' || left(m.stub::text, 8)
         FROM unnest(${moving.map((fact) => fact.definition_id)}::uuid[], ${moving.map((fact) => fact.stub)}::uuid[], ${moving.map((fact) => folds.get(fact.stub)!)}::uuid[]) AS m(definition_id, stub, real)
       ON CONFLICT DO NOTHING`;
+    await tx`
+      UPDATE football_grid_judge_player_identities i SET canonical_player_id = t.real FROM unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)
+       WHERE i.judge_version_id = ${versionId} AND i.canonical_player_id = t.stub`;
+    await tx`
+      INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id)
+      SELECT ${versionId}::uuid, t.stub, t.real FROM unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)`;
     // A footballer is never his own teammate, under either record.
     await tx`
       DELETE FROM football_grid_criterion_players cp USING football_grid_criterion_definitions d, unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)
@@ -1231,12 +1250,6 @@ async function foldInto(sql: postgres.Sql, versionId: string, baseId: string, fo
       INSERT INTO football_grid_judge_namesakes (judge_version_id, football_player_id, normalized_name)
       SELECT DISTINCT ${versionId}::uuid, n.real, n.name FROM unnest(${seconds.namesakes.map((row) => row.player_id)}::uuid[], ${seconds.namesakes.map((row) => row.name)}::text[]) AS n(real, name)
       ON CONFLICT DO NOTHING`;
-    await tx`
-      UPDATE football_grid_judge_player_identities i SET canonical_player_id = t.real FROM unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)
-       WHERE i.judge_version_id = ${versionId} AND i.canonical_player_id = t.stub`;
-    await tx`
-      INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id)
-      SELECT ${versionId}::uuid, t.stub, t.real FROM unnest(${stubs}::uuid[], ${reals}::uuid[]) AS t(stub, real)`;
     // Read first and written by key: as one statement on a version copied moments ago this ran for minutes.
     const shown = await tx<Array<{ board: string; cell: number; id: string }>>`
       SELECT board_id::text AS board, cell_index AS cell, football_player_id::text AS id FROM football_grid_judge_board_hints
@@ -1254,7 +1267,9 @@ async function foldInto(sql: postgres.Sql, versionId: string, baseId: string, fo
        WHERE h.judge_version_id = ${versionId} AND h.board_id = t.board AND h.cell_index = t.cell AND h.football_player_id = t.stub`;
   });
   // A square that named him twice names another well-known answer in the second place, where there is one.
-  const replaced = seconds.facts.length > 0 ? await replaceHints(sql, versionId, seconds.facts.map((fact) => ({ definition_id: fact.definition_id, player_id: fact.stub }))) : 0;
+  const replaced = seconds.facts.length > 0 ? await replaceHints(sql, versionId, seconds.facts.flatMap((fact) => [
+    { definition_id: fact.definition_id, player_id: fact.stub }, ...(fact.lacks ? [{ definition_id: fact.definition_id, player_id: folds.get(fact.stub)! }] : []),
+  ])) : 0;
   await sql`DELETE FROM football_grid_judge_board_hints WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${stubs}::uuid[])`;
   log(`Second records: ${folds.size} folded into the records that stay (${moving.length} facts and ${seconds.names.length} names read, ${replaced} well-known answers replaced)`);
 }

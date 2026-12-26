@@ -4,13 +4,16 @@ import { config } from '../../core/config.js';
 import { AuthenticationError, NotFoundError } from '../../core/errors.js';
 import type { MakerHost } from '../../modules/harness/harness.makers.list.js';
 
-const MACHINES: ReadonlySet<string> = new Set<MakerHost>(['server', 'facts', 'desk']);
+/** shorts: the server that makes the Shorts. It reaches its own two addresses and nothing of the content makers. */
+type Machine = MakerHost | 'shorts';
+const MAKERS: readonly Machine[] = ['server', 'facts', 'desk'];
+const MACHINES: ReadonlySet<string> = new Set<Machine>([...MAKERS, 'shorts']);
 
 /** Pure: "server=<sha256>,facts=<sha256>" as machine → hash. */
-export function machineTokens(value: string | undefined): Array<{ host: MakerHost; hash: Buffer }> {
+export function machineTokens(value: string | undefined): Array<{ host: Machine; hash: Buffer }> {
   return (value ?? '').split(',').flatMap((part) => {
     const [host, hash] = part.trim().split('=');
-    return MACHINES.has(host) && /^[a-f0-9]{64}$/.test(hash ?? '') ? [{ host: host as MakerHost, hash: Buffer.from(hash, 'hex') }] : [];
+    return MACHINES.has(host) && /^[a-f0-9]{64}$/.test(hash ?? '') ? [{ host: host as Machine, hash: Buffer.from(hash, 'hex') }] : [];
   });
 }
 
@@ -18,8 +21,8 @@ export function machineTokens(value: string | undefined): Array<{ host: MakerHos
  * A machine that runs content makers: its own bearer token, whose sha256 is set per environment. It reaches
  * only what it ran and may run, for the makers that live on it, and the football database's copy from its computer.
  */
-export function makerMachineAuth(req: Request, res: Response, next: NextFunction): void {
-  const machines = machineTokens(config.HQ_MACHINE_TOKENS_SHA256);
+const machineAuth = (allowed: readonly Machine[]) => (req: Request, res: Response, next: NextFunction): void => {
+  const machines = machineTokens(config.HQ_MACHINE_TOKENS_SHA256).filter((m) => allowed.includes(m.host));
   if (!machines.length) {
     next(new NotFoundError('Not found'));
     return;
@@ -34,4 +37,6 @@ export function makerMachineAuth(req: Request, res: Response, next: NextFunction
   }
   res.locals.makerHost = machine.host;
   next();
-}
+};
+export const makerMachineAuth = machineAuth(MAKERS);
+export const shortsMachineAuth = machineAuth(['shorts']);

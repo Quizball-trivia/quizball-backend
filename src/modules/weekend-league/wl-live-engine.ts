@@ -27,6 +27,8 @@
  *    top-24 board (the spectator standings contract).
  */
 
+import { createHmac, randomUUID } from 'node:crypto';
+import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
@@ -54,7 +56,7 @@ import {
   type WlRoundKind,
 } from './wl-rules.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
-import { safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
+import { looksPrivate, safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyCheckRunning, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
 import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore, wlSkyTierPoints } from './wl-sky-shot.js';
@@ -1209,6 +1211,21 @@ function recordShowAnswer(input: { bot?: boolean }, questionId: string, evaluati
   if (gap) contentGaps.record({ ...gap, mode: 'realtime' });
 }
 
+const KEPT_MARGIN_MS = 5_000;
+// A process without any secret (local) hashes for itself.
+const KEPT_SECRET = config.GUEST_SIGNAL_HMAC_KEY ?? config.SUPABASE_SMS_HOOK_SECRET ?? config.SUPABASE_JWT_SECRET ?? randomUUID();
+/**
+ * Whether this refused Sky Shot guess is to be recorded: once per player and question, however often it is sent and
+ * whatever the check says the next time. The mark never holds what was typed: contact details get none (and are not
+ * recorded), anything else a keyed hash, until the question can no longer be answered.
+ */
+async function firstRefusal(input: { attemptId: string; tournamentId: string; userId: string; bot?: boolean }, typed: string, forMs: number): Promise<boolean> {
+  const guess = wlSkyGuessKey(typed);
+  if (input.bot || !guess || looksPrivate(typed)) return false;
+  const hash = createHmac('sha256', KEPT_SECRET).update(`wl-sky-kept:${input.attemptId}:${input.userId}:${guess}`).digest('hex').slice(0, 32);
+  return (await wlRedis().set(`wl:${input.tournamentId}:a:${input.attemptId}:skykept:${hash}`, '1', { NX: true, PX: Math.max(1_000, Math.ceil(forMs)) }).catch(() => null)) !== null;
+}
+
 /**
  * Sky Shot admission, atomic: closure, deadline, an answer already stored, the wrong-answer lock and the lock itself
  * are all decided in one script, so a wrong guess and a right one racing each other can never disagree.
@@ -1265,8 +1282,8 @@ async function acceptSkyShot(
 
   const typed = typeof input.answer === 'string' && input.answer.length <= WL_TYPED_MAX ? input.answer.trim() : '';
   // Kept by the server that settled the guess, never by one that was handed its result. (Lock 0: the same guess again.)
-  const refused = (reason: 'wrong' | 'unsure', lockMs: number, again = lockMs === 0): AcceptResult => {
-    if (!again) recordShowAnswer(input, input.questionId, evaluation, reason === 'unsure' ? 'unknown' : 'miss', typed);
+  const refused = async (reason: 'wrong' | 'unsure', lockMs: number, again = lockMs === 0): Promise<AcceptResult> => {
+    if (!again && await firstRefusal(input, typed, deadline + WL_SKY_CLOSE_MS + KEPT_MARGIN_MS - redisNow)) recordShowAnswer(input, input.questionId, evaluation, reason === 'unsure' ? 'unknown' : 'miss', typed);
     return { accepted: false, reason, lock_ms: lockMs };
   };
   // The answer counts from the moment it was sent (elapsedMs), however long its check took.
@@ -1309,9 +1326,7 @@ async function acceptSkyShot(
       if (checked === 'unsure') {
         const prior = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
         if (prior) return prior;
-        // It takes no lock, so the same guess can be judged again after a lost reply: kept the first time only.
-        const first = await redis.set(`${lastKey}:unsure:${wlSkyGuessKey(typed)}`, '1', { NX: true, EX: REDIS_TTL_SECONDS }).catch(() => null);
-        return refused('unsure', 0, first === null);
+        return refused('unsure', 0, false);
       }
       return admit(null, checked === 'off' ? 'wrong' : 'unsure', until);
     }

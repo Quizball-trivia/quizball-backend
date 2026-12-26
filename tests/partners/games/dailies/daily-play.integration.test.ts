@@ -378,6 +378,36 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     expect(await states()).toEqual([first, ...before.slice(1)]);
   });
 
+  it.each([
+    ['the cleanup after a release', '../../../../scripts/release/partner-countdown-forget-typed.sql'],
+    ['the rollback', '../../../../supabase/rollback/20261228180000_partner_countdown_forget_typed_rollback.sql'],
+  ])('countdown: %s empties closed rounds an older server left full, and no open one', async (_name, file) => {
+    const typed = { refused: ['Zzyxo'], hits: ['Zzyx'], hidden: true };
+    const plays = await Promise.all(['playing', 'finished', 'playing'].map(async (state) => {
+      const { call } = await launch();
+      const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+      const [{ item_states: base }] = await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`;
+      return { playId, state, base };
+    }));
+    const [open, ended, clean] = plays;
+    const put = (playId: string, states: unknown, state: string) => db.sql`UPDATE partner_daily_plays SET item_states = ${db.sql.json(states as never)}, state = ${state},
+      end_cause = ${state === 'playing' ? null : 'quit'}, ended_at = ${state === 'playing' ? null : new Date()} WHERE play_id = ${playId}`;
+    await put(open.playId, open.base.map((s: object, i: number) => (i === 0 ? { ...s, resolved: true, ...typed } : i === 1 ? { ...s, ...typed } : s)), 'playing');
+    await put(ended.playId, ended.base.map((s: object) => ({ ...s, ...typed })), 'finished');
+    const sql = readFileSync(join(__dirname, file), 'utf8');
+    const read = async (playId: string) => (await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`)[0].item_states;
+    try {
+      await db.sql.begin((tx) => tx.unsafe(sql));
+      expect(await read(open.playId)).toEqual(open.base.map((s: object, i: number) => (i === 0 ? { ...s, resolved: true } : i === 1 ? { ...s, ...typed } : s)));
+      expect(await read(ended.playId)).toEqual(ended.base);
+      expect(await read(clean.playId)).toEqual(clean.base);
+      if (file.includes('scripts/')) expect((await db.sql.unsafe(sql)).count).toBe(0);
+    } finally {
+      await db.sql.unsafe(readFileSync(MIGRATIONS[4], 'utf8'));
+      await db.sql`UPDATE partner_daily_plays SET state = 'finished', end_cause = 'quit', ended_at = clock_timestamp() WHERE play_id IN ${db.sql(plays.map((x) => x.playId))} AND state = 'playing'`;
+    }
+  });
+
   it('a block ends the daily play at once: no event, and it never resumes after an unblock', async () => {
     const { call, playerId } = await launch();
     const play = (await call('true-false', 'start', { startId: randomUUID() })).body.play;

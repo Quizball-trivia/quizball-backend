@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-const redis = vi.hoisted(() => ({ eval: vi.fn(), sIsMember: vi.fn(async () => false), hGet: vi.fn(async () => null), pTTL: vi.fn(async () => -2), get: vi.fn(async () => null), set: vi.fn(async (): Promise<string | null> => 'OK') }));
+const redis = vi.hoisted(() => ({ eval: vi.fn(), sIsMember: vi.fn(async () => false), hGet: vi.fn(async () => null), pTTL: vi.fn(async () => -2), get: vi.fn(async () => null), set: vi.fn(async (_key: string, _value: string, _opts?: { NX?: boolean; PX?: number; EX?: number }): Promise<string | null> => 'OK') }));
 const check = vi.hoisted(() => ({ said: { fits: false } as unknown, handed: null as unknown }));
 const record = vi.hoisted(() => vi.fn());
 vi.mock('../../src/modules/weekend-league/wl-redis.js', async (original) => ({ ...(await original<object>()), wlRedis: () => redis, wlRedisNowMs: async () => 2_000 }));
@@ -62,6 +62,50 @@ describe('what a player typed in the show is kept', () => {
     expect(await say('Pim Farran')).toEqual({ accepted: false, reason: 'unsure', lock_ms: 0 });
     expect(record).toHaveBeenCalledTimes(1);
     expect(record.mock.lastCall?.[0]).toMatchObject({ verdict: 'unknown', text: 'Pim Farran' });
+  });
+
+  it('a doubtful guess sent again is not kept twice, also when the checks have run out or the judge knows better by then', async () => {
+    show('sky_shot', { people: true, answers: [{ n: { en: 'Tomas Varnik' }, t: 1 }] });
+    const marks = new Set<string>();
+    redis.set.mockImplementation(async (key, _value, opts) => (opts?.NX && marks.has(key) ? null : (marks.add(key), 'OK')));
+    try {
+      check.said = 'unsure';
+      await say('Pim Farran');
+      expect(record).toHaveBeenCalledTimes(1);
+      check.said = 'spent';
+      redis.eval.mockResolvedValueOnce([-3, 1000]);
+      expect(await say('Pim Farran')).toEqual({ accepted: false, reason: 'unsure', lock_ms: 1000 });
+      check.said = { fits: false };
+      redis.eval.mockResolvedValueOnce([-3, 1000]);
+      expect(await say(' pim farran')).toMatchObject({ reason: 'wrong', lock_ms: 1000 });
+      expect(record).toHaveBeenCalledTimes(1);
+      // Another guess on used-up checks is one of its own, and so is another player's.
+      check.said = 'spent';
+      redis.eval.mockResolvedValue([-3, 1000]);
+      await say('Olo Brenn');
+      (caches.participantHotCache as unknown as Map<string, unknown>).set('t:0', { value: new Set(['u', 'v']), at });
+      await say('Pim Farran', { userId: 'v' });
+      expect(record).toHaveBeenCalledTimes(3);
+    } finally { redis.set.mockImplementation(async () => 'OK'); }
+  });
+
+  it('what was typed is not in the mark, which goes when the question can no longer be answered; contact details get none', async () => {
+    show('sky_shot', { people: true, answers: [{ n: { en: 'Tomas Varnik' }, t: 1 }] });
+    redis.set.mockClear();
+    check.said = 'unsure';
+    await say('Pim Farran');
+    expect(redis.set).toHaveBeenCalledTimes(1);
+    const [key, value, opts] = redis.set.mock.calls[0]!;
+    expect(`${key} ${value}`).not.toMatch(/pim|farran|:u\b/i);
+    expect(opts).toMatchObject({ NX: true });
+    // Asked at 2 s, open until 20 s and a few seconds for a late check.
+    expect(opts!.PX).toBeGreaterThan(18_000);
+    expect(opts!.PX).toBeLessThan(30_000);
+    redis.set.mockClear(); record.mockClear();
+    for (const contact of ['555123456', 'pim@farran.example']) expect(await say(contact)).toMatchObject({ reason: 'unsure' });
+    await say('Pim Farran', { bot: true });
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
   it('only the text that was judged is kept: over 120 characters nothing', async () => {

@@ -418,6 +418,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.content-care.js')).contentCare.runDue().catch((err: unknown) => logger.warn({ err }, 'Content check round not started'));
     // The Question Checker: the question bank, a few hundred every night.
     await (await import('./harness.question-checker.js')).questionChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Question Checker round not started'));
+    // What players report as wrong: put together per item, and given to the checkers.
+    await (await import('./harness.player-reports.js')).playerReports.runDue().catch((err: unknown) => logger.warn({ err }, 'Players’ reports not read'));
     // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
     await (await import('./harness.daily-types.js')).dailyTypes.runDue().catch((err: unknown) => logger.warn({ err }, 'Daily questions maker not started'));
     // The Goal maker: a few goals of Guess the Goal a day, drawn from their clips; a person puts them in the game.

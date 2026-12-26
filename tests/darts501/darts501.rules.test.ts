@@ -58,6 +58,36 @@ describe('readDart: who first, then the category', () => {
     expect(read(rows, 'Xetvranok')).toMatchObject({ free: true, verdict: 'unknown' });
     expect(read([...rows, { eid: 'start', name: 'Metvranikosta', known: 'Metvranikosta', fame: 80, aliases: [], qualifier: null }], 'Metvranik')).toMatchObject({ free: true });
   });
+  describe('what nobody is called, against the category', () => {
+    const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
+    const read = (people: Array<ReturnType<typeof P>>, text: string, inIt: string, used: string[] = [], { worth = 40, left = 501, pro = false, room = false } = {}) => {
+      installFootballerNames(footballerNamesOf(buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })))));
+      try {
+        return readDart({ directory: buildDirectory('player', 'rel', people), coverage: new Set(people.map((p) => p.eid)), entries: new Map([[inIt, worth]]), ...(room ? {} : { solo: true as const }) }, new Set(used), left, text, null, pro);
+      } finally { installFootballerNames(null); }
+    };
+    const rufo = P('rufo', 'Rufo Zanderic', 30);
+    const other = P('other', 'Ivo Oskel', 60);
+    it('can score, and never costs the dart', () => {
+      expect(read([rufo, other], 'Znderc', 'rufo')).toMatchObject({ free: false, verdict: 'score', eid: 'rufo' });
+      expect(read([rufo, other], 'Znderc', 'other')).toMatchObject({ free: true });
+      expect(read([rufo, other], 'Znderc', 'rufo', ['rufo'])).toEqual({ free: true, verdict: 'unknown', eid: null });
+      // A bust, over 180 and a bogey would cost the dart: the text stays free and not known. A checkout counts.
+      expect(read([rufo, other], 'Znderc', 'rufo', [], { left: 20 })).toEqual({ free: true, verdict: 'unknown', eid: null });
+      expect(read([rufo, other], 'Znderc', 'rufo', [], { worth: 181 })).toEqual({ free: true, verdict: 'unknown', eid: null });
+      expect(read([rufo, other], 'Znderc', 'rufo', [], { worth: 163, pro: true })).toEqual({ free: true, verdict: 'unknown', eid: null });
+      expect(read([rufo, other], 'Znderc', 'rufo', [], { left: 40 })).toMatchObject({ free: false, verdict: 'checkout', after: 0 });
+      // Somebody else is as near, or it is his first name.
+      expect(read([rufo, P('near', 'Udo Zandrec', 20)], 'Zndric', 'rufo')).toMatchObject({ free: true });
+      expect(read([rufo, P('first', 'Zandr Morvik', 1)], 'Zandr', 'rufo')).toMatchObject({ free: true });
+    });
+    it('is not read in a room: a server that has loaded the names says the same as one that has not', () => {
+      expect(read([rufo, other], 'Znderc', 'rufo', [], { room: true })).toEqual({ free: true, verdict: 'unknown', eid: null });
+      const board = { directory: buildDirectory('player', 'rel', [rufo, other]), coverage: new Set(['rufo', 'other']), entries: new Map([['rufo', 40]]) };
+      installFootballerNames(null);
+      expect(readDart(board, new Set(), 501, 'Znderc', null)).toEqual({ free: true, verdict: 'unknown', eid: null });
+    });
+  });
   it('a slip that costs a dart is a sure one: somebody else as near, or a short text and no star, stays free', () => {
     const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
     const read = (people: Array<ReturnType<typeof P>>, text: string) => {

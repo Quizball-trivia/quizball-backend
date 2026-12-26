@@ -64,7 +64,7 @@ export function createUltimoService(deps: UltimoDeps) {
       return core.mutate(player, runId, version, (s, _day, now) => ({ state: rules.begin(s, now) }));
     },
 
-    async answer(player: Player, runId: string, version: number, text: string): Promise<RunResponse & { result?: rules.AnswerResult }> {
+    async answer(player: Player, runId: string, version: number, text: string, locale?: string): Promise<RunResponse & { result?: rules.AnswerResult }> {
       const seen: { gap: GapSeen | null } = { gap: null };
       const response = await core.mutate<{ result: rules.AnswerResult }>(player, runId, version, (s, day, now, stored) => {
         seen.gap = null;
@@ -76,7 +76,7 @@ export function createUltimoService(deps: UltimoDeps) {
         seen.gap = verdict ? safeGap(() => ({ game: 'ultimo', boardKey: category.id, context: revisionOf(category), verdict, text })) : null;
         return { state: out.state, extra: { result: out.result } };
       });
-      if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });
+      if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale });
       return response;
     },
 

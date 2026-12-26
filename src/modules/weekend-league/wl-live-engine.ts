@@ -27,6 +27,8 @@
  *    top-24 board (the spectator standings contract).
  */
 
+import { createHmac, randomUUID } from 'node:crypto';
+import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
@@ -53,6 +55,9 @@ import {
   wlWhoAmIPoints,
   type WlRoundKind,
 } from './wl-rules.js';
+import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { looksPrivate, safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
+import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyCheck, wlSkyCheckRunning, wlSkyQuestion, type WlSkyChecked } from './wl-sky-check.js';
 import { WL_SKY_WRONG_LOCK_MS, wlSkyAnswerName, wlSkyGuessKey, wlSkyJudgedAnswer, wlSkyRevealEvaluation, wlSkyScore, wlSkyTierPoints } from './wl-sky-shot.js';
 
@@ -1004,6 +1009,8 @@ export async function wlAcceptAnswer(input: {
   attemptId: string;
   userId: string;
   answer: unknown;
+  /** A roster bot's: its made-up wrong answers are no record of what people type. */
+  bot?: boolean;
 }): Promise<
   | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
   | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
@@ -1181,6 +1188,9 @@ export async function wlAcceptAnswer(input: {
     }
     return { accepted: false, reason: 'duplicate' };
   }
+  if (content.kind === 'career_path' || content.kind === 'who_am_i') {
+    recordShowAnswer(input, run.question_id, content.evaluation, correct ? 'accepted' : 'miss', content.kind === 'who_am_i' ? (input.answer as { guess?: unknown } | null)?.guess : input.answer);
+  }
   // One-tap kinds: the right option comes back with the accepted answer (as in Ranked), so the client can light it up
   // at once. Only after this player's answer is locked in; nothing about it reaches a player who has not answered.
   const correctId = (content.kind === 'mcq' || content.kind === 'true_false') && content.evaluation
@@ -1190,6 +1200,30 @@ export async function wlAcceptAnswer(input: {
   return carry != null
     ? { accepted: true, correct, points, elapsedMs, carry, ...answerIdOf(answerOfRecord), ...correctId }
     : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
+}
+
+/** The longest text the show judges; anything longer is no answer and is not kept. */
+const WL_TYPED_MAX = 120;
+/** What a player typed in the show, kept as in every typing game (content gaps). */
+function recordShowAnswer(input: { bot?: boolean }, questionId: string, evaluation: Record<string, unknown>, verdict: GapVerdict, typed: unknown): void {
+  if (input.bot || typeof typed !== 'string' || !typed.trim() || typed.length > WL_TYPED_MAX) return;
+  const gap = safeGap(() => ({ game: 'monday_show', boardKey: questionId, context: revisionOf(evaluation), verdict, text: typed }));
+  if (gap) contentGaps.record({ ...gap, mode: 'realtime' });
+}
+
+const KEPT_MARGIN_MS = 5_000;
+// A process without any secret (local) hashes for itself.
+const KEPT_SECRET = config.GUEST_SIGNAL_HMAC_KEY ?? config.SUPABASE_SMS_HOOK_SECRET ?? config.SUPABASE_JWT_SECRET ?? randomUUID();
+/**
+ * Whether this refused Sky Shot guess is to be recorded: once per player and question, however often it is sent and
+ * whatever the check says the next time. The mark never holds what was typed: contact details get none (and are not
+ * recorded), anything else a keyed hash, until the question can no longer be answered.
+ */
+async function firstRefusal(input: { attemptId: string; tournamentId: string; userId: string; bot?: boolean }, typed: string, forMs: number): Promise<boolean> {
+  const guess = wlSkyGuessKey(typed);
+  if (input.bot || !guess || looksPrivate(typed)) return false;
+  const hash = createHmac('sha256', KEPT_SECRET).update(`wl-sky-kept:${input.attemptId}:${input.userId}:${guess}`).digest('hex').slice(0, 32);
+  return (await wlRedis().set(`wl:${input.tournamentId}:a:${input.attemptId}:skykept:${hash}`, '1', { NX: true, PX: Math.max(1_000, Math.ceil(forMs)) }).catch(() => null)) !== null;
 }
 
 /**
@@ -1221,7 +1255,7 @@ export const SKY_ADMIT_SCRIPT = `
 type AcceptResult = Awaited<ReturnType<typeof wlAcceptAnswer>>;
 
 async function acceptSkyShot(
-  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown; questionId: string; prompt: string },
+  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown; questionId: string; prompt: string; bot?: boolean },
   evaluation: Record<string, unknown>,
   elapsedMs: number,
   redisNow: number,
@@ -1246,7 +1280,12 @@ async function acceptSkyShot(
   if (already) return already;
   if (pttl > 0) return { accepted: false, reason: 'locked', lock_ms: pttl };
 
-  const typed = typeof input.answer === 'string' && input.answer.length <= 120 ? input.answer.trim() : '';
+  const typed = typeof input.answer === 'string' && input.answer.length <= WL_TYPED_MAX ? input.answer.trim() : '';
+  // Kept by the server that settled the guess, never by one that was handed its result. (Lock 0: the same guess again.)
+  const refused = async (reason: 'wrong' | 'unsure', lockMs: number, again = lockMs === 0): Promise<AcceptResult> => {
+    if (!again && await firstRefusal(input, typed, deadline + WL_SKY_CLOSE_MS + KEPT_MARGIN_MS - redisNow)) recordShowAnswer(input, input.questionId, evaluation, reason === 'unsure' ? 'unknown' : 'miss', typed);
+    return { accepted: false, reason, lock_ms: lockMs };
+  };
   // The answer counts from the moment it was sent (elapsedMs), however long its check took.
   const admit = async (hit: { answer: string; points: number } | null, miss: 'wrong' | 'unsure', until: number): Promise<AcceptResult> => {
     const packed = hit ? JSON.stringify({ answer: hit.answer, correct: true, points: hit.points, elapsedMs }) : '';
@@ -1262,7 +1301,7 @@ async function acceptSkyShot(
       return { accepted: false, reason: code === 0 ? 'duplicate' : 'closed' };
     }
     if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
-    return { accepted: false, reason: miss, lock_ms: Number(out[1]) || 0 };
+    return refused(miss, Number(out[1]) || 0);
   };
   const listed = (index: number) => ({ answer: String(index), points: wlSkyTierPoints(question.prompt.answers[index]?.tier ?? 0) });
 
@@ -1284,7 +1323,11 @@ async function acceptSkyShot(
       const near = question.matcher.find(typed);
       if (near !== null) return admit(listed(near), 'wrong', until);
       // As in the daily game a doubt costs nothing; guesses past a player's checks do, or a script could try every name.
-      if (checked === 'unsure') return priorResult(await redis.hGet(aKey, input.userId).catch(() => null)) ?? { accepted: false, reason: 'unsure', lock_ms: 0 };
+      if (checked === 'unsure') {
+        const prior = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
+        if (prior) return prior;
+        return refused('unsure', 0, false);
+      }
       return admit(null, checked === 'off' ? 'wrong' : 'unsure', until);
     }
     if (!checked.fits) return admit(null, 'wrong', until);

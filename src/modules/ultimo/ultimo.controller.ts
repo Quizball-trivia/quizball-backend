@@ -22,7 +22,7 @@ export const ultimoController = {
   },
   async answer(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as AnswerRequest;
-    res.json(await ultimoService.answer(playerOf(req), body.runId, body.version, body.answer));
+    res.json(await ultimoService.answer(playerOf(req), body.runId, body.version, body.answer, body.locale));
   },
   async next(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as MoveRequest;

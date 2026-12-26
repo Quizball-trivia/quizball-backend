@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { config } from '../../../../core/config.js';
 import type { Json } from '../../../../db/types.js';
 import { getLocalizedString, mergeLocalizedAcceptedAnswers } from '../../../../lib/localization.js';
-import type { GapSeen } from '../../../content-gaps/content-gaps.buffer.js';
+import { looksPrivate, storable, type GapSeen } from '../../../content-gaps/content-gaps.buffer.js';
+import { normalizeAnswer } from '../../../name-reader/name-text.js';
 import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
 import { questionPayloadSchema, type QuestionPayload } from '../../../questions/questions.schemas.js';
 import {
@@ -62,6 +63,8 @@ export interface DailyRules<I extends { qid: string }, S extends BaseState, In> 
   answer(item: I, state: S, input: In, ctx: { foundInPlay: number; locale: string }): { state: S; feedback: unknown };
   /** The text an answered item was judged on, for the record of refused texts (content gaps). */
   typed?(item: I, answered: S): GapSeen | null;
+  /** Where the box is read while it is typed in: what stayed unmatched, asked once, just before the item closes (`close` forgets what was typed). */
+  leftover?(item: I, state: S): GapSeen[];
   /** Ends an open item without (more) answers. */
   close(item: I, state: S, cause: EndCause): S;
   /** Shown only once the item is resolved. */
@@ -367,6 +370,12 @@ interface CountdownItem {
 interface CountdownState extends BaseState {
   found: string[];
   guesses: number;
+  /** As typed, every guess that was refused and names no answer found before it (none in a play started before this was kept). */
+  refused?: string[];
+  /** Every guess that named an answer: one being typed until then was no refusal. */
+  hits?: string[];
+  /** Contact details were typed: from then on nothing refused in this round is kept. */
+  hidden?: boolean;
 }
 
 export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: string | null }> = {
@@ -411,13 +420,26 @@ export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: 
       minPrefixLength: COUNTDOWN_MIN_PARTIAL_LENGTH,
       minTypoLength: COUNTDOWN_MIN_PARTIAL_LENGTH,
     });
-    if (!match || state.found.includes(match.id)) return { state: next, feedback: { accepted: false } };
+    const typed = storable(guess, 120);
+    // Screened before it is kept, whether it names an answer or not, as given and as it would be stored.
+    const kept = state.hidden || looksPrivate(guess) || looksPrivate(typed) ? { hidden: true, refused: [], hits: [] }
+      : match ? { hits: [...(state.hits ?? []), typed] } : { refused: [...(state.refused ?? []), typed] };
+    if (!match || state.found.includes(match.id)) return { state: { ...next, ...kept }, feedback: { accepted: false } };
     return {
-      state: { ...next, found: [...state.found, match.id] },
+      state: { ...next, ...kept, found: [...state.found, match.id] },
       feedback: { accepted: true, display: localize(match.display, ctx.locale) },
     };
   },
-  close: (_item, state, cause) => ({ ...state, resolved: true, cause }),
+  leftover(item, s) {
+    // "ron", "rona", "ronal" are one name being typed: only the longest of them was an answer.
+    const refused = [...new Map((s.refused ?? []).map((text) => [normalizeAnswer(text), text]))];
+    const typed = [...refused.map(([key]) => key), ...(s.hits ?? []).map(normalizeAnswer)];
+    const context = `partner:${revisionOf(item.groups)}`;
+    return refused.filter(([key]) => key.length >= 3 && !typed.some((other) => other !== key && other.startsWith(key)))
+      .map(([, text]) => ({ game: 'partner_countdown', boardKey: item.qid, context, verdict: 'miss', text }));
+  },
+  // What was typed is not kept past the round.
+  close: (_item, { refused: _refused, hits: _hits, hidden: _hidden, ...state }, cause) => ({ ...state, resolved: true, cause }),
   reveal: (item, state, locale) => ({
     found: state.found.map((id) => localize(item.groups.find((g) => g.id === id)?.display, locale)),
   }),

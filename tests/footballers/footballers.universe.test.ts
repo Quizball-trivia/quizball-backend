@@ -7,7 +7,7 @@ const P = (pid: string, name: string, game: string, fame: number, aliases: strin
 const ROWS = [
   P('p-bako', 'Bako', 'Bako', 90), P('p-orlen', 'Tarin Orlen', 'Orlen', 80), P('p-kosel', 'Emir Kosel', 'Kosel', 60),
   P('p-nesto', 'Nesto', 'Nesto', 40, ['El Nesto']), P('p-nesto2', 'Niko Nesto', 'Nesto', 20), P('p-ilter', 'Özkan İlter', 'İlter', 30),
-  P('p-simsek', 'Raúl Şimşek', 'Şimşek', 25), P('p-brando', 'Stefano Brandolini', 'Brandolini', 15),
+  P('p-simsek', 'Raúl Şimşek', 'Şimşek', 25), P('p-brando', 'Stefano Brandolini', 'Brandolini', 9),
   P('p-farran', 'Milo Farran', 'Milo Farran', 85), P('p-farran-jr', 'Pim Farran Junior', 'Farran', 10), P('p-ko', 'Ko Varen', 'Varen', 45),
   P('p-carvelo', 'Joan Carvelo', 'Carvelo', 65), P('p-marvelo', 'Joan Marvelo', 'Marvelo', 35),
   P('p-geo', 'Luka Dzneladze', 'Dzneladze', 50, ['ლუკა ძნელაძე']),
@@ -66,6 +66,17 @@ describe('who a text means when a surname alone is enough', () => {
   });
   it('never forgives the first letter, a short text or a surname of a little-known footballer', () => {
     for (const text of ['Erlenn', 'Orla', 'Bakkoo', 'Brandolni', '']) expect(u.understood(text)).toEqual([]);
+  });
+  it('takes a badly misspelt name for the one man people have heard of that it is near, and for nobody when another could be meant', () => {
+    const men = (...rows: Array<[string, string, number]>) => buildUniverse('far', rows.map(([pid, name, fame]) => ({ pid, name, game: name.split(' ').at(-1)!, fame, aliases: [] })));
+    expect(men(['z', 'Rufo Zanderic', 30], ['o', 'Ivo Oskel', 60]).understood('Zndercc')).toEqual(['z']);
+    expect(men(['z', 'Rufo Zanderic', 9], ['o', 'Ivo Oskel', 60]).understood('Zndercc')).toEqual([]);
+    expect(men(['z', 'Rufo Zanderic', 30], ['y', 'Udo Zonderic', 40]).understood('Zndercc')).toEqual([]);
+    // Two men spelt the same are as near as each other, whoever is better known; typed right, both are still understood.
+    const two = men(['z', 'Rufo Zanderic', 30], ['y', 'Udo Zanderic', 30]);
+    expect(two.understood('Zndercc')).toEqual([]);
+    expect(two.understood('Zanderic')).toHaveLength(2);
+    expect(men(['z', 'Rufo Zanderic', 38], ['y', 'Udo Zanderic', 12]).understood('Zndercc')).toEqual([]);
   });
   it('keeps the exact holders and the typos resolve forgives', () => {
     expect(u.understood('NESTO')).toEqual(['p-nesto', 'p-nesto2']);

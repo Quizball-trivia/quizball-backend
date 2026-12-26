@@ -9,6 +9,8 @@ import {
   validateFootballGridRelease,
 } from '../src/modules/football-grid/football-grid.content-validator.js';
 import { normalizeFootballGridAnswer } from '../src/modules/football-grid/football-grid.answer-resolver.js';
+import { footballGridEligibilityRepo } from '../src/modules/football-grid/football-grid-eligibility.repo.js';
+import { gridStarsToCheck, type GridStarClue } from '../src/modules/football-grid/football-grid-star-check.js';
 import type { FootballGridBoardCandidate, FootballGridCriterionView } from '../src/modules/football-grid/football-grid.types.js';
 import { approveAnswerCorrections, correctionSourceIdentity, prepareAnswerCorrections, type CorrectionDraft } from './football-grid-answer-corrections.js';
 import { auditGridLocaleCoverage } from './football-grid-locale-coverage.js';
@@ -949,6 +951,23 @@ async function loadAndVerifyAssetRegistry(
   return registry;
 }
 
+/** Teammate clues that may be tied to a lesser-known man of the same name. A transform of a release answers only for the clues it adds. */
+export async function starProblems(db: Db, criteria: Manifest['criteria'], transformedFrom: number | null): Promise<string[]> {
+  const clues = criteria.filter((criterion) => criterion.family === 'teammate');
+  const [active] = await db.unsafe<Array<{ id: string }>>(`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`);
+  if (clues.length === 0 || !active) return [];
+  const old = new Set(transformedFrom === null ? [] : (await db.unsafe<Array<{ key: string }>>(
+    `SELECT c.criterion_key AS key FROM football_grid_criteria c JOIN football_grid_content_releases r ON r.id = c.release_id
+      WHERE r.version = $1 AND c.family = 'teammate'`, [transformedFrom])).map((row) => row.key));
+  const added: GridStarClue[] = clues.filter((clue) => !old.has(clue.key))
+    .map((clue) => ({ key: clue.key, label: clue.labelEn, checkedBy: typeof clue.metadata.starCheckedBy === 'string' ? clue.metadata.starCheckedBy : null }));
+  if (added.length === 0) return [];
+  const names = await db.unsafe<Array<{ id: string; name: string }>>(
+    `SELECT football_player_id::text AS id, name_en AS name FROM football_grid_judge_players WHERE judge_version_id = $1 AND name_en IS NOT NULL`, [active.id]);
+  const facts = await footballGridEligibilityRepo.getRenown(active.id);
+  return gridStarsToCheck(added, names.map((man) => ({ ...man, facts: facts.get(man.id) ?? 0 })));
+}
+
 async function publish(manifest: Manifest, transformedFrom: number | null = null, research = false, stagingSourceFile?: string): Promise<void> {
   assertResearchMode(manifest, research);
   if (research && transformedFrom === null) throw new Error('Research publication requires its fresh source release');
@@ -961,6 +980,7 @@ async function publish(manifest: Manifest, transformedFrom: number | null = null
     manifest, errors, transformedFrom, false, stagingSourceFile,
     process.env.GRID_RELEASE_CATALOG_EXPORT, process.env.GRID_RELEASE_SOURCE_PINS,
   );
+  errors = [...errors, ...await starProblems(sql, manifest.criteria, transformedFrom)];
   if (errors.length > 0) throw new Error(`Content validation failed:\n${errors.join('\n')}`);
   const manifestChecksum = checksum(manifest);
   // A published release is never modified. A matching draft is safe to resume:
@@ -1468,6 +1488,7 @@ async function activate(
       process.stdout.write(`WARNING: waived ${waived.length} missing-asset findings (--allow-fallback-assets)\n`);
     }
   }
+  errors = [...errors, ...await starProblems(sql, manifest.criteria, transformedFrom)];
   if (errors.length > 0) throw new Error(`Content activation failed:\n${errors.join('\n')}`);
   await loadAndVerifyAssetRegistry(manifest, assetRegistryPath);
   const manifestChecksum = checksum(manifest);

@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import '../setup.js';
 import { createSkyShotService, type SkyShotDeps } from '../../src/modules/sky-shot/sky-shot.service.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { contentGaps } from '../../src/modules/content-gaps/content-gaps.recorder.js';
 import { type SkyShotPrompt, type RunState, KICKS_PER_DAY } from '../../src/modules/sky-shot/sky-shot.rules.js';
 
 const day = '2026-12-22';
@@ -147,4 +148,20 @@ it('takes a typo of a listed answer only on a server without the live check; wit
   };
   expect(await kick(false)).toBe('ok');
   expect(await kick(true)).toBe('wrong');
+});
+
+it('keeps a refused answer with the question and the language of the run, once its move is saved', async () => {
+  const kept = vi.spyOn(contentGaps, 'record').mockImplementation(() => undefined);
+  try {
+    const judge = vi.fn(async (_p: unknown, _m: unknown, typed: string) => (typed === 'Brenmoor' ? { fits: false as const } : null));
+    const { service } = fixture(judge as unknown as SkyShotDeps['judge'], true);
+    const member = { kind: 'member', userId: 'member' } as const;
+    let at = (await service.start(day, member, undefined, 'el')).run;
+    at = (await service.next(member, at.id, at.version)).run;
+    at = (await service.answer(member, at.id, at.version, 'Vellmora')).run;
+    expect(kept.mock.lastCall?.[0]).toMatchObject({ game: 'sky_shot', mode: 'daily', boardKey: 'clubs-0', verdict: 'unknown', text: 'Vellmora', locale: 'el' });
+    at = (await service.answer(member, at.id, at.version, 'Brenmoor')).run;
+    expect(kept.mock.lastCall?.[0]).toMatchObject({ verdict: 'miss', text: 'Brenmoor' });
+    expect(kept).toHaveBeenCalledTimes(2);
+  } finally { kept.mockRestore(); }
 });

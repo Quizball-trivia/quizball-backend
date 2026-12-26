@@ -205,6 +205,19 @@ describe('countdown', () => {
     expect(capped.guesses).toBe(COUNTDOWN_MAX_GUESSES_PER_ROUND);
   });
 
+  it('what is kept of the typing is screened, right answers too, and forgotten when the round closes', () => {
+    const play = (guesses: string[]) => guesses.reduce((state, guess) => countdownRules.answer(item, state, { guess }, { ...ctx, foundInPlay: state.found.length }).state, countdownRules.initialState(item));
+    // A handle that names an answer counts, and is not kept; nor is anything else of that round.
+    const handle = play(['Zzyxo', 'Bravo', '@Alpha']);
+    expect(handle.found).toEqual(['g1', 'g0']);
+    expect(handle).toMatchObject({ hidden: true, refused: [], hits: [] });
+    expect(JSON.stringify(play(['@Alpha', 'Zzyxo', 'Bravo']))).not.toMatch(/@|Zzyxo|"Bravo"/);
+    const open = play(['Zzyx', 'Zzyxo', 'Alpha']);
+    expect(countdownRules.leftover!(item, open).map((gap) => gap.text)).toEqual(['Zzyxo']);
+    const closed = countdownRules.close(item, open, 'timeout');
+    expect(closed).toEqual({ found: ['g0'], guesses: 3, resolved: true, cause: 'timeout' });
+  });
+
   it('repeating a found answer never claims another group through a weaker match', () => {
     const close = countdownRules.snapshot(row({
       type: 'countdown_list',
@@ -223,6 +236,20 @@ describe('countdown', () => {
     // The other answer is still found by its own name.
     state = countdownRules.answer(close, state, { guess: 'Testersun' }, ctx).state;
     expect(state.found).toEqual(['a', 'b']);
+  });
+
+  it('keeps what stayed refused when the round closes: whole words, once, never contact details', () => {
+    const left = (guesses: string[]) => {
+      let state = countdownRules.initialState(item);
+      for (const guess of guesses) state = countdownRules.answer(item, state, { guess }, { ...ctx, foundInPlay: state.found.length }).state;
+      expect(countdownRules.view(item, state, 'en')).not.toHaveProperty('refused');
+      return countdownRules.leftover!(item, state).map((gap) => gap.text);
+    };
+    expect(left(['Ech', 'Echo', 'Echo F', 'echo f', 'Fo'])).toEqual(['echo f']);
+    expect(left(['Alp', 'Alpha', 'Alpha'])).toEqual([]);
+    expect(left(['Echo', '+995 555 12 34 56', 'Foxtrot'])).toEqual([]);
+    const gap = countdownRules.leftover!(item, { ...countdownRules.initialState(item), refused: ['Echo'], resolved: true })[0];
+    expect(gap).toMatchObject({ game: 'partner_countdown', boardKey: item.qid, verdict: 'miss' });
   });
 
   it(`stops counting at ${COUNTDOWN_MAX_ANSWERS_PER_PLAY} answers in a play`, () => {

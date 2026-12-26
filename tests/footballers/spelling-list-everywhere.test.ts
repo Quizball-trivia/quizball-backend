@@ -47,14 +47,15 @@ describe('the spelling list reaches every typing game', () => {
     expect(read(board('orl'), 'dovarel')).toMatchObject({ verdict: 'miss', eid: 'dov' });
   });
 
-  it('Darts wants as many letters of a listed spelling as of any other slip', () => {
+  it('Darts wants as many letters of a listed spelling as of any other slip, unless it can only score', () => {
     const directory = people('player', [['orl', 'Tarin Orlenqvist', 80], ['nob', 'Uwe Nobertin', 25]]);
-    const board: Board = { directory, coverage: new Set(['orl', 'nob']), entries: entriesOf({ entries: [{ eid: 'orl', value: 20 }, { eid: 'nob', value: 30 }] }) };
+    const boardOf = (...eids: string[]): Board => ({ directory, coverage: new Set(['orl', 'nob']), entries: entriesOf({ entries: eids.map((eid) => ({ eid, value: 20 })) }), solo: true });
     listed([{ pid: 'orl', spellings: ['zuk', 'zukk'] }, { pid: 'nob', spellings: ['wixxi', 'wixxibo'] }]);
-    const read = (text: string) => readDart(board, new Set(), 501, text, null);
+    const read = (text: string, board = boardOf('orl')) => readDart(board, new Set(), 501, text, null);
     expect(read('zuk')).toMatchObject({ free: true });
     expect(read('zukk')).toMatchObject({ free: false, eid: 'orl' });
     expect(read('wixxi')).toMatchObject({ free: true });
+    expect(read('wixxi', boardOf('nob'))).toMatchObject({ free: false, eid: 'nob', value: 20 });
     expect(read('wixxibo')).toMatchObject({ free: false, eid: 'nob' });
   });
 });

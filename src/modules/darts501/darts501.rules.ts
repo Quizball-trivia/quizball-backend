@@ -1,4 +1,4 @@
-import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { everyRecord } from '../footballers/footballers.universe.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
@@ -62,6 +62,8 @@ export interface Board {
   /** Footballers our source has complete numbers for: only they can be a miss. */
   coverage: ReadonlySet<string>;
   entries: Entries;
+  /** One player against the board. A room never says so: `knownInCategory` needs names that only this process may have loaded, and two servers must judge a dart alike. */
+  solo?: true;
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
@@ -316,6 +318,8 @@ function dominantTypo(directory: Directory, text: string): string | null {
 /** A slip in a shorter text is only read as a star of DOMINANT_MIN_FAME: any other short name may be somebody else's. */
 const SLIP_MIN_LETTERS = 7;
 const STAR_MIN_LETTERS = 4;
+const BOARD_MAX_SLIPS = 5;
+const compact = (text: string): string => normalizeName(text).replace(/ /g, '');
 /**
  * Whom the shared reader says a misspelt text means, when that is sure: reading it can cost the dart, so any doubt leaves
  * it free. It is no unfinished name of somebody about as known, either. A text the spelling list has for one man is him,
@@ -332,6 +336,46 @@ function wholeSlip(directory: Directory, text: string): string | null {
   if (listed.length > 0) return meant;
   const starts = directory.suggest(text);
   return starts.length < SUGGEST_LIMIT && starts.every((s) => s.eid === meant || (directory.entity(s.eid)?.fame ?? 0) <= fame * DOMINANT_RATIO) ? meant : null;
+}
+
+const firstWords = new WeakMap<Directory, ReadonlyMap<string, ReadonlySet<string>>>();
+/** First name -> everyone in the release who has it, in any script their names are written in. */
+function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<string>> {
+  const made = firstWords.get(directory);
+  if (made) return made;
+  const first = new Map<string, Set<string>>();
+  for (const { eid, name, aliases } of directory.entities?.() ?? []) {
+    for (const words of [name, ...aliases].map((form) => normalizeName(form).split(' '))) {
+      if (words.length > 1) (first.get(words[0]) ?? first.set(words[0], new Set()).get(words[0])!).add(eid);
+    }
+  }
+  firstWords.set(directory, first);
+  return first;
+}
+
+/** Another footballer is nearer to the text, or one at least half as well known (in a short text anybody) is as near or starts with it, it is the first name of anybody else, or the spelling list has it for him. */
+function maybeAnother(board: Board, text: string, eid: string): boolean {
+  const names = currentFootballerNames();
+  const man = board.directory.entity(eid);
+  if (!man || !names?.rivals) return true;
+  if ([...names.firstNamed?.(text) ?? [], ...names.spelled?.(text) ?? []].some((pid) => pid !== eid)) return true;
+  if ([...firstNames(board.directory).get(normalizeName(text)) ?? []].some((other) => other !== eid)) return true;
+  const starts = board.directory.suggest(text);
+  if (starts.length >= SUGGEST_LIMIT || starts.some((s) => s.eid !== eid && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
+  const key = compact(text);
+  if (!isLatinText(text)) return false;
+  const words = normalizeName(man.name).split(' ');
+  const own = new Set([...words, ...words.map((_, i) => words.slice(i).join('')), compact(man.known)]);
+  let distance = 1;
+  while (distance < BOARD_MAX_SLIPS && ![...own].some((form) => withinEdits(key, form, distance))) distance += 1;
+  return names.rivals(text, distance).some((other) => !own.has(other.form)
+    && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= man.fame * DOMINANT_RATIO));
+}
+
+/** What would be a free "not known" read against the category, as every other list is. */
+function knownInCategory(board: Board, text: string): string | null {
+  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
+  return eid && !maybeAnother(board, text, eid) ? eid : null;
 }
 
 export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
@@ -354,6 +398,13 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   if (identity.kind !== 'entity' && !byPick) {
     const meant = wholeSlip(board.directory, text);
     if (meant) identity = { kind: 'entity', eid: meant };
+  }
+  if (identity.kind !== 'entity' && !byPick && board.solo) {
+    // It can only score: a number that would cost the dart leaves the text what it was, free and not known.
+    const there = knownInCategory(board, text);
+    const value = there && board.coverage.has(there) && !used.has(there) ? board.entries.get(there) ?? null : null;
+    const scored = scoreDart(remaining, value, pro);
+    if (there && (scored.verdict === 'score' || scored.verdict === 'checkout')) return { free: false, eid: there, value, ...scored };
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
   let eid = heldRecord(board, identity.eid);

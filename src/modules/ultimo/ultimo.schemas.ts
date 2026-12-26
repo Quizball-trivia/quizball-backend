@@ -19,6 +19,8 @@ export type MoveRequest = z.infer<typeof moveSchema>;
 
 export const answerSchema = moveSchema.extend({
   answer: z.string().max(UL_ANSWER_MAX_LENGTH).regex(/[\p{L}\p{N}]/u, 'An answer needs a letter or a digit'),
+  /** The interface language, only for the record of refused texts: anything odd in it never costs the answer. */
+  locale: z.string().max(10).optional().catch(undefined),
 });
 export type AnswerRequest = z.infer<typeof answerSchema>;
 

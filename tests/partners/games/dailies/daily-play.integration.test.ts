@@ -35,6 +35,7 @@ const MIGRATIONS = [
   '20261005121001_partner_core_validate.sql',
   '20261005130000_partner_delivery.sql',
   '20261006110000_partner_dailies.sql',
+  '20261228180000_partner_countdown_forget_typed.sql',
 ].map((f) => join(__dirname, '../../../../supabase/migrations', f));
 
 const FIXTURE = `
@@ -140,7 +141,7 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     await db.sql.unsafe(FIXTURE);
     for (const file of MIGRATIONS) await db.sql.begin((tx) => tx.unsafe(readFileSync(file, 'utf8')));
     // Re-runnable.
-    await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATIONS[3], 'utf8')));
+    for (const file of MIGRATIONS.slice(3)) await db.sql.begin((tx) => tx.unsafe(readFileSync(file, 'utf8')));
 
     const [cat] = await db.sql<{ id: string }[]>`INSERT INTO categories (name) VALUES (${db.sql.json({ en: 'Fixtures' })}) RETURNING id`;
     for (const type of ['true_false', 'imposter_multi_select', 'career_path', 'high_low', 'countdown_list']) {
@@ -340,6 +341,71 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     const quit = await other.call('career-path', 'quit', { playId: p2.playId });
     expect(quit.body.play).toMatchObject({ state: 'finished', score: 0 });
     expect(await events(p2.playId)).toHaveLength(1);
+  });
+
+  it('countdown: what stayed refused is recorded once, when the round closes', async () => {
+    const { contentGaps } = await import('../../../../src/modules/content-gaps/content-gaps.recorder.js');
+    const kept = vi.spyOn(contentGaps, 'recordAll').mockImplementation(() => undefined);
+    const texts = () => kept.mock.calls.flatMap(([gaps]) => gaps.map((gap) => `${gap.game}:${gap.text}:${gap.mode}`));
+    try {
+      const { call } = await launch();
+      const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+      const say = (index: number, guess: string) => call('countdown', 'answer', { playId, index, answer: { guess } });
+      for (const guess of ['Zzyx', 'Zzyxo', '+995 555 123 456']) await say(0, guess);
+      expect(texts()).toEqual([]);
+      await call('countdown', 'next', { playId, index: 0 });
+      // Contact details: nothing refused in that round is kept.
+      expect(texts()).toEqual([]);
+      for (const guess of ['Zzyx', 'Zzyxo']) await say(1, guess);
+      await db.sql`UPDATE partner_daily_plays SET item_deadline = clock_timestamp() - interval '1 minute' WHERE play_id = ${playId}`;
+      await call('countdown', 'play');
+      await call('countdown', 'play');
+      expect(texts()).toEqual(['partner_countdown:Zzyxo:daily']);
+      const [row] = await db.sql`SELECT item_states::text AS states FROM partner_daily_plays WHERE play_id = ${playId}`;
+      expect(row.states).not.toMatch(/Zzyx|refused|hits/);
+    } finally { kept.mockRestore(); }
+  });
+
+  it('countdown: a block forgets what was typed too, and keeps the rest of the play', async () => {
+    const { call, playerId } = await launch();
+    const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+    await call('countdown', 'answer', { playId, index: 0, answer: { guess: 'Zzyxo' } });
+    const states = async () => (await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`)[0].item_states;
+    const before = await states();
+    expect(before[0]).toMatchObject({ refused: ['Zzyxo'], guesses: 1 });
+    await request(app).post(`/partner/v1/players/${playerId}/block`).set('x-api-key', KEY).send({ at: new Date().toISOString() });
+    const { refused: _refused, ...first } = before[0];
+    expect(await states()).toEqual([first, ...before.slice(1)]);
+  });
+
+  it.each([
+    ['the cleanup after a release', '../../../../scripts/release/partner-countdown-forget-typed.sql'],
+    ['the rollback', '../../../../supabase/rollback/20261228180000_partner_countdown_forget_typed_rollback.sql'],
+  ])('countdown: %s empties closed rounds an older server left full, and no open one', async (_name, file) => {
+    const typed = { refused: ['Zzyxo'], hits: ['Zzyx'], hidden: true };
+    const plays = await Promise.all(['playing', 'finished', 'playing'].map(async (state) => {
+      const { call } = await launch();
+      const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+      const [{ item_states: base }] = await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`;
+      return { playId, state, base };
+    }));
+    const [open, ended, clean] = plays;
+    const put = (playId: string, states: unknown, state: string) => db.sql`UPDATE partner_daily_plays SET item_states = ${db.sql.json(states as never)}, state = ${state},
+      end_cause = ${state === 'playing' ? null : 'quit'}, ended_at = ${state === 'playing' ? null : new Date()} WHERE play_id = ${playId}`;
+    await put(open.playId, open.base.map((s: object, i: number) => (i === 0 ? { ...s, resolved: true, ...typed } : i === 1 ? { ...s, ...typed } : s)), 'playing');
+    await put(ended.playId, ended.base.map((s: object) => ({ ...s, ...typed })), 'finished');
+    const sql = readFileSync(join(__dirname, file), 'utf8');
+    const read = async (playId: string) => (await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`)[0].item_states;
+    try {
+      await db.sql.begin((tx) => tx.unsafe(sql));
+      expect(await read(open.playId)).toEqual(open.base.map((s: object, i: number) => (i === 0 ? { ...s, resolved: true } : i === 1 ? { ...s, ...typed } : s)));
+      expect(await read(ended.playId)).toEqual(ended.base);
+      expect(await read(clean.playId)).toEqual(clean.base);
+      if (file.includes('scripts/')) expect((await db.sql.unsafe(sql)).count).toBe(0);
+    } finally {
+      await db.sql.unsafe(readFileSync(MIGRATIONS[4], 'utf8'));
+      await db.sql`UPDATE partner_daily_plays SET state = 'finished', end_cause = 'quit', ended_at = clock_timestamp() WHERE play_id IN ${db.sql(plays.map((x) => x.playId))} AND state = 'playing'`;
+    }
   });
 
   it('a block ends the daily play at once: no event, and it never resumes after an unblock', async () => {

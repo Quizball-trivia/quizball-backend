@@ -5,6 +5,7 @@ import { isUserAccountInactive, usersRepo } from '../users/users.repo.js';
 import { isPartnerOrStaff, isUnreleasedBot } from '../users/account-kind.js';
 import { progressionService } from '../progression/progression.service.js';
 import { notificationsService } from '../notifications/notifications.service.js';
+import { mobilePushSocial } from '../notifications/mobile-push.social.js';
 import { logger } from '../../core/logger.js';
 import { friendsRepo } from './friends.repo.js';
 import type { RankedProfileResponse } from '../ranked/ranked.schemas.js';
@@ -145,6 +146,7 @@ export const friendsService = {
       } catch (err) {
         logger.warn({ err, targetUserId }, 'Failed to send friend-request notification');
       }
+      void mobilePushSocial.friendRequest({ toUserId: targetUserId, fromUserId: senderUserId, fromName: senderUser?.nickname });
     }
 
     return {
@@ -157,6 +159,7 @@ export const friendsService = {
     const result = await friendsRepo.acceptRequest(requestId, userId);
     switch (result) {
       case 'accepted':
+        void mobilePushSocial.friendAccepted(requestId);
         return { success: true as const };
       case 'not_found':
         throw new NotFoundError('Friend request not found');

@@ -1,12 +1,15 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { decryptPushToken, PushTokenDecryptionError } from './mobile-push.crypto.js';
-import { mobilePushRepo, type PushJob } from './mobile-push.repo.js';
+import { localHour, NIGHT_FROM, NIGHT_TO } from './mobile-push.schedule.js';
+import { mobilePushRepo, type PushCategory, type PushJob } from './mobile-push.repo.js';
 import { PushTransportError, readExpoReceipt, sendExpoPush } from './mobile-push.transport.js';
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 let retentionAt = 0;
+let remindersAt = 0;
+let again = false;
 const testUsers = () => config.PUSH_TEST_USER_IDS.split(',').map(v => v.trim()).filter(Boolean);
 export const pushUserAllowed = (userId: string) => config.NODE_ENV === 'prod' || testUsers().includes(userId);
 const backoff = (attempt: number) => Math.min(1800, 30 * 2 ** Math.min(attempt - 1, 6)) + Math.floor(Math.random() * 10);
@@ -21,26 +24,31 @@ async function providerFailure(error: unknown) {
       error.status === 401 || error.status === 403 ? 300 : 60));
   }
 }
+const isReminder = (category: PushCategory) => category === 'daily' || category === 'streak';
+/** In these local hours a message waits: a friend's for the morning, a reminder until it expires. An invite cannot wait. */
+const quietHours: Partial<Record<PushCategory, { from: number; to: number }>> = { new_games: { from: 21, to: 9 }, friend: { from: 22, to: 9 },
+  daily: { from: NIGHT_FROM, to: NIGHT_TO }, streak: { from: NIGHT_FROM, to: NIGHT_TO } };
 export async function deliverPushJob(job: PushJob) {
   const payload = await mobilePushRepo.payload(job);
-  if (!payload || !pushUserAllowed(payload.user_id) || (payload.category === 'daily' && !config.PUSH_REMINDERS_ENABLED)) {
+  if (!payload || !pushUserAllowed(payload.user_id) || (isReminder(payload.category) && !config.PUSH_REMINDERS_ENABLED)) {
     await mobilePushRepo.settle(job, 'cancelled'); return;
   }
   if (!config.PUSH_DELIVERY_ENABLED || await mobilePushRepo.providerBlocked()) { await mobilePushRepo.defer(job, 60); return; }
-  if (payload.category === 'new_games') {
-    const timezone = (await mobilePushRepo.getPreferences(payload.user_id)).timezone;
-    const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
-    if (hour < 9 || hour >= 21) { await mobilePushRepo.defer(job, 1800); return; }
+  const quiet = quietHours[payload.category];
+  if (quiet) {
+    const hour = localHour(new Date(), (await mobilePushRepo.getPreferences(payload.user_id)).timezone);
+    if (hour !== null && (hour < quiet.to || hour >= quiet.from)) { await mobilePushRepo.defer(job, 1800); return; }
   }
   try {
     // Final owner/generation/consent fence, immediately before provider handoff.
     const current = await mobilePushRepo.payload(job);
     if (!current || !config.PUSH_DELIVERY_ENABLED || !pushUserAllowed(current.user_id) ||
-        (current.category === 'daily' && !config.PUSH_REMINDERS_ENABLED)) { await mobilePushRepo.settle(job, 'cancelled'); return; }
+        (isReminder(current.category) && !config.PUSH_REMINDERS_ENABLED)) { await mobilePushRepo.settle(job, 'cancelled'); return; }
     const token = decryptPushToken(current.token_encrypted);
     const ticket = await sendExpoPush({ to: token, sound: 'default', channelId: 'default',
       title: current.title[current.locale] ?? current.title.en, body: current.body[current.locale] ?? current.body.en,
-      data: { route: current.route, eventId: job.event_id, pushOwnerId: current.user_id },
+      data: { route: current.route, eventId: job.event_id, pushOwnerId: current.user_id, kind: current.kind },
+      ...(current.category === 'invite' ? { priority: 'high' } : {}),
       ttl: Math.max(1, Math.floor((new Date(current.expires_at).getTime() - Date.now()) / 1000)),
       collapseId: job.event_id, tag: job.event_id, threadId: 'quizball-games' });
     if (ticket.status === 'ok') { await mobilePushRepo.settle(job, 'ticketed', null, ticket.id!, 900); return; }
@@ -94,7 +102,10 @@ export async function tickMobilePush() {
   const retention = Date.now() >= retentionAt;
   await mobilePushRepo.maintain(retention);
   if (retention) retentionAt = Date.now() + 3600_000;
-  if (config.PUSH_REMINDERS_ENABLED) await mobilePushRepo.queueReminders(config.NODE_ENV === 'prod' ? undefined : testUsers());
+  if (config.PUSH_REMINDERS_ENABLED && Date.now() >= remindersAt) {
+    remindersAt = Date.now() + 120_000;
+    await mobilePushRepo.queueReminders(config.NODE_ENV === 'prod' ? undefined : testUsers());
+  }
   await drain(false, 80);
   await drain(true, 80);
 }
@@ -105,10 +116,16 @@ export function pushTickErrorCode(error:unknown):string {
   }
   return 'UNEXPECTED_TICK_FAILURE';
 }
+function run() {
+  if (inFlight) { again = true; return; }
+  again = false;
+  inFlight = tickMobilePush().catch((error:unknown) =>
+    logger.error({code:pushTickErrorCode(error)},'Mobile push tick failed')).finally(() => { inFlight = null; if (again && timer) run(); });
+}
 export function startMobilePushWorker() {
   if (timer || !config.PUSH_DELIVERY_ENABLED) return;
-  const run = () => { if (inFlight) return; inFlight = tickMobilePush().catch((error:unknown) =>
-    logger.error({code:pushTickErrorCode(error)},'Mobile push tick failed')).finally(() => { inFlight = null; }); };
-  run(); timer = setInterval(run, 30_000); timer.unref();
+  timer = setInterval(run, 30_000); timer.unref(); run();
 }
+/** Sends what was just queued now instead of at the next tick: a game invite only lasts five minutes. */
+export function nudgeMobilePush() { if (timer) run(); }
 export async function stopMobilePushWorker() { if (timer) clearInterval(timer); timer = null; await inFlight; }

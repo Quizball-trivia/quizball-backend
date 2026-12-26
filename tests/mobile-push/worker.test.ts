@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mocks=vi.hoisted(()=>({payload:vi.fn(),blocked:vi.fn(),backoff:vi.fn(),settle:vi.fn(),defer:vi.fn(),claim:vi.fn(),maintain:vi.fn(),ensure:vi.fn(),reminders:vi.fn(),disable:vi.fn(),send:vi.fn(),receipt:vi.fn(),decrypt:vi.fn()}));
+const mocks=vi.hoisted(()=>({payload:vi.fn(),blocked:vi.fn(),backoff:vi.fn(),settle:vi.fn(),defer:vi.fn(),claim:vi.fn(),maintain:vi.fn(),ensure:vi.fn(),reminders:vi.fn(),disable:vi.fn(),preferences:vi.fn(),send:vi.fn(),receipt:vi.fn(),decrypt:vi.fn()}));
 vi.mock('../../src/modules/notifications/mobile-push.repo.js',()=>({mobilePushRepo:{payload:mocks.payload,providerBlocked:mocks.blocked,backoffProvider:mocks.backoff,
-  settle:mocks.settle,defer:mocks.defer,claim:mocks.claim,maintain:mocks.maintain,ensureProviderKey:mocks.ensure,queueReminders:mocks.reminders,disable:mocks.disable}}));
+  settle:mocks.settle,defer:mocks.defer,claim:mocks.claim,maintain:mocks.maintain,ensureProviderKey:mocks.ensure,queueReminders:mocks.reminders,disable:mocks.disable,getPreferences:mocks.preferences}}));
 vi.mock('../../src/modules/notifications/mobile-push.transport.js',async importOriginal=>({...await importOriginal<object>(),sendExpoPush:mocks.send,readExpoReceipt:mocks.receipt}));
 vi.mock('../../src/modules/notifications/mobile-push.crypto.js',async importOriginal=>({...await importOriginal<object>(),decryptPushToken:mocks.decrypt}));
-import {tickMobilePush,deliverPushJob,checkPushReceipt,pushTickErrorCode} from '../../src/modules/notifications/mobile-push.worker.js';
+import {nudgeMobilePush,startMobilePushWorker,stopMobilePushWorker,tickMobilePush,deliverPushJob,checkPushReceipt,pushTickErrorCode} from '../../src/modules/notifications/mobile-push.worker.js';
 import {PushTransportError} from '../../src/modules/notifications/mobile-push.transport.js';
 import {PushTokenDecryptionError} from '../../src/modules/notifications/mobile-push.crypto.js';
 import {config} from '../../src/core/config.js';
 const job={id:'job',event_id:'event',device_id:'device',device_generation:1,lease_token:'lease',attempts:1,ticket_id:null,receipt_checks:1};
-const payload={user_id:'11111111-1111-4111-8111-111111111111',category:'test',token_encrypted:'encrypted',locale:'tr',title:{en:'Test',tr:'Test TR'},body:{en:'Tap',tr:'Dokun'},route:'/(app)/daily/challenges',expires_at:new Date(Date.now()+600000)};
+const payload={user_id:'11111111-1111-4111-8111-111111111111',category:'test',kind:'test',token_encrypted:'encrypted',locale:'tr',title:{en:'Test',tr:'Test TR'},body:{en:'Tap',tr:'Dokun'},route:'/(app)/daily/challenges',expires_at:new Date(Date.now()+600000)};
 beforeEach(()=>{vi.clearAllMocks();mocks.payload.mockResolvedValue(payload);mocks.blocked.mockResolvedValue(false);mocks.claim.mockResolvedValue(null);
   mocks.decrypt.mockReturnValue('ExpoPushToken[test000000000000]');mocks.send.mockResolvedValue({status:'ok',id:'ticket'});config.PUSH_REMINDERS_ENABLED=false;});
 afterEach(()=>vi.unstubAllGlobals());
@@ -18,7 +18,7 @@ it('does not send to an account outside the staging allowlist',async()=>{
   expect(mocks.send).not.toHaveBeenCalled();expect(mocks.settle).toHaveBeenCalledWith(job,'cancelled');
 });
 it('uses localized text and owner-scoped tap data; accepted ticket is not a delivered receipt',async()=>{
-  await deliverPushJob(job);expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({title:'Test TR',body:'Dokun',data:{route:payload.route,eventId:'event',pushOwnerId:payload.user_id}}));
+  await deliverPushJob(job);expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({title:'Test TR',body:'Dokun',data:{route:payload.route,eventId:'event',pushOwnerId:payload.user_id,kind:'test'}}));
   expect(mocks.settle).toHaveBeenCalledWith(job,'ticketed',null,'ticket',900);
 });
 it('opens shared backoff on 429, honors Retry-After and stops the next batch',async()=>{
@@ -78,4 +78,39 @@ it.each([
   [new Error('private credential'),'UNEXPECTED_TICK_FAILURE'],
 ])('reports only bounded worker error codes, never raw error messages', (error,expected)=>{
   expect(pushTickErrorCode(error)).toBe(expected);
+});
+it('keeps a friend message for the morning, never a game invite, and marks the invite urgent',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-25T23:30:00Z')});
+  try {
+    mocks.preferences.mockResolvedValue({timezone:'UTC'});
+    const later=new Date('2026-12-26T12:00:00Z');
+    mocks.payload.mockResolvedValue({...payload,category:'friend',expires_at:later});await deliverPushJob(job);
+    expect(mocks.defer).toHaveBeenCalledWith(job,1800);expect(mocks.send).not.toHaveBeenCalled();
+    mocks.payload.mockResolvedValue({...payload,category:'invite',kind:'invite',expires_at:later});await deliverPushJob(job);
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({priority:'high',data:expect.objectContaining({kind:'invite'})}));
+    vi.setSystemTime(new Date('2026-12-26T09:00:00Z'));
+    mocks.payload.mockResolvedValue({...payload,category:'friend',expires_at:later});await deliverPushJob(job);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+it('holds back a reminder that is late into the night',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-25T22:05:00Z')});
+  try {
+    config.PUSH_REMINDERS_ENABLED=true;mocks.preferences.mockResolvedValue({timezone:'UTC'});
+    for(const category of ['daily','streak']) {mocks.payload.mockResolvedValue({...payload,category});await deliverPushJob(job);}
+    expect(mocks.send).not.toHaveBeenCalled();expect(mocks.defer).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date('2026-12-25T21:55:00Z'));await deliverPushJob(job);expect(mocks.send).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+it('cancels both kinds of reminder while reminders are off',async()=>{
+  for(const category of ['daily','streak']) {mocks.payload.mockResolvedValue({...payload,category});await deliverPushJob(job);}
+  expect(mocks.send).not.toHaveBeenCalled();expect(mocks.settle).toHaveBeenCalledTimes(2);
+});
+it('runs again right after the current pass when something was queued meanwhile',async()=>{
+  nudgeMobilePush();expect(mocks.maintain).not.toHaveBeenCalled();
+  let release=()=>{};mocks.maintain.mockImplementationOnce(()=>new Promise<void>(resolve=>{release=resolve;}));
+  startMobilePushWorker();await vi.waitFor(()=>expect(mocks.maintain).toHaveBeenCalledTimes(1));
+  nudgeMobilePush();nudgeMobilePush();expect(mocks.maintain).toHaveBeenCalledTimes(1);
+  release();await vi.waitFor(()=>expect(mocks.maintain).toHaveBeenCalledTimes(2));
+  await stopMobilePushWorker();nudgeMobilePush();expect(mocks.maintain).toHaveBeenCalledTimes(2);
 });

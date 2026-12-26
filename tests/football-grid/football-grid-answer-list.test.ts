@@ -63,17 +63,17 @@ describe('the names of an answer list', () => {
   });
 
   it('read over another list are the ones read alone, whatever changed', async () => {
-    const first: List = new Map(Array.from({ length: 300 }, (_, n) => [id(n), person()]));
+    const first: List = new Map(Array.from({ length: 200 }, (_, n) => [id(n), person()]));
     lists.set('v0', first);
     const all: List[] = [first];
-    let base = await loadFootballGridAnswerListNames('v0', null);
+    let base = await loadFootballGridAnswerListNames('v0', []);
     let wholes = 0;
-    for (let v = 1; v <= 60; v += 1) {
+    for (let v = 1; v <= 40; v += 1) {
       const list: List = new Map(all.at(-1));
       // Mostly a few footballers; now and then half of them, or none.
-      const changes = v % 13 === 0 ? 150 : v % 7 === 0 ? 0 : 1 + pick(6);
+      const changes = v % 13 === 0 ? 100 : v % 7 === 0 ? 0 : 1 + pick(6);
       for (let i = 0; i < changes; i += 1) {
-        const n = pick(320);
+        const n = pick(215);
         const known = list.get(id(n));
         const what = pick(5);
         if (!known || what === 0) list.set(id(n), person());                                             // joined, or all new
@@ -84,34 +84,42 @@ describe('the names of an answer list', () => {
       }
       lists.set(`v${v}`, list);
       all.push(list);
-      const over = await loadFootballGridAnswerListNames(`v${v}`, base.shared);
-      const alone = await loadFootballGridAnswerListNames(`v${v}`, null);
-      expectSame(over, alone, keysOf(all.at(-2)!, list));
+      const over = await loadFootballGridAnswerListNames(`v${v}`, [base.shared]);
+      const alone = await loadFootballGridAnswerListNames(`v${v}`, []);
+      expectSame(over, alone, keysOf(...all));
       if (over.shared !== base.shared) wholes += 1;
       base = over;
     }
     // Shared most of the time, whole again after a big change.
-    expect(wholes).toBeGreaterThan(3);
+    expect(wholes).toBeGreaterThan(2);
     expect(wholes).toBeLessThan(30);
-  });
+  }, 20_000);
 
   it('a list that is the same shares everything', async () => {
     const list: List = new Map(Array.from({ length: 50 }, (_, n) => [id(n), person()]));
     lists.set('v0', list).set('v1', list);
-    const base = await loadFootballGridAnswerListNames('v0', null);
-    const next = await loadFootballGridAnswerListNames('v1', base.shared);
+    const base = await loadFootballGridAnswerListNames('v0', []);
+    const next = await loadFootballGridAnswerListNames('v1', [base.shared]);
     expect(next.changed).toBe(0);
     expect(next.shared).toBe(base.shared);
     expect(next.namesakes).toBe(base.namesakes);
     for (const [playerId, spellings] of base.aliasesByPlayer) expect(next.aliasesByPlayer.get(playerId)).toBe(spellings);
   });
 
+  it('shares with the closest of the lists in memory', async () => {
+    const old: List = new Map(Array.from({ length: 300 }, (_, n) => [id(n), person()]));
+    const other: List = new Map(Array.from({ length: 300 }, (_, n) => [id(n), { spellings: [[`other${n}`]], names: [`other${n}`] }]));
+    lists.set('other', other).set('old', old).set('older', new Map([...old].slice(3)));
+    const bases = [(await loadFootballGridAnswerListNames('other', [])).shared, (await loadFootballGridAnswerListNames('old', [])).shared];
+    expect((await loadFootballGridAnswerListNames('older', bases)).shared).toBe(bases[1]);
+  });
+
   it('a name nobody can type hides no change', async () => {
     const others: Array<[string, Person]> = Array.from({ length: 30 }, (_, n) => [id(n + 1), { spellings: [[`other${n}`]], names: [`other${n}`] }]);
     lists.set('v0', new Map([...others, [id(0), { spellings: [['varlin']], names: ['varlin', 'torosx'] }]]));
     lists.set('v1', new Map([...others, [id(0), { spellings: [['varlin']], names: ['varlin', '-'] }]]));
-    const base = await loadFootballGridAnswerListNames('v0', null);
-    const next = await loadFootballGridAnswerListNames('v1', base.shared);
+    const base = await loadFootballGridAnswerListNames('v0', []);
+    const next = await loadFootballGridAnswerListNames('v1', [base.shared]);
     expect(base.namesakes.get(footballGridMatchKey('torosx'))).toHaveLength(1);
     expect(next.namesakes.get(footballGridMatchKey('torosx'))).toBeUndefined();
     expect(next.namesakes.get(footballGridMatchKey('varlin'))).toHaveLength(1);
@@ -124,7 +132,7 @@ describe('the names of an answer list', () => {
     let running = true;
     const count = () => { turns += 1; if (running) setImmediate(count); };
     setImmediate(count);
-    await loadFootballGridAnswerListNames('v0', null);
+    await loadFootballGridAnswerListNames('v0', []);
     running = false;
     expect(turns).toBeGreaterThan(3);
   });

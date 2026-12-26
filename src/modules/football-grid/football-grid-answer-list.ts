@@ -85,17 +85,35 @@ async function indexOver(shared: FootballGridNameIndex | null, changed: Readonly
   return { lookup: index, index };
 }
 
-/** Reads a version's names, sharing with `base` whatever is the same. */
-export async function loadFootballGridAnswerListNames(versionId: string, base: FootballGridSharedIndexes | null): Promise<FootballGridAnswerListNames> {
+/** Of the lists in memory, the one a new list's first footballers are most like (the first of equals). */
+function closest(bases: readonly FootballGridSharedIndexes[], first: ReadonlyMap<string, Aliases>): FootballGridSharedIndexes | null {
+  let best: { base: FootballGridSharedIndexes; same: number } | null = null;
+  for (const base of bases) {
+    let same = 0;
+    for (const [playerId, spellings] of first) {
+      const known = base.aliasesByPlayer.get(playerId);
+      if (known && sameSpellings(known, spellings)) same += 1;
+    }
+    if (!best || same > best.same) best = { base, same };
+  }
+  return best?.base ?? null;
+}
+
+/** Reads a version's names, sharing with the closest of `bases` whatever is the same. */
+export async function loadFootballGridAnswerListNames(versionId: string, bases: readonly FootballGridSharedIndexes[]): Promise<FootballGridAnswerListNames> {
   const slices = new Slices();
+  let base: FootballGridSharedIndexes | null = null;
   const aliasesByPlayer = new Map<string, Aliases>();
   const newSpellings = new Set<string>();
   const ownAliases = new FootballGridNameIndex();
   for (const part of FOOTBALL_GRID_LIST_PARTS) {
     const rows = await footballGridEligibilityRepo.getAliasesPart(versionId, part);
     slices.resume();
-    for (const [playerId, spellings] of groupByPlayer(rows)) {
-      spellings.sort(inOrder);
+    const players = groupByPlayer(rows);
+    for (const spellings of players.values()) spellings.sort(inOrder);
+    // The ids of the first range that holds anybody are as good as random: enough to tell the lists apart.
+    if (!base && players.size > 0) base = closest(bases, players);
+    for (const [playerId, spellings] of players) {
       const known = base?.aliasesByPlayer.get(playerId);
       if (known && sameSpellings(known, spellings)) {
         aliasesByPlayer.set(known[0].playerId, known);
@@ -134,6 +152,6 @@ export async function loadFootballGridAnswerListNames(versionId: string, base: F
   const aliases = await indexOver(base?.aliases ?? null, newSpellings, ownAliases, whole, slices);
   const namesakes = await indexOver(base?.namesakes ?? null, newNames, ownNamesakes, whole, slices);
   setGridAliasIndex(aliasesByPlayer, aliases.lookup);
-  const shared = whole ? { aliasesByPlayer, aliases: aliases.index!, namesakes: namesakes.index!, namesakeCounts } : base;
+  const shared = whole || !base ? { aliasesByPlayer, aliases: aliases.index!, namesakes: namesakes.index!, namesakeCounts } : base;
   return { aliasesByPlayer, namesakes: namesakes.lookup, shared, changed, maxSliceMs: Math.ceil(slices.longest) };
 }

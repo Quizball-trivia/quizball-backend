@@ -101,6 +101,30 @@ describe('answer lists in memory', () => {
     expect(held).toEqual([false, false, true, true, true]);
   });
 
+  it('older lists like each other but not like the new one are read once each after a restart', async () => {
+    // One word more for everybody in the active list, which a new server reads first.
+    apart.add('active');
+    await playOn('active');
+    const versions = names(6);
+    for (let i = 0; i < 4; i += 1) for (const version of versions) await footballGridJudge.getJudgedBoard('board-1', version);
+    expect(versions.map(loadsOf)).toEqual(versions.map(() => 1));
+    expect(new Set((await Promise.all(versions.map((version) => footballGridJudge.versionNames(version)))).map((data) => data.shared)).size).toBe(1);
+  });
+
+  it('a list is not dropped where that would free nothing', async () => {
+    for (const version of ['x', 'y', 'z']) apart.add(version);
+    const versions = names(5);
+    await footballGridJudge.warmVersion('v0');
+    for (const version of versions) await footballGridJudge.getJudgedBoard('board-1', version);
+    for (const version of ['x', 'y', 'z']) await footballGridJudge.getJudgedBoard('board-1', version);
+    for (const version of versions) await footballGridJudge.getJudgedBoard('board-1', version);
+    expect(versions.map(loadsOf)).toEqual(versions.map(() => 1));
+    // Three whole ones: theirs and the two played last.
+    await footballGridJudge.getJudgedBoard('board-1', 'z');
+    await footballGridJudge.getJudgedBoard('board-1', 'x');
+    expect([loadsOf('z'), loadsOf('x')]).toEqual([1, 2]);
+  });
+
   it('still judge a game of a list that was let go: loaded once more, for all its boards', async () => {
     const versions = names(4);
     for (const version of versions) apart.add(version);
@@ -130,6 +154,25 @@ describe('answer lists in memory', () => {
     expect({ first, most }).toEqual({ first: 1, most: 2 });
     expect(versions.map(loadsOf)).toEqual(versions.map(() => 1));
     expect(new Set(all.map((data) => data.shared)).size).toBe(1);
+  });
+
+  it('fourteen asked for at once: the twelve read last stay', async () => {
+    const versions = names(14);
+    await Promise.all(versions.map((version) => footballGridJudge.versionNames(version)));
+    for (const version of versions.slice(2)) await footballGridJudge.versionNames(version);
+    expect(versions.map(loadsOf)).toEqual(versions.map(() => 1));
+    await footballGridJudge.versionNames('v0');
+    expect(loadsOf('v0')).toBe(2);
+  });
+
+  it('the active list does not wait behind the older ones', async () => {
+    await footballGridJudge.versionNames('first');
+    const order: string[] = [];
+    vi.mocked(footballGridEligibilityRepo.getRenown).mockImplementation(async (versionId) => { order.push(versionId); return new Map(); });
+    const older = names(8).map((version) => footballGridJudge.versionNames(version));
+    await footballGridJudge.warmVersion('active');
+    expect(order.indexOf('active')).toBeLessThan(3);
+    await Promise.all(older);
   });
 
   it('answers on older lists share one load each while a newer one is still loading', async () => {
@@ -174,6 +217,27 @@ describe('what matches keep', () => {
     expect(cache.get('live')).toBe(live);
     expect(old.value).not.toBeNull();
     expect([...cache.keys()]).toEqual(['old', 'live']);
+  });
+
+  it('a match being played does not keep a list in memory, and is still judged by it', async () => {
+    for (const version of ['v0', 'v1', 'v2', 'v3']) apart.add(version);
+    const state = { phase: 'turn', currentPlayerUserId: 'u', turnNumber: 1, stateVersion: 1, players: [{ userId: 'u' }], claims: [], settings: { answerMode: 'choice' }, board: { boardId: 'board-1' } };
+    vi.spyOn(footballGridRepo, 'loadState').mockResolvedValue(state as never);
+    vi.spyOn(footballGridRepo, 'getClaimedPlayerIds').mockResolvedValue([]);
+    vi.spyOn(footballGridRepo, 'getMatchPhase').mockResolvedValue('turn' as never);
+    const pinned = vi.spyOn(footballGridRepo, 'getMatchJudgePin').mockResolvedValue({ boardId: 'board-1', judgeVersionId: 'v0', settings: state.settings } as never);
+    const play = () => footballGridService.getOptions({ matchId: 'm', userId: 'u', cellIndex: 0 });
+    await play();
+    await play();
+    expect(pinned).toHaveBeenCalledTimes(1);   // the match is remembered
+    const names = new WeakRef((await footballGridJudge.getJudgedBoard('board-1', 'v0')).universe);
+    for (const version of ['v1', 'v2', 'v3']) await playOn(version);
+    expect(await inMemory(names)).toBe(false);
+    await play();
+    expect(pinned).toHaveBeenCalledTimes(1);
+    expect(loadsOf('v0')).toBe(2);
+    vi.mocked(footballGridEligibilityRepo.getVersionStatus).mockResolvedValueOnce('revoked' as never);
+    await expect(play()).rejects.toThrow('temporarily unavailable');
   });
 
   it('a finished game shows its answers without loading its list again', async () => {

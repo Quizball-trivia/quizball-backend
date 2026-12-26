@@ -26,7 +26,8 @@ import type { FootballGridAliasRecord, FootballGridResolvedAnswer } from './foot
 
 const ALIAS_PAGE = 20_000;
 const NAMESAKE_PAGE = 20_000;
-const VERSION_CACHE_MAX = 2;
+/** The active version and two older ones that games still running are judged by (about 0.5 GB each on production). */
+const VERSION_CACHE_MAX = 3;
 const BOARD_CACHE_MAX = 512;
 const ROLLOUT_CACHE_MS = 10_000;
 
@@ -99,6 +100,9 @@ function memo<V>(cache: Map<string, Promise<V>>, max: number, key: string, load:
 }
 
 const versionCache = new Map<string, Promise<VersionData>>();
+const boardCache = new Map<string, Promise<FootballGridJudgedBoard>>();
+/** Still being read: never dropped, or every further answer on it would start another full load beside the first. */
+const loadingVersions = new Set<string>();
 /** The version the warmer keeps loaded: answers on older pinned versions never evict it (loaded or still loading). */
 let keptVersionId: string | null = null;
 /** While another version warms, the one kept before it stays cached too (a failed warm-up falls back to it, warm). */
@@ -107,24 +111,37 @@ let previousKeptVersionId: string | null = null;
 function trimVersionCache(): void {
   for (const key of [...versionCache.keys()]) {
     if (versionCache.size <= VERSION_CACHE_MAX) break;
-    if (key !== keptVersionId && key !== previousKeptVersionId) versionCache.delete(key);
+    if (key !== keptVersionId && key !== previousKeptVersionId && !loadingVersions.has(key)) forgetVersion(key);
   }
 }
 
-function versionData(versionId: string): Promise<VersionData> {
+/** A judged board points at its version's names (hundreds of MB): boards left behind would keep a dropped version in memory. */
+function forgetVersion(versionId: string): void {
+  versionCache.delete(versionId);
+  for (const key of [...boardCache.keys()]) if (key.endsWith(`:${versionId}`)) boardCache.delete(key);
+}
+
+/** Used now: the version unused for longest is the one that goes. */
+function touchVersion(versionId: string): Promise<VersionData> | undefined {
   const cached = versionCache.get(versionId);
   if (cached) {
     versionCache.delete(versionId);
     versionCache.set(versionId, cached);
-    return cached;
   }
+  return cached;
+}
+
+function versionData(versionId: string): Promise<VersionData> {
+  const cached = touchVersion(versionId);
+  if (cached) return cached;
   const value = loadVersionData(versionId);
   versionCache.set(versionId, value);
+  loadingVersions.add(versionId);
   trimVersionCache();
-  value.catch(() => { if (versionCache.get(versionId) === value) versionCache.delete(versionId); });
+  value.catch(() => { if (versionCache.get(versionId) === value) versionCache.delete(versionId); })
+    .finally(() => { loadingVersions.delete(versionId); trimVersionCache(); });
   return value;
 }
-const boardCache = new Map<string, Promise<FootballGridJudgedBoard>>();
 
 async function loadVersionData(versionId: string): Promise<VersionData> {
   const aliasesByPlayer = new Map<string, FootballGridAliasRecord[]>();
@@ -369,6 +386,7 @@ export const footballGridJudge = {
   async getJudgedBoard(boardId: string, versionId: string): Promise<FootballGridJudgedBoard> {
     // Every call, warm cache or not: a revoked version stops judging at once on every surface.
     await assertServable(versionId);
+    touchVersion(versionId);
     return memo(boardCache, BOARD_CACHE_MAX, `${boardId}:${versionId}`, () => loadJudgedBoard(boardId, versionId));
   },
 
@@ -455,6 +473,7 @@ export const footballGridJudge = {
   resetCaches(): void {
     versionCache.clear();
     boardCache.clear();
+    loadingVersions.clear();
     keptVersionId = null;
     previousKeptVersionId = null;
     rolloutCache = null;

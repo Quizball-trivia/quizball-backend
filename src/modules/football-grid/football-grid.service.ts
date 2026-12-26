@@ -152,7 +152,19 @@ type AliasReleaseCacheEntry = {
 };
 const aliasReleaseCache = new Map<string, AliasReleaseCacheEntry>();
 
+/**
+ * A match's content points at its whole answer set (hundreds of MB), and most matches are never read again: what has
+ * expired lets go of it. The generation stays, or a load in progress could store what an invalidation ruled out.
+ */
+export function releaseExpiredContent<T>(cache: Map<string, { generation: number; value: T | null; expiresAt: number }>, now: number): void {
+  for (const [key, entry] of cache) {
+    // A new entry, not a change to the old one: a reader may hold that across an await.
+    if (entry.value !== null && entry.expiresAt <= now) cache.set(key, { ...entry, value: null });
+  }
+}
+
 function trimBoardAnswerCache(): void {
+  releaseExpiredContent(boardAnswerCache, Date.now());
   while (boardAnswerCache.size > BOARD_ANSWER_CACHE_MAX_ENTRIES) {
     const oldestKey = boardAnswerCache.keys().next().value as string | undefined;
     if (!oldestKey) break;

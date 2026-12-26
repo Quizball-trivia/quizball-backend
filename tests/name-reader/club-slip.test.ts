@@ -38,4 +38,10 @@ describe('a slip of a club', () => {
     expect(readCountdown('Man Varnal', groups, ['b'], null)).toBeNull();
     expect(readCountdown('Man Varnil', groups.slice(1), [], null)).toBe('c');
   });
+  it('is that club when its own alias is also what is left of another name without "FC"', () => {
+    const shared = buildDirectory('club', 'rel', [club('ma', 'Marvenal', ['Marvenol']), club('mo', 'Marvenol FC'), club('do', 'Dostrova'), club('qu', 'Quellhaven')]);
+    installTeamNames('club', teamNamesOf(shared)[0]!);
+    const r = readName(nameList(['Marvenal', 'Dostrova', 'Quellhaven'].map((name) => ({ names: [name] }))), 'Marvenol', null);
+    expect(r.kind === 'one' ? r.index : null).toBe(0);
+  });
 });

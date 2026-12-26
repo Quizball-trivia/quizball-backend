@@ -1,6 +1,7 @@
 import { foldLatin } from '../../lib/latin-fold.js';
 import { currentFootballerNames, holdersOfText, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { nameList, readName } from '../name-reader/name-reader.js';
+import { JUNIOR } from '../name-reader/name-text.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 
 export interface PassChainNamed {
@@ -121,6 +122,7 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   };
   const exact = players.filter((p) => keys(p).includes(input));
   if (exact.length > 0) return oneOf(exact);
+  if (JUNIOR.has(input)) return { row: null, why: 'surname_needed' };
   // A name the release gives, as typed, only players of the pool; one it also gives an
   // outsider may mean the outsider.
   const own = names?.holders(text) ?? [];

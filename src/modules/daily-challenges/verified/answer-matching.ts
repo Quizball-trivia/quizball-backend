@@ -2,6 +2,7 @@ import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
 import { namesFootballer } from '../../name-reader/accepted-answer.js';
+import { JUNIOR } from '../../name-reader/name-text.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
 /**
@@ -113,7 +114,8 @@ const PARTICLES = new Set([
   'де', 'да', 'ди', 'дос', 'дас', 'дель', 'ла', 'ле', 'эль', 'аль', 'ван', 'фон', 'дер', 'ден', 'тер', 'бин', 'бен', 'мак',
   'ντε', 'ντα', 'ντι', 'ντοσ', 'ντελ', 'λα', 'λε', 'ελ', 'αλ', 'βαν', 'φον', 'ντερ', 'ντεν', 'μπιν', 'μπεν', 'μακ', 'دي', 'دا', 'دو', 'فان', 'فون', 'بن', 'ال',
 ]);
-const SUFFIXES = new Set(['jr', 'junior', 'უმცროსი', 'ჟუნიორი', 'umtsrosi', 'zhuniori', 'жуниор', 'джуниор', 'τζουνιορ', 'جونيور']);
+/** "Junior", in Georgian also as normalizeName writes it. */
+const SUFFIXES: ReadonlySet<string> = new Set([...JUNIOR, 'umtsrosi', 'zhuniori', 'zhunior', 'juniori']);
 
 const joined = (text: string) => text.replace(/ /g, '');
 const count = (map: Map<string, number>, word: string) => map.set(word, (map.get(word) ?? 0) + 1);
@@ -185,7 +187,10 @@ function matchesByRules(input: string, accepted: string[], names: FootballerName
   if (first.has(said)) return known(said);
   const forms = [...whole, ...endings].map(joined);
   if (!PARTICLES.has(said)) {
-    if (forms.includes(joined(said))) return true;
+    const bare = (name: string) => whole.has(name) || !name.includes(' ') || PARTICLES.has(tokens(name)[0]);
+    if ([...whole, ...endings].some((name) => bare(name) && joined(name) === joined(said))) return true;
+    // "Arlan Moss" of "Teo Arlan Moss" may be another man's whole name.
+    if (forms.includes(joined(said))) return !namesSomeoneElseThan(names, input, () => accepted, { respace: true, knownOnly: true });
     if ([...whole].some((name) => hasTokenAliasMatch(said, name))) return true;
     // Two or more of his names ("Tarvin Oleg" of "Tarvin Oleg Quellbrook") that are not another man's.
     if (tokens(said).filter((word) => !PARTICLES.has(word)).length > 1 && [...whole].some((name) => containsWholeWord(name, said))) {
@@ -224,6 +229,8 @@ export function countdownMatch(input: string, groups: CountdownGroup[], found: s
   for (const kind of ['exact', 'wholeWord', 'alias', 'typo'] satisfies MatchKind[]) {
     const ofKind = candidates.filter((candidate) => candidate.match.kind === kind);
     if (ofKind.length === 0) continue;
+    // It names an answer already found, typed again: that is no slip in another one.
+    if (kind === 'typo' && ofKind.length < candidates.length) return null;
     if (new Set(ofKind.map((candidate) => candidate.group.id)).size !== 1) return null;
     const id = ofKind[0].group.id;
     if (!foundSet.has(id)) return id;

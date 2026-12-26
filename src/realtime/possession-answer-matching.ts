@@ -1,3 +1,4 @@
+import { JUNIOR } from '../modules/name-reader/name-text.js';
 import type { MatchQuestionEvaluation } from '../modules/matches/matches.service.js';
 import { editDistance } from '../lib/edit-distance.js';
 import { foldLatin } from '../lib/latin-fold.js';
@@ -432,7 +433,7 @@ const PARTICLE_STOPLIST = new Set([
   'de', 'di', 'da', 'la', 'el', 'van', 'von', 'der', 'den', 'dos', 'del', 'jr', 'junior',
   'ter', 'ten', 'das', 'bin', 'ben', 'dem', 'le', 'du', 'al',
   'დე', 'დი', 'და', 'ლა', 'ელ', 'ვან', 'ფონ', 'დერ', 'დენ', 'დოს', 'დელ', 'უმცროსი',
-  'ტერ', 'ტენ', 'დას', 'ბინ', 'ბენ', 'დემ', 'ლე', 'დიუ', 'ალ',
+  'ტერ', 'ტენ', 'დას', 'ბინ', 'ბენ', 'დემ', 'ლე', 'დიუ', 'ალ', ...JUNIOR,
 ]);
 
 export type AnswerMatchKind = AcceptedAnswerMatchKind | 'spaceless';
@@ -520,7 +521,7 @@ function matchNormalizedAcceptedAnswerV2(
 
   if (normalizedInput.length < 4) return null;
 
-  const typoTargets = [normalizedAccepted, ...answerTokens(normalizedAccepted)];
+  const typoTargets = [normalizedAccepted, ...answerTokens(normalizedAccepted).filter((token) => !PARTICLE_STOPLIST.has(token))];
   let bestTypo: { kind: AnswerMatchKind; distance: number } | null = null;
   for (const target of typoTargets) {
     const allowedDistance = maxTypoDistance(target);
@@ -602,6 +603,8 @@ export function countdownMatchV2(
   for (const tier of kindTiers) {
     const matchesForTier = candidates.filter((candidate) => tier.includes(candidate.match.kind));
     if (matchesForTier.length > 0) {
+      // It names an answer already found, typed again: that is no slip in another one.
+      if (tier.includes('typo') && matchesForTier.length < candidates.length) return null;
       // A group refused for naming somebody else was a reading too: a match elsewhere no stronger than it is not the answer.
       const tierRank = Math.max(...matchesForTier.map((candidate) => V2_KIND_RANK[candidate.match.kind]));
       if (vetoedRank >= tierRank && (tier.includes('typo') || (tier.includes('wholeWord') && normalizedGuess.includes(' '))

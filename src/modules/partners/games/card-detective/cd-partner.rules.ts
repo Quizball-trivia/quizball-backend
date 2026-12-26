@@ -3,6 +3,7 @@
 
 import { matchesName } from '../../../daily-challenges/verified/answer-matching.js';
 import { currentFootballerNames, namesSomeoneElseThan } from '../../../footballers/footballers.names.js';
+import { JUNIOR } from '../../../name-reader/name-text.js';
 import { levenshtein, normalizeAnswer } from '../../../../realtime/possession-answer-matching.js';
 
 export const CD_CARD_COUNT = 10;
@@ -67,7 +68,7 @@ export function isCyrillic(value: string): boolean {
 
 // Name particles shared by many players: a guess of "de" or "van" must never name de Jong or van Dijk.
 const PARTICLES = new Set([
-  'van', 'von', 'der', 'den', 'dos', 'das', 'del', 'della', 'ben', 'bin', 'jr', 'junior', 'umtsrosi', 'zhuniori', 'mac',
+  'van', 'von', 'der', 'den', 'dos', 'das', 'del', 'della', 'ben', 'bin', 'umtsrosi', 'zhuniori', 'zhunior', 'juniori', 'mac',
   'ван', 'фон', 'дер', 'ден', 'дос', 'дас', 'дель', 'делла', 'бен', 'бин', 'мак', 'джуниор', 'младший',
 ]);
 
@@ -87,7 +88,7 @@ function nearCardName(input: string, accepted: string[]): boolean {
     if (!full) continue;
     if (guess === full) return true;
     if (guess.length < 3) continue;
-    const tokens = full.split(' ').filter((t) => t.length >= 3 && !PARTICLES.has(t));
+    const tokens = full.split(' ').filter((t) => t.length >= 3 && !PARTICLES.has(t) && !JUNIOR.has(t));
     for (const target of [full, ...tokens]) {
       // Short targets only match exactly: one edit away from a 3-letter surname is a different name.
       const tolerance = target.length < 4 ? 0 : allowed;

@@ -29,7 +29,8 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
   goals: {
     'Draw from the clip': 'Watches the clip frame by frame and draws who stood where, every pass, run and shot. A goal the clip does not show is not drawn.',
     'Compare with the clip': 'Puts the drawing next to the clip and says where they differ. What does not match is drawn again, at most three times.',
-    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out. Then a person decides.',
+    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out.',
+    'Read the clip blind': 'Another model watches the clip without seeing our drawing. Only when it tells the same goal and our football database agrees can it go in by itself; the rest waits for a person.',
   },
   show: { 'Check the pack': 'Checks every question of the show on the web before a person approves the pack.' },
   days: {

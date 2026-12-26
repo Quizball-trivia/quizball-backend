@@ -63,8 +63,8 @@ export interface DailyRules<I extends { qid: string }, S extends BaseState, In> 
   answer(item: I, state: S, input: In, ctx: { foundInPlay: number; locale: string }): { state: S; feedback: unknown };
   /** The text an answered item was judged on, for the record of refused texts (content gaps). */
   typed?(item: I, answered: S): GapSeen | null;
-  /** Where the box is read while it is typed in: what stayed unmatched, asked once, when the item closes. */
-  leftover?(item: I, closed: S): GapSeen[];
+  /** Where the box is read while it is typed in: what stayed unmatched, asked once, just before the item closes (`close` forgets what was typed). */
+  leftover?(item: I, state: S): GapSeen[];
   /** Ends an open item without (more) answers. */
   close(item: I, state: S, cause: EndCause): S;
   /** Shown only once the item is resolved. */
@@ -421,14 +421,12 @@ export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: 
       minTypoLength: COUNTDOWN_MIN_PARTIAL_LENGTH,
     });
     const typed = storable(guess, 120);
-    if (!match) {
-      if (state.hidden || looksPrivate(typed)) return { state: { ...next, hidden: true, refused: [], hits: [] }, feedback: { accepted: false } };
-      return { state: { ...next, refused: [...(state.refused ?? []), typed] }, feedback: { accepted: false } };
-    }
-    const hits = state.hidden ? {} : { hits: [...(state.hits ?? []), typed] };
-    if (state.found.includes(match.id)) return { state: { ...next, ...hits }, feedback: { accepted: false } };
+    // Screened before it is kept, whether it names an answer or not, as given and as it would be stored.
+    const kept = state.hidden || looksPrivate(guess) || looksPrivate(typed) ? { hidden: true, refused: [], hits: [] }
+      : match ? { hits: [...(state.hits ?? []), typed] } : { refused: [...(state.refused ?? []), typed] };
+    if (!match || state.found.includes(match.id)) return { state: { ...next, ...kept }, feedback: { accepted: false } };
     return {
-      state: { ...next, ...hits, found: [...state.found, match.id] },
+      state: { ...next, ...kept, found: [...state.found, match.id] },
       feedback: { accepted: true, display: localize(match.display, ctx.locale) },
     };
   },
@@ -440,7 +438,8 @@ export const countdownRules: DailyRules<CountdownItem, CountdownState, { guess: 
     return refused.filter(([key]) => key.length >= 3 && !typed.some((other) => other !== key && other.startsWith(key)))
       .map(([, text]) => ({ game: 'partner_countdown', boardKey: item.qid, context, verdict: 'miss', text }));
   },
-  close: (_item, state, cause) => ({ ...state, resolved: true, cause }),
+  // What was typed is not kept past the round.
+  close: (_item, { refused: _refused, hits: _hits, hidden: _hidden, ...state }, cause) => ({ ...state, resolved: true, cause }),
   reveal: (item, state, locale) => ({
     found: state.found.map((id) => localize(item.groups.find((g) => g.id === id)?.display, locale)),
   }),

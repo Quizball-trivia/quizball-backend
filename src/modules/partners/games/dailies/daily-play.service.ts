@@ -118,6 +118,12 @@ async function lockPlay(tx: Db, principal: PartnerPrincipal, gameId: PartnerDail
   return row;
 }
 
+/** A cancelled play closes no item: what was typed goes all the same (the block's trigger does it too). */
+const withoutTyped = (state: PlayRow['item_states'][number]): PlayRow['item_states'][number] => {
+  const { refused: _refused, hits: _hits, hidden: _hidden, ...rest } = state as PlayRow['item_states'][number] & { refused?: unknown; hits?: unknown; hidden?: unknown };
+  return rest;
+};
+
 /** A parent play cancelled by a block ends this one too (no event; the play stays used). The block's trigger does
  *  this at once; checking here as well keeps a row that predates the trigger from resuming. */
 async function followParent(tx: Db, row: PlayRow): Promise<void> {
@@ -127,6 +133,7 @@ async function followParent(tx: Db, row: PlayRow): Promise<void> {
   row.state = 'cancelled';
   row.end_cause = 'blocked';
   row.ended_at = await dbNow(tx);
+  row.item_states = row.item_states.map(withoutTyped);
   await save(tx, row);
 }
 
@@ -145,8 +152,8 @@ function endedBy(row: PlayRow, now: Date): Date {
 
 function closeCurrent(rules: AnyDailyRules, row: PlayRow, cause: EndCause, at: Date): void {
   const i = row.current_index;
-  row.item_states = row.item_states.map((s, k) => (k === i ? rules.close(row.items[i], s, cause) : s));
   const left = safeGap(() => rules.leftover?.(row.items[i], row.item_states[i]) ?? null);
+  row.item_states = row.item_states.map((s, k) => (k === i ? rules.close(row.items[i], s, cause) : s));
   if (left) leftOf.set(row, [...(leftOf.get(row) ?? []), ...left]);
   row.item_done_at = at;
   row.score = totalScore(rules, row);

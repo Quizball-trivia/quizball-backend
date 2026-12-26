@@ -1109,10 +1109,7 @@ export async function wlAcceptAnswer(input: {
 
   const elapsedMs = Math.max(0, redisNow - playable);
   if (content.kind === 'sky_shot') {
-    const said = await acceptSkyShot({ ...input, questionId: run.question_id, prompt: content.prompt ?? '' }, content.evaluation, elapsedMs, redisNow, deadline);
-    // (`lock_ms` 0 on a wrong one: the same guess sent again.)
-    if (!said.accepted && (said.reason === 'unsure' || (said.reason === 'wrong' && said.lock_ms !== 0))) recordShowAnswer(input, run.question_id, content.evaluation, said.reason === 'unsure' ? 'unknown' : 'miss', input.answer);
-    return said;
+    return acceptSkyShot({ ...input, questionId: run.question_id, prompt: content.prompt ?? '' }, content.evaluation, elapsedMs, redisNow, deadline);
   }
   // Money drop is stateful across the round: the budget entering this question
   // is server-derived from the prior frozen answer, never client-claimed.
@@ -1203,9 +1200,11 @@ export async function wlAcceptAnswer(input: {
     : { accepted: true, correct, points, elapsedMs, ...answerIdOf(answerOfRecord), ...correctId };
 }
 
+/** The longest text the show judges; anything longer is no answer and is not kept. */
+const WL_TYPED_MAX = 120;
 /** What a player typed in the show, kept as in every typing game (content gaps). */
 function recordShowAnswer(input: { bot?: boolean }, questionId: string, evaluation: Record<string, unknown>, verdict: GapVerdict, typed: unknown): void {
-  if (input.bot || typeof typed !== 'string' || !typed.trim()) return;
+  if (input.bot || typeof typed !== 'string' || !typed.trim() || typed.length > WL_TYPED_MAX) return;
   const gap = safeGap(() => ({ game: 'monday_show', boardKey: questionId, context: revisionOf(evaluation), verdict, text: typed }));
   if (gap) contentGaps.record({ ...gap, mode: 'realtime' });
 }
@@ -1239,7 +1238,7 @@ export const SKY_ADMIT_SCRIPT = `
 type AcceptResult = Awaited<ReturnType<typeof wlAcceptAnswer>>;
 
 async function acceptSkyShot(
-  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown; questionId: string; prompt: string },
+  input: { tournamentId: string; attemptId: string; userId: string; answer: unknown; questionId: string; prompt: string; bot?: boolean },
   evaluation: Record<string, unknown>,
   elapsedMs: number,
   redisNow: number,
@@ -1264,7 +1263,12 @@ async function acceptSkyShot(
   if (already) return already;
   if (pttl > 0) return { accepted: false, reason: 'locked', lock_ms: pttl };
 
-  const typed = typeof input.answer === 'string' && input.answer.length <= 120 ? input.answer.trim() : '';
+  const typed = typeof input.answer === 'string' && input.answer.length <= WL_TYPED_MAX ? input.answer.trim() : '';
+  // Kept by the server that settled the guess, never by one that was handed its result. (Lock 0: the same guess again.)
+  const refused = (reason: 'wrong' | 'unsure', lockMs: number, again = lockMs === 0): AcceptResult => {
+    if (!again) recordShowAnswer(input, input.questionId, evaluation, reason === 'unsure' ? 'unknown' : 'miss', typed);
+    return { accepted: false, reason, lock_ms: lockMs };
+  };
   // The answer counts from the moment it was sent (elapsedMs), however long its check took.
   const admit = async (hit: { answer: string; points: number } | null, miss: 'wrong' | 'unsure', until: number): Promise<AcceptResult> => {
     const packed = hit ? JSON.stringify({ answer: hit.answer, correct: true, points: hit.points, elapsedMs }) : '';
@@ -1280,7 +1284,7 @@ async function acceptSkyShot(
       return { accepted: false, reason: code === 0 ? 'duplicate' : 'closed' };
     }
     if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
-    return { accepted: false, reason: miss, lock_ms: Number(out[1]) || 0 };
+    return refused(miss, Number(out[1]) || 0);
   };
   const listed = (index: number) => ({ answer: String(index), points: wlSkyTierPoints(question.prompt.answers[index]?.tier ?? 0) });
 
@@ -1302,7 +1306,13 @@ async function acceptSkyShot(
       const near = question.matcher.find(typed);
       if (near !== null) return admit(listed(near), 'wrong', until);
       // As in the daily game a doubt costs nothing; guesses past a player's checks do, or a script could try every name.
-      if (checked === 'unsure') return priorResult(await redis.hGet(aKey, input.userId).catch(() => null)) ?? { accepted: false, reason: 'unsure', lock_ms: 0 };
+      if (checked === 'unsure') {
+        const prior = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
+        if (prior) return prior;
+        // It takes no lock, so the same guess can be judged again after a lost reply: kept the first time only.
+        const first = await redis.set(`${lastKey}:unsure:${wlSkyGuessKey(typed)}`, '1', { NX: true, EX: REDIS_TTL_SECONDS }).catch(() => null);
+        return refused('unsure', 0, first === null);
+      }
       return admit(null, checked === 'off' ? 'wrong' : 'unsure', until);
     }
     if (!checked.fits) return admit(null, 'wrong', until);

@@ -35,6 +35,7 @@ const MIGRATIONS = [
   '20261005121001_partner_core_validate.sql',
   '20261005130000_partner_delivery.sql',
   '20261006110000_partner_dailies.sql',
+  '20261228180000_partner_countdown_forget_typed.sql',
 ].map((f) => join(__dirname, '../../../../supabase/migrations', f));
 
 const FIXTURE = `
@@ -140,7 +141,7 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
     await db.sql.unsafe(FIXTURE);
     for (const file of MIGRATIONS) await db.sql.begin((tx) => tx.unsafe(readFileSync(file, 'utf8')));
     // Re-runnable.
-    await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATIONS[3], 'utf8')));
+    for (const file of MIGRATIONS.slice(3)) await db.sql.begin((tx) => tx.unsafe(readFileSync(file, 'utf8')));
 
     const [cat] = await db.sql<{ id: string }[]>`INSERT INTO categories (name) VALUES (${db.sql.json({ en: 'Fixtures' })}) RETURNING id`;
     for (const type of ['true_false', 'imposter_multi_select', 'career_path', 'high_low', 'countdown_list']) {
@@ -360,7 +361,21 @@ describe.skipIf(!isolated && !adminTarget)('partner dailies on real Postgres', {
       await call('countdown', 'play');
       await call('countdown', 'play');
       expect(texts()).toEqual(['partner_countdown:Zzyxo:daily']);
+      const [row] = await db.sql`SELECT item_states::text AS states FROM partner_daily_plays WHERE play_id = ${playId}`;
+      expect(row.states).not.toMatch(/Zzyx|refused|hits/);
     } finally { kept.mockRestore(); }
+  });
+
+  it('countdown: a block forgets what was typed too, and keeps the rest of the play', async () => {
+    const { call, playerId } = await launch();
+    const { playId } = (await call('countdown', 'start', { startId: randomUUID() })).body.play;
+    await call('countdown', 'answer', { playId, index: 0, answer: { guess: 'Zzyxo' } });
+    const states = async () => (await db.sql`SELECT item_states FROM partner_daily_plays WHERE play_id = ${playId}`)[0].item_states;
+    const before = await states();
+    expect(before[0]).toMatchObject({ refused: ['Zzyxo'], guesses: 1 });
+    await request(app).post(`/partner/v1/players/${playerId}/block`).set('x-api-key', KEY).send({ at: new Date().toISOString() });
+    const { refused: _refused, ...first } = before[0];
+    expect(await states()).toEqual([first, ...before.slice(1)]);
   });
 
   it('a block ends the daily play at once: no event, and it never resumes after an unblock', async () => {

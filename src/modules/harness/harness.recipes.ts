@@ -31,6 +31,7 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     'Compare with the clip': 'Puts the drawing next to the clip and says where they differ. What does not match is drawn again, at most three times.',
     'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out.',
     'Read the clip blind': 'Another model watches the clip without seeing our drawing. Only when it tells the same goal and our football database agrees can it go in by itself; the rest waits for a person.',
+    'Compare the animation': 'That other model puts the finished animation next to the clip and lists what differs. One difference a player would notice, and the goal waits for a person.',
   },
   show: { 'Check the pack': 'Checks every question of the show on the web before a person approves the pack.' },
   days: {

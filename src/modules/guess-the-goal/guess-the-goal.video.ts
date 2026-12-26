@@ -1,6 +1,6 @@
 /** Only Quizball's public goal-clips bucket is playable. Source links remain
  * attribution metadata, never a fallback player (including in old sessions). */
-const HOSTED_CLIP_ORIGINS = new Set([
+export const HOSTED_CLIP_ORIGINS = new Set([
   'https://lfbwhxvwubzeqkztghok.supabase.co',
   'https://nsdfiprfmhdqhbfxfwpv.supabase.co',
 ]);

@@ -12,7 +12,7 @@ const router = Router();
 router.use(authMiddleware, requireRole('admin'));
 
 const idSchema = z.object({ id: z.string().uuid() });
-export const decideSchema = z.object({ action: z.enum(['publish', 'again', 'refuse']), at: z.string().datetime(), note: z.string().trim().max(1000).optional() }).strict();
+export const decideSchema = z.object({ action: z.enum(['publish', 'again', 'refuse', 'bonus']), at: z.string().datetime(), note: z.string().trim().max(1000).optional() }).strict();
 
 export const undoSchema = decideSchema.pick({ at: true });
 
@@ -27,7 +27,8 @@ async function acting(userId: string | undefined, what: string, founder: boolean
 router.get('/', async (_req, res) => { res.json(await goalBoards.view()); });
 router.post('/:id/decide', validate({ params: idSchema, body: decideSchema }), async (req, res) => {
   const [{ id }, body] = [req.validated.params as z.infer<typeof idSchema>, req.validated.body as z.infer<typeof decideSchema>];
-  const by = await acting(req.user?.id, body.action === 'publish' ? 'put goals in the game' : 'send goals back', body.action === 'publish');
+  const inGame = body.action === 'publish' || body.action === 'bonus';
+  const by = await acting(req.user?.id, inGame ? 'put goals in the game' : 'send goals back', inGame);
   res.json(await goalBoards.decide(id, body, by));
 });
 router.post('/:id/undo', validate({ params: idSchema, body: undoSchema }), async (req, res) => {

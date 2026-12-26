@@ -82,6 +82,9 @@ export const EDITABLE_POLICIES = {
   // Whether its gate puts goals in the game without a person, and how many a day at most.
   'goals.auto': z.boolean(),
   'goals.auto_per_day': z.number().int().min(0).max(5),
+  // The most AI calls for one goal in its whole life, and for all goals in one day.
+  'goals.calls_per_goal': z.number().int().min(1).max(60),
+  'goals.calls_per_day': z.number().int().min(0).max(300),
   // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
   'transfers.on': z.boolean(),
   'transfers.per_day': z.number().int().min(0).max(8),

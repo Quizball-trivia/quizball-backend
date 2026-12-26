@@ -5,99 +5,39 @@ import '../setup.js';
 import { roleAllows, assertRole, assertNotBlocked, assertVerified, type Area } from '../../src/modules/ads/ads.access.js';
 import { fallbackInventory, isInventory } from '../../src/modules/ads/ads.inventory.js';
 import { catalogueOf } from '../../src/modules/ads/ads.catalogue.js';
-import { fillBoards, marketFor, pickShare } from '../../src/modules/ads/ads.serve.js';
+import { cellChance, drawWeighted, layoutBoards, marketFor } from '../../src/modules/ads/ads.serve.js';
 import { parseCreativeDataUrl, reencodeCreative } from '../../src/modules/ads/ads.storage.js';
 import { inviteSlug } from '../../src/modules/ads/ads.admin.js';
 import { newReference } from '../../src/modules/ads/ads.billing.js';
 import { addressHash, readServeToken, SERVE_TOKEN_TTL_MS, signServeToken, viewerHash } from '../../src/modules/ads/ads.config.js';
 import { cardGate } from '../../src/modules/ads/ads.billing.js';
-import { shortfallCreditCents } from '../../src/modules/ads/ads.pricing.js';
-import { createCampaignBodySchema, eventsBodySchema, putRateCardBodySchema, topupBodySchema } from '../../src/modules/ads/ads.schemas.js';
+import { createCampaignBodySchema, eventsBodySchema, putRateCardBodySchema, quoteBodySchema, topupBodySchema } from '../../src/modules/ads/ads.schemas.js';
 import { MEMBER_ROLES } from '../../src/modules/ads/ads.types.js';
-import { activeShare, addDays, adsToday, availability, isMonday, secondsInsideWeeks, slotKey, upcomingWeeks, weekOpen, weekStartOf } from '../../src/modules/ads/ads.weeks.js';
+import { addDays, adsToday, daysBetween, endOfDay, isDay, overlapDays, upcomingWeeks, weekStartOf } from '../../src/modules/ads/ads.weeks.js';
 import { KNOWN_GAMES } from '../../src/modules/ads/ads.serve.js';
 import { classifyMigration } from '../../scripts/migration-safety.mjs';
 import { MARKETS, rateCard } from './ads.fixtures.js';
 
-describe('ads weeks and availability', () => {
+describe('ads dates', () => {
   it('lists the eight Mondays after today', () => {
-    // Friday 25 Dec 2026: the prototype's calendar.
     expect(upcomingWeeks('2026-12-25')).toEqual(['2026-12-28', '2027-01-04', '2027-01-11', '2027-01-18', '2027-01-25', '2027-02-01', '2027-02-08', '2027-02-15']);
     expect(upcomingWeeks('2026-12-28')[0]).toBe('2027-01-04');
     expect(upcomingWeeks('2026-12-27')[0]).toBe('2026-12-28');
     expect(weekStartOf('2026-12-27')).toBe('2026-12-21');
     expect(adsToday(new Date('2027-03-01T23:59:59Z'))).toBe('2027-03-01');
-    expect([isMonday('2026-12-28'), isMonday('2026-12-29'), isMonday('2026-02-30'), isMonday('28-12-2026')]).toEqual([true, false, false, false]);
+    expect([isDay('2026-12-28'), isDay('2026-02-30'), isDay('28-12-2026'), isDay('2026-12-28T00:00:00Z')]).toEqual([true, false, false, false]);
   });
 
-  it('opens a week only when it starts at least three days from today and is one of the eight', () => {
-    expect(weekOpen('2026-12-28', '2026-12-25')).toBe(true);   // Friday → Monday: exactly three days
-    expect(weekOpen('2026-12-28', '2026-12-26')).toBe(false);  // Saturday: too soon
-    expect(weekOpen('2026-12-28', '2026-12-28')).toBe(false);  // already started
-    expect(weekOpen('2027-02-15', '2026-12-25')).toBe(true);   // the eighth week
-    expect(weekOpen('2027-02-22', '2026-12-25')).toBe(false);  // the ninth
-    expect(weekOpen('2026-12-21', '2026-12-25')).toBe(false);  // the past
-  });
-
-  it('marks a week sold out when any line × market lacks room, and reports free board slots', () => {
-    const today = '2026-12-26';
-    const [w1, w2, w3] = upcomingWeeks(today);
-    const capacity = new Map([['boards', 8], ['queue', 1]]);
-    const sold = new Map([[slotKey('boards', 'tr', w2), 7], [slotKey('boards', 'ge', w2), 3], [slotKey('queue', 'ge', w3), 1], [slotKey('boards', 'tr', w3), 6]]);
-    const needs = [{ placementId: 'boards', market: 'tr', units: 2 }, { placementId: 'boards', market: 'ge', units: 2 }, { placementId: 'queue', market: 'ge', units: 1 }];
-    const weeks = availability({ today, needs, markets: ['tr', 'ge'], sold, capacity });
-    expect(weeks).toHaveLength(8);
-    expect(weeks[0]).toEqual({ weekStart: w1, bookable: false, reason: 'TOO_SOON', boardSlotsOpen: 8 });
-    expect(weeks[1]).toEqual({ weekStart: w2, bookable: false, reason: 'SOLD_OUT', boardSlotsOpen: 1 });
-    expect(weeks[2]).toEqual({ weekStart: w3, bookable: false, reason: 'SOLD_OUT', boardSlotsOpen: 2 });
-    expect(weeks[3]).toEqual({ weekStart: addDays(w3, 7), bookable: true, boardSlotsOpen: 8 });
-    // Exactly enough room is enough.
-    const exact = availability({ today, needs: [{ placementId: 'boards', market: 'tr', units: 1 }], markets: ['tr'], sold, capacity });
-    expect([exact[1].bookable, exact[1].boardSlotsOpen]).toEqual([true, 1]);
-    // Nothing chosen yet: every open week is bookable and no board figure is invented.
-    expect(availability({ today, needs: [], markets: [], sold, capacity })[1]).toEqual({ weekStart: w2, bookable: true });
-    // An unknown placement has no capacity at all.
-    expect(availability({ today, needs: [{ placementId: 'nope', market: 'tr', units: 1 }], markets: ['tr'], sold, capacity })[3].reason).toBe('SOLD_OUT');
-  });
-});
-
-describe('ads paused time and the shortfall credit', () => {
-  const at = (iso: string) => new Date(iso);
-
-  it('counts only the paused time that falls inside the booked weeks', () => {
-    const weeks = ['2027-01-04', '2027-01-18']; // two weeks with a gap between them
-    expect(secondsInsideWeeks(weeks, at('2027-01-05T00:00:00Z'), at('2027-01-06T00:00:00Z'))).toBe(86400);
-    expect(secondsInsideWeeks(weeks, at('2026-12-20T00:00:00Z'), at('2027-01-04T00:00:00Z'))).toBe(0);           // before the flight
-    expect(secondsInsideWeeks(weeks, at('2027-01-10T12:00:00Z'), at('2027-01-18T12:00:00Z'))).toBe(86400);      // half a day at each end of the gap
-    expect(secondsInsideWeeks(weeks, at('2026-01-01T00:00:00Z'), at('2028-01-01T00:00:00Z'))).toBe(14 * 86400); // never more than was booked
-    expect(secondsInsideWeeks(weeks, at('2027-01-06T00:00:00Z'), at('2027-01-05T00:00:00Z'))).toBe(0);
-    expect(secondsInsideWeeks(['2027-01-04', '2027-01-04'], at('2027-01-04T00:00:00Z'), at('2027-01-11T00:00:00Z'))).toBe(7 * 86400);
-  });
-
-  it('turns paused time into the share of the flight that was live', () => {
-    expect(activeShare(['2027-01-04'], 0)).toBe(1);
-    expect(activeShare(['2027-01-04'], 5 * 86400)).toBeCloseTo(2 / 7, 12);
-    expect(activeShare(['2027-01-04', '2027-01-11'], 7 * 86400)).toBe(0.5);
-    expect(activeShare(['2027-01-04'], 99 * 86400)).toBe(0);
-    expect(activeShare([], 0)).toBe(0);
-  });
-
-  it('cannot be gamed by pausing: the promise and the price at stake shrink together', () => {
-    // Never paused: the contract's formula.
-    expect(shortfallCreditCents(24000, 1000, 250)).toBe(18000);
-    // Paused day 1, resumed on the last day, nothing delivered: the old rule gave the whole price back.
-    expect(shortfallCreditCents(24000, 1000, 0, 2 / 7)).toBe(Math.round(24000 * (2 / 7)));
-    expect(shortfallCreditCents(24000, 1000, 0, 1 / 7 / 24)).toBe(143);   // live for one hour: $1.43
-    expect(shortfallCreditCents(24000, 1000, 0, 0)).toBe(0);              // paused throughout
-    // Delivered what the live time promised: nothing owed. Half of it: half of the live share of the price.
-    expect(shortfallCreditCents(24000, 1000, 500, 0.5)).toBe(0);
-    expect(shortfallCreditCents(24000, 1000, 250, 0.5)).toBe(6000);
-    // The credit is never more than the price and never negative, whatever the share claims.
-    for (const share of [-1, 0, 0.3, 1, 7]) {
-      const credit = shortfallCreditCents(24000, 1000, 0, share);
-      expect(credit).toBeGreaterThanOrEqual(0);
-      expect(credit).toBeLessThanOrEqual(24000);
-    }
+  it('counts the days of a flight and the days two flights share', () => {
+    expect(daysBetween('2027-01-08', '2027-01-21') + 1).toBe(14);
+    expect(addDays('2027-02-27', 2)).toBe('2027-03-01');
+    expect(overlapDays('2027-01-08', '2027-01-21', '2027-01-08', '2027-01-21')).toBe(14);
+    expect(overlapDays('2027-01-08', '2027-01-21', '2027-01-21', '2027-02-10')).toBe(1);
+    expect(overlapDays('2027-01-08', '2027-01-21', '2027-01-22', '2027-02-10')).toBe(0);
+    expect(overlapDays('2027-01-08', '2027-01-21', '2026-12-01', '2027-03-01')).toBe(14);
+    expect(overlapDays('2027-01-10', '2027-01-12', '2027-01-01', '2027-01-11')).toBe(2);
+    // A flight ends when its last day does.
+    expect(new Date(endOfDay('2027-01-21')).toISOString()).toBe('2027-01-22T00:00:00.000Z');
   });
 });
 
@@ -186,23 +126,79 @@ describe('ads serving rules', () => {
     expect([marketFor('TR', off), marketFor('GE', off)]).toEqual([null, 'ge']);
   });
 
-  it('fills the loop in booking order and leaves unsold slots empty', () => {
-    expect(fillBoards([{ units: 2 }, { units: 1 }, { units: 4 }], 8)).toEqual([0, 0, 1, 2, 2, 2, 2, null]);
-    expect(fillBoards([{ units: 8 }], 8)).toEqual(Array(8).fill(0));
-    expect(fillBoards([], 8)).toEqual(Array(8).fill(null));
-    // Never more than the loop holds, whatever the rows say.
-    expect(fillBoards([{ units: 8 }, { units: 4 }], 8)).toEqual(Array(8).fill(0));
+  const pacing = { headroom: 1.15, sellableShare: 0.85, minChance: 0.02 };
+  // Ten days left (to the end of the 15th), 1,000 viewable impressions a day in this market.
+  const now = new Date('2027-01-06T00:00:00Z');
+  const chance = (bought: number, delivered: number, supply = 1000, when = now) => cellChance({ bought, delivered, endsOn: '2027-01-15' }, supply, pacing, when);
+
+  it('shows a cell as often as it needs to spend its budget evenly up to its last day', () => {
+    // 5,000 still to deliver in ten days = 500 a day of the 1,000 there are: half the answers, plus the headroom.
+    expect(chance(5000, 0)).toBeCloseTo(0.5 * 1.15, 12);
+    expect(chance(8000, 3000)).toBeCloseTo(0.5 * 1.15, 12);
+    // Behind (needs more than there is): every answer.
+    expect(chance(20000, 0)).toBe(1);
+    // Ahead (nearly done with days to go): a low chance, but never below the floor while budget is left.
+    expect(chance(5000, 4900)).toBeCloseTo(0.02, 12);
+    expect(chance(5000, 4999)).toBe(0.02);
+    expect(chance(5000, 4000)).toBeCloseTo((1000 / 10 / 1000) * 1.15, 12);
+    // The chance climbs as the last day comes closer with the same amount left.
+    expect(chance(5000, 4000, 1000, new Date('2027-01-14T00:00:00Z'))).toBeCloseTo((1000 / 2 / 1000) * 1.15, 12);
+    // In the last hour (and after the end, until settlement closes it) "days left" stops at one hour.
+    expect(chance(5000, 4990, 1000, new Date('2027-01-15T23:59:00Z'))).toBeCloseTo((10 / (1 / 24) / 1000) * 1.15, 12);
+    expect(chance(5000, 4990, 1000, new Date('2027-01-17T00:00:00Z'))).toBeCloseTo((10 / (1 / 24) / 1000) * 1.15, 12);
+    // A market with no measured traffic cannot be paced: whoever turns up sees it.
+    expect(chance(5000, 0, 0)).toBe(1);
   });
 
-  it('shows a shared card in proportion to the shares sold', () => {
-    const draws = (lines: string[], capacity: number) => Array.from({ length: 1000 }, (_, i) => pickShare(lines, capacity, () => i / 1000));
-    const count = (xs: Array<string | null>, x: string | null) => xs.filter((y) => y === x).length;
-    const half = draws(['a'], 2);
-    expect([count(half, 'a'), count(half, null)]).toEqual([500, 500]);
-    const quarters = draws(['a', 'b', 'c'], 4);
-    expect([count(quarters, 'a'), count(quarters, 'b'), count(quarters, 'c'), count(quarters, null)]).toEqual([250, 250, 250, 250]);
-    expect(count(draws(['a'], 1), 'a')).toBe(1000);
-    expect(pickShare([], 4)).toBeNull();
+  it('never shows a cell whose budget is spent', () => {
+    expect(chance(5000, 5000)).toBe(0);
+    expect(chance(5000, 9000)).toBe(0);
+    expect(chance(0, 0)).toBe(0);
+    expect(chance(5000, 5000, 0)).toBe(0);
+    expect(drawWeighted([{ id: 'spent', chance: 0 }, { id: 'live', chance: 0.3 }], (c) => c.chance, 6, () => 0).map((c) => c.id)).toEqual(['live']);
+  });
+
+  it('gives sponsors at most their share of the loop, in turn, with the house slots spread out', () => {
+    const H = null;
+    expect(layoutBoards(0, 8, 6)).toEqual(Array(8).fill(H));
+    expect(layoutBoards(1, 8, 6)).toEqual([0, 0, 0, H, 0, 0, 0, H]);
+    expect(layoutBoards(2, 8, 6)).toEqual([0, 1, 0, H, 1, 0, 1, H]);
+    expect(layoutBoards(4, 8, 6)).toEqual([0, 1, 2, H, 3, 0, 1, H]);
+    expect(layoutBoards(6, 8, 6)).toEqual([0, 1, 2, H, 3, 4, 5, H]);
+    for (let sponsors = 1; sponsors <= 6; sponsors += 1) {
+      for (const [slots, sponsorSlots] of [[8, 6], [8, 4], [8, 1], [10, 6], [12, 9], [8, 8], [8, 0], [6, 9]]) {
+        const loop = layoutBoards(sponsors, slots, sponsorSlots);
+        const sold = Math.min(slots, sponsorSlots);
+        expect(loop).toHaveLength(slots);
+        expect(loop.filter((x) => x !== null)).toHaveLength(sold);
+        // Sponsors share their slots evenly: no one has more than one slot more than another.
+        const counts = Array.from({ length: sponsors }, (_, i) => loop.filter((x) => x === i).length);
+        if (sold > 0) expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(1);
+        // House slots are never side by side (the loop wraps) while sponsors have at least half of it.
+        if (sold * 2 >= slots && sold < slots) {
+          expect(loop.some((x, i) => x === null && loop[(i + 1) % slots] === null)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('draws sponsors without replacement, weighted by their chance', () => {
+    const cells = [{ id: 'a', chance: 1 }, { id: 'b', chance: 0.5 }, { id: 'c', chance: 0.5 }];
+    const draw = (count: number, randoms: number[]) => { let i = 0; return drawWeighted(cells, (c) => c.chance, count, () => randoms[i++ % randoms.length]).map((c) => c.id); };
+    expect(draw(1, [0])).toEqual(['a']);
+    expect(draw(1, [0.49])).toEqual(['a']);    // a holds the first half of the weight
+    expect(draw(1, [0.5])).toEqual(['b']);
+    expect(draw(1, [0.99])).toEqual(['c']);
+    expect(draw(2, [0.99, 0])).toEqual(['c', 'a']);
+    // Never the same one twice, never more than there are.
+    expect(draw(9, [0.3]).sort()).toEqual(['a', 'b', 'c']);
+    expect(drawWeighted([], () => 1, 3)).toEqual([]);
+    // Over many draws a cell is picked in proportion to its weight.
+    let seed = 11;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const first = Array.from({ length: 4000 }, () => drawWeighted(cells, (c) => c.chance, 1, random)[0].id);
+    expect(first.filter((id) => id === 'a').length / 4000).toBeCloseTo(0.5, 1);
+    expect(first.filter((id) => id === 'b').length / 4000).toBeCloseTo(0.25, 1);
   });
 });
 
@@ -219,13 +215,34 @@ describe('ads inputs', () => {
     expect(topupBodySchema.safeParse({ amountCents: 5000, method: 'bank' }).success).toBe(true);
     for (const amountCents of [4999, 500001, 5000.5, -5000]) expect(topupBodySchema.safeParse({ amountCents, method: 'card' }).success).toBe(false);
     expect(topupBodySchema.safeParse({ amountCents: 5000, method: 'crypto' }).success).toBe(false);
-    expect(createCampaignBodySchema.parse({ name: ' Spring ' })).toMatchObject({ name: 'Spring', goal: 'seen', lines: [], markets: [], weeks: [], creativeId: null });
-    expect(createCampaignBodySchema.safeParse({ name: 'x', weeks: ['2026-12-29'] }).success).toBe(false); // a Tuesday
+    expect(createCampaignBodySchema.parse({ name: ' Spring ' })).toMatchObject({ name: 'Spring', goal: 'seen', lines: [], markets: [], startsOn: null, endsOn: null, budgetCents: 0, creativeId: null });
+    expect(createCampaignBodySchema.safeParse({ name: 'x', lines: [{ placementId: 'boards' }], markets: ['tr'], startsOn: '2027-01-08', endsOn: '2027-01-21', budgetCents: 20000 }).success).toBe(true);
+    expect(createCampaignBodySchema.safeParse({ name: 'x', startsOn: '2027-02-30' }).success).toBe(false); // not a date
+    expect(createCampaignBodySchema.safeParse({ name: 'x', budgetCents: 199.5 }).success).toBe(false);
+    expect(createCampaignBodySchema.safeParse({ name: 'x', budgetCents: -1 }).success).toBe(false);
+    // The weekly model is gone: slots and weeks are refused, not ignored.
+    expect(createCampaignBodySchema.safeParse({ name: 'x', lines: [{ placementId: 'boards', slots: 2 }] }).success).toBe(false);
+    expect(createCampaignBodySchema.safeParse({ name: 'x', weeks: ['2026-12-28'] }).success).toBe(false);
+    // A quote can be asked for with anything missing: the answer lists what is wrong.
+    expect(quoteBodySchema.parse({})).toEqual({ lines: [], markets: [], startsOn: null, endsOn: null, budgetCents: 0 });
     expect(createCampaignBodySchema.safeParse({ name: 'x', card: { url: 'javascript:alert(1)' } }).success).toBe(false);
     expect(createCampaignBodySchema.safeParse({ name: 'x', status: 'running', priceCents: 0 }).success).toBe(false);
     expect(putRateCardBodySchema.safeParse({ settings: { inventory: { visitors7: 1 } } }).success).toBe(false);
     expect(putRateCardBodySchema.safeParse({ placements: [{ id: 'boards', rates: [1, 2], enabled: true }] }).success).toBe(false);
-    expect(putRateCardBodySchema.safeParse({ settings: { pricing: { minCents: 4000, roundCents: 0, multiMarketMin: 5, multiMarketDiscount: 0.15 } } }).success).toBe(false);
+    const pricing = { minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 };
+    const pacing = { headroom: 1.15, sellableShare: 0.85, minChance: 0.02 };
+    expect(putRateCardBodySchema.safeParse({ settings: { pricing, pacing, loop: { slots: 8, seconds: 6, sponsorSlots: 6 } } }).success).toBe(true);
+    const badSettings = [
+      { pricing: { ...pricing, minBudgetCents: 6000000 } },           // above the largest budget
+      { pricing: { ...pricing, minDays: 60 } },                       // longer than the longest campaign
+      { pricing: { ...pricing, leadDays: 60, horizonDays: 30 } },     // nothing would fit before the horizon
+      { pricing: { ...pricing, maxBudgetCents: 3_000_000_000 } },
+      { pricing: { minCents: 4000, roundCents: 500, multiMarketMin: 5, multiMarketDiscount: 0.15 } },   // the weekly shape
+      { pacing: { ...pacing, headroom: 0.5 } }, { pacing: { ...pacing, sellableShare: 0 } }, { pacing: { ...pacing, sellableShare: 1.2 } }, { pacing: { ...pacing, minChance: 2 } },
+      { loop: { slots: 8, seconds: 6, sponsorSlots: 9 } }, { loop: { slots: 8, seconds: 6 } },
+      { shares: [{ slots: 1, mult: 1 }] },
+    ];
+    for (const settings of badSettings) expect([settings, putRateCardBodySchema.safeParse({ settings }).success]).toEqual([settings, false]);
   });
 
   it('accepts only real PNG, JPEG or WebP images up to 2 MB, and re-encodes them', async () => {
@@ -272,8 +289,12 @@ describe('ads inventory and catalogue', () => {
     const c = catalogueOf(card);
     expect(c.markets.map((m) => m.code)).toEqual(['tr', 'br', 'gb', 'es', 'ar', 'us', 'in', 'ge', 'row']);
     expect(c.placements.map((p) => p.id)).toEqual(['boards', 'queue', 'result', 'daily', 'home']);
-    expect(Object.keys(c.placements[0].unitPrices)).not.toContain('de');
-    expect(c.placements[0]).toMatchObject({ kind: 'board', mode: 'self', capacity: 8 });
+    expect(c.placements[0].cpmCents).toEqual({ tr: 2400, br: 1400, gb: 3200, es: 3200, ar: 1400, us: 3200, in: 1400, ge: 2400, row: 1400 });
+    expect(c.placements[0]).toMatchObject({ kind: 'board', mode: 'self' });
+    expect(Object.keys(c.placements[0]).sort()).toEqual(['cpmCents', 'id', 'kind', 'mode', 'name', 'weeklyImpressions']);
+    expect(Object.keys(c).sort()).toEqual(['credits', 'estimate', 'loop', 'markets', 'placements', 'pricing', 'traffic']);
+    expect(c.pricing).toEqual({ minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 });
+    expect(c.loop).toEqual({ slots: 8, seconds: 6, sponsorSlots: 6 });
     expect(c.placements[0].weeklyImpressions.tr).toBe(Math.round(66756 * (8030 / 53168)));
     expect(c.traffic.countries.find((x) => x.market === 'tr')).toEqual({ market: 'tr', name: 'Türkiye', visitors30: 21213, visitors7: 8030 });
     expect([c.traffic.perDay, c.traffic.viewsPerDay, c.traffic.daily.length]).toEqual([9634, 115014, 25]);
@@ -281,19 +302,30 @@ describe('ads inventory and catalogue', () => {
   });
 });
 
-describe('the ads migration file', () => {
-  const body = readFileSync(join(__dirname, '../../supabase/migrations/20261227100000_ads_manager.sql'), 'utf8');
+describe('the ads migration files', () => {
+  const directory = join(__dirname, '../../supabase/migrations');
+  const FILES = ['20261227100000_ads_manager.sql', '20261228100000_ads_cpm.sql'];
 
-  it('is accepted by the migration runner as one transaction with local timeouts', () => {
-    expect(classifyMigration(body).nonTransactional).toBe(false);
-    expect(body).toMatch(/^SET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '60s';/m);
-    expect(body).not.toMatch(/^\s*SET (?!LOCAL)/m);
+  it('are accepted by the migration runner as one transaction each, with local timeouts only', () => {
+    for (const file of FILES) {
+      const body = readFileSync(join(directory, file), 'utf8');
+      expect([file, classifyMigration(body).nonTransactional]).toEqual([file, false]);
+      expect(body).toMatch(/^SET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '60s';/m);
+      expect(body).not.toMatch(/^\s*SET (?!LOCAL)/m);
+    }
   });
 
-  it('is later than every other migration, and the runner checks the ads schema', () => {
+  it('are the last two migrations, in order, and the runner checks the ads schema', () => {
     const { readdirSync } = require('node:fs') as typeof import('node:fs');
-    const files = readdirSync(join(__dirname, '../../supabase/migrations')).filter((f) => f.endsWith('.sql')).sort();
-    expect(files.at(-1)).toBe('20261227100000_ads_manager.sql');
+    const files = readdirSync(directory).filter((f) => f.endsWith('.sql')).sort();
+    expect(files.slice(-2)).toEqual(FILES);
     expect(readFileSync(join(__dirname, '../../scripts/run-migrations.mjs'), 'utf8')).toContain("'harness','ads')");
+  });
+
+  it('keeps the CPM migration server-only and leaves the first one alone', () => {
+    const cpm = readFileSync(join(directory, FILES[1]), 'utf8');
+    expect(cpm).toMatch(/REVOKE ALL ON ALL TABLES IN SCHEMA ads FROM PUBLIC, anon, authenticated;/);
+    expect(cpm).not.toMatch(/CREATE POLICY|GRANT /);
+    expect(cpm).not.toMatch(/CREATE TABLE/);
   });
 });

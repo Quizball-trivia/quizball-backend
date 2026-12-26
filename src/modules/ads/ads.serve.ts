@@ -1,8 +1,10 @@
 /**
  * What the game shows and what it reports back.
  *
- * `serve` answers from memory: one snapshot of every line running today (all markets), re-read at most once a minute,
- * plus a signed token the game must send back with its reports.
+ * `serve` answers from memory: one snapshot of every cell running today (all markets) with what it has delivered so
+ * far, re-read at most once a minute, plus a signed token the game must send back with its reports. Each request draws
+ * which cells it shows: a cell is shown as often as it needs to be to spend its budget evenly up to its last day
+ * (pacing), and never once its budget is spent.
  *
  * `recordEvents` is public and unauthenticated, so it trusts nothing:
  *   - a report counts only with a token `serve` signed in the last six hours, and only for lines running today in the
@@ -18,11 +20,12 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addressHash, readServeToken, signServeToken, viewerHash } from './ads.config.js';
+import { boughtImpressions, weeklyImpressions } from './ads.pricing.js';
 import { getRateCard } from './ads.rate-card.js';
 import type { EventsBody } from './ads.schemas.js';
 import { creativeImageUrl } from './ads.storage.js';
-import type { CampaignCard, CreativeSpec, Market } from './ads.types.js';
-import { adsToday, weekStartOf } from './ads.weeks.js';
+import type { CampaignCard, CreativeSpec, Market, PacingSettings, RateCard } from './ads.types.js';
+import { adsToday, endOfDay } from './ads.weeks.js';
 
 const SNAPSHOT_MS = 60_000;
 /** One request reports one screen or one match: more of the same event than this is noise. */
@@ -36,7 +39,7 @@ export const KNOWN_GAMES: ReadonlySet<string> = new Set(['kickoff', 'stage', 'ti
  * Caps that stop one client from minting delivery. They are deliberately loose for honest traffic and tight for a script.
  *   - impressions per address per line per day: whole towns share one mobile address (carrier NAT) and an office or a
  *     school plays from one, so this is hundreds, not tens. A script on one address still cannot add more than this to
- *     a line in a day, which is a few percent of a week's promise in the smallest market.
+ *     a line in a day, which is a few percent of a week's traffic in the smallest market.
  *   - sessions per token per line: a token is one page load; even a long sitting is a few dozen matches.
  *   - per session: a match shows a board slot every 48 seconds and lasts minutes; a card is tapped once or twice.
  */
@@ -65,7 +68,12 @@ interface ActiveLine {
   placementId: string;
   kind: 'board' | 'card' | 'custom';
   market: string;
-  units: number;
+  /** Impressions the cell's budget pays for at its locked CPM. */
+  bought: number;
+  /** Viewable impressions counted when the snapshot was read. */
+  delivered: number;
+  /** The last day of the flight. */
+  endsOn: string;
   brand: string;
   spec: CreativeSpec;
   imagePath: string | null;
@@ -75,7 +83,7 @@ interface ActiveLine {
 interface Snapshot {
   day: string;
   at: number;
-  /** market → placement → lines in booking order. */
+  /** market → placement → cells, oldest order first. */
   byMarket: Map<string, Map<string, ActiveLine[]>>;
   /** `${lineId}:${market}` → line. */
   byLineMarket: Map<string, ActiveLine>;
@@ -86,10 +94,12 @@ let loading: Promise<Snapshot> | undefined;
 
 async function loadSnapshot(day: string): Promise<Snapshot> {
   const rows = await sql<Array<{
-    line_id: string; campaign_id: string; placement_id: string; kind: ActiveLine['kind']; market: string; units: number;
+    line_id: string; campaign_id: string; placement_id: string; kind: ActiveLine['kind']; market: string;
+    cpm_cents: number; budget_cents: number; delivered: number; ends_on: string;
     brand: string; spec: CreativeSpec | null; image_path: string | null; card: CampaignCard | null;
   }>>`
-    SELECT b.line_id, b.campaign_id, b.placement_id, p.kind, b.market, b.units::int AS units,
+    SELECT b.line_id, b.campaign_id, b.placement_id, p.kind, b.market, b.cpm_cents, b.price_cents AS budget_cents,
+           coalesce(dv.delivered, 0)::float8 AS delivered, c.ends_on::text AS ends_on,
            coalesce(c.brand, a.name) AS brand, cr.spec, cr.image_path, c.card
       FROM ads.bookings b
       JOIN ads.campaigns c ON c.id = b.campaign_id
@@ -97,8 +107,12 @@ async function loadSnapshot(day: string): Promise<Snapshot> {
       JOIN ads.placements p ON p.id = b.placement_id
       JOIN ads.markets m ON m.code = b.market
       LEFT JOIN ads.creatives cr ON cr.id = c.creative_id
+      LEFT JOIN (
+        SELECT d.line_id, d.market, sum(d.impressions) AS delivered
+          FROM ads.delivery d JOIN ads.campaigns rc ON rc.id = d.campaign_id AND rc.status = 'running'
+         GROUP BY d.line_id, d.market
+      ) dv ON dv.line_id = b.line_id AND dv.market = b.market
      WHERE c.status = 'running' AND a.status = 'active' AND p.enabled AND m.enabled
-       AND b.week_start = ${weekStartOf(day)}::date
        AND c.starts_on <= ${day}::date AND c.ends_on >= ${day}::date
      ORDER BY c.submitted_at NULLS LAST, c.id, b.line_id`;
   const byMarket: Snapshot['byMarket'] = new Map();
@@ -106,7 +120,8 @@ async function loadSnapshot(day: string): Promise<Snapshot> {
   for (const r of rows) {
     const line: ActiveLine = {
       lineId: r.line_id, campaignId: r.campaign_id, placementId: r.placement_id, kind: r.kind, market: r.market,
-      units: r.units, brand: r.brand, spec: r.spec ?? {}, imagePath: r.image_path, card: r.card ?? {},
+      bought: boughtImpressions(r.budget_cents, r.cpm_cents), delivered: r.delivered, endsOn: r.ends_on,
+      brand: r.brand, spec: r.spec ?? {}, imagePath: r.image_path, card: r.card ?? {},
     };
     let placements = byMarket.get(r.market);
     if (!placements) byMarket.set(r.market, (placements = new Map()));
@@ -166,21 +181,64 @@ const cardOf = (l: ActiveLine) => ({
 });
 export type ServedCard = ReturnType<typeof cardOf>;
 
-/** The board loop: each line takes as many slots as it booked, in booking order; unsold slots stay null. */
-export function fillBoards(lines: Array<{ units: number }>, slots: number): Array<number | null> {
-  const out: Array<number | null> = Array.from({ length: slots }, () => null);
-  let at = 0;
-  lines.forEach((line, index) => {
-    for (let i = 0; i < line.units && at < slots; i += 1) out[at++] = index;
-  });
+const DAY_MS = 86_400_000;
+
+/**
+ * How likely a cell is to be in one answer, 0 when its budget is spent.
+ *
+ * It still has `remaining` impressions to deliver and `daysLeft` to do it in, so it needs `remaining / daysLeft` a day;
+ * the placement has `supply` viewable impressions a day in this market. Showing it in that share of the answers (a
+ * little more, `headroom`, because not every answer becomes a counted impression) spends the budget evenly up to the
+ * last day. A cell that is ahead of its plan gets a low chance, never below `minChance`; one that is behind gets 1.
+ */
+export function cellChance(
+  cell: { bought: number; delivered: number; endsOn: string },
+  supplyPerDay: number,
+  pacing: PacingSettings,
+  now: Date,
+): number {
+  const remaining = cell.bought - cell.delivered;
+  if (!(remaining > 0)) return 0;
+  if (!(supplyPerDay > 0)) return 1;
+  const daysLeft = Math.max(1 / 24, (endOfDay(cell.endsOn) - now.getTime()) / DAY_MS);
+  const chance = (remaining / daysLeft / supplyPerDay) * pacing.headroom;
+  return Math.min(1, Math.max(pacing.minChance, chance));
+}
+
+/** Draw up to `count` items without replacement, each draw weighted by `weight`. Keeps the draw order. */
+export function drawWeighted<T>(items: T[], weight: (item: T) => number, count: number, random: () => number = Math.random): T[] {
+  const pool = items.filter((item) => weight(item) > 0);
+  const out: T[] = [];
+  while (out.length < count && pool.length > 0) {
+    const total = pool.reduce((sum, item) => sum + weight(item), 0);
+    let at = random() * total;
+    let index = pool.length - 1;
+    for (let i = 0; i < pool.length; i += 1) {
+      at -= weight(pool[i]);
+      if (at < 0) { index = i; break; }
+    }
+    out.push(...pool.splice(index, 1));
+  }
   return out;
 }
 
-/** One of the sold shares at random, or null with the probability of the unsold share. */
-export function pickShare<T>(lines: T[], capacity: number, random: () => number = Math.random): T | null {
-  if (lines.length === 0 || capacity <= 0) return null;
-  const index = Math.floor(random() * Math.max(capacity, lines.length));
-  return lines[index] ?? null;
+/**
+ * The board loop for `sponsors` sponsors: which sponsor (by index) each slot shows, null for the game's own panels.
+ * Sponsors never take more than `sponsorSlots` of the loop; they share those slots evenly, in turn, and the house
+ * slots are spread through the loop, never side by side while there is room. No sponsor: every slot is the game's.
+ */
+export function layoutBoards(sponsors: number, slots: number, sponsorSlots: number): Array<number | null> {
+  const size = Math.max(0, Math.floor(slots));
+  const out: Array<number | null> = Array.from({ length: size }, () => null);
+  const sold = sponsors > 0 ? Math.max(0, Math.min(size, Math.floor(sponsorSlots))) : 0;
+  const house = size - sold;
+  let turn = 0;
+  for (let i = 0; i < size; i += 1) {
+    // Slot i is a house slot when the running count of house slots steps up here: evenly spaced, the last one last.
+    const isHouse = Math.floor(((i + 1) * house) / size) > Math.floor((i * house) / size);
+    if (!isHouse && sold > 0) out[i] = turn++ % sponsors;
+  }
+  return out;
 }
 
 export interface Served {
@@ -196,6 +254,19 @@ export interface Served {
   token: string;
 }
 
+/** The cells of one placement that are in this answer, each with its chance: one draw per cell. */
+function cellsIn(cells: ActiveLine[], card: RateCard, market: string, now: Date, random: () => number): Array<{ line: ActiveLine; chance: number }> {
+  if (cells.length === 0) return [];
+  const placement = card.placements.find((p) => p.id === cells[0].placementId);
+  const supply = placement ? (weeklyImpressions(placement, market, card.inventory) / 7) * card.settings.estimate.inViewRate : 0;
+  const out: Array<{ line: ActiveLine; chance: number }> = [];
+  for (const line of cells) {
+    const chance = cellChance(line, supply, card.settings.pacing, now);
+    if (chance > 0 && random() < chance) out.push({ line, chance });
+  }
+  return out;
+}
+
 async function serveMarket(country: string | null, now: Date, random: () => number): Promise<Served> {
   const card = await getRateCard();
   const market = marketFor(country, card.markets);
@@ -205,17 +276,19 @@ async function serveMarket(country: string | null, now: Date, random: () => numb
   if (!market) return empty;
   const placements = (await activeLines(now)).byMarket.get(market);
   if (!placements) return empty;
-  const capacity = (id: string) => card.placements.find((p) => p.id === id)?.capacity ?? 0;
-  const boardLines = placements.get('boards') ?? [];
+  const inAnswer = (id: string) => cellsIn(placements.get(id) ?? [], card, market, now, random);
+  const one = (id: string): ActiveLine | null => drawWeighted(inAnswer(id), (c) => c.chance, 1, random)[0]?.line ?? null;
   const pick = (id: string): ServedCard | null => {
-    const line = pickShare(placements.get(id) ?? [], capacity(id), random);
+    const line = one(id);
     return line ? cardOf(line) : null;
   };
-  const tifo = (placements.get('tifo') ?? [])[0];
+  const sponsorSlots = Math.min(loop.slots, card.settings.loop.sponsorSlots);
+  const sponsors = drawWeighted(inAnswer('boards'), (c) => c.chance, sponsorSlots, random).map((c) => slot(c.line));
+  const tifo = one('tifo');
   return {
     market,
     loop,
-    boards: fillBoards(boardLines, loop.slots).map((i) => (i === null ? null : slot(boardLines[i]))),
+    boards: layoutBoards(sponsors.length, loop.slots, sponsorSlots).map((i) => (i === null ? null : sponsors[i])),
     queue: pick('queue'),
     result: pick('result'),
     home: pick('home'),

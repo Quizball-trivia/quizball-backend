@@ -9,12 +9,13 @@ import { proposalView, settleTopupInTx, topupView } from './ads.billing.js';
 import { adsSiteUrl } from './ads.config.js';
 import { adsEmails } from './ads.emails.js';
 import { grantCredit, lockAdvertiser, pilotCreditCents } from './ads.money.js';
-import { soldUnits } from './ads.campaigns.js';
+import { plannedCells } from './ads.campaigns.js';
+import { cellSpendCents, cpmCentsOf, plannedInside, weeklyImpressions } from './ads.pricing.js';
 import { clearRateCardCache, getRateCard, inTx, loadRateCard, SETTING_KEYS } from './ads.rate-card.js';
 import type { CreateInviteBody, CreateProposalBody, PutRateCardBody } from './ads.schemas.js';
 import { clearServeCache, marketFor } from './ads.serve.js';
 import { BOOKED_STATUSES } from './ads.types.js';
-import { adsToday, slotKey, upcomingWeeks } from './ads.weeks.js';
+import { addDays, adsToday, upcomingWeeks } from './ads.weeks.js';
 
 export function inviteSlug(company: string): string {
   const base = company.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -26,47 +27,75 @@ export function inviteSlug(company: string): string {
 export const adsAdmin = {
   async overview(now: Date = new Date()) {
     const card = await getRateCard();
-    const weeks = upcomingWeeks(adsToday(now));
+    const today = adsToday(now);
     const [totals] = await sql<Array<{ booked: number; queue: number; leads: number; advertisers: number }>>`
       SELECT
-        (SELECT coalesce(sum(price_cents), 0) FROM ads.campaigns WHERE status = ANY(${[...BOOKED_STATUSES]}::text[]))::int AS booked,
+        (SELECT coalesce(sum(price_cents), 0) FROM ads.campaigns WHERE status = ANY(${[...BOOKED_STATUSES]}::text[]))::float8 AS booked,
         (SELECT count(*) FROM ads.campaigns WHERE status = 'review')::int AS queue,
         (SELECT count(*) FROM ads.leads WHERE stage = 'new')::int AS leads,
         (SELECT count(*) FROM ads.advertisers)::int AS advertisers`;
+
+    // Spend of the last 30 days, cell by cell: what the cell has spent by now less what it had spent before them.
+    const since = addDays(today, -29);
+    const recent = await sql<Array<{ budget: number; cpm: number; total: number; before: number }>>`
+      SELECT b.price_cents AS budget, b.cpm_cents AS cpm, sum(d.impressions)::float8 AS total,
+             coalesce(sum(d.impressions) FILTER (WHERE d.day < ${since}::date), 0)::float8 AS before
+        FROM ads.bookings b JOIN ads.delivery d ON d.line_id = b.line_id AND d.market = b.market
+       GROUP BY b.id, b.price_cents, b.cpm_cents
+      HAVING max(d.day) >= ${since}::date`;
+    const spentCents30 = recent.reduce((sum, c) => sum + cellSpendCents(c.budget, c.cpm, c.total) - cellSpendCents(c.budget, c.cpm, c.before), 0);
+
+    // Board sell-through of the next 7 days: planned impressions against the part of the forecast that is on sale.
     const boards = card.placements.find((p) => p.id === 'boards');
-    const markets = card.markets.filter((m) => m.enabled);
-    const sold = await soldUnits(sql, weeks);
-    let boardUnits = 0;
-    if (boards) for (const w of weeks) for (const m of markets) boardUnits += sold.get(slotKey(boards.id, m.code, w)) ?? 0;
-    const onSale = boards ? boards.capacity * markets.length * weeks.length : 0;
+    const until = addDays(today, 6);
+    let planned = 0;
+    let onSale = 0;
+    if (boards) {
+      const cells = await plannedCells(sql, { from: today, to: until, placementIds: [boards.id] });
+      for (const m of card.markets.filter((x) => x.enabled)) {
+        planned += plannedInside(cells, boards.id, m.code, today, until);
+        onSale += weeklyImpressions(boards, m.code, card.inventory) * card.settings.estimate.inViewRate * card.settings.pacing.sellableShare;
+      }
+    }
     return {
       bookedCents: totals.booked,
-      boardSellThrough: onSale > 0 ? Math.round((boardUnits / onSale) * 10000) / 10000 : 0,
+      spentCents30,
+      boardSellThrough: onSale > 0 ? Math.min(1, Math.round((planned / onSale) * 10000) / 10000) : 0,
       queueCount: totals.queue,
       newLeads: totals.leads,
       advertisers: totals.advertisers,
     };
   },
 
+  /** Viewable impressions per market for the next 8 weeks: the forecast, and what campaigns that hold a budget plan to take. */
   async inventory(placementId: string, now: Date = new Date()) {
     const card = await getRateCard();
     const placement = card.placements.find((p) => p.id === placementId);
     if (!placement) throw new NotFoundError('Placement not found');
     const weeks = upcomingWeeks(adsToday(now));
-    const sold = await soldUnits(sql, weeks);
+    const cells = await plannedCells(sql, { from: weeks[0], to: addDays(weeks[weeks.length - 1], 6), placementIds: [placement.id] });
     return {
-      capacity: placement.capacity,
       weeks,
-      rows: card.markets.map((m) => ({ market: m.code, name: m.name, sold: weeks.map((w) => sold.get(slotKey(placement.id, m.code, w)) ?? 0) })),
+      rows: card.markets.map((m) => {
+        const forecast = Math.round(weeklyImpressions(placement, m.code, card.inventory) * card.settings.estimate.inViewRate);
+        return {
+          market: m.code,
+          name: m.name,
+          cpmCents: cpmCentsOf(placement, m),
+          forecast: weeks.map(() => forecast),
+          planned: weeks.map((w) => Math.round(plannedInside(cells, placement.id, m.code, w, addDays(w, 6)))),
+        };
+      }),
     };
   },
 
   async advertisers() {
     const card = await getRateCard();
-    const rows = await sql<Array<AdvertiserRow & { invite_market: string | null; invite_credit: number | null; booked: number; cash: number; credit: number; owner_email: string | null }>>`
+    const rows = await sql<Array<AdvertiserRow & { invite_market: string | null; invite_credit: number | null; booked: number; spent: number; cash: number; credit: number; owner_email: string | null }>>`
       SELECT ${advertiserColumns(sql)}, i.market AS invite_market, i.credit_cents AS invite_credit,
              (SELECT coalesce(sum(c.price_cents), 0) FROM ads.campaigns c
-               WHERE c.advertiser_id = a.id AND c.status = ANY(${[...BOOKED_STATUSES]}::text[]))::int AS booked,
+               WHERE c.advertiser_id = a.id AND c.status = ANY(${[...BOOKED_STATUSES]}::text[]))::float8 AS booked,
+             (SELECT coalesce(sum(c.spent_cents), 0) FROM ads.campaigns c WHERE c.advertiser_id = a.id)::float8 AS spent,
              (SELECT coalesce(sum(l.cash_cents), 0) FROM ads.ledger l WHERE l.advertiser_id = a.id)::int AS cash,
              (SELECT coalesce(sum(l.credit_cents), 0) FROM ads.ledger l WHERE l.advertiser_id = a.id)::int AS credit,
              (SELECT u.email FROM ads.members m JOIN public.users u ON u.id = m.user_id
@@ -78,7 +107,10 @@ export const adsAdmin = {
         ...advertiserView(r),
         market: r.invite_market ?? marketFor(r.country, card.markets),
         ownerEmail: r.owner_email,
+        /** Budgets held by campaigns in review, scheduled, running or paused. */
         bookedCents: r.booked,
+        /** Charged so far: closed campaigns, plus running ones as of the last settlement pass. */
+        spentCents: r.spent,
         balance: { cashCents: r.cash, creditCents: r.credit },
         // What passing the business check will release (the same amount `verify` grants); 0 once it is done.
         pendingPilotCreditCents: r.status === 'pending' ? (r.invite_credit ?? card.settings.credits.pilotDefaultCents) : 0,
@@ -222,7 +254,7 @@ export const adsAdmin = {
     return { placements: card.placements, markets: card.markets, settings: card.settings, inventory: card.inventory };
   },
 
-  /** Change rates, tiers, what is on sale, and the settings. Prices of orders already sent do not move. */
+  /** Change the CPMs, tiers, what is on sale, and the settings. A campaign already sent keeps the CPMs it was sent with. */
   async putRateCard(staffId: string, body: PutRateCardBody) {
     await inTx(async (tx) => {
       for (const p of body.placements) {

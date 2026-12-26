@@ -51,7 +51,7 @@ export const adsEmails = {
   campaignApproved(c: { id: string; advertiserId: string; name: string; startsOn: string | null; endsOn: string | null }): void {
     void toOwners(c.advertiserId, `Approved: ${c.name}`, layout('Your campaign is approved', [
       `<strong>${esc(c.name)}</strong> passed our review${c.startsOn ? ` and runs from ${esc(c.startsOn)} to ${esc(c.endsOn ?? c.startsOn)}` : ''}.`,
-      'You can follow people reached and viewable impressions in your report from the first day.',
+      'You can follow people reached and viewable impressions in your report from the first day. You pay only for impressions that were counted; unspent budget goes back to your balance.',
     ], { label: 'Open the campaign', url: `${adsSiteUrl()}/app/campaigns/${c.id}` }), `ads-approved:${c.id}`);
   },
 
@@ -65,7 +65,7 @@ export const adsEmails = {
 
   advertiserVerified(a: { id: string; name: string; creditCents: number; validDays: number }): void {
     void toOwners(a.id, 'Your QuizBall Ads account is ready', layout('Your account is ready', [
-      `${esc(a.name)} passed our business check. You can book placements now.`,
+      `${esc(a.name)} passed our business check. You can plan a campaign now.`,
       ...(a.creditCents > 0 ? [`We added a welcome credit of ${usd(a.creditCents)}. It is valid for ${a.validDays} days.`] : []),
     ], { label: 'Plan a campaign', url: `${adsSiteUrl()}/app` }), `ads-verified:${a.id}`);
   },
@@ -77,10 +77,10 @@ export const adsEmails = {
     ], { label: 'Accept the invitation', url: `${adsSiteUrl()}/join?token=${encodeURIComponent(i.token)}` }), `ads-member-invite:${i.id}`);
   },
 
-  staffNewOrder(c: { id: string; name: string; advertiserName: string; priceCents: number; submittedAt: Date }): void {
+  staffNewOrder(c: { id: string; name: string; advertiserName: string; budgetCents: number; submittedAt: Date }): void {
     send(adsNotifyEmail(), `Ads order in review: ${c.advertiserName}`, layout('A new order is waiting for review', [
       `<strong>${esc(c.advertiserName)}</strong> sent <strong>${esc(c.name)}</strong> for review.`,
-      `Price: ${usd(c.priceCents)}. The money is held from their balance until you approve or reject it in the CMS.`,
+      `Budget: ${usd(c.budgetCents)}. It is held from their balance until you approve or reject the order in the CMS.`,
     ]), `ads-order:${c.id}:${c.submittedAt.getTime()}`);
   },
 
@@ -104,13 +104,13 @@ export const adsEmails = {
   },
 
   /** Nobody reviewed an order before its first day: it was cancelled and the money returned. Both sides hear about it. */
-  campaignNotReviewed(c: { id: string; advertiserId: string; name: string; advertiserName: string; priceCents: number }): void {
+  campaignNotReviewed(c: { id: string; advertiserId: string; name: string; advertiserName: string; budgetCents: number }): void {
     void toOwners(c.advertiserId, `Cancelled and refunded: ${c.name}`, layout('We did not review your campaign in time', [
-      `We are sorry: <strong>${esc(c.name)}</strong> reached its first day before we had reviewed it, so it could not run as booked.`,
-      `Nothing was charged: the full ${usd(c.priceCents)} is back in your balance. Please set it up again with new weeks and we will review it first.`,
+      `We are sorry: <strong>${esc(c.name)}</strong> reached its first day before we had reviewed it, so it could not run as planned.`,
+      `Nothing was charged: the full ${usd(c.budgetCents)} is back in your balance. Please set it up again with new dates and we will review it first.`,
     ], { label: 'Open the campaign', url: `${adsSiteUrl()}/app/campaigns/${c.id}` }), `ads-not-reviewed:${c.id}`);
     send(adsNotifyEmail(), `Ads order NOT reviewed in time: ${c.advertiserName}`, layout('An order was cancelled because nobody reviewed it', [
-      `<strong>${esc(c.name)}</strong> from <strong>${esc(c.advertiserName)}</strong> (${usd(c.priceCents)}) reached its first day still in review.`,
+      `<strong>${esc(c.name)}</strong> from <strong>${esc(c.advertiserName)}</strong> (${usd(c.budgetCents)}) reached its first day still in review.`,
       'It was cancelled and the money returned to their balance. They were told. Get in touch with them.',
     ]), `ads-not-reviewed-staff:${c.id}`);
   },

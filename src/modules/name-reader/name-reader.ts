@@ -1,7 +1,7 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
-import { teamWords, tellsTeam, type TeamNames } from './name-teams.js';
+import { aliasKey, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -44,6 +44,8 @@ export interface NameEntry {
   aliases?: readonly string[];
   /** The footballer, when the game knows him by the release's id. */
   pid?: string;
+  /** The clubs or national teams it is, by the release's ids. */
+  teams?: readonly string[];
 }
 
 export type Reading =
@@ -624,19 +626,32 @@ function teamsOf(list: NameList, asked: readonly TeamNames[]): NonNullable<NameL
 /**
  * On a fixed list of clubs or national teams, a word (or some in a row) of the name of exactly one entry still open is
  * enough: "Rovers" when one Rovers is left. Never a word any team may have ("Club"), nor one that is all of a team's own
- * name, listed or not: "Vellmora" is not Real Vellmora when a FC Vellmora exists. Ask it for a text `readName` places nowhere open.
+ * name, listed or not: "Vellmora" is not Real Vellmora when a FC Vellmora exists, nor what an answer already found or a
+ * better known team goes by. Ask it for a text `readName` places nowhere open. `all`: every team loaded, when `teams` are
+ * only those of the list's own release.
  */
-export function readPartOfOne(list: NameList, given: string, open: (index: number) => boolean, teams: readonly TeamNames[]): number | null {
+export function readPartOfOne(list: NameList, given: string, open: (index: number) => boolean, teams: readonly TeamNames[], all = teams): number | null {
   const words = teamWords(given);
   // (A list of footballers can have as many surnames that are also clubs.)
   if (!tellsTeam(words) || list.index?.people) return null;
   const { kind, parts } = teamsOf(list, teams);
-  if (!kind || teams.some((names) => names.named(given))) return null;
+  if (!kind) return null;
   const part = ` ${words.join(' ')} `;
   const holders = parts.flatMap((names, i) => (names.some((name) => name.includes(part)) ? [i] : []));
-  if (holders.some((i) => !open(i) && parts[i].includes(part))) return null;
+  // What an answer already found goes by is that one again.
+  const whole = words.join('');
+  const asGiven = aliasKey(given);
+  if (list.entries.some((entry, i) => !open(i) && (parts[i]!.some((name) => name.replaceAll(' ', '') === whole)
+    || [...entry.names, ...(entry.aliases ?? [])].some((name) => { const key = aliasKey(name); return key === whole || key === asGiven; })))) return null;
   const left = holders.filter(open);
-  return left.length === 1 ? left[0] : null;
+  if (left.length !== 1) return null;
+  // ("Vellmora del" is Vellmora del Norte, unfinished, not Vellmora.)
+  if (parts[left[0]!]!.includes(part) && PARTICLES.has(normalizeAnswer(given).split(' ').at(-1)!)) return null;
+  const entry = list.entries[left[0]!]!;
+  const teamsBy = (names: readonly string[]): string[] => names.flatMap((name) => all.flatMap((team) => team.of(name)));
+  // (An alias two teams go by says of neither that it is the entry, when another of its names does.)
+  const own = entry.teams ?? [teamsBy(entry.names), entry.aliases?.flatMap((name) => all.flatMap((team) => team.named(name))) ?? [], teamsBy(entry.aliases ?? [])].find((ids) => ids.length > 0) ?? [];
+  return meansAnother(all, given, new Set(own)) ? null : left[0]!;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FOOTBALLER_NAMES_LOADING, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { installTeamNames, teamWords } from '../../src/modules/name-reader/name-teams.js';
-import { buildDirectory, judge, teamNamesOf, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { buildDirectory, judge, loadTeamNames, teamNamesOf, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 import { matchAnswer, matchOpenAnswer, type UltimoCategory } from '../../src/modules/ultimo/ultimo.match.js';
 import * as rules from '../../src/modules/ultimo/ultimo.rules.js';
 
@@ -70,6 +70,90 @@ describe('a word of a team\'s name on a fixed list', () => {
     expect(teamWords('Club Atlético Pinares')).toEqual(['pinares']);
     expect(teamWords('A.F.C. Haverin')).toEqual(['haverin']);
     expect(teamWords('Atlético Pinares')).toEqual(['atletico', 'pinares']);
+  });
+});
+
+describe('what a better known team goes by', () => {
+  const FAMOUS = [
+    E('im', 'Orvan Milvara', ['Orvan', 'ორვანი'], 100), E('ip', 'Orvan Palmeda', ['ორვან პალმედა'], 64), E('mx', 'Milvara Rovers', [], 98),
+    E('rk', 'Real Kestrin', ['Kestrin', 'Real'], 100), E('ak', 'Atlético Kestrin', [], 100), E('rs', 'Real Sovia', ['La Real'], 80),
+    E('du', 'Dravos United', ['United'], 100), E('lu', 'Lomas United', ['United'], 86), E('ob', 'Obrin City', [], 60), E('sm', 'Palmeda Kelm', ['Obrin'], 20),
+    E('vf', 'Verrin FC', [], 90), E('cv', 'CD Verrin', [], 30), E('fa', 'Kelm Albion', ['Falcons'], 80), E('fw', 'Falcons Wanderers', [], 100),
+  ];
+  const RU: Record<string, string> = { im: 'Орван Милвара', ip: 'Орван Палмеда' };
+  const famous = withRussian(buildDirectory('club', 'f', FAMOUS), buildDirectory('club', 'f', FAMOUS.map((c) => ({ ...c, name: RU[c.eid] ?? c.name, known: RU[c.eid] ?? c.known, aliases: c.eid === 'im' ? ['Орван'] : [] })), 'cyrillic'));
+  const said = (list: string[], text: string, found: number[] = []) => { const v = judge(famous, list, new Set(found), text); return v.kind === 'right' ? v.eid : v.kind; };
+  const same = (n: string) => ({ es: n, en: n, ka: n, tr: n });
+  const category = (...names: Array<[string, string[]?]>): UltimoCategory => ({ id: 'c', difficulty: 'easy', title: same('Lista inventada'), hint: same('Inventada'), answers: names.map(([n, aliases = []], i) => ({ id: `a${i}`, display: same(n), aliases })) });
+  beforeEach(() => installTeamNames('club', teamNamesOf(famous)[0]));
+  afterEach(() => installTeamNames('club', null));
+
+  it('is that team, not a word of a lesser known one, in any script', () => {
+    for (const text of ['Orvan', 'FC Orvan', 'el Orvan', 'ორვანი', 'ორვან', 'Орван']) {
+      expect(said(['ip', 'ob'], text), text).toBe('wrong');
+      expect(said(['im', 'ip'], text, [0]), text).toBe('repeat');
+      expect(matchOpenAnswer(category(['Orvan Palmeda'], ['Obrin City']), text, []), text).toEqual({ kind: 'none' });
+    }
+    expect(said(['ip', 'ob'], 'Palmeda')).toBe('ip');
+  });
+
+  it('nor is an answer already said, by an alias only the list has', () => {
+    const list = category(['Milvara Rovers', ['Kelmo']], ['Kelmo Atlantis'], ['Obrin City'], ['Lomas United'], ['Dravos United']);
+    expect(matchOpenAnswer(list, 'Kelmo', [0])).toEqual({ kind: 'answer', index: 0 });
+    expect(matchOpenAnswer(list, 'Atlantis', [0])).toEqual({ kind: 'answer', index: 1 });
+  });
+
+  it('once an answer is found, what it goes by is that one again', () => {
+    expect(said(['sm', 'ob'], 'Obrin')).toBe('sm');
+    expect(said(['sm', 'ob'], 'Obrin', [0])).toBe('repeat');
+    const spaced = category(['Milvara Rovers', ['Red Bull']], ['Redbull Wanderers'], ['Obrin City'], ['Dravos United']);
+    expect(matchOpenAnswer(spaced, 'Redbull', [0])).toEqual({ kind: 'answer', index: 0 });
+    const article = category(['Al Doria'], ['Aldoria FC'], ['Obrin City'], ['Dravos United'], ['Lomas United'], ['Real Sovia']);
+    expect(matchOpenAnswer(article, 'Aldoria', [0])).not.toEqual({ kind: 'answer', index: 1 });
+  });
+
+  it('a nickname is nobody else\'s word, however well known', () => {
+    expect(said(['fw', 'ob'], 'Falcons')).not.toBe('fw');
+    expect(matchOpenAnswer(category(['Falcons Wanderers'], ['Obrin City']), 'Falcons', [])).toEqual({ kind: 'none' });
+  });
+
+  it('stays a word of a team as well known, and of each of several that go by it', () => {
+    expect(said(['ak', 'ob'], 'Kestrin')).toBe('ak');
+    expect(said(['rk', 'ak'], 'Kestrin', [0])).toBe('ak');
+    expect(said(['rs', 'ob'], 'Real')).toBe('wrong');
+    expect(said(['rk', 'rs'], 'Real', [1])).toBe('rk');
+    expect(said(['du', 'lu'], 'United', [0])).toBe('lu');
+  });
+
+  it('a hardly known team\'s alias takes no word from anybody', () => {
+    expect(matchOpenAnswer(category(['Obrin City'], ['Lomas United']), 'Obrin', [])).toEqual({ kind: 'answer', index: 0 });
+  });
+
+  it('the answer\'s own whole name is not another team\'s', () => {
+    expect(matchOpenAnswer(category(['Verrin FC'], ['Obrin City']), 'Verrin', [])).toEqual({ kind: 'answer', index: 0 });
+    expect(matchOpenAnswer(category(['Verrin (ITA)', ['Verrin FC']], ['Obrin City']), 'Verrin', [])).toEqual({ kind: 'answer', index: 0 });
+    expect(matchOpenAnswer(category(['Verrin FC'], ['Obrin City']), 'CD Verrin', [])).toEqual({ kind: 'none' });
+    // Two go by "Falcons": the entry is only the one named so.
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'g', [E('o', 'Verrin', ['Falcons'], 100), E('ov', 'Verrin Rovers', ['Falcons'], 50), E('oc', 'Obrin City')]))[0]);
+    expect(matchOpenAnswer(category(['Verrin Rovers (ITA)', ['Verrin Rovers', 'Falcons']], ['Obrin City']), 'Verrin', [])).toEqual({ kind: 'none' });
+    expect(matchOpenAnswer(category(['Verrin Wanderers'], ['Obrin City'], ['Lomas United']), 'Verrin', [])).toEqual({ kind: 'none' });
+  });
+
+  it('a name cut off after its article is unfinished', () => {
+    const list = category(['Verrin FC'], ['Verrin del Norte'], ['Obrin City']);
+    expect(matchOpenAnswer(list, 'Verrin del', [1])).toEqual({ kind: 'none' });
+  });
+
+  it('is read in steps, so a large release does not hold up the games', async () => {
+    const large = buildDirectory('club', 'l', Array.from({ length: 900 }, (_, i) => E(`c${i}`, `Orvan ${i} Kelm`, [`Kelmo ${i}`], i % 100)));
+    let turns = 0;
+    let loading = true;
+    const count = () => { turns += 1; if (loading) setImmediate(count); };
+    setImmediate(count);
+    const names = await loadTeamNames(large);
+    loading = false;
+    expect(turns).toBeGreaterThan(5);
+    expect(teamNamesOf(large)[0]).toBe(names);
   });
 });
 

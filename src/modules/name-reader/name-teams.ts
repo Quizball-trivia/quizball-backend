@@ -1,11 +1,15 @@
-import { normalizeAnswer, PARTICLES } from './name-text.js';
+import { compact, countryKeys, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /** What is known of every club, or of every national team: tells a team's own name from a word of another one's. */
 export interface TeamNames {
   /** Some team is called that, by any of its names. */
   holds(text: string): boolean;
-  /** It is all of a team's own name ("Vellmora" of "FC Vellmora"), not a word of it. */
-  named(text: string): boolean;
+  /** The teams called just that, or else with that name but for "FC" and the like, or else with such an alias. */
+  of(text: string): readonly string[];
+  /** Only those with that own name. */
+  named(text: string): readonly string[];
+  /** Whoever says it means another team than `own`: it is that one's whole name, or what a better known one goes by. */
+  another(text: string, own: ReadonlySet<string>): boolean;
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');
@@ -29,11 +33,24 @@ const CLUB_OF = /^clube? (?:(?:social|y|e|de|atletico|athletico|deportivo|despor
 const INITIALS = /(?<!\p{L})\p{L}(?: \p{L}(?!\p{L}))+/gu;
 
 /** A team's name word by word, without those that say nothing; a Georgian word without its case ending ("რეალი", "რეალ"). */
-export const teamWords = (name: string): string[] => normalizeAnswer(name).replace(INITIALS, (letters) => letters.replace(/ /g, '')).replace(CLUB_OF, '').split(' ').filter((word) => word && !EMPTY.has(word))
+export const teamWords = (name: string, articles = false): string[] => normalizeAnswer(name).replace(INITIALS, (letters) => letters.replace(/ /g, '')).replace(CLUB_OF, '').split(' ')
+  .filter((word) => word && (!EMPTY.has(word) || (articles && PARTICLES.has(word))))
   .map((word) => (/^[ა-ჰ]{4,}$/u.test(word) ? word.replace(/ი$/u, '') : word));
+
+/** Without spaces. An alias keeps its article: "La Dalvia" is one club, "Dalvia" another. */
+export const nameKey = (name: string): string => teamWords(name).join('');
+export const aliasKey = (alias: string): string => teamWords(alias, true).join('');
 
 /** Three letters, and not only words any team may have. */
 export const tellsTeam = (words: readonly string[]): boolean => words.some((word) => !EMPTY_ALONE.has(word) && word.replace(/\P{L}/gu, '').length >= 3);
+
+/** It means another team than `own`, or a country, which no word of a club's or of another country's name does. */
+export function meansAnother(teams: readonly TeamNames[], text: string, own: ReadonlySet<string>): boolean {
+  if (teams.some((names) => names.another(text, own))) return true;
+  if (!countryKeys().has(compact(normalizeAnswer(text)))) return false;
+  const holders = teams.flatMap((names) => names.of(text));
+  return holders.length === 0 || holders.some((eid) => !own.has(eid));
+}
 
 const installed = new Map<string, TeamNames>();
 let current: readonly TeamNames[] = [];

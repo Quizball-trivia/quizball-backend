@@ -4,8 +4,8 @@ import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, t
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { currentTeamNames, teamWords, type TeamNames } from '../name-reader/name-teams.js';
-import { compact as compactName, countryKeys, normalizeAnswer } from '../name-reader/name-text.js';
+import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -802,45 +802,101 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 
+/** What a word is worth beside the team that goes by it: nearly as well known ("Dalvia" is Real or Atlético Dalvia). */
+const AS_KNOWN_RATIO = 0.95;
+const NAMES_A_STEP = 256;
+
+function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
+  const names = new Map<string, string[]>();
+  const aliases = new Map<string, string[]>();
+  const scripts = new Set<string>();
+  let read = 0;
+  for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
+    for (const { eid, name, known, aliases: others } of side?.entities?.() ?? []) {
+      for (const [map, forms] of [[names, [name, known]], [aliases, others]] as const) {
+        for (const form of forms) {
+          if (++read % NAMES_A_STEP === 0) yield;
+          if (map === names) scripts.add(scriptOf(form));
+          const key = map === names ? nameKey(form) : aliasKey(form);
+          const held = map.get(key);
+          if (!held) map.set(key, [eid]);
+          else if (!held.includes(eid)) held.push(eid);
+        }
+      }
+    }
+  }
+  names.delete('');
+  aliases.delete('');
+  const fame = (eid: string): number => directory.entity(eid)?.fame ?? 0;
+  const sides = (eid: string): TenableEntity[] => [directory, directory.russian, directory.greek, directory.arabic].flatMap((d) => d?.entity(eid) ?? []);
+  const ownNames = (eid: string): string[] => sides(eid).flatMap((e) => [e.name, e.known]);
+  const called = (eid: string, text: string): boolean => { const key = normalizeAnswer(text); return ownNames(eid).some((name) => normalizeAnswer(name) === key); };
+  const length = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => teamWords(name).length)); };
+  const wordOf = (eid: string, words: readonly string[]): boolean => ownNames(eid).some((name) => ` ${teamWords(name).join(' ')} `.includes(` ${words.join(' ')} `));
+  const known = (text: string): readonly string[] => aliases.get(aliasKey(text)) ?? aliases.get(nameKey(text)) ?? [];
+  const named = (text: string): readonly string[] => {
+    const held = names.get(nameKey(text)) ?? [];
+    const exact = held.filter((eid) => called(eid, text));
+    return exact.length > 0 ? exact : held;
+  };
+  return {
+    holds: (text) => directory.namesakes(text).length > 0,
+    of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
+    named,
+    another: (text, own) => {
+      const typed = teamWords(text);
+      const ownFame = Math.max(0, ...[...own].map(fame));
+      const held = names.get(typed.join('')) ?? [];
+      const namesakes = held.filter((eid) => !own.has(eid));
+      // Its own whole name too: only a namesake that somebody means by it, or that is written just so.
+      if (namesakes.some((eid) => namesakes.length === held.length || fame(eid) > ownFame * DOMINANT_RATIO || called(eid, text))) return true;
+      const holders = known(text);
+      if (!scripts.has(scriptOf(text))) {
+        // Only aliases in this script: one as long as the team's own name is that name, a shorter one is a word of it.
+        const read = directory.identify(text);
+        const whole = [...holders, ...directory.namesakes(text), ...(read.kind === 'entity' ? [read.eid] : [])];
+        if (whole.some((eid) => !own.has(eid) && fame(eid) >= DOMINANT_MIN_FAME && length(eid) <= typed.length)) return true;
+      }
+      const others = holders.filter((eid) => !own.has(eid) && fame(eid) >= DOMINANT_MIN_FAME);
+      if (others.length === 0) return false;
+      const best = Math.max(...others.map(fame));
+      // One of several that go by it: a word of them all, unless it is said of one of the others alone.
+      if (holders.some((eid) => own.has(eid))) return holders.filter((eid) => fame(eid) > best * DOMINANT_RATIO).length === 1;
+      // A nickname is nobody else's word, however well known.
+      return ownFame < best * AS_KNOWN_RATIO || (scripts.has(scriptOf(text)) && others.some((eid) => !wordOf(eid, typed)));
+    },
+  };
+}
+
 const teamNames = new WeakMap<Directory, readonly TeamNames[]>();
-/** The clubs or national teams of a release, for the shared reader. */
+/** The clubs or national teams of a release, for the shared reader. The loader makes them in steps before the first use. */
 export function teamNamesOf(directory: Directory): readonly TeamNames[] {
   const known = teamNames.get(directory);
   if (known) return known;
-  const own = [directory, directory.russian, directory.greek, directory.arabic].flatMap((d) => d?.entities?.() ?? []).flatMap((e) => [e.name, e.known]);
-  const names = new Set(own.map((name) => teamWords(name).join(' ')));
-  const scripts = new Set(own.map(scriptOf));
-  const made: TeamNames = {
-    holds: (text) => directory.namesakes(text).length > 0,
-    named: (text) => {
-      // (A country's name is no word of a club's either: "Vestria" is not Vestria Wanderers.)
-      if (countryKeys().has(compactName(normalizeAnswer(text)))) return true;
-      const typed = teamWords(text);
-      if (names.has(typed.join(' '))) return true;
-      if (scripts.has(scriptOf(text))) return false;
-      // Only aliases in this script: one as long as the team's own name is that name, a shorter one is a word of it.
-      const read = directory.identify(text);
-      return [...directory.namesakes(text), ...(read.kind === 'entity' ? [read.eid] : [])].some((eid) => { const e = directory.entity(eid)!; return [e.name, e.known].some((name) => teamWords(name).length <= typed.length); });
-    },
-  };
-  teamNames.set(directory, [made]);
-  return teamNames.get(directory)!;
+  const made = [finishIndex(teamNamesSteps(directory))];
+  teamNames.set(directory, made);
+  return made;
+}
+export async function loadTeamNames(directory: Directory): Promise<TeamNames> {
+  const names = await loadIndex(teamNamesSteps(directory));
+  teamNames.set(directory, [names]);
+  return names;
 }
 
 /** The one open slot of a list of clubs or national teams that a word of its name is enough for. */
 function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], found: ReadonlySet<number>, text: string): number | null {
-  // A country is no word of a club's name either.
-  if (currentTeamNames().some((teams) => teams.named(text))) return null;
   let held = boardLists.get(slots);
   if (held?.directory !== directory) {
     const all = slots.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
     const entries = slots.map((slot): NameEntry => {
       const teams = (typeof slot === 'string' ? [slot] : [slot.eid, ...(slot.also ?? [])]).map((eid) => ({ ...nameEntry(directory, eid), known: directory.entity(eid)?.known ?? '' }));
-      return { names: teams.flatMap((team) => [...team.names, team.known]), aliases: teams.flatMap((team) => team.aliases ?? []) };
+      return { names: teams.flatMap((team) => [...team.names, team.known]), aliases: teams.flatMap((team) => team.aliases ?? []), teams: teams.map((team) => team.pid!) };
     });
     boardLists.set(slots, (held = { directory, eids: all, list: nameList(entries, { people: false }) }));
   }
-  return readPartOfOne(held.list, text, (slot) => !found.has(slot), teamNamesOf(directory));
+  const teams = teamNamesOf(directory);
+  // (A country is no word of a club's name either.)
+  return readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, [...teams, ...currentTeamNames()]);
 }
 
 /**

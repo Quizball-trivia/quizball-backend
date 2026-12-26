@@ -36,14 +36,14 @@ const OTHER = () => copy(whole(
   [{ ...KNOWN, scorer: 'Oro Crater', assist: 'Milo Vantor', played: '2039-03-02', minute: 12, added: 2, score: [1, 2], of: 2, all: 2, away: 'Tide Rovers', names, shirt: 9, assist_shirt: 7, team: [[9, 'Oro Crater'], [7, 'Milo Vantor']], source: 'Tide records' }, { ...KNOWN, scorer: 'Oro Crater', played: '2039-03-02', minute: 80, score: [2, 2], away: 'Tide Rovers', names, shirt: 9, team: [], nth: 2, of: 2, all: 2, source: 'Tide records' }]));
 
 /** What the gate says, and then the game itself, which has the last word on what goes in (putIn). */
-function letsIn(w: Whole): 'no' | 'yes' | 'without the extra question' {
+function letsIn(w: Whole): 'no' | 'yes' | 'with the extra question' {
   try {
     const said = R.gated({ board: w.board, game: w.game, said: w.said }, w.goal as never, w.facts);
     if (!said.ok) return 'no';
     const texts = R.textsKept(w.goal as never, { leave: [...w.said.leave, ...(said.leave ?? [])] });
     const kept = { ...w.goal, ...texts } as never;
     if (R.languagesMissing(kept).length || R.fitted(kept, R.drawnSchema.parse(w.game)).faults.length) return 'no';
-    return texts.bonus ? 'yes' : 'without the extra question';
+    return texts.bonus ? 'with the extra question' : 'yes';
   } catch { return 'no'; }
 }
 const get = (o: unknown, p: Path): unknown => p.reduce<unknown>((v, k) => (v as J | null | undefined)?.[k], o);
@@ -86,14 +86,13 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^goal\.fun_fact\b/, 'no answer'],
   [/^goal\.title(\.\w\w)?$/, 'words after the year'],
   [/^goal\.options(\.#(\.(id|text(\.\w\w)?))?)?$/, 'the order, the id, and words after the year or in a wrong answer'],
-  [/^goal\.bonus\b(?!\.question)/, 'its right answer is held against the English one'],
-  [/^goal\.bonus\.question(\.en)?$/, 'checked by the fact check with its answer'],
+  [/^goal\.bonus\b/, 'it never goes in by itself'],
   [/^said\.(draw|check)\.(model|close)$|^said\.sources\b|^said\.claims\b|^said\.(leave|doubt)$/, 'what the steps before wrote beside their word'],
   [/^said\.read\.(problem|start|finish\.with|model)$/, 'not used'],
   [/^said\.read\.(ball\b.*|goal_s|clock|clock_s|finish|finish\.side)$/, 'two honest readers are as far apart'],
   [/^said\.read\.(men\.\w|caption|score_before|score_after)$/, 'not seen; the rest still proves it'],
   [/^said\.look\b(?!\.seen)/, 'a small difference more or less'],
-  [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*|extra)$/, 'still one goal that fits, the asked one'],
+  [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*)$/, 'still one goal that fits, the asked one'],
 ];
 
 describe('the gate under attack', () => {
@@ -111,16 +110,13 @@ describe('the gate under attack', () => {
   it('lets no single change of a field in that says which answer is right', () => {
     const passed = new Set<string>();
     for (const c of list) for (const again of [false, true]) if (after([c], again) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how}`);
-    // The one thing nobody can prove here: the words of the extra question in another language than English.
-    expect([...passed].filter((p) => !p.startsWith('goal.bonus.question.xx'))).toEqual([]);
+    expect([...passed]).toEqual([]);
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {
-    /** The goal that players would be told is right, in every language; and the same for the extra question. */
+    /** The goal that players would be told is right, in every language. */
     const told = (w: Whole) => JSON.stringify([w.goal.scorer, w.goal.year, w.goal.goal_ordinal, Object.entries(w.goal.options.find((o: J) => o.is_correct).text as Record<string, string>).sort().map(([l, t]) => [l, t.replace(/ x$/, '')])]);
     const right = told(GOOD());
-    /** Whether the extra question has the same right answer in every language. */
-    const same = (w: Whole) => new Set(Object.values(w.goal.bonus.options.find((o: J) => o.is_correct).text as Record<string, string>).map((t) => t.replace(/ x$/, ''))).size === 1;
     let seed = 41 + part;
     const any = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return every[seed % every.length]!; };
     const pairs = Array.from({ length: Math.ceil(6000 / of) }, () => [any(), any()]);
@@ -130,7 +126,7 @@ describe('the gate under attack', () => {
       const said = letsIn(w);
       if (said === 'no') continue;
       letIn[all.length - 1]! += 1;
-      if (told(w) !== right || (said === 'yes' && !same(w))) bad.push(all.map((c) => `${nameOf(c)} ${c.how} ${JSON.stringify(c.to)?.slice(0, 80)}`).join(' + '));
+      if (told(w) !== right || said !== 'yes') bad.push(all.map((c) => `${nameOf(c)} ${c.how} ${JSON.stringify(c.to)?.slice(0, 80)}`).join(' + '));
     }
     expect(bad).toEqual([]);
     if (process.env.GOAL_ATTACK) console.log({ single: list.length, pairs: pairs.length, letIn });

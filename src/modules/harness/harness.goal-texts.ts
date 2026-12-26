@@ -233,23 +233,3 @@ export function languageFaults(title: unknown, options: readonly Option[], told:
   }
   return out;
 }
-
-/** The one answer of the extra question that counts as right, and the names we have stored for it when it is a man. */
-export interface Extra { answer: string; names: Named }
-/** An answer that says nothing but a number. */
-const COUNTED = /^(?:about|around|minutes?|seconds?|met(?:re|er)s?|yards?|goals?|years?|months?|st|nd|rd|th|[\s\d:.–-])+$/i;
-/** Pure: whether the right answer of the extra question is that same one in every language, by its number or a stored name, and no other there is it. */
-export function sameInAll(options: unknown, extra: Extra | null): boolean {
-  const list = (Array.isArray(options) ? options : []) as Option[];
-  const right = list.filter((o) => o?.is_correct === true);
-  if (list.length < 2 || right.length !== 1) return false;
-  const answer = textOf(right[0]!.text, 'en');
-  const counted = /\d/.test(answer) && COUNTED.test(answer);
-  const digits = (text: string) => numbersIn(text).join();
-  return ROOM_LOCALES.every((l) => {
-    const text = textOf(right[0]!.text, l);
-    const stored = new Set([...(extra && key(extra.answer) === key(answer) ? keysOf(extra.names, l) : []), ...countryIn(answer, l).map(key)]);
-    const is = (t: string) => (counted ? digits(t) === digits(answer) : stored.has(key(t)));
-    return is(text) && list.every((o) => { const t = textOf(o?.text, l); return o === right[0] || (t !== '' && !is(t) && (counted || !names(answer, t, l))); });
-  });
-}

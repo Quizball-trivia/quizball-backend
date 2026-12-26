@@ -12,7 +12,7 @@ const reasons = (b: J, r: J = read(), f: unknown = known(), g = G) => { const w 
 
 describe('the gate of a drawn goal', () => {
   it('lets a drawing through that two see the same way and our database knows', () => {
-    expect(gate(G, board(), read(), known())).toEqual({ ok: true, reasons: [], look: [], proof: ['number 41 shoots', 'the clock says 62:10', 'the score goes to 1-0'] });
+    expect(gate(G, board(), read(), known())).toEqual({ ok: true, reasons: [], look: [], proof: ['number 41 shoots', 'the clock says 62:10', 'the score goes to 1-0'], same: true });
   });
 
   it('stops every wrong drawing', () => {

@@ -42,8 +42,6 @@ export const goalFactsSchema = z.object({
   score: z.tuple([z.number().int().min(0), z.number().int().min(0)]), side: z.enum(['home', 'away']), home: z.string().min(1), away: z.string().min(1),
   /** Every name we have stored for these three, by language. */
   names: z.object({ scorer: named, home: named, away: named }),
-  /** The right answer of the goal's extra question, when it is a man we have names for. */
-  extra: z.object({ answer: z.string().min(1), names: named }).nullable(),
   shirt: shirt.nullable(), assist_shirt: shirt.nullable(),
   /** Who wore which number on his side that day; empty when nobody wrote it down. */
   team: z.array(z.tuple([shirt, z.string().min(1)])).max(40),
@@ -295,7 +293,9 @@ export function samePlay(board: unknown, game: unknown): boolean {
 /** `look`: what a new drawing could put right; empty when it could not, or when there is nothing. `leave`: lines under the goal that nobody can vouch for, so they do not go in with it. */
 export interface GateWord {
   ok: boolean; reasons: string[]; look: string[]; proof: string[]; leave?: Array<{ about: 'bonus'; why: string }>;
-  /** All is well but for the second look at the finished animation, and nobody has been asked for it yet. */
+  /** The second reader could follow the move, and saw what was drawn. */
+  same?: boolean;
+  /** Nobody has been asked for the second look at the finished animation yet. */
   need?: 'look';
 }
 /** The goals of our football database that this one could be; null when the list is broken or not whole. */
@@ -327,6 +327,6 @@ export function gate(goal: GoalSeen, board: unknown, read: unknown, facts: unkno
   for (const one of f ?? []) if (one !== asked[0] && fits(one)) known.wrong.push(`What is on the screen also fits his goal number ${one.nth} of ${one.played}, in minute ${one.minute}; asked is number ${goal.goal_ordinal}`);
   const differ = apart(b.data, r.data);
   const reasons = [...differ.map((d) => d.say), ...known.wrong];
-  return { ok: reasons.length === 0, reasons, look: differ.map((d) => d.look), proof: known.proof };
+  return { ok: reasons.length === 0, reasons, look: differ.map((d) => d.look), proof: known.proof, same: differ.length === 0 };
 }
 const where = (error: z.ZodError) => error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'all of it'}: ${i.message}`).join('; ');

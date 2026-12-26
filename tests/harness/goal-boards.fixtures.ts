@@ -31,7 +31,7 @@ export const READ = {
   men: { A: null, B: 41 }, clock: '62:10', clock_s: 2, score_before: '0-0', score_after: '1-0', caption: null,
 };
 export const KNOWN = {
-  scorer: 'Vexo Lunardi', assist: 'Oro Crater', played: '2041-05-17', minute: 63, added: null, score: [1, 0], side: 'home', home: 'Dust United', away: 'Crater City', names: { scorer: { latin: ['Vexo Lunardi'] }, home: { latin: ['Dust United'] }, away: { latin: ['Crater City', 'Crater City FC'] } }, extra: null,
+  scorer: 'Vexo Lunardi', assist: 'Oro Crater', played: '2041-05-17', minute: 63, added: null, score: [1, 0], side: 'home', home: 'Dust United', away: 'Crater City', names: { scorer: { latin: ['Vexo Lunardi'] }, home: { latin: ['Dust United'] }, away: { latin: ['Crater City', 'Crater City FC'] } },
   shirt: 41, assist_shirt: 6, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater']], nth: 1, of: 1, all: 1, source: 'Moon records',
 };
 /** What a third look at the finished animation next to the clip brings (`of` comes from the job). */

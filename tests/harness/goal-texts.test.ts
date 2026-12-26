@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { languageFaults, playedIn, sameInAll, sidesOf, yearsIn } from '../../src/modules/harness/harness.goal-texts.js';
+import { languageFaults, playedIn, sidesOf, yearsIn } from '../../src/modules/harness/harness.goal-texts.js';
 import { LANGS, all } from './goal-boards.fixtures.js';
 
 // Invented men and clubs; only the countries are real.
@@ -88,27 +88,6 @@ describe('the texts of a goal in every language', () => {
     for (const match of ['დასთი კრატერი', 'დასთი კრატორის წინააღმდეგ', 'დასთი დასთის წინააღმდეგ', 'დასთი კრატერის ბავშვების წინააღმდეგ']) expect(played(match, 'ka'), match).toBe(false);
     for (const match of ['Νταστ εναντίον Κράτερου, 2041', 'Νταστ εναντίον του Κράτερου', 'Κράτερος - Νταστ']) expect(played(match, 'el'), match).toBe(true);
     for (const match of ['Νταστ εναντίον Κρατήρα', 'Νταστ εναντίον Νταστ', 'Νταστ Κράτερος']) expect(played(match, 'el'), match).toBe(false);
-  });
-
-  it('keeps an extra question only when its right answer is the same one in every language (review, finding 2)', () => {
-    const options = (texts: Texts[]) => texts.map((text, i) => ({ text, is_correct: i === 0 }));
-    const minute = (n: number) => ({ ...all(`${n}. minute`), en: `${n}th minute`, ka: `${n}-ე წუთი`, ar: `الدقيقة ${n}` });
-    const foot = { ...all('The left one'), ka: 'მარცხენა' };
-    const crater = { answer: CRATER.en!, names: stored(CRATER) };
-    expect(sameInAll(options([CRATER, LUNARDI]), crater)).toBe(true);
-    expect(sameInAll(options([CRATER, LUNARDI]), null)).toBe(false);
-    expect(sameInAll(options([LUNARDI, CRATER]), crater)).toBe(false);
-    expect(sameInAll(options([{ ...CRATER, ru: 'Оро Кратер' }, LUNARDI]), crater)).toBe(false);
-    expect(sameInAll(options([minute(95), minute(105), minute(9)]), null)).toBe(true);
-    // Not a number, not a man and not a country: nothing here can show it.
-    expect(sameInAll(options([foot, minute(9)]), null)).toBe(false);
-    const count = (es: string) => options(['63', '64', '65', '66'].map((n, i) => ({ ...all(n), ...(i ? {} : { es }) })));
-    expect(sameInAll(count('63'), null)).toBe(true);
-    for (const es of ['64', '66', '', '6 3', '٦٣']) expect(sameInAll(count(es), null), es).toBe(false);
-    expect(sameInAll(options([all('63'), { ...all('64'), it: '63' }]), null)).toBe(false);
-    expect(sameInAll(options([all('63'), { ...all('64'), it: '' }]), null)).toBe(false);
-    expect(sameInAll([...options([all('63'), all('64')]), { text: all('65'), is_correct: true }], null)).toBe(false);
-    expect(sameInAll(null, null)).toBe(false);
   });
 
   it('reads the sides and the years of a line', () => {

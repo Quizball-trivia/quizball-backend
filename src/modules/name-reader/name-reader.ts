@@ -416,7 +416,7 @@ function spelledForms(list: NameList, names: FootballerNames, text: string): Map
 }
 
 /** A first name alone is enough for the man it makes everybody think of. */
-function knownByFirstName(names: FootballerNames | null, word: string, entry: NameEntry): boolean {
+function knownByFirstName(names: FootballerNames | null, word: string, entry: NameEntry, among = false): boolean {
   if (!names?.firstNamed || !names.player) return false;
   const meant = identity(names, word, entry);
   const fame = fameOf(names, meant);
@@ -426,6 +426,8 @@ function knownByFirstName(names: FootballerNames | null, word: string, entry: Na
   const rival = fameOf(names, [...called, ...holders, ...(names.surnamed?.(word) ?? [])].filter((pid) => !meant.has(pid)));
   // It is on file as a name of his.
   if (holders.some((pid) => meant.has(pid)) && fame >= NAME_RULES.household && rival * 2 <= fame) return true;
+  // Among the answers of a question the only one called so counts, unless somebody called so is better known.
+  if (among && [...holders, ...(names.spelled?.(word) ?? [])].some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && rival <= fame) return true;
   return called.some((pid) => meant.has(pid)) && !holders.some((pid) => !meant.has(pid) && fameOf(names, [pid]) >= NAME_RULES.wellKnown && normalizeAnswer(names.player!(pid)?.game ?? '') === word)
     && rival <= Math.min(fame / 2, NAME_RULES.household);
 }
@@ -787,7 +789,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   if (middle.length > 0) return pick(middle, 'surname');
   if (single && people) {
     const called = index.first.get(typed);
-    const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i])) ?? [];
+    const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i], list.entries.length > 1)) ?? [];
     if (known.length === 1) return { kind: 'one', index: known[0], how: 'first_name' };
     // Another spelling of a one-word name, though it opens a longer one ("Marvinyo Gaspo" of "Marvinho").
     const alone = called?.filter((i) => list.entries[i].names.some((name) => !name.trim().includes(' ') && slipsFrom(key, normalizeAnswer(name))) && !anotherMan(names, text, list.entries[i], people, true)) ?? [];

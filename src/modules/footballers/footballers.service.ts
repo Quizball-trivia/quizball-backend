@@ -1,5 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { footballersRepo } from './footballers.repo.js';
+import { recordsOfOneMan, sharedNames } from './footballers.same-man.js';
 import { loadPlayerIndex, MATCHER_VERSION, type Universe } from './footballers.universe.js';
 
 export class FootballersError extends Error {
@@ -20,7 +21,7 @@ async function load(releaseId: string): Promise<Universe> {
   if (release.matcher_version !== MATCHER_VERSION) throw new FootballersError('wordgame_release_matcher');
   const players = await footballersRepo.players(releaseId);
   if (players.length !== release.players) throw new FootballersError('wordgame_release_incomplete');
-  const universe = await loadPlayerIndex(releaseId, players, 'latin');
+  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan()), 'latin');
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
 }

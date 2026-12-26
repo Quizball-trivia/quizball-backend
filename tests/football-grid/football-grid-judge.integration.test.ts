@@ -723,6 +723,8 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
       for (const cell of [0, 2, 3, 4]) expect(await reads(foldedId, cell, text), `${text} in ${cell}`).toMatchObject({ outcome: 'correct', playerId: man.player_id });
       expect((await reads(foldedId, 6, text)).outcome, `${text}, the club taken off him`).toBe('wrong');
     }
+    // By the last word of the second record's name too, as before under that record.
+    expect(await reads(foldedId, 0, 'Heubin')).toMatchObject({ outcome: 'correct', playerId: man.player_id });
     const held = async (id: string, table: string) => (await db.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM ${table} WHERE judge_version_id = $1 AND football_player_id = ANY($2::uuid[])`, [id, [second.player_id, other]]))[0].n;
     const tables = ['football_grid_criterion_players', 'football_grid_judge_players', 'football_grid_judge_aliases', 'football_grid_judge_namesakes', 'football_grid_judge_board_hints'];
     for (const table of tables) expect(await held(foldedId, table), table).toBe(0);
@@ -860,6 +862,12 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const twinsBoard = footballGridBoardReader(twins.answers, [...ROW_KEYS], [...COL_KEYS]);
     expect(twinsBoard.read(0, slipText.text, { used: [slipOwner.player_id] }).outcome).toBe('ambiguous');
     expect((await footballGridKeptOnBoards(alone.answers, twins.answers, [slipText])).kept.size).toBe(0);
+    // More of that name than a board has squares: they are never all played.
+    const ten = Array.from({ length: 10 }, () => inSquare(slipOwner.name_en));
+    put('facts.jsonl', ten.flatMap(({ player_id }) => [{ player_id, criterion_key: ROW_KEYS[0], family: 'club' }, { player_id, criterion_key: COL_KEYS[0], family: 'country' }]));
+    put('players.jsonl', ten);
+    const crowdId = (await m.builder.extend(db, { label: `it-join-ten-${stamp}`, extend: alone.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false }))!;
+    expect([...(await footballGridKeptOnBoards(alone.answers, await footballGridVersionAnswers(crowdId), [slipText])).kept]).toEqual([slipText]);
     // One whose name ends in what was a slip for him joins the square and is credited instead: that stops the night.
     const other = { player_id: randomUUID(), name_en: 'Karl Fenn Tolo', name_ka: 'კარლ ფენ ტოლო', name_ru: 'Карл Фенн Толо', name_el: 'Καρλ Φεν Τόλο', name_ar: 'كارل فين تولو' };
     const swapped = await join0('swapped', other, joinedLabel.label);

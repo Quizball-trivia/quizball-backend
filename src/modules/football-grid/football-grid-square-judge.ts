@@ -235,6 +235,8 @@ function meansHim(next: VersionAnswers, id: string, was: string, normalizedText:
   return 2 * (next.data.renown.get(id) ?? 0) > (next.data.renown.get(was) ?? 0);
 }
 
+const BOARD_SQUARES = 9;
+
 /**
  * Whether a name right in this square before may now be refused, or credited to the wrong footballer: in a match or a
  * solo game, with any of its readings played already.
@@ -249,9 +251,11 @@ function lostInCell(answers: VersionAnswers, base: () => BoardReader, next: Boar
     if (now.playerId !== before && !meansHim(answers, now.playerId!, before, now.normalizedInput)) return true;
     const count = now.diagnostics.cellCandidateCount ?? 1;
     const right = count === 1 ? [now.playerId!] : now.diagnostics.candidatePlayerIds.filter((id) => next.cells[cell].includes(id));
+    // More of them than a board has squares are never all played.
+    const neverAll = count > BOARD_SQUARES;
     // The list of readings was cut short: which of them may be played already is not known.
-    if (right.length !== count) return true;
-    for (const used of right.length > 1 ? [...right.map((id) => [id]), right] : [right]) {
+    if (right.length !== count && !neverAll) return true;
+    for (const used of count > 1 ? [...right.map((id) => [id]), ...(neverAll ? [] : [right])] : [right]) {
       const { outcome } = next.read(cell, text, { squareDecidesSlips, used });
       // Ambiguous costs nothing: the player is asked for the full name.
       if (outcome !== 'correct' && outcome !== 'ambiguous' && base().read(cell, text, { squareDecidesSlips, used }).outcome === 'correct') return true;

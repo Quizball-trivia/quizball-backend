@@ -28,6 +28,8 @@ export interface TenableEntity {
   /** 0–100, from the release: orders suggestions and decides which holder a shared name means. */
   fame: number;
   aliases: readonly string[];
+  /** Every record of this footballer when the release holds him more than once (himself included). */
+  records?: readonly string[];
   /** Tells namesakes apart in suggestions ("ARG · 1987"). */
   qualifier: string | null;
 }
@@ -289,9 +291,19 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   lastShown.clear();
   lastOther.clear();
   other.clear();
+  /** Best known first, a footballer with several records once: by his best-known one. */
+  const men = (holders: Iterable<number>): number[] => {
+    const seen = new Set<string>();
+    return [...new Set(holders)].sort((a, b) => a - b).filter((i) => {
+      const { eid, records } = all[i];
+      if (seen.has(eid)) return false;
+      for (const id of records ?? [eid]) seen.add(id);
+      return true;
+    });
+  };
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
-    const sorted = [...new Set(holders)].sort((a, b) => a - b);
+    const sorted = men(holders);
     if (sorted.length === 1) return { kind: 'entity', eid: all[sorted[0]].eid };
     const [top, ...rest] = sorted.map((i) => all[i]);
     const dominant = top.fame >= DOMINANT_MIN_FAME && rest.every((o) => o.fame <= top.fame * DOMINANT_RATIO);
@@ -389,7 +401,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     // A surname or a country too short for a typo may still be written just as it sounds ("ბაკო").
     const found = lookup(text, veto) ?? (kind !== 'club' && isGeorgian(key) && key.length >= MIN_WORD && !isGiven ? { tier: 'near' as const, near: new Set<number>() } : null);
     if (!found) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
-    if (found.tier === 'near' && found.near.size !== 1) {
+    const near = found.tier === 'near' ? men(found.near) : [];
+    if (found.tier === 'near' && near.length !== 1) {
       // Nobody is spelt so in Georgian: whoever the text sounds like, unless it is somebody else's own name.
       const heard = ear.hear(key).filter((man) => man.cost === 0 || typoBudget(compact(key).length) > 0);
       const nearest = heard.filter((man) => man.cost === heard[0].cost && !veto?.(text, all[man.i])).map((man) => man.i);
@@ -400,15 +413,14 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
         // By a name his namesakes have too: a listed one of them counts, as in Latin.
         const forms = new Set(heard.filter((man) => (identity.kind === 'entity' ? all[man.i].eid === identity.eid : nearest.includes(man.i))).map((man) => man.form));
         const form = identity.kind === 'entity' || (forms.size === 1 && !isGiven) ? [...forms][0] : '';
-        return { identity, held: form ? (words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
+        return { identity, held: form ? men(words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
       }
     }
-    if (found.tier === 'held') return { identity: decide(found.holders), held: [...new Set(found.holders)].map((i) => all[i].eid), nearby: [], veto };
+    if (found.tier === 'held') return { identity: decide(found.holders), held: men(found.holders).map((i) => all[i].eid), nearby: [], veto };
     // A typo is forgiven only towards exactly one entity: no fame tie-break between near spellings.
-    const [only] = found.near;
-    if (found.near.size === 1) return { identity: { kind: 'entity', eid: all[only].eid }, held: [], nearby: [], veto };
-    if (found.near.size === 0) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
-    const nearby = typoReadable(key) ? [...found.near].sort((x, y) => x - y).map((i) => all[i].eid) : [];
+    if (near.length === 1) return { identity: { kind: 'entity', eid: all[near[0]].eid }, held: [], nearby: [], veto };
+    if (near.length === 0) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
+    const nearby = typoReadable(key) ? near.map((i) => all[i].eid) : [];
     return { identity: { kind: 'ambiguous' }, held: [], nearby, veto };
   };
 
@@ -627,7 +639,7 @@ export function displayName(directory: Directory, eid: string, russian: boolean)
  */
 export function boardNamesake(directory: Directory, text: string, released: string, onBoard: (eid: string) => boolean): string | null {
   if (onBoard(released)) return null;
-  const there = boardableNamesakes(directory, text).filter((eid) => eid !== released && onBoard(eid));
+  const there = boardableNamesakes(directory, text).map((eid) => recordThat(directory, eid, onBoard)).filter((eid) => eid !== released && onBoard(eid));
   return there.length === 1 ? there[0] : null;
 }
 
@@ -645,10 +657,10 @@ function boardableNamesakes(directory: Directory, text: string): readonly string
   return [...first].some((surname) => rest.every((others) => others.has(surname))) ? holders : [];
 }
 
-/** An entity's Latin surnames: the last words of its own Latin name and known name (no particle, no suffix). */
+/** An entity's Latin surnames: the last words of its own Latin name and known name (no particle, no suffix), under every record. */
 export function latinSurnames(directory: Directory, eid: string): Set<string> {
-  const entity = directory.entity(eid);
-  return new Set([entity?.name ?? eid, entity?.known ?? '']
+  const records = directory.entity(eid)?.records ?? [eid];
+  return new Set(records.flatMap((id) => { const entity = directory.entity(id); return [entity?.name ?? id, entity?.known ?? '']; })
     .filter((name) => LATIN_TEXT.test(name))
     .map(surnameOfLatin)
     .filter((surname) => surname.length >= 2 && LATIN_WORD.test(surname) && !PARTICLES.has(surname) && !NAME_SUFFIXES.has(surname)));
@@ -733,6 +745,10 @@ export function sharedReadings(directory: Directory, text: string): readonly str
 
 /** True when the shared readings of a text are a typo's near spellings, not holders of the name itself. */
 export const isTypoReading = (directory: Directory, text: string): boolean => directory.namesakes(text).length === 0;
+
+/** Of a footballer's records, the one that `fits` (stands on the board, say), or the one given. */
+export const recordThat = (directory: Directory, eid: string, fits: (eid: string) => boolean): string =>
+  (fits(eid) ? eid : directory.entity(eid)?.records?.find(fits) ?? eid);
 
 /** A typo is right only when exactly one of its near spellings is on the board; two is still a guess. */
 export const onlyOne = (onBoard: readonly string[]): readonly string[] => (onBoard.length === 1 ? onBoard : []);
@@ -924,7 +940,7 @@ function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], fou
   const slots = list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
   // Whoever a slot also stands for is that slot from here on: shown, counted and repeated as the slot's own entity.
   const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
-  const own = (eid: string) => standsFor.get(eid) ?? eid;
+  const own = (eid: string) => { const record = recordThat(directory, eid, (e) => slots.includes(standsFor.get(e) ?? e)); return standsFor.get(record) ?? record; };
   const byPick = Boolean(picked && directory.entity(picked));
   const identity: Identity = byPick ? { kind: 'entity', eid: picked! } : directory.identify(text);
   if (identity.kind === 'ambiguous') {

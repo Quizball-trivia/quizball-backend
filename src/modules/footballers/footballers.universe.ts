@@ -24,6 +24,8 @@ export interface UniversePlayer {
   /** Orders namesakes: the best known is tried first. */
   fame: number;
   aliases: string[];
+  /** Every record of this footballer when the release holds him more than once (himself included). */
+  records?: readonly string[];
 }
 
 /**

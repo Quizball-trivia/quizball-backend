@@ -240,7 +240,7 @@ const isLong = (name: string): boolean => {
  * in the script, then his Latin ones.
  */
 const identity = (names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> => {
-  if (entry.pid) return new Set([entry.pid]);
+  if (entry.pid) return new Set(names.player?.(entry.pid)?.records ?? [entry.pid]);
   // (Some lists do not say which of his names they show.)
   const latin = (names: readonly string[]): string[] => names.filter((name) => scriptOf(name) === 'latin' && normalizeAnswer(name));
   const aliases = latin(entry.aliases ?? []);
@@ -356,7 +356,7 @@ function listedAs(list: NameList, names: FootballerNames, text: string): Map<str
     const best = fameOf(names, meant);
     // Listed by a surname alone, he is only the man it makes everybody think of; two men of one name of several words are both him.
     const called = new Set(meant.map((pid) => sorted(normalizeAnswer(names.player?.(pid)?.name ?? ''))));
-    const sure = meant.length < 2 || (called.size < 2 && [...called][0].includes(' '));
+    const sure = entry.pid !== undefined || meant.length < 2 || (called.size < 2 && [...called][0].includes(' '));
     const clear = sure || meant.filter((pid) => fameOf(names, [pid]) * 2 > best).length === 1;
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }

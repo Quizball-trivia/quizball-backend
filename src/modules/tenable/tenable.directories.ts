@@ -1,4 +1,5 @@
 import { careerSpellings } from '../footballers/footballers.career.js';
+import { recordsOfOneMan, withSharedNames } from '../footballers/footballers.same-man.js';
 import { config } from '../../core/config.js';
 import { withCareerNames } from './tenable.career.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
@@ -114,7 +115,10 @@ export const tenableDirectories = {
         aliasPins.set(key, (pins = asked));
         asked.catch(() => { if (aliasPins.get(key) === asked) aliasPins.delete(key); });
       }
-      const entities = await withAliases(sql, kind, own, await pins);
+      // A footballer the release holds twice goes by the names of both records, in every script.
+      const twice = kind === 'player' ? await recordsOfOneMan() : [];
+      const shared = (held: TenableEntity[]) => withSharedNames(held, twice, (row) => row.eid, (row) => [row.name, row.known]);
+      const entities = shared(await withAliases(sql, kind, own, await pins));
       // Managers were footballers: another footballer's own name is not a misspelt manager.
       const typoVeto = kind === 'manager' ? () => footballerTypoVeto(currentFootballerNames()) : undefined;
       const fetched = Date.now();
@@ -134,7 +138,7 @@ export const tenableDirectories = {
       }
       const pin = await lookup;
       const russian = pin ? await russianRows(sql, kind, releaseId, entities, pin) : null;
-      const cyrillic = russian ? await timed('cyrillic', () => loadDirectoryIndex(kind, releaseId, russian, 'cyrillic', typoVeto)) : null;
+      const cyrillic = russian ? await timed('cyrillic', () => loadDirectoryIndex(kind, releaseId, shared(russian), 'cyrillic', typoVeto)) : null;
       const base = cyrillic ? withRussian(latin, cyrillic) : latin;
       let greekLookup = greekPins.get(key);
       if (!greekLookup) {
@@ -144,7 +148,7 @@ export const tenableDirectories = {
       }
       const greekPin = await greekLookup;
       const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
-      const greekDirectory = greek ? await timed('greek', () => loadDirectoryIndex(kind, releaseId, greek, 'greek', typoVeto)) : null;
+      const greekDirectory = greek ? await timed('greek', () => loadDirectoryIndex(kind, releaseId, shared(greek), 'greek', typoVeto)) : null;
       const withGr = greekDirectory ? withGreek(base, greekDirectory) : base;
       let arabicLookup = arabicPins.get(key);
       if (!arabicLookup) {
@@ -154,7 +158,7 @@ export const tenableDirectories = {
       }
       const arabicPin = await arabicLookup;
       const arabic = arabicPin ? await arabicRows(sql, kind, releaseId, entities, arabicPin) : null;
-      const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, arabic, 'arabic', typoVeto)) : null;
+      const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, shared(arabic), 'arabic', typoVeto)) : null;
       let directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
       if (kind === 'player' && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on') {
         const names = await boundedLookup(careerSpellings).catch(() => []);

@@ -1161,15 +1161,17 @@ async function secondRecords(sql: postgres.Sql, baseId: string, folds: ReadonlyM
     const real = folds.get(player);
     return !real ? [entry] : held.has(`${key}|${real}`) ? [] : [`${key}|${real}`];
   });
-  const aliases = await sql<Array<{ id: string; alias: string; locale: string; type: string; policy: string }>>`
-    SELECT football_player_id::text AS id, alias, locale, alias_type AS type, acceptance_policy AS policy FROM football_grid_judge_aliases
+  const aliases = await sql<Array<{ id: string; alias: string; locale: string; type: string; policy: string; shown: boolean }>>`
+    SELECT football_player_id::text AS id, alias, locale, alias_type AS type, acceptance_policy AS policy, false AS shown FROM football_grid_judge_aliases
      WHERE judge_version_id = ${baseId} AND football_player_id = ANY(${stubs}::uuid[])
     UNION ALL
-    SELECT p.football_player_id::text, n.name, n.locale, CASE n.locale WHEN 'en' THEN 'full_name' WHEN 'ka' THEN 'georgian' ELSE 'transliteration' END, 'exact'
+    SELECT p.football_player_id::text, n.name, n.locale, CASE n.locale WHEN 'en' THEN 'full_name' WHEN 'ka' THEN 'georgian' ELSE 'transliteration' END, 'exact', true
       FROM football_grid_judge_players p LEFT JOIN football_grid_ar_names ar ON ar.football_player_id = p.football_player_id
       CROSS JOIN LATERAL (VALUES ('en', p.name_en), ('ka', p.name_ka), ('ru', p.name_ru), ('el', p.name_el), ('ar', ar.name_ar)) AS n(locale, name)
      WHERE p.judge_version_id = ${baseId} AND p.football_player_id = ANY(${stubs}::uuid[]) AND n.name <> ''`;
-  const names = aliases.map((row) => ({ player_id: folds.get(row.id)!, alias: row.alias, normalized: normalizedAliasOf(row.alias), locale: row.locale, type: row.type, policy: row.policy }))
+  // A shown name was also accepted by its last words; as an alias it is only itself.
+  const names = aliases.flatMap((row) => [row, ...(row.shown ? nameSuffixForms(row.alias).slice(1).map((alias) => ({ ...row, alias, type: 'family_name', policy: 'unique_only' })) : [])])
+    .map((row) => ({ player_id: folds.get(row.id)!, alias: row.alias, normalized: normalizedAliasOf(row.alias), locale: row.locale, type: row.type, policy: row.policy }))
     .filter((name) => name.normalized && !takenBackNames.has(`${nameKey(name.alias)}|${name.player_id}`));
   return { facts, names, takenBack: list };
 }

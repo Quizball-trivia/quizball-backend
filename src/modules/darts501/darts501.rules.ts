@@ -1,4 +1,4 @@
-import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
@@ -66,6 +66,10 @@ export interface Board {
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
 export const DARTS_JUDGE_REVISION = 5;
 
+/** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
+const heldRecord = (board: Board, eid: string): string =>
+  recordThat(board.directory, recordThat(board.directory, eid, (record) => board.coverage.has(record)), (record) => board.entries.has(record));
+
 export type Read =
   | { free: true; verdict: FreeVerdict; eid: string | null }
   | { free: false; verdict: Exclude<ThrownVerdict, 'time'>; eid: string; value: number | null; after: number };
@@ -87,7 +91,7 @@ export type Read =
  * on the category.
  */
 function readShared(board: Board, used: ReadonlySet<string>, remaining: number, text: string, pro: boolean): Read | null {
-  const holders = sharedReadings(board.directory, text);
+  const holders = sharedReadings(board.directory, text).map((eid) => heldRecord(board, eid));
   if (holders.length < 2) return null;
   // Owner call (2026-11-18): an exact name (never a typo) held by exactly one footballer in the category scores him,
   // even when another holder is uncovered. Trade-off accepted: the free "ambiguous" below now says no single holder is in.
@@ -242,7 +246,7 @@ function oneSurname(directory: Directory, text: string, holders: readonly string
  */
 function homographInCategory(board: Board, used: ReadonlySet<string>, text: string): string | null {
   if (/\p{Script=Latin}/u.test(text)) return null;
-  const holders = board.directory.namesakes(text);
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid));
   if (holders.length < 2 || sharedReadings(board.directory, text).length > 0) return null;
   const there = onlyOne(holders.filter((eid) => board.entries.has(eid)));
   if (there.length !== 1 || used.has(there[0]) || !board.coverage.has(there[0])) return null;
@@ -348,7 +352,7 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
     if (meant) identity = { kind: 'entity', eid: meant };
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
-  let eid = identity.eid;
+  let eid = heldRecord(board, identity.eid);
   const isOpen = (e: string) => board.entries.has(e) && board.coverage.has(e) && !used.has(e);
   if (!byPick && isOpen(eid)) eid = ownNameFirst(board.directory, text, eid, isOpen);
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };

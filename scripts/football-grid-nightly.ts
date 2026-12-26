@@ -187,6 +187,8 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
   await write('identities.tsv', `SELECT stub_player_id, canonical_player_id FROM football_grid_judge_player_identities WHERE judge_version_id = ${ACTIVE}`);
   await write('players.csv', `SELECT p.football_player_id AS id, p.name_en, f.transfermarkt_id, f.wikidata_id, f.date_of_birth FROM football_grid_judge_players p
     JOIN football_players f ON f.id = p.football_player_id WHERE p.judge_version_id = ${ACTIVE}`, true);
+  // Every footballer's record, on the list or not: a second record of a man we have is looked for among them.
+  await write('catalog.csv', `SELECT id, name, transfermarkt_id, wikidata_id, date_of_birth FROM football_players`, true);
   // The footballers of the word games change only with their release: exported when asked.
   if (candidates) await write('cand.csv', `SELECT w.pid, w.name, w.game_name, w.fame, array_to_string(w.aliases, '~') AS aliases, ru.name_ru, el.name_el, array_to_string(el.aliases_el, '~') AS aliases_el,
       ar.name_ar, array_to_string(ar.aliases_ar, '~') AS aliases_ar, f.id IS NOT NULL AS has_row, f.transfermarkt_id, f.wikidata_id, f.date_of_birth, fa.name_ar AS grid_ar

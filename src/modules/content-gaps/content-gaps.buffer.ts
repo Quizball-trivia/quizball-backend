@@ -52,6 +52,8 @@ export interface GapRow {
   resolved_id: string | null;
   candidate_ids: string[] | null;
   n: number;
+  /** Georgian day → how many of `n` were typed on it: they are written up to half a minute later. */
+  days: Record<string, number>;
   /** locale → up to SAMPLES_PER_LOCALE distinct raw typings. */
   samples: Record<string, string[]>;
 }
@@ -115,8 +117,11 @@ export interface BufferStats { keys: number; recorded: number; dropped: number; 
 /** A string's size once serialised as JSON (escapes included). */
 const jsonBytes = (value: string) => Buffer.byteLength(JSON.stringify(value));
 
-/** Fixed serialised cost of a row beyond its key and samples (field names, numbers). */
-const ROW_OVERHEAD = 200;
+const GEORGIA_MS = 4 * 3_600_000;
+const georgianDay = (): string => new Date(Date.now() + GEORGIA_MS).toISOString().slice(0, 10);
+
+/** Fixed serialised cost of a row beyond its key and samples (field names, numbers, days). */
+const ROW_OVERHEAD = 250;
 
 export class GapBuffer {
   private rows = new Map<string, GapRow>();
@@ -155,11 +160,13 @@ export class GapBuffer {
         this.dropped += 1;
         return false;
       }
-      row = { game, mode: o.mode, board_key: boardKey, context_fp: context, verdict: o.verdict, norm, resolved_id: null, candidate_ids: null, n: 0, samples: {} };
+      row = { game, mode: o.mode, board_key: boardKey, context_fp: context, verdict: o.verdict, norm, resolved_id: null, candidate_ids: null, n: 0, days: {}, samples: {} };
       this.rows.set(key, row);
       this.bytes += size;
     }
     row.n += 1;
+    const day = georgianDay();
+    row.days[day] = (row.days[day] ?? 0) + 1;
     // Each allocation is reserved by its encoded size first: past the budget an existing key still counts, nothing more.
     if (o.resolvedId && !row.resolved_id) {
       const id = clip(o.resolvedId, LIMITS.id);

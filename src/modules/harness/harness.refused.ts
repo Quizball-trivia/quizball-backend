@@ -131,7 +131,9 @@ export const refusedAnswers = {
         WHERE f.day <= excluded.day RETURNING id`;
       await tx`DELETE FROM harness.refused_answers WHERE verdict = 'wrong' AND state_by IS NULL AND day < ${report.day}::date - ${KEEP_WRONG_DAYS}::int`;
       const decided = await tx<Array<{ id: string; state: string }>>`
-        SELECT id, state FROM harness.refused_answers WHERE state_by IS NOT NULL AND state IN ('ready', 'held') ORDER BY state_at DESC LIMIT ${DECIDED_TOLD}`;
+        SELECT id, state FROM harness.refused_answers 
+         WHERE state_by IS NOT NULL AND (id = ANY(${report.answers.map((a) => a.id)}) OR id IN (
+           SELECT id FROM harness.refused_answers WHERE state_by IS NOT NULL AND state IN ('ready', 'held') ORDER BY state_at DESC LIMIT ${DECIDED_TOLD}))`;
       return { written: written.length, decided: decided.map((d) => ({ ...d })) };
     });
   },

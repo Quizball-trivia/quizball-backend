@@ -5,7 +5,7 @@ const isMissingTable = (error: unknown) => (error as { code?: string }).code ===
 
 export const momentsRepo = {
   /**
-   * The celebrations these players own: a store product whose metadata says `{"celebrations": ["moneyrain", "caught"]}`
+   * The celebrations these players own: a store product whose metadata says `{"celebrations": ["stamp", "doormat"]}`
    * unlocks those, and one of Kickoff's celebration products its own.
    */
   async owned(userIds: readonly string[]): Promise<{ user_id: string; ids: string[] }[]> {

@@ -1613,9 +1613,9 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     });
   });
 
-  describe('Toxic Cards (owner 12-25: 29 celebrations and 29 emotes, once per account, what is owned left out)', () => {
+  describe('Toxic Cards (owner 12-26: 17 celebrations and 29 emotes, once per account, what is owned left out)', () => {
     const PACK = 's3_toxic_cards';
-    const packed = async () => (await db.sql<Array<{ slug: string }>>`SELECT slug FROM store_products WHERE metadata->>'pack' = 'toxic_cards' ORDER BY slug`).map((row) => row.slug);
+    const packed = async () => (await db.sql<Array<{ slug: string }>>`SELECT slug FROM store_products WHERE metadata->>'pack' = 'toxic_cards' AND is_active ORDER BY slug`).map((row) => row.slug);
 
     it('gives all of it: every celebration for its moment, every emote', async () => {
       const { momentsRepo } = await import('../../src/modules/moments/moments.repo.js');
@@ -1625,8 +1625,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(Object.values(EMOTE_SETS).flat().sort()).toEqual([...EMOTES].sort());
       const me = await user(500);
       const pack = await offer(me.id, PACK);
-      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: 199_000, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
-      expect(pack.contents).toHaveLength(33);
+      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: 139_000, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
+      expect(pack.contents).toHaveLength(21);
       expect((await offer(me.id, PACK, GE)).quote.priceCents).toBe(349);
       const { sessionId } = await checkout(me, PACK);
       const session = stripe.paid(sessionId);
@@ -1649,7 +1649,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const me = await user();
       await grant(me.id, 'zm_cel_funeral');
       const pack = await offer(me.id, PACK);
-      expect(pack.storeValue).toBe(191_000);
+      expect(pack.storeValue).toBe(131_000);
       expect(pack.quote.items.map((item) => item.slug)).not.toContain('zm_cel_funeral');
       expect(pack.quote.converted).toEqual([]);
       const { sessionId } = await checkout(me, PACK);

@@ -45,6 +45,22 @@ describe.skipIf(!url)('content gaps recorder (real PostgreSQL)', () => {
     expect(samples.map((s) => `${s.locale}:${s.typed}`).sort()).toEqual(['en:ARO BANDEL', 'en:Aro Bandel', 'es:aro bandel', 'xx:Udo Varn']);
   });
 
+  it('counts every text on the Georgian day it was typed on, also when it came back after midnight', async () => {
+    contentGaps.record(obs('Aro Bandel'));
+    contentGaps.record(obs('aro bandel'));
+    await __test.flush();
+    await db.sql`UPDATE content_gap_days SET day = day - 1`;
+    contentGaps.record(obs('Aro Bandel'));
+    contentGaps.record(obs('Udo Varn'));
+    await __test.flush();
+    const today = `(now() AT TIME ZONE 'Asia/Tbilisi')::date`;
+    const rows = await db.sql.unsafe(`SELECT g.norm, g.count AS total, ${today} - d.day AS ago, d.count FROM content_gap_days d JOIN content_gaps g ON g.id = d.gap_id ORDER BY 1, 3`);
+    expect(rows).toEqual([{ norm: 'aro bandel', total: 3, ago: 0, count: 1 }, { norm: 'aro bandel', total: 3, ago: 1, count: 2 }, { norm: 'udo varn', total: 1, ago: 0, count: 1 }]);
+    await db.sql`UPDATE content_gap_days SET day = day - 31 WHERE day < (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
+    await sweepBacklog(0);
+    expect(await db.sql`SELECT count(*)::int AS n FROM content_gap_days`).toEqual([{ n: 2 }]);
+  });
+
   it('keeps at most 5 samples per gap and locale across flushes', async () => {
     for (let round = 0; round < 3; round += 1) {
       for (let i = 0; i < 3; i += 1) contentGaps.record(obs(`Aro Bandel${'.'.repeat(round * 3 + i)}`, { locale: 'en' }));

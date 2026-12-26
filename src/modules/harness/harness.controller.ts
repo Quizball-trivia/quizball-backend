@@ -11,6 +11,7 @@ import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
+import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
 import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
@@ -256,6 +257,11 @@ export const harnessController = {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
   },
+  /** The same machine: refused answers for the outside readers, and what they said of the ones before. */
+  async refusalReads(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await refusalReads.exchange(req.validated.body as RefusalReadsBody));
+    },
   /** The same computer: the answers players say were right, to be judged with the refused ones; and which of them it has. */
   async reportedAnswers(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');

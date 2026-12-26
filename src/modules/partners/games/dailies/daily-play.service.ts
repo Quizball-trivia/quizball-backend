@@ -14,6 +14,8 @@ import { PartnerError } from '../../partner-errors.js';
 import { PARTNER_GAME_MAX_SCORE } from '../../partner-games.js';
 import type { PartnerPrincipal } from '../../partner-player-auth.js';
 import { afterPartnerSettle, settlePartnerPlay, startPartnerPlay } from '../kit.js';
+import { contentGaps } from '../../../content-gaps/content-gaps.recorder.js';
+import { safeGap, type GapSeen } from '../../../content-gaps/content-gaps.buffer.js';
 import { drawPlayItems, publicDailyQuestionIds } from './content-pool.js';
 import { PARTNER_DAILY_RULES, type AnyDailyRules, type EndCause, type PartnerDailyGameId } from './daily-rules.js';
 
@@ -268,7 +270,9 @@ export async function answerItem(
 ): Promise<DailyAnswerResult> {
   const rules = rulesFor(gameId);
   const answer = rules.input.parse(input.answer);
-  return inPlay<DailyAnswerResult>(async (tx) => {
+  const seen: { gap: GapSeen | null } = { gap: null };
+  const out = await inPlay<DailyAnswerResult>(async (tx) => {
+    seen.gap = null;
     const row = await lockPlay(tx, principal, gameId, input.playId);
     const now = await dbNow(tx);
     if (row.state !== 'playing' || input.index !== row.current_index) {
@@ -283,6 +287,7 @@ export async function answerItem(
     if (row.item_states[i].resolved) return { result: { view: toView(row, now, locale), feedback: null }, settled: false };
     const judged = rules.answer(row.items[i], row.item_states[i], answer, { foundInPlay: countdownFound(row), locale });
     row.item_states = row.item_states.map((s, k) => (k === i ? judged.state : s));
+    seen.gap = safeGap(() => rules.typed?.(row.items[i], judged.state) ?? null);
     // An answer accepted inside the grace is dated when we accepted it (contract §6), like every other game.
     if (judged.state.resolved) row.item_done_at = now;
     row.score = totalScore(rules, row);
@@ -290,6 +295,8 @@ export async function answerItem(
     const settled = await settleIfComplete(tx, rules, row);
     return { result: { view: toView(row, now, locale), feedback: judged.feedback }, settled };
   });
+  if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale });
+  return out;
 }
 
 /**

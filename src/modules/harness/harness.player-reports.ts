@@ -461,10 +461,16 @@ export const playerReports = {
   /** "It is fine": a person closes a row of the list, whatever it is about. */
   async fine({ game, shelf, itemId }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
     const me = await hqService.actingMember(userId);
-    await playerReports.marked([game, homeOf(game, shelf, itemId)], shelf, itemId, 'good', me.name);
-    const [row] = await sql<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
-    if (!row) throw new NotFoundError('Report not found');
-    return { ...row };
+    const games = [game, homeOf(game, shelf, itemId)];
+    // Their own Bad mark would still keep it out of the game.
+    return await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await tx`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
+      await playerReports.marked(games, shelf, itemId, 'good', me.name, tx);
+      const [row] = await tx<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
+      if (!row) throw new NotFoundError('Report not found');
+      return { ...row };
+    }) as { state: ItemState; said: string };
   },
 
   /** Needs no agent and no switch. Who wrote a report and their words go after a while, read or not. That something was said of an item stays, and is still read; an old report is not copied again. */
@@ -479,12 +485,12 @@ export const playerReports = {
   },
 
   /** A person's word on an item (a Good or Bad mark, wherever in HQ it was given) settles what players said of it. */
-  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string): Promise<void> {
-    await sql`
+  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string, db: Db = sql): Promise<void> {
+    await db`
       UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, said = ${mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`}, round_id = NULL, decided_at = now(), decided_by = ${by}
        WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[]))`;
     // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
-    if (mark === 'good') await sql`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
+    if (mark === 'good') await db`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },
 
   /** The loop's step. What was asked is settled at any hour; reading and asking is for the night, on one server at a time. */

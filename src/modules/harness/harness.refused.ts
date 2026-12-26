@@ -24,15 +24,32 @@ const once = <T>(key: (row: T) => string) => (rows: T[]) => new Set(rows.map(key
 const answerSchema = z.object({
   id, game, question: z.string().trim().min(1).max(300), answer: z.string().trim().min(1).max(120), players: count.min(1), verdict,
   reason: z.string().trim().max(500).default(''), cause: z.string().trim().max(120).default(''), action: z.string().trim().max(300).default(''), state,
+  /** Who or what mends it. */
+  owner: z.string().trim().max(80).default(''),
+  /** The live game, played with it just now, refuses it: an answer that was added is open again. */
+  refusedNow: z.boolean().default(false),
 }).strict()
+  .refine((a) => !a.refusedNow || (a.verdict === 'right' && (a.state === 'found' || a.state === 'ready')), 'Only a right answer that waits can be refused now')
   .refine((a) => a.verdict === 'right' || (a.state !== 'ready' && a.state !== 'added'), 'Only a right answer can be ready or added');
+
+/** `different` and the rest came with the reading of every refusal (28 December 2026): an older line has none of it. */
+const gameSchema = z.object({
+  game, refused: count, judged: count, right: count, unsure: count, spentCents: z.number().min(0).max(100_000),
+  different: count.optional(), fixed: count.optional(), open: count.optional(), unclear: count.optional(), sampled: count.optional(), sampleRight: count.optional(),
+  notRead: z.string().trim().max(200).default(''),
+}).strict()
+  .refine((g) => g.judged <= g.refused && g.right + g.unsure + (g.unclear ?? 0) <= g.judged && (g.fixed ?? 0) + (g.open ?? 0) <= g.right && (g.sampleRight ?? 0) <= (g.sampled ?? 0), 'The numbers do not add up');
+
+/** What watches the checking itself, once a day. */
+const checksSchema = z.object({ wrongMen: count, wrongMenIn: count, tests: count, testsBroken: count, skipped: count, skippedRight: count, late: count }).strict()
+  .refine((c) => c.wrongMenIn <= c.wrongMen && c.testsBroken <= c.tests && c.skippedRight <= c.skipped, 'The checks do not add up');
 
 /** One day's report. A day with more answers than fit is sent in several calls, each with the same games. */
 export const refusedReportSchema = z.object({
   day,
-  games: z.array(z.object({ game, refused: count, judged: count, right: count, unsure: count, spentCents: z.number().min(0).max(100_000) }).strict()
-    .refine((g) => g.judged <= g.refused && g.right + g.unsure <= g.judged, 'The numbers do not add up')).min(1).max(40).refine(once((g) => g.game), 'A game is named twice'),
+  games: z.array(gameSchema).min(1).max(40).refine(once((g) => g.game), 'A game is named twice'),
   answers: z.array(answerSchema).max(400).refine(once((a) => a.id), 'An answer is sent twice'),
+  checks: checksSchema.optional(),
 }).strict().refine((r) => r.answers.every((a) => r.games.some((g) => g.game === a.game)), 'An answer of a game the report does not name');
 export type RefusedReport = z.infer<typeof refusedReportSchema>;
 
@@ -43,17 +60,21 @@ export const refusedParamSchema = z.object({ id });
 export const decideRefusedBodySchema = z.object({ state: z.enum(['ready', 'held']) }).strict();
 export type DecideRefused = z.infer<typeof decideRefusedBodySchema>;
 
-export interface RefusedDay { day: string; game: string; refused: number; judged: number; right: number; unsure: number; spentCents: number }
+export interface RefusedDay {
+  day: string; game: string; refused: number; judged: number; right: number; unsure: number; spentCents: number;
+  different: number | null; fixed: number | null; open: number | null; unclear: number | null; sampled: number | null; sampleRight: number | null; notRead: string;
+}
+export type RefusedChecks = { day: string } & z.infer<typeof checksSchema>;
 export interface RefusedCause { cause: string; /** Different answers, and how many times they were typed. */ answers: number; typed: number; added: number; ready: number }
 export interface RefusedAnswer {
   id: string; day: string; game: string; question: string; answer: string; players: number; verdict: z.infer<typeof verdict>;
-  reason: string; cause: string; action: string; state: z.infer<typeof state>; stateAt: string; stateBy: string | null;
+  reason: string; cause: string; action: string; owner: string; state: z.infer<typeof state>; stateAt: string; stateBy: string | null;
 }
 interface AnswerRow extends Omit<RefusedAnswer, 'stateAt' | 'stateBy'> { state_at: Date; state_by: string | null }
 const answerOf = ({ state_at, state_by, ...a }: AnswerRow): RefusedAnswer => ({ ...a, stateAt: state_at.toISOString(), stateBy: state_by });
 
 const readAnswers = (where: ReturnType<typeof sql>) => sql<AnswerRow[]>`
-  SELECT id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, state, state_at, state_by
+  SELECT id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_at, state_by
   FROM harness.refused_answers ${where}`;
 
 export const refusedAnswers = {
@@ -63,24 +84,35 @@ export const refusedAnswers = {
       const tx = t as unknown as typeof sql;
       await tx`DELETE FROM harness.refused_days WHERE day = ${report.day} AND NOT (game = ANY(${report.games.map((g) => g.game)}))`;
       await tx`
-        INSERT INTO harness.refused_days (day, game, refused, judged, was_right, unsure, spent_cents)
-        SELECT ${report.day}::date, g.game, g.refused, g.judged, g."right", g.unsure, g."spentCents"
-        FROM jsonb_to_recordset(${tx.json(report.games as never)}) AS g(game text, refused int, judged int, "right" int, unsure int, "spentCents" numeric)
+        INSERT INTO harness.refused_days (day, game, refused, judged, was_right, unsure, spent_cents, different, fixed, still_open, unclear, sampled, sample_right, not_read)
+        SELECT ${report.day}::date, g.game, g.refused, g.judged, g."right", g.unsure, g."spentCents", g.different, g.fixed, g.open, g.unclear, g.sampled, g."sampleRight", g."notRead"
+        FROM jsonb_to_recordset(${tx.json(report.games as never)}) AS g(game text, refused int, judged int, "right" int, unsure int, "spentCents" numeric,
+          different int, fixed int, open int, unclear int, sampled int, "sampleRight" int, "notRead" text)
         ON CONFLICT (day, game) DO UPDATE SET refused = excluded.refused, judged = excluded.judged, was_right = excluded.was_right,
-          unsure = excluded.unsure, spent_cents = excluded.spent_cents`;
-      // An older day sent again does not overwrite what a newer one said. A person's decision stays, except that an
-      // answer the game accepts by now is added, and an added one stays added.
+          unsure = excluded.unsure, spent_cents = excluded.spent_cents, different = excluded.different, fixed = excluded.fixed, still_open = excluded.still_open,
+          unclear = excluded.unclear, sampled = excluded.sampled, sample_right = excluded.sample_right, not_read = excluded.not_read`;
+      if (report.checks) {
+        const c = report.checks;
+        await tx`
+          INSERT INTO harness.refused_checks (day, wrong_men, wrong_men_in, tests, tests_broken, skipped, skipped_right, late)
+          VALUES (${report.day}, ${c.wrongMen}, ${c.wrongMenIn}, ${c.tests}, ${c.testsBroken}, ${c.skipped}, ${c.skippedRight}, ${c.late})
+          ON CONFLICT (day) DO UPDATE SET wrong_men = excluded.wrong_men, wrong_men_in = excluded.wrong_men_in, tests = excluded.tests, tests_broken = excluded.tests_broken,
+            skipped = excluded.skipped, skipped_right = excluded.skipped_right, late = excluded.late, sent_at = now()`;
+      }
+      // An older day sent again does not overwrite what a newer one said. A person's decision is kept apart from what the
+      // game does: an answer the game accepts by now is added and stays so, until the game is seen to refuse it again.
+      const kept = tx`coalesce(f.decided, CASE WHEN f.state_by IS NOT NULL AND f.state IN ('ready', 'held') THEN f.state END)`;
+      const next = tx`CASE WHEN excluded.state = 'added' OR (f.state = 'added' AND NOT (f.id = ANY(${report.answers.filter((a) => a.refusedNow).map((a) => a.id)}))) THEN 'added' ELSE coalesce(${kept}, excluded.state) END`;
       const written = await tx<Array<{ id: string }>>`
-        INSERT INTO harness.refused_answers AS f (id, day, game, question, answer, players, verdict, reason, cause, action, state)
-        SELECT a.id, ${report.day}::date, a.game, a.question, a.answer, a.players, a.verdict, a.reason, a.cause, a.action, a.state
+        INSERT INTO harness.refused_answers AS f (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
+        SELECT a.id, ${report.day}::date, a.game, a.question, a.answer, a.players, a.verdict, a.reason, a.cause, a.action, a.owner, a.state
         FROM jsonb_to_recordset(${tx.json(report.answers as never)})
-          AS a(id text, game text, question text, answer text, players int, verdict text, reason text, cause text, action text, state text)
+          AS a(id text, game text, question text, answer text, players int, verdict text, reason text, cause text, action text, owner text, state text)
         ON CONFLICT (id) DO UPDATE SET day = excluded.day, question = excluded.question, answer = excluded.answer, players = excluded.players,
           -- A new doubt does not undo a person's word by itself. Found wrong later, it says so: a game accepts it.
           verdict = CASE WHEN excluded.verdict = 'unsure' AND (f.state = 'added' OR (f.state = 'ready' AND f.state_by IS NOT NULL)) THEN f.verdict ELSE excluded.verdict END,
-          reason = excluded.reason, cause = excluded.cause, action = excluded.action,
-          state = CASE WHEN f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state ELSE excluded.state END,
-          state_at = CASE WHEN f.state = excluded.state OR f.state = 'added' OR (f.state_by IS NOT NULL AND excluded.state <> 'added') THEN f.state_at ELSE now() END
+          reason = excluded.reason, cause = excluded.cause, action = excluded.action, owner = excluded.owner, decided = ${kept},
+          state = ${next}, state_at = CASE WHEN f.state = ${next} THEN f.state_at ELSE now() END
         WHERE f.day <= excluded.day RETURNING id`;
       await tx`DELETE FROM harness.refused_answers WHERE verdict = 'wrong' AND state_by IS NULL AND day < ${report.day}::date - ${KEEP_WRONG_DAYS}::int`;
       const decided = await tx<Array<{ id: string; state: string }>>`
@@ -91,17 +123,22 @@ export const refusedAnswers = {
 
   async list(query: RefusedQuery = {}) {
     const where = sql`WHERE true ${query.game ? sql`AND game = ${query.game}` : sql``} ${query.verdict ? sql`AND verdict = ${query.verdict}` : sql``}`;
-    const [days, answers, states, causes] = await boundedAll([
+    const [days, answers, states, causes, checks] = await boundedAll([
       () => sql<RefusedDay[]>`
-        SELECT day::text AS day, game, refused, judged, was_right AS "right", unsure, spent_cents::float8 AS "spentCents" FROM harness.refused_days
+        SELECT day::text AS day, game, refused, judged, was_right AS "right", unsure, spent_cents::float8 AS "spentCents",
+               different, fixed, still_open AS "open", unclear, sampled, sample_right AS "sampleRight", not_read AS "notRead"
+        FROM harness.refused_days
         WHERE day > (SELECT max(day) FROM harness.refused_days) - ${DAYS_SHOWN}::int ORDER BY day DESC, refused DESC, game`,
       () => readAnswers(sql`WHERE id IN (
         SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY state ORDER BY day DESC, players DESC, id) AS place FROM harness.refused_answers ${where}) p WHERE place <= ${SHOWN_PER_STATE}
       ) ORDER BY day DESC, players DESC, id`),
-      () => sql<Array<{ state: string; n: number }>>`SELECT state, count(*)::int AS n FROM harness.refused_answers WHERE verdict <> 'wrong' GROUP BY state`,
+      () => sql<Array<{ state: string; n: number; open: number }>>`SELECT state, count(*)::int AS n, count(*) FILTER (WHERE verdict = 'right' AND state IN ('found', 'ready', 'held'))::int AS open FROM harness.refused_answers WHERE verdict <> 'wrong' GROUP BY state`,
       () => sql<RefusedCause[]>`
         SELECT cause, count(*)::int AS answers, sum(players)::int AS typed, count(*) FILTER (WHERE state = 'added')::int AS added, count(*) FILTER (WHERE state IN ('found', 'ready'))::int AS ready
         FROM harness.refused_answers WHERE verdict <> 'wrong' AND cause <> '' ${query.game ? sql`AND game = ${query.game}` : sql``} GROUP BY cause ORDER BY 2 DESC, cause`,
+      () => sql<RefusedChecks[]>`
+        SELECT day::text AS day, wrong_men AS "wrongMen", wrong_men_in AS "wrongMenIn", tests, tests_broken AS "testsBroken", skipped, skipped_right AS "skippedRight", late
+        FROM harness.refused_checks ORDER BY day DESC LIMIT ${DAYS_SHOWN}`,
     ], 1);
     const sum = (key: 'refused' | 'judged' | 'right' | 'unsure' | 'spentCents') => Math.round(days.reduce((t, d) => t + d[key], 0) * 100) / 100;
     return {
@@ -109,8 +146,11 @@ export const refusedAnswers = {
       answers: answers.map(answerOf),
       /** Why right and unsure answers were refused, the most common first. */
       causes: causes.map((c) => ({ ...c })),
+      checks: checks.map((c) => ({ ...c })),
       totals: {
         refused: sum('refused'), judged: sum('judged'), right: sum('right'), unsure: sum('unsure'), spentCents: sum('spentCents'),
+        /** Wrong refusals that are still refused: the number to bring to zero. */
+        open: states.reduce((n, s) => n + s.open, 0),
         /** Right and unsure answers by where they stand, whatever the filter. */
         states: Object.fromEntries(state.options.map((s) => [s, states.find((x) => x.state === s)?.n ?? 0])),
       },
@@ -121,9 +161,9 @@ export const refusedAnswers = {
   async decide(answerId: string, body: DecideRefused, userId: string | null | undefined): Promise<RefusedAnswer> {
     const me = await hqService.actingMember(userId);
     const [row] = await sql<AnswerRow[]>`
-      UPDATE harness.refused_answers SET state = ${body.state}, state_by = ${me.name}, state_at = now()
+      UPDATE harness.refused_answers SET state = ${body.state}, decided = ${body.state}, state_by = ${me.name}, state_at = now()
       WHERE id = ${answerId} AND verdict <> 'wrong' AND state <> 'added'
-      RETURNING id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, state, state_at, state_by`;
+      RETURNING id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_at, state_by`;
     if (row) return answerOf(row);
     const [held] = await readAnswers(sql`WHERE id = ${answerId}`);
     if (!held) throw new NotFoundError('Answer not found');

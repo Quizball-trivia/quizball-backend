@@ -1295,7 +1295,7 @@ export interface Auction2StatePayload {
   serverNow: string;
   event: Auction2StateEvent;
   /** Only on a sync to one socket: that manager's own formation and tactic, hidden from the table until revealed. */
-  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** His "guess the price" on the open lot. */ guess?: { lotId: string; min: number; max: number | null }; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
+  own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
 }
 
 /** A reaction sent to the room, shown at the sender's seat. */
@@ -1304,14 +1304,6 @@ export interface Auction2ReactionPayload {
   seatId: string;
   kind: import('../modules/auction/v2/auction2.constants.js').Auction2Reaction;
   at: string;
-}
-
-export interface Auction2GuessPayload {
-  matchId: string;
-  lotId: string;
-  /** The band chosen: [min, max), `max` null for "or more". */
-  min: number;
-  max: number | null;
 }
 
 export interface Auction2ReactPayload {
@@ -1730,7 +1722,6 @@ export interface ClientToServerEvents {
   'auction2:lineup': (data: Auction2LineupPayload) => void;
   'auction2:sync': (data?: { matchId?: string }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
-  'auction2:guess': (data: Auction2GuessPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;
   'auction2:speed': (data: Auction2SpeedPayload) => void;
   'auction:fold': (data: AuctionFoldPayload) => void;

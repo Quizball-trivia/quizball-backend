@@ -2,6 +2,7 @@ import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { addDays, dayNumber } from '../ultimo/ultimo.days.js';
+import { DAY_LOCALES, type DayLocale } from './harness.days.languages.js';
 import { ultimoCategorySchema, unreachableAnswers, type UltimoCategory } from '../ultimo/ultimo.match.js';
 import { keysOf, parseDayFile, publishedKeys, repeatedLists, sameKeys, seedDaysWithin, ULTIMO_CONTENT_LOCK, type CategoryKeys } from '../ultimo/ultimo.seed.js';
 
@@ -15,9 +16,7 @@ import { keysOf, parseDayFile, publishedKeys, repeatedLists, sameKeys, seedDaysW
 type Db = typeof sql;
 type Difficulty = 'easy' | 'medium' | 'hard';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
-type Locale = (typeof LOCALES)[number];
-type AllText = Record<Exclude<Locale, 'it' | 'id' | 'ar'>, string> & { ar?: string; it?: string; id?: string };
+type AllText = Record<DayLocale, string>;
 
 /** The difficulty of each of a day's five lists, in order: every stored day follows it. */
 export const ULTIMO_PATTERN: readonly Difficulty[] = ['easy', 'easy', 'medium', 'medium', 'hard'];
@@ -42,9 +41,7 @@ export interface LocalizedList {
 const allText = (value: unknown, max: number): AllText | null => {
   const v = (value ?? {}) as Record<string, unknown>;
   const out = {} as AllText;
-  for (const locale of LOCALES) {
-    // A ready round from the previous worker must not be dropped during rollout.
-    if ((locale === 'it' || locale === 'id' || locale === 'ar') && v[locale] === undefined) continue;
+  for (const locale of DAY_LOCALES) {
     const text = typeof v[locale] === 'string' ? (v[locale] as string).trim() : '';
     if (!text || text.length > max) return null;
     out[locale] = text;

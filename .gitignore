@@ -38,6 +38,8 @@ scripts/*
 !scripts/content-checks-load.ts
 # Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
 !scripts/zone-match-deal-check.ts
+# Languages missing in stored days of the daily games: texts come from HQ's jobs, never from this file.
+!scripts/day-languages.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts

@@ -23,11 +23,11 @@ const localized = (name = 'Arlan Moss', over: Record<string, unknown> = {}) => (
 });
 
 describe('day builder', () => {
-  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+  it.each(['it', 'id', 'ar'])('refuses a round without %s, missing or empty', (locale) => {
     const data = localized();
     const row = data.display;
     delete (row as Record<string, string>)[locale];
-    expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(true);
+    expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(false);
     (row as Record<string, string>)[locale] = '   ';
     expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(false);
   });

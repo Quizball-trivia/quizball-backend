@@ -28,12 +28,12 @@ const mix = (n: { easy: number; medium: number; hard: number }, start = 0) => {
 };
 
 describe('day builder: Minuto', () => {
-  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+  it.each(['it', 'id', 'ar'])('refuses a round without %s, missing or empty', (locale) => {
     const goal = inventedGoal(3, 'easy');
     const data = localizedOf(goal);
     const row = data.away;
     delete (row as Record<string, string>)[locale];
-    expect(minutoGoal(goal, checkedOf(goal), data).ok).toBe(true);
+    expect(minutoGoal(goal, checkedOf(goal), data).ok).toBe(false);
     (row as Record<string, string>)[locale] = '   ';
     expect(minutoGoal(goal, checkedOf(goal), data).ok).toBe(false);
   });

@@ -78,6 +78,12 @@ export function pageQuestion(playerName: string, evidence: SheetEvidence, clues:
 /** `names`: the cells beside the season, the club first and then its division. */
 interface Season { names: string[]; from: number; to: number; counted: string[] }
 const SEASON = /^(\d{4})(?:[–−-](\d{2}|\d{4}))?$/;
+/** Pure: the year a season ends: "2016–17" and "2016–2017" in 2017, "2016" in 2016; null for a range that is no season ("2014–12"). */
+function endOf(start: string, end: string | undefined): number | null {
+  const next = Number(start) + 1;
+  if (!end) return Number(start);
+  return Number(end) === (end.length === 4 ? next : next % 100) ? next : null;
+}
 /** "Ligue 1" and "Vesper League 1" end in a number too, but are divisions; "League 1" alone is one appearance. */
 const DIVISION = /^(?:(?:ligue|division|liga|serie)|.+ (?:league|ligue|division|liga|serie)) \d$/i;
 /** In a table that puts the division before the club, the division must not pass for the club. */
@@ -93,8 +99,8 @@ export function seasonsPlayed(lines: readonly string[] | undefined): Season[] {
     if (at === -1 || at === cells.length - 1 || !/(^| )[1-9]\d*$/.test(last) || DIVISION.test(last)) return [];
     const [, start, end] = SEASON.exec(cells[at]!)!;
     const from = Number(start);
-    const to = !end ? from : end.length === 4 ? Number(end) : from + 1;
-    return [{ names: cells.slice(0, 3).filter((_, i) => i !== at).map(teamName), from, to, counted: cells }];
+    const to = endOf(start!, end);
+    return to === null ? [] : [{ names: cells.slice(0, 3).filter((_, i) => i !== at).map(teamName), from, to, counted: cells }];
   });
 }
 
@@ -132,9 +138,15 @@ function seasonUnder(own: SheetEvidence['player'], record: readonly string[] | u
   });
 }
 
+/** On loan elsewhere for all of these years. */
+const awayFor = (all: readonly Spell[], spell: Spell, from: number, to: number): boolean =>
+  all.some((other) => other !== spell && other.loan && other.from <= from && other.to >= to);
 /** Both at one team in years that overlap (`touching`: or meet), by the spells on their pages. */
-const together = (mine: readonly Spell[], his: readonly Spell[], touching: boolean): boolean => mine.some((a) => his.some((b) =>
-  shortOf(a.name) === shortOf(b.name) && !RESERVES.test(a.name) && (touching ? a.from <= b.to && b.from <= a.to : Math.min(a.to, b.to) > Math.max(a.from, b.from))));
+const together = (mine: readonly Spell[], his: readonly Spell[], touching: boolean): boolean => mine.some((a) => his.some((b) => {
+  const [from, to] = [Math.max(a.from, b.from), Math.min(a.to, b.to)];
+  return shortOf(a.name) === shortOf(b.name) && !RESERVES.test(a.name) && (touching ? from <= to : from < to)
+    && !awayFor(mine, a, from, to) && !awayFor(his, b, from, to);
+}));
 
 const BIG_FIVE = ['premier league', 'la liga', 'serie a', 'bundesliga', 'ligue 1'];
 /** What a title was called before, or is called at home. */
@@ -150,24 +162,38 @@ const namesOf = (title: string): string[] => [title, ...(ALSO.find(([now]) => no
 const LEAGUES: ReadonlyArray<readonly string[]> = [...BIG_FIVE.map(namesOf), ['primeira liga'], ['eredivisie'], ['super lig'], ['scottish premier league', 'scottish premiership'], ['belgian pro league', 'belgian first division a'],
   ['austrian bundesliga'], ['swiss super league'], ['russian premier league'], ['ukrainian premier league'], ['super league greece'], ['saudi pro league'], ['mls cup'], ['liga mx'], ['campeonato brasileiro serie a'], ['argentine primera division']];
 
-/** Pure: the seasons in which he won this title and has games in its competition: "Lumen Cup (2): 2010–11, 2012–13". */
-function seasonsWon({ honours, seasons }: PageEvidence, names: readonly string[]): number {
+/** A league and the main cup of its country. */
+const DOUBLES: ReadonlyArray<readonly [league: string, cup: string]> = [['premier league', 'fa cup'], ['la liga', 'copa del rey'], ['serie a', 'coppa italia'], ['bundesliga', 'dfb pokal'],
+  ['ligue 1', 'coupe de france'], ['eredivisie', 'knvb cup'], ['primeira liga', 'taca de portugal'], ['scottish premiership', 'scottish cup'], ['scottish premier league', 'scottish cup']];
+
+/** Pure: the years his winning seasons of this title ended, where he has games in its competition: "Lumen Cup (2): 2010–11, 2012–13". */
+function seasonsWon({ honours, seasons }: PageEvidence, names: readonly string[]): Set<number> {
   // The line is the title and a year: not "Lumen Cup runner-up", "Lumen Cup Winners' Cup", "Vesperian Lumen Cup" or, without brackets, "Lumen Cup 2".
   const won = new RegExp(`^(?:uefa )?(?:${names.join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
   const years = (honours ?? '').split('\n').filter((line) => won.test(fold(line.replace(/\(x?\d{1,2}x?\)/g, ' '))))
-    .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?:[–−-](\d{4}|\d{2}))?\b/g)].map(([, start, end]) => [Number(start), end ? Number(start) + 1 : null] as const));
+    .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?:[–−-](\d{4}|\d{2}))?\b/g)].flatMap(([, start, end]) => {
+      const to = endOf(start!, end);
+      return to === null ? [] : [[Number(start), end ? to : null] as const];
+    }));
   const league = LEAGUES.some((known) => known.includes(names[0]!));
   const column = COLUMN[EUROPE.includes(names[0]!) ? 'europe' : league ? 'league' : 'cup'];
   // A club abroad can have a league of the same name: the table names the division he played in.
   const played = seasonsPlayed(seasons).filter(({ counted }) => counted.some((cell) => / [1-9]\d*$/.test(cell) && !DIVISION.test(cell) && column.test(cell))
     && (!league || counted.some((cell) => names.some((name) => name.endsWith(fold(cell)) && fold(cell).length > 5))));
-  return new Set(years.filter(([start, end]) => played.some(({ from, to }) => (end ? from === start && to === end : from === start || to === start))).map(([start, end]) => end ?? start)).size;
+  return new Set(years.filter(([start, end]) => played.some(({ from, to }) => (end ? from === start && to === end : from === start || to === start))).map(([start, end]) => end ?? start));
 }
 /** The honours and the table show the title the clue asks for. */
 function titleProven(own: PageEvidence, clue: PageClue): boolean {
-  if (/titles-multiple-countries$/.test(clue.key)) return LEAGUES.filter((league) => seasonsWon(own, league) > 0).length >= 2;
-  if (clue.family === 'trophy_award') return seasonsWon(own, namesOf(fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, ''))) > 0;
-  return seasonsWon(own, namesOf('champions league')) >= (/champions-league-2plus$/.test(clue.key) ? 2 : 1);
+  if (/titles-multiple-countries$/.test(clue.key)) return LEAGUES.filter((league) => seasonsWon(own, league).size > 0).length >= 2;
+  if (clue.family === 'trophy_award') return seasonsWon(own, namesOf(fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, ''))).size > 0;
+  const european = seasonsWon(own, namesOf('champions league'));
+  if (/treble-winner$/.test(clue.key)) {
+    return DOUBLES.some(([league, cup]) => {
+      const cups = seasonsWon(own, namesOf(cup));
+      return [...seasonsWon(own, namesOf(league))].some((year) => cups.has(year) && european.has(year));
+    });
+  }
+  return european.size >= (/champions-league-2plus$/.test(clue.key) ? 2 : 1);
 }
 
 /** Where a foreigner who stays long enough often takes the passport. */

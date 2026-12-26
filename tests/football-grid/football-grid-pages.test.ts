@@ -89,6 +89,31 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(mate, own([]), his('2011-2013', ['Ivo Lumen passed to him.']))).toBe(true);
     });
 
+    it('a team he was away from on loan in those years proves nothing, the club he was lent to does', () => {
+      const own = man({ said: ['He played beside Quill.', 'Vesper liked him.'] }, { clubs: ['2010-2013 Lumen', '2011-2012 Tarn (loan)'] });
+      expect(proves(mate, own, man({}, { clubs: ['2011-2012 Lumen'] }))).toBe(false);
+      expect(proves(mate, own, man({}, { clubs: ['2011-2013 Lumen'] }))).toBe(true);
+      expect(proves(mate, own, man({}, { clubs: ['2011-2012 Tarn'] }))).toBe(true);
+      expect(proves(boss, own, man({}, { managed: ['2011-2012 Lumen'] }))).toBe(false);
+      expect(proves(boss, own, man({}, { managed: ['2011-2012 Tarn'] }))).toBe(true);
+    });
+
+    it('a treble needs all three titles in one season', () => {
+      const treble = clue('wildcard', 'Treble winner', 'wildcard:treble-winner');
+      const all = (season: string) => `Lumen | ${season} | Serie A | League 30 | National cup 4 | Europe 9 | Total 43`;
+      const own = (honours: string) => man({ seasons: [all('1988–89'), all('1989–90')], honours });
+      expect(proves(treble, own('Serie A: 1988–89\nCoppa Italia: 1988–89\nEuropean Cup: 1988–89'))).toBe(true);
+      expect(proves(treble, own('Serie A: 1988–89\nCoppa Italia: 1989–90\nEuropean Cup: 1988–89'))).toBe(false);
+      expect(proves(treble, own('Serie A: 1988–89\nCopa del Rey: 1988–89\nEuropean Cup: 1988–89'))).toBe(false);
+      expect(proves(treble, own('European Cup: 1988–89'))).toBe(false);
+    });
+
+    it('years written backwards are no season', () => {
+      for (const season of ['2010–08', '2010–2008', '2010–13']) expect(proves(cup, man({ seasons: [`Lumen | ${season} | First League | National cup 3 | Total 3`], honours: 'Lumen Cup 2010' }))).toBe(false);
+      expect(proves(cup, man({ seasons: ['Lumen | 1999–2000 | First League | National cup 3 | Total 3'], honours: 'Lumen Cup: 1999–00' }))).toBe(true);
+      expect(proves(cup, man({ seasons: cupSeasons, honours: 'Lumen Cup: 2010–08' }))).toBe(false);
+    });
+
     it.each<[string, string, string, boolean]>([
       ['a whole season', '2010–11', 'Lumen F.C. | 1 July 2010 | 30 May 2011', true],
       ['he came in October', '2010–11', 'Lumen | 4 October 2010 | 30 May 2012', false],

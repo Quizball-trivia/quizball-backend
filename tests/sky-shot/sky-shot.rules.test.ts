@@ -495,6 +495,16 @@ describe('sky shot judge', () => {
       });
     });
 
+    it('a search allowance that fails leaves a player of the other pool what the model says', async () => {
+      const take = async (step: string) => { if (step === 'recall') return true; await after(40, null); throw new Error('allowance table is locked'); };
+      await beside({ recall: () => after(120, { ...found, source: null }), take }, async ({ deps }) => {
+        const first = judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool: 'ranked' }, deps);
+        await after(20, null);
+        expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool: 'practice' }, deps)).toMatchObject({ fits: true });
+        expect(await first).toMatchObject({ fits: true });
+      });
+    });
+
     it('counts a player who stopped waiting before the search was stored', async () => {
       await beside({ recall: says('unsure'), search: () => after(500, found) }, async ({ deps, asked }) => {
         const first = judge(prompt(0, true), matcher, 'brenmoor', FULL, deps);

@@ -254,7 +254,7 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   const other = searching.get(flight);
   if (other) {
     const works = POOLS.map((pool) => inFlight.get(`${flight}|${pool}`)).filter((work) => work !== undefined);
-    const result = await within(Promise.race([other, ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : never()), never))]), left());
+    const result = await within(Promise.race([other.catch(() => NOT_RUN), ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : never()), never))]), left());
     if (result?.verdict) {
       void deps.store.touch(prompt.id, key).catch(() => undefined);
       return result.verdict;

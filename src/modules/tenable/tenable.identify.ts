@@ -841,6 +841,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   };
   return {
     holds: (text) => directory.namesakes(text).length > 0,
+    all: (text) => [...(names.get(nameKey(text)) ?? []), ...(aliases.get(aliasKey(text)) ?? []), ...(aliases.get(nameKey(text)) ?? [])],
     of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
     named,
     another: (text, own) => {

@@ -42,7 +42,7 @@ describe.skipIf(!url)('what the agents wrote on a day, from the database', () =>
     expect([view.line, view.out]).toEqual([{ write: 0, facts: 2, quality: 0, languages: 0, game: 0 }, [{ by: 'rule', n: 1 }]]);
     expect(view.items[0]!.steps[1]).toMatchObject({ state: 'now', who: 'Fact Checker' });
     // Marks are kept under the bank's own key; people read and filter by the game it is written for.
-    expect(view.items[1]).toMatchObject({ game: 'ranked', gameName: 'Kick Off (Quiz Match)', inKickOff: false, steps: { 4: { state: 'done', says: 'In the question bank, but not in Kick Off (yet)' } } });
+    expect(view.items[1]).toMatchObject({ game: 'ranked', gameName: 'Kick Off (Quiz Match)', inKickOff: false, steps: { 4: { state: 'done', says: 'Party Quiz and Free Kicks can ask it already. Kick Off does not have its category.' } } });
     for (const game of ['zone-match', 'ranked']) expect((await madeToday.view({ page: 0, game }, null, NOON))).toMatchObject({ total: 3, items: [{}, {}, {}] });
     // The checkers had nothing against it: a person threw it out.
     await db.sql`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', 'Tester: reject', ${red}, '{"action":"reject"}')`;

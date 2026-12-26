@@ -333,6 +333,12 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
   return { jobs: [...jobs], models: new Map(runs.map((r) => [r.job_id, r.model])) };
 }
 
+/** Pure: a question of the bank that Kick Off does not ask: what it waits for. */
+export const notInKickOff = (grows: boolean): Pick<MadeStep, 'state' | 'says'> => ({
+  state: grows ? 'waits' : 'done',
+  says: `Party Quiz and Free Kicks can ask it already. ${grows ? 'Kick Off takes it once two AIs have answered it without seeing our answer; some are taken in every half hour, until the day\'s number is reached.' : 'Kick Off does not have its category.'}`,
+});
+
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
   const only = query.game && shownAs(query.game);
@@ -352,6 +358,11 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const found = { bank, round, kickoff, sky, types, goals };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
+  const others = [...bank.values()].filter((b) => b.item.live && !inKickOff.has(poolIdOf(b.item.id))).map((b) => b.item.id);
+  // Kick Off grows only the categories it has.
+  const grows = new Set(others.length ? (await sql<Array<{ id: string }>>`
+    SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${others}::uuid[])
+       AND EXISTS (SELECT 1 FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND p.payload -> 'category' ->> 'id' = q.category_id::text)`).map((r) => r.id) : []);
   const key = (game: string) => gameKey(game) ?? game;
   // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
   const shown = (game: string) => shownAs(key(game));
@@ -372,7 +383,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
       const x = found[l.source].get(l.id);
       if (!x) return [];
       const inIt = l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id));
-      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, says: 'In the question bank, but not in Kick Off (yet)' } : s)) : x.steps;
+      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(grows.has(x.item.id)) } : s)) : x.steps;
       return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: inIt, state: l.state, at: l.at.toISOString(), ...x, steps }];
     }),
   };

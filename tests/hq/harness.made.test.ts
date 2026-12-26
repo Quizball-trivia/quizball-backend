@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(vi.fn(), { json: (v: unknown) => v }) }));
-const { dayInGeorgia, lineOf, madeQuerySchema, stepsOf, textsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
+const { dayInGeorgia, lineOf, madeQuerySchema, notInKickOff, stepsOf, textsOf, typesSteps } = await import('../../src/modules/harness/harness.made.js');
 type Track = Parameters<typeof stepsOf>[0];
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 25, 8, minutes));
@@ -54,6 +54,10 @@ describe('the steps of a question', () => {
     expect(states({ state: 'person', verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'pass', 6)] })).toBe('done done done waits next');
   });
 
+  it('says what a question of the bank waits for before Kick Off asks it', () => {
+    expect(notInKickOff(true)).toMatchObject({ state: 'waits', says: expect.stringContaining('two AIs have answered it') });
+    expect(notInKickOff(false)).toEqual({ state: 'done', says: 'Party Quiz and Free Kicks can ask it already. Kick Off does not have its category.' });
+  });
   it('leaves out a step this kind does not have', () => {
     expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
   });

@@ -468,6 +468,44 @@ describe('sky shot judge', () => {
       });
     });
 
+    it('a search that settles nothing does not stand in the way of what memory knows, and is stored when it knows nothing', async () => {
+      const open = { ...found, verdict: 'unsure' as const, name: '', source: null };
+      for (const recall of [says('yes'), says('no')]) {
+        await beside({ recall: async (...args) => { await after(60, null); return recall(...args); }, search: async () => open }, async ({ deps, rows, asked }) => {
+          const fits = (await recall(null as never, '', 0, undefined as never))!.verdict === 'yes';
+          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits });
+          expect(rows.get('clubs-0|brenmoor')).toMatchObject({ fits, unsure: false, searched: false });
+          expect(asked.get('clubs-0|brenmoor')).toBe(1);
+        });
+      }
+      for (const recall of [says('unsure'), async () => null]) {
+        await beside({ recall, search: () => after(30, open) }, async ({ deps, rows, asked }) => {
+          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toBeNull();
+          expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: true });
+          expect(asked.get('clubs-0|brenmoor')).toBe(1);
+        });
+      }
+    });
+
+    it('counts two players of different pools whose searches were both turned away', async () => {
+      const take = async (step: string) => step === 'recall';
+      await beside({ recall: () => after(30, { ...found, source: null }), take }, async ({ deps, asked }) => {
+        await Promise.all((['ranked', 'practice'] as const).map((pool) => judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool }, deps)));
+        expect(asked.get('clubs-0|brenmoor')).toBe(2);
+      });
+    });
+
+    it('counts a player who stopped waiting before the search was stored', async () => {
+      await beside({ recall: says('unsure'), search: () => after(500, found) }, async ({ deps, asked }) => {
+        const first = judge(prompt(0, true), matcher, 'brenmoor', FULL, deps);
+        await after(20, null);
+        expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 300 }, deps)).toBeNull();
+        expect(await first).toMatchObject({ fits: true });
+        await after(20, null);
+        expect(asked.get('clubs-0|brenmoor')).toBe(2);
+      });
+    });
+
     it('memory that says nothing leaves it to the search', async () => {
       await beside({ recall: async () => null, search: () => after(40, found) }, async ({ deps }) => {
         expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true, tier: 4 });

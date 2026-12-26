@@ -142,18 +142,29 @@ const ALSO: ReadonlyArray<[now: string, also: string[]]> = [
   ['champions league', ['european cup']], ['europa league', ['uefa cup']], ['ligue 1', ['division 1', 'french division 1']], ['premier league', ['premiership']],
   ['la liga', ['primera division']], ['knvb cup', ['knvb beker', 'dutch cup']], ['dfb pokal', ['german cup']], ['copa del rey', ['spanish cup']], ['coppa italia', ['italian cup']],
 ];
-/** The honours name the title the clue asks for; how many of them, and whether he played, the model reads. */
-function honoursName(honours: string | undefined, clue: PageClue): boolean {
-  if (!honours) return false;
-  // "(2)" counts titles; a bare "2" is another league.
-  const lines = honours.split('\n').map((line) => fold(line.replace(/\(x?\d{1,2}x?\)/g, ' ')));
-  const titles = clue.family === 'trophy_award' ? [fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, '')]
-    : /titles-multiple-countries$/.test(clue.key) ? [] : ['champions league'];
-  // The line is the title and a year: "Lumen Cup (2): 2010–11", not "Lumen Cup runner-up", "Lumen Cup Winners' Cup" or "Vesperian Lumen Cup".
-  return titles.every((title) => {
-    const won = new RegExp(`^(?:uefa )?(?:${[title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])].join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
-    return lines.some((line) => won.test(line));
-  });
+/** The column of the table that counts his games in a title's competition. */
+const COLUMN = { league: /^(?!.*\bcup\b).*(?:league|ligue|liga|serie|division)\b/i, europe: /^(?:continental|europe|champions league|uefa|european cup)/i, cup: /^(?!league|efl|super).*(?:cup|pokal|coppa|copa|coupe|beker)/i };
+const EUROPE = ['champions league', 'europa league'];
+/** League titles by country; a league missing here leaves the clue to the web. */
+const LEAGUES = [...BIG_FIVE, 'primeira liga', 'eredivisie', 'super lig', 'scottish premier league', 'scottish premiership', 'belgian pro league', 'belgian first division a', 'austrian bundesliga', 'swiss super league',
+  'russian premier league', 'ukrainian premier league', 'super league greece', 'saudi pro league', 'mls cup', 'liga mx', 'campeonato brasileiro serie a', 'argentine primera division'];
+
+/** Pure: the seasons in which he won this title and has games in its competition: "Lumen Cup (2): 2010–11, 2012–13". */
+function seasonsWon({ honours, seasons }: PageEvidence, title: string): number {
+  const names = [title, ...(ALSO.find(([now]) => now === title)?.[1] ?? [])];
+  // The line is the title and a year: not "Lumen Cup runner-up", "Lumen Cup Winners' Cup", "Vesperian Lumen Cup" or, without brackets, "Lumen Cup 2".
+  const won = new RegExp(`^(?:uefa )?(?:${names.join('|')})(?: (?:winners?|champions?|titles?))? \\d{4}`);
+  const years = (honours ?? '').split('\n').filter((line) => won.test(fold(line.replace(/\(x?\d{1,2}x?\)/g, ' '))))
+    .flatMap((line) => [...line.split(/runners?[- ]up/i)[0]!.matchAll(/\b(\d{4})(?:[–−-](\d{4}|\d{2}))?\b/g)].map(([, start, end]) => [Number(start), end ? Number(start) + 1 : null] as const));
+  const column = COLUMN[EUROPE.includes(title) ? 'europe' : LEAGUES.includes(title) ? 'league' : 'cup'];
+  const played = seasonsPlayed(seasons).filter(({ counted }) => counted.some((cell) => / [1-9]\d*$/.test(cell) && !DIVISION.test(cell) && column.test(cell)));
+  return new Set(years.filter(([start, end]) => played.some(({ from, to }) => (end ? from === start && to === end : from === start || to === start))).map(([start, end]) => end ?? start)).size;
+}
+/** The honours and the table show the title the clue asks for. */
+function titleProven(own: PageEvidence, clue: PageClue): boolean {
+  if (/titles-multiple-countries$/.test(clue.key)) return LEAGUES.filter((league) => seasonsWon(own, league) > 0).length >= 2;
+  if (clue.family === 'trophy_award') return seasonsWon(own, fold(clue.label).replace(/ winner$/, '').replace(/^uefa /, '')) > 0;
+  return seasonsWon(own, 'champions league') >= (/champions-league-2plus$/.test(clue.key) ? 2 : 1);
 }
 
 /** Where a foreigner who stays long enough often takes the passport. */
@@ -172,7 +183,7 @@ const THREE_LEAGUES = /^(?:wildcard:)?major-leagues-3$/;
 /**
  * Pure: whether the pages themselves back a "yes" on this clue, whatever the model made of them: a season on both men's
  * tables, a season under the manager by his exact dates, or a sentence about the man beside spells that overlap; for a
- * title its name in the honours beside the seasons; for a count of leagues their names in the table.
+ * title its line in the honours and games in that competition that season; for a count of leagues their names in the table.
  */
 export function pagesCanProve(clue: PageClue, i: 0 | 1, playerName: string, evidence: SheetEvidence): boolean {
   const { player } = evidence;
@@ -183,7 +194,7 @@ export function pagesCanProve(clue: PageClue, i: 0 | 1, playerName: string, evid
     return BIG_FIVE.filter((league) => leagues.has(league)).length >= 3;
   }
   if (!needsMoreThanYears(clue)) return true;
-  if (!FAMILIES_NAMING_A_MAN.has(clue.family)) return seasonsPlayed(own.seasons).length > 0 && honoursName(own.honours, clue);
+  if (!FAMILIES_NAMING_A_MAN.has(clue.family)) return titleProven(own, clue);
   const him = evidence.clues[i];
   if (!him) return false;
   const named = sentencesWith(own.said, ...clueWords(clue)).length > 0;

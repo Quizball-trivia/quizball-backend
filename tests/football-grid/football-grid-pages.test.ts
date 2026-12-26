@@ -108,17 +108,36 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(boss, own, man({}, { managed: ['2010-2012 Vesperia'] }))).toBe(false);
     });
 
-    it('a title needs the honours beside the seasons, a count of leagues their names in the table', () => {
-      expect(proves(cup, man({ seasons, honours: 'Lumen Cup: 2010–11; runner-up: 2011–12' }))).toBe(true);
-      for (const line of ['*UEFA Lumen Cup (2): 2010–11, 2012–13', 'Vesper FC\n* Lumen Cup winner: 2010', 'Lumen Cup 2010']) expect(proves(cup, man({ seasons, honours: line }))).toBe(true);
-      expect(proves(cup, man({ honours: 'Lumen Cup: 2010–11' }))).toBe(false);
-      for (const other of ['Quill Shield: 2010', 'Lumen Cup', 'Lumen Cup runner-up: 2010–11', 'Lumen Cup Player of the Month: May 2010', "Lumen Cup Winners' Cup: 2010–11", 'Lumen Cup Squad of the Season: 2010–11', 'Vesperian Lumen Cup: 2010–11', 'Lumen Cup B: 2010–11', 'Lumen Cup 2: 2010–11', 'Quill Shield: 2010\nLumen Cup runner-up: 2011']) expect(proves(cup, man({ seasons, honours: other }))).toBe(false);
-      expect(proves(clue('trophy_award', 'Bundesliga winner'), man({ seasons, honours: '2. Bundesliga: 2010–11' }))).toBe(false);
-      expect(proves(cup, man(null))).toBe(false);
+    const cupSeasons = ['Lumen | 2010–11 | First League | League 30 | National cup 3 | Total 33', 'Lumen | 2012–13 | First League | League 30 | Total 30'];
+    it.each(['Lumen Cup: 2010–11; runner-up: 2011–12', '*UEFA Lumen Cup (2): 2008–09, 2010–11', 'Vesper FC\n* Lumen Cup winner: 2011', 'Lumen Cup 2010'])('a title: %s', (honours) => {
+      expect(proves(cup, man({ seasons: cupSeasons, honours }))).toBe(true);
+      expect(proves(cup, man({ seasons, honours }))).toBe(false);
+      expect(proves(cup, man({ honours }))).toBe(false);
+    });
+    it.each(['Quill Shield: 2010–11', 'Lumen Cup', 'Lumen Cup: 2012–13', 'Lumen Cup: 2009–10', 'Lumen Cup: 2008; runner-up: 2010–11', 'Lumen Cup runner-up: 2010–11', 'Lumen Cup Player of the Month: May 2010', "Lumen Cup Winners' Cup: 2010–11",
+      'Lumen Cup Squad of the Season: 2010–11', 'Vesperian Lumen Cup: 2010–11', 'Lumen Cup 2: 2010–11', 'Quill Shield: 2010\nLumen Cup runner-up: 2011'])('no such title: %s', (honours) => {
+      expect(proves(cup, man({ seasons: cupSeasons, honours }))).toBe(false);
+    });
+
+    it('a title: games in its own competition, and as many titles or countries as the clue asks', () => {
+      const own = (honours: string, ...lines: string[]) => man({ seasons: lines, honours });
+      const [first, second] = ['Lumen | 1988–89 | Serie A | League 30 | Europe 9 | Total 39', 'Lumen | 1989–90 | Serie A | League 30 | Europe 9 | Total 39'];
+      const european = clue('trophy_award', 'UEFA Champions League winner');
       // Under the name it had then.
-      expect(proves(clue('trophy_award', 'UEFA Champions League winner'), man({ seasons, honours: 'European Cup: 1988–89' }))).toBe(true);
-      expect(proves(clue('wildcard', '2+ Champions League titles', 'wildcard:champions-league-2plus'), man({ seasons, honours: 'Lumen Cup: 1989' }))).toBe(false);
-      expect(proves(clue('wildcard', 'League champion in multiple countries', 'wildcard:titles-multiple-countries'), man({ seasons, honours: 'First League: 1989' }))).toBe(true);
+      expect(proves(european, own('European Cup: 1988–89', first))).toBe(true);
+      expect(proves(european, own('European Cup: 1988–89', 'Lumen | 1988–89 | Serie A | League 30 | Total 30'))).toBe(false);
+      expect(proves(clue('trophy_award', 'Serie A winner'), own('Serie A: 1988–89', first))).toBe(true);
+      expect(proves(clue('trophy_award', 'Bundesliga winner'), own('2. Bundesliga: 1988–89', first))).toBe(false);
+      const twice = clue('wildcard', '2+ Champions League titles', 'wildcard:champions-league-2plus');
+      expect(proves(twice, own('European Cup: 1988–89, 1989–90', first, second))).toBe(true);
+      expect(proves(twice, own('European Cup: 1988–89, 1989–90', first))).toBe(false);
+      const abroad = clue('wildcard', 'League champion in multiple countries', 'wildcard:titles-multiple-countries');
+      expect(proves(abroad, own('Serie A: 1988–89\nVesper\nEredivisie: 1989–90', first, second))).toBe(true);
+      expect(proves(abroad, own('Serie A: 1988–89, 1989–90\nQuill Shield: 1989', first, second))).toBe(false);
+      expect(proves(cup, man(null))).toBe(false);
+    });
+
+    it('a count of leagues needs their names in the table', () => {
       const three = clue('wildcard', 'Played in 3+ major leagues', 'wildcard:major-leagues-3');
       const two = ['A | 2010–11 | Serie A | League 3', 'B | 2011–12 | Premier League | League 3', 'C | 2012–13 | Bundesliga'];
       expect(proves(three, table(...two))).toBe(false);

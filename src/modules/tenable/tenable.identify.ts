@@ -769,7 +769,7 @@ const boardLists = new WeakMap<object, { directory: Directory; eids: readonly st
  */
 export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
   const names = currentFootballerNames();
-  if (!names || directory.kind !== 'player' || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
+  if (!names || TEAM_KINDS.has(directory.kind) || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
   // As typed it is the name or surname of a known footballer (one on the board was already found by the directory).
   if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME)) return null;
   let held = boardLists.get(board);

@@ -310,10 +310,12 @@ function dominantTypo(directory: Directory, text: string): string | null {
 const SLIP_MIN_LETTERS = 7;
 /**
  * Whom the shared reader says a misspelt text means, when that is sure: reading it can cost the dart, so any doubt leaves
- * it free. It is no unfinished name of somebody about as known, either.
+ * it free. It is no unfinished name of somebody about as known, either. A text the spelling list has for one man is him.
  */
 function wholeSlip(directory: Directory, text: string): string | null {
   const names = currentFootballerNames();
+  const listed = names?.spelled?.(text) ?? [];
+  if (listed.length > 0) return listed.length === 1 && names!.holders(text).length === 0 && directory.entity(listed[0]) ? listed[0] : null;
   const meant = names && nearestKnown(names, text);
   const fame = meant ? directory.entity(meant)?.fame : undefined;
   if (!meant || fame === undefined) return null;

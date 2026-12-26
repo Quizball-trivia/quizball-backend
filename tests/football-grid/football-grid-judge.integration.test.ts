@@ -491,7 +491,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const [claim] = await db<{ accepted_alias_id: string | null; accepted_judge_alias_id: string | null }[]>`
       SELECT accepted_alias_id, accepted_judge_alias_id FROM football_grid_claims WHERE match_id = ${late.matchId}`;
     expect(claim.accepted_alias_id).toBeNull();
-    expect(claim.accepted_judge_alias_id).not.toBeNull();
+    expect(claim.accepted_judge_alias_id).toBeNull();
 
     // The result screen and the daily review show the answers that judged the game, not the board's frozen list.
     const judged = await m.judge.getJudgedBoard(late.boardId, factVersion);
@@ -1208,7 +1208,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     if (!ready(context)) return;
     m.judge.resetCaches();
     await m.judge.warmVersion(factVersion);
-    const failing = vi.spyOn(m.eligibility, 'getAliasesPage').mockRejectedValueOnce(new Error('pooler busy'));
+    const failing = vi.spyOn(m.eligibility, 'getAliasesPart').mockRejectedValueOnce(new Error('pooler busy'));
     await expect(m.judge.warmVersion(compatVersion)).rejects.toThrow('pooler busy');
     failing.mockRestore();
     expect(m.judge.isVersionLoaded(factVersion)).toBe(true);

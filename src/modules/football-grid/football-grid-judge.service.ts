@@ -4,17 +4,15 @@ import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import {
-  footballGridAddNames,
-  warmGridAliasIndex,
   footballGridNameUniverse,
   footballGridUniverseSnapshot,
   normalizeFootballGridAnswer,
   resolveFootballGridAnswer,
-  FootballGridNameIndex,
   FootballGridSharedSpellings,
   type FootballGridNameUniverse,
   type FootballGridPlayerNameRecord,
 } from './football-grid.answer-resolver.js';
+import { loadFootballGridAnswerListNames, type FootballGridSharedIndexes } from './football-grid-answer-list.js';
 import {
   footballGridEligibilityRepo,
   type FootballGridJudgeCellRow,
@@ -24,9 +22,15 @@ import {
 import type { FootballGridBoardPlayer, FootballGridBoardPlayers } from './football-grid-options.js';
 import type { FootballGridAliasRecord, FootballGridResolvedAnswer } from './football-grid.types.js';
 
-const ALIAS_PAGE = 20_000;
-const NAMESAKE_PAGE = 20_000;
-const VERSION_CACHE_MAX = 2;
+/**
+ * The active version and older ones that runs still open are judged by (a daily run keeps its version until it is
+ * finished, and several versions are built a day). They share the names they have in common, so one more costs little.
+ */
+const VERSION_CACHE_MAX = 12;
+/** Of those, how many may have whole indexes of their own (hundreds of MB each). */
+const SHARED_INDEXES_MAX = 3;
+/** Versions read from the database at one time: a new server is asked for many at once. */
+const LOADS_AT_ONCE = 2;
 const BOARD_CACHE_MAX = 512;
 const ROLLOUT_CACHE_MS = 10_000;
 
@@ -41,7 +45,9 @@ export class FootballGridJudgeUnavailableError extends ExternalServiceError {
 }
 
 interface VersionData {
-  aliasesByPlayer: Map<string, FootballGridAliasRecord[]>;
+  aliasesByPlayer: ReadonlyMap<string, readonly FootballGridAliasRecord[]>;
+  /** The whole indexes it reads: its own, or those of a version it differs little from. */
+  shared: FootballGridSharedIndexes;
   namesakes: FootballGridNameUniverse;
   /** The version-wide name universe, its alias index built once at load (not on a board's first answer). */
   universe: FootballGridNameUniverse;
@@ -49,11 +55,11 @@ interface VersionData {
   canonicalOf: Map<string, string>;
   /** How well known each footballer is (see resolveFootballGridAnswer). */
   renown: Map<string, number>;
-  /** The footballers of the boards judged so far: every board shares their names and spellings. */
-  people: Map<string, SharedPerson>;
   spellings: FootballGridSharedSpellings;
 }
 
+/** The footballers of the boards judged so far: every board of every version shares their names. */
+const people = new Map<string, SharedPerson>();
 type SharedPerson = Required<FootballGridPlayerNameRecord> & { imageUrl: string | null };
 
 /** One board judged under one version: the same shape every surface (online, bot, choice, solo, daily) reads. */
@@ -99,65 +105,118 @@ function memo<V>(cache: Map<string, Promise<V>>, max: number, key: string, load:
 }
 
 const versionCache = new Map<string, Promise<VersionData>>();
+/** Those of versionCache that are read, by version. */
+const loadedVersions = new Map<string, VersionData>();
+const boardCache = new Map<string, Promise<FootballGridJudgedBoard>>();
+/** Still being read: never dropped, or every further answer on it would start another full load beside the first. */
+const loadingVersions = new Set<string>();
 /** The version the warmer keeps loaded: answers on older pinned versions never evict it (loaded or still loading). */
 let keptVersionId: string | null = null;
 /** While another version warms, the one kept before it stays cached too (a failed warm-up falls back to it, warm). */
 let previousKeptVersionId: string | null = null;
 
+const mustStay = (versionId: string): boolean => versionId === keptVersionId || versionId === previousKeptVersionId || loadingVersions.has(versionId);
+
 function trimVersionCache(): void {
   for (const key of [...versionCache.keys()]) {
-    if (versionCache.size <= VERSION_CACHE_MAX) break;
-    if (key !== keptVersionId && key !== previousKeptVersionId) versionCache.delete(key);
+    // Those still loading do not count: many asked for at once would push each other out as soon as they are read.
+    if (versionCache.size - loadingVersions.size <= VERSION_CACHE_MAX) break;
+    if (!mustStay(key)) forgetVersion(key);
+  }
+  // Whole indexes leave memory only with every version that reads them: those unused for longest go first, together.
+  const readers = new Map<FootballGridSharedIndexes, string[]>();
+  for (const key of versionCache.keys()) {
+    const shared = loadedVersions.get(key)?.shared;
+    if (!shared) continue;
+    const keys = [...(readers.get(shared) ?? []), key];
+    readers.delete(shared);
+    readers.set(shared, keys);
+  }
+  for (const [shared, keys] of [...readers]) {
+    if (readers.size <= SHARED_INDEXES_MAX) break;
+    if (keys.some(mustStay)) continue;
+    keys.forEach(forgetVersion);
+    readers.delete(shared);
   }
 }
 
-function versionData(versionId: string): Promise<VersionData> {
+/** A judged board points at its version's names (hundreds of MB): boards left behind would keep a dropped version in memory. */
+function forgetVersion(versionId: string): void {
+  versionCache.delete(versionId);
+  loadedVersions.delete(versionId);
+  for (const key of [...boardCache.keys()]) if (key.endsWith(`:${versionId}`)) boardCache.delete(key);
+}
+
+/** Used now: the version unused for longest is the one that goes. */
+function touchVersion(versionId: string): Promise<VersionData> | undefined {
   const cached = versionCache.get(versionId);
   if (cached) {
     versionCache.delete(versionId);
     versionCache.set(versionId, cached);
-    return cached;
   }
+  return cached;
+}
+
+function versionData(versionId: string): Promise<VersionData> {
+  const cached = touchVersion(versionId);
+  if (cached) return cached;
   const value = loadVersionData(versionId);
   versionCache.set(versionId, value);
+  loadingVersions.add(versionId);
   trimVersionCache();
-  value.catch(() => { if (versionCache.get(versionId) === value) versionCache.delete(versionId); });
+  const settled = (failed: boolean) => {
+    // A load that was forgotten or replaced says nothing about the one in its place.
+    if (versionCache.get(versionId) === value) {
+      loadingVersions.delete(versionId);
+      if (failed) versionCache.delete(versionId);
+    }
+    trimVersionCache();
+  };
+  value.then(() => settled(false), () => settled(true));
   return value;
 }
-const boardCache = new Map<string, Promise<FootballGridJudgedBoard>>();
 
+let loadsRunning = 0;
+const waitingLoads: Array<{ versionId: string; go: () => void }> = [];
+/** The active version, which most games wait for, has a place of its own. */
+const loadsAllowed = (versionId: string): number => (loadedVersions.size === 0 ? 1 : LOADS_AT_ONCE + (versionId === keptVersionId ? 1 : 0));
+
+/** The first version of the process is read alone, so that the ones waiting for it can share its names; then a few at a time. */
 async function loadVersionData(versionId: string): Promise<VersionData> {
-  const aliasesByPlayer = new Map<string, FootballGridAliasRecord[]>();
-  for (let after: string | null = null; ;) {
-    const page = await footballGridEligibilityRepo.getAliasesPage(versionId, after, ALIAS_PAGE);
-    for (const alias of page) {
-      const list = aliasesByPlayer.get(alias.playerId);
-      if (list) list.push(alias);
-      else aliasesByPlayer.set(alias.playerId, [alias]);
-    }
-    if (page.length < ALIAS_PAGE) break;
-    after = page[page.length - 1].id;
+  const asked = performance.now();
+  while (loadsRunning >= loadsAllowed(versionId)) await new Promise<void>((go) => { waitingLoads.push({ versionId, go }); });
+  loadsRunning += 1;
+  try {
+    const data = await readVersionData(versionId, Math.round(performance.now() - asked));
+    if (versionCache.has(versionId)) loadedVersions.set(versionId, data);
+    return data;
+  } finally {
+    loadsRunning -= 1;
+    const waiting = waitingLoads.splice(0);
+    for (const { go } of [...waiting.filter((load) => load.versionId === keptVersionId), ...waiting.filter((load) => load.versionId !== keptVersionId)]) go();
   }
-  const index = new FootballGridNameIndex();
-  for (let after: { playerId: string; name: string } | null = null; ;) {
-    const page = await footballGridEligibilityRepo.getNamesakesPage(versionId, after, NAMESAKE_PAGE);
-    footballGridAddNames(index, page);
-    if (page.length < NAMESAKE_PAGE) break;
-    const last = page[page.length - 1];
-    after = { playerId: last.playerId, name: last.normalized };
-  }
+}
+
+async function readVersionData(versionId: string, waitedMs: number): Promise<VersionData> {
+  const started = performance.now();
+  // The kept version's first: it stays in memory anyway.
+  const kept = keptVersionId ? loadedVersions.get(keptVersionId) : undefined;
+  const bases = [...new Set([...(kept ? [kept] : []), ...loadedVersions.values()].map((data) => data.shared))];
+  const names = await loadFootballGridAnswerListNames(versionId, bases);
+  const { aliasesByPlayer } = names;
   // Fully loaded before any verdict: unlike the live index there is no "still loading" window that switches typos off.
-  const namesakes: FootballGridNameUniverse = { holders: (key) => index.get(key) ?? [], pending: () => false };
-  // Building it indexes every alias of the version: done here, in the (background) load, not on a first answer.
-  const indexStart = performance.now();
-  const maxIndexSliceMs = await warmGridAliasIndex(aliasesByPlayer);
-  const universe = footballGridNameUniverse([aliasesByPlayer], namesakes);
-  const indexMs = Math.round(performance.now() - indexStart);
+  const namesakes: FootballGridNameUniverse = { holders: (key) => names.namesakes.get(key) ?? [], pending: () => false };
   const [canonicalOf, renown] = await Promise.all([
     footballGridEligibilityRepo.getPlayerIdentities(versionId), footballGridEligibilityRepo.getRenown(versionId),
   ]);
-  logger.info({ versionId, indexMs, maxIndexSliceMs, aliasPlayers: aliasesByPlayer.size, names: index.size }, 'Football Grid judge version loaded');
-  return { aliasesByPlayer, namesakes, universe, canonicalOf, renown, people: new Map(), spellings: new FootballGridSharedSpellings(aliasesByPlayer) };
+  logger.info({
+    versionId, ms: Math.round(performance.now() - started), waitedMs, maxIndexSliceMs: names.maxSliceMs, aliasPlayers: aliasesByPlayer.size,
+    changed: names.changed, shares: bases.includes(names.shared),
+  }, 'Football Grid judge version loaded');
+  return {
+    aliasesByPlayer, shared: names.shared, namesakes, universe: footballGridNameUniverse([aliasesByPlayer], namesakes), canonicalOf, renown,
+    spellings: new FootballGridSharedSpellings(aliasesByPlayer),
+  };
 }
 
 async function assertServable(versionId: string): Promise<void> {
@@ -176,7 +235,7 @@ function cellPlayers(rows: Array<{ cellIndex: number; person: Omit<FootballGridJ
 }
 
 /** One record per footballer for all boards; a new one only when his names or picture changed since. */
-function sharedPerson(people: Map<string, SharedPerson>, row: FootballGridJudgeCellRow): SharedPerson {
+function sharedPerson(row: FootballGridJudgeCellRow): SharedPerson {
   const known = people.get(row.playerId);
   const nameAr = row.nameAr ?? null;
   if (known && known.nameEn === row.nameEn && known.nameKa === row.nameKa && known.nameRu === row.nameRu && known.nameEl === row.nameEl
@@ -201,7 +260,7 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   ]);
   const validPlayerIdsByCell = new Map<number, string[]>();
   const playerNamesById = new Map<string, SharedPerson>();
-  const rows = cells.map((row) => ({ cellIndex: row.cellIndex, person: sharedPerson(data.people, row) }));
+  const rows = cells.map((row) => ({ cellIndex: row.cellIndex, person: sharedPerson(row) }));
   for (const { cellIndex, person } of rows) {
     const cell = validPlayerIdsByCell.get(cellIndex) ?? [];
     cell.push(person.playerId);
@@ -369,15 +428,19 @@ export const footballGridJudge = {
   async getJudgedBoard(boardId: string, versionId: string): Promise<FootballGridJudgedBoard> {
     // Every call, warm cache or not: a revoked version stops judging at once on every surface.
     await assertServable(versionId);
+    touchVersion(versionId);
     return memo(boardCache, BOARD_CACHE_MAX, `${boardId}:${versionId}`, () => loadJudgedBoard(boardId, versionId));
   },
 
   /**
    * The answers of each cell under a version, for showing them once a game is over: what the game was judged by,
-   * even if that version was revoked since. Reads the board's cells only, never the version's name index.
+   * even if that version was revoked since. From memory while the board is still judged there, else the board's cells
+   * only: a finished game never loads a version's names.
    * Null when the version did not certify the board (every row and column bound, every cell answerable).
    */
-  async getBoardAnswers(boardId: string, versionId: string): Promise<Map<number, FootballGridBoardPlayer[]> | null> {
+  async getBoardAnswers(boardId: string, versionId: string): Promise<FootballGridBoardPlayers | null> {
+    const judged = loadedVersions.has(versionId) ? await boardCache.get(`${boardId}:${versionId}`)?.catch(() => null) : null;
+    if (judged) return judged.boardPlayers;
     if (!await footballGridEligibilityRepo.isBoardCertified(boardId, versionId)) return null;
     const bindings = await footballGridEligibilityRepo.getBoardBindings(boardId, versionId);
     if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) return null;
@@ -454,7 +517,10 @@ export const footballGridJudge = {
   /** Tests and tools: forget everything this process loaded. */
   resetCaches(): void {
     versionCache.clear();
+    loadedVersions.clear();
     boardCache.clear();
+    loadingVersions.clear();
+    people.clear();
     keptVersionId = null;
     previousKeptVersionId = null;
     rolloutCache = null;

@@ -15,15 +15,17 @@ const states = (t: Partial<Track>) => steps(t).map((s) => s.state).join(' ');
 describe('the steps of a question', () => {
   it('shows what is done, what an agent is on, and what comes later', () => {
     expect(states({ turn: ['write'] })).toBe('waits next next next next');
-    expect(states({ turn: ['facts', 'quality'], jobs: [job('a', 'make'), job('b', 'fact_check', 'running'), job('c', 'quality_judge', 'queued')] })).toBe('done now waits next next');
-    expect(states({ turn: ['facts', 'quality'], jobs: [job('a', 'make'), job('b', 'fact_check')], verdicts: [verdict('fact', 'pass', 5)] })).toBe('done done waits next next');
+    expect(states({ turn: ['quality', 'facts'], jobs: [job('a', 'make'), job('b', 'quality_judge', 'running')] })).toBe('done now next next next');
+    expect(states({ turn: ['quality', 'facts'], jobs: [job('a', 'make'), job('b', 'quality_judge'), job('c', 'fact_check', 'queued')], verdicts: [verdict('quality', 'pass', 5)] })).toBe('done done waits next next');
+    // Begun when both were asked at once.
+    expect(states({ turn: ['quality', 'facts'], jobs: [job('b', 'fact_check', 'running'), job('c', 'quality_judge', 'queued')] })).toBe('done waits now next next');
     expect(states({ turn: ['languages'], verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'pass', 6)] })).toBe('done done done waits next');
     expect(states({ turn: ['game'] })).toBe('done done done done waits');
     expect(states({ state: 'live', liveAt: at(30) })).toBe('done done done done done');
   });
 
   it('names who did it, on which AI and when', () => {
-    const [write, facts, , , game] = steps({ state: 'live', liveAt: at(30), jobs: [job('a', 'make', 'done', 2), job('b', 'fact_check', 'done', 5)], verdicts: [verdict('fact', 'pass', 6)] });
+    const [write, , facts, , game] = steps({ state: 'live', liveAt: at(30), jobs: [job('a', 'make', 'done', 2), job('b', 'fact_check', 'done', 5)], verdicts: [verdict('fact', 'pass', 6)] });
     expect(write).toMatchObject({ who: 'MAKE-AGENT', model: 'model of a', at: at(2).toISOString() });
     expect(facts).toMatchObject({ who: 'FACT_CHECK-AGENT', at: at(6).toISOString(), says: '' });
     expect(game!.at).toBe(at(30).toISOString());
@@ -31,9 +33,9 @@ describe('the steps of a question', () => {
 
   it('says why a question went out, and where', () => {
     const issues = [{ problem: 'Two moons fit' }];
-    const thrown = steps({ state: 'out', verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'reject', 6, { score: 3, issues })] });
-    expect(thrown.map((s) => s.state)).toEqual(['done', 'done', 'out', 'next', 'next']);
-    expect(thrown[2]!.says).toBe('3 of 10. Two moons fit');
+    const thrown = steps({ state: 'out', verdicts: [verdict('quality', 'reject', 6, { score: 3, issues })] });
+    expect(thrown.map((s) => s.state)).toEqual(['done', 'out', 'next', 'next', 'next']);
+    expect(thrown[1]!.says).toBe('3 of 10. Two moons fit');
     // Our own rules leave no verdict: the reason stands at the last step it came through.
     const rule = steps({ state: 'out', note: 'Same as another question' });
     expect(rule[0]).toMatchObject({ state: 'out', says: 'Same as another question' });
@@ -41,17 +43,20 @@ describe('the steps of a question', () => {
 
   it('says that a question was sent back, and shows the writer at work again', () => {
     const back = [verdict('fact', 'revise', 5, { issues: [{ problem: 'No proof' }] }), verdict('quality', 'pass', 6)];
-    expect(states({ turn: ['write'], jobs: [job('a', 'make', 'running')], verdicts: back })).toBe('now next done next next');
-    const [, facts] = steps({ state: 'live', verdicts: [...back, verdict('fact', 'pass', 9)] });
+    expect(states({ turn: ['write'], jobs: [job('a', 'make', 'running')], verdicts: back })).toBe('now done next next next');
+    const [, , facts] = steps({ state: 'live', verdicts: [...back, verdict('fact', 'pass', 9)] });
     expect(facts).toMatchObject({ state: 'done', says: 'Sent back once and fixed.' });
   });
 
   it('shows where a question stopped that waits for a person', () => {
-    // The judge said no and the fact check never came back: neither of them is a green tick.
+    // The judge said no: he is no green tick, and the facts were never asked for.
     const stopped = steps({ state: 'person', note: 'timeout after 240000 ms', jobs: [job('a', 'make')], verdicts: [verdict('quality', 'reject', 6, { score: 3, issues: [{ problem: 'Asked before' }] })] });
-    expect(stopped.map((s) => s.state)).toEqual(['done', 'waits', 'out', 'next', 'next']);
-    expect(stopped[1]!.says).not.toBe('');
-    expect(stopped[2]!.says).toBe('3 of 10. Asked before');
+    expect(stopped.map((s) => s.state)).toEqual(['done', 'out', 'next', 'next', 'next']);
+    expect(stopped[1]!.says).toBe('3 of 10. Asked before');
+    // He passed it and the fact check never came back.
+    const silent = steps({ state: 'person', note: 'timeout after 240000 ms', jobs: [job('a', 'make')], verdicts: [verdict('quality', 'pass', 6)] });
+    expect(silent.map((s) => s.state)).toEqual(['done', 'done', 'waits', 'next', 'next']);
+    expect(silent[2]!.says).not.toBe('');
     expect(states({ state: 'person', verdicts: [verdict('fact', 'pass', 5), verdict('quality', 'pass', 6)] })).toBe('done done done waits next');
   });
 
@@ -68,7 +73,7 @@ describe('the steps of a question', () => {
       .toEqual(['waits', 'off', 'waits', 'practice', 'shape', 'said-no', 'not-good', 'not-judged', 'waits', 'no-category', 'full']);
   });
   it('leaves out a step this kind does not have', () => {
-    expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done now none next next');
+    expect(states({ turn: ['facts'], without: ['quality'], jobs: [job('a', 'round_write'), job('b', 'round_check', 'running')] })).toBe('done none now next next');
   });
 });
 
@@ -79,15 +84,15 @@ describe('the steps of a draft for the Daily Challenges', () => {
   const judge = { why: 'A nice one', model: 'opus' };
 
   it('is read before its facts are looked up', () => {
-    expect(read({})).toBe('done next waits next next');
-    expect(read({ state: 'answer', running: true, said: { judge } })).toBe('done now done next next');
+    expect(read({})).toBe('done waits next next next');
+    expect(read({ state: 'answer', running: true, said: { judge } })).toBe('done done now next next');
     expect(read({ state: 'read', said: { judge, answer: {}, facts: {}, write: {} } })).toBe('done done done waits next');
     expect(read({ state: 'ready' })).toBe('done done done done waits');
     expect(read({ state: 'published', published_at: at(30) })).toBe('done done done done done');
   });
 
   it('names who did it and says why it went out', () => {
-    const [, facts, quality, languages] = draft({ state: 'refused', reason: 'No page says so', said: { judge, answer: { model: 'opus' }, facts: { model: 'sol' }, ended: 'facts' } });
+    const [, quality, facts, languages] = draft({ state: 'refused', reason: 'No page says so', said: { judge, answer: { model: 'opus' }, facts: { model: 'sol' }, ended: 'facts' } });
     expect(facts).toMatchObject({ state: 'out', who: 'fact-checker', model: 'sol', says: 'No page says so', at: at(20).toISOString() });
     expect(quality).toMatchObject({ state: 'done', who: 'quality-reader', model: 'opus', says: 'A nice one' });
     expect(languages).toMatchObject({ state: 'next', who: '' });
@@ -97,8 +102,8 @@ describe('the steps of a draft for the Daily Challenges', () => {
 
 describe('what is at each step now', () => {
   it('puts questions and puzzles at the step whose turn it is', () => {
-    expect(lineOf([{ source: 'bank', stage: 'draft', n: 3 }, { source: 'bank', stage: 'validated', n: 5 }, { source: 'round', stage: 'written', n: 2 }, { source: 'bank', stage: 'verified', n: 1 }, { source: 'round', stage: 'localized', n: 4 }, { source: 'bank', stage: 'approved', n: 6 }]))
-      .toEqual({ write: 3, facts: 7, quality: 0, languages: 5, game: 6 });
+    expect(lineOf([{ source: 'bank', stage: 'draft', n: 3 }, { source: 'bank', stage: 'validated', n: 5 }, { source: 'bank', stage: 'checking', n: 8 }, { source: 'round', stage: 'written', n: 2 }, { source: 'bank', stage: 'verified', n: 1 }, { source: 'round', stage: 'localized', n: 4 }, { source: 'bank', stage: 'approved', n: 6 }]))
+      .toEqual({ write: 3, quality: 5, facts: 10, languages: 5, game: 6 });
   });
 });
 

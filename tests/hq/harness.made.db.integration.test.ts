@@ -40,7 +40,7 @@ describe.skipIf(!url)('what the agents wrote on a day, from the database', () =>
     expect(view).toMatchObject({ day: '2027-03-04', total: 4, counts: { all: 4, moving: 2, live: 1, out: 1, person: 0 }, games: [{ key: 'zone-match', name: 'Kick Off', n: 3, live: 1 }, { key: 'pistas', n: 1, live: 0 }] });
     expect(view.items.map((i) => i.item.title)).toEqual(['Which moon is blue?', 'Which moon is green?', 'Which moon is red?', 'Ollo Brindle']);
     expect([view.line, view.out]).toEqual([{ write: 0, facts: 2, quality: 0, languages: 0, game: 0 }, [{ by: 'rule', n: 1 }]]);
-    expect(view.items[0]!.steps[1]).toMatchObject({ state: 'now', who: 'Fact Checker' });
+    expect(view.items[0]!.steps[2]).toMatchObject({ state: 'now', who: 'Fact Checker' });
     // Marks are kept under the bank's own key; people read and filter by the game it is written for.
     expect(view.items[1]).toMatchObject({ game: 'ranked', gameName: 'Kick Off', inKickOff: false, steps: { 4: { state: 'done', says: 'The games that ask the whole bank have it. Kick Off does not ask it.' } } });
     for (const game of ['zone-match', 'ranked']) expect((await madeToday.view({ page: 0, game }, null, NOON))).toMatchObject({ total: 3, items: [{}, {}, {}] });
@@ -52,6 +52,6 @@ describe.skipIf(!url)('what the agents wrote on a day, from the database', () =>
     const out = await madeToday.view({ page: 0, state: 'out' }, null, NOON);
     expect([out.total, out.items.length, out.counts.all]).toEqual([1, 1, 4]);
     const pistas = await madeToday.view({ page: 0, game: 'pistas' }, null, NOON);
-    expect([pistas.total, pistas.counts.all, pistas.items[0]!.steps.map((s) => s.state).join(' ')]).toEqual([1, 1, 'done waits none next next']);
+    expect([pistas.total, pistas.counts.all, pistas.items[0]!.steps.map((s) => s.state).join(' ')]).toEqual([1, 1, 'done none waits next next']);
   });
 });

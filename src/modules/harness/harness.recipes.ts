@@ -10,8 +10,8 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
   questions: {
     Plan: 'Finds the categories that are short of questions and names the stories and people to ask about.',
     Write: 'Writes up to ten questions in English for one category and difficulty. Every fact needs web pages that prove it.',
-    'Check facts': 'Looks up every fact again by itself. Code then opens the page and searches for the exact sentence.',
     'Judge quality': 'Decides whether a fan would enjoy it, and whether it is already in the game. Weak ones go back to be fixed, or are thrown out.',
+    'Check facts': 'Looks up every fact again by itself. Code then opens the page and searches for the exact sentence.',
     Translate: 'Puts the question and its four options into the other 11 languages.',
     'Check languages': 'Reads every language against the English and sends back only the ones with a fault.',
   },
@@ -29,7 +29,8 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
   goals: {
     'Draw from the clip': 'Watches the clip frame by frame and draws who stood where, every pass, run and shot. A goal the clip does not show is not drawn.',
     'Compare with the clip': 'Puts the drawing next to the clip and says where they differ. What does not match is drawn again, at most three times.',
-    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out. Then a person decides.',
+    'Check facts': 'Checks the scorer, the match and the lines under the goal on web pages. A line nobody can prove is left out.',
+    'Read the clip blind': 'Another model watches the clip without seeing our drawing. Only when it tells the same goal and our football database agrees can it go in by itself; the rest waits for a person.',
   },
   show: { 'Check the pack': 'Checks every question of the show on the web before a person approves the pack.' },
   days: {

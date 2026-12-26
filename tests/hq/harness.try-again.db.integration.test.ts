@@ -17,8 +17,8 @@ describe('where a question goes back to', () => {
     expect(brokenStep([{ code: 'job-failed', path: 'locale_check', message: 'exit 137' }])).toBe('locale_check');
     expect([brokenStep([{ code: 'duplicate', path: 'prompt' }]), brokenStep([]), brokenStep(null), brokenStep('x')]).toEqual([null, null, null, null]);
   });
-  it('repeats the step that broke off, and both checks where that is not known', () => {
-    for (const step of ['fact_check', 'quality_judge', null]) expect(wayBack(step, null)).toMatchObject({ to: 'validated', jobs: [{ kind: 'fact_check' }, { kind: 'quality_judge' }] });
+  it('repeats the step that broke off, and the checks from the start where that is not known', () => {
+    for (const step of ['fact_check', 'quality_judge', null]) expect(wayBack(step, null)).toMatchObject({ to: 'validated', jobs: [{ kind: 'quality_judge' }] });
     expect(wayBack('localize', null)).toMatchObject({ to: 'verified', jobs: [{ kind: 'localize', input: { attempt: 1 } }] });
   });
   it('tells the step what the broken one was told: objections, accepted languages, the attempt', () => {
@@ -70,7 +70,7 @@ describe.skipIf(!url)('questions whose check broke off, in the database', () => 
     const [facts, words, language] = [await stuck('fact_check'), await stuck('localize'), await stuck('locale_check')];
     const [judged, fresh] = [await stuck('prompt', { code: 'duplicate' }), await stuck('fact_check', { hours: 0 })];
     expect(await tryAgain.runDue()).toBe(3);
-    expect(await now(facts)).toEqual(['validated', 6, 'fact_check quality_judge']);
+    expect(await now(facts)).toEqual(['validated', 6, 'quality_judge']);
     expect(await now(words)).toEqual(['verified', 6, 'localize']);
     expect(await now(language)).toEqual(['localized', 6, 'locale_check']);
     expect([(await now(judged))[0], (await now(fresh))[0]]).toEqual(['escalated', 'escalated']);

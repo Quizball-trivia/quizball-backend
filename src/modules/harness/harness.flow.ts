@@ -75,8 +75,8 @@ export const MAKERS: readonly MakerDef[] = [
     steps: [
       { kinds: ['plan'], name: 'Plan', agent: 'content-planner' },
       { kinds: ['make'], name: 'Write', agent: 'question-maker' },
-      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['quality_judge'], name: 'Judge quality', agent: 'quality-judge' },
+      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['localize'], name: 'Translate', agent: 'localizer' },
       { kinds: ['locale_check'], name: 'Check languages', agent: 'locale-checker' },
     ],
@@ -101,12 +101,13 @@ export const MAKERS: readonly MakerDef[] = [
     ],
   },
   {
-    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game.',
-    switches: ['goals.on'],
+    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game; with the gate on, one goes in by itself when a second AI that sees only the clip says the same and our football database agrees.',
+    switches: ['goals.on', 'goals.auto'],
     steps: [
       { kinds: ['goal_draw'], name: 'Draw from the clip', agent: 'goal-analyst' },
       { kinds: ['goal_check'], name: 'Compare with the clip', agent: 'goal-checker' },
       { kinds: ['goal_facts'], name: 'Check facts', agent: 'fact-checker' },
+      { kinds: ['goal_read'], name: 'Read the clip blind', agent: 'goal-reader' },
     ],
   },
   { key: 'oldline', name: 'Older question loads', run: 'person', store: 'bank', what: 'Questions loaded in bulk before HQ took over.', steps: [] },

@@ -168,8 +168,6 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
     const own = new Set(Object.values(named[who]).flatMap((n) => (typeof n === 'string' ? numbersIn(n) : [])));
     for (const locale of ADDED_LOCALES) {
       const raw = l[who]?.[locale];
-      // Previously queued rounds predate the Italian and Indonesian workers.
-      if ((locale === 'it' || locale === 'id' || locale === 'ar') && raw === undefined) continue;
       const text = typeof raw === 'string' ? raw.trim() : '';
       if (!text || text.length > NAME_MAX) return fail(`the ${label} has no name in ${locale}, or one too long`);
       if (nameProblem(text)) return fail(`the ${label} name in ${locale} is not a plain name (${nameProblem(text)})`);

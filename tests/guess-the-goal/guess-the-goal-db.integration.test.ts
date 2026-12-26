@@ -226,6 +226,36 @@ describe.skipIf(!url && !admin)('guess the goal on real Postgres', () => {
       expect(await service.getStats(guest)).toMatchObject({ solved: 3, total: 3, pool_exhausted: true, daily_max_coins: 0 });
     });
 
+    it('shows everybody another order every day once there are enough goals, and one seen before only after all the others', async () => {
+      const more: string[] = [];
+      const players = [await guestSession(), await guestSession()] as const;
+      for (let i = 0; i < 9; i++) more.push(await goal(`rotate-${i}`));
+      try {
+        await db.sql`UPDATE goal_choreographies SET featured_rank = 1 WHERE id = ${more[0]!}`;
+        const day = (d: number) => new Date(Date.UTC(2041, 4, d, 10));
+        const pick = async (guestId: string, d: number) => {
+          const g = await repo.runInTransaction((tx) => repo.pickNextGoal(tx, { kind: 'guest', guestId }, day(d)));
+          await db.sql`UPDATE guess_the_goal_sessions SET state = 'abandoned' WHERE guest_id = ${guestId} AND state = 'active'`;
+          await db.sql`INSERT INTO guess_the_goal_sessions (guest_id, goal_id, goal_snapshot, max_points, started_at) VALUES (${guestId}, ${g!.id}, '{}', 100, clock_timestamp())`;
+          return g!.id;
+        };
+        const [one, two] = players;
+        const seen: string[] = [];
+        for (let i = 0; i < 12; i++) seen.push(await pick(one, 1 + Math.floor(i / 5)));
+        expect(new Set(seen).size).toBe(12);
+        expect(await pick(one, 4)).toBe(seen[0]);
+        // The same five for two newcomers of one day; another day, others.
+        const first = []; for (let i = 0; i < 5; i++) first.push(await pick(two, 1));
+        expect(first).toEqual(seen.slice(0, 5));
+        const starts = new Set<string>();
+        for (let d = 1; d <= 6; d++) starts.add((await repo.runInTransaction(async (tx) => repo.pickNextGoal(tx, { kind: 'guest', guestId: await guestSession() }, day(d))))!.id);
+        expect(starts.size).toBeGreaterThan(1);
+      } finally {
+        await db.sql`DELETE FROM guess_the_goal_sessions WHERE guest_id = ANY(${players}::uuid[])`;
+        await db.sql`DELETE FROM goal_choreographies WHERE slug LIKE 'rotate-%'`;
+      }
+    });
+
     it('a retried start with the same nonce returns the same session; the daily limit holds per guest', async () => {
       const guest = { kind: 'guest' as const, guestId: await guestSession() };
       const first = await service.startSession(guest, 'same');

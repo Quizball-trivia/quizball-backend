@@ -55,7 +55,7 @@ describe('typed answers of the dailies → content gaps', () => {
     });
 
     it('never keeps contact details, whole or half typed', async () => {
-      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', '555/123/456', 'Wrongi\u0000nald'];
+      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', '555/123/456', '555‑123‑4567', '555\u0000123456', '5551234', '55512345', 'Wrongi\u0000nald'];
       const { left, state } = await play(typed);
       expect(left.map((gap) => gap.text)).toEqual(['Wronginald']);
       expect(JSON.stringify(state)).not.toMatch(/555|example|u0000/);

@@ -422,9 +422,13 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     const id = readCountdown(action.text, item.answerGroups, s.found);
     if (!id) {
       // Contact details typed by mistake are kept nowhere, nor what was typed on the way to them.
-      if (looksPrivate(action.text)) return { state: { ...s, refused: s.refused?.filter((text) => !key.startsWith(normalizeAnswer(text))) }, feedback: { accepted: false } };
+      const typed = storable(action.text, 120);
+      if (looksPrivate(typed)) {
+        const other = (text: string) => !key.startsWith(normalizeAnswer(text));
+        return { state: { ...s, tried: s.tried.filter(other), refused: s.refused?.filter(other) }, feedback: { accepted: false } };
+      }
       const known = seen || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
-      return { state: known ? next : { ...next, refused: [...(s.refused ?? []), storable(action.text, 120)] }, feedback: { accepted: false } };
+      return { state: known ? next : { ...next, refused: [...(s.refused ?? []), typed] }, feedback: { accepted: false } };
     }
     // It fitted two answers at first and one now that the other is found: no refusal any more.
     const refused = s.refused?.filter((text) => normalizeAnswer(text) !== key);

@@ -22,7 +22,8 @@ const line = (man: Texts, match: Texts) => Object.fromEntries(LANGS.map((l) => [
 const four = () => [line(LUNARDI, COUNTRIES), line(LUNARDI, AUSTRIA), line(CRATER, CLUBS), line(CRATER, COUNTRIES)].map((text, i) => ({ text, is_correct: i === 0 }));
 /** The names as they are stored: the Latin one, and one in each other alphabet. */
 const stored = (texts: Texts) => ({ latin: [texts.en!], ...Object.fromEntries(['ka', 'ru', 'el', 'ar'].map((l) => [l, [texts[l]!]])) });
-const told = { scorer: stored(LUNARDI), home: { latin: ['Netherlands'] }, away: { latin: ['England'] }, year: 2041 };
+const told = { scorer: stored(LUNARDI), home: { latin: ['Netherlands'] }, away: { latin: ['England'] }, year: 2041,
+  others: { 'Oro Craterino': stored(CRATER), 'Dust United': { latin: ['Dust United'], ka: ['დასთ იუნაიტედი'], ru: ['Даст Юнайтед'], el: ['Νταστ Γιουνάιτεντ'], ar: ['داست يونايتد'] }, 'Crater City': { latin: ['Crater City'], ka: ['კრატერ სიტი'], ru: ['Кратер Сити'], el: ['Κράτερ Σίτι'], ar: ['كراتر سيتي'] } } };
 const says = (change: (o: ReturnType<typeof four>) => void, title: Texts = line(LUNARDI, COUNTRIES)) => { const o = four(); change(o); return languageFaults(title, o, told).join(' | '); };
 
 describe('the texts of a goal in every language', () => {
@@ -57,7 +58,7 @@ describe('the texts of a goal in every language', () => {
     expect(right(all(LINE.replace('United', 'Utd')))).toEqual([]);
     for (const [text, part] of [['Vexo Lunardi — Dust City vs Crater City, 2041', 'the two sides'], ['Vexo Lunardo — Dust United vs Crater City, 2041', 'the scorer'], ['Lunardi — Dust United vs Crater City, 2041', 'the scorer'], ['Vexo Lunardi — Dust vs Crater City, 2041', 'the two sides'],
       ['Vexo Lunardi — Crater City vs Crater City, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City B, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City vs Tide, 2041', 'the two sides'], ['Vexo Lunardi — Dust United vs Crater City, Tide vs Moon, 2041', 'the two sides'], ['Vexo Lunardi, Dust United vs Crater City, 2041', 'the scorer'],
-      ['Vexo Lunardi — Dust United vs Crater City, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041 (3-1)', 'the year']] as const) {
+      ['Vexo Lunardi — Dust United vs Crater City, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041, 2040', 'the year'], ['Vexo Lunardi — Dust United vs Crater City, 2041 (3-1)', 'the numbers']] as const) {
       for (const l of LANGS.filter((x) => x !== 'en')) {
         const out = right({ ...all(LINE), [l]: text });
         expect(out, `${l} ${text}`).toHaveLength(1);
@@ -67,16 +68,36 @@ describe('the texts of a goal in every language', () => {
     }
   });
 
+  it('wants every wrong answer to be its English one in every language: man, both sides, year and score (review, finding 4)', () => {
+    const LINES = ['Vexo Lunardi — Dust United vs Crater City, 2041', 'Oro Crater — Dust United vs Tide Rovers, 2039', 'Milo Vantor — Tide Rovers vs Moon Town, 2040', 'Oro Crater — Moon Town vs Dust United, 3-1, 2038'];
+    const others = Object.fromEntries(['Oro Crater', 'Milo Vantor', 'Tide Rovers', 'Moon Town'].map((n) => [n, { latin: [n] }]));
+    const say = (i: number, l: string, text: string, by: Record<string, unknown> = {}) => languageFaults(all(LINES[0]!), LINES.map((t, k) => ({ text: k === i ? { ...all(t), [l]: text } : all(t), is_correct: k === 0 })), { ...clubs, others, ...by } as never);
+    expect(say(1, 'ka', LINES[1]!)).toEqual([]);
+    for (const [i, text, part] of [[1, 'Oro Crater — Lava Town vs Ash City, 2039', 'the two sides'], [1, 'Oro Crater — Dust United vs Moon Town, 2039', 'the two sides'], [1, 'Oro Crater — Dust United, 2039', 'the two sides'], [1, 'Milo Vantor — Dust United vs Tide Rovers, 2039', 'the scorer'], [1, 'Oro Kratter — Dust United vs Tide Rovers, 2039', 'the scorer'],
+      [1, 'Oro Crater — Dust United vs Tide Rovers, 2038', 'the numbers'], [1, 'Oro Crater — Dust United vs Tide Rovers', 'the numbers'], [1, 'Oro Crater — Dust United vs Tide Rovers, 2039, 2-0', 'the numbers'],
+      [3, 'Oro Crater — Moon Town vs Dust United, 1-3, 2038', 'the numbers'], [3, 'Oro Crater — Moon Town vs Dust United, 2038', 'the numbers'], [3, 'Oro Crater — Dust United vs Moon Town, 3-1, 2038', 'the two sides']] as const) {
+      for (const l of ['es', 'ka', 'ru', 'ar']) { const out = say(i, l, text); expect(out, `${l} ${text}`).toHaveLength(1); expect(out[0], text).toContain(`“${text}” in “${l}”`); expect(out[0], text).toContain(part); }
+    }
+    // A name we have only in English proves nothing in another alphabet, and one that is stored does.
+    expect(say(1, 'ru', 'Оро Кратер — Dust United vs Tide Rovers, 2039')).toHaveLength(1);
+    expect(say(1, 'ru', 'Оро Кратер — Dust United — Tide Rovers, 2039', { others: { ...others, 'Oro Crater': { latin: ['Oro Crater'], ru: ['Оро Кратер'] } } })).toEqual([]);
+    expect(say(1, 'ru', LINES[1]!, { others: { ...others, 'Oro Crater': { latin: ['Milo Vantor'] } } })).toEqual([]);
+    // An English line that names no two sides cannot be compared.
+    expect(languageFaults(all(LINES[0]!), [{ text: all(LINES[0]!), is_correct: true }, { text: all('Oro Crater — Moon Cup, 2039'), is_correct: false }], { ...clubs, others } as never).length).toBeGreaterThan(0);
+  });
+
   it('reads a year written short, and the round of sixteen in Russian', () => {
     const say = (en: string, ru: string) => { const texts = { ...all(LINE.replace('2041', en)), ru: LINE.replace('vs', '—').replace('2041', ru) }; return languageFaults(texts, [{ text: texts, is_correct: true }], { ...clubs, year: 1988 }).length; };
     expect(say('1988', '1/8 финала, 1988')).toBe(0);
     expect(say('Moon Cup ’88', 'Кубок-88')).toBe(0);
+    for (const ru of ['1/8 финала, 1988', 'раунд 16, 1988', 'раунд лучших, 1988']) expect(say('Round of 16, 1988', ru), ru).toBe(0);
+    for (const [en, ru] of [['Round of 16, 1988', 'раунд 32, 1988'], ['Moon League 1988-89', 'Лига 1988-90'], ['1988', 'раунд 16, 1988']] as const) expect(say(en, ru), ru).toBe(2);
     for (const [en, ru] of [['1988', 'Кубок-88'], ['1988', '1/7 финала, 1988'], ['Moon Cup ’88', 'Кубок-89'], ['1988', '1/8 финала']] as const) expect(say(en, ru), ru).toBe(2);
   });
 
   it('waits where a language has no stored name of its own', () => {
     const { ar: _ar, ...scorer } = told.scorer as Record<string, string[]>;
-    expect(languageFaults(line(LUNARDI, COUNTRIES), four(), { ...told, scorer })).toEqual([expect.stringContaining('The title in “ar”'), expect.stringContaining('The right answer in “ar”')]);
+    expect(languageFaults(line(LUNARDI, COUNTRIES), four(), { ...told, scorer })).toEqual([expect.stringContaining('The title in “ar”'), expect.stringContaining('The right answer in “ar”'), expect.stringContaining('could not be shown to say the same')]);
     expect(right({ ...all(LINE), ka: 'Vexo Lunardi — Dust United vs კრატერ სიტი, 2041' })).toEqual([]);
     expect(right({ ...all(LINE), ru: 'Vexo Lunardi — Dust United — Кратер Сити, 2041' })).toHaveLength(1);
   });

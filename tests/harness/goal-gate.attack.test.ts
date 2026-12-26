@@ -14,7 +14,10 @@ const answers = (lines: string[]) => lines.map((t, i) => ({ id: `o${i}`, text: a
 interface Whole { goal: J; board: J; game: J; said: J; facts: J[] }
 /** What is worked out from the rest: as if the wrong thing had been there from the beginning. */
 function bound(w: Whole): Whole {
-  try { w.said.look.of = R.playHash(w.goal.mirrored_url, w.game); w.said.claims = R.claimTexts(w.goal as never); } catch { /* broken beyond that */ }
+  try {
+    for (const step of ['check', 'read', 'look'] as const) w.said[step].of = R.stampOf(step, R.goalInput({ id: '', state: step, board: w.board, game: w.game, said: {}, rounds: 0, lost: 0 }, w.goal as never));
+    w.said.draw.of = R.stampOf('draw', { clip: w.goal.mirrored_url, board: w.board, game: w.game }); w.said.claims = R.claimTexts(w.goal as never);
+  } catch { /* broken beyond that */ }
   return w;
 }
 const whole = (g: J, board: J, game: J, read: J, facts: J[]): Whole => bound({
@@ -92,6 +95,7 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^said\.read\.(ball\b.*|goal_s|clock|clock_s|finish|finish\.side)$/, 'two honest readers are as far apart'],
   [/^said\.read\.(men\.\w|caption|score_before|score_after)$/, 'not seen; the rest still proves it'],
   [/^said\.look\b(?!\.seen)/, 'a small difference more or less'],
+  [/^said\.(draw|check|read|look)\.of$/, 'worked out afresh; what is stale has its own test below'],
   [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*)$/, 'still one goal that fits, the asked one'],
 ];
 
@@ -111,6 +115,17 @@ describe('the gate under attack', () => {
     const passed = new Set<string>();
     for (const c of list) for (const again of [false, true]) if (after([c], again) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how}`);
     expect([...passed]).toEqual([]);
+  });
+
+  it('lets in nothing on a proof of another drawing, other words or another clip, whichever step it is from', () => {
+    const [good, other] = [GOOD(), OTHER()];
+    expect(letsIn(good)).toBe('yes');
+    for (const step of ['draw', 'check', 'read', 'look']) for (const of of [other.said[step].of, good.said[step === 'look' ? 'check' : 'look'].of, '', null, undefined]) { const w = GOOD(); w.said[step].of = of; expect(letsIn(w), `${step} ${of}`).toBe('no'); }
+    // Whatever players would get changes, and the proofs stay as they were.
+    const passed = new Set<string>();
+    for (const c of list.filter((x) => /^(board|game)\b|^goal\.(mirrored_url|scorer|match_label|year|goal_ordinal|fun_fact|title)\b/.test(nameOf(x)))) if (after([c], false) !== 'no') passed.add(nameOf(c));
+    // The words in the other languages are proven by the stored names; the fun fact in them by nobody, as the report says.
+    expect([...passed].filter((n) => !/^goal\.(title|fun_fact)(\.xx)?$/.test(n))).toEqual([]);
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {

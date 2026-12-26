@@ -7,6 +7,9 @@ ALTER TABLE harness.goal_boards ADD CONSTRAINT goal_boards_state_check CHECK (st
 DROP INDEX harness.harness_goal_boards_open;
 CREATE UNIQUE INDEX harness_goal_boards_open ON harness.goal_boards (goal_id) WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting', 'live');
 
+-- What its rollback set aside may meet this gate again.
+UPDATE harness.goal_boards SET said = said - '{hand,set_aside}'::text[] WHERE said ? 'set_aside';
+
 -- As in 20261228110000: the rule only gets wider, and 20261228140100 validates it.
 DO $$
 DECLARE

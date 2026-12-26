@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -72,7 +73,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
   beforeAll(async () => { for (const [slug, provider] of [['fact-checker', 'codex']] as const) await s().begin(async (tx) => { await tx`SET LOCAL session_replication_role = replica`; await tx`INSERT INTO harness.agents (slug, name, team, description, provider, model, primary_account, fallback_accounts) VALUES (${slug}, ${slug}, 'foundation', 'test', ${provider}, 'test-model', 'none', '{}') ON CONFLICT (slug) DO NOTHING`; }); });
   afterAll(async () => {
     // Another suite on this database would find these goals among the day's work.
-    await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'goal_')`; await s()`DELETE FROM harness.goal_boards`; await s()`DELETE FROM goal_choreographies WHERE slug LIKE 'moon-goal-%'`;
+    await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'goal_')`; await s()`DELETE FROM harness.goal_boards`; await s()`DELETE FROM goal_choreographies WHERE slug LIKE 'moon-goal-%'`; await s()`DELETE FROM harness.goal_calls`;
     await db.sql?.end();
   });
   beforeEach(async () => {
@@ -81,6 +82,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     // Another number each time: a server looks for a day's goals once.
     perDay += 1;
     await set('goals.on', true); await set('goals.per_day', perDay); await set('goals.auto', false); await set('goals.auto_per_day', 2);
+    await s()`DELETE FROM harness.goal_calls`; await set('goals.calls_per_goal', 25); await set('goals.calls_per_day', 60);
     agentWork.clearCache();
   });
 
@@ -395,8 +397,8 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       await through(second);
       expect(await line(id)).toMatchObject({ state: 'waiting', said: { gate: { ok: false } } });
       await s()`UPDATE goal_choreographies SET goal_ordinal = 2 WHERE id = ${id}`;
-      await s()`UPDATE harness.goal_boards SET said = jsonb_set(said, '{claims}', ${s().json((await import('../../src/modules/harness/harness.goal-boards.rules.js')).claimTexts((await goalNow(id)) as Goal) as never)}) WHERE goal_id = ${id}`;
-      expect(await through(measured)).toEqual([]);
+      // Who compared it was told another number; the reader was told none.
+      expect(await through(measured)).toEqual(['facts', 'check']);
       expect(await line(id)).toMatchObject({ state: 'live' });
     });
 
@@ -503,6 +505,184 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(goalSteps({ ...(await line(id)), running: false } as never, (slug) => slug).map((x) => x.state)).toEqual(['done', 'waits', 'done', 'none', 'next']);
       await work(measured); await goalBoards.settle();
       expect((await agentWork.latest('goal-reader')).outputs[0]).toMatchObject({ verdict: 'Compared with the drawing', tone: 'good' });
+    });
+
+    /** What the review of 26 December found: money and proof. */
+    const calls = async () => (await s()<J[]>`SELECT 1 FROM harness.runs r JOIN harness.jobs j ON j.id = r.job_id WHERE starts_with(j.kind, 'goal_')`).length;
+    /** Rounds as the server runs them, without waiting for the line to come to rest. */
+    async function rounds(count: number, say: Say = measured, now = late()): Promise<string[]> {
+      const steps: string[] = [];
+      for (let i = 0; i < count; i += 1) { await goalBoards.runDue(now); steps.push(...await work(say)); }
+      return steps;
+    }
+    /** Until the job of this step is in the queue. */
+    async function until(id: string, step: string): Promise<void> {
+      for (let i = 0; i < 12; i += 1) { await goalBoards.runDue(late()); const r = await line(id); if (r.state === step && r.job_id) return; await work(measured); }
+      throw new Error(`it never came to ${step}`);
+    }
+    const keeper = (step: string, input: J) => (step === 'look' ? { ...LOOK, of: input.of, differences: [{ s: 1, what: 'The keeper is on the other side', noticed: true }] } : measured(step));
+
+    it('does not let a repaired board in on the comparison of the board before it (review 6, finding 1)', async () => {
+      const id = await add(); await knows(id);
+      let drawn = 0;
+      const moved = { ...MEASURED, players: MEASURED.players.map((p) => (p.id === 'd1' ? { ...p, at: [40, 88] } : p)) };
+      const steps = await rounds(14, (step, input) => {
+        if (step === 'draw') { drawn += 1; return drawn === 1 ? measured(step) : { board: moved, game: { ...DRAWN, players: moved.players } }; }
+        if (step === 'check' && drawn > 1) return null;
+        return step === 'look' && drawn === 1 ? keeper(step, input) : measured(step);
+      });
+      expect(steps.filter((x) => x === 'check')).toHaveLength(4);
+      expect(await line(id)).toMatchObject({ state: 'waiting', game: { players: expect.arrayContaining([expect.objectContaining({ id: 'd1', at: [40, 88] })]) }, said: { gate: { ok: false } } });
+      expect(await live()).toBe(0);
+    });
+
+    it('goes by nothing that was said of another drawing, other words or another clip (review 6, finding 1)', async () => {
+      const id = await add(); await knows(id); await set('goals.auto_per_day', 0);
+      await through(measured);
+      const good = await line(id);
+      expect(good.said.gate.ok).toBe(true);
+      await set('goals.auto_per_day', 2);
+      const other = { ...DRAWN, players: DRAWN.players.map((p) => (p.id === 'd1' ? { ...p, at: [40, 88] } : p)) };
+      for (const step of ['draw', 'check', 'read', 'look']) {
+        // The word of this step is about something else; the others are as they should be.
+        await s()`UPDATE harness.goal_boards SET state = 'waiting', said = ${s().json({ ...good.said, [step]: { ...good.said[step], of: 'something else' } })} WHERE id = ${good.id}`;
+        await goalBoards.letIn(late());
+        expect(await live(), step).toBe(0);
+      }
+      await s()`UPDATE harness.goal_boards SET state = 'waiting', said = ${s().json(good.said)}, game = ${s().json(other as never)}, board = ${s().json({ ...MEASURED, players: other.players } as never)} WHERE id = ${good.id}`;
+      await goalBoards.letIn(late());
+      expect(await live()).toBe(0);
+      await s()`UPDATE harness.goal_boards SET state = 'waiting', said = ${s().json(good.said)}, game = ${s().json(good.game)}, board = ${s().json(good.board)} WHERE id = ${good.id}`;
+      await goalBoards.letIn(late());
+      expect(await live()).toBe(1);
+    });
+
+    it('sees a bad mark that is under way while the goal goes in (review 6, finding 2)', async () => {
+      const id = await add(); await knows(id); await set('goals.auto_per_day', 0);
+      await through(measured); await set('goals.auto_per_day', 2);
+      let round: Promise<unknown> | undefined;
+      await s().begin(async (tx) => {
+        await tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('guess-the-goal', 'goals', ${id}, 'bad', 'Moon editor', 'm1')`;
+        round = goalBoards.runDue(late());
+        await new Promise((done) => setTimeout(done, 400));
+        expect(await live()).toBe(0);
+      });
+      await round;
+      expect(await live()).toBe(0);
+    });
+
+    it('takes out a goal the gate put in, whenever the bad mark was written (review 6, finding 2)', async () => {
+      const id = await add(); await knows(id);
+      await through(measured);
+      expect(await live()).toBe(1);
+      // Its transaction began before the goal went in.
+      await callBad(id); await s()`UPDATE harness.content_marks SET marked_at = now() - interval '1 hour' WHERE item_id = ${id}`;
+      expect(await goalBoards.tidy()).toBe(1);
+      expect(await live()).toBe(0);
+      expect(await line(id)).toMatchObject({ state: 'undone', decided_by: 'Moon editor called it bad' });
+    });
+
+    it('lets go of a goal whose clip has another address, and draws the new one (review 6, finding 5)', async () => {
+      const id = await add(); await knows(id); await set('goals.auto_per_day', 0);
+      await through(measured); await set('goals.auto_per_day', 2);
+      await s()`UPDATE goal_choreographies SET mirrored_url = ${clipAt('better')} WHERE id = ${id}`;
+      const before = await calls();
+      await rounds(12, measured, late(1));
+      expect(await calls() - before).toBeLessThanOrEqual(5);
+      expect(await line(id)).toMatchObject({ clip: clipAt('better') });
+      expect((await s()<J[]>`SELECT state, reason FROM harness.goal_boards WHERE goal_id = ${id} ORDER BY created_at LIMIT 1`)[0]).toMatchObject({ state: 'dropped', reason: expect.stringContaining('another clip') });
+    });
+
+    it('does not take a goal up again without a person when somebody sent it back or took it out before (own finding)', async () => {
+      const id = await add(); await knows(id);
+      await through(measured);
+      await undo((await line(id)).id);
+      await s()`UPDATE goal_choreographies SET mirrored_url = ${clipAt('better')} WHERE id = ${id}`;
+      await set('goals.per_day', perDay + 50); perDay += 50;
+      await through(measured);
+      expect(await line(id)).toMatchObject({ clip: clipAt('better'), state: 'waiting', said: { hand: true } });
+      expect(await live()).toBe(0);
+    });
+
+    it('asks for the facts three times at most, also in a repair (review 6, finding 6)', async () => {
+      const id = await add(); await knows(id);
+      await through((step, input) => (step === 'look' ? null : keeper(step, input)));
+      await s()`UPDATE goal_choreographies SET fun_fact = fun_fact || '{"en": "He played on with a broken helmet."}' WHERE id = ${id}`;
+      await s()`UPDATE harness.goal_boards SET said = said || '{"repairs": 1}' WHERE goal_id = ${id}`;
+      const steps = await rounds(12, (step) => (step === 'facts' ? null : measured(step)));
+      expect(steps.filter((x) => x === 'facts')).toHaveLength(3);
+      expect(await line(id)).toMatchObject({ state: 'waiting' });
+      // Other words are another question.
+      await s()`UPDATE goal_choreographies SET fun_fact = fun_fact || '{"en": "His helmet broke."}' WHERE id = ${id}`;
+      expect(await rounds(6)).toContain('facts');
+    });
+
+    it('starts no work of the gate while it is switched off, and goes on where it stood (review 6, finding 7)', async () => {
+      const id = await add(); await knows(id);
+      await until(id, 'look');
+      // The looker answers after the switch went off: his difference is kept, and nothing is repaired.
+      await set('goals.auto', false);
+      expect(await work(keeper)).toEqual(['look']);
+      expect(await rounds(5, keeper)).toEqual([]);
+      expect(await line(id)).toMatchObject({ state: 'waiting', job_id: null });
+      expect((await goalBoards.view()).cards[0]!.notes.join()).toContain('The keeper is on the other side');
+      await set('goals.auto', true);
+      expect((await rounds(4)).slice(0, 3)).toEqual(['draw', 'check', 'look']);
+    });
+
+    it('takes back what is still in the queue when the gate is switched off (review 6, finding 7)', async () => {
+      const id = await add(); await knows(id);
+      await until(id, 'read');
+      await set('goals.auto', false);
+      await goalBoards.runDue(late());
+      expect(await work(measured)).toEqual([]);
+      expect(await line(id)).toMatchObject({ state: 'waiting' });
+    });
+
+    it('stops at the most calls for one goal, and at the most for one day, whatever the loop (review 6, one limit)', async () => {
+      await set('goals.calls_per_goal', 6); await set('goals.calls_per_day', 9);
+      const [one, two] = [await add(), await add()];
+      await knows(one); await knows(two);
+      const steps = await rounds(20, keeper);
+      expect(steps.length).toBeLessThanOrEqual(9);
+      const each = await s()<J[]>`SELECT goal_id, count(*)::int AS n FROM harness.goal_calls GROUP BY 1`;
+      expect(Math.max(...each.map((x) => x.n))).toBeLessThanOrEqual(6);
+      // A goal that used up its calls waits for a person, and is told why; one that only waits for tomorrow is not.
+      await set('goals.calls_per_day', 60);
+      await rounds(8, keeper);
+      for (const id of [one, two]) expect(await line(id)).toMatchObject({ state: 'waiting' });
+      expect((await goalBoards.view()).cards.flatMap((c) => c.notes).filter((x) => x.includes('6 calls'))).toHaveLength(2);
+    });
+
+    it('starts no paid run over the limit, whoever asks (review 6, one limit)', async () => {
+      await set('goals.calls_per_goal', 1);
+      const id = await add();
+      await goalBoards.runDue(late());
+      const { job_id: job } = await line(id);
+      const run = () => s()`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker) VALUES (${job}, 'goal-analyst', 'test', 'claude-x', 't', 't')`;
+      await run();
+      await expect(run()).rejects.toThrow('goal calls');
+    });
+
+    it('leaves nothing behind that an older server could let in when it is rolled back (review 6, finding 3)', async () => {
+      const [looking, waiting, inGame] = [await add(), await add(), await add()];
+      for (const id of [looking, waiting, inGame]) await knows(id);
+      await set('goals.auto_per_day', 1);
+      await through(measured);
+      const lines = await s()<J[]>`SELECT id, state FROM harness.goal_boards ORDER BY state`;
+      expect(lines.map((r) => r.state)).toEqual(['live', 'waiting', 'waiting']);
+      await s()`UPDATE harness.goal_boards SET state = 'look' WHERE id = ${lines[1]!.id}`;
+      const file = (name: string) => readFileSync(new URL(`../../supabase/rollbacks/${name}_rollback.sql`, import.meta.url), 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
+      await s().begin(async (tx) => {
+        await tx.unsafe(file('20261228160000_harness_goal_limits'));
+        await tx.unsafe(file('20261228140000_harness_goal_look'));
+        expect((await tx`SELECT value FROM harness.policies WHERE key = 'goals.auto'`)[0]!.value).toBe(false);
+        // What the gate of the older server takes up (its letIn).
+        expect(await tx`SELECT 1 FROM harness.goal_boards WHERE state = 'waiting' AND NOT said ? 'hand'`).toHaveLength(0);
+        expect((await tx`SELECT state FROM harness.goal_boards ORDER BY state`).map((r) => r.state)).toEqual(['live', 'waiting', 'waiting']);
+        throw new Error('put it all back');
+      }).catch((e: Error) => { if (e.message !== 'put it all back') throw e; });
+      expect((await s()<J[]>`SELECT state FROM harness.goal_boards ORDER BY state`).map((r) => r.state)).toEqual(['live', 'look', 'waiting']);
     });
 
     it('draws those our database knows first, and what the gate left to a person does not hold them up', async () => {

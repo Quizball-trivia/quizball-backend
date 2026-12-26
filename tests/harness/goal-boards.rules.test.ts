@@ -86,10 +86,12 @@ describe('the texts of a goal', () => {
 
 describe('a goal that a second reader has read', () => {
   /** What the steps before it left behind. */
-  const before = (g = goal()): J => ({ draw: { model: 'claude-x' }, check: { pass: true, model: 'claude-x' }, doubt: '', leave: [], claims: R.claimTexts(g) });
+  const about = (g: ReturnType<typeof goal>, step: 'check' | 'read' | 'look', board: J = MEASURED as J, game: J = DRAWN as J) => ({ of: R.stampOf(step, R.goalInput(row({ state: step, board, game }), g)) });
+  const before = (g = goal(), board: J = MEASURED as J, game: J = DRAWN as J): J => ({ draw: { model: 'claude-x', of: R.stampOf('draw', { clip: g.mirrored_url, board, game }) }, check: { pass: true, model: 'claude-x', ...about(g, 'check', board, game) }, doubt: '', leave: [], claims: R.claimTexts(g) });
   const at = (said: J = {}, over: J = {}) => row({ state: 'read' as never, board: MEASURED as J, game: DRAWN as J, rounds: 2, said: { ...before(), ...said }, ...over });
-  const read = (over: J = {}) => ({ ...READ, ...over, model: 'gpt-x' });
-  const look = (over: J = {}) => ({ ...LOOK, of: R.playHash(CLIP, DRAWN), ...over, model: 'gpt-x' });
+  const LOOKED = R.stampOf('look', { clip: CLIP, animation: DRAWN });
+  const read = (over: J = {}) => ({ ...READ, ...about(goal(), 'read'), ...over, model: 'gpt-x' });
+  const look = (over: J = {}) => ({ ...LOOK, of: LOOKED, ...over, model: 'gpt-x' });
   /** The word of the gate when both have answered. */
   const word = (over: J = {}, said: J = {}, answer: J = read(), seen: J = look()) => { const g = goal(over); return R.gated(at({ ...before(g), read: answer, look: seen, ...said }), g, [KNOWN]); };
 
@@ -103,7 +105,7 @@ describe('a goal that a second reader has read', () => {
   });
   it('tells the reader neither the goal nor the drawing, and the looker neither the goal nor what we think', () => {
     expect(R.goalInput(at(), goal())).toEqual({ board: 'b1', clip: CLIP, start: 2, goal: 4.5 });
-    expect(R.goalInput(at({}, { state: 'look' }), goal())).toEqual({ board: 'b1', clip: CLIP, animation: DRAWN, of: R.playHash(CLIP, DRAWN) });
+    expect(R.goalInput(at({}, { state: 'look' }), goal())).toEqual({ board: 'b1', clip: CLIP, animation: DRAWN, of: LOOKED });
   });
   it('is repaired three times at most, told where to look but not what the reader saw, and then waits with the reasons', () => {
     const wrong = read({ goal_s: 7.3 });
@@ -148,7 +150,7 @@ describe('a goal that a second reader has read', () => {
   it('wants a second look that is whole, of this very animation and clip, and by another make', () => {
     expect(word().ok).toBe(true);
     const ends = (seen: unknown) => word({}, { look: seen });
-    for (const seen of [undefined, null, {}, { ...LOOK, model: 'gpt-x' }, look({ of: R.playHash(CLIP, { ...DRAWN, pace: 1.7 }) }), look({ of: R.playHash(clipAt('tide'), DRAWN) })]) expect(ends(seen)).toMatchObject({ ok: false, need: 'look', reasons: ['Nobody has compared the finished animation with the clip a second time'] });
+    for (const seen of [undefined, null, {}, { ...LOOK, model: 'gpt-x' }, look({ of: R.stampOf('look', { clip: CLIP, animation: { ...DRAWN, pace: 1.7 } }) }), look({ of: R.stampOf('look', { clip: clipAt('tide'), animation: DRAWN }) })]) expect(ends(seen)).toMatchObject({ ok: false, need: 'look', reasons: ['Nobody has compared the finished animation with the clip a second time'] });
     for (const over of [{ seen: null }, { seen: 'true' }, { differences: null }, { differences: [{ what: 'The keeper is missing' }] }, { differences: [{ what: '', noticed: false }] }, { differences: {} }]) expect(ends(look(over)), JSON.stringify(over)).toMatchObject({ ok: false, reasons: [expect.stringContaining('cannot be read')] });
     expect(ends(look({ seen: false, problem: 'Only the crowd' })).reasons).toEqual(['The animation could not be compared with the clip a second time: Only the crowd']);
     for (const model of ['claude-y', '', undefined, 'someone-1']) expect(ends({ ...look(), model }), model).toMatchObject({ ok: false, reasons: [expect.stringContaining('not by another make')] });
@@ -167,11 +169,11 @@ describe('a goal that a second reader has read', () => {
   });
   it('is not let in when nobody knows whose model drew it or read it', () => {
     for (const draw of [{}, { model: '' }, { model: 'someone-1' }]) expect(word({}, { draw }).reasons).toContainEqual(expect.stringContaining('not known which AI'));
-    for (const model of [undefined, '', 'someone-1']) expect(word({}, {}, { ...READ, model })).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
+    for (const model of [undefined, '', 'someone-1']) expect(word({}, {}, { ...read(), model })).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
   });
   it('is not let in when another answer counts as right', () => {
     const options = (goal().options as J[]).map((o, i) => ({ ...o, is_correct: i === 1 }));
-    expect(word({ options }).reasons).toContainEqual(expect.stringContaining('“Second Moon”'));
+    expect(word({ options }).reasons).toContainEqual(expect.stringContaining('“Oro Crater — Dust United vs Tide Rovers, 2039”'));
   });
   it('waits at once when the reader could not follow anything', () => {
     const nothing = { followed: false, problem: 'Only the crowd', attack_on_screen: null, start: null, ball: [], men: {}, goal_s: null, finish: { side: null }, model: 'gpt-x' };
@@ -180,16 +182,41 @@ describe('a goal that a second reader has read', () => {
   it('is not let in by a reader of the same make, with another board in the game, or without the steps before', () => {
     expect(word({}, { draw: { model: 'gpt-y' } }).ok).toBe(false);
     const other = { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] };
-    expect(R.gated({ ...at({ read: read(), look: look({ of: R.playHash(CLIP, other) }) }), game: other as J }, goal(), [KNOWN]).reasons).toEqual(['The board of the game is not the one that was compared']);
+    expect(R.gated({ ...at({ ...before(goal(), MEASURED, other as J), read: read(), look: look({ of: R.stampOf('look', { clip: CLIP, animation: other }) }) }), game: other as J }, goal(), [KNOWN]).reasons).toEqual(['The board of the game is not the one that was compared']);
     expect(word({}, { doubt: 'No page was found' }).reasons).toEqual(['No page was found']);
     for (const said of [{ doubt: undefined }, { leave: undefined }, { leave: {} }, { leave: ['bonus'] }, { leave: [{ about: 'Bonus', why: '' }] }]) expect(word({}, said).reasons).toEqual(['It is not known whether a page bears the goal out']);
     for (const check of [undefined, {}, { pass: 'true' }, { pass: false }]) expect(word({}, { check }).reasons).toEqual(['It is not known that the drawing was compared with the clip']);
     for (const claims of [undefined, [], ['Another line']]) expect(word({}, { claims }).reasons).toEqual(['Its texts are not the ones that were checked']);
   });
   it('is not let in when players would see no clip, another one than the reader, or not the goal in it (review, finding 9)', () => {
-    const clipped = (over: J) => { const g = goal(over); return R.gated(at({ ...before(g), read: read(), look: look({ of: R.playHash(g.mirrored_url, DRAWN) }) }), g, [KNOWN]); };
+    const clipped = (over: J) => { const g = goal(over); return R.gated(at({ ...before(g), read: read(about(g, 'read')), look: look(about(g, 'look')) }), g, [KNOWN]); };
     expect(clipped({ video_url: clipAt('tide'), clip_start_s: 1, clip_end_s: 6 }).ok).toBe(true);
     for (const over of [{ mirrored_url: 'https://media.example.org/moon.mp4' }, { mirrored_url: null }, { mirrored_url: '' }, { mirrored_url: null, video_url: CLIP, clip_start_s: 1, clip_end_s: 6 }, { mirrored_url: clipAt('tide').replace('lfbwhxvwubzeqkztghok', 'moon') }, { clip_start_s: 3, clip_end_s: 9 }, { clip_start_s: 0, clip_end_s: 4 }]) expect(clipped(over).reasons, JSON.stringify(over)).toEqual(['Players would see no clip of ours, another one, or a part of it without the goal']);
+  });
+  it('goes by a proof only when it is about this drawing, these texts and this clip, whichever proof it is (review 6, finding 1)', () => {
+    const g = goal();
+    const good = { ...before(g), read: read(), look: look() };
+    const other = { ...MEASURED, players: MEASURED.players.map((p) => (p.id === 'd1' ? { ...p, at: [40, 88] } : p)) } as J;
+    const played = { ...DRAWN, players: other.players } as J;
+    const tide = goal({ mirrored_url: clipAt('tide') });
+    const says: Record<string, string> = { draw: 'not known which AI', check: 'not known that the drawing was compared', read: 'has not seen these seconds', look: 'Nobody has compared the finished animation' };
+    expect(R.gated(at(good), g, [KNOWN]).ok).toBe(true);
+    const stale: Array<[string, J, ReturnType<typeof goal>, J]> = [
+      ['draw', { ...good, draw: before(g, other, played).draw }, g, {}], ['draw', { ...good, draw: { model: 'claude-x' } }, g, {}], ['check', { ...good, check: before(g, other, played).check }, g, {}], ['check', { ...good, check: { pass: true, model: 'claude-x' } }, g, {}],
+      ['read', { ...good, read: read(about(tide, 'read')) }, g, {}], ['read', { ...good, read: read(about(g, 'read', { ...MEASURED, build_start_s: 1 })) }, g, {}], ['read', { ...good, read: read({ of: undefined }) }, g, {}],
+      ['look', { ...good, look: look(about(g, 'look', other, played)) }, g, {}], ['look', { ...good, look: look(about(tide, 'look')) }, g, {}],
+      // Another drawing in the row, with the word on the one before it.
+      ['draw', good, g, { board: other, game: played }], ['check', good, g, { board: other, game: played }],
+      // Other words, another clip.
+      ['check', { ...good, claims: R.claimTexts(goal({ fun_fact: all('His helmet broke.') })) }, goal({ fun_fact: all('His helmet broke.') }), {}], ['read', good, tide, {}], ['check', good, tide, {}],
+    ];
+    for (const [step, said, asked, over] of stale) { const w = R.gated({ ...at(said), ...over }, asked, [KNOWN]); expect(w.ok, step).toBe(false); expect(w.reasons.join(), step).toContain(says[step]); expect(w.need ?? null, step).toBe(step === 'look' && w.reasons.length === 1 ? 'look' : null); }
+  });
+  it('takes no answer for one about the goal as it is now when it changed in between', () => {
+    const asked = R.goalInput(at({}, { state: 'read' }), goal());
+    expect(R.goalMoved(at(), goal({ mirrored_url: clipAt('tide') }), read(), [KNOWN], asked)).toMatchObject({ state: 'read', lost: 0 });
+    expect(R.goalMoved(at(), goal(), read(), [KNOWN], asked)).toMatchObject({ state: 'look' });
+    expect(R.goalMoved(at({ read: read() }, { state: 'look' }), goal(), look({ of: 'another animation' }), [KNOWN])).toMatchObject({ state: 'look', lost: 1 });
   });
   it('always leaves the extra question out: nobody has read its words in every language', () => {
     expect(word()).toMatchObject({ ok: true, leave: [{ about: 'bonus' }] });

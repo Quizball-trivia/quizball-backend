@@ -3,7 +3,8 @@ import type { Goal } from '../../src/modules/harness/harness.goal-boards.rules.j
 // Invented football only.
 export const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'it', 'id', 'el', 'ar'];
 export const all = (text: string) => Object.fromEntries(LANGS.map((l) => [l, text]));
-const four = (right: string) => [right, 'Second Moon', 'Third Moon', 'Fourth Moon'].map((t, i) => ({ id: `o${i}`, text: all(t), is_correct: i === 0 }));
+export const WRONG = ['Oro Crater — Dust United vs Tide Rovers, 2039', 'Milo Vantor — Tide Rovers vs Dust United, 2040', 'Vexo Lunardi — Moon Town vs Crater City, 2038'] as const;
+const four = (right: string) => [right, ...WRONG].map((t, i) => ({ id: `o${i}`, text: all(t), is_correct: i === 0 }));
 
 export const clipAt = (name: string) => `https://lfbwhxvwubzeqkztghok.supabase.co/storage/v1/object/public/goal-clips/${name}.mp4`;
 export const CLIP = clipAt('moon');

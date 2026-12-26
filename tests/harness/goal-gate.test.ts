@@ -171,7 +171,7 @@ describe('the gate of a drawn goal', () => {
     const flag = (i: number) => (o: J[]) => o.forEach((x, k) => { x.is_correct = k === i; });
     const text = (i: number, line: string) => (o: J[]) => { o[i]!.text = all(line); };
     const says = (g: ReturnType<typeof goal>) => reasons(board(), read(), known(), g);
-    expect(says(answers(flag(2)))).toContain('counts as right is “Third Moon”; our football database says Vexo Lunardi scored it');
+    expect(says(answers(flag(2)))).toContain('counts as right is “Milo Vantor — Tide Rovers vs Dust United, 2040”; our football database says Vexo Lunardi scored it');
     expect(says(answers(flag(2)))).toContain('is the same goal');
     expect(says(answers((o) => { o[1]!.is_correct = true; }))).toContain('2 answers count as right');
     expect(says(answers(flag(9)))).toContain('0 answers count as right');

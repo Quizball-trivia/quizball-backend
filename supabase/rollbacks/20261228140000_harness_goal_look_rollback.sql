@@ -1,5 +1,14 @@
--- Undoes 20261228140000_harness_goal_look.sql (and its validation). Roll the server and the agents back first, and before
--- 20261228110000 is undone.
+-- Undoes 20261228140000_harness_goal_look.sql (and its validation), before 20261228110000 is undone.
+-- First switch goals.auto off in HQ, then roll the server and the agents back, then run this. The server before it has a
+-- gate that knows nothing of the look and of what the other steps were about, so nothing on its way may meet that gate:
+-- it is switched off here too, and all of it is set aside for a person ("hand"), also when somebody switches it on again.
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'goals.auto';
+UPDATE harness.goal_boards SET said = said || '{"hand": true, "set_aside": true}'::jsonb, updated_at = now()
+ WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand';
+COMMIT;
+
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '10min';

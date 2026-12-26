@@ -47,6 +47,8 @@ export const goalFactsSchema = z.object({
   team: z.array(z.tuple([shirt, z.string().min(1)])).max(40),
   /** Which of his goals in this match it is, how many he scored in it, and how many against this side in this year. */
   nth: z.number().int().min(1), of: z.number().int().min(1), all: z.number().int().min(1), source: z.string().min(1),
+  /** The names of the men and sides in the wrong answers, by what the English answer calls them. */
+  others: z.record(z.string(), named).optional(),
 }).refine((f) => ours(f) > 0, { message: 'a goal that is not in the score' })
   // The names are what the answers are held against, so the row has to be about the man and the sides they belong to.
   .refine((f) => isNamed(f.scorer, f.names.scorer, 'en') && isNamed(f.home, f.names.home, 'en') && isNamed(f.away, f.names.away, 'en') && !isNamed(f.home, f.names.away, 'en') && !isNamed(f.away, f.names.home, 'en'), { message: 'names of another man or side' })
@@ -201,7 +203,7 @@ export function answerFaults(goal: GoalSeen, facts: GoalFacts): string[] {
   if (!read.success) return ['The answers cannot be read'];
   const right = read.data.filter((o) => o.is_correct);
   if (right.length !== 1) return [`${right.length} answers count as right; it has to be one`];
-  const told = { ...facts.names, year: Number(facts.played.slice(0, 4)) };
+  const told = { ...facts.names, year: Number(facts.played.slice(0, 4)), others: facts.others };
   const { year } = told;
   const out: string[] = [];
   const title = z.object({ en: z.string() }).safeParse(goal.title);

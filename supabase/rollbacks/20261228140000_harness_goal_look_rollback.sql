@@ -1,16 +1,16 @@
 -- Undoes 20261228140000_harness_goal_look.sql (and 20261228140100 to 20261228140400), before 20261228110000 is undone.
--- First switch goals.auto off in HQ, then roll the server and the agents back, then run this. The server before it has a
--- gate that knows nothing of the look and of what the other steps were about, so nothing on its way may meet that gate:
--- it is switched off here too, and all of it is set aside for a person ("hand"), also when somebody switches it on again.
+-- First switch goals.auto and goals.on off in HQ, then roll the server and the agents back, then run this. The server before
+-- it does not notice another video at the address of a goal, does not show what was only noted beside a yes, and has a gate
+-- that knows nothing of the look. So it gets no drawing made before: every goal on its way or waiting for a person is drawn
+-- again, for a person ("hand"), once somebody switches goals.on on. A person's note on what to put right stays.
 BEGIN;
 SET LOCAL lock_timeout = '2s';
-UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'goals.auto';
-UPDATE harness.goal_boards SET said = said || jsonb_build_object('hand', true, 'set_aside', coalesce(decided_at::text, '')), updated_at = now()
- WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand';
--- The server before it knows a board only by the address its goal has, and there may be another video by now. So a drawing
--- that is still on its way keeps the address of its copy: that server then does not put it in the game (“another clip since
--- it was drawn”), and draws it again when a person sends it back. What came to an end gets the old address, or it would be
--- taken for a goal nobody has drawn.
+UPDATE harness.policies SET value = 'false'::jsonb WHERE key IN ('goals.auto', 'goals.on');
+UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'the goal is drawn again' FROM harness.goal_boards b WHERE j.id = b.job_id AND j.status = 'queued';
+UPDATE harness.goal_boards b SET state = 'draw', clip = coalesce(g.mirrored_url, b.clip), board = NULL, game = NULL, rounds = 0, lost = 0, reason = '', job_id = NULL, answer = NULL, updated_at = now(),
+       said = jsonb_strip_nulls(jsonb_build_object('hand', true, 'set_aside', CASE WHEN NOT b.said ? 'hand' THEN coalesce(b.decided_at::text, '') END, 'fixes', CASE WHEN b.state = 'draw' THEN b.said -> 'fixes' END))
+  FROM public.goal_choreographies g WHERE g.id = b.goal_id AND b.state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting');
+-- What came to an end gets the address of its goal back, or that server would take it for a goal nobody has drawn.
 UPDATE harness.goal_boards b SET clip = g.mirrored_url FROM public.goal_choreographies g
  WHERE g.id = b.goal_id AND b.state IN ('refused', 'no_clip', 'dropped', 'undone') AND b.said ->> 'from' = g.mirrored_url AND b.clip <> g.mirrored_url;
 COMMIT;
@@ -24,7 +24,6 @@ COMMIT;
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
-UPDATE harness.goal_boards SET state = 'waiting', job_id = NULL, answer = NULL, updated_at = now() WHERE state = 'look';
 ALTER TABLE harness.goal_boards DROP CONSTRAINT goal_boards_state_check;
 ALTER TABLE harness.goal_boards ADD CONSTRAINT goal_boards_state_check CHECK (state IN ('draw', 'check', 'facts', 'read', 'waiting', 'live', 'refused', 'no_clip', 'dropped', 'undone')) NOT VALID;
 -- The wider index does the same work for the states that are left. Before 20261228140400 the old one is still there.

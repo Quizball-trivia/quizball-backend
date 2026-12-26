@@ -683,8 +683,14 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         expect((await line(id)).state).toBe('waiting');
         await s().begin(async (tx) => { await tx`UPDATE harness.goal_boards SET clip = ${LOOSE} WHERE id = ${row}`; await expect(tx.savepoint((sp) => sp`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 2}', decided_by = 'Goal gate' WHERE id = ${row}`)).rejects.toThrow('goal gate'); throw new Error('back'); }).catch((e: Error) => { if (e.message !== 'back') throw e; });
         expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
-        // The word for this server does not stay for the next one.
-        await undo(row); await decide(row, { action: 'again', note: 'The other foot' }, 'Moon editor');
+        // The word for this server does not stay for the next one, also when that one takes the goal out and has it drawn again (sixth review, 1).
+        const next = async (state: string, by: string) => s()`UPDATE harness.goal_boards SET state = ${state}, decided_by = ${by}, updated_at = now() WHERE id = ${row}`;
+        expect((await line(id)).said).toMatchObject({ gate_version: 2 });
+        await next('undone', 'Moon editor'); await next('draw', 'Moon editor'); await next('waiting', 'Moon editor');
+        await expect(old('Moon editor')).rejects.toThrow('this server is older than the database');
+        // Here as well, and when somebody took it out some other way.
+        expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+        await undo(row);
         expect((await line(id)).said).not.toHaveProperty('gate_version');
       });
 
@@ -1029,26 +1035,35 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     });
 
     it('leaves nothing behind that an older server could let in when it is rolled back (review 6, finding 3)', async () => {
-      const [looking, waiting, inGame] = [await add(), await add(), await add()];
-      for (const id of [looking, waiting, inGame]) await knows(id);
-      await set('goals.auto_per_day', 1);
+      const [looking, waiting, inGame, asked] = [await add(), await add({ mirrored_url: LOOSE }), await add(), await add()];
+      for (const id of [looking, waiting, inGame, asked]) await knows(id);
+      await set('goals.auto_per_day', 0);
       await through(measured);
-      const lines = await s()<J[]>`SELECT id, state FROM harness.goal_boards ORDER BY state`;
-      expect(lines.map((r) => r.state)).toEqual(['live', 'waiting', 'waiting']);
-      await s()`UPDATE harness.goal_boards SET state = 'look' WHERE id = ${lines[1]!.id}`;
+      await decide((await line(inGame)).id, { action: 'publish' }, 'Moon editor');
+      await decide((await line(asked)).id, { action: 'again', note: 'The other foot' }, 'Moon editor');
+      await goalBoards.give();
+      await s()`UPDATE harness.goal_boards SET state = 'look' WHERE goal_id = ${looking}`;
+      // From before clips had a name of their own, with a word that server does not show.
+      await s()`UPDATE harness.goal_boards SET clip = ${LOOSE}, said = jsonb_set(said - 'from', '{check,notes}', '["Another man scores"]') WHERE goal_id = ${waiting}`;
       const file = (name: string) => readFileSync(new URL(`../../supabase/rollbacks/${name}_rollback.sql`, import.meta.url), 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
       await s().begin(async (tx) => {
         await tx.unsafe(file('20261228200000_harness_goal_limits'));
         await tx.unsafe(file('20261228140000_harness_goal_look'));
-        expect((await tx`SELECT value FROM harness.policies WHERE key = 'goals.auto'`)[0]!.value).toBe(false);
+        expect((await tx`SELECT value FROM harness.policies WHERE key IN ('goals.auto', 'goals.on')`).map((r) => r.value)).toEqual([false, false]);
         // What the gate of the older server takes up (its letIn).
         expect(await tx`SELECT 1 FROM harness.goal_boards WHERE state = 'waiting' AND NOT said ? 'hand'`).toHaveLength(0);
         // The word on a goal is kept as that server reads it.
         expect((await tx`SELECT pg_get_functiondef('harness.goal_done(uuid,uuid,uuid,jsonb)'::regprocedure) AS f`)[0]!.f).not.toContain('p_provider');
-        expect((await tx`SELECT state FROM harness.goal_boards ORDER BY state`).map((r) => r.state)).toEqual(['live', 'waiting', 'waiting']);
+        // No drawing made before is left to put in: each is drawn again from the video its goal has now (sixth review, 2 and 3).
+        const rows = new Map((await tx<J[]>`SELECT b.*, g.mirrored_url FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id`).map((r) => [r.goal_id, r]));
+        expect(rows.get(inGame)).toMatchObject({ state: 'live' });
+        for (const id of [looking, waiting, asked]) expect(rows.get(id)).toMatchObject({ state: 'draw', clip: rows.get(id)!.mirrored_url, board: null, game: null, job_id: null, rounds: 0 });
+        expect(rows.get(waiting)!.said).toEqual({ hand: true, set_aside: '' });
+        expect(rows.get(asked)!.said).toEqual({ hand: true, fixes: ['Moon editor looked at it next to the clip: The other foot'] });
+        expect(await tx`SELECT 1 FROM harness.jobs WHERE starts_with(kind, 'goal_') AND status = 'queued'`).toHaveLength(0);
         throw new Error('put it all back');
       }).catch((e: Error) => { if (e.message !== 'put it all back') throw e; });
-      expect((await s()<J[]>`SELECT state FROM harness.goal_boards ORDER BY state`).map((r) => r.state)).toEqual(['live', 'look', 'waiting']);
+      expect((await s()<J[]>`SELECT state FROM harness.goal_boards ORDER BY state`).map((r) => r.state)).toEqual(['draw', 'live', 'look', 'waiting']);
     });
 
     it('counts what was spent once, and neither forgets it nor the limits when it is rolled back and comes back (review 7, findings 5 and 6)', async () => {
@@ -1191,9 +1206,9 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         const hand = await tx<J[]>`SELECT goal_id, said ? 'hand' AS hand, said ? 'set_aside' AS aside FROM harness.goal_boards`;
         expect(hand.find((h) => h.goal_id === ours)).toMatchObject({ hand: false, aside: false });
         expect(hand.find((h) => h.goal_id === theirs)).toMatchObject({ hand: true, aside: false });
-        // The older server puts in what has the address of its goal, and there may be another video by now: only what is over gets it back (fifth review, 2).
+        // The older server goes by the address of the goal; it draws from there what is not over (sixth review, 2).
         const clips = await tx<J[]>`SELECT g.id, b.clip = g.mirrored_url AS same FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id`;
-        expect(new Map(clips.map((c) => [c.id, c.same]))).toEqual(new Map([[ours, true], [theirs, false], [loose, false], [over, true]]));
+        expect(new Map(clips.map((c) => [c.id, c.same]))).toEqual(new Map([[ours, true], [theirs, true], [loose, true], [over, true]]));
         throw new Error('put it all back');
       }).catch((e: Error) => { if (e.message !== 'put it all back') throw e; });
     });

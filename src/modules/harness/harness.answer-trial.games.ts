@@ -467,6 +467,7 @@ const passChain: TrialGame = {
       ask: `Name well-known footballers who played for a club ${from.name} also played for (not necessarily at the same time), or under a coach he also had.`,
       async judge(typed) {
         const said = await passChainTrial.judge(id, typed);
+        if (said.why === 'which_one') return { verdict: 'unclear', means: null, note: 'The game asks which of several footballers is meant.' };
         return plain(said.status === 'linked', said.name, said.status === 'noLink' ? 'The game knows him, but finds no shared club or coach.' : said.status === 'unknown' ? 'The game does not know this name.' : `Through ${said.via}.`);
       },
     };

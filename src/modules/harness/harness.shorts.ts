@@ -39,16 +39,25 @@ export const shortsUploadSchema = z.union([
 ]);
 export type ShortsUpload = z.infer<typeof shortsUploadSchema>;
 
+export const shortsLinkSchema = z.object({ short: id, version }).strict();
+export type ShortsLink = z.infer<typeof shortsLinkSchema>;
+
 /** What a person can ask for, by the last word of its address. The maker checks each again before it does it. */
 export const shortsAskBodies = {
   videos: z.object({ url: z.string().trim().min(1).max(300), note: z.string().trim().max(500).optional(), force: z.boolean().optional() }).strict(),
-  settings: z.object({ auto: z.boolean().optional(), perDay: z.number().int().min(1).max(10).optional() }).strict(),
+  settings: z.object({
+    auto: z.boolean().optional(), perDay: z.number().int().min(1).max(10).optional(),
+    posting: z.boolean().optional(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(6).optional(),
+  }).strict(),
   creators: z.object({ channel: z.string().trim().min(1).max(200), blocked: z.boolean() }).strict(),
   names: z.object({ names: z.record(id, z.string().trim().max(24)) }).strict(),
   comment: z.object({ version, text: z.string().trim().min(3).max(1000) }).strict(),
   'take-back': z.object({}).strict(),
   decide: z.object({ version, state: z.enum(['check', 'approved', 'unused']) }).strict(),
-  posted: z.object({ url: z.string().trim().max(300).regex(/^(https:\/\/[\w.-]+\/.*)?$/, 'The address must start with https://') }).strict(),
+  post: z.object({ version, networks: z.array(z.enum(['youtube', 'instagram', 'facebook'])).min(1).max(3), now: z.boolean().optional() }).strict(),
+  unpost: z.object({}).strict(),
+  /** Posted by a person. Without a network: one address for the Short, as the page did it before. */
+  posted: z.object({ network: z.enum(['youtube', 'instagram', 'facebook', 'tiktok']).optional(), url: z.string().trim().max(300).regex(/^(https:\/\/[\w.-]+\/.*)?$/, 'The address must start with https://') }).strict(),
 } as const;
 
 const fileOf = (f: ShortsUpload): string => ('short' in f ? `shorts/${f.short}/v${f.version}.mp4` : `faces/${f.video}/${f.person}.jpg`);
@@ -137,6 +146,11 @@ export const shortsService = {
   /** The maker: where to put one finished file. The same file may be sent again. */
   async uploadLink(f: ShortsUpload): Promise<{ url: string }> {
     return { url: await storage(`upload/sign/${SHORTS_BUCKET}/${fileOf(f)}`, {}, { 'x-upsert': 'true' }) };
+  },
+
+  /** The maker: where a network can fetch a finished Short it is asked to post. Runs out after an hour. */
+  async link(f: ShortsLink): Promise<{ url: string }> {
+    return { url: await storage(`sign/${SHORTS_BUCKET}/${fileOf(f)}`, { expiresIn: LINK_SECONDS }) };
   },
 
   /** A link to watch one version, or to save it under a good name. */

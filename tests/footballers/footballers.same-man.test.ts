@@ -107,6 +107,12 @@ describe('a footballer held twice in the games that read names', () => {
     expect(['star', 'same']).toContain(read([['star', 'same']]));
   });
 
+  it('his own surname wins over a better-known man only also called so, whichever record the board has', () => {
+    const rows = [P('star', 'Quill', 'Quill', 40, ['Josk de Quill', 'de Quill']), P('deno', 'Deno', 'Deno', 20), P('deno-2', 'Deno de Quill', 'de Quill', 38)].map(E);
+    const shared = buildDirectory('player', 'rel', withSharedNames(rows, [['deno', 'deno-2']], (row) => row.eid, (row) => [row.name, row.known]));
+    for (const listed of ['deno', 'deno-2']) expect(dart(board(shared, ['star', listed], ['star', 'deno', 'deno-2']), 'de Quill'), listed).toMatchObject({ verdict: 'score', eid: listed });
+  });
+
   it('Pass Chain knows him by the record it has', () => {
     const names = (groups: string[][]) => footballerNamesOf(buildUniverse('rel', sharedNames(PLAYERS, groups)));
     const row = { id: 'voro', normalized_aliases: ['voro tamsel'] };

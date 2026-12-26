@@ -717,7 +717,7 @@ export function ownNameFirst(directory: Directory, text: string, released: strin
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   if (reads(released)) return released;
   const first = names(released).some((words) => words.length > 1 && normalizeLatin(words[0]) === key);
-  return directory.namesakes(text).find((eid) => eid !== released && open(eid) && fame(eid) >= MISSPELT_MIN_FAME
+  return directory.namesakes(text).map((eid) => recordThat(directory, eid, open)).find((eid) => eid !== released && open(eid) && fame(eid) >= MISSPELT_MIN_FAME
     && (first ? surname(eid) && fame(eid) >= fame(released) * DOMINANT_RATIO : owns(eid))) ?? released;
 }
 

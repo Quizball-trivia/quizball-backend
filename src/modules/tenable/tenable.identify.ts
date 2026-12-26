@@ -934,7 +934,19 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   if (own.kind === 'repeat') return own;
   const eid = readOnBoard(directory, list, () => slots, text);
   const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
-  return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: slots[slot] } : own;
+  if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
+  return own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) ?? own : own;
+}
+
+/**
+ * The slot this very name found already. A footballer with two records is as well known as the better-known one, so a
+ * name may mean him now that found his namesake when a saved game was played: saying it again costs nothing.
+ */
+function foundByName(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, eid: string): Verdict | null {
+  if (directory.entity(eid)?.records === undefined || isTypoReading(directory, text)) return null;
+  const slots = eidsOf(list);
+  const slot = sharedReadings(directory, text).map((other) => slots.indexOf(slotReader(directory, list, found)(other))).find((i) => found.has(i));
+  return slot === undefined ? null : { kind: 'repeat', slot, eid: slots[slot]! };
 }
 
 const eidsOf = (list: readonly ListedSlot[]): string[] => list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
@@ -955,9 +967,9 @@ function slotReader(directory: Directory, list: readonly ListedSlot[], found: Re
 }
 
 /** Nobody is left to name: every slot is found, or is a second record of a man who is. */
-export function allNamed(directory: Directory, slots: readonly string[], found: ReadonlySet<number>): boolean {
-  const named = everyRecord(slots.filter((_, i) => found.has(i)), directory.entity);
-  return slots.every((eid) => named.has(eid));
+export function allNamed(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>): boolean {
+  const named = everyRecord(list.flatMap((slot, i) => (!found.has(i) ? [] : typeof slot === 'string' ? [slot] : [slot.eid, ...(slot.also ?? [])])), directory.entity);
+  return eidsOf(list).every((eid) => named.has(eid));
 }
 
 function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {

@@ -19,6 +19,8 @@ export interface PassChainStep<Row> {
   used?: (row: Row) => boolean;
   /** Orders namesakes that all link: the highest is taken. */
   weight?: (row: Row) => number;
+  /** Every record of the footballer with this id: the pool's own map, the same on every server. */
+  records?: (id: string) => readonly string[];
 }
 
 // Stored keys predate the folding of ø, ł, ı …: folded once per row, so both sides compare the same way.
@@ -127,7 +129,7 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   // outsider may mean the outsider.
   const own = names?.holders(text) ?? [];
   const holders = names && own.length === 0 ? holdersOfText(names, text) : own;
-  const recordsOf = (id: string): readonly string[] => names?.player?.(id)?.records ?? [id];
+  const recordsOf = step.records ?? ((id: string): readonly string[] => names?.player?.(id)?.records ?? [id]);
   const ids = new Set(holders.flatMap(recordsOf));
   const inPool = new Set(players.filter((p) => ids.has(p.id)).map((p) => p.id));
   const onlyPool = holders.every((id) => recordsOf(id).some((record) => inPool.has(record)));

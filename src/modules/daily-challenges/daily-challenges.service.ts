@@ -889,6 +889,7 @@ interface PassChainUniverse {
   byTm: Map<number, PassChainPlayerRow>;
   /** Two ids are one footballer: he may be held twice. */
   oneMan: (a: string, b: string) => boolean;
+  records: (id: string) => readonly string[];
 }
 let passChainUniverseCache: PassChainUniverse | null = null;
 
@@ -937,6 +938,7 @@ async function loadPassChainUniverse(): Promise<PassChainUniverse> {
     players,
     byId: new Map(players.map((p) => [p.id, p])),
     byTm: new Map(players.map((p) => [p.tm_id, p])),
+    records: (id) => twice.get(id) ?? [id],
     oneMan: (a, b) => a === b || (twice.get(a)?.includes(b) ?? false),
   };
   return passChainUniverseCache;
@@ -954,11 +956,12 @@ function passChainLinks(row: PassChainPlayerRow): PassChainClub[] {
 const linkCount = (row: PassChainPlayerRow): number => (Array.isArray(row.clubs) ? row.clubs.length : 0) + (Array.isArray(row.managers) ? row.managers.length : 0);
 
 /** How a name is read at this point of the chain; of namesakes that all fit, the one with the most ways onward. */
-const passChainStep = ({ oneMan }: PassChainUniverse, from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
+const passChainStep = ({ oneMan, records }: PassChainUniverse, from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
   links: (row) => !oneMan(row.id, from.id) && sharedClub(from, row) !== null,
   reaches: (row) => oneMan(row.id, target.id) || sharedClub(row, target) !== null,
   used: (row) => chain.some((id) => oneMan(id, row.id)),
   weight: linkCount,
+  records,
 });
 
 /** A footballer who already stands in the puzzle under his other id is that one: the target, or a link that is used. */

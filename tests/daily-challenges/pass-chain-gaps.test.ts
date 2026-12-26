@@ -8,6 +8,7 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ 
 const map = vi.hoisted(() => ({ records: [] as string[][], fail: false }));
 vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async () => { if (map.fail) throw new Error('db down'); return map.records; } }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
+const { installFootballerNames } = await import('../../src/modules/footballers/footballers.names.js');
 const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 
 // Invented footballers and clubs.
@@ -50,7 +51,7 @@ describe('a footballer the pool holds twice', () => {
   const { players } = rows;
   // The universe is held for ten minutes: each case starts after that.
   let now = Date.now();
-  beforeEach(() => { vi.useFakeTimers({ now: (now += 11 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; map.fail = false; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x'])]; });
+  beforeEach(() => { vi.useFakeTimers({ now: (now += 11 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; map.fail = false; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['y'])]; });
   afterEach(() => { vi.useRealTimers(); rows.players = players; });
 
   it('is never linked to himself, also before the shared names have loaded', async () => {
@@ -59,6 +60,16 @@ describe('a footballer the pool holds twice', () => {
     map.records = [];
     vi.setSystemTime(now += 11 * 60_000);
     expect(await judge('Aro Bentil')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
+  });
+
+  it('is read under both ids by a name only the release gives one of them, whichever release a server holds', async () => {
+    installFootballerNames({ holders: (text: string) => (text === 'Dorn Varel' ? ['b2'] : []), player: () => undefined } as unknown as Parameters<typeof installFootballerNames>[0]);
+    try {
+      // Only 'b' shares a club with this end of the chain.
+      expect(await judge('Dorn Varel', 'e')).toMatchObject({ status: 'linked', player: { id: 'b' } });
+    } finally {
+      installFootballerNames(null);
+    }
   });
 
   it('is the target under either id', async () => {

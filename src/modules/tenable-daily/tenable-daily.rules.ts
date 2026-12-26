@@ -66,17 +66,17 @@ export function say(s: RunState, list: TenableList, directory: Directory, text: 
   const k = s.k + 1;
   const trimmed = text.trim().slice(0, 60);
   // Only second records of men already found are left (a run saved before they were one man): nothing more can be named.
-  if (allNamed(directory, eids, found)) {
+  if (allNamed(directory, list.slots, found)) {
     return { ...s, k, done: true, end: 'complete', last: { kind: verdict.kind === 'wrong' ? 'unknown' : verdict.kind, text: trimmed, eid: verdict.kind === 'repeat' ? verdict.eid : null } };
   }
   if (verdict.kind === 'right') {
     const f = [...s.f, verdict.eid];
-    const complete = allNamed(directory, eids, new Set([...found, verdict.slot]));
+    const complete = allNamed(directory, list.slots, new Set([...found, verdict.slot]));
     return { ...s, f, k, done: complete, end: complete ? 'complete' : null, last: { kind: 'right', text: trimmed, eid: verdict.eid } };
   }
   if (verdict.kind === 'wrong') {
     // The same wrong entity twice costs nothing: the player already paid for it, whichever of his records the run kept.
-    if (everyRecord(s.w, directory.entity).has(verdict.eid) || paidByName(s, directory, text, verdict.eid)) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
+    if (everyRecord(s.w, directory.entity).has(verdict.eid) || (!pick && paidByName(s, directory, text, verdict.eid))) return { ...s, k, last: { kind: 'repeatWrong', text: trimmed, eid: verdict.eid } };
     const l = s.l - 1;
     return { ...s, w: [...s.w, verdict.eid], l, k, done: l <= 0, end: l <= 0 ? 'lives' : null, last: { kind: 'wrong', text: trimmed, eid: verdict.eid } };
   }

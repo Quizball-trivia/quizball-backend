@@ -258,12 +258,12 @@ export function applyCommand(s: TenableState, content: TenableContent, seat: num
     slot: verdict.kind === 'right' || verdict.kind === 'repeat' ? verdict.slot : null,
   };
   // Only second records of men already named are left (a match from before they were one man): the list is over.
-  if (verdict.kind !== 'right' && allNamed(directory, list.slots.map((slot) => slot.eid), taken)) return { state: endList({ ...s, last: feedback }, 'complete', now) };
+  if (verdict.kind !== 'right' && allNamed(directory, list.slots, taken)) return { state: endList({ ...s, last: feedback }, 'complete', now) };
   // Free: the turn and its deadline stay; only the attempt moves on.
   if (verdict.kind === 'repeat' || verdict.kind === 'ambiguous' || verdict.kind === 'unknown') return { state: { ...s, attempts: s.attempts + 1, last: feedback } };
   if (verdict.kind === 'right') {
     const claimed = s.claimed.map((by, i) => (i === verdict.slot ? seat : by));
-    const next = afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now, allNamed(directory, list.slots.map((slot) => slot.eid), new Set([...taken, verdict.slot])));
+    const next = afterMove({ ...s, ...countTurn(s, seat, true), claimed, found: s.found.map((n, i) => (i === seat ? n + 1 : n)), last: feedback }, seat, now, allNamed(directory, list.slots, new Set([...taken, verdict.slot])));
     // Only a right answer completes a list; every slot taken by this seat is a Perfect Ten.
     const perfect = s.perfectLists && claimed.every((by) => by === seat);
     return { state: perfect ? { ...next, perfectLists: [...s.perfectLists!, { seat, list: list.id }] } : next };

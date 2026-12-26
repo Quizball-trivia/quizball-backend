@@ -163,6 +163,29 @@ describe('a footballer held twice in the games that read names', () => {
     const joinedNow = of([['bruno', 'marko']]);
     expect(top10.say(paid, LIST('kai'), joinedNow, 'Marko Silvan', null)).toMatchObject({ w: ['name'], l: 2, last: { kind: 'repeatWrong' } });
     expect(top10.say(paid, LIST('kai'), joinedNow, 'Brun Vasko', null)).toMatchObject({ l: 1 });
+    // Chosen from the suggestions he is himself, whoever the name cost a life for.
+    expect(top10.say(paid, LIST('kai'), joinedNow, 'Marko Silvan', 'marko')).toMatchObject({ l: 1, last: { kind: 'wrong' } });
+  });
+
+  it('a name that found his namesake costs nothing when it is said again now that it means him', () => {
+    const rows = [P('bruno', 'Brun Vasko', 'Vasko', 90), P('marko', 'Marko Silvan', 'Silvan', 5), P('name', 'Marko Silvan', 'Silvan', 40), P('kai', 'Kai Morrow', 'Morrow', 40)].map(E);
+    const joinedNow = buildDirectory('player', 'rel', withSharedNames(rows, [['bruno', 'marko']], (row) => row.eid, (row) => [row.name, row.known]));
+    const list = LIST('kai', 'name');
+    const saved = { ...top10.newState(), f: ['name'], k: 1 };
+    expect(top10.say(saved, list, joinedNow, 'Marko Silvan', null)).toMatchObject({ l: 3, w: [], last: { kind: 'repeat', eid: 'name' } });
+    expect(top10.say(saved, list, joinedNow, 'Marko Silvan', 'marko')).toMatchObject({ l: 2 });
+    expect(top10.say(saved, list, joinedNow, 'Brun Vasko', null)).toMatchObject({ l: 2 });
+    const content = { pack: { lists: [list, list, list], seed: 0 }, directories: [joinedNow, joinedNow, joinedNow] } as unknown as Parameters<typeof startMatch>[1];
+    const s = { ...tick(startMatch(2, content, 0), INTRO_MS), claimed: [null, 0] };
+    expect(applyCommand(s, content, s.turn, { type: 'answer', epoch: s.epoch, attempt: s.attempts, text: 'Marko Silvan' }, INTRO_MS + 1).state).toMatchObject({ phase: 'turn', turn: s.turn, lives: s.lives, last: { kind: 'repeat' } });
+  });
+
+  it('a line that also stands for his other record leaves nobody to name on his own line', () => {
+    const slots = [{ eid: 'kai', also: ['twin'] }, { eid: 'voro' }];
+    expect(judge(after, slots, new Set([0]), 'Voro Tamsel')).toMatchObject({ kind: 'repeat', slot: 0 });
+    expect(allNamed(after, slots, new Set([0]))).toBe(true);
+    expect(allNamed(before, slots, new Set([0]))).toBe(false);
+    expect(allNamed(after, slots, new Set([1]))).toBe(false);
   });
 
   it('a Top 10 run saved with both his records keeps both points', () => {

@@ -10,8 +10,8 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
   questions: {
     Plan: 'Finds the categories that are short of questions and names the stories and people to ask about.',
     Write: 'Writes up to ten questions in English for one category and difficulty. Every fact needs web pages that prove it.',
-    'Check facts': 'Looks up every fact again by itself. Code then opens the page and searches for the exact sentence.',
     'Judge quality': 'Decides whether a fan would enjoy it, and whether it is already in the game. Weak ones go back to be fixed, or are thrown out.',
+    'Check facts': 'Looks up every fact again by itself. Code then opens the page and searches for the exact sentence.',
     Translate: 'Puts the question and its four options into the other 11 languages.',
     'Check languages': 'Reads every language against the English and sends back only the ones with a fault.',
   },

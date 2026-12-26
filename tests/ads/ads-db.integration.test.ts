@@ -26,7 +26,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:\d+\/quizball_ads_test_[a-z0-9_]
 const { adsAccounts } = await import('../../src/modules/ads/ads.accounts.js');
 const { adsAdmin } = await import('../../src/modules/ads/ads.admin.js');
 const { adsBilling } = await import('../../src/modules/ads/ads.billing.js');
-const { adsCampaigns } = await import('../../src/modules/ads/ads.campaigns.js');
+const { adsCampaigns, reportCsv } = await import('../../src/modules/ads/ads.campaigns.js');
 const { adsCatalogue } = await import('../../src/modules/ads/ads.catalogue.js');
 const { adsServe, clearServeCache, CAPS, MAX_EVENTS_IN_FLIGHT } = await import('../../src/modules/ads/ads.serve.js');
 const { addressHash, readServeToken, signServeToken, SERVE_TOKEN_TTL_MS } = await import('../../src/modules/ads/ads.config.js');
@@ -34,8 +34,10 @@ const { runAdsSettlement } = await import('../../src/modules/ads/ads.settlement.
 const { clearRateCardCache, refreshInventory } = await import('../../src/modules/ads/ads.rate-card.js');
 const { balanceOf, RETURNED_CREDIT_GRACE_DAYS } = await import('../../src/modules/ads/ads.money.js');
 const { addDays, adsToday, upcomingWeeks } = await import('../../src/modules/ads/ads.weeks.js');
+const { cellSpendCents } = await import('../../src/modules/ads/ads.pricing.js');
 
 const MIGRATION = join(__dirname, '../../supabase/migrations/20261227100000_ads_manager.sql');
+const CPM_MIGRATION = join(__dirname, '../../supabase/migrations/20261228100000_ads_cpm.sql');
 const FIXTURE = `
   DROP SCHEMA IF EXISTS ads CASCADE;
   DROP TABLE IF EXISTS public.users CASCADE;
@@ -48,13 +50,19 @@ const FIXTURE = `
 `;
 
 const TODAY = adsToday();
-const WEEKS = upcomingWeeks(TODAY);
-/** A week that is always open for orders (at least a week away). */
-const W1 = WEEKS[2];
-const W2 = WEEKS[3];
-const during = (week: string, offset = 1) => new Date(`${addDays(week, offset)}T12:00:00Z`);
+/** A fortnight that starts a week from today: always far enough ahead to be sent. */
+const START = addDays(TODAY, 7);
+const END = addDays(START, 13);
+const at = (day: string, offset = 0, hour = 12) => new Date(`${addDays(day, offset)}T${String(hour).padStart(2, '0')}:00:00Z`);
+/** The second day of the flight, at noon. */
+const NOW = at(START, 1);
+/** Sellable viewable impressions of the boards over the fortnight, from the built-in inventory. */
+const openBoards = (visitors: number) => Math.floor(((66756 * (visitors / 53168) * 14) / 7) * 0.93 * 0.85);
+const OPEN_TR = openBoards(8030);
+const OPEN_GE = openBoards(2328);
 
 let staffId = '';
+const legacy = { cells: [] as unknown[], spent: [] as unknown[] };
 async function user(email = `${randomUUID()}@example.com`): Promise<{ id: string; email: string }> {
   const [row] = await db.sql<Array<{ id: string }>>`INSERT INTO public.users (email, nickname) VALUES (${email}, 'n') RETURNING id`;
   return { id: row.id, email };
@@ -79,17 +87,38 @@ async function addCash(owner: { id: string; email: string }, advertiserId: strin
   }
 }
 
-async function draft(a: { id: string; owner: { id: string } }, over: { lines?: Array<{ placementId: string; slots: number }>; markets?: string[]; weeks?: string[] } = {}) {
+/** A draft: by default $240 on the stadium boards in Türkiye for the fortnight (10,000 impressions at a $24 CPM). */
+async function draft(a: { id: string; owner: { id: string } }, over: { lines?: string[]; markets?: string[]; startsOn?: string; endsOn?: string; budgetCents?: number } = {}) {
   const creative = await adsAccounts.createCreative(a.owner.id, a.id, { name: 'Name', spec: { text: 'ACME', line: 'Since 1900', bg: '#000000', fg: '#FFFFFF' } });
   const made = await adsCampaigns.create(a.owner.id, a.id, {
-    name: 'Spring', goal: 'seen', lines: over.lines ?? [{ placementId: 'boards', slots: 1 }], markets: over.markets ?? ['tr'],
-    weeks: over.weeks ?? [W1], creativeId: creative.id, card: { headline: 'Hello', line: '', code: '', url: '' },
+    name: 'Spring', goal: 'seen', lines: (over.lines ?? ['boards']).map((placementId) => ({ placementId })), markets: over.markets ?? ['tr'],
+    startsOn: over.startsOn ?? START, endsOn: over.endsOn ?? END, budgetCents: over.budgetCents ?? 24000,
+    creativeId: creative.id, card: { headline: 'Hello', line: '', code: '', url: '' },
   });
   return made.campaign;
 }
 
+/** Sent, approved and started. */
+async function live(a: { id: string; owner: { id: string } }, over: Parameters<typeof draft>[1] = {}) {
+  const c = await draft(a, over);
+  await adsCampaigns.submit(a.owner.id, c.id);
+  await adsCampaigns.approve(staffId, c.id);
+  await runAdsSettlement(at(START));
+  return c;
+}
+
+/** Count viewable impressions for one cell, as the game's reports would. */
+async function deliver(campaignId: string, placement: string, market: string, impressions: number, day = START) {
+  await db.sql`
+    INSERT INTO ads.delivery (campaign_id, line_id, placement_id, market, day, game, device, impressions)
+    SELECT ${campaignId}, l.id, ${placement}, ${market}, ${day}::date, 'kickoff', 'phone', ${impressions}
+      FROM ads.campaign_lines l WHERE l.campaign_id = ${campaignId} AND l.placement_id = ${placement}
+    ON CONFLICT (line_id, market, day, game, device) DO UPDATE SET impressions = ads.delivery.impressions + EXCLUDED.impressions`;
+}
+
 const ledgerOf = (advertiserId: string) => db.sql<Array<{ kind: string; cash_cents: number; credit_cents: number; campaign_id: string | null }>>`
   SELECT kind, cash_cents, credit_cents, campaign_id FROM ads.ledger WHERE advertiser_id = ${advertiserId} ORDER BY created_at, id`;
+const releasesOf = async (advertiserId: string) => (await ledgerOf(advertiserId)).filter((l) => l.kind === 'release');
 const code = (promise: Promise<unknown>) => promise.then(() => 'ok', (e: { code?: string; statusCode?: number }) => `${e.statusCode}:${e.code}`);
 
 describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
@@ -99,87 +128,151 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
     await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATION, 'utf8')));
     // Safe to run again.
     await db.sql.begin((tx) => tx.unsafe(readFileSync(MIGRATION, 'utf8')));
+    // Orders sent under the weekly model, as the staging database has them when the CPM migration arrives.
+    const [old] = await db.sql<Array<{ id: string }>>`INSERT INTO ads.advertisers (name, industry, status) VALUES ('Weekly Co', 'retail', 'active') RETURNING id`;
+    const weekly = async (status: string, settled: boolean) => {
+      const [c] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO ads.campaigns (advertiser_id, name, status, markets, weeks, starts_on, ends_on, price_cents, cash_cents, settled_at)
+        VALUES (${old.id}, 'Weekly', ${status}, '{tr,ge}', '{2026-12-28,2027-01-04}', '2026-12-28', '2027-01-10', 62000, 62000, ${settled ? new Date() : null}) RETURNING id`;
+      const [l] = await db.sql<Array<{ id: string }>>`INSERT INTO ads.campaign_lines (campaign_id, placement_id, slots) VALUES (${c.id}, 'boards', 2) RETURNING id`;
+      await db.sql`
+        INSERT INTO ads.bookings (campaign_id, line_id, placement_id, market, week_start, units, price_cents)
+        SELECT ${c.id}, ${l.id}, 'boards', m.market, w.week::date, 2, m.price
+          FROM (VALUES ('tr', 24000), ('ge', 7000)) m(market, price), (VALUES ('2026-12-28'), ('2027-01-04')) w(week)`;
+      return c.id;
+    };
+    const [finished, scheduled] = [await weekly('done', true), await weekly('scheduled', false)];
+    await db.sql.begin((tx) => tx.unsafe(readFileSync(CPM_MIGRATION, 'utf8')));
+    await db.sql.begin((tx) => tx.unsafe(readFileSync(CPM_MIGRATION, 'utf8')));
+    legacy.cells = await db.sql`
+      SELECT market, week_start, units::int AS units, price_cents, cpm_cents, planned_impressions FROM ads.bookings WHERE campaign_id = ${scheduled} ORDER BY market`;
+    legacy.spent = await db.sql`SELECT status, spent_cents FROM ads.campaigns WHERE id IN (${finished}, ${scheduled}) ORDER BY status`;
     staffId = (await user('staff@example.com')).id;
   });
   afterAll(async () => { await db.sql?.end(); });
   beforeEach(async () => {
-    // Bookings of earlier cases must not fill the weeks of the next one.
+    // Cells of earlier cases must not take the impressions of the next one.
     await db.sql`DELETE FROM ads.campaigns`;
     clearRateCardCache();
     clearServeCache();
     for (const fn of Object.values(mail)) fn.mockClear();
   });
 
-  describe('the migration', () => {
-    it('seeds the rate card once, however often it runs', async () => {
-      const [n] = await db.sql`SELECT (SELECT count(*) FROM ads.markets)::int AS markets, (SELECT count(*) FROM ads.placements)::int AS placements, (SELECT count(*) FROM ads.settings)::int AS settings`;
-      expect(n).toEqual({ markets: 10, placements: 6, settings: 7 });
+  describe('the migrations', () => {
+    it('seed the rate card once, however often they run, with the CPM settings', async () => {
+      const [n] = await db.sql`SELECT (SELECT count(*) FROM ads.markets)::int AS markets, (SELECT count(*) FROM ads.placements)::int AS placements`;
+      expect(n).toEqual({ markets: 10, placements: 6 });
       const tiers = await db.sql<Array<{ tier: number; codes: string }>>`SELECT tier::int AS tier, string_agg(code, ' ' ORDER BY code) AS codes FROM ads.markets GROUP BY tier ORDER BY tier`;
       expect(tiers.map((t) => t.codes)).toEqual(['de es gb us', 'ge tr', 'ar br in row']);
-      const [boards] = await db.sql`SELECT capacity::int AS capacity, rates, coverage::float8 AS coverage, freq::float8 AS freq FROM ads.placements WHERE id = 'boards'`;
-      expect(boards).toEqual({ capacity: 8, rates: [3200, 2400, 1400], coverage: 1, freq: 2.9 });
+      const [boards] = await db.sql`SELECT rates, coverage::float8 AS coverage, freq::float8 AS freq FROM ads.placements WHERE id = 'boards'`;
+      expect(boards).toEqual({ rates: [3200, 2400, 1400], coverage: 1, freq: 2.9 });
+      const settings = await db.sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM ads.settings ORDER BY key`;
+      expect(Object.fromEntries(settings.map((r) => [r.key, r.value]))).toEqual({
+        blockedIndustries: ['betting', 'alcohol', 'crypto'],
+        credits: { pilotDefaultCents: 10000, matchCapCents: 25000, validDays: 30 },
+        estimate: { low: 0.8, high: 1.15, inViewRate: 0.93 },
+        inventory: null,
+        loop: { slots: 8, seconds: 6, sponsorSlots: 6 },
+        pacing: { headroom: 1.15, sellableShare: 0.85, minChance: 0.02 },
+        pricing: { minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 },
+      });
     });
 
-    it('is server-only: RLS on every table and nothing granted to anon or authenticated', async () => {
+    it('keep settings staff have changed when the CPM migration runs again', async () => {
+      await db.sql`UPDATE ads.settings SET value = jsonb_set(value, '{minBudgetCents}', '7500') WHERE key = 'pricing'`;
+      await db.sql`UPDATE ads.settings SET value = jsonb_set(value, '{sponsorSlots}', '4') WHERE key = 'loop'`;
+      await db.sql.begin((tx) => tx.unsafe(readFileSync(CPM_MIGRATION, 'utf8')));
+      const rows = await db.sql<Array<{ key: string; value: Record<string, number> }>>`SELECT key, value FROM ads.settings WHERE key IN ('pricing', 'loop', 'shares') ORDER BY key`;
+      expect(rows.map((r) => [r.key, r.value.minBudgetCents ?? r.value.sponsorSlots])).toEqual([['loop', 4], ['pricing', 7500]]);
+      await db.sql`UPDATE ads.settings SET value = jsonb_set(value, '{minBudgetCents}', '5000') WHERE key = 'pricing'`;
+      await db.sql`UPDATE ads.settings SET value = jsonb_set(value, '{sponsorSlots}', '6') WHERE key = 'loop'`;
+    });
+
+    it('fold weekly orders into one cell per placement and market, with no CPM, and mark finished ones as charged', () => {
+      expect(legacy.cells).toEqual([
+        { market: 'ge', week_start: null, units: 1, price_cents: 14000, cpm_cents: 0, planned_impressions: 0 },
+        { market: 'tr', week_start: null, units: 1, price_cents: 48000, cpm_cents: 0, planned_impressions: 0 },
+      ]);
+      expect(legacy.spent).toEqual([{ status: 'done', spent_cents: 62000 }, { status: 'scheduled', spent_cents: 0 }]);
+      // Such a cell is never charged, so the whole hold of an old order goes back when it ends.
+      expect(cellSpendCents(48000, 0, 1_000_000)).toBe(0);
+    });
+
+    it('are server-only: RLS on every table and nothing granted to anon or authenticated', async () => {
       const tables = await db.sql<Array<{ relname: string; relrowsecurity: boolean }>>`
         SELECT c.relname, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'ads' AND c.relkind = 'r'`;
       expect(tables).toHaveLength(18);
       expect(tables.filter((t) => !t.relrowsecurity)).toEqual([]);
       const [g] = await db.sql`
         SELECT has_schema_privilege('anon', 'ads', 'USAGE') AS a, has_schema_privilege('authenticated', 'ads', 'USAGE') AS b,
-               has_table_privilege('anon', 'ads.ledger', 'SELECT') AS c, has_table_privilege('authenticated', 'ads.campaigns', 'INSERT') AS d`;
-      expect(g).toEqual({ a: false, b: false, c: false, d: false });
+               has_table_privilege('anon', 'ads.ledger', 'SELECT') AS c, has_table_privilege('authenticated', 'ads.campaigns', 'INSERT') AS d,
+               has_table_privilege('authenticated', 'ads.bookings', 'SELECT') AS e`;
+      expect(g).toEqual({ a: false, b: false, c: false, d: false, e: false });
+      const indexes = await db.sql<Array<{ indexname: string }>>`SELECT indexname FROM pg_indexes WHERE schemaname = 'ads' AND tablename = 'bookings' ORDER BY 1`;
+      expect(indexes.map((i) => i.indexname)).toEqual(expect.arrayContaining(['ads_bookings_cell_idx', 'ads_bookings_cell_uidx', 'ads_bookings_campaign_idx']));
+      expect(indexes.map((i) => i.indexname)).not.toEqual(expect.arrayContaining(['ads_bookings_slot_idx']));
     });
 
-    it('prices the seeded card like the prototype, straight from the database', async () => {
+    it('publish the seeded prices per 1,000 viewable impressions, straight from the database', async () => {
       const catalogue = await adsCatalogue.get();
       const boards = catalogue.placements.find((p) => p.id === 'boards')!;
-      expect(boards.unitPrices).toEqual({ tr: 24000, br: 10000, gb: 16000, es: 11500, ar: 5000, us: 11000, in: 5500, ge: 7000, de: 6000, row: 35500 });
-      expect(catalogue.placements.find((p) => p.id === 'queue')!.unitPrices.gb).toBe(5500);
+      expect(boards.cpmCents).toEqual({ tr: 2400, br: 1400, gb: 3200, es: 3200, ar: 1400, us: 3200, in: 1400, ge: 2400, de: 3200, row: 1400 });
+      expect(catalogue.placements.find((p) => p.id === 'queue')!.cpmCents.gb).toBe(1400);
+      expect(boards.weeklyImpressions.tr).toBe(Math.round(66756 * (8030 / 53168)));
+      expect(catalogue.pricing).toEqual({ minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 });
+      expect(catalogue).not.toHaveProperty('shares');
       expect(catalogue.traffic).toMatchObject({ visitors7: 53168, visitors30: 143578, perDay: 9634, viewsPerDay: 115014 });
       expect(catalogue.markets.find((m) => m.code === 'row')!.weekVisitors).toBe(20068);
     });
   });
 
   describe('orders and money', () => {
-    it('holds credit first, then cash, books the weeks, and gives it all back on a rejection', async () => {
+    it('holds the whole budget, credit first then cash, writes one cell per placement and market, and gives it all back on a rejection', async () => {
       const a = await advertiser({ cashCents: 100000 });
       // $1,000 cash + $100 pilot credit + $250 matched first top-up.
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
-      const c = await draft(a, { lines: [{ placementId: 'boards', slots: 2 }], markets: ['tr'], weeks: [W1, W2] });
+      const c = await draft(a, { lines: ['boards', 'queue'], markets: ['tr', 'ge'], budgetCents: 60001 });
+      expect(c).toMatchObject({ status: 'draft', budgetCents: 60001, spentCents: 0, startsOn: START, endsOn: END, impressions: 0 });
+      expect(c.plannedImpressions).toBeGreaterThan(0);
       const sent = await adsCampaigns.submit(a.owner.id, c.id);
-      const price = 45500 * 2; // two board slots in Türkiye = round5(240 × 1.9) = $455 a week
-      expect(sent.campaign).toMatchObject({ status: 'review', priceCents: price, creditCents: 35000, cashCents: price - 35000, startsOn: W1, endsOn: addDays(W2, 6) });
-      expect(sent.campaign.promiseImpressions).toBeGreaterThan(0);
-      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000 - (price - 35000), creditCents: 0 });
-      const bookings = await db.sql`SELECT market, week_start::text AS w, units::int AS units, price_cents FROM ads.bookings WHERE campaign_id = ${c.id} ORDER BY week_start`;
-      expect(bookings).toEqual([{ market: 'tr', w: W1, units: 2, price_cents: 45500 }, { market: 'tr', w: W2, units: 2, price_cents: 45500 }]);
+      expect(sent.campaign).toMatchObject({ status: 'review', budgetCents: 60001, creditCents: 35000, cashCents: 25001, spentCents: 0, startsOn: START, endsOn: END });
+      expect(sent.campaign).not.toHaveProperty('priceCents');
+      expect(sent.campaign).not.toHaveProperty('weeks');
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000 - 25001, creditCents: 0 });
+      // The cells: every placement in every market, at the CPM of this moment, and budgets that add up to the cent.
+      expect(sent.cells.map((x) => [x.placementId, x.market, x.cpmCents])).toEqual([['boards', 'ge', 2400], ['boards', 'tr', 2400], ['queue', 'ge', 1000], ['queue', 'tr', 1000]]);
+      expect(sent.cells.reduce((sum, x) => sum + x.budgetCents, 0)).toBe(60001);
+      expect(sent.cells.every((x) => x.plannedImpressions > 0 && x.impressions === 0 && x.spentCents === 0)).toBe(true);
+      expect(sent.campaign.plannedImpressions).toBe(sent.cells.reduce((sum, x) => sum + x.plannedImpressions, 0));
+      const stored = await db.sql`SELECT count(*)::int AS cells, sum(price_cents)::int AS budget, count(week_start)::int AS weeks FROM ads.bookings WHERE campaign_id = ${c.id}`;
+      expect(stored).toEqual([{ cells: 4, budget: 60001, weeks: 0 }]);
       expect(mail.staffNewOrder).toHaveBeenCalledTimes(1);
+      expect(mail.staffNewOrder).toHaveBeenCalledWith(expect.objectContaining({ budgetCents: 60001 }));
 
       const rejected = await adsCampaigns.reject(staffId, c.id, 'Logo unreadable');
       expect(rejected.campaign).toMatchObject({ status: 'rejected', reviewNote: 'Logo unreadable' });
       expect(rejected.creative?.status).toBe('rejected');
+      expect(rejected.cells).toEqual([]);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
-      expect((await db.sql`SELECT 1 FROM ads.bookings WHERE campaign_id = ${c.id}`).length).toBe(0);
       const rows = (await ledgerOf(a.id)).filter((l) => l.campaign_id === c.id);
       expect(rows).toEqual([
-        { kind: 'hold', cash_cents: -(price - 35000), credit_cents: -35000, campaign_id: c.id },
-        { kind: 'release', cash_cents: price - 35000, credit_cents: 35000, campaign_id: c.id },
+        { kind: 'hold', cash_cents: -25001, credit_cents: -35000, campaign_id: c.id },
+        { kind: 'release', cash_cents: 25001, credit_cents: 35000, campaign_id: c.id },
       ]);
       // A second rejection changes nothing and sends nothing.
       await adsCampaigns.reject(staffId, c.id, 'again');
-      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'release')).toHaveLength(1);
+      expect(await releasesOf(a.id)).toHaveLength(1);
       expect(mail.campaignRejected).toHaveBeenCalledTimes(1);
 
       // "Changes needed": editing it makes it a draft again, and it can be sent again.
       await adsCampaigns.patch(a.owner.id, c.id, { name: 'Spring, fixed' });
-      const again = await adsCampaigns.submit(a.owner.id, c.id, price);
+      const again = await adsCampaigns.submit(a.owner.id, c.id, 60001);
       expect(again.campaign.status).toBe('review');
       expect(again.creative?.status).toBe('review');
-      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000 - (price - 35000), creditCents: 0 });
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000 - 25001, creditCents: 0 });
     });
 
-    it('refuses an order the balance does not cover, and writes nothing', async () => {
+    it('refuses a budget the balance does not cover, and writes nothing', async () => {
       const a = await advertiser(); // $100 credit only
       const c = await draft(a); // $240
       const error = await adsCampaigns.submit(a.owner.id, c.id).catch((e) => e);
@@ -189,36 +282,88 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect((await db.sql`SELECT 1 FROM ads.bookings WHERE campaign_id = ${c.id}`).length).toBe(0);
     });
 
-    it('refuses an unverified advertiser, a closed week, a moved price and an order without a creative', async () => {
+    it('answers a quote with every problem, and refuses to send the same campaign with 422 and the same codes', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const ask = (over: object) => adsCampaigns.quote(a.owner.id, a.id, { lines: [{ placementId: 'boards' }], markets: ['tr'], startsOn: START, endsOn: END, budgetCents: 24000, ...over });
+      const good = await ask({});
+      expect(good).toMatchObject({
+        budgetCents: 24000, expectedSpendCents: 24000, limited: false, blendedCpmCents: 2400, days: 14, problems: [],
+        impressions: { low: 8000, high: 10000 }, dates: { minStart: addDays(TODAY, 2), maxEnd: addDays(TODAY, 90), minDays: 3, maxDays: 56 },
+      });
+      expect(good.rows).toEqual([{
+        placementId: 'boards', market: 'tr', cpmCents: 2400, budgetCents: 24000, boughtImpressions: 10000,
+        forecastImpressions: Math.round(((66756 * (8030 / 53168) * 14) / 7) * 0.93), openImpressions: OPEN_TR, plannedImpressions: 10000,
+      }]);
+      expect(good.maxUsefulBudgetCents).toBe(Math.ceil((OPEN_TR * 2400) / 1000 / 100) * 100);
+      expect(Object.keys(good).sort()).toEqual(['blendedCpmCents', 'budgetCents', 'dates', 'days', 'expectedSpendCents', 'impressions', 'limited', 'maxUsefulBudgetCents', 'people', 'problems', 'rows']);
+
+      const cases: Array<[object, string[]]> = [
+        [{ budgetCents: 4999 }, ['BUDGET_TOO_LOW']],
+        [{ budgetCents: 5000001 }, ['BUDGET_TOO_HIGH']],
+        [{ startsOn: addDays(TODAY, 1), endsOn: addDays(TODAY, 5) }, ['START_TOO_SOON']],
+        [{ startsOn: addDays(TODAY, 80), endsOn: addDays(TODAY, 91) }, ['END_TOO_FAR']],
+        [{ endsOn: addDays(START, 1) }, ['TOO_SHORT']],
+        [{ endsOn: addDays(START, 56) }, ['TOO_LONG']],
+        [{ budgetCents: 100, startsOn: TODAY, endsOn: TODAY }, ['BUDGET_TOO_LOW', 'START_TOO_SOON', 'TOO_SHORT']],
+      ];
+      for (const [over, expected] of cases) {
+        const q = await ask(over);
+        expect([over, q.problems.map((p) => p.code)]).toEqual([over, expected]);
+        // The same campaign, sent: refused with the first code, all of them under details, and nothing held.
+        const f = { startsOn: START, endsOn: END, budgetCents: 24000, ...over } as { startsOn: string; endsOn: string; budgetCents: number };
+        const c = await draft(a, f);
+        const error = await adsCampaigns.submit(a.owner.id, c.id).catch((e) => e);
+        expect([error.statusCode, error.code, error.details.problems.map((p: { code: string }) => p.code)]).toEqual([422, expected[0], expected]);
+        expect(error.message).toBe(q.problems[0].message);
+      }
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
+      expect((await db.sql`SELECT 1 FROM ads.bookings`).length).toBe(0);
+
+      // A placement without a price in a market has nothing to offer there: reported with the cell, and not sent.
+      await adsAdmin.putRateCard(staffId, { placements: [{ id: 'boards', rates: [3200, 0, 1400], enabled: true }], markets: [] });
+      const none = await ask({ markets: ['tr', 'gb'] });
+      expect(none.problems).toEqual([{ code: 'NO_INVENTORY', message: expect.any(String), placementId: 'boards', market: 'tr' }]);
+      expect(none.rows.map((r) => [r.market, r.budgetCents])).toEqual([['tr', 0], ['gb', 24000]]);
+      expect(await code(adsCampaigns.submit(a.owner.id, (await draft(a)).id))).toBe('422:NO_INVENTORY');
+      await adsAdmin.putRateCard(staffId, { placements: [{ id: 'boards', rates: [3200, 2400, 1400], enabled: true }], markets: [] });
+      // A campaign that was fine when it was saved and is sent too late is refused too.
+      const late = await draft(a);
+      expect(await code(adsCampaigns.submit(a.owner.id, late.id, undefined, at(START, -1)))).toBe('422:START_TOO_SOON');
+      expect(await code(adsCampaigns.submit(a.owner.id, late.id, undefined, at(START, -2)))).toBe('ok');
+    });
+
+    it('refuses an unverified advertiser, a budget that is not the one shown, and an order without a creative', async () => {
       const pending = await advertiser({ verify: false });
       expect(await code(adsCampaigns.submit(pending.owner.id, (await draft(pending)).id))).toBe('409:ADVERTISER_NOT_VERIFIED');
       const a = await advertiser({ cashCents: 100000 });
       const c = await draft(a);
-      expect(await code(adsCampaigns.submit(a.owner.id, c.id, 1))).toBe('409:PRICE_CHANGED');
-      // Sent the day before the week starts: too late.
-      expect(await code(adsCampaigns.submit(a.owner.id, c.id, undefined, during(W1, -1)))).toBe('409:WEEK_UNAVAILABLE');
+      const moved = await adsCampaigns.submit(a.owner.id, c.id, 1).catch((e) => e);
+      expect([moved.statusCode, moved.code, moved.details]).toEqual([409, 'PRICE_CHANGED', { totalCents: 24000 }]);
       await adsCampaigns.patch(a.owner.id, c.id, { creativeId: null });
       expect(await code(adsCampaigns.submit(a.owner.id, c.id))).toBe('422:VALIDATION_ERROR');
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
     });
 
-    it('approves once: scheduled, creative approved, the hold stays; a cancel before the first day returns the money', async () => {
+    it('approves once: scheduled, creative approved, the hold stays; a cancel before the first day returns exactly what was held', async () => {
       const a = await advertiser({ cashCents: 50000 });
-      const c = await draft(a);
+      const c = await draft(a, { budgetCents: 40000 });
       await adsCampaigns.submit(a.owner.id, c.id);
       const before = await balanceOf(db.sql, a.id);
+      expect(before).toEqual({ cashCents: 45000, creditCents: 0 });
       const [first, second] = await Promise.all([adsCampaigns.approve(staffId, c.id), adsCampaigns.approve(staffId, c.id)]);
       expect([first.campaign.status, second.campaign.status]).toEqual(['scheduled', 'scheduled']);
       expect(first.creative?.status).toBe('approved');
       expect(mail.campaignApproved).toHaveBeenCalledTimes(1);
       expect(await balanceOf(db.sql, a.id)).toEqual(before);
-      expect(await code(adsCampaigns.cancel(a.owner.id, c.id, during(W1, 0)))).toBe('409:CONFLICT');
-      const cancelled = await adsCampaigns.cancel(a.owner.id, c.id);
-      expect(cancelled.campaign.status).toBe('cancelled');
+      // The day before it starts: the whole hold, credit as credit and cash as cash.
+      const cancelled = await adsCampaigns.cancel(a.owner.id, c.id, at(START, -1));
+      expect(cancelled.campaign).toMatchObject({ status: 'cancelled', spentCents: 0, settledAt: null });
+      expect(cancelled.cells).toEqual([]);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 50000, creditCents: 35000 });
+      expect(await releasesOf(a.id)).toEqual([{ kind: 'release', cash_cents: 5000, credit_cents: 35000, campaign_id: c.id }]);
       // Cancelled twice: still one release.
       await adsCampaigns.cancel(a.owner.id, c.id);
-      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'release')).toHaveLength(1);
+      expect(await releasesOf(a.id)).toHaveLength(1);
       expect(await code(adsCampaigns.approve(staffId, c.id))).toBe('409:CONFLICT');
     });
 
@@ -228,12 +373,12 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const results = await Promise.all([code(adsCampaigns.submit(a.owner.id, c.id)), code(adsCampaigns.submit(a.owner.id, c.id))]);
       expect(results.sort()).toEqual(['409:CONFLICT', 'ok']);
       expect((await ledgerOf(a.id)).filter((l) => l.kind === 'hold')).toHaveLength(1);
-      expect(await db.sql`SELECT units::int AS units FROM ads.bookings WHERE campaign_id = ${c.id}`).toEqual([{ units: 1 }]);
+      expect(await db.sql`SELECT price_cents, cpm_cents FROM ads.bookings WHERE campaign_id = ${c.id}`).toEqual([{ price_cents: 24000, cpm_cents: 2400 }]);
     });
 
     it('never spends one balance twice when two orders race', async () => {
-      const a = await advertiser({ cashCents: 5000 }); // $50 cash + $100 pilot + $50 match = $200: covers one $115 order, not two
-      const [one, two] = [await draft(a, { markets: ['es'], weeks: [W1] }), await draft(a, { markets: ['es'], weeks: [W2] })];
+      const a = await advertiser({ cashCents: 5000 }); // $50 cash + $100 pilot + $50 match = $200: covers one $115 budget, not two
+      const [one, two] = [await draft(a, { markets: ['es'], budgetCents: 11500 }), await draft(a, { markets: ['gb'], budgetCents: 11500 })];
       const results = await Promise.all([code(adsCampaigns.submit(a.owner.id, one.id)), code(adsCampaigns.submit(a.owner.id, two.id))]);
       expect(results.sort()).toEqual(['409:INSUFFICIENT_FUNDS', 'ok']);
       const balance = await balanceOf(db.sql, a.id);
@@ -243,59 +388,84 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
     });
   });
 
-  describe('overbooking', () => {
-    it('lets exactly one of two concurrent takeovers of the same week through', async () => {
-      const [a, b] = [await advertiser({ cashCents: 500000 }), await advertiser({ cashCents: 500000 })];
-      const takeover = { lines: [{ placementId: 'boards', slots: 8 }], markets: ['ge'], weeks: [W1] };
-      const [ca, cb] = [await draft(a, takeover), await draft(b, takeover)];
-      const results = await Promise.all([code(adsCampaigns.submit(a.owner.id, ca.id)), code(adsCampaigns.submit(b.owner.id, cb.id))]);
-      expect([...results].sort()).toEqual(['409:WEEK_UNAVAILABLE', 'ok']);
-      const [{ sold }] = await db.sql`SELECT coalesce(sum(units), 0)::int AS sold FROM ads.bookings WHERE placement_id = 'boards' AND market = 'ge' AND week_start = ${W1}::date`;
-      expect(sold).toBe(8);
-      // The loser paid nothing.
-      const loser = results[0] === 'ok' ? b : a;
-      expect((await ledgerOf(loser.id)).filter((l) => l.kind === 'hold')).toHaveLength(0);
-    });
+  describe('campaigns that overlap', () => {
+    const boardsIn = (market: string, over: object = {}) => ({ lines: [{ placementId: 'boards' }], markets: [market], startsOn: START, endsOn: END, budgetCents: 20000, ...over });
 
-    it('sells eight board slots and not a ninth when six two-slot orders arrive together', async () => {
-      const buyers = await Promise.all(Array.from({ length: 6 }, () => advertiser({ cashCents: 200000 })));
-      const drafts = await Promise.all(buyers.map((a) => draft(a, { lines: [{ placementId: 'boards', slots: 2 }], markets: ['ge', 'tr'], weeks: [W1, W2] })));
-      const results = await Promise.all(buyers.map((a, i) => code(adsCampaigns.submit(a.owner.id, drafts[i].id))));
-      expect(results.filter((r) => r === 'ok')).toHaveLength(4);
-      expect(results.filter((r) => r === '409:WEEK_UNAVAILABLE')).toHaveLength(2);
-      const sold = await db.sql<Array<{ sold: number }>>`SELECT sum(units)::int AS sold FROM ads.bookings WHERE placement_id = 'boards' GROUP BY market, week_start`;
-      expect(sold.map((s) => s.sold)).toEqual([8, 8, 8, 8]);
-      const calendar = await adsCampaigns.quote(buyers[0].owner.id, buyers[0].id, { lines: [{ placementId: 'boards', slots: 1 }], markets: ['ge'], weeks: [W1] });
-      expect(calendar.weeks).toHaveLength(8);
-      expect(calendar.weeks.find((w) => w.weekStart === W1)).toEqual({ weekStart: W1, bookable: false, reason: 'SOLD_OUT', boardSlotsOpen: 0 });
-      expect(calendar.weeks.find((w) => w.weekStart === WEEKS[5])).toEqual({ weekStart: WEEKS[5], bookable: true, boardSlotsOpen: 8 });
-      expect((await adsAdmin.inventory('boards')).rows.find((r) => r.market === 'ge')!.sold.slice(2, 4)).toEqual([8, 8]);
-    });
-
-    it('frees the week again when the holder is rejected, and counts a one-brand placement as full', async () => {
+    it('take each other\'s planned impressions out of what is open, by the days they share, and give them back when they go', async () => {
       const [a, b] = [await advertiser({ cashCents: 100000 }), await advertiser({ cashCents: 100000 })];
-      const queue = { lines: [{ placementId: 'queue', slots: 1 }], markets: ['tr'], weeks: [W1] };
-      const [ca, cb] = [await draft(a, queue), await draft(b, queue)];
-      await adsCampaigns.submit(a.owner.id, ca.id);
-      expect(await code(adsCampaigns.submit(b.owner.id, cb.id))).toBe('409:WEEK_UNAVAILABLE');
-      await adsCampaigns.reject(staffId, ca.id, 'no');
-      expect(await code(adsCampaigns.submit(b.owner.id, cb.id))).toBe('ok');
+      const open = async (over: object = {}) => (await adsCampaigns.quote(b.owner.id, b.id, boardsIn('ge', over))).rows[0].openImpressions;
+      expect(await open()).toBe(OPEN_GE);
+      // A buys $200 of the boards in Georgia: 8,333 impressions at $24, more than the fortnight has, so it plans all that is open.
+      const first = await draft(a, { markets: ['ge'], budgetCents: 20000 });
+      const sent = await adsCampaigns.submit(a.owner.id, first.id);
+      expect(sent.cells).toEqual([{ placementId: 'boards', market: 'ge', cpmCents: 2400, budgetCents: 20000, plannedImpressions: OPEN_GE, impressions: 0, spentCents: 0 }]);
+      expect(sent.campaign).toMatchObject({ plannedImpressions: OPEN_GE, blendedCpmCents: 2400 });
+      expect((sent.estimate as { limited: boolean }).limited).toBe(true);
+
+      // The same fortnight is now full for anyone else; the quote says so instead of refusing.
+      const full = await adsCampaigns.quote(b.owner.id, b.id, boardsIn('ge'));
+      expect(full).toMatchObject({ limited: true, expectedSpendCents: 0, maxUsefulBudgetCents: 0, impressions: { low: 0, high: 0 }, problems: [] });
+      expect(full.rows[0]).toMatchObject({ boughtImpressions: 8333, openImpressions: 0, plannedImpressions: 0 });
+      // A flight that shares only A's second week: half of A's impressions fall in it.
+      expect(await open({ startsOn: addDays(START, 7), endsOn: addDays(END, 7) })).toBe(Math.floor(((66756 * (2328 / 53168) * 14) / 7) * 0.93 * 0.85 - OPEN_GE / 2));
+      // Other dates, another market, another placement: untouched.
+      expect(await open({ startsOn: addDays(END, 1), endsOn: addDays(END, 14) })).toBe(OPEN_GE);
+      expect((await adsCampaigns.quote(b.owner.id, b.id, boardsIn('tr'))).rows[0].openImpressions).toBe(OPEN_TR);
+      expect((await adsCampaigns.quote(b.owner.id, b.id, boardsIn('ge', { lines: [{ placementId: 'queue' }] }))).rows[0].openImpressions).toBeGreaterThan(0);
+      // A's own quote does not count A against itself once it is a draft again... and staff see what is planned.
+      const inventory = await adsAdmin.inventory('boards');
+      const ge = inventory.rows.find((r) => r.market === 'ge')!;
+      expect(inventory.weeks).toEqual(upcomingWeeks(TODAY));
+      expect(Object.keys(inventory).sort()).toEqual(['rows', 'weeks']);
+      expect(ge).toMatchObject({ name: 'Georgia', cpmCents: 2400, forecast: Array(8).fill(Math.round(66756 * (2328 / 53168) * 0.93)) });
+      expect(Math.abs(ge.planned.reduce((x, y) => x + y, 0) - OPEN_GE)).toBeLessThanOrEqual(4);
+      expect(inventory.rows.find((r) => r.market === 'tr')!.planned).toEqual(Array(8).fill(0));
+
+      // Overbooking is allowed: B can still send it, plans nothing, and will get the budget back.
+      const second = await draft(b, { markets: ['ge'], budgetCents: 20000 });
+      const overbooked = await adsCampaigns.submit(b.owner.id, second.id);
+      expect(overbooked.campaign).toMatchObject({ status: 'review', budgetCents: 20000, plannedImpressions: 0, blendedCpmCents: 0 });
+      expect((await adsCampaigns.queue()).campaigns.map((q) => [q.campaign.id, q.limited])).toEqual([[first.id, true], [second.id, true]]);
+      // A is turned down: its impressions are open again.
+      await adsCampaigns.reject(staffId, first.id, 'no');
+      expect(await open()).toBe(OPEN_GE);
+      const c = await advertiser();
+      expect((await adsCampaigns.quote(c.owner.id, c.id, boardsIn('ge'))).rows[0].openImpressions).toBe(OPEN_GE);
+    });
+
+    it('lets two orders sent together see each other: never more planned than is open', async () => {
+      const buyers = await Promise.all(Array.from({ length: 4 }, () => advertiser({ cashCents: 100000 })));
+      const drafts = await Promise.all(buyers.map((a) => draft(a, { markets: ['ge'], budgetCents: 6000 }))); // 2,500 impressions each
+      const results = await Promise.all(buyers.map((a, i) => code(adsCampaigns.submit(a.owner.id, drafts[i].id))));
+      expect(results).toEqual(['ok', 'ok', 'ok', 'ok']);
+      const planned = await db.sql<Array<{ planned: number }>>`SELECT planned_impressions AS planned FROM ads.bookings WHERE placement_id = 'boards' AND market = 'ge' ORDER BY 1 DESC`;
+      // 4,621 are open: one order gets its 2,500, the next what is left, the rest nothing.
+      expect(planned.map((p) => p.planned)).toEqual([2500, OPEN_GE - 2500, 0, 0]);
+    });
+
+    it('stops counting a campaign that is finished or cancelled', async () => {
+      const [a, b] = [await advertiser({ cashCents: 100000 }), await advertiser()];
+      const open = async () => (await adsCampaigns.quote(b.owner.id, b.id, boardsIn('ge'))).rows[0].openImpressions;
+      const c = await live(a, { markets: ['ge'], budgetCents: 6000 });
+      expect(await open()).toBe(OPEN_GE - 2500);
+      await adsCampaigns.pause(a.owner.id, c.id, NOW);
+      expect(await open()).toBe(OPEN_GE - 2500);
+      await adsCampaigns.cancel(a.owner.id, c.id, NOW);
+      expect(await open()).toBe(OPEN_GE);
     });
   });
 
   describe('serving and counting', () => {
-    async function running(lines = [{ placementId: 'boards', slots: 2 }, { placementId: 'queue', slots: 1 }, { placementId: 'result', slots: 1 }]) {
+    /** $1,000 over the boards, the matchmaking screen and the full-time card in Türkiye: every cell needs all the traffic there is. */
+    async function running(lines = ['boards', 'queue', 'result']) {
       const a = await advertiser({ cashCents: 500000 });
-      const c = await draft(a, { lines, markets: ['tr'], weeks: [W1] });
-      await adsCampaigns.submit(a.owner.id, c.id);
-      await adsCampaigns.approve(staffId, c.id);
-      await runAdsSettlement(during(W1));
+      const c = await live(a, { lines, markets: ['tr'], budgetCents: 100000 });
       const detail = await adsCampaigns.get(a.owner.id, c.id);
       const lineId = (placement: string) => detail.lines.find((l) => l.placementId === placement)!.id;
       return { a, c, detail, lineId };
     }
     type Kind = 'impression' | 'show' | 'time' | 'click' | 'code';
-    const report = (lineId: string, events: Array<{ type: Kind; value?: number }>, over: { session?: string; viewer?: string; token?: string; game?: string } = {}, now = during(W1)) => ({
+    const report = (lineId: string, events: Array<{ type: Kind; value?: number }>, over: { session?: string; viewer?: string; token?: string; game?: string } = {}, now = NOW) => ({
       token: over.token ?? signServeToken('tr', now),
       viewer: over.viewer ?? 'viewer-000001', session: over.session ?? 'session-000001', game: over.game ?? 'kickoff', device: 'phone' as const,
       events: events.map((e) => ({ lineId, ...e })),
@@ -303,42 +473,109 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
     const HOME = '203.0.113.7';
     const delivered = (campaignId: string) => db.sql<Array<{ placement_id: string; game: string; impressions: number; shows: number; seconds_in_view: number; clicks: number; code_copies: number }>>`
       SELECT placement_id, game, impressions, shows, seconds_in_view, clicks, code_copies FROM ads.delivery WHERE campaign_id = ${campaignId} ORDER BY placement_id, game`;
+    const shown = (served: Awaited<ReturnType<typeof adsServe.serve>>) => served.boards.map((b) => b?.lineId ?? null);
 
-    it('serves a running campaign in its market only: board slots in order, cards by share, and a token to report with', async () => {
+    it('serves a running campaign in its market only, in the same answer shape, with a token to report with', async () => {
       const { detail, lineId } = await running();
       expect(detail.campaign.status).toBe('running');
-      const now = during(W1);
-      const tr = await adsServe.serve('TR', now, () => 0);
-      expect(tr.market).toBe('tr');
-      expect(tr.boards.map((b) => b?.lineId ?? null)).toEqual([lineId('boards'), lineId('boards'), null, null, null, null, null, null]);
+      const tr = await adsServe.serve('TR', NOW, () => 0.99);
+      expect(Object.keys(tr).sort()).toEqual(['boards', 'daily', 'home', 'loop', 'market', 'queue', 'result', 'tifo', 'token']);
+      expect([tr.market, tr.loop]).toEqual(['tr', { slots: 8, seconds: 6 }]);
+      // One sponsor: six of the eight slots, the game's own panels in the other two, spread out.
+      const boards = lineId('boards');
+      expect(shown(tr)).toEqual([boards, boards, boards, null, boards, boards, boards, null]);
+      expect(Object.keys(tr.boards[0]!).sort()).toEqual(['bg', 'brand', 'campaignId', 'fg', 'imageUrl', 'line', 'lineId', 'text']);
       expect(tr.boards[0]).toMatchObject({ text: 'ACME', line: 'Since 1900', bg: '#000000', fg: '#FFFFFF', imageUrl: null });
       expect(tr.queue).toMatchObject({ lineId: lineId('queue'), headline: 'Hello' });
+      expect(Object.keys(tr.queue!).sort()).toEqual(['bg', 'brand', 'campaignId', 'code', 'fg', 'headline', 'imageUrl', 'line', 'lineId', 'text', 'url']);
       expect(tr.result?.lineId).toBe(lineId('result'));
-      expect(readServeToken(tr.token, now)).toMatchObject({ market: 'tr' });
-      // One of the two full-time card shares is unsold: the other half of the requests get nothing.
-      expect((await adsServe.serve('TR', now, () => 0.99)).result).toBeNull();
+      expect(readServeToken(tr.token, NOW)).toMatchObject({ market: 'tr' });
       expect([tr.home, tr.daily, tr.tifo]).toEqual([null, null, null]);
-      const ge = await adsServe.serve('GE', now, () => 0);
+      const ge = await adsServe.serve('GE', NOW, () => 0);
       expect([ge.market, ge.boards.filter(Boolean).length, ge.queue]).toEqual(['ge', 0, null]);
-      expect(readServeToken(ge.token, now)?.market).toBe('ge');
+      expect(readServeToken(ge.token, NOW)?.market).toBe('ge');
       // A country without its own market is "every other country".
-      expect((await adsServe.serve('JP', now)).market).toBe('row');
-      // Outside its weeks nothing is served.
+      expect((await adsServe.serve('JP', NOW)).market).toBe('row');
+      // After its last day nothing is served.
       clearServeCache();
-      expect((await adsServe.serve('TR', during(W2), () => 0)).boards.filter(Boolean)).toHaveLength(0);
+      expect(shown(await adsServe.serve('TR', at(END, 1), () => 0))).toEqual(Array(8).fill(null));
+    });
+
+    it('paces: a cell that is ahead is shown rarely, one that has spent its budget never, and what is counted after that is not charged', async () => {
+      const { a, c, lineId } = await running();
+      const boards = (await adsCampaigns.get(a.owner.id, c.id)).cells.find((x) => x.placementId === 'boards')!;
+      const bought = Math.floor((boards.budgetCents * 1000) / boards.cpmCents);
+      // Behind (nothing delivered, more bought than the fortnight has): in every answer.
+      expect((await adsServe.serve('TR', NOW, () => 0.999)).boards.filter(Boolean)).toHaveLength(6);
+      // Nearly done with twelve days to go: only the floor of 2% of the answers.
+      await deliver(c.id, 'boards', 'tr', bought - 100);
+      clearServeCache();
+      expect((await adsServe.serve('TR', NOW, () => 0.5)).boards.filter(Boolean)).toHaveLength(0);
+      expect((await adsServe.serve('TR', NOW, () => 0.021)).boards.filter(Boolean)).toHaveLength(0);
+      const rare = await adsServe.serve('TR', NOW, () => 0.019);
+      expect(rare.boards.filter(Boolean)).toHaveLength(6);
+      // The other cells of the same campaign are paced on their own.
+      expect((await adsServe.serve('TR', NOW, () => 0.5)).queue?.lineId).toBe(lineId('queue'));
+      // The budget is spent: never again, whatever the draw.
+      await deliver(c.id, 'boards', 'tr', 100);
+      clearServeCache();
+      const spent = await adsServe.serve('TR', NOW, () => 0);
+      expect(shown(spent)).toEqual(Array(8).fill(null));
+      expect(spent.queue?.lineId).toBe(lineId('queue'));
+      // A game that still shows it (an answer from a minute ago) is counted, and costs nothing more.
+      expect(await adsServe.recordEvents(report(lineId('boards'), [{ type: 'impression' }]), HOME, NOW)).toBe(1);
+      const after = (await adsCampaigns.get(a.owner.id, c.id)).cells.find((x) => x.placementId === 'boards')!;
+      expect(after).toMatchObject({ impressions: bought + 1, spentCents: boards.budgetCents });
+    });
+
+    it('gives sponsors at most six of the eight slots, one each when there are more than six, and keeps the game\'s panels apart', async () => {
+      const a = await advertiser({ cashCents: 500000 });
+      const lines: string[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const c = await draft(a, { budgetCents: 5000 });
+        await adsCampaigns.submit(a.owner.id, c.id);
+        await adsCampaigns.approve(staffId, c.id);
+        lines.push((await adsCampaigns.get(a.owner.id, c.id)).lines[0].id);
+      }
+      await runAdsSettlement(at(START));
+      // Each needs about a tenth of the traffic. A draw of 0 puts all seven in the answer; six are drawn, one stays out.
+      const all = await adsServe.serve('TR', NOW, () => 0);
+      const ids = shown(all);
+      expect([ids[3], ids[7]]).toEqual([null, null]);
+      const sponsors = ids.filter((id): id is string => id !== null);
+      expect(sponsors).toHaveLength(6);
+      expect(new Set(sponsors).size).toBe(6);
+      expect(sponsors.every((id) => lines.includes(id))).toBe(true);
+      // A high draw leaves them all out: every slot is the game's.
+      expect(shown(await adsServe.serve('TR', NOW, () => 0.9))).toEqual(Array(8).fill(null));
+      // Staff give sponsors only four slots: four sponsors, one slot each, every other slot the game's.
+      await adsAdmin.putRateCard(staffId, { placements: [], markets: [], settings: { loop: { slots: 8, seconds: 6, sponsorSlots: 4 } } });
+      const four = shown(await adsServe.serve('TR', NOW, () => 0));
+      expect(four.map((id) => id !== null)).toEqual([true, false, true, false, true, false, true, false]);
+      expect(new Set(four.filter(Boolean)).size).toBe(4);
+      await adsAdmin.putRateCard(staffId, { placements: [], markets: [], settings: { loop: { slots: 8, seconds: 6, sponsorSlots: 6 } } });
+      // Over many answers the house keeps its two slots and no sponsor is shown twice in a loop of six.
+      let seed = 3;
+      const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+      for (let i = 0; i < 200; i += 1) {
+        const loop = shown(await adsServe.serve('TR', NOW, random));
+        const live = loop.filter(Boolean);
+        expect(live.length === 0 || live.length === 6).toBe(true);
+        if (live.length > 0) expect([loop[3], loop[7]]).toEqual([null, null]);
+      }
     });
 
     it('shows the brand name as it was approved, whatever the company is renamed to later', async () => {
       const { a } = await running();
-      const before = (await adsServe.serve('TR', during(W1), () => 0)).boards[0]!.brand;
+      const before = (await adsServe.serve('TR', NOW, () => 0)).boards[0]!.brand;
       await adsAccounts.patch(a.owner.id, a.id, { name: 'Totally Different Co' });
       clearServeCache();
-      expect((await adsServe.serve('TR', during(W1), () => 0)).boards[0]!.brand).toBe(before);
+      expect((await adsServe.serve('TR', NOW, () => 0)).boards[0]!.brand).toBe(before);
     });
 
     it('counts one viewable impression per line per game session, and one person per campaign', async () => {
       const { a, c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       expect(await adsServe.recordEvents(report(boards, [{ type: 'impression' }, { type: 'impression' }, { type: 'show' }, { type: 'show' }, { type: 'time', value: 42.4 }]), HOME, now)).toBe(1);
       // The same session again (a retry, a second tab, a replay): no second impression; its shows still count, once each.
@@ -351,12 +588,25 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       await adsServe.recordEvents(report(lineId('result'), [{ type: 'impression' }, { type: 'click' }, { type: 'code' }], { session: 'session-000003', viewer: 'viewer-000002', game: 'full-time' }), HOME, now);
       const r = await adsCampaigns.report(a.owner.id, c.id, now);
       expect(r.totals).toEqual({ people: 2, impressions: 4, shows: 7, secondsInView: 42, clicks: 1, codeCopies: 1 });
-      expect(r.byPlacement).toEqual([{ key: 'boards', impressions: 3 }, { key: 'result', impressions: 1 }]);
+      // Three board impressions at a $24 CPM are 7.2 cents: 7 are charged. One full-time card at $9 is under a cent.
+      expect(r.byPlacement).toEqual([
+        { key: 'boards', impressions: 3, spentCents: 7, cpmCents: 2400 }, { key: 'result', impressions: 1, spentCents: 0, cpmCents: 900 },
+        { key: 'queue', impressions: 0, spentCents: 0, cpmCents: 1000 },
+      ]);
       expect(r.byGame).toEqual([{ key: 'kickoff', impressions: 3 }, { key: 'full-time', impressions: 1 }]);
-      expect(r.byMarket).toEqual([{ key: 'tr', impressions: 4 }]);
+      expect(r.byMarket).toEqual([{ key: 'tr', impressions: 4, spentCents: 7, cpmCents: expect.any(Number) }]);
+      expect(r.byMarket[0].cpmCents).toBeGreaterThan(900);
+      expect(r.byMarket[0].cpmCents).toBeLessThan(2400);
       expect(r.byDevice).toEqual([{ key: 'phone', impressions: 4 }]);
-      expect(r.daily).toEqual([{ day: addDays(W1, 1), impressions: 4, shows: 7, secondsInView: 42, clicks: 1 }]);
-      expect([r.daysElapsed, r.daysTotal]).toEqual([2, 7]);
+      expect(r.daily).toEqual([{ day: addDays(START, 1), impressions: 4, shows: 7, secondsInView: 42, clicks: 1, spendCents: 8 }]);
+      expect([r.daysElapsed, r.daysTotal]).toEqual([2, 14]);
+      expect(r).toMatchObject({ budgetCents: 100000, spentCents: 7, remainingCents: 99993, effectiveCpmCents: 1750 });
+      // A day and a half into fourteen: far behind what the plan expects by now.
+      expect(r.plannedImpressions).toBe((await adsCampaigns.get(a.owner.id, c.id)).campaign.plannedImpressions);
+      expect(r.pace).toEqual({ expectedByNow: Math.round(r.plannedImpressions * (1.5 / 14)), delivered: 4, state: 'behind' });
+      expect(r).not.toHaveProperty('promiseImpressions');
+      expect(reportCsv(r)).toBe(`day,viewable_impressions,shows,seconds_in_view,clicks,spend_usd\n${addDays(START, 1)},4,7,42,1,0.08\ntotal,4,7,42,1,0.07\n`);
+      expect((await adsCampaigns.report(a.owner.id, c.id, at(START, -1))).pace).toMatchObject({ expectedByNow: 0, state: 'not_started' });
       // Viewer ids and addresses are stored hashed.
       const viewers = await db.sql<Array<{ viewer_hash: string }>>`SELECT viewer_hash FROM ads.viewers WHERE campaign_id = ${c.id}`;
       expect(viewers.every((v) => /^[0-9a-f]{40}$/.test(v.viewer_hash))).toBe(true);
@@ -366,7 +616,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
 
     it('counts nothing without a token that serve signed, for this market, in the last six hours', async () => {
       const { c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       const good = signServeToken('tr', now);
       const tampered = `${good.slice(0, -2)}${good.endsWith('AA') ? 'BB' : 'AA'}`;
@@ -389,7 +639,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
 
     it('does not let one client mint impressions: caps per address and per token, and one bucket for unknown games', async () => {
       const { c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       // A script behind one token: a fresh session id every request.
       const token = signServeToken('tr', now);
@@ -400,7 +650,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       // The same script fetching a fresh token for every request: stopped by the cap per address per line per day.
       await db.sql`
         INSERT INTO ads.impression_keys (line_id, session_key, day, ip_hash, token_id)
-        SELECT ${boards}, 'filler-' || g, ${addDays(W1, 1)}::date, ${addressHash(HOME, addDays(W1, 1))}, 'filler-' || g
+        SELECT ${boards}, 'filler-' || g, ${addDays(START, 1)}::date, ${addressHash(HOME, addDays(START, 1))}, 'filler-' || g
           FROM generate_series(1, ${CAPS.impressionsPerAddressPerLinePerDay - CAPS.sessionsPerTokenPerLine - 3}) g`;
       const counted: number[] = [];
       for (let i = 0; i < 8; i += 1) {
@@ -418,7 +668,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
 
     it('counts shows, seconds and taps only for a session that has its impression, up to what one session can hold', async () => {
       const { a, c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       const result = lineId('result');
       // No impression yet: nothing counts, however much is sent.
@@ -446,13 +696,20 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const r = await adsCampaigns.report(a.owner.id, c.id, now);
       expect(r.totals.impressions).toBe(4_000_000_000);
       expect(r.totals.secondsInView).toBe(4_000_000_000);
-      expect((await adsCampaigns.list(a.owner.id, a.id)).campaigns[0].deliveredImpressions).toBe(4_000_000_000);
-      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 0 });
+      const listed = (await adsCampaigns.list(a.owner.id, a.id)).campaigns[0];
+      expect(listed.impressions).toBe(4_000_000_000);
+      // Billions of impressions are charged the budgets of their two cells and not a cent more; the third cell comes back.
+      const cells = (await adsCampaigns.get(a.owner.id, c.id)).cells;
+      const untouched = cells.find((x) => x.placementId === 'queue')!.budgetCents;
+      expect(listed.spentCents).toBe(100000 - untouched);
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 1, budgetReturns: 1 });
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign).toMatchObject({ status: 'done', spentCents: 100000 - untouched });
+      expect((await releasesOf(a.id)).map((l) => l.cash_cents + l.credit_cents)).toEqual([untouched]);
     });
 
     it('drops reports instead of queueing them when the database is busy', async () => {
       const { c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       // Many reports at once, each for a session of its own: only a few may be in flight, the rest are dropped.
       const results = await Promise.all(Array.from({ length: 40 }, (_, i) => adsServe.recordEvents(report(boards, [{ type: 'impression' }], { session: `burst-${String(i).padStart(4, '0')}` }), `198.51.100.${i}`, now)));
@@ -466,7 +723,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
 
     it('ignores unknown lines, campaigns that are not running, and blocked advertisers', async () => {
       const { a, c, lineId } = await running();
-      const now = during(W1);
+      const now = NOW;
       const boards = lineId('boards');
       expect(await adsServe.recordEvents(report(randomUUID(), [{ type: 'impression' }]), HOME, now)).toBe(0);
       await adsCampaigns.pause(a.owner.id, c.id, now);
@@ -480,64 +737,145 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       await adsAdmin.block(a.id);
       expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(0);
       expect((await adsAdmin.unblock(a.id)).status).toBe('active');
-      expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(2);
+      expect((await adsServe.serve('TR', now)).boards.filter(Boolean)).toHaveLength(6);
     });
   });
 
   describe('settlement', () => {
-    it('starts, finishes and credits the shortfall exactly once, however often and however concurrently it runs', async () => {
+    it('starts, charges what was delivered with credit first, and returns the unspent budget once, however often and however concurrently it runs', async () => {
       const a = await advertiser({ cashCents: 100000 });
-      const c = await draft(a); // $240, one board slot in Türkiye for a week
+      const c = await draft(a, { budgetCents: 60000 }); // held: $350 credit + $250 cash
       await adsCampaigns.submit(a.owner.id, c.id);
       await adsCampaigns.approve(staffId, c.id);
-      expect(await runAdsSettlement(during(W1, -1))).toMatchObject({ started: 0, finished: 0 });
-      expect(await runAdsSettlement(during(W1, 0))).toMatchObject({ started: 1, finished: 0 });
-      expect(await runAdsSettlement(during(W1, 0))).toMatchObject({ started: 0, finished: 0 });
-      const detail = await adsCampaigns.get(a.owner.id, c.id);
-      const promise = detail.campaign.promiseImpressions;
-      // Deliver exactly a quarter of the promise.
-      await db.sql`
-        INSERT INTO ads.delivery (campaign_id, line_id, placement_id, market, day, game, device, impressions)
-        VALUES (${c.id}, ${detail.lines[0].id}, 'boards', 'tr', ${W1}::date, 'kickoff', 'phone', ${Math.floor(promise / 4)})`;
-      // The last day: still running.
-      expect(await runAdsSettlement(during(W1, 6))).toMatchObject({ finished: 0 });
-      const after = during(W1, 7);
+      expect(await runAdsSettlement(at(START, -1))).toMatchObject({ started: 0, finished: 0 });
+      expect(await runAdsSettlement(at(START))).toMatchObject({ started: 1, finished: 0 });
+      expect(await runAdsSettlement(at(START))).toMatchObject({ started: 0, finished: 0, spendRefreshed: 0 });
+      // 5,000 viewable impressions at a $24 CPM = $120.
+      await deliver(c.id, 'boards', 'tr', 5000);
+      // The last day: still running; the spend so far is on the campaign, and nothing has moved in the wallet.
+      expect(await runAdsSettlement(at(END))).toMatchObject({ finished: 0, spendRefreshed: 1 });
+      expect(await db.sql`SELECT status, spent_cents FROM ads.campaigns WHERE id = ${c.id}`).toEqual([{ status: 'running', spent_cents: 12000 }]);
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign).toMatchObject({ status: 'running', spentCents: 12000, impressions: 5000, settledAt: null });
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 75000, creditCents: 0 });
+
+      const after = at(END, 1);
       const runs = await Promise.all([runAdsSettlement(after), runAdsSettlement(after), runAdsSettlement(after)]);
       expect(runs.reduce((n, r) => n + r.finished, 0)).toBe(1);
-      expect(runs.reduce((n, r) => n + r.shortfallCredits, 0)).toBe(1);
-      expect(await runAdsSettlement(after)).toMatchObject({ finished: 0, shortfallCredits: 0 });
-      const credits = (await ledgerOf(a.id)).filter((l) => l.kind === 'shortfall_credit');
-      expect(credits).toEqual([{ kind: 'shortfall_credit', cash_cents: 0, credit_cents: Math.round(24000 * (1 - Math.floor(promise / 4) / promise)), campaign_id: c.id }]);
-      const [row] = await db.sql`SELECT status, settled_at IS NOT NULL AS settled FROM ads.campaigns WHERE id = ${c.id}`;
-      expect(row).toEqual({ status: 'done', settled: true });
-      // The credit is valid for 30 days from the day it was given.
-      const [adv] = await db.sql`SELECT credit_expires_on::text AS d FROM ads.advertisers WHERE id = ${a.id}`;
-      expect(adv.d).toBe(addDays(adsToday(after), 30));
-      // A finished campaign still holds its week.
-      expect((await db.sql`SELECT 1 FROM ads.bookings WHERE campaign_id = ${c.id}`).length).toBe(1);
+      expect(runs.reduce((n, r) => n + r.budgetReturns, 0)).toBe(1);
+      expect(await runAdsSettlement(after)).toMatchObject({ finished: 0, budgetReturns: 0 });
+      // The $120 came out of the credit: $230 credit and all $250 cash go back, in one row.
+      expect(await releasesOf(a.id)).toEqual([{ kind: 'release', cash_cents: 25000, credit_cents: 23000, campaign_id: c.id }]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 23000 });
+      const [note] = await db.sql`SELECT note FROM ads.ledger WHERE campaign_id = ${c.id} AND kind = 'release'`;
+      expect(note.note).toBe('Unspent budget returned: Spring');
+      expect((await ledgerOf(a.id)).some((l) => l.kind === 'shortfall_credit')).toBe(false);
+      const done = await adsCampaigns.get(a.owner.id, c.id);
+      expect(done.campaign).toMatchObject({ status: 'done', budgetCents: 60000, spentCents: 12000, creditCents: 35000, cashCents: 25000 });
+      expect(done.campaign.settledAt).not.toBeNull();
+      expect(done.cells).toEqual([{ placementId: 'boards', market: 'tr', cpmCents: 2400, budgetCents: 60000, plannedImpressions: OPEN_TR, impressions: 5000, spentCents: 12000 }]);
+      // A late report after the campaign closed changes nothing that was charged.
+      await deliver(c.id, 'boards', 'tr', 9000);
+      expect(await runAdsSettlement(at(END, 2))).toMatchObject({ finished: 0, spendRefreshed: 0 });
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign.spentCents).toBe(12000);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 23000 });
     });
 
-    it('gives no credit when the promise was met, or when the advertiser left the campaign paused', async () => {
+    it('goes on into the cash once the credit is used, caps every cell at its budget, and returns nothing when the budget was delivered', async () => {
       const a = await advertiser({ cashCents: 100000 });
-      const met = await draft(a, { weeks: [W1] });
-      const paused = await draft(a, { weeks: [W2] });
-      for (const c of [met, paused]) {
-        await adsCampaigns.submit(a.owner.id, c.id);
-        await adsCampaigns.approve(staffId, c.id);
+      const part = await live(a, { budgetCents: 60000 }); // $350 credit + $250 cash
+      const b = await advertiser({ cashCents: 100000 });
+      const two = await live(b, { lines: ['boards', 'queue'], markets: ['ge'], budgetCents: 30000 });
+      const cells = (await adsCampaigns.get(b.owner.id, two.id)).cells;
+      const [boards, queue] = [cells.find((x) => x.placementId === 'boards')!, cells.find((x) => x.placementId === 'queue')!];
+      expect(boards.budgetCents + queue.budgetCents).toBe(30000);
+      // 20,000 impressions = $480: all the credit and $130 of the cash.
+      await deliver(part.id, 'boards', 'tr', 20000);
+      // One cell delivers a million impressions (charged its budget, not $24,000), the other 1,000 ($10).
+      await deliver(two.id, 'boards', 'ge', 1_000_000);
+      await deliver(two.id, 'queue', 'ge', 1000);
+      expect((await adsCampaigns.get(b.owner.id, two.id)).campaign.spentCents).toBe(boards.budgetCents + 1000);
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 2, budgetReturns: 2 });
+      expect(await releasesOf(a.id)).toEqual([{ kind: 'release', cash_cents: 12000, credit_cents: 0, campaign_id: part.id }]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000 - 13000, creditCents: 0 });
+      // B: $300 held from credit; spent the boards budget + $10; the rest of the queue cell comes back as credit.
+      expect(await releasesOf(b.id)).toEqual([{ kind: 'release', cash_cents: 0, credit_cents: queue.budgetCents - 1000, campaign_id: two.id }]);
+      expect((await adsCampaigns.get(b.owner.id, two.id)).campaign).toMatchObject({ status: 'done', spentCents: boards.budgetCents + 1000 });
+
+      // Everything delivered and more: the whole budget is charged, no row is written, nothing comes back.
+      const d = await advertiser({ cashCents: 100000 });
+      const all = await live(d, { budgetCents: 40000 });
+      await deliver(all.id, 'boards', 'tr', 50000);
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 1, budgetReturns: 0 });
+      expect(await releasesOf(d.id)).toEqual([]);
+      expect(await balanceOf(db.sql, d.id)).toEqual({ cashCents: 95000, creditCents: 0 });
+      expect((await adsCampaigns.get(d.owner.id, all.id)).campaign).toMatchObject({ status: 'done', spentCents: 40000 });
+      // Never more back than was held, for any of them.
+      for (const who of [a, b, d]) {
+        const rows = await ledgerOf(who.id);
+        const held = rows.filter((l) => l.kind === 'hold').reduce((n, l) => n - l.cash_cents - l.credit_cents, 0);
+        const back = rows.filter((l) => l.kind === 'release').reduce((n, l) => n + l.cash_cents + l.credit_cents, 0);
+        expect(back).toBeLessThanOrEqual(held);
       }
-      const detail = await adsCampaigns.get(a.owner.id, met.id);
-      await db.sql`
-        INSERT INTO ads.delivery (campaign_id, line_id, placement_id, market, day, game, device, impressions)
-        VALUES (${met.id}, ${detail.lines[0].id}, 'boards', 'tr', ${W1}::date, 'kickoff', 'phone', ${detail.campaign.promiseImpressions})`;
-      await adsCampaigns.pause(a.owner.id, paused.id);
-      expect(await runAdsSettlement(during(W2, 8))).toMatchObject({ finished: 2, shortfallCredits: 0 });
-      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'shortfall_credit')).toEqual([]);
-      expect(await db.sql`SELECT status FROM ads.campaigns WHERE id IN (${met.id}, ${paused.id})`).toEqual([{ status: 'done' }, { status: 'done' }]);
+    });
+
+    it('settles at once when a running or paused campaign is cancelled, exactly once', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const c = await live(a, { budgetCents: 60000 });
+      await deliver(c.id, 'boards', 'tr', 5000);
+      const now = at(START, 3);
+      const [one, two] = await Promise.all([adsCampaigns.cancel(a.owner.id, c.id, now), adsCampaigns.cancel(a.owner.id, c.id, now)]);
+      expect([one.campaign.status, two.campaign.status]).toEqual(['cancelled', 'cancelled']);
+      expect(one.campaign).toMatchObject({ spentCents: 12000, budgetCents: 60000, impressions: 5000 });
+      expect(one.campaign.settledAt).not.toBeNull();
+      // The cells stay, so the report still shows what was delivered and charged.
+      expect(one.cells).toEqual([expect.objectContaining({ placementId: 'boards', impressions: 5000, spentCents: 12000 })]);
+      expect(await releasesOf(a.id)).toEqual([{ kind: 'release', cash_cents: 25000, credit_cents: 23000, campaign_id: c.id }]);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 23000 });
+      // Cancelled again, and the settlement job later: nothing more.
+      await adsCampaigns.cancel(a.owner.id, c.id, at(START, 5));
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 0, budgetReturns: 0 });
+      expect(await releasesOf(a.id)).toHaveLength(1);
+      expect((await adsCampaigns.report(a.owner.id, c.id, at(END, 1))).pace.state).toBe('finished');
+      // It is no longer served, and it cannot be resumed, paused or approved back to life.
+      clearServeCache();
+      expect((await adsServe.serve('TR', now, () => 0)).boards.filter(Boolean)).toHaveLength(0);
+      expect(await code(adsCampaigns.resume(a.owner.id, c.id))).toBe('409:CONFLICT');
+      expect(await code(adsCampaigns.pause(a.owner.id, c.id))).toBe('409:CONFLICT');
+
+      // A paused one, cancelled mid-run, is settled the same way.
+      const p = await live(a, { markets: ['ge'], budgetCents: 10000 }); // from the $230 credit
+      await deliver(p.id, 'boards', 'ge', 1000);
+      await adsCampaigns.pause(a.owner.id, p.id, now);
+      expect((await adsCampaigns.cancel(a.owner.id, p.id, now)).campaign).toMatchObject({ status: 'cancelled', spentCents: 2400, pausedAt: null });
+      expect((await releasesOf(a.id)).at(-1)).toEqual({ kind: 'release', cash_cents: 0, credit_cents: 7600, campaign_id: p.id });
+      // A finished campaign cannot be cancelled.
+      const f = await live(a, { markets: ['gb'], budgetCents: 5000 });
+      await runAdsSettlement(at(END, 1));
+      expect(await code(adsCampaigns.cancel(a.owner.id, f.id, at(END, 2)))).toBe('409:CONFLICT');
+    });
+
+    it('does nothing to the money on a pause: the last day stays, and a campaign left paused gets its whole budget back at the end', async () => {
+      const a = await advertiser({ cashCents: 100000 });
+      const c = await live(a, { budgetCents: 60000 });
+      const held = await balanceOf(db.sql, a.id);
+      const paused = await adsCampaigns.pause(a.owner.id, c.id, NOW);
+      expect(paused.campaign).toMatchObject({ status: 'paused', endsOn: END, spentCents: 0 });
+      expect(paused.campaign.pausedAt).not.toBeNull();
+      expect(paused.campaign).not.toHaveProperty('pausedSeconds');
+      expect((await adsCampaigns.resume(a.owner.id, c.id, at(START, 4))).campaign).toMatchObject({ status: 'running', endsOn: END, pausedAt: null });
+      await adsCampaigns.pause(a.owner.id, c.id, at(START, 5));
+      expect(await balanceOf(db.sql, a.id)).toEqual(held);
+      expect(await releasesOf(a.id)).toEqual([]);
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 1, budgetReturns: 1 });
+      expect(await releasesOf(a.id)).toEqual([{ kind: 'release', cash_cents: 25000, credit_cents: 35000, campaign_id: c.id }]);
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign).toMatchObject({ status: 'done', spentCents: 0, pausedAt: null });
     });
 
     it('takes expired credit back once and never touches cash', async () => {
-      const a = await advertiser({ cashCents: 20000 }); // $200 cash, $100 pilot + $200 match
       const later = new Date(`${addDays(TODAY, 31)}T12:00:00Z`);
+      // The companies of earlier cases have credit that is as old: take theirs back first.
+      await runAdsSettlement(later);
+      const a = await advertiser({ cashCents: 20000 }); // $200 cash, $100 pilot + $200 match
       expect(await runAdsSettlement(new Date(`${addDays(TODAY, 30)}T12:00:00Z`))).toMatchObject({ creditExpiries: 0 });
       const runs = await Promise.all([runAdsSettlement(later), runAdsSettlement(later)]);
       expect(runs.reduce((n, r) => n + r.creditExpiries, 0)).toBe(1);
@@ -676,8 +1014,8 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(daily.enabled).toBe(false);
       expect((await adsCatalogue.get()).placements.map((p) => p.id)).toEqual(['boards', 'queue', 'result', 'home', 'tifo']);
       const a = await advertiser({ cashCents: 100000 });
-      expect(await code(adsCampaigns.quote(a.owner.id, a.id, { lines: [{ placementId: 'daily', slots: 1 }], markets: ['tr'], weeks: [W1] }))).toBe('422:VALIDATION_ERROR');
-      expect(await code(draft(a, { lines: [{ placementId: 'daily', slots: 1 }] }))).toBe('422:VALIDATION_ERROR');
+      expect(await code(adsCampaigns.quote(a.owner.id, a.id, { lines: [{ placementId: 'daily' }], markets: ['tr'], startsOn: START, endsOn: END, budgetCents: 24000 }))).toBe('422:VALIDATION_ERROR');
+      expect(await code(draft(a, { lines: ['daily'] }))).toBe('422:VALIDATION_ERROR');
       // A draft made while it was on sale cannot be sent once it is off.
       const c = await draft(a);
       await db.sql`UPDATE ads.campaign_lines SET placement_id = 'daily' WHERE campaign_id = ${c.id}`;
@@ -685,67 +1023,27 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
     });
 
-    it('shrinks the promise and the price at stake by the time the advertiser kept the campaign paused', async () => {
-      const a = await advertiser({ cashCents: 100000 });
-      const c = await draft(a); // $240, one week
-      await adsCampaigns.submit(a.owner.id, c.id);
-      await adsCampaigns.approve(staffId, c.id);
-      await runAdsSettlement(during(W1, 0));
-      // Paused at noon on day 2, resumed at noon on the last day: five of the seven days.
-      await adsCampaigns.pause(a.owner.id, c.id, during(W1, 1));
-      const resumed = await adsCampaigns.resume(a.owner.id, c.id, during(W1, 6));
-      expect(resumed.campaign).toMatchObject({ status: 'running', pausedAt: null, pausedSeconds: 5 * 86400 });
-      // The report holds the campaign to the same, smaller promise as settlement will.
-      const promised = resumed.campaign.promiseImpressions;
-      expect(await adsCampaigns.report(a.owner.id, c.id, during(W1, 6))).toMatchObject({
-        promiseImpressions: promised, pausedSeconds: 5 * 86400, promiseDueImpressions: Math.round(promised * (2 / 7)),
-      });
-      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 1 });
-      // Nothing was delivered. Without the pause that would be the whole $240 back; it is two sevenths of it.
-      expect((await ledgerOf(a.id)).filter((l) => l.kind === 'shortfall_credit')).toEqual([
-        { kind: 'shortfall_credit', cash_cents: 0, credit_cents: Math.round(24000 * (2 / 7)), campaign_id: c.id },
-      ]);
-    });
-
-    it('owes nothing when the two unpaused days delivered their share, and counts a pause before the first day as nothing', async () => {
-      const a = await advertiser({ cashCents: 100000 });
-      const c = await draft(a);
-      await adsCampaigns.submit(a.owner.id, c.id);
-      await adsCampaigns.approve(staffId, c.id);
-      // Paused and resumed before the flight: no paused time inside the booked week.
-      await adsCampaigns.pause(a.owner.id, c.id, during(W1, -5));
-      expect((await adsCampaigns.resume(a.owner.id, c.id, during(W1, -4))).campaign).toMatchObject({ status: 'scheduled', pausedSeconds: 0 });
-      await runAdsSettlement(during(W1, 0));
-      await adsCampaigns.pause(a.owner.id, c.id, during(W1, 1));
-      await adsCampaigns.resume(a.owner.id, c.id, during(W1, 6));
-      const detail = await adsCampaigns.get(a.owner.id, c.id);
-      await db.sql`
-        INSERT INTO ads.delivery (campaign_id, line_id, placement_id, market, day, game, device, impressions)
-        VALUES (${c.id}, ${detail.lines[0].id}, 'boards', 'tr', ${W1}::date, 'kickoff', 'phone', ${Math.ceil(detail.campaign.promiseImpressions * (2 / 7))})`;
-      expect(await runAdsSettlement(during(W1, 7))).toMatchObject({ finished: 1, shortfallCredits: 0 });
-    });
-
     it('lets the advertiser cancel an order still in review at any date, and releases one nobody reviewed by its first day', async () => {
       const a = await advertiser({ cashCents: 100000 });
-      const [one, two] = [await draft(a, { weeks: [W1] }), await draft(a, { weeks: [W1], markets: ['ge'] })];
+      const [one, two] = [await draft(a), await draft(a, { markets: ['ge'], budgetCents: 7000 })];
       await adsCampaigns.submit(a.owner.id, one.id);
       await adsCampaigns.submit(a.owner.id, two.id);
       const held = await balanceOf(db.sql, a.id);
       expect(held.cashCents + held.creditCents).toBe(135000 - 24000 - 7000);
       // By hand, after the first day has come and gone.
-      expect((await adsCampaigns.cancel(a.owner.id, one.id, during(W1, 3))).campaign.status).toBe('cancelled');
+      expect((await adsCampaigns.cancel(a.owner.id, one.id, at(START, 3))).campaign.status).toBe('cancelled');
       // By settlement, on the first day.
-      expect(await runAdsSettlement(during(W1, -1))).toMatchObject({ unreviewed: 0 });
-      const runs = await Promise.all([runAdsSettlement(during(W1, 0)), runAdsSettlement(during(W1, 0))]);
+      expect(await runAdsSettlement(at(START, -1))).toMatchObject({ unreviewed: 0 });
+      const runs = await Promise.all([runAdsSettlement(at(START)), runAdsSettlement(at(START))]);
       expect(runs.reduce((n, r) => n + r.unreviewed, 0)).toBe(1);
-      expect(await runAdsSettlement(during(W1, 0))).toMatchObject({ unreviewed: 0, started: 0 });
+      expect(await runAdsSettlement(at(START))).toMatchObject({ unreviewed: 0, started: 0 });
       const [row] = await db.sql`SELECT status, review_note FROM ads.campaigns WHERE id = ${two.id}`;
       expect(row).toEqual({ status: 'cancelled', review_note: 'Not reviewed in time' });
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 });
       expect((await ledgerOf(a.id)).filter((l) => l.kind === 'release')).toHaveLength(2);
       expect((await db.sql`SELECT 1 FROM ads.bookings WHERE campaign_id IN (${one.id}, ${two.id})`).length).toBe(0);
       expect(mail.campaignNotReviewed).toHaveBeenCalledTimes(1);
-      expect(mail.campaignNotReviewed).toHaveBeenCalledWith(expect.objectContaining({ id: two.id, priceCents: 7000 }));
+      expect(mail.campaignNotReviewed).toHaveBeenCalledWith(expect.objectContaining({ id: two.id, budgetCents: 7000 }));
       // It can no longer be approved.
       expect(await code(adsCampaigns.approve(staffId, two.id))).toBe('409:CONFLICT');
     });
@@ -770,7 +1068,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       // 2. Credit held by an order comes back with the date it had.
       const c = await advertiser(); // $100 credit, 30 days
       const date = await expiry(c.id);
-      const order = await draft(c, { markets: ['ge'] }); // $70, all from credit
+      const order = await draft(c, { markets: ['ge'], budgetCents: 7000 }); // $70, all from credit
       await adsCampaigns.submit(c.owner.id, order.id);
       await adsCampaigns.reject(staffId, order.id, 'no');
       expect([await expiry(c.id), await balanceOf(db.sql, c.id)]).toEqual([date, { cashCents: 0, creditCents: 10000 }]);
@@ -883,7 +1181,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
         id: 'cs_y', metadata: { kind: 'ads_topup', topupId: topup.id }, payment_status: 'paid', amount_total: 20000, currency: 'usd', payment_intent: pi,
       } as never);
       // Spend all of it: $300 credit and $155 of the $200 cash on a takeover.
-      const c = await draft(a, { lines: [{ placementId: 'boards', slots: 2 }], markets: ['tr'], weeks: [W1] });
+      const c = await draft(a, { budgetCents: 45500 });
       await adsCampaigns.submit(a.owner.id, c.id);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000 - 15500, creditCents: 0 });
       const client = { charges: { list: async () => ({ data: [{ status: 'succeeded', amount_refunded: 20000 }] }) }, disputes: { list: async () => ({ data: [] }) } };
@@ -892,7 +1190,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(mail.staffTopupReversed).toHaveBeenCalledWith(expect.objectContaining({ cashCents: -20000, creditCents: -0, cashBalanceCents: -15500 }));
       // In debt, nothing more can be ordered, with or without credit.
       await adsAdmin.credit(staffId, a.id, 1000, 'test');
-      const next = await draft(a, { markets: ['ge'], weeks: [W2] });
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
       expect(await code(adsCampaigns.submit(a.owner.id, next.id))).toBe('409:INSUFFICIENT_FUNDS');
       // A payment that is not an ads top-up changes nothing.
       await adsBilling.handleStripeReversal({ id: 'evt_o', type: 'charge.refunded' }, 'pi_unknown', client);
@@ -932,8 +1230,8 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
         adsAccounts.createCreative(intruder, b.id, { name: 'x', spec: { text: 'X', line: '', bg: '#000000', fg: '#FFFFFF' } }),
         adsAccounts.listMembers(intruder, b.id), adsAccounts.inviteMember(intruder, b.id, { email: 'me@example.com', role: 'owner' }),
         adsAccounts.removeMember(intruder, b.id, b.owner.id),
-        adsCampaigns.quote(intruder, b.id, { lines: [], markets: [], weeks: [] }), adsCampaigns.list(intruder, b.id),
-        adsCampaigns.create(intruder, b.id, { name: 'x', goal: 'seen', lines: [], markets: [], weeks: [], creativeId: null, card: { headline: '', line: '', code: '', url: '' } }),
+        adsCampaigns.quote(intruder, b.id, { lines: [], markets: [], startsOn: null, endsOn: null, budgetCents: 0 }), adsCampaigns.list(intruder, b.id),
+        adsCampaigns.create(intruder, b.id, { name: 'x', goal: 'seen', lines: [], markets: [], startsOn: null, endsOn: null, budgetCents: 0, creativeId: null, card: { headline: '', line: '', code: '', url: '' } }),
         adsCampaigns.get(intruder, cb.id), adsCampaigns.patch(intruder, cb.id, { name: 'x' }), adsCampaigns.submit(intruder, cb.id),
         adsCampaigns.pause(intruder, cb.id), adsCampaigns.resume(intruder, cb.id), adsCampaigns.cancel(intruder, cb.id), adsCampaigns.report(intruder, cb.id),
         adsBilling.view(intruder, b.id), adsBilling.createTopup(a.owner, b.id, { amountCents: 5000, method: 'bank' }, null),
@@ -1037,30 +1335,63 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
   });
 
   describe('staff', () => {
-    it('edits the rate card, and prices follow; sums up the overview', async () => {
+    it('sums up the overview and the queue, and a change of the rate card never moves the CPM of a campaign already sent', async () => {
       const a = await advertiser({ cashCents: 100000 });
-      await adsCampaigns.submit(a.owner.id, (await draft(a)).id);
-      const overview = await adsAdmin.overview();
-      expect(overview).toMatchObject({ bookedCents: 24000, queueCount: 1 });
-      expect(overview.boardSellThrough).toBeCloseTo(1 / (8 * 10 * 8), 4);
-      expect((await adsCampaigns.queue()).campaigns[0]).toMatchObject({ priceCents: 24000, advertiser: { id: a.id }, creative: { status: 'review' } });
+      const c = await draft(a);
+      await adsCampaigns.submit(a.owner.id, c.id);
+      expect(await adsAdmin.overview()).toEqual({ bookedCents: 24000, spentCents30: 0, boardSellThrough: 0, queueCount: 1, newLeads: expect.any(Number), advertisers: expect.any(Number) });
+      const [queued] = (await adsCampaigns.queue()).campaigns;
+      expect(queued).toMatchObject({
+        budgetCents: 24000, startsOn: START, endsOn: END, plannedImpressions: 10000, blendedCpmCents: 2400, limited: false,
+        advertiser: { id: a.id }, creative: { status: 'review' }, lines: [{ placementId: 'boards' }],
+        cells: [{ placementId: 'boards', market: 'tr', cpmCents: 2400, budgetCents: 24000, plannedImpressions: 10000, impressions: 0, spentCents: 0 }],
+      });
+      expect(queued).not.toHaveProperty('priceCents');
       const listed = (await adsAdmin.advertisers()).advertisers.find((x) => x.id === a.id)!;
-      expect(listed).toMatchObject({ status: 'active', market: 'tr', bookedCents: 24000, ownerEmail: a.owner.email });
+      expect(listed).toMatchObject({ status: 'active', market: 'tr', bookedCents: 24000, spentCents: 0, ownerEmail: a.owner.email });
+
+      // Staff double the boards CPM, switch Germany off and raise the smallest budget.
       const card = await adsAdmin.putRateCard(staffId, {
         placements: [{ id: 'boards', rates: [6400, 4800, 2800], enabled: true }],
         markets: [{ code: 'de', tier: 0, enabled: false }],
-        settings: { pricing: { minCents: 4000, roundCents: 500, multiMarketMin: 3, multiMarketDiscount: 0.1 } },
+        settings: {
+          pricing: { minBudgetCents: 10000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 },
+          pacing: { headroom: 1.3, sellableShare: 0.8, minChance: 0.05 },
+        },
       });
-      expect(card.settings.pricing.multiMarketMin).toBe(3);
+      expect(card.settings).toMatchObject({ pricing: { minBudgetCents: 10000 }, pacing: { headroom: 1.3, sellableShare: 0.8, minChance: 0.05 }, loop: { sponsorSlots: 6 } });
+      expect(card.settings).not.toHaveProperty('shares');
       const catalogue = await adsCatalogue.get();
-      expect(catalogue.placements.find((p) => p.id === 'boards')!.unitPrices.tr).toBe(48500); // twice the rate on the unrounded figure, then rounded to $5
+      expect(catalogue.placements.find((p) => p.id === 'boards')!.cpmCents.tr).toBe(4800);
+      expect(catalogue.pricing).toMatchObject({ minBudgetCents: 10000 });
       expect(catalogue.markets.map((m) => m.code)).not.toContain('de');
       expect(await code(adsAdmin.putRateCard(staffId, { placements: [{ id: 'nope', rates: [1, 1, 1], enabled: true }], markets: [] }))).toBe('422:VALIDATION_ERROR');
-      // The order already sent keeps its price.
-      expect((await adsCampaigns.queue()).campaigns[0].priceCents).toBe(24000);
+      // A new quote is at the new price, with the new rules...
+      const fresh = await adsCampaigns.quote(a.owner.id, a.id, { lines: [{ placementId: 'boards' }], markets: ['gb'], startsOn: START, endsOn: END, budgetCents: 9000 });
+      expect([fresh.rows[0].cpmCents, fresh.problems.map((p) => p.code)]).toEqual([6400, ['BUDGET_TOO_LOW']]);
+      // ...the campaign already sent keeps the CPM it was sent with, in review, when it runs and when it is charged.
+      expect((await adsCampaigns.queue()).campaigns[0].cells[0]).toMatchObject({ cpmCents: 2400, budgetCents: 24000, plannedImpressions: 10000 });
+      await adsCampaigns.approve(staffId, c.id);
+      await runAdsSettlement(at(START));
+      await deliver(c.id, 'boards', 'tr', 1000, addDays(START, 1));
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign).toMatchObject({ status: 'running', spentCents: 2400, blendedCpmCents: 2400 });
+      // Mid-flight: the last 30 days of spend, and how much of the coming week's boards is planned.
+      const mid = await adsAdmin.overview(at(START, 1));
+      expect(mid).toMatchObject({ bookedCents: 24000, spentCents30: 2400, queueCount: 0 });
+      expect(mid.boardSellThrough).toBeGreaterThan(0);
+      expect(mid.boardSellThrough).toBeLessThan(1);
+      expect((await adsAdmin.overview(at(START, 40))).spentCents30).toBe(0);
+      expect(await runAdsSettlement(at(END, 1))).toMatchObject({ finished: 1, budgetReturns: 1 });
+      expect((await adsCampaigns.get(a.owner.id, c.id)).campaign).toMatchObject({ status: 'done', spentCents: 2400 });
+      // $240 held from the credit, $24 spent: $216 back. A finished campaign no longer counts as booked.
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 100000, creditCents: 35000 - 2400 });
+      expect((await adsAdmin.advertisers()).advertisers.find((x) => x.id === a.id)).toMatchObject({ bookedCents: 0, spentCents: 2400 });
       await adsAdmin.putRateCard(staffId, {
         placements: [{ id: 'boards', rates: [3200, 2400, 1400], enabled: true }], markets: [{ code: 'de', tier: 0, enabled: true }],
-        settings: { pricing: { minCents: 4000, roundCents: 500, multiMarketMin: 5, multiMarketDiscount: 0.15 } },
+        settings: {
+          pricing: { minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 },
+          pacing: { headroom: 1.15, sellableShare: 0.85, minChance: 0.02 },
+        },
       });
     });
 

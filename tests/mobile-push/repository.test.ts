@@ -285,6 +285,13 @@ it('reminds a large group in parts: everybody once, each with the right message'
   await sql`INSERT INTO mobile_push_devices SELECT (jsonb_populate_record(d,jsonb_build_object('id',gen_random_uuid(),'user_id',u.id,'token_fingerprint',u.id::text))).*
     FROM mobile_push_devices d,users u WHERE u.id NOT IN (${alice},${bob})`;
   await streakOf(alice,['2026-12-22','2026-12-23','2026-12-24']);
+  // One player in the second part fails: the first part stays, in id order, and the next run adds the rest.
+  const [broken]=await sql`SELECT id FROM users WHERE id<>${bob} ORDER BY id OFFSET 150 LIMIT 1`;
+  await sql.unsafe(`ALTER TABLE mobile_push_events ADD CONSTRAINT one_fails CHECK(user_id<>'${broken.id}')`);
+  try{await expect(repo.queueReminders(undefined,streakTime)).rejects.toThrow('one_fails');}
+  finally{await sql.unsafe('ALTER TABLE mobile_push_events DROP CONSTRAINT one_fails');}
+  const first=await sql`SELECT id FROM users WHERE id<>${bob} ORDER BY id LIMIT 100`;
+  expect((await queued()).map(e=>e.user_id)).toEqual(first.map(u=>u.id));
   await Promise.all([repo.queueReminders(undefined,streakTime),repo.queueReminders(undefined,streakTime)]);
   const events=await queued();expect(events).toHaveLength(251);
   expect(events.filter(e=>e.category==='streak')).toMatchObject([{user_id:alice,title:{en:'Keep your 3-day streak'}}]);

@@ -4,6 +4,7 @@ vi.mock('../../src/modules/notifications/mobile-push.repo.js', () => ({ inviteSo
 vi.mock('../../src/modules/notifications/mobile-push.worker.js', () => ({ nudgeMobilePush: mocks.nudge, pushUserAllowed: mocks.allowed, pushTickErrorCode: () => 'SQLSTATE_00000' }));
 import { mobilePushSocial } from '../../src/modules/notifications/mobile-push.social.js';
 import { config } from '../../src/core/config.js';
+import { logger } from '../../src/core/logger.js';
 
 beforeEach(() => { vi.clearAllMocks(); mocks.queue.mockResolvedValue(true); mocks.allowed.mockReturnValue(true); config.PUSH_DELIVERY_ENABLED = true; });
 afterEach(() => { config.PUSH_DELIVERY_ENABLED = true; });
@@ -43,9 +44,11 @@ it('does nothing while phone messages are off or for an account outside the test
   await mobilePushSocial.friendRequest(request);
   expect(mocks.queue).not.toHaveBeenCalled();
   mocks.allowed.mockReturnValue(true);
+  const warn = vi.spyOn(logger, 'warn');
   mocks.queue.mockRejectedValue(new Error('database down: Bruno'));
   await expect(mobilePushSocial.friendRequest(request)).resolves.toBeUndefined();
   mocks.accepted.mockRejectedValue(new Error('database down'));
   await expect(mobilePushSocial.friendAccepted('request-id')).resolves.toBeUndefined();
   expect(mocks.nudge).not.toHaveBeenCalled();
+  expect(warn.mock.calls.map(([data]) => data)).toEqual([{ code: 'SQLSTATE_00000' }, { code: 'SQLSTATE_00000' }]);
 });

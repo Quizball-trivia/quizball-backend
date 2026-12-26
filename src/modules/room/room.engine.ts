@@ -169,6 +169,8 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
    * applied command). The runtime records them after the command commits; a replayed command is never asked again.
    */
   gaps?(before: State, after: State, content: Content, seat: number, command: Command): GapSeen[];
+  /** The same for a command the rules turned down with `error`: a game that keeps nothing of a name it does not know. */
+  refusedGaps?(state: State, content: Content, command: Command, error: string): GapSeen[];
   /**
    * What each seat's card shows besides name and avatar (the zone match: recent form W/D/L newest first, favourite
    * club id). Read outside any lock and cached by the game, as snapshots are built often; it must never throw. A seat

@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { config } from '../../../../core/config.js';
 import type { Json } from '../../../../db/types.js';
 import { getLocalizedString, mergeLocalizedAcceptedAnswers } from '../../../../lib/localization.js';
+import type { GapSeen } from '../../../content-gaps/content-gaps.buffer.js';
+import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
 import { questionPayloadSchema, type QuestionPayload } from '../../../questions/questions.schemas.js';
 import {
   countdownMatch,
@@ -58,6 +60,8 @@ export interface DailyRules<I extends { qid: string }, S extends BaseState, In> 
   input: z.ZodType<In>;
   /** Judges one answer; sets `resolved` when the item is over. `foundInPlay` = countdown answers found so far. */
   answer(item: I, state: S, input: In, ctx: { foundInPlay: number; locale: string }): { state: S; feedback: unknown };
+  /** The text an answered item was judged on, for the record of refused texts (content gaps). */
+  typed?(item: I, answered: S): GapSeen | null;
   /** Ends an open item without (more) answers. */
   close(item: I, state: S, cause: EndCause): S;
   /** Shown only once the item is resolved. */
@@ -263,6 +267,8 @@ export const careerPathRules: DailyRules<CareerPathItem, ChoiceState<string>, { 
     const correct = (matcherV2() ? fuzzyMatchesAnswerV2 : fuzzyMatchesAnswer)(guess, item.accepted);
     return { state: { resolved: true, cause: 'answered', picked: guess, correct }, feedback: { correct } };
   },
+  typed: (item, s) => (s.picked
+    ? { game: 'career_path', boardKey: item.qid, context: revisionOf(item.accepted), verdict: s.correct ? 'accepted' : 'miss', text: s.picked } : null),
   close: (_item, state, cause) => ({ ...state, resolved: true, cause, correct: false }),
   reveal: (item, state, locale) => ({ displayAnswer: localize(item.displayAnswer, locale), correct: state.correct === true }),
   points: (_item, state) => (state.correct ? 100 : 0),

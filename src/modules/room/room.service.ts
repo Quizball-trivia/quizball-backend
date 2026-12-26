@@ -441,10 +441,9 @@ function seatOf(l: Loaded, userId: string): RoomSeatRow {
 }
 
 /** A game's gap diagnostics never break a command: a throwing hook is logged and ignored. */
-function gapsOf(engine: AnyRoomEngine, before: unknown, after: unknown, content: unknown, seat: number, command: unknown): GapSeen[] {
-  if (!engine.gaps) return [];
+function gapsFrom(diagnose: () => GapSeen[] | undefined): GapSeen[] {
   try {
-    return engine.gaps(before as never, after as never, content, seat, command);
+    return diagnose() ?? [];
   } catch (error) {
     logger.warn({ err: error }, 'Room content gaps hook failed');
     return [];
@@ -653,11 +652,14 @@ export const roomService = {
       if (!parsed.success) result = { ok: false, code: 'invalid_command' };
       else {
         const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs, atMs);
-        if (applied.error) result = { ok: false, code: applied.error };
-        else {
-          seen.gaps = gapsOf(l.engine, state, applied.state, l.content, me.seat!, parsed.data);
-          seen.locale = me.locale;
-          seen.game = l.row.game;
+        seen.locale = me.locale;
+        seen.game = l.row.game;
+        if (applied.error) {
+          const code = applied.error;
+          result = { ok: false, code };
+          seen.gaps = gapsFrom(() => l.engine.refusedGaps?.(state, l.content, parsed.data, code));
+        } else {
+          seen.gaps = gapsFrom(() => l.engine.gaps?.(state, applied.state, l.content, me.seat!, parsed.data));
           state = l.engine.tick(applied.state, l.content, nowMs); // early close when everyone is in
         }
       }

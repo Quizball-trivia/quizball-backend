@@ -7,6 +7,7 @@ import '../setup.js';
 vi.mock('../../src/core/geo.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/core/geo.js')>()), detectCountryFromRequest: vi.fn(async () => null) }));
 const { config } = await import('../../src/core/config.js');
 const { createApp } = await import('../../src/app.js');
+const { refusalReads, refusalReadsBodySchema } = await import('../../src/modules/harness/harness.refusal-reads.js');
 const { refusedAnswers, refusedReportSchema } = await import('../../src/modules/harness/harness.refused.js');
 
 const answer = { id: 'a'.repeat(16), game: 'pebble-toss', question: 'Mossford', answer: 'Ollo Brindle', players: 2, verdict: 'right', state: 'ready' };
@@ -20,6 +21,9 @@ describe('a report of refused answers', () => {
     ['a day that is no date', { ...report, day: '2030-02-31' }],
     ['more judged than refused', { ...report, games: [{ ...game, judged: 11 }] }],
     ['more right and unsure than judged', { ...report, games: [{ ...game, right: 7 }] }],
+    ['more fixed and open than right', { ...report, games: [{ ...game, fixed: 1, open: 1 }] }],
+    ['more right in the random part than the part', { ...report, games: [{ ...game, sampled: 2, sampleRight: 3 }] }],
+    ['checks that do not add up', { ...report, checks: { wrongMen: 1, wrongMenIn: 2, tests: 0, testsBroken: 0, skipped: 0, skippedRight: 0, late: 0 } }],
     ['a game named twice', { ...report, games: [game, game] }],
     ['an answer twice', { ...report, answers: [answer, answer] }],
     ['an answer of a game it does not name', { ...report, answers: [{ ...answer, game: 'moss-run' }] }],
@@ -29,6 +33,21 @@ describe('a report of refused answers', () => {
     ['too many answers', { ...report, answers: Array.from({ length: 401 }, (_, i) => ({ ...answer, id: i.toString(16).padStart(16, '0') })) }],
     ['a text that is too long', { ...report, answers: [{ ...answer, answer: 'x'.repeat(121) }] }],
   ])('is refused with %s', (_, bad) => expect(ok(bad)).toBe(false));
+});
+
+const batch = (n: number, more: Record<string, unknown> = {}) => ({ id: n.toString(16).padStart(16, '0'), reader: 'first', questions: [{ ask: 'Name a mayor of Mossford.', answers: [{ id: 'b'.repeat(16), typed: 'Ollo Brindle' }] }], ...more });
+
+describe('a batch for the outside readers', () => {
+  const ok = (r: unknown) => refusalReadsBodySchema.safeParse(r).success;
+  it('is taken with its question and its answers, and nothing else', () => {
+    expect(ok({ ask: [batch(1), batch(2, { reader: 'second', avoid: ['some-model'] })], take: ['c'.repeat(16)] })).toBe(true);
+    expect(ok({})).toBe(true);
+    expect(ok({ ask: [batch(1), batch(1)] })).toBe(false);
+    expect(ok({ ask: [batch(1, { reader: 'third' })] })).toBe(false);
+    expect(ok({ ask: [batch(1, { questions: [{ ask: 'x', answers: Array.from({ length: 81 }, () => ({ id: 'b'.repeat(16), typed: 'x' })) }] })] })).toBe(false);
+    // What our own database thinks of an answer never reaches a reader.
+    expect(ok({ ask: [batch(1, { questions: [{ ask: 'x', ours: 'wrong', answers: [{ id: 'b'.repeat(16), typed: 'x' }] }] })] })).toBe(false);
+  });
 });
 
 describe('who may send and read refused answers', () => {
@@ -52,6 +71,15 @@ describe('who may send and read refused answers', () => {
     setTokens(undefined);
     expect((await post('facts-token')).status).toBe(404);
     expect(refusedAnswers.receive).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes and gives outside readings to the same computer only', async () => {
+    const exchange = vi.spyOn(refusalReads, 'exchange').mockResolvedValue({ on: true, room: 3, taken: [], reads: [] });
+    const ask = (token: string, body: unknown) => request(app).post(`${path}/reads`).set('Authorization', `Bearer ${token}`).send(body as object);
+    expect((await ask('facts-token', { ask: [batch(1)] })).body).toEqual({ on: true, room: 3, taken: [], reads: [] });
+    expect((await ask('desk-token', { ask: [batch(1)] })).status).toBe(403);
+    expect((await ask('facts-token', { ask: 'all' })).status).toBeGreaterThanOrEqual(400);
+    expect(exchange).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a broken report and one that is too big', async () => {

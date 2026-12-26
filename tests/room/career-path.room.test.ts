@@ -43,6 +43,16 @@ describe('Career Path duel', () => {
     expect(engine.tick(both, c, T + INTRO_MS + 2_000)).toMatchObject({ phase: 'reveal', results: [{ winner: null }] });
   });
 
+  it('every judged guess is seen by the record of refused answers, a pass is not', async () => {
+    const c = await content();
+    const s = open(c);
+    const seen = (text: string) => engine.gaps!(s, guess(s, c, 1, text).state, c, 1, { type: 'guess', career: 0, n: 0, text });
+    expect(seen('Wrongly')).toMatchObject([{ game: 'career_path', boardKey: c.careers[0].id, verdict: 'miss', text: 'Wrongly' }]);
+    expect(seen(c.careers[0].answer.en)).toMatchObject([{ verdict: 'accepted' }]);
+    const passed = engine.apply(s, c, 1, { type: 'pass', career: 0 }, T + INTRO_MS + 2_000).state;
+    expect(engine.gaps!(s, passed, c, 1, { type: 'pass', career: 0 })).toEqual([]);
+  });
+
   it('the same guess arriving twice costs one try; nothing on screen names him before the reveal', async () => {
     const c = await content();
     const once = guess(open(c), c, 0, 'Wrongly').state;

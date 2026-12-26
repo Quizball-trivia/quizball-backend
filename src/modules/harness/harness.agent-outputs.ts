@@ -54,6 +54,7 @@ export const WORK: Readonly<Record<string, Work>> = {
   goal_draw: { sort: 'write', unit: ['goal drawn', 'goals drawn'], field: 'done' },
   goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
   goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
+  refusal_read: { sort: 'check', unit: ['refused answer read', 'refused answers read'], field: 'read' },
   goal_read: { sort: 'check', unit: ['goal read without the drawing', 'goals read without the drawing'], field: 'done' },
   goal_look: { sort: 'check', unit: ['animation put next to its clip', 'animations put next to their clips'], field: 'done' },
   transfer_news: { sort: 'check', unit: ['transfer read', 'transfers read'], field: 'found' },
@@ -119,6 +120,7 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_draw': return 'Drawing a famous goal from its clip';
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
+    case 'refusal_read': return 'Reading answers our games refused, to see which were right';
     case 'goal_read': return 'Watching the clip of a goal without seeing our drawing';
     case 'goal_look': return 'Putting a finished goal animation next to its clip';
     case 'transfer_news': return `Reading transfer news${line && BEAT_NAMES[line as Beat] ? `: ${BEAT_NAMES[line as Beat]}` : ''}`;

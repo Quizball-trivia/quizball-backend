@@ -10,6 +10,7 @@ import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
+import type { Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { asD501Locale, d501CategorySchema, textIn, type D501Category } from '../darts501/darts501.content.js';
 import { darts501Coverage } from '../darts501/darts501.coverage.js';
@@ -222,6 +223,18 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
   const optional = <T>(what: string, read: Promise<T>): Promise<T | null> =>
     read.catch((error: unknown) => { logger.warn({ err: error, what }, 'Darts 501 calendar read failed; the days show without it'); return null; });
 
+  /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */
+  async function refused(player: DailyPlayer, dayId: string, text: string, orFinished = false): Promise<{ runId: string; refusal: Refusal } | null> {
+    const closed = await core.closedDay(dayId).catch(() => null);
+    if (!closed && !orFinished) return null;
+    const run = await deps.repo.getRun(player, dayId);
+    const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
+    if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
+    const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category) }, new Set(), D501.start, text, null);
+    if (!read.free && read.value !== null) return null;
+    return { runId: run.id, refusal: { release: day.category.release, subject: day.category.id, resolvedPid: read.eid } };
+  }
+
   return {
     start: (dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> => core.start(dayId, player, clientContentVersion, { locale }),
 
@@ -249,17 +262,13 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
      * played, and a text the category does not score.
      */
     async report(player: DailyPlayer, dayId: string, text: string): Promise<void> {
-      const day = await core.closedDay(dayId).catch(() => null);
-      if (!day) return;
-      const run = await deps.repo.getRun(player, dayId);
-      if (!run || run.content_version !== day.contentVersion || run.state.k === 0) return;
-      const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category) }, new Set(), D501.start, text, null);
-      if (!read.free && read.value !== null) return;
-      await deps.reports.file({
-        game: 'darts501', source: 'daily', contextId: run.id, round: 0,
+      const found = await refused(player, dayId, text);
+      if (found) await deps.reports.file({
+        game: 'darts501', source: 'daily', contextId: found.runId, round: 0,
         reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-      }, { release: day.category.release, subject: day.category.id, resolvedPid: read.eid }, text);
+      }, found.refusal, text);
     },
+    refused,
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),
 

@@ -14,8 +14,10 @@ import {
   decideFindBodySchema,
   findParamSchema,
   findsQuerySchema,
+  closeReportSchema,
   refusedParamSchema,
   refusedQuerySchema,
+  reportsQuerySchema,
   transfersQuerySchema,
   tryAnswerBodySchema,
   trialBodySchema,
@@ -104,6 +106,8 @@ router.post('/answer-tester/finds/:id', validate({ params: findParamSchema, body
 router.get('/transfers', validate({ query: transfersQuerySchema }), harnessController.transfers);
 router.get('/transfers/scout', harnessController.transferScout);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
+router.get('/player-reports', validate({ query: reportsQuerySchema }), harnessController.playerReports);
+router.put('/player-reports/fine', validate({ body: closeReportSchema }), harnessController.playerReportFine);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);
 router.get('/football/summary', harnessController.footballSummary);

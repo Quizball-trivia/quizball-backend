@@ -24,7 +24,7 @@ describe.skipIf(!url)('Shorts on real Postgres', () => {
   afterAll(() => db.sql.end());
 
   it('shows an empty page before the maker was ever here, then what it sent, and when it is gone', async () => {
-    expect(await shorts.view()).toMatchObject({ maker: { on: false, asked: 0 }, videos: [], shorts: [] });
+    expect(await shorts.view()).toMatchObject({ maker: { on: false }, videos: [], shorts: [], asks: [] });
     await sync({ view });
     expect(await shorts.view()).toMatchObject({ maker: { on: true }, shorts: view.shorts });
     expect((await shorts.view(new Date(Date.now() + 180_000))).maker.on).toBe(false);
@@ -49,6 +49,8 @@ describe.skipIf(!url)('Shorts on real Postgres', () => {
     expect((await sync({ answers })).asks).toEqual([]);
     expect(await first).toEqual({ waiting: false });
     expect(await second).toBe('There is a newer version');
+    // Told on the spot, so the page does not say it again.
+    expect((await shorts.view()).asks).toEqual([]);
     // The same answer again, or another one later, changes nothing.
     await sync({ answers: [{ id: comment.id, ok: false, message: 'x' }] });
     expect((await db.sql`SELECT state FROM harness.shorts_asks WHERE id = ${comment.id}`)[0]!.state).toBe('done');
@@ -57,8 +59,13 @@ describe.skipIf(!url)('Shorts on real Postgres', () => {
     expect(await shorts.ask(['settings'], { auto: true }, ana)).toEqual({ waiting: true });
     await sync({ view });
     expect(await shorts.ask(['settings'], { auto: false }, ana, 500)).toEqual({ waiting: true });
-    expect((await shorts.view()).maker.asked).toBe(2);
-    expect((await sync()).asks.map((a) => a.body)).toEqual([{ auto: true }, { auto: false }]);
+    const { asks } = await sync();
+    expect(asks.map((a) => a.body)).toEqual([{ auto: true }, { auto: false }]);
+    expect((await shorts.view()).asks).toMatchObject([{ what: 'settings', by: 'Ana', refused: null }, { what: 'settings', refused: null }]);
+    // Refused when nobody was waiting any more: the page says so, for a day.
+    await sync({ answers: [{ id: asks[0]!.id, ok: true }, { id: asks[1]!.id, ok: false, message: 'Not now' }] });
+    expect((await shorts.view()).asks).toMatchObject([{ id: asks[1]!.id, refused: 'Not now' }]);
+    expect((await shorts.view(new Date(Date.now() + 25 * 3_600_000))).asks).toEqual([]);
   });
   it('gives links only to versions that exist', async () => {
     Object.assign(config, { SUPABASE_URL: 'https://files.test/', SUPABASE_SERVICE_ROLE_KEY: 'k' });

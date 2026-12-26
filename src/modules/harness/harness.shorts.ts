@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { ConflictError, ExternalServiceError, NotFoundError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 
 // HQ → Marketing → Shorts. The Shorts Maker (quizball-question-agents, ops/shorts) runs on its own server and is the only one that
@@ -75,29 +76,43 @@ async function storage(path: string, body: object, headers: Record<string, strin
   return base + link;
 }
 
-const board = async (): Promise<{ view: ShortsView | null; seen_at: Date | null; looked_at: Date | null }> =>
-  (await sql<Array<{ view: ShortsView | null; seen_at: Date | null; looked_at: Date | null }>>`SELECT view, seen_at, looked_at FROM harness.shorts_board`)[0]!;
+/** Without the page itself, which is big: this is read every few seconds. */
+const times = async (): Promise<{ seen_at: Date | null; looked_at: Date | null }> =>
+  (await sql<Array<{ seen_at: Date | null; looked_at: Date | null }>>`SELECT seen_at, looked_at FROM harness.shorts_board`)[0]!;
+
+/** A click the maker has not taken yet, or has refused after the person was gone. */
+export interface ShortsAsk { id: number; what: string; text: string | null; by: string; at: Date; refused: string | null }
 
 export const shortsService = {
   /** The page. */
-  async view(now = new Date()): Promise<ShortsView> {
-    const b = await board();
+  async view(now = new Date()): Promise<ShortsView & { asks: ShortsAsk[] }> {
+    const [b] = await sql<[{ view: ShortsView | null; seen_at: Date | null }]>`SELECT view, seen_at FROM harness.shorts_board`;
     await sql`UPDATE harness.shorts_board SET looked_at = ${now} WHERE looked_at IS NULL OR looked_at < ${new Date(now.getTime() - 20_000)}`;
     const on = !!b.seen_at && now.getTime() - b.seen_at.getTime() < OFF_MS;
     const view = b.view ?? { maker: { auto: false, perDay: 2, searchedAt: null, searchProblem: null, youtubeClosedUntil: null, waiting: 0 }, videos: [], shorts: [] };
-    const [{ n }] = await sql<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.shorts_asks WHERE state = 'waiting'`;
-    return { ...view, maker: { ...view.maker, on: on && view.maker.on !== false, asked: n } };
+    const asks = await sql<ShortsAsk[]>`
+      SELECT id::int, path[cardinality(path)] AS what, left(COALESCE(body->>'text', body->>'url', body->>'channel', body->>'state'), 200) AS text, by_name AS by, created_at AS at,
+             CASE WHEN state = 'refused' THEN COALESCE(message, 'The maker could not do it') END AS refused
+        FROM harness.shorts_asks
+       WHERE state = 'waiting' OR (state = 'refused' AND NOT told AND done_at > ${new Date(now.getTime() - 24 * 3_600_000)})
+       ORDER BY id DESC LIMIT 20`;
+    return { ...view, maker: { ...view.maker, on: on && view.maker.on !== false }, asks: [...asks] };
   },
 
   /** Leaves it for the maker and waits a moment, so that a person sees at once what it said. waiting: it does it later. */
   async ask(path: string[], body: object, by: { id: string | null; name: string }, wait = WAIT_MS): Promise<{ waiting: boolean }> {
+    const { seen_at } = await times();
     const [row] = await sql<[{ id: string }]>`
       INSERT INTO harness.shorts_asks (path, body, by_user, by_name) VALUES (${path}, ${sql.json(body as never)}, ${by.id}, ${by.name}) RETURNING id`;
-    const { seen_at } = await board();
     if (!seen_at || Date.now() - seen_at.getTime() > OFF_MS) return { waiting: true };
     for (const until = Date.now() + wait; Date.now() < until; ) {
-      await new Promise((r) => setTimeout(r, 400));
-      const [a] = await sql<Array<{ state: string; message: string | null }>>`SELECT state, message FROM harness.shorts_asks WHERE id = ${row.id}`;
+      await new Promise((r) => setTimeout(r, 700));
+      // It is saved. A database that is busy now must not make the person ask twice.
+      const [a] = await sql<Array<{ state: string; message: string | null }>>`
+        UPDATE harness.shorts_asks SET told = true WHERE id = ${row.id} AND state <> 'waiting' RETURNING state, message`.catch((err: unknown) => {
+        logger.warn({ err }, 'shorts: could not look what became of a click');
+        return [];
+      });
       if (a?.state === 'refused') throw new ConflictError(a.message || 'The maker could not do it');
       if (a?.state === 'done') return { waiting: false };
     }
@@ -112,7 +127,7 @@ export const shortsService = {
       await sql`UPDATE harness.shorts_asks SET state = ${a.ok ? 'done' : 'refused'}, message = ${a.message ?? null}, done_at = ${now} WHERE id = ${a.id} AND state = 'waiting'`;
     }
     const asks = await sql<Array<{ id: string; path: string[]; body: object; by: string }>>`SELECT id, path, body, by_name AS by FROM harness.shorts_asks WHERE state = 'waiting' ORDER BY id LIMIT 20`;
-    const { looked_at } = await board();
+    const { looked_at } = await times();
     return { asks: asks.map((a) => ({ ...a, id: Number(a.id) })), every: looked_at && now.getTime() - looked_at.getTime() < OPEN_MS ? 2 : 10 };
   },
 
@@ -123,8 +138,10 @@ export const shortsService = {
 
   /** A link to watch one version, or to save it under a good name. */
   async file(short: string, n: number, download: boolean): Promise<{ url: string }> {
-    const s = (await board()).view?.shorts.find((x) => x.id === short);
-    if (!s?.versions.some((v) => v.n === n)) throw new NotFoundError('That Short does not exist');
+    const [s] = await sql<Array<{ title: string }>>`
+      SELECT s->>'title' AS title FROM harness.shorts_board, jsonb_array_elements(view->'shorts') s
+       WHERE s->>'id' = ${short} AND s->'versions' @> ${sql.json([{ n }])}`;
+    if (!s) throw new NotFoundError('That Short does not exist');
     const url = await storage(`sign/${SHORTS_BUCKET}/${fileOf({ short, version: n })}`, { expiresIn: LINK_SECONDS });
     return { url: download ? `${url}&download=${encodeURIComponent(downloadName(s.title))}` : url };
   },

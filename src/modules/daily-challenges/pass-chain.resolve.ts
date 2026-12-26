@@ -97,8 +97,9 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
  * fit this step only: by its sound, by the spelling list, or badly misspelt when exactly one of them is that near.
  */
 function fitsStep<Row extends PassChainNamed>(players: readonly Row[], text: string, { links, used }: PassChainStep<Row>, names: FootballerNames): PassChainRead<Row> | null {
-  const fit = links ? players.filter((row) => links(row) && !used?.(row)) : [];
-  if (fit.length === 0 || (normalizeAnswerString(text) ?? '').replace(/ /g, '').length < 4) return null;
+  if (!links || (normalizeAnswerString(text) ?? '').replace(/ /g, '').length < 4) return null;
+  const fit = players.filter((row) => links(row) && !used?.(row));
+  if (fit.length === 0) return null;
   const read = readName(nameList(fit.map((row) => ({ names: [], aliases: row.normalized_aliases, pid: row.id })), { people: true }), text, names);
   return read.kind === 'one' ? { row: fit[read.index]!, why: null } : null;
 }

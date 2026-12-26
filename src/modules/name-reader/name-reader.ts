@@ -1,7 +1,7 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
-import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, normalizeAnswer, PARTICLES } from './name-text.js';
+import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
  * The one reader of typed names. A game gives it the names it accepts (`nameList`) and the text (`readName`), and gets
@@ -203,7 +203,7 @@ function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boole
         for (let to = from + 1; anyWords && !people && to <= words.length; to += 1) {
           if (words.slice(from, to).some((word) => !emptyWord(word))) addForm(index.runs, words.slice(from, to).join(' '), i);
         }
-        if (from === 0 || !surname(last) || PARTICLES.has(last) || last.length < 2) continue;
+        if (from === 0 || !surname(last) || PARTICLES.has(last) || last.length < 2 || (from === words.length - 1 && JUNIOR.has(last))) continue;
         const ending = words.slice(from).join(' ');
         addForm(endings, ending, i);
         if (withoutArticle(ending) !== ending) addForm(endings, withoutArticle(ending), i);

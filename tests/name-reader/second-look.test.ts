@@ -47,6 +47,10 @@ describe('the partners’ Card Detective and the Monday show', () => {
   it('take a slip in the name, never another known footballer', () => {
     expect(matchesCardName('Varnk', ['Tamas Varnik', 'Varnik'])).toBe(true);
     expect(matchesCardName('Tomas Varnik', ['Tamas Varnik'])).toBe(false);
+    expect(matchesCardName('Mos', ['Teo Arlan Moss', 'Moss'])).toBe(true);
+    expect(matchesCardName('Mikkel', ['Mikael'])).toBe(false);
+    for (const only of ['jr', 'Junior', 'ჟუნიორი']) expect(matchesCardName(only, ['Zevo Junior', 'Zev Jr', 'ზევო ჟუნიორი'])).toBe(false);
+    expect(matchesCardName('Junior', ['Zevo Oskarel', 'Junior'])).toBe(true);
     const evaluation = { accepted_answers: ['Tamas Varnik'], display_answer: { en: 'Tamas Varnik' } };
     expect(matchesAccepted('Tamas Varnk', evaluation)).toBe(true);
     expect(matchesAccepted('Tomas Varnik', evaluation)).toBe(false);

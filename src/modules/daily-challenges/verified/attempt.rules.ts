@@ -10,7 +10,7 @@ import { z } from 'zod';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
 import { fuzzyMatchesAnswer, matchesName, matchesUnseenName, normalizeAnswer } from './answer-matching.js';
 import { readCountdown } from './countdown.read.js';
-import { looksPrivate } from '../../content-gaps/content-gaps.buffer.js';
+import { looksPrivate, storable } from '../../content-gaps/content-gaps.buffer.js';
 import type { PassChainUnread } from '../pass-chain.resolve.js';
 import { CD_CLUE_COSTS, freeCluesFor, isClueKey, type CdClueKey } from '../../partners/games/card-detective/cd-partner.rules.js';
 
@@ -421,8 +421,10 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
     const id = readCountdown(action.text, item.answerGroups, s.found);
     if (!id) {
-      const known = seen || looksPrivate(action.text) || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
-      return { state: known ? next : { ...next, refused: [...(s.refused ?? []), action.text] }, feedback: { accepted: false } };
+      // Contact details typed by mistake are kept nowhere, nor what was typed on the way to them.
+      if (looksPrivate(action.text)) return { state: { ...s, refused: s.refused?.filter((text) => !key.startsWith(normalizeAnswer(text))) }, feedback: { accepted: false } };
+      const known = seen || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
+      return { state: known ? next : { ...next, refused: [...(s.refused ?? []), storable(action.text, 120)] }, feedback: { accepted: false } };
     }
     // It fitted two answers at first and one now that the other is found: no refusal any more.
     const refused = s.refused?.filter((text) => normalizeAnswer(text) !== key);

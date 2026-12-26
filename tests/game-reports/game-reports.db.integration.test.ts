@@ -579,6 +579,10 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.fine(row, me.userId);
     expect(await bad()).toEqual([]);
     expect((await shown())[0]!.slice(0, 2)).toEqual(['fine', 'Milo called it fine']);
+    // Nothing is taken back for a report that is not there.
+    await contentMarks.set('dato-falso', 'room', { itemId: 'dato_falso:rep-df9', mark: 'bad', reasons: [], note: '', title: 'Milo Vantar 9', lines: [], tags: [], madeBy: '' }, me.userId);
+    await expect(playerReports.fine({ ...row, itemId: 'dato_falso:rep-df9' }, me.userId)).rejects.toThrow('not found');
+    expect(await db.sql`DELETE FROM harness.content_marks WHERE item_id = 'dato_falso:rep-df9' RETURNING mark`).toMatchObject([{ mark: 'bad' }]);
     await mark('good');
     await playerReports.fine(row, me.userId);
     expect(await db.sql`SELECT mark FROM harness.content_marks WHERE member_id = ${hq.member.id}`).toMatchObject([{ mark: 'good' }]);

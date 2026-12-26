@@ -87,7 +87,7 @@ export function normalizeGapText(text: string): string {
 
 /** Contact details never belong in an answer: such text is not kept at all (checked on the NFKC form, so full-width
  * forms count too, and on the whole text before anything is clipped). */
-const PRIVATE = /@|\p{Nd}[\p{Nd}\s().+\-]{6,}\p{Nd}|https?:\/\/|www\./iu;
+const PRIVATE = /@|\p{Nd}[\p{Nd}\s().,:_/+\-–]{6,}\p{Nd}|https?:\/\/|www\./iu;
 export const looksPrivate = (text: string): boolean => PRIVATE.test(text.normalize('NFKC'));
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;

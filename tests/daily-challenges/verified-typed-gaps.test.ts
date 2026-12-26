@@ -35,7 +35,7 @@ describe('typed answers of the dailies → content gaps', () => {
         state = step.state as typeof state;
         accepted.push((step.feedback as { accepted: boolean }).accepted);
       }
-      return { accepted, left: leftoverGaps(rules, item, { ...state, resolved: true }), open: leftoverGaps(rules, item, state) };
+      return { accepted, left: leftoverGaps(rules, item, { ...state, resolved: true }), open: leftoverGaps(rules, item, state), state };
     };
 
     it('keeps the whole words nobody could match, as they were typed', async () => {
@@ -55,8 +55,10 @@ describe('typed answers of the dailies → content gaps', () => {
     });
 
     it('never keeps contact details, whole or half typed', async () => {
-      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', 'Wronginald'];
-      expect((await play(typed)).left.map((gap) => gap.text)).toEqual(['Wronginald']);
+      const typed = ['ollo', 'ollo@', 'ollo@brindle.example', 'www.brindle.example', '+99 555 123 456', '555/123/456', 'Wrongi\u0000nald'];
+      const { left, state } = await play(typed);
+      expect(left.map((gap) => gap.text)).toEqual(['Wronginald']);
+      expect(JSON.stringify(state)).not.toMatch(/555|example|u0000/);
     });
   });
 

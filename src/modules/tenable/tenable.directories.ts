@@ -4,7 +4,8 @@ import { withCareerNames } from './tenable.career.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { createDeadlineGuard } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
-import { loadDirectoryIndex, footballerTypoVeto, withArabic, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
+import { installTeamNames } from '../name-reader/name-teams.js';
+import { loadDirectoryIndex, footballerTypoVeto, loadTeamNames, withArabic, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
 import { russianPinOf, russianRows, type RussianPin } from './tenable.russian.js';
 import { greekPinOf, greekRows, type GreekPin } from './tenable.greek.js';
 import { arabicPinOf, arabicRows, type ArabicPin } from './tenable.arabic.js';
@@ -159,6 +160,7 @@ export const tenableDirectories = {
         const names = await boundedLookup(careerSpellings).catch(() => []);
         directory = withCareerNames(directory, names);
       }
+      if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)));
       const done = Date.now();
       logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
       return directory;

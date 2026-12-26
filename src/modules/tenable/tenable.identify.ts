@@ -1,9 +1,11 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
-import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
+import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { nameList, readName, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -13,7 +15,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 5;
+export const TENABLE_JUDGE_VERSION = 6;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -96,6 +98,8 @@ export interface Directory {
   releaseId: string;
   size: number;
   entity(eid: string): TenableEntity | undefined;
+  /** All of them, best known first. */
+  entities?(): readonly TenableEntity[];
   identify(text: string): Identity;
   suggest(query: string, limit?: number): Suggestion[];
   /** Every entity whose own name is this text (normalised): the label a suggestion or an answer shows it by. */
@@ -537,6 +541,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     releaseId,
     size: all.length,
     entity: (eid) => { const i = byEid.get(eid); return i === undefined ? undefined : all[i]; },
+    entities: () => all,
     identify,
     suggest,
     named,
@@ -797,14 +802,119 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 
+/** What a word is worth beside the team that goes by it: nearly as well known ("Dalvia" is Real or Atlético Dalvia). */
+const AS_KNOWN_RATIO = 0.95;
+const NAMES_A_STEP = 256;
+
+function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
+  const names = new Map<string, string[]>();
+  const aliases = new Map<string, string[]>();
+  const scripts = new Set<string>();
+  let read = 0;
+  for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
+    for (const { eid, name, known, aliases: others } of side?.entities?.() ?? []) {
+      for (const [map, forms] of [[names, [name, known]], [aliases, others]] as const) {
+        for (const form of forms) {
+          if (++read % NAMES_A_STEP === 0) yield;
+          if (map === names) scripts.add(scriptOf(form));
+          const key = map === names ? nameKey(form) : aliasKey(form);
+          const held = map.get(key);
+          if (!held) map.set(key, [eid]);
+          else if (!held.includes(eid)) held.push(eid);
+        }
+      }
+    }
+  }
+  names.delete('');
+  aliases.delete('');
+  const fame = (eid: string): number => directory.entity(eid)?.fame ?? 0;
+  const sides = (eid: string): TenableEntity[] => [directory, directory.russian, directory.greek, directory.arabic].flatMap((d) => d?.entity(eid) ?? []);
+  const ownNames = (eid: string): string[] => sides(eid).flatMap((e) => [e.name, e.known]);
+  const called = (eid: string, text: string): boolean => { const key = normalizeAnswer(text); return ownNames(eid).some((name) => normalizeAnswer(name) === key); };
+  const length = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => teamWords(name).length)); };
+  const wordOf = (eid: string, words: readonly string[]): boolean => ownNames(eid).some((name) => ` ${teamWords(name).join(' ')} `.includes(` ${words.join(' ')} `));
+  const known = (text: string): readonly string[] => aliases.get(aliasKey(text)) ?? aliases.get(nameKey(text)) ?? [];
+  const named = (text: string): readonly string[] => {
+    const held = names.get(nameKey(text)) ?? [];
+    const exact = held.filter((eid) => called(eid, text));
+    return exact.length > 0 ? exact : held;
+  };
+  return {
+    holds: (text) => directory.namesakes(text).length > 0,
+    of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
+    named,
+    another: (text, own) => {
+      const typed = teamWords(text);
+      // Typed with the article of an alias ("La Dalvia") it is that team, not a word of any other.
+      const withArticle = aliasKey(text) === typed.join('') ? [] : aliases.get(aliasKey(text)) ?? [];
+      if (withArticle.length > 0 && !withArticle.some((eid) => own.has(eid))) return true;
+      const ownFame = Math.max(0, ...[...own].map(fame));
+      const held = names.get(typed.join('')) ?? [];
+      const namesakes = held.filter((eid) => !own.has(eid));
+      // Its own whole name too: only a namesake that somebody means by it, or that is written just so.
+      if (namesakes.some((eid) => namesakes.length === held.length || fame(eid) > ownFame * DOMINANT_RATIO || called(eid, text))) return true;
+      const holders = known(text);
+      if (!scripts.has(scriptOf(text))) {
+        // Only aliases in this script: one as long as the team's own name is that name, a shorter one is a word of it.
+        const read = directory.identify(text);
+        const whole = [...holders, ...directory.namesakes(text), ...(read.kind === 'entity' ? [read.eid] : [])];
+        if (whole.some((eid) => !own.has(eid) && fame(eid) >= DOMINANT_MIN_FAME && length(eid) <= typed.length)) return true;
+      }
+      const others = holders.filter((eid) => !own.has(eid) && fame(eid) >= DOMINANT_MIN_FAME);
+      if (others.length === 0) return false;
+      const best = Math.max(...others.map(fame));
+      // One of several that go by it: a word of them all, unless it is said of one of the others alone.
+      if (holders.some((eid) => own.has(eid))) return holders.filter((eid) => fame(eid) > best * DOMINANT_RATIO).length === 1;
+      // A nickname is nobody else's word, however well known.
+      return ownFame < best * AS_KNOWN_RATIO || (scripts.has(scriptOf(text)) && others.some((eid) => !wordOf(eid, typed)));
+    },
+  };
+}
+
+const teamNames = new WeakMap<Directory, readonly TeamNames[]>();
+/** The clubs or national teams of a release, for the shared reader. The loader makes them in steps before the first use. */
+export function teamNamesOf(directory: Directory): readonly TeamNames[] {
+  const known = teamNames.get(directory);
+  if (known) return known;
+  const made = [finishIndex(teamNamesSteps(directory))];
+  teamNames.set(directory, made);
+  return made;
+}
+export async function loadTeamNames(directory: Directory): Promise<TeamNames> {
+  const names = await loadIndex(teamNamesSteps(directory));
+  teamNames.set(directory, [names]);
+  return names;
+}
+
+/** The one open slot of a list of clubs or national teams that a word of its name is enough for. */
+function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], found: ReadonlySet<number>, text: string): number | null {
+  let held = boardLists.get(slots);
+  if (held?.directory !== directory) {
+    const all = slots.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
+    const entries = slots.map((slot): NameEntry => {
+      const teams = (typeof slot === 'string' ? [slot] : [slot.eid, ...(slot.also ?? [])]).map((eid) => ({ ...nameEntry(directory, eid), known: directory.entity(eid)?.known ?? '' }));
+      return { names: teams.flatMap((team) => [...team.names, team.known]), aliases: teams.flatMap((team) => team.aliases ?? []), teams: teams.map((team) => team.pid!) };
+    });
+    boardLists.set(slots, (held = { directory, eids: all, list: nameList(entries, { people: false }) }));
+  }
+  const teams = teamNamesOf(directory);
+  // (A country is no word of a club's name either.)
+  return readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, [...teams, ...currentTeamNames()]);
+}
+
 /**
  * The list's own judge, and for a text it cannot place, or takes for somebody not on the list, the shared reader: it can
  * only turn that into an open slot, never a costly answer into a free one.
  */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
-  if (picked || own.kind === 'right' || own.kind === 'repeat' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
+  if (picked || own.kind === 'right' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
   const eidOf = (slot: ListedSlot): string => (typeof slot === 'string' ? slot : slot.eid);
+  if (TEAM_KINDS.has(directory.kind)) {
+    const slot = partOfOpenSlot(directory, list, found, text);
+    return slot === null ? own : { kind: 'right', slot, eid: eidOf(list[slot]) };
+  }
+  if (own.kind === 'repeat') return own;
   const eid = readOnBoard(directory, list, () => list.map(eidOf), text);
   const slot = eid === null ? -1 : list.findIndex((s) => eidOf(s) === eid);
   return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: eid! } : own;

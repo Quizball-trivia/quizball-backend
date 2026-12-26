@@ -243,7 +243,7 @@ const GEORGIAN_TO_LATIN: Record<string, string> = {
 
 function normalizeName(value: string): string {
   let out = '';
-  for (const ch of value) out += GEORGIAN_TO_LATIN[ch] ?? ch;
+  for (const ch of value) out += GEORGIAN_TO_LATIN[ch.toLowerCase()] ?? ch;
   return normalizeAnswer(out.replace(/ı/g, 'i').replace(/İ/g, 'i'));
 }
 

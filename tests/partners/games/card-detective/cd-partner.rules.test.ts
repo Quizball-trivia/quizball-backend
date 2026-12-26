@@ -41,7 +41,7 @@ describe('Card Detective partner rules', () => {
     expect(matchesCardName('Кеин', kane)).toBe(true);
     expect(matchesCardName('Мане', kane)).toBe(false);
     expect(matchesCardName('Kane', kane)).toBe(true);
-    expect(matchesCardName('Mane', kane)).toBe(true);
+    expect(matchesCardName('Mane', kane)).toBe(false);
     expect(matchesCardName('Месси', ['Lionel Messi', 'Messi'])).toBe(false);
     expect(matchesCardName('Холанд', ['Erling Haaland', 'Эрлинг Холанд', 'Холанд', 'Холанн'])).toBe(true);
     expect(matchesCardName('Холан', ['Erling Haaland', 'Эрлинг Холанд', 'Холанд', 'Холанн'])).toBe(true);

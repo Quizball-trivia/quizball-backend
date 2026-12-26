@@ -1,8 +1,9 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
-import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
+import { currentFootballerNames, namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
+import { nameList, readName, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -752,7 +753,48 @@ function judgeShared(directory: Directory, slots: readonly string[], own: (eid: 
   return open ? { kind: 'right', slot: slots.indexOf(open), eid: open } : { kind: 'wrong', eid: holders[0] };
 }
 
+/** Every name a footballer of the board has, in every script the release holds. */
+function nameEntry(directory: Directory, eid: string): NameEntry {
+  const held = [directory, directory.russian, directory.greek, directory.arabic].flatMap((d) => d?.entity(eid) ?? []);
+  return { names: held.map((e) => e.name), aliases: held.flatMap((e) => [e.known, ...e.aliases]), pid: eid };
+}
+
+/** A board can hold hundreds of names: a shorter text is near too many of them. */
+const BOARD_READ_MIN_LETTERS = 5;
+const boardLists = new WeakMap<object, { directory: Directory; eids: readonly string[]; list: NameList }>();
+
+/**
+ * The one footballer of a board the reader every game shares (name-reader.ts) takes a text for, null when that is not
+ * sure: it is another known footballer's name, or two are as near. `board` keeps its identity: the list is cached on it.
+ */
+export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
+  const names = currentFootballerNames();
+  if (!names || directory.kind !== 'player' || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
+  // As typed it is the name or surname of a known footballer (one on the board was already found by the directory).
+  if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME)) return null;
+  let held = boardLists.get(board);
+  if (held?.directory !== directory) {
+    const all = eids();
+    boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
+  }
+  const read = readName(held.list, text, names);
+  return read.kind === 'one' ? held.eids[read.index]! : null;
+}
+
+/**
+ * The list's own judge, and for a text it cannot place, or takes for somebody not on the list, the shared reader: it can
+ * only turn that into an open slot, never a costly answer into a free one.
+ */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
+  const own = judgeByDirectory(directory, list, found, text, picked, paid);
+  if (picked || own.kind === 'right' || own.kind === 'repeat' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
+  const eidOf = (slot: ListedSlot): string => (typeof slot === 'string' ? slot : slot.eid);
+  const eid = readOnBoard(directory, list, () => list.map(eidOf), text);
+  const slot = eid === null ? -1 : list.findIndex((s) => eidOf(s) === eid);
+  return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: eid! } : own;
+}
+
+function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const slots = list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
   // Whoever a slot also stands for is that slot from here on: shown, counted and repeated as the slot's own entity.
   const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));

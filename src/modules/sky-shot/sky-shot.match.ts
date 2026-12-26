@@ -1,5 +1,5 @@
 import { withinEdits } from '../footballers/footballers.text.js';
-import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { currentFootballerNames, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName } from '../name-reader/name-reader.js';
 import { boundedTypoDistance, countryKeys, normalizeAnswer } from '../name-reader/name-text.js';
 
@@ -29,6 +29,7 @@ export interface Matcher {
 }
 
 const wordsOf = (text: string): string[] => normalizeAnswer(text).split(' ').filter(Boolean);
+const spellingsOf = (answer: MatchAnswer): string[] => [...Object.values(answer.name).filter((text): text is string => typeof text === 'string'), ...(answer.alt ?? [])];
 const digitsOf = (text: string): string => text.normalize('NFKC').replace(/\P{N}/gu, '');
 
 /**
@@ -166,7 +167,9 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
       }
       // Nor is one that is another known footballer's name.
       const read = shared(typed);
-      return read === 'somebody else' ? null : found ?? read;
+      if (read === 'somebody else') return null;
+      if (found !== null && read === null && people && namesSomeoneElseThan(currentFootballerNames(), typed, () => spellingsOf(answers[found!]))) return null;
+      return found ?? read;
     },
   };
 }

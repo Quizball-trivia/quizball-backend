@@ -1,7 +1,8 @@
 /** FIFA Card Detective rules for Freecroco (contract v1.2 §7.3), pinned here rather than read from the quizball.io
  *  daily so a change to the site's prices never changes what a partner play is worth. */
 
-import { levenshtein, normalizeAnswer } from '../../../../realtime/possession-answer-matching.js';
+import { matchesName } from '../../../daily-challenges/verified/answer-matching.js';
+import { normalizeAnswer } from '../../../../realtime/possession-answer-matching.js';
 
 export const CD_CARD_COUNT = 10;
 export const CD_START_POINTS = 100;
@@ -63,35 +64,5 @@ export function isCyrillic(value: string): boolean {
   return CYRILLIC.test(value);
 }
 
-// Name particles shared by many players: a guess of "de" or "van" must never name de Jong or van Dijk.
-const PARTICLES = new Set([
-  'van', 'von', 'der', 'den', 'dos', 'das', 'del', 'della', 'ben', 'bin', 'jr', 'junior', 'mac',
-  'ван', 'фон', 'дер', 'ден', 'дос', 'дас', 'дель', 'делла', 'бен', 'бин', 'мак', 'джуниор', 'младший',
-]);
-
-/**
- * Server-side version of the web's typo-tolerant name check, stricter where a prize is at stake: a single surname or
- * a full name with a typo or two counts, but not a fragment ("aldo" is not Ronaldo) and not a short particle.
- */
-export function matchesCardName(input: string, accepted: string[]): boolean {
-  const guess = normalizeCardName(input);
-  if (!guess) return false;
-  const allowed = guess.length < 5 ? 1 : guess.length > 8 ? 3 : 2;
-  // A Cyrillic guess is checked only against the card's Russian aliases: transliterated, "Мане" is one edit from Kane.
-  const cyrillic = isCyrillic(input);
-  for (const answer of accepted) {
-    if (isCyrillic(answer) !== cyrillic) continue;
-    const full = normalizeCardName(answer);
-    if (!full) continue;
-    if (guess === full) return true;
-    if (guess.length < 3) continue;
-    const tokens = full.split(' ').filter((t) => t.length >= 3 && !PARTICLES.has(t));
-    for (const target of [full, ...tokens]) {
-      // Short targets only match exactly: one edit away from a 3-letter surname is a different name.
-      const tolerance = target.length < 4 ? 0 : allowed;
-      if (Math.abs(target.length - guess.length) > tolerance) continue;
-      if (levenshtein(guess, target) <= tolerance) return true;
-    }
-  }
-  return false;
-}
+/** The daily Card Detective's own check: a surname, a slip in it and a nickname count, another known footballer's name never. */
+export const matchesCardName = (input: string, accepted: string[]): boolean => matchesName(input, accepted);

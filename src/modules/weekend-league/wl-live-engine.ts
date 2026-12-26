@@ -31,6 +31,8 @@ import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
 import { mergeLocalizedAcceptedAnswers } from '../../lib/localization.js';
+import { currentFootballerNames, namesSomeoneElseThan } from '../footballers/footballers.names.js';
+import { namesFootballer } from '../name-reader/accepted-answer.js';
 import { wlEventsRepo } from './wl-events.repo.js';
 import { wlRedis, wlRedisNowMs } from './wl-redis.js';
 import { wlConfigFrom, wlShowLayoutOf } from './wl-config.js';
@@ -818,10 +820,12 @@ export function matchesAccepted(guess: unknown, evaluation: Record<string, unkno
   // possession clue handler and daily challenges).
   const accepted = mergeLocalizedAcceptedAnswers(listed, evaluation['display_answer'] as Json);
   const normalized = normalizeGuess(guess);
-  return accepted.some((a) => {
-    const target = normalizeGuess(a);
-    return target === normalized || withinTypoDistance(normalized, target);
-  });
+  const targets = accepted.map(normalizeGuess);
+  if (targets.includes(normalized)) return true;
+  // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
+  const names = currentFootballerNames();
+  if (namesFootballer(guess, accepted, names)) return true;
+  return targets.some((target) => withinTypoDistance(normalized, target)) && !namesSomeoneElseThan(names, guess, () => accepted);
 }
 
 /** Typos must not cost the answer (playtest ask): small edit-distance budget,

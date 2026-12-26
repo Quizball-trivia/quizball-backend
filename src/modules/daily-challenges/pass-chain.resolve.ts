@@ -1,5 +1,6 @@
 import { foldLatin } from '../../lib/latin-fold.js';
 import { currentFootballerNames, holdersOfText, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
+import { nameList, readName } from '../name-reader/name-reader.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 
 export interface PassChainNamed {
@@ -77,14 +78,36 @@ export interface PassChainRead<Row> { row: Row | null; why: PassChainUnread | nu
  * Same tolerance as the web answer matcher: an exact alias (or, failing that, a name the footballer release gives only
  * players of the pool), then a whole-word surname, then 1–2 typos on names ≥ 5 chars with a unique nearest. A name two
  * players share is read against the step (fitting); the tier decides even when that leaves it unknown. A text that is,
- * as typed, a footballer's name is never forgiven as a typo of another one. (Not on the shared reader yet: its table
- * holds records whose Georgian names are other players', and a whole pool is read more loosely than one question's list.)
+ * as typed, a footballer's name is never forgiven as a typo of another one. (The shared reader only gets the players who
+ * fit the step, in fitsStep: the table holds records whose Georgian names are other players', and a whole pool is read
+ * more loosely than one question's list.)
  */
 export function resolvePassChainPlayer<Row extends PassChainNamed>(
   players: readonly Row[],
   text: string,
   step: PassChainStep<Row> = {},
   names: FootballerNames | null = currentFootballerNames(),
+): PassChainRead<Row> {
+  const read = resolveByOwnRules(players, text, step, names);
+  return read.row || !names ? read : fitsStep(players, text, step, names) ?? read;
+}
+
+/**
+ * A text the table's own rules leave open, read by the reader every game shares (name-reader.ts) against the players who
+ * fit this step only: by its sound, by the spelling list, or badly misspelt when exactly one of them is that near.
+ */
+function fitsStep<Row extends PassChainNamed>(players: readonly Row[], text: string, { links, used }: PassChainStep<Row>, names: FootballerNames): PassChainRead<Row> | null {
+  const fit = links ? players.filter((row) => links(row) && !used?.(row)) : [];
+  if (fit.length === 0 || (normalizeAnswerString(text) ?? '').replace(/ /g, '').length < 4) return null;
+  const read = readName(nameList(fit.map((row) => ({ names: [], aliases: row.normalized_aliases, pid: row.id })), { people: true }), text, names);
+  return read.kind === 'one' ? { row: fit[read.index]!, why: null } : null;
+}
+
+function resolveByOwnRules<Row extends PassChainNamed>(
+  players: readonly Row[],
+  text: string,
+  step: PassChainStep<Row>,
+  names: FootballerNames | null,
 ): PassChainRead<Row> {
   const normalized = normalizeAnswerString(text);
   if (!normalized || normalized.length < PASS_CHAIN_MIN_INPUT) return { row: null, why: null };

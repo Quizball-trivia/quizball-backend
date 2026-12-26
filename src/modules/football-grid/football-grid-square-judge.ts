@@ -172,7 +172,9 @@ export async function footballGridSquareReader(versionId: string, guard?: Square
     if (canonicalId(was.id) !== credited) return false;
     // It could name a different number of footballers of the square: on a board, which one it takes, or whether one
     // of them was played already, may have changed.
-    if (was.cellCount !== reading.cellCount) return false;
+    // Two records of one man, since folded into one, were one footballer all along.
+    const wasCount = was.cell ? new Set(was.cell.map(canonicalId)).size : was.cellCount;
+    if (wasCount !== reading.cellCount) return false;
     // A Russian name of three words or more is also read without its middle name, and only the winning reading's count
     // is known: unless it was and is one of his spellings whole, a night that changed anyone may have changed it.
     const middleName = /\p{Script=Cyrillic}/u.test(result.normalizedInput) && result.normalizedInput.split(' ').length >= 3;

@@ -66,6 +66,8 @@ describe('the nightly update of the answers', () => {
     expect(stopReason({ facts: 40, players: 2 }, fine, ['3 footballers in el'])).toMatch(/3 footballers in el/);
     expect(stopReason({ facts: NIGHT_MAX.facts + 1, players: 0 }, null, [])).toMatch(/person/);
     expect(stopReason({ facts: 1, players: NIGHT_MAX.players + 1 }, null, [])).toMatch(/person/);
+    expect(stopReason({ facts: 1, players: 0, links: NIGHT_MAX.links + 1 }, null, [])).toMatch(/second records/);
+    expect(stopReason({ facts: 1, players: 0, links: NIGHT_MAX.links }, null, [])).toBeNull();
   });
 
   it('a night run again leaves no count from the earlier run', () => {

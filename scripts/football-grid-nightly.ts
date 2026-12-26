@@ -4,7 +4,8 @@
  *   npx tsx scripts/football-grid-nightly.ts --target staging --export <dir>
  *       the active answers, conditions and squares, for the private script that looks for what is missing
  *   npx tsx scripts/football-grid-nightly.ts --target staging --apply <dir> --manifest <export dir>/manifest.json --night YYYY-MM-DD --origins <a,b> [--dry-run]
- *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), typed.jsonl (names players typed), summary.json;
+ *       <dir>/facts.jsonl, players.jsonl, aliases.jsonl (what is missing), identity.jsonl (second records of a footballer),
+ *       typed.jsonl (names players typed), summary.json;
  *       the manifest names the version the export read, which must still be the one in use
  *   npx tsx scripts/football-grid-nightly.ts --target staging --failed "<what went wrong>" --night YYYY-MM-DD
  *
@@ -24,7 +25,7 @@ import { teammateFactProblem, type FactRecord } from '../src/modules/football-gr
 import { activate, ActivationRefused, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
-export const NIGHT_MAX = { facts: 4_000, players: 400 };
+export const NIGHT_MAX = { facts: 4_000, players: 400, links: 100 };
 
 /** `skipped`: typed names in a square one of the versions does not know, so not measured. */
 export interface NightNumbers { typed: number; inGame: number; before: number; after: number; lost: number; skipped: number }
@@ -54,8 +55,9 @@ export function keepNames(numbers: NightNumbers, kept: Iterable<TypedName>): Nig
 }
 
 /** Why a night's additions must not go out on their own; null when they may. */
-export function stopReason(counts: { facts: number; players: number }, numbers: NightNumbers | null, languages: string[]): string | null {
+export function stopReason(counts: { facts: number; players: number; links?: number }, numbers: NightNumbers | null, languages: string[]): string | null {
   if (counts.facts > NIGHT_MAX.facts || counts.players > NIGHT_MAX.players) return `Unusually many additions (${counts.facts} facts, ${counts.players} footballers). A person checks them first.`;
+  if ((counts.links ?? 0) > NIGHT_MAX.links) return `Unusually many second records (${counts.links}). A person checks them first.`;
   if (numbers && numbers.typed === 0) return 'No typed name could be measured, so no right answer can be shown to stay accepted.';
   if (numbers && numbers.skipped > numbers.typed) return `Most typed names (${numbers.skipped} of ${numbers.skipped + numbers.typed}) are in squares the answers do not know, so the check would prove little.`;
   if (numbers && numbers.lost > 0) return `Right names that would no longer be accepted: ${numbers.lost}.`;
@@ -203,7 +205,7 @@ async function exportContent(sql: postgres.Sql, dir: string, candidates: boolean
 export interface NightManifest { versionId: string; label: string }
 
 /** The fill's files, checked before anything is measured or built: a missing or broken file stops the night, never reads as zero. */
-export function readNightInputs(dir: string): { summary: { waiting: number; sources: unknown }; counts: { facts: number; players: number }; typed: TypedName[] } {
+export function readNightInputs(dir: string): { summary: { waiting: number; sources: unknown }; counts: { facts: number; players: number; links: number }; typed: TypedName[] } {
   for (const file of ['summary.json', 'facts.jsonl', 'players.jsonl', 'typed.jsonl']) {
     if (!existsSync(join(dir, file))) throw new Error(`${file} is missing: the night cannot be measured`);
   }
@@ -219,7 +221,7 @@ export function readNightInputs(dir: string): { summary: { waiting: number; sour
   const square = (name: TypedName) => `${name.row}|${name.column}`;
   return {
     summary: { waiting: summary.waiting as number, sources: summary.sources },
-    counts: { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length },
+    counts: { facts: readJsonl(join(dir, 'facts.jsonl')).length, players: readJsonl(join(dir, 'players.jsonl')).length, links: readJsonl(join(dir, 'identity.jsonl')).length },
     typed: typed.sort((a, b) => square(a).localeCompare(square(b))),
   };
 }
@@ -245,6 +247,11 @@ export async function versionChanges(sql: postgres.Sql, baseId: string, nextId: 
       UNION
       SELECT n.football_player_id::text FROM football_grid_judge_players n WHERE n.judge_version_id = ${nextId}
          AND NOT EXISTS (SELECT 1 FROM football_grid_judge_players b WHERE b.judge_version_id = ${baseId} AND b.football_player_id = n.football_player_id)
+      UNION
+      -- The name of a second record is his now.
+      SELECT n.canonical_player_id::text FROM football_grid_judge_player_identities n WHERE n.judge_version_id = ${nextId}
+         AND NOT EXISTS (SELECT 1 FROM football_grid_judge_player_identities b WHERE b.judge_version_id = ${baseId} AND b.stub_player_id = n.stub_player_id
+                           AND b.canonical_player_id = n.canonical_player_id)
       UNION
       -- A name in a language he lacked: new spellings, which can take a name like an added alias.
       SELECT n.football_player_id::text FROM football_grid_judge_players n

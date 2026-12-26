@@ -665,6 +665,87 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     m.judge.resetCaches();
   });
 
+  it('folds a second record into the footballer who stays, in an ordinary update and every one after it', async (context) => {
+    if (!ready(context)) return;
+    const dir = mkdtempSync(join(tmpdir(), 'grid-judge-second-'));
+    const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
+    const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
+    const stamp = Date.now();
+    const extend = (label: string, from: string, allowRetract = false) => m.builder.extend(db, { label: `it-second-${label}-${stamp}`, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, allowRetract });
+    const labelOf = async (id: string) => (await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${id}`)[0].label;
+    const reads = async (version: string, cell: number, text: string) => m.judge.resolveTyped(await m.judge.getJudgedBoard(BOARD_IDS[0], version), cell, text, []);
+    const man = { player_id: randomUUID(), name_en: 'Heubin Sorrel', name_ka: 'ჰეუბინ სორელი', name_ru: 'Хёбин Соррель', name_el: 'Χεουμπίν Σορέλ', name_ar: 'هيوبين سوريل', transfermarkt_id: `${stamp}`, date_of_birth: '1991-03-05' };
+    // His second record has his name the other way round, one club more, and a Georgian spelling of its own.
+    const second = { player_id: randomUUID(), name_en: 'Sorrel Heubin', name_ka: 'სორელ ჰეიბინი', name_ru: 'Соррел Хеубин', name_el: 'Σορέλ Χεουμπίν', name_ar: 'سوريل هيوبين' };
+    const fact = (player: { player_id: string }, key: string, more: object = {}) => ({ player_id: player.player_id, criterion_key: key, family: key.includes(':club:') ? 'club' : 'country', ...more });
+    put('players.jsonl', [man, second]);
+    put('facts.jsonl', [fact(man, ROW_KEYS[0]), fact(man, COL_KEYS[0]), fact(second, ROW_KEYS[1]), fact(second, ROW_KEYS[2]), fact(second, COL_KEYS[0]), fact(second, COL_KEYS[1])]);
+    const twiceId = (await extend('twice', base.label))!;
+    // Once valued as a star, so the second record is never read as a slip for the first.
+    await db`UPDATE football_players SET peak_value_eur = 80000000 WHERE id = ${second.player_id}`;
+    // As a correction left it: taken off the second record because the first one has it (the country), and because it was wrong (a club).
+    put('players.jsonl', []);
+    put('facts.jsonl', [fact(second, COL_KEYS[0], { op: 'retract' }), fact(second, ROW_KEYS[2], { op: 'retract' })]);
+    const twice = await labelOf((await extend('taken', await labelOf(twiceId), true))!);
+    const [before] = await db<{ id: string }[]>`SELECT id FROM football_grid_judge_versions WHERE label = ${twice}`;
+    for (const text of ['Sorrel Heubin', 'სორელ ჰეიბინი']) expect((await reads(before.id, 0, text)).outcome, text).toBe('wrong');
+
+    // Two well-known answers of the first square are one man too.
+    const [first, other] = [playerOf(0, 0), playerOf(0, 1)];
+    const link = { stub_player_id: second.player_id, identified_player_id: man.player_id };
+    put('facts.jsonl', []);
+    const elsewhere = { id: randomUUID(), tm: `${stamp + 1}` };
+    const older = randomUUID();
+    await db`INSERT INTO football_players (id, name, transfermarkt_id, date_of_birth) VALUES (${elsewhere.id}, 'Heubin Sorrel', ${elsewhere.tm}, NULL), (${older}, 'Heubin Sorrel', NULL, '1961-01-01')`;
+    const refusals: Array<[object[], RegExp]> = [
+      [[{ ...link, stub_player_id: man.player_id }], /to itself/],
+      [[link, { ...link, identified_player_id: first }], /to two records/],
+      [[link, { stub_player_id: man.player_id, identified_player_id: first }], /chains through/],
+      [[{ ...link, identified_player_id: elsewhere.id }], /no record can be folded into it/],
+      [[{ ...link, stub_player_id: elsewhere.id }], /different Transfermarkt numbers/],
+      [[{ ...link, stub_player_id: older }], /born years apart/],
+      [[{ ...link, stub_player_id: randomUUID() }], /has no record/],
+      [[{ stub_player_id: TWIN_STUB, identified_player_id: man.player_id }], /folded into another record/],
+    ];
+    for (const [rows, message] of refusals) {
+      put('identity.jsonl', rows);
+      await expect(extend('refused', twice)).rejects.toThrow(message);
+    }
+
+    // The same morning brings a fact and a name under the second record: they are his.
+    put('identity.jsonl', [link, { stub_player_id: other, identified_player_id: first }]);
+    const known = playerOf(1, 0);
+    put('facts.jsonl', [fact(second, COL_KEYS[2]), fact({ player_id: known }, COL_KEYS[0])]);
+    put('aliases.jsonl', [{ player_id: second.player_id, alias: 'Sorrelinho', locale: 'pt' }]);
+    const foldedId = (await extend('folded', twice))!;
+    for (const text of ['Heubin Sorrel', 'Sorrel Heubin', 'ჰეუბინ სორელი', 'სორელ ჰეიბინი', 'Соррел Хеубин', 'Χεουμπίν Σορέλ', 'سوريل هيوبين', 'Sorrelinho']) {
+      // The square of his own club, and the one only his second record had.
+      for (const cell of [0, 2, 3, 4]) expect(await reads(foldedId, cell, text), `${text} in ${cell}`).toMatchObject({ outcome: 'correct', playerId: man.player_id });
+      expect((await reads(foldedId, 6, text)).outcome, `${text}, the club taken off him`).toBe('wrong');
+    }
+    const held = async (id: string, table: string) => (await db.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM ${table} WHERE judge_version_id = $1 AND football_player_id = ANY($2::uuid[])`, [id, [second.player_id, other]]))[0].n;
+    const tables = ['football_grid_criterion_players', 'football_grid_judge_players', 'football_grid_judge_aliases', 'football_grid_judge_namesakes', 'football_grid_judge_board_hints'];
+    for (const table of tables) expect(await held(foldedId, table), table).toBe(0);
+    const taken = async (id: string) => (await db<{ list: string[] }[]>`SELECT source->'takenBack' AS list FROM football_grid_judge_versions WHERE id = ${id}`)[0].list.filter((entry) => entry.includes(second.player_id) || entry.includes(man.player_id));
+    expect(await taken(foldedId)).toEqual([`${ROW_KEYS[2]}|${man.player_id}`]);
+    // The first square still names two well-known answers: another one of its own in the second place.
+    const hints = await db<{ id: string }[]>`SELECT football_player_id::text AS id FROM football_grid_judge_board_hints WHERE judge_version_id = ${foldedId} AND board_id = ${BOARD_IDS[0]} AND cell_index = 0 AND recognizable_rank IS NOT NULL`;
+    expect(hints.map((row) => row.id).sort()).toEqual([first, known].sort());
+    // The version it came from is as it was, for the games pinned to it.
+    expect((await reads(before.id, 0, 'Sorrel Heubin')).outcome).toBe('wrong');
+
+    // Offered again it adds nothing; a later update keeps the link and knows him by it.
+    put('facts.jsonl', []);
+    put('aliases.jsonl', []);
+    expect(await extend('again', await labelOf(foldedId))).toBeNull();
+    put('identity.jsonl', []);
+    put('aliases.jsonl', [{ player_id: man.player_id, alias: 'Heubinho', locale: 'pt' }]);
+    const laterId = (await extend('later', await labelOf(foldedId)))!;
+    expect(await reads(laterId, 0, 'Sorrel Heubin')).toMatchObject({ outcome: 'correct', playerId: man.player_id });
+    const links = await db<{ stub: string; real: string }[]>`SELECT stub_player_id::text AS stub, canonical_player_id::text AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${laterId}`;
+    expect(new Map(links.map((row) => [row.stub, row.real]))).toEqual(new Map([[TWIN_STUB, first], [second.player_id, man.player_id], [other, first]]));
+  });
+
   it('adds a footballer who was never on the list: in every language, under the record he already has', async (context) => {
     if (!ready(context)) return;
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-join-'));

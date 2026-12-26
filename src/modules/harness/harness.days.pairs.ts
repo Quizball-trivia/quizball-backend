@@ -10,7 +10,7 @@ import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, 
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
 // for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
-// how famous the shared footballers are decides which pairs are good and how hard they are.
+// how famous the shared footballers are decides which pairs are good, and what players really solved how hard they are.
 //
 //   - only clubs the game already has a reviewed list for: at a club new to the game the answer set misses many
 //     footballers, and a right answer would be refused;
@@ -20,12 +20,31 @@ import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, 
 //   - a pair is left out when a footballer people know is in the answer set at a club his page does not have: he would
 //     be typed, and we cannot tell what is right;
 //   - a pair that is (or ever was) a room pair is never a daily: a room reveal would hand out its answers;
-//   - a daily pair rests PAIR_REST_DAYS before it may come back, and new pairs go first;
+//   - the first pairs of a day come from the easiest there are: who solves none of them leaves;
+//   - a daily pair rests PAIR_REST_DAYS before it may come back (an easy one EASY_REST_DAYS), and new pairs go first;
 //   - in one day no club and none of the best answers comes twice; a club rests a day, a best answer a few.
 
 type Db = typeof sql;
 
-export const PAIR_REST_DAYS = 180;
+export const PAIR_REST_DAYS = 120;
+/** Easy pairs are few, and every day needs EASY_START of them. */
+export const EASY_REST_DAYS = 60;
+const EASY_START = 3;
+/** From this chance up a pair is easy; below the other one nearly nobody solves it, so it is never asked. */
+const EASY_CHANCE = 0.22;
+const LEAST_CHANCE = 0.07;
+
+/**
+ * How likely a player who opens the day solves a pair, had it come first. Fitted on 218 pairs and 25,000 answers (10 November to
+ * 25 December 2026); on days it had not seen it follows the real share of right answers with a correlation of 0.59, the
+ * best fit on the fame of the shared footballers alone with 0.47. What counts is the lesser known of the two clubs, the three best known footballers
+ * they share, and the league.
+ */
+const CHANCE = { base: -4.64, club: 1.7, shared: 2.7, league: { 'gb-eng': 0.7, es: 0.8, it: 0.6, pt: 0.6, tr: 0.55, nl: 0.55, de: 0.4, fr: 0.3 } as Record<string, number> } as const;
+/** How much more often a pair is solved in a later place only because the weaker players have left by then (log odds). */
+const LATER = [0, 0.4, 0.4, 0.55, 0.8, 0.9, 1.1, 1, 1, 1] as const;
+/** What players did with a pair counts as much as the estimate once this many have seen it. */
+const SEEN_ENOUGH = 40;
 
 /** Footballers below this fame are accepted when typed but never make a pair good. */
 const KNOWN_FAME = 12;
@@ -42,7 +61,10 @@ const HOME_PULL = 120;
 /** `players`: the well-known footballers of the club, by their id in the footballer release. `disputed`: those his own page does not have there. */
 export interface PairClub { key: string; label: Text12; crest: string; refs: string[]; names: string[]; players: Set<string>; disputed: Set<string> }
 export interface StoredClub { key: string; label: unknown; crest: string }
+/** `ease`: the chance that somebody who opens the day solves it, 0 to 1. */
 export interface PairOption { a: PairClub; b: PairClub; key: string; best: string[]; ease: number }
+/** How a stored pair did on its day: its place, who saw it to its end and who solved it. */
+export interface PlayedPair { a: string; b: string; place: number; seen: number; solved: number }
 export interface ShownPair { day: string; a: string; b: string; stars: string[] }
 
 const refName = (ref: string): string => ref.replace(/^club[:-](wl-)?/, '');
@@ -87,8 +109,37 @@ export function onTheirPages(clubs: readonly PairClub[], pages: ReadonlyMap<stri
   });
 }
 
-/** Pure: every pair good enough for a day, easiest first. `fame`: of the footballers in the clubs' lists. */
-export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string, number>): PairOption[] {
+const chanceOf = (odds: number): number => 1 / (1 + Math.exp(-odds));
+const leagueOf = (c: PairClub): number => CHANCE.league[c.refs.map(countryOf).find((x) => x !== null) ?? ''] ?? 0;
+
+/** Pure: what players did with each pair, as if it had always come first: how many saw it, and the share that solved it. */
+export function measured(played: readonly PlayedPair[]): Map<string, { seen: number; chance: number }> {
+  const out = new Map<string, { seen: number; chance: number }>();
+  for (const p of played) {
+    if (p.seen === 0) continue;
+    const share = (p.solved + 0.5) / (p.seen + 1);
+    const chance = chanceOf(Math.log(share / (1 - share)) - (LATER[p.place] ?? 1));
+    const key = clubPairKey(p.a, p.b);
+    const at = out.get(key) ?? { seen: 0, chance: 0 };
+    out.set(key, { seen: at.seen + p.seen, chance: (at.chance * at.seen + chance * p.seen) / (at.seen + p.seen) });
+  }
+  return out;
+}
+
+type Measured = ReturnType<typeof measured>;
+/** Pure: the footballers two clubs share, best known first. */
+const sharedOf = (a: PairClub, b: PairClub, fame: ReadonlyMap<string, number>): string[] =>
+  [...a.players].filter((p) => b.players.has(p)).sort((x, y) => (fame.get(y) ?? 0) - (fame.get(x) ?? 0) || (x < y ? -1 : 1));
+/** Pure: the chance that a pair is solved. `lesser`: how known the lesser known club is; `best`: the footballers they share. */
+function easeOf(a: PairClub, b: PairClub, lesser: number, best: readonly string[], fame: ReadonlyMap<string, number>, played: Measured): number {
+  const three = best.slice(0, 3).reduce((s, p) => s + (fame.get(p) ?? 0), 0);
+  const guess = chanceOf(CHANCE.base + (CHANCE.club * lesser) / 100 + (CHANCE.shared * three) / 300 + leagueOf(a) + leagueOf(b));
+  const real = played.get(clubPairKey(a.key, b.key));
+  return real ? (real.chance * real.seen + guess * SEEN_ENOUGH) / (real.seen + SEEN_ENOUGH) : guess;
+}
+
+/** Pure: every pair good enough for a day, easiest first. `fame`: of the footballers in the clubs' lists. `played`: what players did with the pairs of past days. */
+export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string, number>, played: Measured = new Map()): PairOption[] {
   const known = clubs.map((c) => standing(c.players, fame));
   const out: PairOption[] = [];
   for (const [at, both] of together(clubs.map((c) => c.players))) {
@@ -96,14 +147,18 @@ export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string
     const [i, j] = at.split('|').map(Number) as [number, number];
     const [a, b] = [clubs[i]!, clubs[j]!];
     if ([...a.disputed].some((p) => b.players.has(p) || b.disputed.has(p)) || [...b.disputed].some((p) => a.players.has(p))) continue;
-    const best = [...a.players].filter((p) => b.players.has(p)).sort((x, y) => (fame.get(y) ?? 0) - (fame.get(x) ?? 0) || (x < y ? -1 : 1));
+    const best = sharedOf(a, b, fame);
     const [f1, f2, f3] = best.slice(0, 3).map((p) => fame.get(p) ?? 0) as [number, number, number];
     if (f1 < NEEDS.first || f2 < NEEDS.second || f3 < NEEDS.third || f1 + f2 + f3 < NEEDS.together) continue;
-    const ease = f1 + 0.8 * f2 + 0.6 * f3 + 15 * Math.log(both) + 0.8 * Math.min(known[i]!, known[j]!);
-    out.push({ a, b, key: clubPairKey(a.key, b.key), best, ease });
+    out.push({ a, b, key: clubPairKey(a.key, b.key), best, ease: easeOf(a, b, Math.min(known[i]!, known[j]!), best, fame, played) });
   }
   return out.sort((x, y) => y.ease - x.ease || (x.key < y.key ? -1 : 1));
 }
+
+/** Pure: how long a pair rests before it may come back. */
+export const restOf = (o: Pick<PairOption, 'ease'> | undefined): number => (o && o.ease >= EASY_CHANCE ? EASY_REST_DAYS : PAIR_REST_DAYS);
+/** Which part of the pairs, from the easiest (0) to the hardest (PACK_PAIRS - 1), each place of a day is filled from. */
+const PARTS = Array.from({ length: PACK_PAIRS }, (_, i) => (i < EASY_START ? 0 : 1 + ((i - EASY_START) * (PACK_PAIRS - 2)) / (PACK_PAIRS - 1 - EASY_START)));
 
 /** Pure: whether a club is one of that country's. */
 export const isFrom = (c: Pick<PairClub, 'refs'>, place: Place | undefined): boolean => c.refs.some((r) => place?.clubs.includes(countryOf(r) ?? '') ?? false);
@@ -131,7 +186,7 @@ export function pickPairs(day: string, options: readonly PairOption[], shown: re
     for (const star of s.stars.slice(0, 2)) nearest(starSeen, star, gap);
   }
   const home = (c: PairClub) => isFrom(c, lean);
-  const free = options.filter((o) => !rooms.has(o.key) && (lastShown.get(o.key) ?? Infinity) >= PAIR_REST_DAYS);
+  const free = options.filter((o) => o.ease >= LEAST_CHANCE && !rooms.has(o.key) && (lastShown.get(o.key) ?? Infinity) >= restOf(o));
   if (free.length < PACK_PAIRS - kept.length) return null;
   const band = new Map(free.map((o, i) => [o.key, (i * PACK_PAIRS) / free.length - 0.5]));
   const picked: PairOption[] = [];
@@ -143,7 +198,7 @@ export function pickPairs(day: string, options: readonly PairOption[], shown: re
     for (const p of o.best.slice(0, 3)) stars.add(p);
   };
   // Each kept pair holds the place its difficulty has among the others.
-  const slots = Array.from({ length: PACK_PAIRS }, (_, i) => i);
+  const slots = [...PARTS];
   for (const o of kept) {
     const at = (free.filter((f) => f.ease > o.ease).length * PACK_PAIRS) / Math.max(1, free.length) - 0.5;
     slots.splice(slots.reduce((best, s, i) => (Math.abs(s - at) < Math.abs(slots[best]! - at) ? i : best), 0), 1);
@@ -192,6 +247,16 @@ export function pairsDay(day: string, release: string, picked: readonly PairOpti
   return { day, number: sharedPlayerCalendar.dayNumber(day), contentVersion: contentHash(content), content };
 }
 
+/** What players did with the pairs of past days, as far back as the runs are a fair measure. */
+const playedPairs = (tx: Db, today: string): Promise<PlayedPair[]> => tx<PlayedPair[]>`
+  WITH runs AS (
+    SELECT r.day, (v.at - 1)::int AS place, count(*)::int AS seen, (count(*) FILTER (WHERE v.res->>'pid' IS NOT NULL))::int AS solved
+      FROM shared_player_runs r JOIN shared_player_days d ON d.day = r.day AND d.content_version = r.content_version
+     CROSS JOIN LATERAL jsonb_array_elements(r.state->'res') WITH ORDINALITY AS v(res, at)
+     WHERE r.ranked AND r.day BETWEEN ${today}::date - ${2 * PAIR_REST_DAYS}::int AND ${today}::date - 1 GROUP BY 1, 2)
+  SELECT p.pair->'a'->>'key' AS a, p.pair->'b'->>'key' AS b, runs.place, runs.seen, runs.solved
+    FROM runs JOIN shared_player_days d USING (day) CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') WITH ORDINALITY AS p(pair, at) WHERE p.at = runs.place + 1`;
+
 /** Every pair the rooms and the stored days use, without their long answer lists. */
 async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; clubs: StoredClub[]; release: string | null }> {
   const shown = await tx<ShownPair[]>`
@@ -202,6 +267,7 @@ async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; c
     SELECT DISTINCT ON (key) key, label, crest FROM (
       SELECT c->>'key' AS key, c->'label' AS label, c->>'crest' AS crest FROM (
         SELECT unnest(ARRAY[p->'a', p->'b']) AS c FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p
+        UNION ALL SELECT unnest(ARRAY[p->'a', p->'b']) FROM harness.replaced_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player'
         UNION ALL SELECT unnest(ARRAY[payload->'a', payload->'b']) FROM room_pool WHERE game = 'shared_player') pairs
     ) all_clubs ORDER BY key, (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
   // Not that of the last day: a day somebody asked for may have changed places with an older one.
@@ -214,6 +280,7 @@ async function reviewed(tx: Db, release: string, clubs: readonly string[]): Prom
   const rows = await tx<Array<{ key: string; players: string[] }>>`
     WITH pairs AS (
       SELECT p FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p WHERE d.pairs->>'release' = ${release}
+      UNION ALL SELECT p FROM harness.replaced_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player' AND d.content->>'release' = ${release}
       UNION ALL SELECT payload FROM room_pool WHERE game = 'shared_player' AND payload->>'release' = ${release}
     ), sides AS (
       SELECT p->'a'->>'key' AS key, p->'accepted' AS accepted FROM pairs UNION ALL SELECT p->'b'->>'key', p->'accepted' FROM pairs
@@ -233,7 +300,7 @@ export function swapClash(shown: readonly ShownPair[]): Unfit {
       for (const near of after) {
         const gap = Math.abs(daysApart(near.day, s.day));
         if (gap === 0) continue;
-        if (gap < PAIR_REST_DAYS && clubPairKey(near.a, near.b) === clubPairKey(s.a, s.b)) bad += NO_PLACE;
+        if (gap < EASY_REST_DAYS && clubPairKey(near.a, near.b) === clubPairKey(s.a, s.b)) bad += NO_PLACE;
         if (gap < CLUB_REST_DAYS) bad += 6 * [s.a, s.b].filter((c) => c === near.a || c === near.b).length;
         if (gap < STAR_REST_DAYS) bad += 5 * s.stars.filter((p) => near.stars.includes(p)).length;
       }
@@ -245,7 +312,8 @@ export function swapClash(shown: readonly ShownPair[]): Unfit {
 export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack; plain?: true }
 
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
-export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<PairsRow[]> {
+/** Every pair a day could ask today, with all that was read to know it. */
+export async function pairsNow(tx: Db, today: string) {
   const { shown, rooms, clubs: stored, release } = await used(tx);
   // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
   const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;
@@ -260,15 +328,29 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   for (const c of listed) for (const p of c.players) clubsOf.set(p, (clubsOf.get(p) ?? 0) + 1);
   const pages = await clubPages(tx, [...clubsOf].flatMap(([pid, n]) => (n >= 2 ? [idOf.get(pid)!] : [])));
   const clubs = onTheirPages(listed, new Map([...pages].map(([id, spells]) => [pidOf.get(id)!, spells])), fame);
+  const played = measured(await playedPairs(tx, today));
+  const byKey = new Map(clubs.map((c) => [c.key, c]));
+  /** The chance of any two clubs, also of a pair the maker would not ask. */
+  const chance = (x: string, y: string): number | undefined => {
+    const [a, b] = [byKey.get(x), byKey.get(y)];
+    return a && b && easeOf(a, b, Math.min(standing(a.players, fame), standing(b.players, fame)), sharedOf(a, b, fame), fame, played);
+  };
+  return { shown, rooms, release, version, pidOf, idOf, options: pairOptions(clubs, fame, played), chance };
+}
+
+export async function sharedPlayerRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<PairsRow[]> {
+  const { shown: everShown, rooms, release, version, pidOf, idOf, options: all } = await pairsNow(tx, today);
+  // What a day holds now does not stand in its own way when it is made again.
+  const shown = everShown.filter((s) => !days.includes(s.day));
+  const options = all.filter((o) => !avoid.has(o.key));
   const turn = pacer();
   await turn();
-  const options = pairOptions(clubs, fame).filter((o) => !avoid.has(o.key));
   const chosen: Array<{ day: string; picked: PairOption[] }> = [];
   const before = [...shown];
   const show = (day: string, o: PairOption) => shown.push({ day, a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2) });
   // Known before any day is made: another day must not take them.
-  const asked = (o: PairOption, day: string) => rooms.has(o.key) || before.some((s) => clubPairKey(s.a, s.b) === o.key && Math.abs(daysApart(s.day, day)) < PAIR_REST_DAYS);
-  const stay = new Map(days.map((day) => [day, options.filter((o) => kept.get(day)?.keys.has(o.key) && !asked(o, day))]));
+  const asked = (o: PairOption, day: string) => rooms.has(o.key) || before.some((s) => clubPairKey(s.a, s.b) === o.key && Math.abs(daysApart(s.day, day)) < restOf(o));
+  const stay = new Map(days.map((day) => [day, options.filter((o) => kept.get(day)?.keys.has(o.key) && o.ease >= LEAST_CHANCE && !asked(o, day))]));
   for (const [day, pairs] of stay) for (const o of pairs) show(day, o);
   for (const day of days) {
     const picked = pickPairs(day, options, shown, rooms, seedOf(), stay.get(day), leans.get(day));

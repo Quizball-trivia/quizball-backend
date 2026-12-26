@@ -336,7 +336,7 @@ describe('sky shot judge', () => {
     expect(await ask('Варенхолм')).toMatchObject({ fits: true, answer: 2 });
   });
 
-  it('never takes another footballer, or a short surname, for a typo of a listed one', async () => {
+  it('never takes another footballer for a typo of a listed one', async () => {
     const answers = [A('mario', 'Mario Veldan', 1, { alt: ['Марио Велдан', 'Μάριο Βέλνταν', 'მარიო ველდანი'] }), A('ana', 'Ana Silder', 4), A('teo', 'Teo Dimitran', 3), A('ugo', 'Ugo Harvelson', 2, { name: { en: 'Ugo Harvelson', ka: 'უგო ჰარველსონი' } }), A('sami', 'Sami Al-Torvani', 4, { alt: ['Al-Torvani'] }), A('beni', 'Beni Garvandin Junior', 4, { name: { en: 'Beni Garvandin Junior', ka: 'ბენი გარვანდინი' } })];
     const people = { ...prompt(0, true), kind: 'footballer' as const, answers };
     const { rows, deps } = fixture({ recall: says('no', '') });
@@ -345,7 +345,7 @@ describe('sky shot judge', () => {
       ['p-mario', 'Mario Veldan', ['მარიო ველდანი']], ['p-marco', 'Marco Veldan', ['მარკო ველდანი']], ['p-ana', 'Ana Silder', []], ['p-teo', 'Teo Dimitran', []],
       ['p-ivo', 'Ivo Dimitram', []], ['p-ugo', 'Ugo Harvelson', []], ['p-sami', 'Sami Al-Torvani', []], ['p-omar', 'Omar Al-Torvami', []],
       ['p-rui', 'Rui', ['Rui Harvelsom', 'რუი ჰარველსომი']], ['p-gio', 'Gio Garvandim Junior', []],
-    ].map(([pid, name, aliases]) => ({ pid, name, game: name, fame: 10, aliases }) as UniversePlayer)));
+    ].map(([pid, name, aliases]) => ({ pid, name, game: name, fame: 30, aliases }) as UniversePlayer)));
     try {
       // The names are not loaded: refused, and nothing is kept for later.
       for (const loading of [FOOTBALLER_NAMES_LOADING, null]) {
@@ -360,11 +360,32 @@ describe('sky shot judge', () => {
       expect(await ask('Harvelsen')).toMatchObject({ fits: true, answer: 3 });
       expect(await ask('Al-Torvany')).toMatchObject({ fits: true, answer: 4 });
       expect(await ask('Teo Dimitram')).toMatchObject({ fits: true, answer: 2 });
-      // Another footballer's whole name, his surname, an initial, a short surname, and scripts whose names are not loaded.
-      for (const typed of ['Marco Veldan', 'მარკო ველდანი', 'Dimitram', 'J. Dimitran', 'JDimitran', 'Al-Torvami', 'Harvelsom', 'ჰარველსომი', 'Garvandim Junior', 'Silver', 'Марко Велдан', 'Μάρκο Βέλνταν']) expect(await ask(typed), typed).toEqual({ fits: false });
+      // One slip in a surname of six letters, as every game takes it.
+      expect(await ask('Silver')).toMatchObject({ fits: true, answer: 1 });
+      // Another footballer's whole name, his surname, an initial, and scripts whose names are not loaded.
+      for (const typed of ['Marco Veldan', 'მარკო ველდანი', 'Dimitram', 'J. Dimitran', 'JDimitran', 'Al-Torvami', 'Harvelsom', 'ჰარველსომი', 'Garvandim Junior', 'Марко Велдан', 'Μάρκο Βέλνταν']) expect(await ask(typed), typed).toEqual({ fits: false });
     } finally {
       installFootballerNames(null);
     }
+  });
+
+  it('takes a listed footballer the shared reader knows before any check, but not past what a person decided or a check read as somebody else', async () => {
+    const answers = [A('mario', 'Mario Veldanski', 1), A('ana', 'Ana Silder', 4)];
+    const people = { ...prompt(0, true), kind: 'footballer' as const, answers };
+    const { rows, deps } = fixture({ recall: never as never });
+    const ask = (typed: string) => judge(people, buildMatcher(answers, true), typed, WAIT, deps);
+    const row = { typed: 'veldanskij', fits: false, name: null, tier: null, answerId: null, unsure: false, searched: true, refused: false, source: null, model: 'test' };
+    installFootballerNames(footballerNamesOf(buildUniverse('k', [{ pid: 'p-mario', name: 'Mario Veldanski', game: 'Veldanski', fame: 60, aliases: [] }, { pid: 'p-ana', name: 'Ana Silder', game: 'Silder', fame: 30, aliases: [] }])));
+    try {
+      expect(await ask('veldanskij')).toMatchObject({ fits: true, answer: 0, name: 'Mario Veldanski', tier: 1 });
+      expect(rows.size).toBe(0);
+      rows.set('clubs-0|veldanskij', row as never);
+      expect(await ask('veldanskij')).toMatchObject({ fits: true, answer: 0 });
+      rows.set('clubs-0|veldanskij', { ...row, name: 'Rian Veldansko' } as never);
+      expect(await ask('veldanskij')).toEqual({ fits: false });
+      rows.set('clubs-0|veldanskij', { ...row, pending: false } as never);
+      expect(await ask('veldanskij')).toEqual({ fits: false });
+    } finally { installFootballerNames(null); }
   });
 
   it('without time for a check only a stored verdict answers, and no model is asked', async () => {

@@ -160,7 +160,7 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
 
   it('learns from what players typed: a second look agrees, disagrees or settles, and HQ sees each step', async () => {
     await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
-    await db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES ('2026-12-25', 13, 1, ${db.sql.json({ prompts: Array.from({ length: 7 }, (_, n) => ({ ...content(n), id: `league-${n}` })) })})`;
+    await db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES ('2099-12-25', 13, 1, ${db.sql.json({ prompts: Array.from({ length: 7 }, (_, n) => ({ ...content(n), id: `league-${n}` })) })})`;
     const typed = async (key: string, row: { name: string | null; fits?: boolean; unsure?: boolean; answerId?: string }) => judgementStore.put('league-0', key, {
       typed: key, fits: row.fits ?? false, name: row.name, tier: row.fits ? 3 : null, answerId: row.answerId ?? null, unsure: row.unsure ?? false, refused: false, searched: false, source: null, model: 'test',
     });

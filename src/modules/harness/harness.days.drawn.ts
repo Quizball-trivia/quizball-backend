@@ -16,13 +16,12 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
-import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
+import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
 import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harness.wishes.days.js';
-import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
 // HQ keeps their days ahead of today by itself: no file, no person, no agent seat.
@@ -53,7 +52,7 @@ const MAKERS = {
   buscaminas: BUSCAMINAS,
   tenable: TOP_TEN,
 } satisfies Record<string, DayMaker>;
-const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
+export const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
 export const DRAWN_GAMES = {
   'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
@@ -108,7 +107,7 @@ export function insertOf(table: string, column: string, r: MadeDay): { text: str
   };
 }
 
-async function policy(db: Db, key: string): Promise<unknown> {
+export async function policy(db: Db, key: string): Promise<unknown> {
   const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`;
   return row?.value;
 }
@@ -248,23 +247,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
       rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
     } else if (game === 'football-race') {
       payload = 'race';
-      // The newest release's tournaments; a four that has raced on any stored day does not race again.
-      const [release] = await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`;
-      if (!release) return [];
-      const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release.release} ORDER BY tournament`;
-      const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
-      if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
-      const raced = await tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(race->'racers')) AS racers FROM football_race_days`;
-      const used = new Set(raced.map((r) => foursomeKey(r.racers)));
-      rows = [];
-      for (const day of days.slice(0, RACE_DAYS_PER_ROUND)) {
-        const row = raceDay(day, tournaments, used, randomInt(0, 0x1_0000_0000), leans.get(day)?.nations);
-        if (!row) break;
-        used.add(foursomeKey(row.content.racers));
-        rows.push(row);
-        // Between days the server answers whoever is waiting.
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      rows = await raceRows(tx, days.slice(0, RACE_DAYS_PER_ROUND), () => randomInt(0, 0x1_0000_0000), new Map([...leans].map(([day, place]) => [day, place.nations])));
     } else if (game === 'codenames') {
       payload = 'boards';
       const decks = await loadDecks(tx);

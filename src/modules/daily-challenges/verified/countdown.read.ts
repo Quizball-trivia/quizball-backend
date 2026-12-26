@@ -23,8 +23,8 @@ export function readCountdown(input: string, groups: readonly CountdownGroup[], 
     const ids = indexes.map((i) => groups[i].id).filter((id) => !found.includes(id));
     return ids.length === 1 ? ids[0] : null;
   };
-  let read = readName(list, input, names);
-  if (read.kind === 'unknown' && spelledOut(input) !== input) read = readName(list, spelledOut(input), names);
+  let read = readName(list, input, names, { typing: true });
+  if (read.kind === 'unknown' && spelledOut(input) !== input) read = readName(list, spelledOut(input), names, { typing: true });
   const typed = normalizeAnswer(input);
   // The box is read while it is typed in, so the start of a name comes before a slip in another one.
   if ((!('how' in read) || read.how === 'typo') && typed.length >= MIN_PREFIX_LENGTH) {

@@ -97,8 +97,8 @@ export function honoursOf(u: { players: Player[] }, seed = 21): Clue[] {
 }
 
 /** Invented countries, managers and the wordings of the Connections links the stored boards would carry. */
-export const LANDS = ['Zorland', 'Quibia', 'Vlemark'] as const;
-const landOf = (p: Player): string => LANDS[Number(p.id.slice(-3)) % 3]!;
+export const LANDS = ['Zorland', 'Quibia', 'Vlemark', 'Traxonia'] as const;
+const landOf = (p: Player): string => LANDS[Number(p.id.slice(-3)) % LANDS.length]!;
 export const bornOf = (p: Player): string => `${1984 + (Number(p.id.slice(-3)) % 5)}-03-04`;
 export const landsOf = (u: { players: Player[] }): Clue[] =>
   LANDS.map((name) => ({ ref: `country:${name.toLowerCase()}`, family: 'country', how: 'invented', label: text(name), players: new Set(u.players.filter((p) => landOf(p) === name).map((p) => p.id)) }));

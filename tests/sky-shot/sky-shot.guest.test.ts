@@ -113,7 +113,7 @@ it('throws away a verdict that comes after its hold, and gives the wait back onl
   const deadline = Date.parse(open.state.deadline!);
   const out = await service.answer(member, open.run.id, open.run.version, 'brenmoor');
   expect(out).toMatchObject({ result: 'unsure', state: { score: 0, open: true, checkingUntil: null } });
-  expect(Date.parse(out.state.deadline!)).toBe(deadline + 6_000);
+  expect(Date.parse(out.state.deadline!)).toBe(deadline + 8_000);
 });
 
 it('keeps a run ranked while an answer typed before midnight is still being checked', async () => {

@@ -630,6 +630,26 @@ describe('Tic Tac Toe live check: one move', () => {
       } finally { Object.assign(config, { ANSWER_CHECKER_URL: undefined, FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: wait }); }
     });
 
+    it('ranked: a teammate whose seasons are on both pages is accepted without a search; without them the web is asked', async () => {
+      const teammate = state();
+      teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
+      const mate = { key: 'player:p9', url: 'https://en.wikipedia.org/wiki/Jory_Vesper', name: 'Jory Vesper', dob: '1980-01-02',
+        sheet: { page: 'Jory Vesper', born: '1980-01-02', clubs: ['2005-2006 Lumen FC [9 league games]'] } };
+      const evidence = { seasons: ['2005–06 | Lumen FC | League 9'] };
+      model.readEvidence.mockResolvedValue(['yes', 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      hold({ ...own, evidence }, { ...mate, evidence });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).not.toHaveBeenCalled();
+      const asked = model.readEvidence.mock.calls[0]!;
+      expect(asked[0]).toContain('season-by-season table');
+      expect(JSON.parse(asked[1]).clue1['his seasons']).toEqual(evidence.seasons);
+      db.replies.pop();
+      hold({ ...own, evidence }, { ...mate, evidence: null });
+      await expect(runFootballGridLiveCheck({ ...input('ranked'), state: teammate })).resolves.toBe(true);
+      expect(model.search).toHaveBeenCalledOnce();
+    });
+
     it('ranked: a teammate the dates prove is accepted without a search', async () => {
       const teammate = state();
       teammate.board.rows[0] = criterion('teammate:p9', 'Club teammate of Jory Vesper', 'teammate');
@@ -829,6 +849,24 @@ describe('Tic Tac Toe live check: one move', () => {
       model.search.mockResolvedValue({ ...yes, source: page });
       await expect(runFootballGridLiveCheck(input('unranked'))).resolves.toBe(true);
       expect(model.search).toHaveBeenCalledOnce();
+    });
+
+    it.each(['no', 'unsure'])('a long stay in a country leaves the page\'s %s on its nationality to the web, not to memory', async (said) => {
+      const spain = state();
+      spain.board.rows[0] = criterion('country:es', 'Spain', 'country');
+      const evidence = { seasons: [1, 2, 3, 4, 5].map((year) => `Lumen FC | 200${year}–0${year + 1} | La Liga | League 9`) };
+      model.recall.mockResolvedValue(no);
+      model.readEvidence.mockResolvedValue([said, 'yes']);
+      model.search.mockResolvedValue({ ...yes, source: page });
+      for (const policy of ['ranked', 'unranked'] as const) {
+        hold({ ...own, evidence });
+        await expect(runFootballGridLiveCheck({ ...input(policy), state: spain })).resolves.toBe(true);
+        db.replies.pop();
+      }
+      expect(model.search).toHaveBeenCalledTimes(2);
+      hold({ ...own, evidence: { seasons: evidence.seasons.slice(1) } });
+      await expect(runFootballGridLiveCheck({ ...input('unranked'), state: spain })).resolves.toBe(false);
+      expect(model.search).toHaveBeenCalledTimes(2);
     });
 
     it('other games: memory runs beside the sheet, so an open sheet takes no time from it or from the search', async () => {

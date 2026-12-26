@@ -1068,37 +1068,6 @@ describe('auction 2.0 realtime', () => {
     expect(after.currentLot!.outSeatIds).not.toContain('seat-human-1');
   });
 
-  it('takes a guess from a manager who is out of the lot, tells only him, and shows the scouts when the hammer falls', async () => {
-    const connected = new Map<string, any[]>();
-    const { io, emitted } = makeIo(connected);
-    const { socket, raw, sent } = makeSocket('u1');
-    connected.set('u1', [raw]);
-    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
-    raw.data.matchId = started.matchId;
-    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
-    const open = await runUntil(io, started.matchId, (state) => (
-      state?.phase === 'bidding' && state.currentLot!.eligibleSeatIds.includes('seat-human-1') && state.currentLot!.bids.length === 0
-    ));
-    const lot = open!.currentLot!;
-    // Still able to bid: no guess is taken.
-    await service.handleAuction2Guess(io, socket, { matchId: started.matchId, lotId: lot.lotId, min: 0, max: 10_000_000 });
-    expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_invalid_action' } });
-    await service.handleAuction2Out(io, socket, { matchId: started.matchId, lotId: lot.lotId });
-    const now = store.states.get(started.matchId) as Auction2MatchState;
-    if (now.phase !== 'bidding' || now.currentLot!.lotId !== lot.lotId) return;
-    sent.length = 0;
-    await service.handleAuction2Guess(io, socket, { matchId: started.matchId, lotId: lot.lotId, min: 0, max: 10_000_000 });
-    expect(sent.filter((entry) => entry.event === 'auction2:error')).toEqual([]);
-    // His own answer comes back to him alone; the room's copy of the state says nothing of it.
-    expect(sent.at(-1)!.payload.own.guess).toEqual({ lotId: lot.lotId, min: 0, max: 10_000_000 });
-    expect(JSON.stringify(emitted.at(-1)!.payload)).not.toContain('guess');
-    const settled = await runUntil(io, started.matchId, (state) => state?.phase !== 'bidding' || state.currentLot!.lotId !== lot.lotId);
-    const done = settled!.currentLot?.lotId === lot.lotId ? settled!.currentLot : settled!.completedLots.find((entry) => entry.lotId === lot.lotId)!;
-    const right = done.resolution !== 'unsold' && done.winningBid < 10_000_000;
-    expect(Boolean(done.scoutHits?.includes('seat-human-1'))).toBe(right);
-    expect((settled!.scout?.['seat-human-1'] ?? 0)).toBe(right ? 1 : 0);
-  });
-
   it('sends a reaction to the room at the sender\'s seat, one every two seconds', async () => {
     const connected = new Map<string, any[]>();
     const { io, emitted } = makeIo(connected);

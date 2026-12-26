@@ -1,4 +1,4 @@
-import { botFormation, botOpeningTactic, botTalkTactic, botUnit } from './auction2.bot.js';
+import { botFormation, botOpeningTactic, botTalkTactic } from './auction2.bot.js';
 import { AUCTION2_DECK_RULE, deckBandOf, packLevelOf, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_LINEUP_FORMATIONS, POSITION_GROUPS } from '../auction.constants.js';
 import {
@@ -54,12 +54,9 @@ import {
   isComputerRun,
   isLiveBidder,
   isVacant,
-  isOfferedBand,
   needsManager,
   noBidPenaltyFor,
-  priceInBand,
   seatNeeds,
-  type Auction2PriceBand,
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
@@ -608,27 +605,6 @@ function duelClock(state: Auction2MatchState, lot: Auction2LotState, context: Re
   return duelEndsAt < Date.parse(lot.clockEndsAt) ? { ...lot, clockEndsAt: new Date(duelEndsAt).toISOString(), clockMs: state.duelClockMs } : lot;
 }
 
-/**
- * "Guess the price": a manager who cannot bid on the open lot (his line is full, or he is out of it) says what the
- * player will go for. One guess a lot, never changed, kept from the table until the hammer falls.
- */
-export function applyGuess(
-  state: Auction2MatchState,
-  seatId: string,
-  band: Auction2PriceBand,
-  contextInput?: AuctionEngineContext
-): Auction2MatchState {
-  const context = resolveAuctionContext(contextInput);
-  const lot = requireOpenLot(state);
-  const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || seat.forfeited) throw new AuctionInvalidActionError('Seat is not in this auction');
-  // (A manager who wrote 0 in a silent auction is out of it, and may guess.)
-  if (isLiveBidder(seat, lot) && lot.sealed?.[seatId]?.amount !== 0) throw new AuctionInvalidActionError('A manager who can still bid does not guess');
-  if (lot.guesses?.[seatId]) throw new AuctionInvalidActionError('Already guessed on this lot');
-  if (!isOfferedBand(lot, band)) throw new AuctionInvalidActionError('Unknown price band');
-  return touch({ ...state, currentLot: { ...lot, guesses: { ...lot.guesses, [seatId]: { min: band.min, max: band.max } } } }, context);
-}
-
 /** A manager's connection dropped, or he is back. While away his seat folds for him (the caller's timer) and no vote waits for him. */
 export function applyAway(
   state: Auction2MatchState,
@@ -1004,21 +980,11 @@ function settle(
     ...(served && broke.has(served) ? [served] : []),
   ];
 
-  // "Guess the price" is settled with the lot. Only a lot the table could bid on has guesses (one given out as it
-  // opened was never open), and a player nobody signed has no price to guess.
-  const scoutHits = state.phase === 'bidding' && outcome.resolution !== 'unsold'
-    ? state.seats.filter((seat) => !seat.forfeited && scoutHit(state, seat, lot, outcome)).map((seat) => seat.seatId)
-    : [];
-  const scout = scoutHits.length > 0
-    ? { ...state.scout, ...Object.fromEntries(scoutHits.map((seatId) => [seatId, (state.scout?.[seatId] ?? 0) + 1])) }
-    : state.scout;
-
   return touch({
     ...state,
     phase: 'lot_result',
     seats,
     cannotPassOrder,
-    ...(scout ? { scout } : {}),
     consecutiveUnsold: outcome.resolution === 'unsold' ? state.consecutiveUnsold + 1 : 0,
     currentLot: {
       ...lot,
@@ -1027,31 +993,9 @@ function settle(
       winnerSeatId: outcome.winnerSeatId,
       winningBid: outcome.price,
       penalties,
-      ...(scoutHits.length > 0 ? { scoutHits } : {}),
       updatedAt: context.nowIso(),
     },
   }, context);
-}
-
-/**
- * Did this seat call the price? A person: the band he chose holds it. A bot seat that sat the lot out guesses like
- * one would (most lots, not all) and is right about as often as a decent human scout, a little more with skill.
- */
-function scoutHit(
-  state: Auction2MatchState,
-  seat: AuctionPlayer,
-  lot: Auction2LotState,
-  outcome: { resolution: Auction2LotResolution; price: number }
-): boolean {
-  if (!seat.isBot) {
-    const guess = lot.guesses?.[seat.seatId];
-    return Boolean(guess) && priceInBand(outcome.price, guess!);
-  }
-  if (outcome.resolution !== 'sold' || outcome.price <= 0) return false;
-  const satOut = !lot.eligibleSeatIds.includes(seat.seatId) || lot.outSeatIds.includes(seat.seatId) || lot.sealed?.[seat.seatId]?.amount === 0;
-  if (!satOut || botUnit(state.matchId, seat.seatId, lot.lotId, 'scout-guess') >= 0.65) return false;
-  const skill = Math.max(0, Math.min(1, seat.botProfile?.baseSkill ?? 0.4));
-  return botUnit(state.matchId, seat.seatId, lot.lotId, 'scout-right') < 0.28 + 0.22 * skill;
 }
 
 const everyoneReady = (seats: readonly AuctionPlayer[]) => (

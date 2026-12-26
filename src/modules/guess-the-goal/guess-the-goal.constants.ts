@@ -35,5 +35,9 @@ export const GGT_DAILY_GOAL_LIMIT = 5;
  *  for players and read as arbitrary. */
 export const GGT_DAY_TIMEZONE = 'Asia/Tbilisi';
 
+/** From this many goals on, everybody gets the goals in another order every day,
+ *  without the curated first five: a smaller pool shows them all anyway. */
+export const GGT_ROTATE_FROM = 12;
+
 export const GGT_REWARD_EVENT = 'guess_the_goal_reward';
 export const GGT_XP_SOURCE = 'guess_the_goal_solve';

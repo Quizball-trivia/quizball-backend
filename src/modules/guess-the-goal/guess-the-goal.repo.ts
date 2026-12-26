@@ -1,6 +1,6 @@
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { GoalChoreographyRow, GgtPlayer, GgtSessionRow } from './guess-the-goal.types.js';
-import { GGT_REWARD_EVENT, GGT_XP_SOURCE } from './guess-the-goal.constants.js';
+import { GGT_DAY_TIMEZONE, GGT_REWARD_EVENT, GGT_ROTATE_FROM, GGT_XP_SOURCE } from './guess-the-goal.constants.js';
 
 /** postgres.js TransactionSql loses its call signature through the type
  *  re-export; the repo-wide convention is to cast (see tuning.repo.ts). */
@@ -113,9 +113,18 @@ export const guessTheGoalRepo = {
    * the goal from the user's most recent session — back-to-back repeats read
    * as broken. Falls back to any published goal when the user has solved the
    * whole pool (replay for fun, no rewards).
+   *
+   * With enough goals (GGT_ROTATE_FROM) the never-seen ones come in the order
+   * of the day, then the ones seen longest ago; that also decides the replays.
    */
-  async pickNextGoal(tx: TransactionSql, player: GgtPlayer): Promise<GoalChoreographyRow | null> {
+  async pickNextGoal(tx: TransactionSql, player: GgtPlayer, now: Date = new Date()): Promise<GoalChoreographyRow | null> {
     const q = exec(tx);
+    const many = q`(SELECT count(*) FROM goal_choreographies WHERE status = 'published') >= ${GGT_ROTATE_FROM}`;
+    const rotation = q`
+        CASE WHEN ${many} THEN (
+          SELECT max(seen.started_at) FROM guess_the_goal_sessions seen WHERE ${ownedBy(q, player)} AND seen.goal_id = g.id
+        ) END ASC NULLS FIRST,
+        CASE WHEN ${many} THEN md5(g.id::text || (${now}::timestamptz AT TIME ZONE ${GGT_DAY_TIMEZONE})::date::text) END`;
     const [lastServed] = await q<Array<{ goal_id: string }>>`
       SELECT goal_id FROM guess_the_goal_sessions
       WHERE ${ownedBy(q, player)}
@@ -132,6 +141,7 @@ export const guessTheGoalRepo = {
         g.id IN (
           SELECT ss.goal_id FROM guess_the_goal_sessions ss WHERE ${ownedBy(q, player)}
         ) ASC,
+        ${rotation},
         -- Curated onboarding: the famous five come first for everyone, then
         -- the pool randomizes. Applies within the never-seen tier, so a
         -- returning player is never forced back through the intro.
@@ -146,14 +156,14 @@ export const guessTheGoalRepo = {
       SELECT g.* FROM goal_choreographies g
       WHERE g.status = 'published'
         AND g.id NOT IN (${solvedGoalIds(q, player)})
-      ORDER BY random()
+      ORDER BY ${rotation}, random()
       LIMIT 1
     `;
     if (unsolvedRepeat) return unsolvedRepeat;
     const [fallback] = await q<GoalChoreographyRow[]>`
-      SELECT * FROM goal_choreographies
-      WHERE status = 'published'
-      ORDER BY random()
+      SELECT g.* FROM goal_choreographies g
+      WHERE g.status = 'published'
+      ORDER BY ${rotation}, random()
       LIMIT 1
     `;
     return fallback ?? null;

@@ -19,3 +19,14 @@ export const goal = (over: Partial<Goal> = {}): Goal => ({
   fun_fact: all('He played the match with a broken helmet.'), bonus: { question: all('Which foot did he score with?'), options: four('The left one') }, players: PLAYERS, steps: STEPS,
   scorer: 'Vexo Lunardi', match_label: 'Dust United vs Crater City, Moon Cup final', year: 2041, goal_ordinal: 1, schema_version: 1, video_url: null, mirrored_url: 'https://media.example.org/moon.mp4', clip_start_s: null, clip_end_s: null, ...over,
 });
+
+/** The same drawing as it was measured, in seconds of the clip; what a second reader says who sees it the same way; and what our football database has on it. */
+export const MEASURED = { build_start_s: 2, goal_s: 4.5, orientation: { attack_on_screen: 'right' }, players: PLAYERS, steps: STEPS.map((s) => ({ ...s, duration: s.duration / 1.6 })) };
+export const READ = {
+  followed: true, problem: '', attack_on_screen: 'right', start: 'open_play', goal_s: 4.6, finish: { with: 'left_foot', side: 'middle' },
+  ball: [{ s: 2.1, do: 'pass', man: 'A', from: [22, 61], to: [31, 79] }, { s: 3, do: 'carry', man: 'B', from: [31, 79], to: [34, 91] }, { s: 4.1, do: 'shot', man: 'B', from: [34, 91], to: [35, 105] }],
+  men: { A: null, B: 41 }, clock: '62:10', clock_s: 2, score_before: '0-0', score_after: '1-0', caption: null,
+};
+export const KNOWN = {
+  scorer: 'Vexo Lunardi', assist: 'Oro Crater', played: '2041-05-17', minute: 63, added: null, score: [1, 0], side: 'home', home: 'Dust United', away: 'Crater City', shirt: 41, assist_shirt: 6, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater']], of: 1, source: 'Moon records',
+};

@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { DRAWN, goal as invented } from './goal-boards.fixtures.js';
+import { DRAWN, KNOWN, MEASURED, READ, goal as invented } from './goal-boards.fixtures.js';
 import type { Goal } from '../../src/modules/harness/harness.goal-boards.rules.js';
 
 /**
@@ -16,7 +16,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
 const { agentWork } = await import('../../src/modules/harness/harness.agent-work.js');
-const { madeToday } = await import('../../src/modules/harness/harness.made.js');
+const { goalSteps, madeToday } = await import('../../src/modules/harness/harness.made.js');
 
 type J = Record<string, any>;
 type Say = (step: string, input: J) => J | null | undefined;
@@ -45,7 +45,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
   const undo = async (id: string, at?: string) => goalBoards.undo(id, at ?? (await s()<J[]>`SELECT updated_at FROM harness.goal_boards WHERE id = ${id}`)[0]!.updated_at.toISOString(), 'Moon editor');
   const callBad = (id: string) => s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('guess-the-goal', 'goals', ${id}, 'bad', 'Moon editor', 'm1')`;
   const line = async (id: string) => (await s()<J[]>`SELECT * FROM harness.goal_boards WHERE goal_id = ${id} ORDER BY created_at DESC LIMIT 1`)[0]!;
-  const right = (step: string, input: J): J => step === 'draw' ? { board: { measured: true }, game: { ...DRAWN, steps: NEW_STEPS }, faults: [], why: 'Seen from the main camera', close: 8 } : step === 'check' ? { pass: true, fixes: [], why: 'The same', close: 9 }
+  const right = (step: string, input: J): J => step === 'read' ? READ : step === 'draw' ? { board: { measured: true }, game: { ...DRAWN, steps: NEW_STEPS }, faults: [], why: 'Seen from the main camera', close: 8 } : step === 'check' ? { pass: true, fixes: [], why: 'The same', close: 9 }
     : { items: [{ id: input.board, claims: input.items[0].claims.map((_: unknown, i: number) => ({ c: i + 1, verdict: 'true', is: '', url: 'https://records.moonleague.org/cup', seen: true })) }] };
   /** Every waiting job is done as the worker does it; `say` changes an answer, or leaves it out with null. */
   async function work(say: Say = () => undefined): Promise<string[]> {
@@ -53,7 +53,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     for (const job of jobs) {
       const step = job.kind.slice(5) as string;
       const said = say(step, job.input);
-      const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${`model-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
+      const [run] = await s()<J[]>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) VALUES (${job.id}, ${job.agent_slug}, 'test', ${step === 'read' ? 'blind-one' : `model-${step}`}, 't', 't', 'succeeded', clock_timestamp()) RETURNING id`;
       if (said !== null) {
         const [{ ok }] = await s()<[{ ok: boolean }]>`SELECT harness.goal_done(${job.id}, ${job.lease_token}, ${run!.id}, ${s().json({ ...right(step, job.input), ...said } as never)}) AS ok`;
         expect(ok).toBe(true);
@@ -79,7 +79,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`DELETE FROM goal_choreographies WHERE slug LIKE 'moon-goal-%'`; await s()`UPDATE goal_choreographies SET status = 'archived'`;
     // Another number each time: a server looks for a day's goals once.
     perDay += 1;
-    await set('goals.on', true); await set('goals.per_day', perDay);
+    await set('goals.on', true); await set('goals.per_day', perDay); await set('goals.auto', false); await set('goals.auto_per_day', 2);
     agentWork.clearCache();
   });
 
@@ -330,6 +330,113 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`UPDATE goal_choreographies SET steps = ${s().json(DRAWN.steps.map((x) => ({ ...x, duration: 2 })) as never)} WHERE id = ${id}`;
     await undo(row);
     expect(await goalNow(id)).toMatchObject({ status: 'draft', steps: DRAWN.steps.map((x) => ({ ...x, duration: 2 })) });
+  });
+
+  describe('with its gate on', () => {
+    const measured = (step: string) => (step === 'draw' ? { board: MEASURED, game: DRAWN } : undefined);
+    const knows = (id: string, facts: unknown = [KNOWN]) => s()`INSERT INTO harness.goal_facts (goal_id, facts) VALUES (${id}, ${s().json(facts as never)}) ON CONFLICT (goal_id) DO UPDATE SET facts = excluded.facts`;
+    const live = async () => (await s()<J[]>`SELECT 1 FROM goal_choreographies WHERE slug LIKE 'moon-goal-%' AND status = 'published'`).length;
+    beforeEach(() => set('goals.auto', true));
+
+    it('puts a goal in the game that a second reader sees the same way, and a person can take it out for good', async () => {
+      const id = await add(); await knows(id);
+      expect(await through(measured)).toEqual(['draw', 'check', 'facts', 'read']);
+      const row = await line(id);
+      expect(row).toMatchObject({ state: 'live', decided_by: 'Goal gate', said: { gate: { ok: true } } });
+      expect(await goalNow(id)).toMatchObject({ status: 'published', steps: [...DRAWN.steps] });
+      const [card] = (await goalBoards.view()).cards;
+      expect(card).toMatchObject({ state: 'live', by: 'Goal gate', clip: 'https://media.example.org/moon.mp4', board: { start: 2 }, notes: [expect.stringContaining('number 41 shoots'), 'The same'] });
+      await undo(row.id);
+      expect((await goalNow(id)).status).toBe('draft');
+      expect(await through(measured, late(1))).toEqual([]);
+      // Sent back by a person: read again, but never let in by the gate any more.
+      await decide(row.id, { action: 'again', note: 'The keeper dives the other way' }, 'Moon editor');
+      expect(await through(measured, late(2))).toEqual(['draw', 'check', 'facts', 'read']);
+      expect(await line(id)).toMatchObject({ state: 'waiting', said: { hand: true, gate: { ok: true } } });
+      expect(await decide(row.id, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+    });
+
+    it('takes up what waited for a person, and no more than its number a day, also when one is taken out', async () => {
+      await set('goals.auto', false);
+      const ids = [await add(), await add(), await add()];
+      for (const id of ids) await knows(id);
+      expect(await through(measured)).not.toContain('read');
+      expect(await live()).toBe(0);
+      await set('goals.auto', true);
+      expect(await through(measured)).toEqual(['read', 'read', 'read']);
+      expect(await live()).toBe(2);
+      const first = (await s()<J[]>`SELECT id FROM harness.goal_boards WHERE state = 'live' LIMIT 1`)[0]!;
+      await undo(first.id);
+      await goalBoards.runDue(late());
+      expect(await live()).toBe(1);
+      await goalBoards.runDue(late(1));
+      expect(await live()).toBe(2);
+    });
+
+    it('sends a difference back once, then tells a person', async () => {
+      const id = await add(); await knows(id);
+      const asked: J[] = [];
+      const steps = await through((step, input) => { if (step === 'draw') asked.push(input); return step === 'read' ? { finish: { side: null }, goal_s: 9 } : measured(step); });
+      expect(steps).toEqual(['draw', 'check', 'facts', 'read', 'draw', 'check', 'facts', 'read']);
+      expect(asked[1]).toMatchObject({ before: { build_start_s: 2 }, fixes: [expect.stringContaining('at which second'), expect.stringContaining('on which side')] });
+      expect(await line(id)).toMatchObject({ state: 'waiting', said: { redrawn: true, gate: { ok: false } } });
+      const [card] = (await goalBoards.view()).cards;
+      expect(card!.notes[0]).toBe('The gate: The ball is in at 4.5 s on the board, at 9.0 s for the second reader');
+      expect(await live()).toBe(0);
+      expect(await decide((await line(id)).id, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+    });
+
+    it('leaves a goal our database does not know to a person, and looks once more when it goes in', async () => {
+      const [unknown, known] = [await add(), await add()];
+      await knows(known); await set('goals.auto_per_day', 0);
+      await through(measured);
+      expect(await line(unknown)).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: [expect.stringContaining('does not know this goal')] } } });
+      expect(await line(known)).toMatchObject({ state: 'waiting', said: { gate: { ok: true } } });
+      await knows(known, [{ ...KNOWN, scorer: 'Oro Crater' }]); await set('goals.auto_per_day', 2);
+      await goalBoards.runDue(late());
+      expect(await line(known)).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: expect.arrayContaining([expect.stringContaining('Oro Crater scored it')]) } } });
+      expect(await live()).toBe(0);
+      const seen = (await line(known)).updated_at;
+      await goalBoards.runDue(late());
+      expect((await line(known)).updated_at).toEqual(seen);
+      // Our database learns of the other one later: it needs no new read.
+      await knows(unknown);
+      expect(await goalBoards.runDue(late())).toMatchObject({ jobs: 0, live: 1 });
+      expect(await line(unknown)).toMatchObject({ state: 'live' });
+    });
+
+    it('does not put in one that somebody called bad', async () => {
+      const id = await add(); await knows(id); await set('goals.auto_per_day', 0);
+      await through(measured);
+      await callBad(id); await set('goals.auto_per_day', 2);
+      await goalBoards.runDue(late());
+      expect(await line(id)).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: [expect.stringContaining('called this goal bad')] } } });
+    });
+
+    it('waits for a person again when it is switched off, and shows the second read in HQ', async () => {
+      const id = await add(); await knows(id);
+      for (let i = 0; i < 3; i += 1) { await goalBoards.runDue(late()); await work(measured); }
+      await goalBoards.settle();
+      await set('goals.auto', false);
+      expect(await through(measured)).toEqual([]);
+      expect((await line(id)).state).toBe('waiting');
+      await set('goals.auto', true);
+      await goalBoards.runDue(late());
+      expect((await line(id)).state).toBe('read');
+      expect((await goalBoards.view()).cards[0]!.state).toBe('check');
+      expect(goalSteps({ ...(await line(id)), running: false } as never, (slug) => slug).map((x) => x.state)).toEqual(['done', 'done', 'waits', 'none', 'next']);
+      await work(measured); await goalBoards.settle();
+      expect((await agentWork.latest('goal-reader')).outputs[0]).toMatchObject({ verdict: 'Compared with the drawing', tone: 'good' });
+    });
+
+    it('draws those our database knows first, and what the gate left to a person does not hold them up', async () => {
+      await set('goals.per_day', 1);
+      const [plain, known] = [await add({ source: 'seed' } as never), await add()];
+      await knows(known);
+      await goalBoards.runDue(late());
+      expect(await line(plain)).toBeUndefined();
+      expect(await line(known)).toMatchObject({ state: 'draw' });
+    });
   });
 
   it('shows in HQ what each agent made and what the day brought', async () => {

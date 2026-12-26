@@ -80,35 +80,6 @@ export function cardKeyOf(footballer: AuctionFootballer): string {
   return footballer.clueCardId ?? footballer.id;
 }
 
-/** A price band of "guess the price": [min, max), `max` null for "or more". */
-export interface Auction2PriceBand { min: number; max: number | null }
-
-const BAND_ROUND = 5 * AUCTION2_BID_STEP;
-
-/**
- * The four answers offered to a manager who cannot bid, from the standing bid when he is asked (0: nobody has bid).
- * Built from the price alone, never from the player: a band must not give his hidden rating away. The first band
- * starts at what he already costs, each next one is wider, the last is open-ended.
- */
-export function auction2PriceBands(standingBid: number): Auction2PriceBand[] {
-  if (standingBid < 10 * AUCTION2_BID_STEP) {
-    const cuts = [10, 25, 45].map((millions) => millions * AUCTION2_BID_STEP);
-    return [{ min: 0, max: cuts[0] }, { min: cuts[0], max: cuts[1] }, { min: cuts[1], max: cuts[2] }, { min: cuts[2], max: null }];
-  }
-  const step = Math.max(BAND_ROUND, Math.round((standingBid * 0.25) / BAND_ROUND) * BAND_ROUND);
-  const cuts = [standingBid + step, standingBid + 2.5 * step, standingBid + 4.5 * step].map((cut) => Math.round(cut / AUCTION2_BID_STEP) * AUCTION2_BID_STEP);
-  return [{ min: standingBid, max: cuts[0] }, { min: cuts[0], max: cuts[1] }, { min: cuts[1], max: cuts[2] }, { min: cuts[2], max: null }];
-}
-
-/** Every band that was on offer at some point of this lot: before the first bid, and after each bid. */
-export function isOfferedBand(lot: Pick<Auction2LotState, 'bids'>, band: Auction2PriceBand): boolean {
-  return [0, ...lot.bids.map((bid) => bid.amount)].some((standing) => (
-    auction2PriceBands(standing).some((offered) => offered.min === band.min && offered.max === band.max)
-  ));
-}
-
-export const priceInBand = (price: number, band: Auction2PriceBand): boolean => price >= band.min && (band.max === null || price < band.max);
-
 /** Who runs a friendly table: its host, or the next person at it once he has left. Nobody in ranked. */
 export function hostSeatOf(state: Auction2MatchState): AuctionPlayer | null {
   if (state.origin !== 'lobby') return null;

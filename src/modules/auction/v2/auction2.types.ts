@@ -56,13 +56,6 @@ export interface Auction2LotState {
   clockMs?: number;
   /** Seats out of the lot because the price passed what they may bid, not because they folded. */
   pricedOutSeatIds?: string[];
-  /**
-   * "Guess the price": what the managers who cannot bid on this lot think he will go for, by seat. Kept from the
-   * table until the hammer falls. A band is [min, max); `max` null is "or more".
-   */
-  guesses?: Record<string, { min: number; max: number | null }>;
-  /** Set when the lot settles: the seats whose guess was right. */
-  scoutHits?: string[];
   /** The silent auction: when the announcement is over and the numbers can be written. */
   silentFrom?: string;
   /** The number each manager has written, by seat (0: he wants no part of it). Never leaves the server while the lot is open. */
@@ -346,8 +339,6 @@ export interface Auction2MatchState {
   duelClockMs?: number;
   /** The timetable this match's league is shown to, written when the league starts. Absent: see auction2TimelineOf. */
   timeline?: import('./auction2.constants.js').Auction2Timeline;
-  /** Scout points: right "guess the price" answers so far, by seat. */
-  scout?: Record<string, number>;
   /**
    * What the table can see of the pack: how many players of each line have not been put up yet. The lots to come
    * are not shown.

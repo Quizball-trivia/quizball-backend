@@ -100,6 +100,47 @@ describe('the gate of a drawn goal', () => {
     expect(seen({})).toBe('');
   });
 
+  it('rules out another goal of his whose last pass came from a man who stands elsewhere', () => {
+    const two = [...known({ minute: 12, nth: 1, of: 2, all: 2, assist: 'Milo Vantor', assist_shirt: 22, team: [[41, 'Vexo Lunardi'], [6, 'Oro Crater'], [22, 'Milo Vantor']] }), ...known({ nth: 2, of: 2, all: 2, score: [2, 0] })];
+    const bare = (over: J = {}) => read({ clock: null, clock_s: null, score_before: null, score_after: null, ...over });
+    const asked = goal({ goal_ordinal: 2 });
+    expect(reasons(board(), bare(), two, asked)).toContain('also fits his goal number 1');
+    expect(reasons(board(), bare({ off_ball: [22] }), two, asked)).toBe('');
+    // Another number says nothing, and the one who should have passed it cannot stand elsewhere either.
+    expect(reasons(board(), bare({ off_ball: [8] }), two, asked)).toContain('also fits his goal number 1');
+    expect(reasons(board(), bare({ off_ball: [22, 6] }), two, asked)).toContain('Number 6 is seen away from the ball');
+    expect(reasons(board(), bare({ off_ball: [22, 41] }), two, asked)).toContain('The second reader left something open');
+    // Nobody is seen to pass: then he may have done it before the pictures begin.
+    const alone = board((b) => { b.steps.shift(); b.build_start_s = 3; });
+    expect(reasons(alone, bare({ off_ball: [22], men: { A: 41 }, ball: READ.ball.slice(1).map((e) => ({ ...e, man: 'A' })) }), two, asked)).toContain('also fits his goal number 1');
+  });
+
+  describe('by the video the clip was cut from', () => {
+    const bare = { men: { A: null, B: null }, clock: null, clock_s: null, score_before: null, score_after: null, sides: { scoring: 'Dust United', other: 'Crater City', by: 'score' } };
+    const video = { clip: G.mirrored_url, title: 'Vexo Lunardi goal | Dust United v Crater City | Moon Cup 2041', channel: '@fifa' };
+    const by = (over: J = {}, seen: J = {}, fact: J = {}) => reasons(board(), read({ ...bare, ...seen }), known({ video: { ...video, ...over }, ...fact }));
+    const nothing = 'Nothing on the screen shows that it is he who scores';
+    it('counts when an official title names him and the match, and the reader names the same two sides', () => {
+      expect(by()).toBe('');
+      expect(gate(G, board(), read(bare), known({ video })).proof).toEqual(['“Vexo Lunardi goal | Dust United v Crater City | Moon Cup 2041” is the video of @fifa it was cut from']);
+      // The club’s own channel stands for its side.
+      expect(by({ channel: '@Arsenal', title: 'Every angle: Vexo Lunardi goal v Crater City, 2041' }, { sides: { ...bare.sides, scoring: 'Arsenal' } }, { home: 'Arsenal', names: { ...KNOWN.names, home: { latin: ['Arsenal', 'Dust United'] } } })).toBe('');
+    });
+    it('does not count when any part of it is missing or another', () => {
+      for (const title of ['Vexo Lunardi goal | Dust United v Tide Rovers | 2041', 'Vexo Lunardi goal v Crater City, 2041', 'Lunardi goal | Dust United v Crater City | 2041', 'Gino Lunardi goal | Dust United v Crater City | 2041', 'Vexo Lunardi goal | Dust United v Crater City', 'Vexo Lunardi goal | Dust United v Crater City | 2040', 'Vexo Lunardi goal | Dust United v Crater City | 2040, 2041',
+        'Vexo Lunardi goals | Dust United v Crater City | 2041', 'Vexo Lunardi goal and highlights | Dust United v Crater City | 2041', 'Vexo Lunardi | Dust United v Crater City | 2041', 'Vexo Lunardi and Oro Crater goal | Dust United v Crater City | 2041', 'Vexo Lunardi 2nd goal | Dust United v Crater City | 2041', '']) expect(by({ title }), title).toContain(nothing);
+      for (const channel of ['@fifa123', '@officialfifa', 'FIFA', '', '@moonfan', '@constructor']) expect(by({ channel }), channel).toContain(nothing);
+      expect(by({ clip: `${G.mirrored_url}x` })).toContain(nothing);
+      for (const sides of [null, { scoring: 'Crater City', other: 'Dust United', by: 'score' }, { scoring: 'Dust United', other: 'Tide Rovers', by: 'score' }, { scoring: 'Dust United', other: null, by: 'score' }, { scoring: 'Dust United', other: 'Crater City', by: null }]) expect(by({}, { sides }), JSON.stringify(sides)).toContain(nothing);
+    });
+    it('does not say which of two goals it is, nor outweigh what the screen shows', () => {
+      expect(reasons(board(), read(bare), [...known({ video, of: 2, all: 2 }), ...known({ video, nth: 2, of: 2, all: 2, minute: 80, score: [2, 0] })])).toContain(nothing);
+      expect(by({}, { men: { A: null, B: 9 } })).toContain('wore 41');
+      expect(by({}, { caption: 'Oro Crater' })).toContain('is not a name of');
+      expect(by({}, { clock: '11:10', clock_s: 2 })).toContain('minute 63');
+    });
+  });
+
   it('wants the score to go up by this goal, home side first, and takes no half of it for proof (review, finding 8)', () => {
     const second = (before: string | null, after: string | null, over: J = {}) => reasons(board(), read({ score_before: before, score_after: after, ...over }), known({ score: [2, 0] }));
     expect(second('1-0', '2-0')).toBe('');

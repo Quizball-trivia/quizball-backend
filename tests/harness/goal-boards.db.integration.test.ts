@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 import { CLIP, DRAWN, KNOWN, LOOK, MEASURED, READ, clipAt, goal as invented } from './goal-boards.fixtures.js';
+import { hostedGoalClip } from '../../src/modules/guess-the-goal/guess-the-goal.video.js';
 import type { Goal } from '../../src/modules/harness/harness.goal-boards.rules.js';
 
 /**
@@ -15,6 +16,12 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.GOAL_BOARDS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
+/** The store of the clips; `down`: it does not answer. */
+const store = vi.hoisted(() => ({ down: false, copied: [] as string[] }));
+vi.mock('../../src/modules/harness/harness.goal-clip.js', async (real) => {
+  const actual = await real<typeof import('../../src/modules/harness/harness.goal-clip.js')>();
+  return { ...actual, copyClip: async (slug: string, clip: string) => { if (store.down) throw new Error('The clip could not be copied'); store.copied.push(clip); return actual.shortAddress(slug, clip)!; } };
+});
 const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
 const { agentWork } = await import('../../src/modules/harness/harness.agent-work.js');
 const { goalSteps, madeToday } = await import('../../src/modules/harness/harness.made.js');
@@ -23,6 +30,8 @@ type J = Record<string, any>;
 type Say = (step: string, input: J) => J | null | undefined;
 const late = (days = 0) => new Date(`${new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' })}T19:30:00Z`);
 const OTHER_MAN = { ...KNOWN, scorer: 'Oro Crater', shirt: 6, names: { ...KNOWN.names, scorer: { latin: ['Oro Crater'] } } };
+/** Where the clips of new goals lie: no address the game plays. */
+const RELEASED = CLIP.replace('moon.mp4', `releases/${'a'.repeat(64)}/${'b'.repeat(64)}.mp4`);
 const NEW_STEPS = DRAWN.steps.map((s) => ({ ...s, duration: s.duration + 0.1 }));
 
 describe.skipIf(!url)('the Goal maker on real Postgres', () => {
@@ -80,7 +89,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'goal_')`; await s()`DELETE FROM harness.goal_boards`; await s()`DELETE FROM harness.content_marks WHERE game = 'guess-the-goal'`; await s()`DELETE FROM harness.events WHERE type = 'goal_boards'`;
     await s()`DELETE FROM goal_choreographies WHERE slug LIKE 'moon-goal-%'`; await s()`UPDATE goal_choreographies SET status = 'archived'`;
     // Another number each time: a server looks for a day's goals once.
-    perDay += 1;
+    perDay += 1; store.down = false; store.copied = [];
     await set('goals.on', true); await set('goals.per_day', perDay); await set('goals.auto', false); await set('goals.auto_per_day', 2);
     await s()`DELETE FROM harness.goal_calls`; await set('goals.calls_per_goal', 25); await set('goals.calls_per_day', 60);
     agentWork.clearCache();
@@ -107,6 +116,26 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await undo(waiting.id);
     expect(await goalNow(id)).toMatchObject({ status: 'draft', steps: DRAWN.steps, fun_fact: invented().fun_fact });
     // It was in the game and somebody took it out: the line does not offer it again by itself.
+    expect(await through(undefined, late(1))).toEqual([]);
+  });
+
+  it('has a clip that players get when a person puts it in, and stays out when the clip cannot be copied', async () => {
+    const id = await add({ mirrored_url: RELEASED });
+    await through();
+    const waiting = await line(id);
+    store.down = true;
+    await expect(decide(waiting.id, { action: 'publish' }, 'Moon editor')).rejects.toThrow('could not be copied');
+    expect(await goalNow(id)).toMatchObject({ status: 'draft', mirrored_url: RELEASED });
+    store.down = false;
+    await decide(waiting.id, { action: 'publish' }, 'Moon editor');
+    const now = await goalNow(id);
+    expect(now.status).toBe('published');
+    expect(hostedGoalClip(now).video_url).toMatch(/\/goal-clips\/moon-goal-\d+-b{12}\.mp4$/);
+    // The drawing is about the same pictures: nothing begins anew, also when it is taken out again.
+    expect((await line(id)).clip).toBe(now.mirrored_url);
+    await goalBoards.tidy();
+    expect((await line(id)).state).toBe('live');
+    await undo(waiting.id);
     expect(await through(undefined, late(1))).toEqual([]);
   });
 
@@ -357,6 +386,19 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(await through(measured, late(2))).toEqual(['draw', 'check', 'facts', 'read', 'look']);
       expect(await line(id)).toMatchObject({ state: 'waiting', said: { hand: true, gate: { ok: true } } });
       expect(await decide(row.id, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+    });
+
+    it('copies the clip to where the game plays it before the gate lets a goal in', async () => {
+      const id = await add({ mirrored_url: RELEASED }); await knows(id);
+      store.down = true;
+      await through(measured);
+      expect(await line(id)).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: [expect.stringContaining('clip could not be copied')] } } });
+      expect((await goalNow(id)).mirrored_url).toBe(RELEASED);
+      store.down = false;
+      await goalBoards.runDue(late());
+      expect(await line(id)).toMatchObject({ state: 'live', decided_by: 'Goal gate' });
+      expect(hostedGoalClip(await goalNow(id)).video_url).not.toBeNull();
+      expect(store.copied).toEqual([RELEASED]);
     });
 
     it('takes up what waited for a person, and no more than its number a day, also when one is taken out', async () => {

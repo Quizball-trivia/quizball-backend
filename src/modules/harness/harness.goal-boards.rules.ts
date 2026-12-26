@@ -4,6 +4,7 @@ import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.sche
 import { hostedGoalClip } from '../guess-the-goal/guess-the-goal.video.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
+import { shortAddress } from './harness.goal-clip.js';
 import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
@@ -117,9 +118,9 @@ const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean
 const MAKES = ['claude', 'gpt'];
 /** Whose model it is; null when nobody wrote it down or we do not know the name. */
 const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
-/** Pure: whether players get to see, after their answer, what the reader saw: the same hosted clip, with the whole stretch in it. */
+/** Pure: whether players get to see, after their answer, what the reader saw: the same hosted clip, with the whole stretch in it. One that lies among the releases is copied to where the game plays it when it goes in. */
 function clipShown(goal: Goal, game: unknown): boolean {
-  const shown = hostedGoalClip(goal).video_url;
+  const shown = shortAddress(goal.slug, goal.mirrored_url) ? goal.mirrored_url : hostedGoalClip(goal).video_url;
   const drawn = drawnSchema.safeParse(game);
   const [from, to] = [goal.clip_start_s ?? 0, goal.clip_end_s ?? Infinity];
   return drawn.success && shown !== null && shown === goal.mirrored_url && from <= drawn.data.start && to >= drawn.data.goal;

@@ -28,6 +28,15 @@ const first = { ...KNOWN, minute: 12, nth: 1, of: 2, all: 2 };
 const names = { scorer: { latin: ['Oro Crater'] }, home: { latin: ['Dust United'] }, away: { latin: ['Tide Rovers'] } };
 /** The second of his two goals in the match; and a whole other goal, by the man of a wrong answer. */
 const GOOD = () => copy(whole({ goal_ordinal: 2, title: all(LINES[0]!), options: answers(LINES) }, MEASURED, DRAWN, { ...READ, caption: 'Vexo Lunardi', score_before: '1-1', score_after: '2-1', men: { A: 6, B: 41 } }, [first, { ...KNOWN, nth: 2, of: 2, all: 2, score: [2, 1] }]));
+/** The same goal with nothing on the screen but the two sides: only the video it was cut from names him. */
+const BY_VIDEO = (): Whole => {
+  const w = GOOD();
+  const video = { clip: w.goal.mirrored_url, title: 'Vexo Lunardi goal | Dust United v Crater City | 2041', channel: '@fifa' };
+  Object.assign(w.said.read, { caption: null, clock: null, clock_s: null, score_before: null, score_after: null, men: { A: null, B: null }, sides: { scoring: 'Dust United', other: 'Crater City', by: 'score' } });
+  w.goal.goal_ordinal = 1;
+  w.facts = [{ ...copy(KNOWN), video }];
+  return bound(w);
+};
 const HIS: Record<string, string> = { a1: 'a7', lunardi: 'crater', d1: 'd9' };
 const moved = (steps: readonly J[], by: number, pace = 1) => steps.map((s) => ({ ...s, player: HIS[s.player], to: s.kind === 'shot' ? [31, 105] : [s.to[0] - by, s.to[1]], duration: s.duration * 1.25 * pace }));
 const men = [{ id: 'a7', team: 'attack', at: [50, 70] }, { id: 'crater', team: 'attack', at: [16, 80] }, { id: 'd9', team: 'defense', at: [40, 90] }, { id: 'gk2', team: 'keeper', at: [33, 101] }];
@@ -79,6 +88,8 @@ function changed(w: Whole, c: Change): Whole {
   else on[last] = c.to !== null && typeof c.to === 'object' ? copy(c.to) : c.to;
   return w;
 }
+/** “Compared, and it passes” reads the same for every goal: only its stamp says which one, and `bound` makes that afresh. A stale one has its own test. */
+const sameWord = (c: Change, again: boolean) => again && c.how === 'taken from another' && /^said\.(draw|check)$/.test(c.path.join('.'));
 const nameOf = (c: Change) => c.path.map((k) => (typeof k === 'number' ? '#' : k)).join('.').replace(/((?:text|title|question|fun_fact)\.)(?!en\b)\w\w$/, '$1xx');
 
 /** Fields that may be another way and the same answer is still the right one, each with its reason. */
@@ -94,6 +105,7 @@ const FREE: ReadonlyArray<readonly [RegExp, string]> = [
   [/^said\.read\.(problem|start|finish\.with|model)$/, 'not used'],
   [/^said\.read\.(ball\b.*|goal_s|clock|clock_s|finish|finish\.side)$/, 'two honest readers are as far apart'],
   [/^said\.read\.(men\.\w|caption|score_before|score_after)$/, 'not seen; the rest still proves it'],
+  [/^said\.read\.(off_ball|sides)\b/, 'one more thing that can only stand against it here'],
   [/^said\.look\b(?!\.seen)/, 'a small difference more or less'],
   [/^said\.(draw|check|read|look)\.of$/, 'worked out afresh; what is stale has its own test below'],
   [/^facts(\.#)?$|^facts\.#\.(assist|assist_shirt|added|source|played|minute|score(\.#)?|team\b.*|names\..*)$/, 'still one goal that fits, the asked one'],
@@ -113,7 +125,7 @@ describe('the gate under attack', () => {
 
   it('lets no single change of a field in that says which answer is right', () => {
     const passed = new Set<string>();
-    for (const c of list) for (const again of [false, true]) if (after([c], again) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how}`);
+    for (const c of list) for (const again of [false, true]) if (!sameWord(c, again) && after([c], again) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how}`);
     expect([...passed]).toEqual([]);
   });
 
@@ -126,6 +138,24 @@ describe('the gate under attack', () => {
     for (const c of list.filter((x) => /^(board|game)\b|^goal\.(mirrored_url|scorer|match_label|year|goal_ordinal|fun_fact|title)\b/.test(nameOf(x)))) if (after([c], false) !== 'no') passed.add(nameOf(c));
     // The words in the other languages are proven by the stored names; the fun fact in them by nobody, as the report says.
     expect([...passed].filter((n) => !/^goal\.(title|fun_fact)(\.xx)?$/.test(n))).toEqual([]);
+  });
+
+  it('lets nothing in by a video when any part of that proof is changed', () => {
+    expect(letsIn(BY_VIDEO())).toBe('yes');
+    const other = OTHER();
+    other.said.read.sides = { scoring: 'Tide Rovers', other: 'Dust United', by: 'stadium' };
+    other.facts[0]!.video = { clip: other.goal.mirrored_url, title: 'Oro Crater goal | Dust United v Tide Rovers | 2039', channel: '@moonfan' };
+    const passed = new Set<string>();
+    for (const c of here(changes(BY_VIDEO(), other)).filter((_, i) => i % of === part - 1)) for (const again of [false, true]) { if (sameWord(c, again)) continue; const w = changed(BY_VIDEO(), c); if (letsIn(again ? bound(w) : w) !== 'no' && !FREE.some(([field]) => field.test(nameOf(c)))) passed.add(`${nameOf(c)} ${c.how} ${JSON.stringify(c.to)?.slice(0, 80)}`); }
+    // Where he read the sides is not what decides; more words in the title are only more to stand against it.
+    expect([...passed].filter((n) => !/^said\.read\.sides\.by taken from another "stadium"$|^facts\.#\.video\.title broken ".* x"$/.test(n))).toEqual([]);
+  });
+
+  it('lets no wrong answer in that names other sides, another man, year or score than its English one, in any language (review 6)', () => {
+    const passed: string[] = [];
+    const lines = ['Oro Crater — Crater City vs Tide Rovers, 2039', 'Oro Crater — Dust United vs Crater City, 2039', 'Oro Crater — Tide Rovers, 2039', 'Milo Vantor — Dust United vs Tide Rovers, 2039', 'Oro Crater — Dust United vs Tide Rovers, 2038', 'Oro Crater — Dust United vs Tide Rovers, 2-1, 2039', 'Oro Crater', '', LINES[0]!];
+    for (const l of Object.keys(all('')).filter((x) => x !== 'en')) for (const line of lines) { const w = GOOD(); w.goal.options[1].text[l] = line; if (letsIn(bound(w)) !== 'no') passed.push(`${l}: ${line}`); }
+    expect(passed).toEqual([]);
   });
 
   it('keeps the right answer whatever is changed: one field, or any two', () => {

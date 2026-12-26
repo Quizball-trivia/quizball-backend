@@ -1,7 +1,9 @@
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { hostedGoalVideoUrl } from '../guess-the-goal/guess-the-goal.video.js';
 import { GATE, GOAL_AGENT, GOAL_STEPS, REPAIRS, askedInVain, drawStamp, drawnSchema, fitted, gated, goalCard, goalInput, goalMoved, languagesMissing, owed, ownFaults, sameWords, textsKept, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow } from './harness.goal-boards.rules.js';
+import { copyClip, shortAddress } from './harness.goal-clip.js';
 
 // The Goal maker: every day a few goals of Guess the Goal are drawn from their video clips, compared with them, and their
 // texts checked. What an answer means is decided in harness.goal-boards.rules.ts; this file keeps the books
@@ -79,10 +81,12 @@ const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFault
 const CHANGED = 'Something changed on this goal since you opened it. Look at it once more.';
 
 type Drawn = Pick<Row, 'id' | 'goal_id' | 'clip' | 'said' | 'board' | 'game'> & { created_at: Date; decided_at: Date | null };
-/** Into the game with this drawing, or a ConflictError that says why not. */
-async function putIn(tx: Db, row: Drawn, goal: Goal, by: string): Promise<void> {
+/** Into the game with this drawing, or a ConflictError that says why not. `copy`: where its clip was copied to, when the game cannot play it where it lies. */
+async function putIn(tx: Db, row: Drawn, goal: Goal, by: string, copy?: string | null): Promise<void> {
   if (goal.status === 'archived') throw new ConflictError('This goal was taken out for good.');
   if (goal.mirrored_url !== row.clip) throw new ConflictError('The goal has another clip since it was drawn.');
+  const clip = hostedGoalVideoUrl(goal.mirrored_url) ?? copy ?? null;
+  if (!clip) throw new ConflictError('Its clip could not be copied to where the game plays it.');
   const marks = await badMarks(tx, row.goal_id);
   // A person may put in what somebody called bad before it was drawn again; the gate may not. (Rows from before `seen` go by the clock.)
   const seen = (m: Bad) => (Array.isArray(row.said.seen) ? row.said.seen.includes(m.key) : m.at <= (row.decided_at ?? row.created_at));
@@ -96,8 +100,8 @@ async function putIn(tx: Db, row: Drawn, goal: Goal, by: string): Promise<void> 
   const faults = drawn.success ? fitted({ ...goal, ...texts }, drawn.data).faults : ['the board cannot be read'];
   if (!drawn.success || faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);
   const before: Before = { players: goal.players, steps: goal.steps, fun_fact: goal.fun_fact, bonus: goal.bonus, status: goal.status };
-  await tx`UPDATE goal_choreographies SET players = ${json(tx, drawn.data.players)}, steps = ${json(tx, drawn.data.steps)}, fun_fact = ${orNull(tx, texts.fun_fact)}, bonus = ${orNull(tx, texts.bonus)}, status = 'published', updated_at = now() WHERE id = ${row.goal_id}`;
-  await tx`UPDATE harness.goal_boards SET state = 'live', said = said || ${json(tx, { seen: marks.map((m) => m.key) })}, before = ${json(tx, before)}, decided_by = ${by}, decided_at = now(), updated_at = now() WHERE id = ${row.id}`;
+  await tx`UPDATE goal_choreographies SET players = ${json(tx, drawn.data.players)}, steps = ${json(tx, drawn.data.steps)}, fun_fact = ${orNull(tx, texts.fun_fact)}, bonus = ${orNull(tx, texts.bonus)}, mirrored_url = ${clip}, status = 'published', updated_at = now() WHERE id = ${row.goal_id}`;
+  await tx`UPDATE harness.goal_boards SET state = 'live', clip = ${clip}, said = said || ${json(tx, { seen: marks.map((m) => m.key) })}, before = ${json(tx, before)}, decided_by = ${by}, decided_at = now(), updated_at = now() WHERE id = ${row.id}`;
   await event(tx, `Guess the Goal: ${by} put ${goal.scorer}, ${goal.match_label} in the game`);
 }
 
@@ -220,6 +224,16 @@ export const goalBoards = {
 
   /** What the gate finds right goes into the game, the first drawn first, so many a day. It looks at all that were read, every time: the goal or what our football database has on it may have changed. */
   async letIn(now: Date = new Date()): Promise<number> {
+    const toCopy = new Map<string, string>();
+    const copies = new Map<string, string | null>();
+    const put = await goalBoards.letInOnce(now, copies, toCopy);
+    // Copied with nothing locked; then the gate looks at them afresh.
+    for (const [clip, slug] of toCopy) copies.set(clip, await copyClip(slug, clip).catch((error: unknown) => { logger.warn({ err: error, slug }, 'Goal maker: a clip could not be copied'); return null; }));
+    return toCopy.size ? put + (await goalBoards.letInOnce(now, copies)) : put;
+  },
+
+  /** `copies`: where the clips went; `toCopy`: collects those that have to be copied first. */
+  async letInOnce(now: Date, copies: ReadonlyMap<string, string | null>, toCopy?: Map<string, string>): Promise<number> {
     return (await alone(async (tx) => {
       const { on, auto, autoPerDay } = await rulesNow(tx);
       if (!on || !auto) return 0;
@@ -239,9 +253,10 @@ export const goalBoards = {
           continue;
         }
         if (word.ok && left > 0) {
+          if (toCopy && toCopy.size < left && shortAddress(goal!.slug, goal!.mirrored_url)) { toCopy.set(goal!.mirrored_url!, goal!.slug); continue; }
           try {
             const leave = [...((row.said.leave as unknown[] | undefined) ?? []), ...(word.leave ?? [])];
-            await putIn(tx, { ...row, said: { ...row.said, leave } }, goal!, GATE);
+            await putIn(tx, { ...row, said: { ...row.said, leave } }, goal!, GATE, copies.get(row.clip));
             await tx`UPDATE harness.goal_boards SET said = said || ${json(tx, { let_in: day, gate: word, leave })} WHERE id = ${row.id}`;
             left -= 1; put += 1;
             continue;
@@ -280,6 +295,9 @@ export const goalBoards = {
   /** A person's word on a goal: into the game, drawn again with a note, not at all, or its extra question back under it. `at`: the drawing they looked at (GoalCard.at). */
   async decide(id: string, what: { action: 'publish' | 'again' | 'refuse' | 'bonus'; at: string; note?: string }, by: string): Promise<{ state: string }> {
     const note = what.note?.trim() ?? '';
+    // Before anything is locked; whatever changes meanwhile is found below.
+    const [g] = what.action === 'publish' ? await sql<Array<{ slug: string; clip: string }>>`SELECT g.slug, g.mirrored_url AS clip FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id} AND b.state = 'waiting'` : [];
+    const copy = g && shortAddress(g.slug, g.clip) ? { from: g.clip, to: await copyClip(g.slug, g.clip) } : null;
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; decided_at: Date | null; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
@@ -316,7 +334,7 @@ export const goalBoards = {
         await tx`UPDATE harness.goal_boards SET state = 'refused', said = said || '{"person": true}', reason = ${note || `${by} turned it down`}, ${decided} WHERE id = ${id}`;
         return { state: 'refused' };
       }
-      await putIn(tx, row, goal!, by);
+      await putIn(tx, row, goal!, by, copy?.from === row.clip ? copy.to : null);
       return { state: 'live' };
     }) as Promise<{ state: string }>;
   },

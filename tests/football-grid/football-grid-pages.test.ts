@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clueWords, pageQuestion, pagesCanProve, seasonsPlayed, sentencesWith, type PageClue, type PageEvidence } from '../../src/modules/football-grid/football-grid-pages.js';
+import { clueWords, mayHoldPassport, pageQuestion, pagesCanProve, seasonsPlayed, sentencesWith, type PageClue, type PageEvidence } from '../../src/modules/football-grid/football-grid-pages.js';
 import { provableVerdicts, type SheetEvidence } from '../../src/modules/football-grid/football-grid-sheets.js';
 
 const clue = (family: PageClue['family'], label: string, key = `${family}:x`): PageClue => ({ family, key, label, rule: 'it counts' });
@@ -123,6 +123,16 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       expect(proves(three, table(...two))).toBe(false);
       expect(proves(three, table(...two, 'C | 2013–14 | Bundesliga | League 1'))).toBe(true);
       expect(proves(club, man({}))).toBe(true);
+    });
+
+    it('a long stay in a country leaves a no on its nationality open: he may have taken the passport', () => {
+      const stay = (from: number, seasons: number, league = 'La Liga') => ({ player: table(...Array.from({ length: seasons }, (_, i) => `Lumen | ${from + i}–${String(from + i + 1).slice(2)} | ${league} | League 9`)), clues: [null, null] as [null, null] });
+      const spain = clue('country', 'Spain', 'country:es');
+      expect(mayHoldPassport(spain, stay(2010, 5))).toBe(true);
+      expect(mayHoldPassport(spain, stay(2010, 4))).toBe(false);
+      expect(mayHoldPassport(spain, stay(2010, 9, 'Ligue 1'))).toBe(false);
+      expect(mayHoldPassport(clue('country', 'Lumenia', 'country:xx'), stay(2010, 9))).toBe(false);
+      expect(mayHoldPassport(spain, pages(null))).toBe(false);
     });
 
     it('what the pages do not back stays open, unless the years prove it; a no always counts', () => {

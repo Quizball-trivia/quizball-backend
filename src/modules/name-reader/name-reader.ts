@@ -58,7 +58,8 @@ export type Reading =
   | { kind: 'first_name' }
   /** Not a listed name as typed, and a slip cannot be judged until every footballer's name is loaded. */
   | { kind: 'loading' }
-  | { kind: 'unknown' };
+  /** `otherTeam`: the text is a team's own name, just not one of this list. */
+  | { kind: 'unknown'; otherTeam?: true };
 
 interface Form { key: string; words: string; letters: number; who: number[]; /** The letters it may start with, as heard in another script. */ sounds?: Map<Ear, Set<string>> }
 type Forms = Map<string, Form>;
@@ -582,7 +583,7 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
 export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
-  if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown' };
+  if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown', otherTeam: true };
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
     const again = readAsTyped(list, text, names, turned);
@@ -630,7 +631,8 @@ function otherTeam(list: NameList, at: number, given: string): boolean {
   const called = kind?.of(given) ?? [];
   const entry = list.entries[at]!;
   const own = new Set(called.length === 0 ? [] : entry.teams ?? [...entry.names, ...(entry.aliases ?? [])].flatMap((name) => kind!.of(name)));
-  return called.length > 0 && !called.some((eid) => own.has(eid));
+  // An entry the directory does not know may be that very team under another spelling.
+  return own.size > 0 && !called.some((eid) => own.has(eid));
 }
 
 /**

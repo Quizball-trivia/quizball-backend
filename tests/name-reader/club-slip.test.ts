@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readCountdown } from '../../src/modules/daily-challenges/verified/countdown.read.js';
 import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
 import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { buildDirectory, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
@@ -24,5 +25,17 @@ describe('a slip of a club', () => {
     expect(read('Marvenla')).toBe(0);
     expect(read('Dostorva')).toBe(1);
     expect(read('Quellhavon')).toBe(2);
+  });
+  it('says nothing against an answer the directory does not know: it may be that team in another spelling', () => {
+    const spelled = nameList(['Marvenul', 'Dostrova', 'Quellhaven'].map((name) => ({ names: [name] })));
+    const r = readName(spelled, 'Marvenol', null);
+    expect(r.kind === 'one' ? r.index : null).toBe(0);
+  });
+  it('is not tried again with "Man" written out in Countdown', () => {
+    const mans = buildDirectory('club', 'rel', [club('a', 'Man Varnal'), club('b', 'Man Varnol'), club('c', 'Manchester Varnil')]);
+    installTeamNames('club', teamNamesOf(mans)[0]!);
+    const groups = [{ id: 'b', acceptedAnswers: ['Man Varnol'] }, { id: 'c', acceptedAnswers: ['Manchester Varnil'] }] as unknown as Parameters<typeof readCountdown>[1];
+    expect(readCountdown('Man Varnal', groups, ['b'], null)).toBeNull();
+    expect(readCountdown('Man Varnil', groups.slice(1), [], null)).toBe('c');
   });
 });

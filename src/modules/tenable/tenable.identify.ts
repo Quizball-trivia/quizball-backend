@@ -791,8 +791,9 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   const read = readName(held.list, text, names);
   if (read.kind !== 'one') return null;
   const eid = held.eids[read.index]!;
-  // Coaches are no footballers of the release: a footballer called just this is somebody else, unless he became the coach.
-  const player = directory.kind === 'player' ? [] : [...names.holders(text), ...(names.surnamed?.(text) ?? [])].map((pid) => names.player?.(pid)?.name ?? '');
+  // Coaches are no footballers of the release: a footballer called just this is somebody else, unless he became the coach
+  // or it is the coach's own surname too.
+  const player = directory.kind === 'player' || isOwnName(directory, eid, text) ? [] : [...names.holders(text), ...(names.surnamed?.(text) ?? [])].map((pid) => names.player?.(pid)?.name ?? '');
   return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 

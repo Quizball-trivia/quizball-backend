@@ -79,11 +79,14 @@ describe('Top 10 with managers: the shared reader looks again', () => {
     }
   });
 
-  it('nor an unknown footballer the coach on the board, unless he became that coach', () => {
-    const rows: UniversePlayer[] = [...ROWS, { pid: 'gel', name: 'Marlo Gelteron', game: 'Gelteron', fame: 2, aliases: [] }, { pid: 'gal', name: 'Ezio Galterone', game: 'Galterone', fame: 3, aliases: [] }];
+  it('nor an unknown footballer the coach on the board, unless he became that coach or the surname is the coach\'s too', () => {
+    const several = people('manager', [['m-fro', 'Luto de la Frovente', 60]]);
+    const rows: UniversePlayer[] = [...ROWS, { pid: 'fro', name: 'Ugo La Frovente', game: 'La Frovente', fame: 2, aliases: [] }, { pid: 'gel', name: 'Marlo Gelteron', game: 'Gelteron', fame: 2, aliases: [] }, { pid: 'gal', name: 'Ezio Galterone', game: 'Galterone', fame: 3, aliases: [] }];
     installFootballerNames(footballerNamesOf(buildUniverse('rel', rows)));
     expect(judge(managers, ['m-gal'], new Set(), 'Gelteron').kind).not.toBe('right');
     expect(judge(managers, ['m-gal'], new Set(), 'Marlo Gelteron').kind).not.toBe('right');
     expect(judge(managers, ['m-gal'], new Set(), 'Galtreone')).toMatchObject({ kind: 'right', eid: 'm-gal' });
+    expect(judge(several, ['m-fro'], new Set(), 'la frovente')).toMatchObject({ kind: 'right', eid: 'm-fro' });
+    expect(judge(several, ['m-fro'], new Set(), 'Ugo La Frovente').kind).not.toBe('right');
   });
 });

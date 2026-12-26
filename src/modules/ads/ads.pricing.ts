@@ -1,175 +1,217 @@
 /**
- * Prices and estimates. A port of the approved prototype's maths (`unitPrice`, `linePrice`, `estimate` in data.js and
- * `calc` in app.js) from dollars to integer cents. Pure: everything it needs is passed in.
+ * CPM pricing. A campaign is a budget, a set of placements and markets, and a flight (first day to last day). It pays a
+ * public price per 1,000 viewable impressions and only for the impressions that were counted.
+ *
+ * A cell is one placement in one market. Everything here is pure: the rate card, today's date and the impressions other
+ * campaigns already plan to take are passed in. Money is integer cents.
  */
-import type { Inventory, LineInput, Market, Placement, RateCard, ShareSetting } from './ads.types.js';
+import type { Inventory, LineInput, Market, Placement, RateCard } from './ads.types.js';
+import { addDays, daysBetween, overlapDays } from './ads.weeks.js';
 
-/** Board impressions a week for one placement in one market, before the share of the loop. */
+/** Viewable-impression opportunities a week for one placement in one market. */
 export function weeklyImpressions(placement: Placement, marketCode: string, inventory: Inventory): number {
   return (inventory.bases[placement.base] ?? 0) * (inventory.share[marketCode] ?? 0) * placement.coverage;
 }
 
-function roundTo(cents: number, pricing: RateCard['settings']['pricing']): number {
-  return Math.max(pricing.minCents, Math.round(cents / pricing.roundCents) * pricing.roundCents);
+/** The price per 1,000 viewable impressions of a placement in a market: the placement's rate for the market's tier. */
+export function cpmCentsOf(placement: Placement, market: Market): number {
+  const rate = placement.rates[market.tier];
+  return Number.isFinite(rate) && rate > 0 ? Math.floor(rate) : 0;
 }
 
-export function shareOf(shares: ShareSetting[], slots: number): ShareSetting {
-  return shares.find((s) => s.slots === slots) ?? shares[0] ?? { slots: 1, mult: 1 };
+/** Impressions a cell budget buys at a CPM. Nothing when there is no price. */
+export function boughtImpressions(budgetCents: number, cpmCents: number): number {
+  return cpmCents > 0 && budgetCents > 0 ? Math.floor((budgetCents * 1000) / cpmCents) : 0;
 }
 
-/** Weekly price of one unit of a placement in a market. */
-export function unitPriceCents(placement: Placement, market: Market, card: RateCard): number {
-  const rate = placement.rates[market.tier] ?? 0;
-  return roundTo((weeklyImpressions(placement, market.code, card.inventory) / 1000) * rate, card.settings.pricing);
+/** What a cell has spent: its delivered impressions at its locked CPM, never more than its budget. */
+export function cellSpendCents(budgetCents: number, cpmCents: number, deliveredImpressions: number): number {
+  if (cpmCents <= 0 || budgetCents <= 0 || !(deliveredImpressions > 0)) return 0;
+  return Math.min(budgetCents, Math.floor((deliveredImpressions * cpmCents) / 1000));
 }
 
-/** Weekly price of a line: boards scale with the share of the loop, everything else is one unit. */
-export function linePriceCents(placement: Placement, market: Market, slots: number, card: RateCard): number {
-  const unit = unitPriceCents(placement, market, card);
-  return placement.kind === 'board'
-    ? roundTo(unit * shareOf(card.settings.shares, slots).mult, card.settings.pricing)
-    : unit;
+/**
+ * Split a budget over cells in proportion to their weights, in whole cents that add up to the budget exactly: each
+ * cell is rounded and the rounding remainder goes to the largest cell. A cell with no weight gets nothing.
+ */
+export function splitBudget(budgetCents: number, weights: number[]): number[] {
+  const budget = Math.max(0, Math.floor(budgetCents));
+  const clean = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const total = clean.reduce((a, b) => a + b, 0);
+  if (total <= 0 || budget === 0) return clean.map(() => 0);
+  const out = clean.map((w) => Math.round((budget * w) / total));
+  let remainder = budget - out.reduce((a, b) => a + b, 0);
+  // Largest first. A positive remainder all goes to the largest cell; a negative one can never push a cell below zero.
+  const bySize = out.map((_, i) => i).sort((a, b) => out[b] - out[a] || a - b);
+  for (const i of bySize) {
+    if (remainder === 0) break;
+    const change = remainder > 0 ? remainder : -Math.min(out[i], -remainder);
+    out[i] += change;
+    remainder -= change;
+  }
+  return out;
 }
 
-export interface LineEstimate { impressions: number; people: number; hours: number }
+/** A cell another campaign holds: what it plans to deliver over its own flight. */
+export interface PlannedCell { placementId: string; market: string; plannedImpressions: number; startsOn: string; endsOn: string }
 
-/** What one line delivers in one market in one week. */
-export function estimateLine(placement: Placement, market: Market, slots: number, card: RateCard): LineEstimate {
-  const shown = weeklyImpressions(placement, market.code, card.inventory);
-  // A slot comes round every loop, so even one slot is seen in nearly every match.
-  const reach = placement.kind === 'board' ? Math.min(1, 0.9 + 0.1 * (slots / card.settings.loop.slots)) : 1;
-  const impressions = shown * reach * card.settings.estimate.inViewRate;
-  return {
-    impressions,
-    // People reached: never more than the market's weekly visitors.
-    people: Math.min(impressions / placement.freq, (card.inventory.weekVisitors[market.code] ?? 0) * 0.9),
-    hours: placement.kind === 'board' ? (shown * card.settings.loop.secondsPerMatchPerSlot * slots) / 3600 : 0,
-  };
+/**
+ * Impressions other campaigns plan to take from one placement and market during a flight: each cell counts by the
+ * share of its own days that fall inside the flight.
+ */
+export function plannedInside(cells: PlannedCell[], placementId: string, market: string, startsOn: string, endsOn: string): number {
+  let total = 0;
+  for (const cell of cells) {
+    if (cell.placementId !== placementId || cell.market !== market) continue;
+    const days = daysBetween(cell.startsOn, cell.endsOn) + 1;
+    if (days <= 0) continue;
+    total += cell.plannedImpressions * (overlapDays(cell.startsOn, cell.endsOn, startsOn, endsOn) / days);
+  }
+  return total;
 }
+
+export const PROBLEM_CODES = ['BUDGET_TOO_LOW', 'BUDGET_TOO_HIGH', 'START_TOO_SOON', 'END_TOO_FAR', 'TOO_SHORT', 'TOO_LONG', 'NO_INVENTORY'] as const;
+export type ProblemCode = (typeof PROBLEM_CODES)[number];
+export interface QuoteProblem { code: ProblemCode; message: string; placementId?: string; market?: string }
 
 export interface QuoteRow {
   placementId: string;
-  slots: number;
   market: string;
-  weekPriceCents: number;
-  totalCents: number;
-  /** Estimates for one week of this line in this market. */
-  impressions: number;
-  people: number;
-  hours: number;
+  cpmCents: number;
+  /** This cell's part of the budget. */
+  budgetCents: number;
+  /** Impressions the cell budget pays for. */
+  boughtImpressions: number;
+  /** Viewable impressions the placement is expected to have in this market over the flight. */
+  forecastImpressions: number;
+  /** The sellable part of the forecast other campaigns have not planned to take. */
+  openImpressions: number;
+  /** What the cell is expected to deliver: the lower of bought and open. */
+  plannedImpressions: number;
 }
 
 export interface Quote {
   rows: QuoteRow[];
-  weeks: number;
-  grossCents: number;
-  discountCents: number;
-  totalCents: number;
+  budgetCents: number;
+  expectedSpendCents: number;
+  /** True when less than 90% of the budget is expected to be spent: the rest would come back unspent. */
+  limited: boolean;
+  /** The budget at which every cell is full, in whole dollars. */
+  maxUsefulBudgetCents: number;
+  blendedCpmCents: number;
+  days: number;
   impressions: { low: number; high: number };
   people: { low: number; high: number };
-  hours: { low: number; high: number };
-  /** Mid estimate of viewable impressions for the whole campaign. */
-  estimatedImpressions: number;
-  promiseImpressions: number;
-  cpmCents: number;
+  dates: { minStart: string; maxEnd: string; minDays: number; maxDays: number };
+  problems: QuoteProblem[];
+}
+
+export interface QuoteInput {
+  lines: LineInput[];
+  markets: string[];
+  startsOn: string | null;
+  endsOn: string | null;
+  budgetCents: number;
 }
 
 export class QuoteInputError extends Error {}
 
 function resolve(card: RateCard, lines: LineInput[], marketCodes: string[]) {
   const seen = new Set<string>();
-  const resolvedLines = lines.map((line) => {
+  const placements = lines.map((line) => {
     const placement = card.placements.find((p) => p.id === line.placementId && p.enabled);
     if (!placement) throw new QuoteInputError(`Placement "${line.placementId}" is not available`);
     if (seen.has(placement.id)) throw new QuoteInputError(`Placement "${placement.id}" is listed twice`);
     seen.add(placement.id);
-    const slots = placement.kind === 'board' ? line.slots : 1;
-    if (placement.kind === 'board' && !card.settings.shares.some((s) => s.slots === slots && slots <= placement.capacity)) {
-      throw new QuoteInputError(`Stadium boards are sold as ${card.settings.shares.map((s) => s.slots).join(', ')} slots`);
-    }
-    return { placement, slots };
+    return placement;
   });
   const markets = [...new Set(marketCodes)].map((code) => {
     const market = card.markets.find((m) => m.code === code && m.enabled);
     if (!market) throw new QuoteInputError(`Market "${code}" is not available`);
     return market;
   });
-  return { resolvedLines, markets };
+  return { placements, markets };
 }
 
-/** The price and the estimate of a campaign: lines × markets × weeks. */
-export function quote(card: RateCard, lines: LineInput[], marketCodes: string[], weekCount: number): Quote {
-  const { resolvedLines, markets } = resolve(card, lines, marketCodes);
-  const { pricing, estimate } = card.settings;
-  const weeks = Math.max(0, Math.floor(weekCount));
-  const rows: QuoteRow[] = [];
-  let gross = 0;
-  let impressions = 0;
-  let hours = 0;
-  const peopleByMarket = new Map<string, number>();
-  for (const { placement, slots } of resolvedLines) {
-    for (const market of markets) {
-      const price = linePriceCents(placement, market, slots, card);
-      const e = estimateLine(placement, market, slots, card);
-      rows.push({
-        placementId: placement.id,
-        slots,
-        market: market.code,
-        weekPriceCents: price,
-        totalCents: price * weeks,
-        impressions: Math.round(e.impressions),
-        people: Math.round(e.people),
-        hours: Math.round(e.hours * 10) / 10,
-      });
-      gross += price * weeks;
-      impressions += e.impressions * weeks;
-      hours += e.hours * weeks;
-      peopleByMarket.set(market.code, Math.max(peopleByMarket.get(market.code) ?? 0, e.people));
-    }
-  }
-  // The same people come back week after week: each extra week adds 45% new ones.
-  const people = [...peopleByMarket.values()].reduce((a, b) => a + b, 0) * (weeks ? 1 + 0.45 * (weeks - 1) : 0);
-  const discount = markets.length >= pricing.multiMarketMin ? pricing.multiMarketDiscount : 0;
-  const total = Math.round(gross * (1 - discount));
-  const range = (n: number, digits = 0) => {
-    const f = 10 ** digits;
-    return { low: Math.round(n * estimate.low * f) / f, high: Math.round(n * estimate.high * f) / f };
-  };
-  return {
-    rows,
-    weeks,
-    grossCents: gross,
-    discountCents: gross - total,
-    totalCents: total,
-    impressions: range(impressions),
-    people: range(people),
-    hours: range(hours, 1),
-    estimatedImpressions: Math.round(impressions),
-    promiseImpressions: Math.floor(estimate.low * impressions),
-    cpmCents: impressions > 0 ? Math.round((total / impressions) * 1000) : 0,
-  };
-}
+const usd = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 
 /**
- * One booking per line × market × week with its share of the campaign price. The multi-market discount is spread
- * over the rows and the rounding remainder goes to the last one, so the bookings always add up to the price.
+ * The estimate for a campaign, and everything that stops it from being sent (`problems`). Bad dates or a bad budget do
+ * not throw: the builder shows them next to the field. Unknown placements or markets do (QuoteInputError).
+ *
+ * `others` are the cells of other campaigns that hold a budget; overbooking is allowed (the unspent budget simply comes
+ * back), and `limited` says when that is likely.
  */
-export function bookingRows(q: Quote, weekStarts: string[]): Array<{ placementId: string; market: string; weekStart: string; units: number; priceCents: number }> {
-  const out: Array<{ placementId: string; market: string; weekStart: string; units: number; priceCents: number }> = [];
-  const factor = q.grossCents > 0 ? q.totalCents / q.grossCents : 1;
-  let sum = 0;
-  for (const row of q.rows) {
-    for (const weekStart of weekStarts) {
-      const priceCents = Math.round(row.weekPriceCents * factor);
-      sum += priceCents;
-      out.push({ placementId: row.placementId, market: row.market, weekStart, units: row.slots, priceCents });
+export function quote(card: RateCard, input: QuoteInput, today: string, others: PlannedCell[] = []): Quote {
+  const { placements, markets } = resolve(card, input.lines, input.markets);
+  const { pricing, pacing, estimate } = card.settings;
+  const budget = Math.max(0, Math.floor(input.budgetCents));
+  const dates = { minStart: addDays(today, pricing.leadDays), maxEnd: addDays(today, pricing.horizonDays), minDays: pricing.minDays, maxDays: pricing.maxDays };
+  const { startsOn, endsOn } = input;
+  const days = startsOn && endsOn ? Math.max(0, daysBetween(startsOn, endsOn) + 1) : 0;
+
+  const problems: QuoteProblem[] = [];
+  if (budget < pricing.minBudgetCents) problems.push({ code: 'BUDGET_TOO_LOW', message: `The smallest budget is ${usd(pricing.minBudgetCents)}` });
+  if (budget > pricing.maxBudgetCents) problems.push({ code: 'BUDGET_TOO_HIGH', message: `The largest budget is ${usd(pricing.maxBudgetCents)}` });
+  if (startsOn && startsOn < dates.minStart) problems.push({ code: 'START_TOO_SOON', message: `The first day can be ${dates.minStart} at the earliest` });
+  if (endsOn && endsOn > dates.maxEnd) problems.push({ code: 'END_TOO_FAR', message: `The last day can be ${dates.maxEnd} at the latest` });
+  if (days < pricing.minDays) problems.push({ code: 'TOO_SHORT', message: `A campaign runs for at least ${pricing.minDays} days` });
+  if (days > pricing.maxDays) problems.push({ code: 'TOO_LONG', message: `A campaign runs for at most ${pricing.maxDays} days` });
+
+  const cells = placements.flatMap((placement) => markets.map((market) => {
+    const cpmCents = cpmCentsOf(placement, market);
+    const weekly = weeklyImpressions(placement, market.code, card.inventory);
+    // No traffic, or no price: nothing can be sold here.
+    const sellable = weekly > 0 && cpmCents > 0;
+    if (!sellable) {
+      problems.push({ code: 'NO_INVENTORY', message: `${placement.name} has no traffic to offer in ${market.name} right now`, placementId: placement.id, market: market.code });
     }
+    return { placement, market, cpmCents, weekly: sellable ? weekly : 0 };
+  }));
+  const budgets = splitBudget(budget, cells.map((c) => c.weekly * c.cpmCents));
+
+  let expectedSpendCents = 0;
+  let planned = 0;
+  let fullCents = 0;
+  const peopleByMarket = new Map<string, number>();
+  const rows: QuoteRow[] = cells.map((cell, i) => {
+    const bought = boughtImpressions(budgets[i], cell.cpmCents);
+    const forecast = ((cell.weekly * days) / 7) * estimate.inViewRate;
+    const taken = startsOn && endsOn && days > 0 ? plannedInside(others, cell.placement.id, cell.market.code, startsOn, endsOn) : 0;
+    const open = Math.floor(Math.max(0, forecast * pacing.sellableShare - taken));
+    const plannedImpressions = Math.min(bought, open);
+    expectedSpendCents += Math.floor((plannedImpressions * cell.cpmCents) / 1000);
+    planned += plannedImpressions;
+    fullCents += (open * cell.cpmCents) / 1000;
+    peopleByMarket.set(cell.market.code, Math.max(peopleByMarket.get(cell.market.code) ?? 0, plannedImpressions / cell.placement.freq));
+    return {
+      placementId: cell.placement.id, market: cell.market.code, cpmCents: cell.cpmCents, budgetCents: budgets[i],
+      boughtImpressions: bought, forecastImpressions: Math.round(forecast), openImpressions: open, plannedImpressions,
+    };
+  });
+
+  // People reached: never more than the market's visitors; the same people come back, so each extra week adds 45% new ones.
+  let people = 0;
+  for (const [code, reached] of peopleByMarket) {
+    const cap = (card.inventory.weekVisitors[code] ?? 0) * 0.9 * (1 + 0.45 * (days / 7 - 1));
+    people += Math.min(reached, Math.max(0, cap));
   }
-  if (out.length > 0) out[out.length - 1].priceCents += q.totalCents - sum;
-  return out;
+  return {
+    rows,
+    budgetCents: budget,
+    expectedSpendCents,
+    limited: expectedSpendCents < 0.9 * budget,
+    maxUsefulBudgetCents: Math.ceil(fullCents / 100) * 100,
+    blendedCpmCents: planned > 0 ? Math.round((expectedSpendCents * 1000) / planned) : 0,
+    days,
+    impressions: { low: Math.floor(planned * estimate.low), high: planned },
+    people: { low: Math.floor(people * estimate.low), high: Math.floor(people) },
+    dates,
+    problems,
+  };
 }
 
-/** Credit pays first, then cash. `shortCents` > 0 when the two together do not cover the price. */
+/** Credit pays first, then cash. `shortCents` > 0 when the two together do not cover the amount. */
 export function splitPayment(priceCents: number, balance: { cashCents: number; creditCents: number }): { creditCents: number; cashCents: number; shortCents: number } {
   const creditCents = Math.min(priceCents, Math.max(0, balance.creditCents));
   const rest = priceCents - creditCents;
@@ -178,15 +220,31 @@ export function splitPayment(priceCents: number, balance: { cashCents: number; c
 }
 
 /**
- * Credit owed when a finished campaign delivered fewer viewable impressions than promised.
- *
- * `activeShare` is the part of the booked time the campaign was not paused by its advertiser (1 = never paused).
- * Both the promise and the price at stake shrink with it: a campaign paused for 90% of its flight was promised 10% of
- * the impressions and can get back at most 10% of the price; one paused throughout gets nothing.
+ * Close a hold: the spend is taken from the held credit first, then from the held cash, and the rest goes back.
+ * The spend can never be more than what was held, so what goes back is never more than what was taken.
  */
-export function shortfallCreditCents(priceCents: number, promised: number, delivered: number, activeShare = 1): number {
-  const share = Math.min(1, Math.max(0, activeShare));
-  const due = promised * share;
-  if (due <= 0 || delivered >= due) return 0;
-  return Math.round(priceCents * share * (1 - Math.max(0, delivered) / due));
+export function settleHold(held: { creditCents: number; cashCents: number }, spendCents: number) {
+  // A spend that is not a number must stop the settlement, not be read as "nothing" or "everything".
+  if (!Number.isFinite(spendCents)) throw new Error('Ads settlement: the spend is not a number');
+  const credit = Math.max(0, held.creditCents);
+  const cash = Math.max(0, held.cashCents);
+  const spentCents = Math.min(credit + cash, Math.max(0, Math.floor(spendCents)));
+  const creditUsedCents = Math.min(credit, spentCents);
+  const cashUsedCents = spentCents - creditUsedCents;
+  return { spentCents, creditUsedCents, cashUsedCents, creditBackCents: credit - creditUsedCents, cashBackCents: cash - cashUsedCents };
+}
+
+export type PaceState = 'ahead' | 'on_track' | 'behind' | 'not_started' | 'finished';
+
+/** Delivered against what the flight should have delivered by now (planned × elapsed share); on track within ±15%. */
+export function paceOf(input: { plannedImpressions: number; delivered: number; elapsedShare: number; started: boolean; finished: boolean }) {
+  const share = Math.min(1, Math.max(0, input.elapsedShare));
+  const expectedByNow = Math.round(input.plannedImpressions * (input.finished ? 1 : input.started ? share : 0));
+  let state: PaceState;
+  if (input.finished) state = 'finished';
+  else if (!input.started) state = 'not_started';
+  else if (input.delivered > expectedByNow * 1.15) state = 'ahead';
+  else if (input.delivered < expectedByNow * 0.85) state = 'behind';
+  else state = 'on_track';
+  return { expectedByNow, delivered: input.delivered, state };
 }

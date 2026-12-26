@@ -4,6 +4,7 @@ import { z, type ZodTypeAny } from 'zod';
 import { errorResponseSchema } from '../../http/openapi/common-schemas.js';
 import { registerEndpoint, type EndpointSpec } from '../../http/openapi/register-endpoint.js';
 import * as s from './ads.schemas.js';
+import { PROBLEM_CODES } from './ads.pricing.js';
 import { CAMPAIGN_STATUSES, MEMBER_ROLES } from './ads.types.js';
 
 const cents = z.number().int();
@@ -23,18 +24,26 @@ const creative = z.object({
   spec: z.object({ text: z.string(), line: z.string(), bg: z.string(), fg: z.string() }).partial(),
   imageUrl: z.string().nullable(), status: z.enum(['draft', 'review', 'approved', 'rejected']), reviewNote: z.string().nullable(), createdAt: z.string(),
 });
-const line = z.object({ id: z.string().uuid(), placementId: z.string(), slots: z.number().int() });
+const line = z.object({ id: z.string().uuid(), placementId: z.string() });
+const cell = z.object({
+  placementId: z.string(), market: z.string(), cpmCents: cents.describe('Price per 1,000 viewable impressions, locked when the campaign was sent'),
+  budgetCents: cents.describe('This cell\'s part of the budget'), plannedImpressions: z.number().int(),
+  impressions: z.number().int().describe('Viewable impressions counted so far'), spentCents: cents,
+});
 const campaign = z.object({
   id: z.string().uuid(), advertiserId: z.string().uuid(), name: z.string(), goal: z.enum(['seen', 'moment', 'visit']),
   status: z.enum(CAMPAIGN_STATUSES), creativeId: z.string().uuid().nullable(),
   card: z.object({ headline: z.string(), line: z.string(), code: z.string(), url: z.string() }).partial(),
-  markets: z.array(z.string()), weeks: z.array(day), startsOn: day.nullable(), endsOn: day.nullable(),
-  priceCents: cents, creditCents: cents, cashCents: cents, promiseImpressions: z.number().int(), estimate: z.unknown().nullable(),
+  markets: z.array(z.string()), startsOn: day.nullable(), endsOn: day.nullable(),
+  budgetCents: cents, spentCents: cents.describe('Live while the campaign runs; final once it is settled'),
+  creditCents: cents.describe('Part of the budget held from credit'), cashCents: cents.describe('Part of the budget held from cash'),
+  impressions: z.number().int().describe('Viewable impressions counted so far'),
+  plannedImpressions: z.number().int().describe('An estimate'), blendedCpmCents: cents, estimate: z.unknown().nullable(),
   reviewNote: z.string().nullable(), reviewedAt: z.string().nullable(), submittedAt: z.string().nullable(), settledAt: z.string().nullable(),
-  pausedAt: z.string().nullable(), pausedSeconds: z.number().int(),
+  pausedAt: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(),
 });
-const campaignDetail = z.object({ campaign, lines: z.array(line), creative: creative.nullable(), estimate: z.unknown().nullable() });
+const campaignDetail = z.object({ campaign, lines: z.array(line), creative: creative.nullable(), estimate: z.unknown().nullable(), cells: z.array(cell) });
 const topup = z.object({
   id: z.string().uuid(), advertiserId: z.string().uuid(), amountCents: cents, method: z.enum(['card', 'bank']),
   status: z.enum(['pending', 'paid', 'cancelled']), reference: z.string(), createdAt: z.string(), paidAt: z.string().nullable(),
@@ -43,14 +52,16 @@ const proposal = z.object({
   id: z.string().uuid(), leadId: z.string().uuid().nullable(), advertiserId: z.string().uuid(), title: z.string(), items: z.array(z.string()),
   priceCents: cents, state: z.enum(['sent', 'accepted', 'declined']), createdAt: z.string(), acceptedAt: z.string().nullable(),
 });
+const problem = z.object({ code: z.enum(PROBLEM_CODES), message: z.string(), placementId: z.string().optional(), market: z.string().optional() });
 const quote = z.object({
   rows: z.array(z.object({
-    placementId: z.string(), slots: z.number().int(), market: z.string(), weekPriceCents: cents, totalCents: cents,
-    impressions: z.number().describe('Viewable impressions for one week'), people: z.number().describe('People reached in one week'), hours: z.number(),
+    placementId: z.string(), market: z.string(), cpmCents: cents, budgetCents: cents, boughtImpressions: z.number().int(),
+    forecastImpressions: z.number().int(), openImpressions: z.number().int(), plannedImpressions: z.number().int(),
   })),
-  grossCents: cents, discountCents: cents, totalCents: cents, impressions: range, people: range, hours: range,
-  promiseImpressions: z.number().int(), cpmCents: cents,
-  weeks: z.array(z.object({ weekStart: day, bookable: z.boolean(), reason: z.enum(['TOO_SOON', 'SOLD_OUT']).optional(), boardSlotsOpen: z.number().int().optional() })).length(8),
+  budgetCents: cents, expectedSpendCents: cents, limited: z.boolean().describe('Less than 90% of the budget is expected to be spent; the rest would come back'),
+  maxUsefulBudgetCents: cents, blendedCpmCents: cents, days: z.number().int(), impressions: range, people: range,
+  dates: z.object({ minStart: day, maxEnd: day, minDays: z.number().int(), maxDays: z.number().int() }),
+  problems: z.array(problem).describe('Why the campaign cannot be sent as it is; empty when it can'),
 });
 const slot = z.object({
   lineId: z.string().uuid(), campaignId: z.string().uuid(), brand: z.string(), text: z.string(), line: z.string(),
@@ -67,13 +78,14 @@ const serve = z.object({
   token: z.string().describe('Send back as `token` in POST /events. Signed, good for 6 hours, tied to `market`. Empty when nothing can be reported.'),
 });
 const keyed = z.array(z.object({ key: z.string(), impressions: z.number().int() }));
+const keyedSpend = z.array(z.object({ key: z.string(), impressions: z.number().int(), spentCents: cents, cpmCents: cents.describe('The locked CPM; averaged by cell budget when the row has several cells') }));
 const report = z.object({
   totals: z.object({ people: z.number().int(), impressions: z.number().int(), shows: z.number().int(), secondsInView: z.number().int(), clicks: z.number().int(), codeCopies: z.number().int() }),
-  promiseImpressions: z.number().int(), pausedSeconds: z.number().int().describe('Booked time the advertiser kept the campaign paused'),
-  promiseDueImpressions: z.number().int().describe('The promise for the time it was not paused: what the shortfall credit is measured against'),
+  budgetCents: cents, spentCents: cents, remainingCents: cents, effectiveCpmCents: cents, plannedImpressions: z.number().int(),
+  pace: z.object({ expectedByNow: z.number().int(), delivered: z.number().int(), state: z.enum(['ahead', 'on_track', 'behind', 'not_started', 'finished']) }),
   daysElapsed: z.number().int(), daysTotal: z.number().int(),
-  daily: z.array(z.object({ day, impressions: z.number().int(), shows: z.number().int(), secondsInView: z.number().int(), clicks: z.number().int() })),
-  byGame: keyed, byDevice: keyed, byMarket: keyed, byPlacement: keyed,
+  daily: z.array(z.object({ day, impressions: z.number().int(), shows: z.number().int(), secondsInView: z.number().int(), clicks: z.number().int(), spendCents: cents.describe('That day\'s impressions at the cell CPMs, before the budget cap') })),
+  byGame: keyed, byDevice: keyed, byMarket: keyedSpend, byPlacement: keyedSpend,
 });
 const catalogue = z.object({
   traffic: z.object({
@@ -83,10 +95,10 @@ const catalogue = z.object({
   }),
   markets: z.array(z.object({ code: z.string(), name: z.string(), tier: z.number().int(), weekVisitors: z.number() })),
   placements: z.array(z.object({
-    id: z.string(), name: z.string(), kind: z.enum(['board', 'card', 'custom']), mode: z.enum(['self', 'assist']), capacity: z.number().int(),
-    unitPrices: z.record(cents), weeklyImpressions: z.record(z.number()),
+    id: z.string(), name: z.string(), kind: z.enum(['board', 'card', 'custom']), mode: z.enum(['self', 'assist']),
+    cpmCents: z.record(cents).describe('Price per 1,000 viewable impressions by market'), weeklyImpressions: z.record(z.number()),
   })),
-  loop: z.unknown(), shares: z.unknown(), pricing: z.unknown(), credits: z.unknown(), estimate: z.unknown(),
+  loop: z.unknown(), pricing: z.unknown(), credits: z.unknown(), estimate: z.unknown(),
 });
 const anyObject = z.object({}).passthrough();
 
@@ -117,7 +129,7 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
   const staff = (spec: Omit<EndpointSpec, 'tags' | 'security'>) => add({ ...spec, tags: ['Ads (staff)'], security: bearer, responses: { ...spec.responses, ...errors(401, 403) } });
 
   // ── public ──
-  add({ method: 'get', path: '/api/v1/ads/public/catalogue', summary: 'Traffic, markets, placements and prices', responses: { 200: { description: 'Catalogue (cacheable for 5 minutes)', schema: Catalogue } } });
+  add({ method: 'get', path: '/api/v1/ads/public/catalogue', summary: 'Traffic, markets, placements and the price per 1,000 viewable impressions', responses: { 200: { description: 'Catalogue (cacheable for 5 minutes)', schema: Catalogue } } });
   add({ method: 'get', path: '/api/v1/ads/public/invites/{slug}', summary: 'What an invite page shows', pathParams: s.slugParamSchema,
     responses: { 200: { description: 'Invite', schema: z.object({ company: z.string(), market: z.string(), creditCents: cents, brand: anyObject }) }, ...errors(404) } });
   add({ method: 'post', path: '/api/v1/ads/public/leads', summary: 'Ask for something custom', body: s.leadBodySchema,
@@ -126,7 +138,7 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
   // ── serving ──
   add({ method: 'get', path: '/api/v1/ads/serve', summary: 'Sponsor creatives to show in the caller\'s market',
     description: 'Country from the request. `?country=XX` is honoured outside production only.', query: s.serveQuerySchema,
-    responses: { 200: { description: 'What to show; null where nothing is sold', schema: Serve } } });
+    responses: { 200: { description: 'What to show; null where the game shows its own panels', schema: Serve } } });
   add({ method: 'post', path: '/api/v1/ads/events', summary: 'Report viewable impressions, shows, time in view, clicks and code copies',
     description: 'No auth, rate-limited per IP, body up to 16 kB. Needs the `token` of the GET /serve answer the events follow. Always answers 204; anything invalid, unknown, expired, for another market or over the caps is ignored.', body: s.eventsBodySchema,
     responses: { 204: { description: 'Accepted (or ignored)' } } });
@@ -144,25 +156,25 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     responses: { 200: { description: 'Creatives', schema: z.object({ creatives: z.array(Creative) }) } } });
   member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/creatives', summary: 'Add a creative (optional PNG/JPEG/WebP data URL up to 2 MB)', pathParams: s.aidParamSchema, body: s.createCreativeBodySchema,
     responses: { 201: { description: 'Creative', schema: Creative }, ...errors(400, 422) } });
-  member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/quote', summary: 'Price, estimate and the calendar of the next 8 weeks', pathParams: s.aidParamSchema, body: s.quoteBodySchema,
+  member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/quote', summary: 'Estimate for a budget, placements, countries and dates; `problems` lists what stops it from being sent', pathParams: s.aidParamSchema, body: s.quoteBodySchema,
     responses: { 200: { description: 'Quote', schema: Quote }, ...errors(422) } });
-  member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/campaigns', summary: 'List campaigns with delivered impressions', pathParams: s.aidParamSchema,
-    responses: { 200: { description: 'Campaigns', schema: z.object({ campaigns: z.array(campaign.extend({ deliveredImpressions: z.number().int(), lines: z.array(line) })) }) } } });
+  member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/campaigns', summary: 'List campaigns with budget, spend and delivered impressions', pathParams: s.aidParamSchema,
+    responses: { 200: { description: 'Campaigns', schema: z.object({ campaigns: z.array(campaign.extend({ lines: z.array(line) })) }) } } });
   member({ method: 'post', path: '/api/v1/ads/advertisers/{aid}/campaigns', summary: 'Create a draft campaign', pathParams: s.aidParamSchema, body: s.createCampaignBodySchema,
     responses: { 201: { description: 'Campaign', schema: CampaignDetail }, ...errors(409, 422) } });
-  member({ method: 'get', path: '/api/v1/ads/campaigns/{cid}', summary: 'A campaign with its lines, creative and estimate', pathParams: s.cidParamSchema,
+  member({ method: 'get', path: '/api/v1/ads/campaigns/{cid}', summary: 'A campaign with its lines, creative, estimate and cells', pathParams: s.cidParamSchema,
     responses: { 200: { description: 'Campaign', schema: CampaignDetail } } });
   member({ method: 'patch', path: '/api/v1/ads/campaigns/{cid}', summary: 'Edit a draft (a rejected campaign becomes a draft again)', pathParams: s.cidParamSchema, body: s.patchCampaignBodySchema,
     responses: { 200: { description: 'Campaign', schema: CampaignDetail }, ...errors(409, 422) } });
-  member({ method: 'post', path: '/api/v1/ads/campaigns/{cid}/submit', summary: 'Send for review: holds the price and books the weeks',
-    description: '409 codes: INSUFFICIENT_FUNDS (details.shortCents), WEEK_UNAVAILABLE, PRICE_CHANGED (details.totalCents), ADVERTISER_NOT_VERIFIED.',
+  member({ method: 'post', path: '/api/v1/ads/campaigns/{cid}/submit', summary: 'Send for review: holds the whole budget and locks the CPMs',
+    description: '422 codes: BUDGET_TOO_LOW, BUDGET_TOO_HIGH, START_TOO_SOON, END_TOO_FAR, TOO_SHORT, TOO_LONG, NO_INVENTORY (the first problem is the code; details.problems lists all, as in a quote). 409 codes: INSUFFICIENT_FUNDS (details.shortCents), PRICE_CHANGED (details.totalCents), ADVERTISER_NOT_VERIFIED.',
     pathParams: s.cidParamSchema, body: s.submitCampaignBodySchema,
     responses: { 200: { description: 'Campaign in review', schema: CampaignDetail }, ...errors(409, 422) } });
   for (const action of ['pause', 'resume', 'cancel'] as const) {
-    member({ method: 'post', path: `/api/v1/ads/campaigns/{cid}/${action}`, summary: `${action[0].toUpperCase()}${action.slice(1)} a campaign${action === 'cancel' ? ' (in review: at any time; approved: only before its first day; the held money comes back)' : ''}`,
+    member({ method: 'post', path: `/api/v1/ads/campaigns/{cid}/${action}`, summary: `${action[0].toUpperCase()}${action.slice(1)} a campaign${action === 'cancel' ? ' (before its first day the whole hold comes back; once it runs it is closed at once and the unspent budget comes back)' : ''}`,
       pathParams: s.cidParamSchema, responses: { 200: { description: 'Campaign', schema: CampaignDetail }, ...errors(409) } });
   }
-  member({ method: 'get', path: '/api/v1/ads/campaigns/{cid}/report', summary: 'Delivery report (`?format=csv` for the daily rows)', pathParams: s.cidParamSchema, query: s.reportQuerySchema,
+  member({ method: 'get', path: '/api/v1/ads/campaigns/{cid}/report', summary: 'Delivery and spend report (`?format=csv` for the daily rows with a total row)', pathParams: s.cidParamSchema, query: s.reportQuerySchema,
     responses: { 200: { description: 'Report', schema: Report } } });
   member({ method: 'get', path: '/api/v1/ads/advertisers/{aid}/billing', summary: 'Wallet, ledger and top-ups', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Billing', schema: z.object({ wallet: Wallet, ledger: z.array(z.object({ id: z.string().uuid(), kind: z.string(), cashCents: cents, creditCents: cents, note: z.string(), campaignId: z.string().uuid().nullable(), createdAt: z.string() })), topups: z.array(Topup) }) } } });
@@ -188,18 +200,18 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     responses: { 200: { description: 'Proposal', schema: Proposal }, ...errors(409) } });
 
   // ── staff ──
-  staff({ method: 'get', path: '/api/v1/admin/ads/overview', summary: 'Booked money, board sell-through, queue, leads, advertisers',
-    responses: { 200: { description: 'Overview', schema: z.object({ bookedCents: cents, boardSellThrough: z.number(), queueCount: z.number().int(), newLeads: z.number().int(), advertisers: z.number().int() }) } } });
+  staff({ method: 'get', path: '/api/v1/admin/ads/overview', summary: 'Held budgets, spend of the last 30 days, board sell-through, queue, leads, advertisers',
+    responses: { 200: { description: 'Overview', schema: z.object({ bookedCents: cents, spentCents30: cents, boardSellThrough: z.number(), queueCount: z.number().int(), newLeads: z.number().int(), advertisers: z.number().int() }) } } });
   staff({ method: 'get', path: '/api/v1/admin/ads/queue', summary: 'Campaigns in review',
-    responses: { 200: { description: 'Queue', schema: z.object({ campaigns: z.array(z.object({ campaign, advertiser: z.object({ id: z.string().uuid(), name: z.string(), status: z.string() }), lines: z.array(line), creative: Creative.nullable(), priceCents: cents })) }) } } });
+    responses: { 200: { description: 'Queue', schema: z.object({ campaigns: z.array(z.object({ campaign, advertiser: z.object({ id: z.string().uuid(), name: z.string(), status: z.string() }), lines: z.array(line), creative: Creative.nullable(), budgetCents: cents, startsOn: day.nullable(), endsOn: day.nullable(), plannedImpressions: z.number().int(), blendedCpmCents: cents, limited: z.boolean(), cells: z.array(cell) })) }) } } });
   staff({ method: 'post', path: '/api/v1/admin/ads/campaigns/{cid}/approve', summary: 'Approve a campaign', pathParams: s.cidParamSchema,
     responses: { 200: { description: 'Campaign', schema: CampaignDetail }, ...errors(404, 409) } });
   staff({ method: 'post', path: '/api/v1/admin/ads/campaigns/{cid}/reject', summary: 'Reject a campaign: the held money is released', pathParams: s.cidParamSchema, body: s.rejectBodySchema,
     responses: { 200: { description: 'Campaign', schema: CampaignDetail }, ...errors(404, 409, 422) } });
-  staff({ method: 'get', path: '/api/v1/admin/ads/inventory', summary: 'Units sold per market for the next 8 weeks', query: s.inventoryQuerySchema,
-    responses: { 200: { description: 'Inventory', schema: z.object({ capacity: z.number().int(), weeks: z.array(day), rows: z.array(z.object({ market: z.string(), name: z.string(), sold: z.array(z.number().int()) })) }) }, ...errors(404) } });
-  staff({ method: 'get', path: '/api/v1/admin/ads/advertisers', summary: 'Advertisers with status, market, booked money and balance',
-    responses: { 200: { description: 'Advertisers', schema: z.object({ advertisers: z.array(advertiser.extend({ market: z.string().nullable(), ownerEmail: z.string().nullable(), bookedCents: cents, balance: z.object({ cashCents: cents, creditCents: cents }) })) }) } } });
+  staff({ method: 'get', path: '/api/v1/admin/ads/inventory', summary: 'Forecast and planned viewable impressions per market for the next 8 weeks', query: s.inventoryQuerySchema,
+    responses: { 200: { description: 'Inventory', schema: z.object({ weeks: z.array(day), rows: z.array(z.object({ market: z.string(), name: z.string(), cpmCents: cents, forecast: z.array(z.number().int()), planned: z.array(z.number().int()) })) }) }, ...errors(404) } });
+  staff({ method: 'get', path: '/api/v1/admin/ads/advertisers', summary: 'Advertisers with status, market, held budgets, spend and balance',
+    responses: { 200: { description: 'Advertisers', schema: z.object({ advertisers: z.array(advertiser.extend({ market: z.string().nullable(), ownerEmail: z.string().nullable(), bookedCents: cents, spentCents: cents, pendingPilotCreditCents: cents, balance: z.object({ cashCents: cents, creditCents: cents }) })) }) } } });
   staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/verify', summary: 'Pass the business check: active, pilot credit released once', pathParams: s.aidParamSchema,
     responses: { 200: { description: 'Advertiser', schema: Advertiser }, ...errors(404) } });
   staff({ method: 'post', path: '/api/v1/admin/ads/advertisers/{aid}/credit', summary: 'Grant goodwill credit', pathParams: s.aidParamSchema, body: s.creditBodySchema,
@@ -222,6 +234,6 @@ export function registerAdsOpenApi(registry: OpenAPIRegistry): void {
     responses: { 200: { description: 'Top-up', schema: z.object({ topup: Topup, credited: z.boolean(), matchCents: cents }) }, ...errors(404, 409) } });
   staff({ method: 'get', path: '/api/v1/admin/ads/rate-card', summary: 'Placements, markets, settings and inventory',
     responses: { 200: { description: 'Rate card', schema: z.object({ placements: z.array(anyObject), markets: z.array(anyObject), settings: anyObject, inventory: anyObject }) } } });
-  staff({ method: 'put', path: '/api/v1/admin/ads/rate-card', summary: 'Edit rates, tiers, what is on sale, and settings', body: s.putRateCardBodySchema,
+  staff({ method: 'put', path: '/api/v1/admin/ads/rate-card', summary: 'Edit CPMs, tiers, what is on sale, and settings (loop, pricing, pacing, credits, estimate, blockedIndustries)', body: s.putRateCardBodySchema,
     responses: { 200: { description: 'Rate card', schema: z.object({ placements: z.array(anyObject), markets: z.array(anyObject), settings: anyObject, inventory: anyObject }) }, ...errors(422) } });
 }

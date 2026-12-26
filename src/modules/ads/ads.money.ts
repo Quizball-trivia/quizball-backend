@@ -3,7 +3,7 @@
  *
  * Every function here runs inside the caller's transaction and expects the advertiser row to be locked first
  * (`lockAdvertiser`), so two movements on one wallet are always serialised and a balance can never go below zero.
- * Lock order across the module: campaign / top-up / proposal row → advertiser row → booking advisory locks.
+ * Lock order across the module: campaign / top-up / proposal row → advertiser row → cell advisory locks.
  */
 import { NotFoundError } from '../../core/errors.js';
 import { addDays } from './ads.weeks.js';
@@ -12,6 +12,7 @@ import type { Db } from './ads.rate-card.js';
 type Tx = Db;
 
 export type LedgerKind =
+  // `shortfall_credit` is history: flat weekly orders wrote it, nothing does now.
   | 'topup' | 'pilot_credit' | 'match_credit' | 'goodwill_credit' | 'shortfall_credit'
   | 'hold' | 'release' | 'refund' | 'credit_expiry';
 
@@ -56,7 +57,7 @@ export interface LedgerEntry {
 
 /**
  * Write one ledger row. With `onConflictSkip` a row refused by one of the "only once" unique indexes (top-up, match,
- * pilot, shortfall) is skipped instead of failing, and false is returned: the money was already moved.
+ * pilot) is skipped instead of failing, and false is returned: the money was already moved.
  */
 export async function writeLedger(tx: Tx, entry: LedgerEntry, onConflictSkip = false): Promise<boolean> {
   const rows = await tx`
@@ -94,7 +95,7 @@ export async function sweepExpiredCredit(tx: Tx, advertiserId: string, today: st
 }
 
 /**
- * Give promotional credit (pilot, match, goodwill, shortfall). Returns false when this exact grant was already made
+ * Give promotional credit (pilot, match, goodwill). Returns false when this exact grant was already made
  * (the "only once" kinds, or a repeated `ref`), in which case nothing changes.
  */
 export async function grantCredit(
@@ -105,14 +106,14 @@ export async function grantCredit(
 ): Promise<boolean> {
   if (entry.amountCents <= 0) return false;
   await sweepExpiredCredit(tx, entry.advertiserId, today);
-  const once = entry.kind === 'pilot_credit' || entry.kind === 'match_credit' || entry.kind === 'shortfall_credit' || !!entry.ref;
+  const once = entry.kind === 'pilot_credit' || entry.kind === 'match_credit' || !!entry.ref;
   const written = await writeLedger(tx, { ...entry, creditCents: entry.amountCents }, once);
   if (written) await extendCredit(tx, entry.advertiserId, today, validDays);
   return written;
 }
 
 /**
- * Give held money back exactly as it was taken. Returned credit keeps the end date it had: a hold is not a way to
+ * Give held money back (all of it, or what a closed campaign did not spend). Returned credit keeps the end date it had: a hold is not a way to
  * outlast it. If that date has passed meanwhile (or the credit was the last and its date was cleared), the returned
  * credit gets a short grace of RETURNED_CREDIT_GRACE_DAYS, never a fresh term.
  */

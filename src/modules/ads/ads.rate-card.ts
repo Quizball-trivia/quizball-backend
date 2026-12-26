@@ -26,28 +26,39 @@ const CACHE_MS = 60_000;
 const INVENTORY_CHECK_MS = 30 * 60_000;
 
 export const DEFAULT_SETTINGS: AdsSettings = {
-  loop: { slots: 8, seconds: 6, secondsPerMatchPerSlot: 40 },
-  shares: [{ slots: 1, mult: 1 }, { slots: 2, mult: 1.9 }, { slots: 4, mult: 3.4 }, { slots: 8, mult: 5.5 }],
-  pricing: { minCents: 4000, roundCents: 500, multiMarketMin: 5, multiMarketDiscount: 0.15 },
+  loop: { slots: 8, seconds: 6, sponsorSlots: 6 },
+  pricing: { minBudgetCents: 5000, maxBudgetCents: 5000000, minDays: 3, maxDays: 56, leadDays: 2, horizonDays: 90 },
+  pacing: { headroom: 1.15, sellableShare: 0.85, minChance: 0.02 },
   credits: { pilotDefaultCents: 10000, matchCapCents: 25000, validDays: 30 },
   estimate: { low: 0.8, high: 1.15, inViewRate: 0.93 },
   blockedIndustries: ['betting', 'alcohol', 'crypto'],
 };
+
+/** The largest budget a campaign can ever hold: the settings may not go above it (the columns are 32-bit integers). */
+export const MAX_BUDGET_CENTS = 100_000_000;
 
 /** Each setting as staff may store it. A stored value that does not parse falls back to its default. */
 export const settingSchemas = {
   loop: z.object({
     slots: z.number().int().min(1).max(64),
     seconds: z.number().min(1).max(120),
-    secondsPerMatchPerSlot: z.number().min(0).max(3600),
-  }).strict(),
-  shares: z.array(z.object({ slots: z.number().int().min(1).max(64), mult: z.number().min(0.1).max(64) }).strict()).min(1).max(8)
-    .refine((list) => new Set(list.map((s) => s.slots)).size === list.length, 'Each share of the loop is listed once'),
+    sponsorSlots: z.number().int().min(0).max(64),
+  }).strict().refine((v) => v.sponsorSlots <= v.slots, 'Sponsors cannot have more slots than the loop has'),
   pricing: z.object({
-    minCents: z.number().int().min(0).max(10_000_00),
-    roundCents: z.number().int().min(1).max(100_00),
-    multiMarketMin: z.number().int().min(2).max(100),
-    multiMarketDiscount: z.number().min(0).max(0.9),
+    minBudgetCents: z.number().int().min(100).max(MAX_BUDGET_CENTS),
+    maxBudgetCents: z.number().int().min(100).max(MAX_BUDGET_CENTS),
+    minDays: z.number().int().min(1).max(365),
+    maxDays: z.number().int().min(1).max(365),
+    leadDays: z.number().int().min(0).max(60),
+    horizonDays: z.number().int().min(1).max(730),
+  }).strict()
+    .refine((v) => v.minBudgetCents <= v.maxBudgetCents, 'The smallest budget cannot be above the largest')
+    .refine((v) => v.minDays <= v.maxDays, 'The shortest campaign cannot be longer than the longest')
+    .refine((v) => v.leadDays + v.minDays - 1 <= v.horizonDays, 'No campaign would fit before the horizon'),
+  pacing: z.object({
+    headroom: z.number().min(1).max(3),
+    sellableShare: z.number().min(0.05).max(1),
+    minChance: z.number().min(0).max(1),
   }).strict(),
   credits: z.object({
     pilotDefaultCents: z.number().int().min(0).max(10_000_00),
@@ -79,7 +90,7 @@ export async function loadRateCard(db: Db): Promise<RateCard> {
   const markets = await db<Market[]>`
     SELECT code, iso::text AS iso, name, tier::int AS tier, enabled, sort FROM ads.markets ORDER BY sort, code`;
   const placements = await db<Placement[]>`
-    SELECT id, name, kind, mode, capacity::int AS capacity, base, coverage::float8 AS coverage, rates,
+    SELECT id, name, kind, mode, base, coverage::float8 AS coverage, rates,
            freq::float8 AS freq, enabled, sort
       FROM ads.placements ORDER BY sort, id`;
   const settings = await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM ads.settings`;

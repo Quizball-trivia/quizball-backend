@@ -1,5 +1,5 @@
 /** The public catalogue: real traffic, the markets and placements on sale, and every price. No account needed. */
-import { unitPriceCents, weeklyImpressions } from './ads.pricing.js';
+import { cpmCentsOf, weeklyImpressions } from './ads.pricing.js';
 import { getRateCard, refreshInventorySoon } from './ads.rate-card.js';
 import type { RateCard } from './ads.types.js';
 
@@ -32,12 +32,11 @@ export function catalogueOf(card: RateCard) {
       name: p.name,
       kind: p.kind,
       mode: p.mode,
-      capacity: p.capacity,
-      unitPrices: Object.fromEntries(markets.map((m) => [m.code, unitPriceCents(p, m, card)])),
+      /** Price per 1,000 viewable impressions in each market. */
+      cpmCents: Object.fromEntries(markets.map((m) => [m.code, cpmCentsOf(p, m)])),
       weeklyImpressions: Object.fromEntries(markets.map((m) => [m.code, Math.round(weeklyImpressions(p, m.code, inventory))])),
     })),
     loop: settings.loop,
-    shares: settings.shares,
     pricing: settings.pricing,
     credits: settings.credits,
     estimate: settings.estimate,

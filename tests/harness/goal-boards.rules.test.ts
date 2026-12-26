@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { DRAWN, all, goal } from './goal-boards.fixtures.js';
+import { DRAWN, KNOWN, MEASURED, READ, all, goal } from './goal-boards.fixtures.js';
 
 const R = await import('../../src/modules/harness/harness.goal-boards.rules.js');
 type J = Record<string, any>;
@@ -17,8 +17,8 @@ describe('a goal on its way', () => {
     const told = R.goalMoved(row({ ...checked, state: 'facts' }), goal(), facts(['true', 'true', 'true']));
     expect(told).toMatchObject({ state: 'waiting', said: { leave: [], doubt: '', sources: ['https://records.moonleague.org/2041'] } });
   });
-  it('never says "live": that is a person’s word', () => {
-    for (const state of ['draw', 'check', 'facts'] as const) for (const a of [drew, { pass: true, fixes: [] }, facts(['true', 'true', 'true']), null, {}, { state: 'live' }]) expect(R.goalMoved(row({ state, board: {}, game: DRAWN as J }), goal(), a as J | null).state).not.toBe('live');
+  it('never says "live": that is a person’s word, or the gate’s when the goal goes in', () => {
+    for (const state of ['draw', 'check', 'facts', 'read'] as const) for (const a of [drew, { pass: true, fixes: [] }, facts(['true', 'true', 'true']), READ as J, null, {}, { state: 'live' }]) expect(R.goalMoved(row({ state, board: {}, game: DRAWN as J }), goal(), a as J | null).state).not.toBe('live');
   });
   it('stops where the clip does not show the goal', () => {
     expect(R.goalMoved(row(), goal(), { no_footage: 'Only photographs' })).toMatchObject({ state: 'no_clip', reason: 'Only photographs', said: { ended: 'draw' } });
@@ -81,6 +81,52 @@ describe('the texts of a goal', () => {
     const claims = R.goalClaims(goal({ goal_ordinal: 2 }));
     expect(claims.map((c) => c.about)).toEqual(['goal', 'fun_fact', 'bonus']);
     expect(claims[0]).toMatchObject({ must: [['Vexo Lunardi', 'Lunardi']], text: expect.stringContaining('his goal number 2 of that match') });
+  });
+});
+
+describe('a goal that a second reader has read', () => {
+  const at = (said: J = {}, over: J = {}) => row({ state: 'read' as never, board: MEASURED as J, game: DRAWN as J, rounds: 2, said: { draw: { model: 'claude-x' }, ...said }, ...over });
+  const read = (over: J = {}) => ({ ...READ, ...over, model: 'gpt-x' });
+  it('waits with the word of the gate when everything agrees', () => {
+    const m = R.goalMoved(at(), goal(), read(), [KNOWN]);
+    expect(m).toMatchObject({ state: 'waiting', said: { gate: { ok: true, reasons: [] } } });
+    expect(m.said).not.toHaveProperty('redrawn');
+  });
+  it('tells the reader neither the goal nor the drawing', () => {
+    const asked = R.goalInput(at(), goal());
+    expect(asked).toEqual({ board: 'b1', clip: 'https://media.example.org/moon.mp4', start: 2, goal: 4.5 });
+  });
+  it('is drawn again once, told where to look but not what the other one saw, and then waits with the reasons', () => {
+    const wrong = read({ goal_s: 7.3 });
+    const back = R.goalMoved(at(), goal(), wrong, [KNOWN]);
+    expect(back).toMatchObject({ state: 'draw', rounds: 1, said: { redrawn: true, fixes: [expect.stringContaining('at which second the ball is in the goal')] } });
+    expect(JSON.stringify(back.said.fixes)).not.toContain('7.3');
+    const drawn = R.goalMoved(row({ ...back, state: 'draw' }), goal(), { ...drew, board: MEASURED });
+    expect(drawn.said).not.toHaveProperty('gate'); expect(drawn.said).not.toHaveProperty('read');
+    expect(R.goalMoved(at({ redrawn: true }), goal(), wrong, [KNOWN])).toMatchObject({ state: 'waiting', said: { gate: { ok: false, reasons: [expect.stringContaining('7.3 s for the second reader')] } } });
+  });
+  it('goes to a person at once when a new drawing would not help', () => {
+    for (const [answer, known] of [[read(), null], [read({ followed: false, problem: 'Only in slow motion', goal_s: 9 }), [KNOWN]]] as const) expect(R.goalMoved(at(), goal(), answer, known)).toMatchObject({ state: 'waiting', said: { gate: { ok: false } } });
+  });
+  it('is not let in when nobody knows whose model drew it or read it', () => {
+    for (const draw of [{}, { model: '' }, { model: 'someone-1' }]) expect(R.goalMoved(at({ draw }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
+    for (const model of [undefined, '', 'someone-1']) expect(R.goalMoved(at(), goal(), { ...READ, model }, [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: [expect.stringContaining('not known which AI')] });
+  });
+  it('is not let in when another answer counts as right', () => {
+    const g = goal(); const options = (g.options as J[]).map((o, i) => ({ ...o, is_correct: i === 1 }));
+    expect(R.goalMoved(at(), goal({ options }), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: expect.arrayContaining([expect.stringContaining('“Second Moon”')]) });
+  });
+  it('waits at once when the reader could not follow anything', () => {
+    const nothing = { followed: false, problem: 'Only the crowd', attack_on_screen: null, start: null, ball: [], men: {}, goal_s: null, finish: { side: null }, model: 'gpt-x' };
+    expect(R.goalMoved(at(), goal(), nothing, [KNOWN])).toMatchObject({ state: 'waiting', said: { gate: { ok: false, look: [], reasons: expect.arrayContaining(['The second reader could not follow the move at normal speed: Only the crowd']) } } });
+  });
+  it('is not let in by a reader of the same make, with another board in the game, or with a doubt about the goal', () => {
+    expect(R.goalMoved(at({ draw: { model: 'gpt-y' } }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false });
+    expect(R.goalMoved(at({}, { game: { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] } }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false });
+    expect(R.goalMoved(at({ doubt: 'No page was found' }), goal(), read(), [KNOWN]).said.gate).toMatchObject({ ok: false, reasons: ['No page was found'] });
+  });
+  it('waits for a person when no reader answers', () => {
+    expect(R.goalMoved(at({}, { lost: 2 }), goal(), null)).toMatchObject({ state: 'waiting', lost: 0, said: { gate: { ok: false, reasons: ['No second reader answered'] } } });
   });
 });
 

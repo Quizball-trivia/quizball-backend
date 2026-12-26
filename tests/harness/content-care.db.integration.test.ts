@@ -206,6 +206,86 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await db.sql`DELETE FROM harness.items WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.briefs WHERE contract_version = 9901`; await db.sql`DELETE FROM harness.contracts WHERE version = 9901`;
   });
 
+  it('asks what the agents made first, however many categories have only questions that cannot be asked, and keeps two places for waiting ones', async () => {
+    const cats = Array.from({ length: 16 }, () => randomUUID());
+    try {
+      await db.sql`INSERT INTO harness.contracts (mode, version, body, active) VALUES ('classic', 9902, '{"bar": 1}'::jsonb, false) ON CONFLICT DO NOTHING`;
+      const word = (n: number) => 'abcdefghijklmnopqrstuvwxyz'[n]!.repeat(6);
+      for (const [n, cat] of cats.entries()) {
+        const its = { ...category, id: cat, name: L(`Moon ${word(n)}`) };
+        await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${cat}::uuid, ${`moon-test-${cat}`}, ${db.sql.json(its.name)}, true)`;
+        await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`cat-${n}`}, 'easy', ${`fc-${n}`}, ${db.sql.json({ id: `cat-${n}`, category: its, prompt: L(`Who founded the ${word(n)} harbour?`), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+        // The first four have questions the agents made, the others one the judge likes whose answer can change.
+        const prompts = n < 4 ? [`Which side took the ${word(n)} shield?`, `Whose keeper scored against ${word(n)} rovers twice?`, `Where did ${word(n)} play its opening derby?`] : [`Which side currently holds ${word(n)}?`];
+        for (const prompt of prompts) {
+          let id = randomUUID();
+          while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+          await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${cat}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+          const options = OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 }));
+          await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options })})`;
+          if (n >= 4) { await judgeIt(id, prompt); continue; }
+          await db.sql`INSERT INTO harness.items (mode, contract_version, category_id, difficulty, stage, payload, question_id) VALUES ('classic', 9902, ${cat}::uuid, 'easy', 'live', ${db.sql.json({ prompt: L(prompt), options })}, ${id}::uuid)`;
+        }
+      }
+      for (let n = 0; n < 5; n += 1) {
+        const payload = { id: `wait-${n}`, category, prompt: L(`Who won the waiting cup ${word(20 + n)}?`), options: OPTIONS.map(L), correctIndex: 2 };
+        await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${payload.id}, 'easy', ${`fw-${n}`}, ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
+        await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${payload.id}, ${contentHash(payload)})`;
+      }
+      const asked = async () => {
+        await contentCare.runDue();
+        const [round] = await db.sql<Array<{ asked: Array<{ candidate?: { pooled?: boolean; payload: { category: { id: string } } } }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+        return round!.asked;
+      };
+      const first = await asked();
+      expect(first).toHaveLength(20);
+      const made = first.flatMap((a) => (a.candidate && !a.candidate.pooled ? [a.candidate.payload.category.id] : []));
+      expect(made.sort()).toEqual([...cats.slice(0, 4), ...cats.slice(0, 4)].sort());
+      expect(first.filter((a) => a.candidate?.pooled)).toHaveLength(2);
+      // The last four the round after, and then nothing keeps the waiting ones back.
+      await answer();
+      const second = await asked();
+      expect(second.filter((a) => a.candidate && !a.candidate.pooled)).toHaveLength(4);
+      expect(second.filter((a) => a.candidate?.pooled)).toHaveLength(3);
+    } finally {
+      await db.sql`DELETE FROM harness.items WHERE contract_version = 9902`; await db.sql`DELETE FROM harness.contracts WHERE version = 9902`;
+      await db.sql`DELETE FROM questions WHERE category_id = ANY(${cats}::uuid[])`; await db.sql`DELETE FROM categories WHERE id = ANY(${cats}::uuid[])`;
+    }
+  });
+
+  it('opens a category being prepared only when it has its picture and a name in every language', async () => {
+    const cat = randomUUID();
+    const next = (slugs: string[]) => db.sql`INSERT INTO harness.policies (key, value) VALUES ('classic.kick_off.next', ${db.sql.json(slugs)}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    const candidates = async () => {
+      await contentCare.switchOn(false, 'a test'); await contentCare.switchOn(true, 'a test'); await contentCare.runDue();
+      const [job] = await db.sql<Array<{ input: { questions: Array<{ category: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'content_check' AND status = 'queued' LIMIT 1`;
+      return job!.input.questions.filter((q) => q.category === 'Moon Harbours').length;
+    };
+    try {
+      await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${cat}::uuid, 'moon-harbours', '{"en": "Moon Harbours"}', false)`;
+      let id = randomUUID();
+      while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+      const prompt = 'Which harbour town keeps the oldest lunar anchor?';
+      await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${cat}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(prompt))})`;
+      await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: OPTIONS.map((en, i) => ({ id: String(i), text: L(en), is_correct: i === 2 })) })})`;
+      await judgeIt(id, prompt);
+      await next(['moon-harbours']);
+      expect(await candidates()).toBe(0);
+      await db.sql`UPDATE categories SET image_url = 'https://example.org/harbour.webp' WHERE id = ${cat}::uuid`;
+      expect(await candidates()).toBe(0);
+      await db.sql`UPDATE categories SET name = ${db.sql.json(L('Moon Harbours'))} WHERE id = ${cat}::uuid`;
+      expect(await candidates()).toBe(1);
+      await answer();
+      await contentCare.runDue();
+      const [row] = await db.sql<Array<{ payload: { category: object } }>>`SELECT payload FROM room_pool WHERE game = 'zone_match' AND enabled AND payload->'category'->>'id' = ${cat}`;
+      expect(row!.payload.category).toEqual({ id: cat, name: L('Moon Harbours'), imageUrl: 'https://example.org/harbour.webp', icon: null });
+      await next([]);
+    } finally {
+      await next([]);
+      await db.sql`DELETE FROM questions WHERE category_id = ${cat}::uuid`; await db.sql`DELETE FROM categories WHERE id = ${cat}::uuid`;
+    }
+  });
+
   it('lets nothing in that the quality judge turned down while the round was out, from the bank or waiting in the pool', async () => {
     await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-league-test', ${db.sql.json(L('Moon League'))}, true) ON CONFLICT DO NOTHING`;
     const prompt = 'Which quartz keeper saved the invented Nebula Shield?';

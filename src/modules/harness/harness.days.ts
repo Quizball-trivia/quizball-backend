@@ -9,6 +9,7 @@ import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
 } from './harness.days.minuto.js';
+import { allText, chipKey, chipTexts, sendBack, type ChipTexts, type DayLocale } from './harness.days.languages.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { dailyRunway } from './harness.runway.js';
 import { MINUTO_CONTENT_LOCK } from '../minuto/minuto.seed.js';
@@ -28,9 +29,7 @@ type Db = typeof sql;
 export type DayGame = 'pistas' | 'ultimo' | 'minuto';
 type RoundStatus = 'planned' | 'written' | 'checked' | 'localized' | 'ready' | 'used' | 'dropped';
 
-const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
-type Locale = (typeof LOCALES)[number];
-type AllText = Record<Exclude<Locale, 'it' | 'id' | 'ar'>, string> & { ar?: string; it?: string; id?: string };
+type AllText = Record<DayLocale, string>;
 
 /** The difficulty of each of a day's ten rounds, in order: every stored day follows it. */
 export const PISTAS_PATTERN: readonly PistasDifficulty[] = ['easy', 'medium', 'hard', 'medium', 'easy', 'medium', 'hard', 'medium', 'easy', 'hard'];
@@ -70,23 +69,6 @@ export interface LocalizedRound {
   accepted?: string[];
   facts: Array<Partial<AllText>>;
 }
-
-/** The profile chips ("I'm European.") as the stored days word them, by kind and icon. */
-export type ChipTexts = ReadonlyMap<string, AllText>;
-const chipKey = (kind: string, icon: string) => `${kind}:${icon}`;
-
-const allText = (value: unknown): AllText | null => {
-  const v = (value ?? {}) as Record<string, unknown>;
-  const out = {} as AllText;
-  for (const locale of LOCALES) {
-    // A ready round from the previous worker must not be dropped during rollout.
-    if ((locale === 'it' || locale === 'id' || locale === 'ar') && v[locale] === undefined) continue;
-    const text = typeof v[locale] === 'string' ? (v[locale] as string).trim() : '';
-    if (!text) return null;
-    out[locale] = text;
-  }
-  return out;
-};
 
 /**
  * Pure: how many rounds of each difficulty to order, given the days missing and what is already on its way.
@@ -203,26 +185,6 @@ async function storing(game: DayGame, db: Db = sql, held = false): Promise<boole
   return row?.value === true;
 }
 
-
-/** The wording of every profile chip, taken from the stored days: the most used text per kind and icon. */
-async function chipTexts(db: Db): Promise<ChipTexts> {
-  const rows = await db<Array<{ kind: string; icon: string; text: unknown }>>`
-    SELECT kind, icon, text FROM (
-      SELECT c->>'kind' AS kind, c->>'icon' AS icon, c->'text' AS text,
-             row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY (c->'text' ? 'ar') DESC, (c->'text' ? 'id') DESC, (c->'text' ? 'it') DESC, count(*) DESC) AS rn
-        FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r, jsonb_array_elements(r->'clues') AS c
-       WHERE c->>'kind' <> 'fact' AND c->>'icon' IS NOT NULL
-         AND c->'text' ?& ARRAY['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el']
-       GROUP BY 1, 2, 3
-    ) q WHERE rn = 1`;
-  const out = new Map<string, AllText>();
-  for (const r of rows) {
-    const text = allText(r.text);
-    if (text) out.set(chipKey(r.kind, r.icon), text);
-  }
-  return out;
-}
-
 type Answer = { display: string[]; accepted: string[] };
 
 /** Every footballer a daily answer may not be: the ones in stored days, and the ones in the duel pool. */
@@ -247,11 +209,22 @@ async function event(db: Db, level: 'info' | 'warn', message: string): Promise<v
   await db`INSERT INTO harness.events (type, level, message) VALUES ('day_build', ${level}, ${message.slice(0, 1000)})`;
 }
 
+/** The same message is said once a day, however often it is true. */
+async function onceADay(db: Db, level: 'info' | 'warn', message: string): Promise<void> {
+  const [seen] = await db`SELECT 1 FROM harness.events WHERE type = 'day_build' AND message = ${message.slice(0, 1000)} AND created_at > now() - interval '1 day' LIMIT 1`;
+  if (!seen) await event(db, level, message);
+}
+
 /**
  * Puts ready rounds together into the next day and stores it, as long as days are missing and there are rounds
  * for one. Returns the days stored. One instance at a time, across every server.
  */
 async function assemble(game: DayGame): Promise<string[]> {
+  await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SELECT pg_advisory_xact_lock(hashtext('harness_day_build'), hashtext(${game}))`;
+    await sendBack(tx, game, (level, message) => onceADay(tx, level, message));
+  });
   // The switch: while it is off, rounds are made and wait; nothing is stored for players.
   if (!(await storing(game))) return [];
   const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);

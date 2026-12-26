@@ -79,6 +79,9 @@ export const EDITABLE_POLICIES = {
   // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
   'goals.on': z.boolean(),
   'goals.per_day': z.number().int().min(0).max(20),
+  // Whether its gate puts goals in the game without a person, and how many a day at most.
+  'goals.auto': z.boolean(),
+  'goals.auto_per_day': z.number().int().min(0).max(5),
   // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
   'transfers.on': z.boolean(),
   'transfers.per_day': z.number().int().min(0).max(8),

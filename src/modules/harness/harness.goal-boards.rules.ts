@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
+import { gate, samePlay, type GateWord } from './harness.goal-gate.js';
 
 // The Goal maker, without its database: what a goal goes through (drawn from its clip → compared with the clip → its
-// texts checked → a person looks), what each step is asked, and what an answer means.
+// texts checked → a person looks, or the gate when it is on), what each step is asked, and what an answer means.
 
 type J = Record<string, unknown>;
 const obj = (v: unknown): J => (v && typeof v === 'object' && !Array.isArray(v) ? (v as J) : {});
@@ -12,12 +13,14 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const en = (v: unknown): string => str(obj(v).en);
 
-export const GOAL_STEPS = ['draw', 'check', 'facts'] as const;
+export const GOAL_STEPS = ['draw', 'check', 'facts', 'read'] as const;
 export type GoalStep = (typeof GOAL_STEPS)[number];
 export type GoalState = GoalStep | 'waiting' | 'live' | 'refused' | 'no_clip' | 'dropped' | 'undone';
-export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker' };
+export const GOAL_AGENT: Readonly<Record<GoalStep, string>> = { draw: 'goal-analyst', check: 'goal-checker', facts: 'fact-checker', read: 'goal-reader' };
 /** Drawn this often at most before it is given up; a job that brought no answer is asked this often. */
 const MOST = { rounds: 3, lost: 3 };
+/** Whose name stands beside a goal that no person put in. */
+export const GATE = 'Goal gate';
 
 /** The goal as the game stores it. */
 export interface Goal {
@@ -96,17 +99,36 @@ export function goalInput(row: GoalRow, goal: Goal): J {
   };
   if (row.state === 'facts') return { board: row.id, items: [{ id: row.id, question: en(goal.title), claims: goalClaims(goal) }] };
   const clip = { board: row.id, clip: goal.mirrored_url, facts };
+  // Not the goal and not the drawing: only which seconds to look at.
+  if (row.state === 'read') return { board: row.id, clip: goal.mirrored_url, start: obj(row.board).build_start_s ?? null, goal: obj(row.board).goal_s ?? null };
   if (row.state === 'check') return { ...clip, drawn: row.board };
   const fixes = arr(row.said.fixes);
   return { ...clip, ...(fixes.length ? { fixes, ...(row.board ? { before: row.board } : {}) } : {}) };
 }
 
 const list = (v: unknown, most = 12): string[] => arr(v).map(str).filter(Boolean).map((t) => t.slice(0, 400)).slice(0, most);
-/** Pure: where a goal goes with the answer of its step, or without one. A person always has the last word, so nothing in here says "live". */
-export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove {
+const MAKES = ['claude', 'gpt'];
+/** Whose model it is; null when nobody wrote it down or we do not know the name. */
+const makeOf = (model: unknown) => MAKES.find((m) => str(model).startsWith(`${m}-`)) ?? null;
+/** Pure: what the gate says of a goal that has been read. */
+export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
+  const word = gate(goal, row.board, row.said.read, facts);
+  const [drew, read] = [makeOf(obj(row.said.draw).model), makeOf(obj(row.said.read).model)];
+  const more = [
+    ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
+    ...(samePlay(row.board, row.game) ? [] : ['The board of the game is not the one that was compared']),
+    ...(str(row.said.doubt) ? [str(row.said.doubt)] : []),
+  ];
+  return more.length ? { ...word, ok: false, reasons: [...word.reasons, ...more] } : word;
+}
+
+/** Pure: where a goal goes with the answer of its step, or without one. Nothing in here says "live": that is a person's word, or the gate's when the goal goes in (harness.goal-boards.ts). `known`: what our football database has on it. */
+export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unknown = null): GoalMove {
   const stay = { board: row.board, game: row.game, said: row.said, rounds: row.rounds, lost: row.lost };
   if (!answer) {
     const lost = row.lost + 1;
+    // Drawn and checked already: without a second reader it is a person's again.
+    if (row.state === 'read' && lost >= MOST.lost) return { ...stay, state: 'waiting', said: { ...row.said, gate: { ok: false, reasons: ['No second reader answered'], look: [], proof: [] } }, lost: 0, reason: '' };
     return lost < MOST.lost ? { ...stay, state: row.state, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...row.said, ended: row.state, silent: true }, lost, reason: `No answer came in the step “${row.state}”, ${MOST.lost} times` };
   }
   const said: J = { ...row.said, [row.state]: { ...answer, board: undefined, game: undefined } };
@@ -117,9 +139,11 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove 
     if (!drawn.success || !Object.keys(obj(answer.board)).length) return goalMoved(row, goal, null);
     const faults = [...list(answer.faults), ...fitted(goal, drawn.data).faults];
     const rounds = row.rounds + 1;
+    // What was said of the old drawing does not count for this one.
+    const { gate: _gate, read: _read, ...fresh } = said;
     const next = { board: obj(answer.board), game: drawn.data as unknown as J, rounds, lost: 0 };
-    if (faults.length === 0) return { ...next, state: 'check', said: { ...said, fixes: [] }, reason: '' };
-    return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...said, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
+    if (faults.length === 0) return { ...next, state: 'check', said: { ...fresh, fixes: [] }, reason: '' };
+    return rounds < MOST.rounds ? { ...next, state: 'draw', said: { ...fresh, fixes: faults }, reason: '' } : { ...no('refused', `It could not be drawn by the rules of the board: ${faults.slice(0, 3).join('; ')}`), ...next };
   }
   if (row.state === 'check') {
     if (typeof answer.pass !== 'boolean') return goalMoved(row, goal, null);
@@ -130,6 +154,12 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null): GoalMove 
     // "Not right" without a word on what is wrong helps nobody.
     if (fixes.length === 0) return goalMoved(row, goal, null);
     return row.rounds < MOST.rounds ? { ...stay, state: 'draw', said: { ...said, fixes }, lost: 0, reason: '' } : no('refused', `After ${MOST.rounds} drawings it still does not match its clip: ${fixes.slice(0, 2).join(' ')}`);
+  }
+  if (row.state === 'read') {
+    const word = gated({ ...row, said }, goal, known);
+    // Once more with what to look at; after that the reasons go to a person.
+    if (!word.ok && word.look.length > 0 && said.redrawn !== true) return { ...stay, state: 'draw', said: { ...said, redrawn: true, fixes: word.look.map((l) => `Somebody else sees this differently. Look at it once more, and keep yours when the clip shows it: ${l}`) }, rounds: Math.min(row.rounds, 1), lost: 0, reason: '' };
+    return { ...stay, state: 'waiting', said: { ...said, gate: word }, lost: 0, reason: '' };
   }
   const claims = goalClaims(goal);
   const checked = arr(obj(arr(answer.items)[0]).claims).map(obj);
@@ -170,6 +200,8 @@ export interface GoalCard {
   leftOut: Array<{ about: string; why: string }>;
   sources: string[]; rounds: number; reason: string; by: string; at: string;
 }
+/** Whoever took it out saw something the gate did not. */
+const HAND = 'A person sent it back before, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
 /** Pure: a goal on its way as HQ shows it. */
 export function goalCard(r: GoalCardRow): GoalCard {
@@ -177,10 +209,12 @@ export function goalCard(r: GoalCardRow): GoalCard {
   const [draw, check] = [obj(said.draw), obj(said.check)];
   const board = drawnSchema.safeParse(r.game);
   const bonus = obj(r.bonus);
+  const word = obj(said.gate);
   return {
-    id: r.id, goalId: r.goal_id, state: r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
+    // For who looks at the page the second read is one more comparison with the clip.
+    id: r.id, goalId: r.goal_id, state: r.state === 'read' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
+    notes: [...(word.ok === true ? [`The gate found no difference. It is this goal: ${list(word.proof).join(', ')}.`] : list(word.reasons).map((w) => `The gate: ${w}`)), ...(said.hand ? [HAND] : []), str(said.doubt), ...list(draw.unsure, 6), ...(str(check.why) ? [str(check.why)] : [])].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),
     rounds: r.rounds, reason: r.reason, by: r.decided_by ?? '', at: r.updated_at.toISOString(),

@@ -1,0 +1,98 @@
+import { createHash } from 'node:crypto';
+import 'express-async-errors';
+import express from 'express';
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+const token = 'made-up-token-of-the-shorts-server';
+const other = 'made-up-token-of-another-machine';
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const h = vi.hoisted(() => ({ user: { id: 'u1', role: 'admin' } as { id: string; role: string } | null, member: { kind: 'human', status: 'active', name: 'Ana' } }));
+vi.mock('../../src/http/middleware/auth.js', () => ({ authMiddleware: (req: { user?: unknown }, res: { status: (n: number) => { end: () => void } }, next: () => void) => { if (!h.user) return res.status(401).end(); req.user = h.user; next(); } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => h.member } }));
+vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
+const { config } = await import('../../src/core/config.js');
+const { downloadName, shortsService, shortsViewSchema } = await import('../../src/modules/harness/harness.shorts.js');
+const { adminShortsRoutes } = await import('../../src/http/routes/admin-shorts.routes.js');
+const { agentShortsRoutes } = await import('../../src/http/routes/agent-shorts.routes.js');
+const { agentMakersRoutes } = await import('../../src/http/routes/agent-makers.routes.js');
+const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+
+const app = express();
+app.use(express.json(), (req, _res, next) => { (req as { validated?: unknown }).validated = {}; next(); });
+app.use('/page', adminShortsRoutes);
+app.use('/machine', agentShortsRoutes);
+app.use('/makers', agentMakersRoutes);
+app.use(errorHandler as never);
+const ask = vi.spyOn(shortsService, 'ask');
+const sync = vi.spyOn(shortsService, 'sync');
+
+beforeEach(() => {
+  h.user = { id: 'u1', role: 'admin' };
+  h.member = { kind: 'human', status: 'active', name: 'Ana' };
+  ask.mockReset().mockResolvedValue({ waiting: false });
+  sync.mockReset().mockResolvedValue({ asks: [], every: 10 });
+  (config as { HQ_MACHINE_TOKENS_SHA256?: string }).HQ_MACHINE_TOKENS_SHA256 = `shorts=${sha(token)},server=${sha(other)}`;
+});
+
+describe('Shorts in HQ', () => {
+  it('leaves each click for the maker, with who asked', async () => {
+    const calls: Array<[string, object, string[]]> = [
+      ['/page/videos', { url: 'https://youtu.be/abcdefghijk', note: 'the goal' }, ['videos']],
+      ['/page/settings', { auto: true }, ['settings']],
+      ['/page/creators', { channel: 'Made-up channel', blocked: true }, ['creators']],
+      ['/page/videos/-bcdefghijk/names', { names: { p1: 'Bo' } }, ['videos', '-bcdefghijk', 'names']],
+      ['/page/s1/comment', { version: 2, text: 'shorter' }, ['s1', 'comment']],
+      ['/page/s1/take-back', {}, ['s1', 'take-back']],
+      ['/page/s1/decide', { version: 2, state: 'approved' }, ['s1', 'decide']],
+      ['/page/s1/posted', { url: '' }, ['s1', 'posted']],
+    ];
+    for (const [url, body, path] of calls) {
+      expect((await request(app).post(url).send(body)).status).toBe(200);
+      expect(ask).toHaveBeenLastCalledWith(path, body, { id: 'u1', name: 'Ana' }, undefined, expect.any(Function));
+    }
+    ask.mockResolvedValue({ waiting: true });
+    expect((await request(app).post('/page/s1/take-back').send({})).status).toBe(202);
+  });
+  it('takes nothing it does not know, and nothing from outside the team', async () => {
+    const bad: Array<[string, object]> = [
+      ['/page/s1/decide', { version: 2, state: 'posted' }], ['/page/s1/decide', { state: 'approved' }], ['/page/s1/comment', { version: 1, text: ' a ' }],
+      ['/page/s1/posted', { url: 'javascript:alert(1)' }], ['/page/videos', { url: 'x', path: ['settings'] }], ['/page/s..1/comment', { version: 1, text: 'shorter' }],
+    ];
+    for (const [url, body] of bad) expect((await request(app).post(url).send(body)).status, url).toBe(422);
+    expect((await request(app).post('/page/s1/delete').send({})).status).toBe(404);
+    h.member = { ...h.member, status: 'left' };
+    expect((await request(app).post('/page/s1/take-back').send({})).status).toBe(403);
+    h.user = { id: 'u2', role: 'user' };
+    expect((await request(app).get('/page')).status).toBe(403);
+    h.user = null;
+    expect((await request(app).post('/page/s1/take-back').send({})).status).toBe(401);
+    expect(ask).not.toHaveBeenCalled();
+  });
+  it('lets the Shorts server in at its own door only, and no other machine there', async () => {
+    const call = (path: string, t?: string) => request(app).post(path).set(t ? { authorization: `Bearer ${t}` } : {}).send({});
+    expect((await call('/machine/sync', token)).body).toEqual({ asks: [], every: 10 });
+    expect([(await call('/machine/sync')).status, (await call('/machine/sync', other)).status, (await call('/makers/sync', token)).status, (await call('/makers/transfers', token)).status]).toEqual([401, 401, 401, 401]);
+    (config as { HQ_MACHINE_TOKENS_SHA256?: string }).HQ_MACHINE_TOKENS_SHA256 = `server=${sha(other)}`;
+    expect((await call('/machine/sync', token)).status).toBe(404);
+  });
+  it('signs only files of its own making', async () => {
+    const link = vi.spyOn(shortsService, 'uploadLink').mockResolvedValue({ url: 'https://files.test/x' });
+    const up = async (body: object) => (await request(app).post('/machine/upload').set({ authorization: `Bearer ${token}` }).send(body)).status;
+    expect(await up({ short: 'a1b2', version: 3 })).toBe(200);
+    expect(await up({ video: 'abcdefghijk', person: 'p1' })).toBe(200);
+    for (const bad of [{ short: '../x', version: 1 }, { short: 'a1b2' }, { video: 'abcdefghijk', person: 'p/1' }, { short: 'a1', version: 1, video: 'b', person: 'c' }]) expect(await up(bad)).toBe(422);
+    expect(link).toHaveBeenCalledTimes(2);
+  });
+  it('names the download after the Short', () => {
+    expect(downloadName('He knows the legend, but… 😭')).toBe('he-knows-the-legend-but.mp4');
+    expect(downloadName('ვინ არის?')).toBe('ვინ-არის.mp4');
+    expect(downloadName('😭')).toBe('short.mp4');
+  });
+  it('knows the page the maker sends', () => {
+    const view = { maker: { on: true, auto: false, perDay: 2 }, videos: [{ id: 'abcdefghijk', people: null }], shorts: [{ id: 's1', title: 'A', versions: [{ n: 1, at: 'x' }], comments: [] }] };
+    expect(shortsViewSchema.parse(view)).toEqual(view);
+    expect(shortsViewSchema.safeParse({ ...view, shorts: [{ id: 's1', title: 'A', versions: [] }] }).success).toBe(false);
+  });
+});

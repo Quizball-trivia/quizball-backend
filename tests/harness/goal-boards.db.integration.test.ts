@@ -185,6 +185,18 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
   });
 
+  it('tells a person what was to be put right when the calls ran out before the repair', async () => {
+    const id = await add();
+    await through();
+    const { id: row } = await line(id);
+    await set('goals.calls_per_goal', 3);
+    await s()`UPDATE harness.goal_boards SET state = 'draw', said = said || '{"fixes": ["on which side of the goal the ball goes in"]}' WHERE id = ${row}`;
+    await goalBoards.runDue(late());
+    expect(await line(id)).toMatchObject({ state: 'waiting', said: { spent: 3, stood: 'draw' } });
+    const note = (await cardOf(row))!.notes[0];
+    expect(note).toContain('It was to be drawn again: on which side of the goal the ball goes in'); expect(note).not.toContain('as it is');
+  });
+
   it('asks nobody about a clip that cannot be copied, and lets go after three rounds (review 8, B6)', async () => {
     const id = await add({ mirrored_url: LOOSE });
     store.down = true;

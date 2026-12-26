@@ -334,7 +334,11 @@ export interface GoalCard {
   sources: string[]; rounds: number; reason: string; by: string; at: string;
 }
 /** Pure: why no agent is asked about this goal any more, and how it goes on. */
-export const usedUp = (goal: Goal, said: unknown, calls: number): string => `${calls} calls of an AI went into it, the most for one goal, so nobody is asked about it any more. ${sameWords(goal, obj(said).claims) ? 'You can put it in the game as it is, or turn it down' : 'Its texts are not checked, so it cannot go in the game yet'}. To go on with it, raise the limit goals.calls_per_goal in HQ above ${calls}; it then goes on where it stopped.`;
+export function usedUp(goal: Goal, said: unknown, calls: number): string {
+  const s = obj(said), open = s.stood === 'draw' ? list(s.fixes) : [];
+  const now = open.length ? `It was to be drawn again: ${open.join('; ')}. Look at that in the clip before you decide` : sameWords(goal, s.claims) ? 'You can put it in the game as it is, or turn it down' : 'Its texts are not checked, so it cannot go in the game yet';
+  return `${calls} calls of an AI went into it, the most for one goal, so nobody is asked about it any more. ${now}. To go on with it, raise the limit goals.calls_per_goal in HQ above ${calls}; it then goes on where it stopped.`;
+}
 /** A person's yes is about one file, as every look before it. */
 export const NO_SHA = 'It is not known which file of the clip was looked at, so it cannot go in the game. Send it back to be drawn again; its clip gets a name of its own first.';
 /** Whoever took it out saw something the gate did not. */

@@ -8,14 +8,19 @@ const db = await vi.hoisted(async () => {
   const { default: connect } = await import('postgres');
   return { sql: connect(process.env.AGENT_WORK_TEST_DATABASE_URL ?? 'postgresql://localhost:1/unused', { max: 3 }) };
 });
-const { member, catalog } = vi.hoisted(() => ({ member: vi.fn(), catalog: { value: { categories: [] as Array<{ id: string; name: Record<string, string>; questions: number }>, merged: null } } }));
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (fn: (tx: unknown) => Promise<unknown>) => db.sql.begin(fn as never) }));
+const { member, catalog, down } = vi.hoisted(() => ({ member: vi.fn(), down: { catalog: false, local: false, reads: 0 }, catalog: { value: { categories: [] as Array<{ id: string; name: Record<string, string>; questions: number }>, merged: null } } }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: async (fn: (tx: unknown) => Promise<unknown>) => { down.reads += 1; if (down.local) throw new Error('connection lost'); return db.sql.begin(fn as never); } }));
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
-vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({ zoneCategoryCatalog: { get: async () => catalog.value } }));
+vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', async (original) => ({
+  ...(await original<object>()), zoneCategoryCatalog: { get: async () => { if (down.catalog) throw new Error('connection lost'); return catalog.value; } },
+}));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { countries } = await import('../../src/modules/harness/harness.countries.js');
 const { countryOrders } = await import('../../src/modules/harness/harness.country-orders.js');
+const { contentWishes } = await import('../../src/modules/harness/harness.wishes.js');
+const { partyQuizCategories, STEERED } = await import('../../src/modules/harness/harness.market-mix.js');
+const { releaseDay } = await import('../../src/modules/buscaminas/buscaminas.days.js');
 const { invalidateMarketsCache, marketMixService } = await import('../../src/modules/markets/index.js');
 const { invalidateCategoryCache } = await import('../../src/modules/lobbies/lobbies.service.js');
 const { freeKicksRepo } = await import('../../src/modules/free-kicks/free-kicks.repo.js');
@@ -28,6 +33,7 @@ const ago = (days: number) => new Date(Date.now() + 4 * 3_600_000 - days * 86_40
 
 describe.skipIf(!url)('HQ countries, from the database', () => {
   const clean = async () => {
+    await db.sql`DELETE FROM harness.day_wishes WHERE market IN ('moon', 'mars')`;
     await db.sql`DELETE FROM market_mix WHERE market IN ('moon', 'mars', 'other')`;
     await db.sql`DELETE FROM harness.jobs WHERE brief_id IN (SELECT id FROM harness.briefs WHERE market IN ('moon', 'mars'))`;
     await db.sql`DELETE FROM harness.items WHERE brief_id IN (SELECT id FROM harness.briefs WHERE market IN ('moon', 'mars'))`;
@@ -60,6 +66,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
         SELECT ${category}::uuid, 'mcq_single', 'easy', jsonb_build_object('en', 'Which moon is number ' || i || '?'), 'published', true, 'public' FROM generate_series(1, ${n}::int) i RETURNING id`;
       await db.sql`INSERT INTO question_payloads (question_id, payload) SELECT id, '{"type":"mcq_single","options":[]}' FROM unnest(${rows.map((r) => r.id)}::uuid[]) id ON CONFLICT DO NOTHING`;
     }
+    await db.sql`INSERT INTO questions (category_id, type, difficulty, prompt, status, ranked_eligible, visibility) SELECT ${CUP}::uuid, 'put_in_order', 'easy', jsonb_build_object('en', 'Order the moons ' || i), 'published', true, 'public' FROM generate_series(1, 4) i`;
     catalog.value.categories = [{ id: LEAGUE, name: { en: 'Moon League' }, questions: 12 }, { id: CUP, name: { en: 'Moon Cup' }, questions: 20 }, ...Array.from({ length: 28 }, (_, i) => ({ id: `other-${i}`, name: { en: `Zorb ${i}` }, questions: 30 }))];
     await db.sql`INSERT INTO users (id, nickname, country) VALUES (${ANN}, 'Zorb Ann Two', 'AQ'), (${MARTIAN}, 'Zorb Mars', 'AX')`;
     await db.sql`INSERT INTO harness.contracts (mode, version, body, active) SELECT 'classic', 1, '{"moon":true}', true WHERE NOT EXISTS (SELECT 1 FROM harness.contracts WHERE mode = 'classic' AND active)`;
@@ -77,6 +84,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
   beforeEach(async () => {
     await clean();
     countries.clearCache();
+    Object.assign(down, { catalog: false, local: false, reads: 0 });
     marketMixService.forget();
     member.mockResolvedValue({ kind: 'human', status: 'active', name: 'Tato' });
   });
@@ -97,10 +105,17 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     const view = await countries.view('moon', 28);
     expect(view).toMatchObject({ code: 'moon', name: 'Moonland', people: 3, counted: 3 });
     expect(view.games.map((g) => [g.key, g.people, g.plays, g.share, g.everyone, g.steer, g.why])).toEqual([
-      ['zone-match', 2, 6, 0.6, 0.3, 'category', ''], ['quiz', 1, 2, 0.2, 0.1, 'category', ''], ['auction', 1, 2, 0.2, 0.6, null, 'Auction waits for a decision'],
+      ['zone-match', 2, 6, 0.6, 0.3, 'category', ''], ['quiz', 1, 2, 0.2, 0.1, 'category', ''], ['auction', 1, 2, 0.2, 0.6, null, 'A pack kept for a country is one of those that can come up when everybody at the table is from there or plays in its language'],
       ['daily-challenges', 0, 0, 0, 0, 'category', ''], ['free-kicks', 0, 0, 0, 0, 'category', ''],
     ].sort((a, b) => (b[2] as number) - (a[2] as number) || (b[4] as number) - (a[4] as number)).map((r) => expect.arrayContaining(r)));
     expect(view.own).toEqual([{ id: NEXT, name: 'Krill Clubs', questions: 15, inKickOff: false }, { id: LEAGUE, name: 'Moon League', questions: 12, inKickOff: true }]);
+    // Moonland is no place the daily makers know, so only its categories are there.
+    expect(view.local).toMatchObject({ days: 30, boards: 0, packs: [], ahead: { 'grid-daily': 0, tenable: 0, 'football-race': 0, 'shared-player': 0 } });
+    expect(view.local!.categories!.map((c) => [c.name, c.state, c.questions, c.bank, c.needs.names])).toEqual([['Moon League', 'open', 12, 12, false], ['Krill Clubs', 'bank', 0, 15, true]]);
+    // Every quiz game by its own count: Free Kicks deals these.
+    expect(view.local!.quiz['free-kicks']).toEqual([{ id: NEXT, name: 'Krill Clubs', questions: 15 }, { id: LEAGUE, name: 'Moon League', questions: 12 }]);
+    expect(view.local).toMatchObject({ old: false, at: expect.any(String), countries: 1, teams: 0 });
+    expect((await countries.view('other', 28)).local).toBeNull();
     await expect(countries.view('venus', 28)).rejects.toMatchObject({ statusCode: 404 });
     await expect(countries.game('moon', 'chess', 28)).rejects.toMatchObject({ statusCode: 404 });
   });
@@ -110,7 +125,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     expect(before).toMatchObject({ key: 'zone-match', steer: 'category', offered: 14 });
     expect(before.rows.slice(0, 2)).toEqual([
       { key: LEAGUE, name: 'Moon League', home: 'moon', questions: 12, level: 'normal', by: null, setAt: null, chance: expect.closeTo(14 / 30, 5), offered: 6, picked: 3, banned: 1, answered: 15, correct: 9, plays: 4, people: 2,
-        everyone: { offered: 6, picked: 3, banned: 1, answered: 15, correct: 9, plays: 4 }, worldCup: null },
+        everyone: { offered: 6, picked: 3, banned: 1, answered: 15, correct: 9, plays: 4 }, worldCup: null, orderable: true },
       expect.objectContaining({ key: CUP, plays: 1, everyone: { offered: 9, picked: 5, banned: 2, answered: 18, correct: 11, plays: 6 } }),
     ]);
     const after = await countries.setLevels('moon', 'zone-match', { keys: [LEAGUE], level: 'most' }, 28, USER);
@@ -120,6 +135,115 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     expect([(await countries.list(28)).countries[0]!.changed, (await countries.view('moon', 28)).games[0]!.changed]).toEqual([1, 1]);
     expect(await notes()).toEqual(['Tato set Kick Off for Moonland: Moon League much more often']);
     if (process.env.COUNTRIES_SAMPLE) writeFileSync(process.env.COUNTRIES_SAMPLE, JSON.stringify({ list: await countries.list(28), view: await countries.view('moon', 28), game: { ...after, rows: after.rows.slice(0, 2) } }));
+  });
+
+  it('offers for an order exactly the categories the order takes', async () => {
+    const usual = catalog.value.categories;
+    // Kick Off plays it in every country, but questions for it can only be ordered from its own.
+    catalog.value.categories = [...usual, { id: FAR, name: { en: 'Mars Clubs' }, questions: 40 }];
+    try {
+      for (const [market, takes] of [['moon', false], ['mars', true]] as const) {
+        const rows = (await countries.game(market, 'zone-match', 28)).rows.filter((r) => CATEGORIES.includes(r.key as typeof LEAGUE));
+        expect(rows.find((r) => r.key === FAR)!.orderable).toBe(takes);
+        for (const r of rows) {
+          const order = countryOrders.create(market, { about: 'The first moon league', game: 'kick-off', difficulty: 'easy', count: 1, categoryId: r.key }, USER);
+          if (r.orderable) expect(await order).toMatchObject({ category: r.name });
+          else await expect(order).rejects.toMatchObject({ statusCode: 422 });
+        }
+      }
+      // What Kick Off takes, the quiz games take too: the page offers a Kick Off category for them.
+      const { 'kick-off': kickOff, quiz } = await countryOrders.takes('moon');
+      expect([...kickOff].every((id) => quiz.has(id))).toBe(true);
+      expect((await countries.view('moon', 28)).local!.categories!.map((c) => [c.name, c.takes])).toEqual([['Moon League', { 'kick-off': true, quiz: true }], ['Krill Clubs', { 'kick-off': false, quiz: true }]]);
+      expect((await countries.game('other', 'zone-match', 28)).rows[0]!.orderable).toBeNull();
+    } finally { catalog.value.categories = usual; }
+  });
+
+  it('counts a day of Tic Tac Toe only when players get its board', async () => {
+    const [released, waiting] = [randomUUID(), randomUUID()];
+    const [release, ...criteria] = Array.from({ length: 7 }, () => randomUUID());
+    const days = [0, 1].map((n) => new Date(Date.parse(`${releaseDay()}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10));
+    const taken = await db.sql`DELETE FROM grid_daily_days WHERE day = ANY(${days}::date[]) RETURNING *`;
+    try {
+      await db.sql.begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role = 'replica'`;
+        for (const id of [released, waiting]) await tx`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+          VALUES (${id}, ${release!}, 1, ${criteria.slice(0, 3)}::uuid[], ${criteria.slice(3)}::uuid[], 'easy', 50, ${id}, 'test', now(), 'argentina')`;
+      });
+      await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${days[0]!}, 99001, 1, ${db.sql.json({ boardId: released, checksum: released })}), (${days[1]!}, 99002, 2, ${db.sql.json({ boardId: waiting, checksum: waiting, reserved: 'run' })})`;
+      expect((await countries.view('ar', 28)).local!.ahead['grid-daily']).toBe(1);
+    } finally {
+      await db.sql`DELETE FROM grid_daily_days WHERE number IN (99001, 99002)`;
+      // Published boards cannot be deleted in the ordinary way.
+      await db.sql.begin(async (tx) => { await tx`SET LOCAL session_replication_role = 'replica'`; await tx`DELETE FROM football_grid_boards WHERE id = ANY(${[released, waiting]}::uuid[])`; });
+      if (taken.length) await db.sql`INSERT INTO grid_daily_days ${db.sql(taken as never)}`;
+    }
+  });
+
+  it('finds what was asked for one country behind hundreds of newer wishes of others, and can cancel it', async () => {
+    const order = await countryOrders.create('moon', { about: 'The first moon league', game: 'kick-off', difficulty: 'easy', count: 1 }, USER);
+    const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, about, amount, requested_by, created_at) VALUES ('pistas', 'moon', 'Moon keepers', 5, 'Tato', now() - interval '1 day') RETURNING id`;
+    await db.sql`INSERT INTO harness.day_wishes (game, market, about, amount, requested_by) SELECT 'pistas', 'mars', 'Mars keepers', 5, 'Tato' FROM generate_series(1, 205)`;
+    expect((await contentWishes.desk()).asked.some((a) => a.id === wish.id)).toBe(false);
+    expect((await contentWishes.askedFor('moon')).asked.map((a) => [a.id, a.game, a.market])).toEqual([[order.id, 'zone-match', 'moon'], [wish.id, 'pistas', 'moon']]);
+    expect(await contentWishes.cancel(order.id, USER)).toMatchObject({ id: order.id, market: 'moon', status: 'cancelled' });
+  });
+
+  it('knows that footballers were asked for lately, however long the list is', async () => {
+    const lately = async () => (await contentWishes.askedFor('moon')).peopleLately;
+    const ask = (game: string, days: number, state = 'open') => db.sql`INSERT INTO harness.day_wishes (game, market, about, amount, requested_by, state, created_at) VALUES (${game}, 'moon', 'Moon keepers', 5, 'Tato', ${state}, now() - make_interval(days => ${days}))`;
+    await ask('pistas', 15);
+    await ask('pistas', 1, 'cancelled');
+    expect(await lately()).toBe(false);
+    await ask('pistas', 1);
+    await db.sql`INSERT INTO harness.day_wishes (game, market, amount, requested_by) SELECT 'tenable', 'moon', 1, 'Tato' FROM generate_series(1, 205)`;
+    const answer = await contentWishes.askedFor('moon');
+    expect([answer.peopleLately, answer.asked.some((a) => a.game === 'pistas')]).toEqual([true, false]);
+  });
+
+  it('counts for Party Quiz only questions with four answers', async () => {
+    const [party, old] = await Promise.all([partyQuizCategories(), STEERED.quiz!.categories()]);
+    expect([party, old].map((list) => list.find((c) => c.id === CUP)?.questions)).toEqual([20, 24]);
+  });
+
+  it('counts only the Tic Tac Toe boards a match can be dealt', async () => {
+    const count = async () => { countries.clearCache(); return (await countries.view('ar', 28)).local!.boards; };
+    const before = await count();
+    const releases = [randomUUID(), randomUUID()];
+    const release = releases[0]!;
+    const boards = Array.from({ length: 5 }, () => randomUUID());
+    const criteria = Array.from({ length: 6 }, () => randomUUID());
+    await db.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = 'replica'`;
+      for (const [i, id] of releases.entries()) await tx`INSERT INTO football_grid_content_releases (id, version, status, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at) VALUES (${id}, ${99003 + i}, 'published', 1, 1, ${id}, 'test', now(), now())`;
+      for (const [i, id] of boards.entries()) await tx`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+        VALUES (${id}, ${releases[i === 4 ? 1 : 0]!}, 1, ${criteria.slice(0, 3)}::uuid[], ${criteria.slice(3)}::uuid[], 'easy', 50, ${i === 4 ? boards[3]! : id}, 'test', now(), 'argentina')`;
+      // The first belongs to a day, the second is taken out; the last is the fourth, published once more.
+      await tx`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2099-01-01', 99003, 3, ${tx.json({ boardId: boards[0]!, checksum: boards[0]! })})`;
+      await tx`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${release}, ${boards[1]!}, 'disable', 'test', 'test')`;
+    });
+    try { expect(await count() - before).toBe(2); } finally {
+      await db.sql.begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role = 'replica'`;
+        await tx`DELETE FROM grid_daily_days WHERE number = 99003`;
+        await tx`DELETE FROM football_grid_content_quarantines WHERE release_id = ${release}`;
+        await tx`DELETE FROM football_grid_boards WHERE release_id = ANY(${releases}::uuid[])`;
+        await tx`DELETE FROM football_grid_content_releases WHERE id = ANY(${releases}::uuid[])`;
+      });
+    }
+  });
+
+  it('opens without the parts that cannot be read, and says which', async () => {
+    down.catalog = true;
+    const half = await countries.view('moon', 28);
+    expect(half.own.map((c) => c.inKickOff)).toEqual([null, null]);
+    expect(half.local).toMatchObject({ categories: null, boards: 0 });
+    countries.clearCache();
+    Object.assign(down, { catalog: false, local: true, reads: 0 });
+    expect((await countries.view('moon', 28)).local).toBeNull();
+    expect((await countries.view('mars', 28)).local).toBeNull();
+    // The second country did not ask the database for the same again.
+    expect(down.reads).toBe(1);
   });
 
   it('keeps one set of levels for the three old quiz games, and one per other game', async () => {
@@ -134,7 +258,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
   });
 
   it('refuses what cannot be steered, a category the game does not have, and an agent', async () => {
-    await expect(countries.setLevels('moon', 'auction', { keys: [CUP], level: 'more' }, 28, USER)).rejects.toMatchObject({ statusCode: 422, message: 'Auction waits for a decision' });
+    await expect(countries.setLevels('moon', 'auction', { keys: [CUP], level: 'more' }, 28, USER)).rejects.toMatchObject({ statusCode: 422, message: 'A pack kept for a country is one of those that can come up when everybody at the table is from there or plays in its language' });
     await expect(countries.setLevels('moon', 'free-kicks', { keys: [randomUUID()], level: 'more' }, 28, USER)).rejects.toMatchObject({ message: 'This game does not have that category' });
     member.mockResolvedValue({ kind: 'agent', status: 'active', name: 'Bot' });
     await expect(countries.setLevels('moon', 'free-kicks', { keys: [CUP], level: 'more' }, 28, USER)).rejects.toThrow(/active team members/);

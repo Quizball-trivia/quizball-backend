@@ -40,7 +40,7 @@ const FACTS_PER_ROUND = 7;
 const SPARE = 1.3;
 /** One planning job names at most this many footballers. */
 const PLAN_AT_ONCE = 30;
-const WRITER = 'day-builder';
+export const WRITER = 'day-builder';
 
 /** The games the builder builds. `unit`: what one round of the game is about, as it is named to people. */
 export const DAY_GAMES: Record<DayGame, { label: string; runwayKey: string; unit: string; perDay: Record<PistasDifficulty, number>; maxOpen: number }> = {

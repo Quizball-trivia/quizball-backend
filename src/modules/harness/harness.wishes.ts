@@ -5,11 +5,11 @@ import { sql } from '../../db/index.js';
 import { hqService } from '../hq/index.js';
 import { marketsService } from '../markets/index.js';
 import { ttlCache } from '../hq/hq.cache.js';
-import { countryOrders, type CountryOrder } from './harness.country-orders.js';
-import { DAY_GAMES, DAYS_AHEAD, dayBuilder, WISH_PLANS } from './harness.days.js';
+import { countryOrders, type CountryOrder, type OrderGame } from './harness.country-orders.js';
+import { DAY_GAMES, DAYS_AHEAD, dayBuilder, WISH_PLANS, WRITER } from './harness.days.js';
 import { DRAWN_GAMES, drawnDays, isDrawnGame, type DrawnGame } from './harness.days.drawn.js';
 import { GAMES } from './harness.games.js';
-import { GRID_DAILY } from './harness.days.grid.js';
+import { GRID_DAILY, releaseGridWish } from './harness.days.grid.js';
 import { isAboutPlace, standingOf, usedLists } from './harness.days.top10.js';
 import type { CreateWishBody } from './harness.schemas.js';
 import { PLACES, type Place } from './harness.wishes.days.js';
@@ -24,7 +24,9 @@ import { PLACES, type Place } from './harness.wishes.days.js';
 // A game that is in no list here has one content for everybody, and `ONE_FOR_ALL` says why.
 
 type Db = typeof sql;
-export type OrderGame = 'kick-off' | 'quiz';
+/** Postgres: a lock was not free in time. */
+const LOCK_TIMEOUT = '55P03';
+export type { OrderGame };
 export type WishKind = 'questions' | 'people' | 'days';
 
 const QUESTIONS: Readonly<Record<string, OrderGame>> = { 'zone-match': 'kick-off', friendly: 'quiz', 'party-quiz': 'quiz', 'free-kicks': 'quiz', 'daily-challenges': 'quiz' };
@@ -122,15 +124,35 @@ export interface Asked {
 }
 interface WishRow { id: string; game: string; market: string | null; about: string; amount: number; state: 'open' | 'cancelled'; by: string; at: Date }
 
-const wishRows = (id: string | null = null): Promise<WishRow[]> => sql<WishRow[]>`
+const wishRows = (id: string | null = null, market: string | null = null): Promise<WishRow[]> => sql<WishRow[]>`
   SELECT id, game, market, about, amount, state, requested_by AS by, created_at AS at FROM harness.day_wishes
-   WHERE (${id}::uuid IS NULL OR id = ${id}) AND created_at > now() - interval '90 days' ORDER BY created_at DESC LIMIT 200`;
+   WHERE (${id}::uuid IS NULL OR id = ${id}) AND (${market}::text IS NULL OR market = ${market}) AND created_at > now() - interval '90 days' ORDER BY created_at DESC LIMIT 200`;
 
 /** Pure: how far a wish is, from what it has. `over`: nothing more is tried and nothing is on its way, so what is ready is all there will be. */
 export function wishStatus(w: Pick<WishRow, 'amount' | 'state'>, made: number, ready: number, over = false): Asked['status'] {
   if (w.state === 'cancelled') return 'cancelled';
   if (ready >= w.amount || over) return 'done';
   return made > 0 ? 'writing' : 'planned';
+}
+
+/**
+ * What the planner made of wishes for footballers. The jobs table is big and holds the wish only inside its input, so
+ * its plans are found by the planner's finished jobs since the oldest wish (harness_jobs_agent_finished) and by the
+ * plans still open (harness_jobs_one_live_round_plan).
+ */
+async function plansOf(rows: readonly WishRow[]): Promise<Array<{ wish: string; made: number; ready: number; out: number; days: string[]; plans: number; planning: boolean }>> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  const since = new Date(Math.min(...rows.map((r) => new Date(r.at).getTime())));
+  return sql`
+    WITH plans AS (
+      SELECT id, status, input->>'wish' AS wish FROM harness.jobs WHERE agent_slug = ${WRITER} AND finished_at >= ${since} AND kind = 'round_plan' AND input->>'wish' = ANY(${ids})
+      UNION
+      SELECT id, status, input->>'wish' FROM harness.jobs WHERE kind = 'round_plan' AND status IN ('queued', 'running') AND input->>'wish' = ANY(${ids})
+    )
+    SELECT j.wish, count(d.id)::int AS made, count(DISTINCT j.id)::int AS plans, bool_or(j.status IN ('queued', 'running')) AS planning, (count(*) FILTER (WHERE d.status IN ('ready', 'used')))::int AS ready, (count(*) FILTER (WHERE d.status = 'dropped'))::int AS out,
+           coalesce(array_agg(DISTINCT d.used_on::text) FILTER (WHERE d.used_on IS NOT NULL), '{}') AS days
+      FROM plans j LEFT JOIN harness.day_rounds d ON d.plan_job_id = j.id GROUP BY 1`;
 }
 
 async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
@@ -140,12 +162,11 @@ async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
   for (const game of new Set(given.map((g) => g.game))) {
     const def = DRAWN_GAMES[game as DrawnGame];
     if (!def) continue;
-    for (const r of await sql.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day = ANY($1::date[])`, [given.filter((g) => g.game === game).map((g) => g.day)])) stored.add(`${game}|${r.day}`);
+    // A board that is only held for a day is not in the game yet.
+    const inGame = game === 'grid-daily' ? ` AND NOT jsonb_exists(board, 'reserved')` : '';
+    for (const r of await sql.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day = ANY($1::date[])${inGame}`, [given.filter((g) => g.game === game).map((g) => g.day)])) stored.add(`${game}|${r.day}`);
   }
-  const people = await sql<Array<{ wish: string; made: number; ready: number; out: number; days: string[]; plans: number; planning: boolean }>>`
-    SELECT j.input->>'wish' AS wish, count(d.id)::int AS made, count(DISTINCT j.id)::int AS plans, bool_or(j.status IN ('queued', 'running')) AS planning, (count(*) FILTER (WHERE d.status IN ('ready', 'used')))::int AS ready, (count(*) FILTER (WHERE d.status = 'dropped'))::int AS out,
-           coalesce(array_agg(DISTINCT d.used_on::text) FILTER (WHERE d.used_on IS NOT NULL), '{}') AS days
-      FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.plan_job_id = j.id WHERE j.kind = 'round_plan' AND j.input->>'wish' = ANY(${rows.map((r) => r.id)}) GROUP BY 1`;
+  const people = await plansOf(rows.filter((r) => r.game === 'pistas'));
   return rows.map((w) => {
     const p = people.find((x) => x.wish === w.id);
     const mine = given.filter((g) => g.wish === w.id);
@@ -197,6 +218,18 @@ export const contentWishes = {
     };
   },
 
+  /**
+   * What was asked for one country, the newest first. Its own read: the desk stops at the newest 200 of all countries.
+   * `peopleLately`: whether footballers were asked for in the last two weeks, however long the list is.
+   */
+  async askedFor(market: string): Promise<{ asked: Asked[]; peopleLately: boolean }> {
+    const [orders, wishes, [lately]] = await Promise.all([
+      countryOrders.list(market), wishRows(null, market).then(wishesAsked),
+      sql<[{ people: boolean }]>`SELECT EXISTS (SELECT 1 FROM harness.day_wishes WHERE game = 'pistas' AND created_at > now() - interval '14 days' AND market = ${market} AND state = 'open') AS people`,
+    ]);
+    return { asked: [...orders.map(orderAsked), ...wishes].sort((a, b) => b.at.localeCompare(a.at)), peopleLately: lately.people };
+  },
+
   async create(body: CreateWishBody, userId: string | null | undefined): Promise<Asked> {
     const by = await member(userId);
     const offer = offerFor(body.game, await leftNow(), (await daySettings()).store);
@@ -222,23 +255,30 @@ export const contentWishes = {
     return (await wishesAsked(await wishRows(row!.id)))[0]!;
   },
 
-  /** Nothing more is made for it. What is made already stays. */
+  /** Nothing more is made for it. What is in the game already stays. */
   async cancel(id: string, userId: string | null | undefined): Promise<Asked> {
     const by = await member(userId);
-    const [order] = (await countryOrders.list(null)).filter((o) => o.id === id);
+    const order = await countryOrders.find(id);
     if (order) return orderAsked({ ...(await countryOrders.cancel(null, id, userId)), market: order.market });
     const [wish] = await wishRows(id);
     if (!wish) throw new NotFoundError('There is no such wish');
     if ((await wishesAsked([wish]))[0]!.status === 'done' || wish.state === 'cancelled') throw new ConflictError('This is already finished or cancelled.');
     await sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      await tx`UPDATE harness.day_wishes SET state = 'cancelled', cancelled_at = now() WHERE id = ${id}`;
+      // Before anything else is changed: a run may be putting its days into the game right now.
+      if (wish.game === 'grid-daily' && (await releaseGridWish(tx, id)) >= wish.amount) throw new ConflictError('It has just gone into the game, so it cannot be cancelled any more.');
+      const [open] = await tx`UPDATE harness.day_wishes SET state = 'cancelled', cancelled_at = now() WHERE id = ${id} AND state = 'open' RETURNING id`;
+      if (!open) throw new ConflictError('This is already finished or cancelled.');
       const def = DRAWN_GAMES[wish.game as DrawnGame];
       // Its days that are not made yet belong to everybody again.
       if (def) await tx.unsafe(`DELETE FROM harness.day_wish_days d WHERE d.wish_id = $1 AND NOT EXISTS (SELECT 1 FROM public.${def.table} t WHERE t.day = d.day)`, [id]);
       await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`cancelled by ${by}`}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
                 WHERE kind = 'round_plan' AND input->>'wish' = ${id} AND status IN ('queued', 'running')`;
+    }).catch((err: unknown) => {
+      if ((err as { code?: string }).code === LOCK_TIMEOUT) throw new ConflictError('Its days are being made right now, so it is not cancelled yet. Try again in a minute.');
+      throw err;
     });
+    leftCache.clear();
     await note(`${by} cancelled what was asked for in ${wish.game}${wish.about ? `: ${wish.about}` : ''}`);
     return (await wishesAsked(await wishRows(id)))[0]!;
   },

@@ -40,6 +40,8 @@ export interface ZoneCategoryCatalog {
   choosable: boolean;
   /** Every category a random deal can fill (ten questions and its number questions), draftable or not. */
   dealable?: string[];
+  /** Categories with questions here but too few of a kind to be drafted, for HQ. */
+  filling?: Array<{ id: string; questions: number; numbers: number }>;
   /** Categories a match shows as one (the World Cup). */
   merged?: MergedTopic | null;
 }
@@ -96,6 +98,9 @@ async function load(): Promise<ZoneCategoryCatalog> {
       };
     })
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));
+  const written = new Map(rows.map((r) => [r.id, r.questions]));
+  const filling = [...new Set([...written.keys(), ...stats.keys()])].map((id) => ({ id, questions: written.get(id) ?? 0, numbers: statsOf(id) }))
+    .filter((c) => c.questions < ZONE_PICKABLE_MIN || c.numbers < ZONE_PICKABLE_STATS_MIN);
   const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
   const ready = dealable.length >= MATCH_CATEGORIES;
   // Without the slugs every category stands on its own, as before.
@@ -109,7 +114,7 @@ async function load(): Promise<ZoneCategoryCatalog> {
   // Joined only while enough cards are left for both kinds of deal: a match that can start always beats a tidier screen.
   const left = (ids: string[]) => ids.filter((id) => id === topic?.into || !topic?.ids.includes(id)).length;
   const merged = topic && left(categories.map((c) => c.id)) >= ZONE_DRAFT_MIN && left(dealable) >= MATCH_CATEGORIES ? topic : null;
-  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, merged };
+  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, filling, merged };
 }
 
 /**

@@ -1,10 +1,12 @@
 import { NotFoundError, ValidationError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, georgiaToday } from '../analytics-board/analytics-board.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { MIX_WEIGHTS, OTHER_MARKET, marketMixRepo, marketsService, weightsFor, type MixLevel, type StoredMixRow } from '../markets/index.js';
 import { ZONE_DRAFT_POOL } from '../room/games/zone-match/zone-match.engine.js';
 import { QUIZ, QUIZ_GAMES } from './harness.country-count.js';
+import { countryLocal, type CountryLocal } from './harness.country-local.js';
 import { countryOrders, type CountryOrder } from './harness.country-orders.js';
 import { GAMES, type GameGroup } from './harness.games.js';
 import { EVERYWHERE_ELSE, STEERED, chancesFor, setLevels, type SteeredCategory } from './harness.market-mix.js';
@@ -22,7 +24,10 @@ export interface CountryView {
   at: string; code: string; name: string; days: number; counted: number; people: number; share: number;
   games: Array<{ key: string; name: string; people: number; plays: number; share: number; everyone: number; steer: 'category' | 'pack' | null; why: string; changed: number }>;
   orders: CountryOrder[];
-  own: Array<{ id: string; name: string; questions: number; inKickOff: boolean }>;
+  /** `inKickOff` null: could not be read. */
+  own: Array<{ id: string; name: string; questions: number; inKickOff: boolean | null }>;
+  /** What there is about it in each game. Null: everywhere else, or it could not be read now. */
+  local: CountryLocal | null;
 }
 interface Told { offered: number; picked: number; banned: number; answered: number; correct: number; plays: number }
 export interface CountryGame {
@@ -31,6 +36,8 @@ export interface CountryGame {
     key: string; name: string; home: string | null; questions: number; level: MixLevel; by: string | null; setAt: string | null; chance: number | null;
     /** The most different people on any one day. */
     people: number; everyone: Told; worldCup?: 'card' | 'part' | null;
+    /** Whether an order for questions from this country can go to it. Null: could not be read, or the game takes no orders. */
+    orderable: boolean | null;
   }>;
 }
 
@@ -47,7 +54,7 @@ export function gameKey(name: string): string {
   return QUIZ_GAMES.includes(key) ? QUIZ : key === 'kick-off' ? 'zone-match' : key;
 }
 
-const WHY: Readonly<Record<string, string>> = { auction: 'Auction waits for a decision', 'football-grid': 'Players choose the pack themselves' };
+const WHY: Readonly<Record<string, string>> = { auction: 'A pack kept for a country is one of those that can come up when everybody at the table is from there or plays in its language', 'football-grid': 'Players choose the pack themselves' };
 /** Pure: why a country cannot be shown more or less of something in a game yet; '' where it can. */
 export function whyNot(game: Pick<Game, 'key' | 'group' | 'closed'>): string {
   if (STEERED[game.key]) return '';
@@ -80,7 +87,7 @@ const told = (r: Told): Told => ({ offered: r.offered, picked: r.picked, banned:
 const add = (a: Told, b: Told): Told => ({ offered: a.offered + b.offered, picked: a.picked + b.picked, banned: a.banned + b.banned, answered: a.answered + b.answered, correct: a.correct + b.correct, plays: a.plays + b.plays });
 
 /** Pure: the categories of a game for one country: what was played, what is set, and how likely each is. */
-export function rowsOf(market: string, categories: readonly SteeredCategory[], plays: readonly PlayRow[], levels: readonly StoredMixRow[], chance: Record<string, number> | null): CountryGame['rows'] {
+export function rowsOf(market: string, categories: readonly SteeredCategory[], plays: readonly PlayRow[], levels: readonly StoredMixRow[], chance: Record<string, number> | null, takes: ReadonlySet<string> | null = null): CountryGame['rows'] {
   const set = new Map(levels.filter((l) => l.scope === 'category' && l.market === market && l.level in MIX_WEIGHTS).map((l) => [l.key, l]));
   const here = new Map(plays.filter((p) => p.market === market).map((p) => [p.key, p]));
   const everyone = new Map<string, Told>();
@@ -92,7 +99,7 @@ export function rowsOf(market: string, categories: readonly SteeredCategory[], p
       const [level, mine] = [set.get(c.id), here.get(c.id)];
       return {
         key: c.id, name: c.name, home: c.home, questions: c.questions, level: (level?.level as MixLevel | undefined) ?? 'normal', by: level?.set_by ?? null, setAt: level ? new Date(level.updated_at).toISOString() : null,
-        chance: chance ? (chance[c.id] ?? 0) : null, ...told(mine ?? NONE), people: mine?.people ?? 0, everyone: everyone.get(c.id) ?? { ...NONE }, worldCup: c.worldCup,
+        chance: chance ? (chance[c.id] ?? 0) : null, ...told(mine ?? NONE), people: mine?.people ?? 0, everyone: everyone.get(c.id) ?? { ...NONE }, worldCup: c.worldCup, orderable: takes && takes.has(c.id),
       };
     })
     .sort((a, b) => b.plays - a.plays || b.everyone.plays - a.everyone.plays || a.name.localeCompare(b.name));
@@ -166,17 +173,21 @@ export const countries = {
 
   async view(code: string, days: number): Promise<CountryView> {
     const market = await marketOf(code);
-    const [whole, levels, orders, own, kickOff] = await Promise.all([
-      wholeOf(days), levelCounts(), code === OTHER_MARKET ? [] : countryOrders.list(code), harnessRepo.homeCategories(code), STEERED['zone-match']!.categories(),
+    const [whole, levels, orders, own, kickOff, local] = await Promise.all([
+      wholeOf(days), levelCounts(), code === OTHER_MARKET ? [] : countryOrders.list(code), harnessRepo.homeCategories(code),
+      STEERED['zone-match']!.categories().catch((err: unknown) => { logger.warn({ err, code }, 'The categories of Kick Off could not be read'); return null; }),
+      // The rest of the page stands without it.
+      code === OTHER_MARKET ? null : countryLocal.of(market).catch((err: unknown) => { logger.warn({ err, code }, 'What is about a country could not be read'); return null; }),
     ]);
-    const live = new Set(kickOff.map((c) => c.id));
+    const live = kickOff && new Set(kickOff.map((c) => c.id));
     const people = whole.people.filter((r) => r.game === '');
     const mine = people.find((r) => r.market === code)?.people ?? 0;
     return {
       at: new Date().toISOString(), code, name: market.name, days, counted: whole.counted, people: mine, share: part(mine, people.reduce((n, r) => n + r.people, 0)),
       games: gamesOf(whole, code, games(), (key) => levels.find((l) => l.market === code && l.mix === STEERED[key]?.mix)?.n ?? 0),
       orders: orders.map(({ market: _market, ...order }) => order),
-      own: own.map((c) => ({ ...c, inKickOff: live.has(c.id) })),
+      own: own.map((c) => ({ ...c, inKickOff: live && live.has(c.id) })),
+      local,
     };
   },
 
@@ -187,9 +198,12 @@ export const countries = {
     const [whole, plays, levels] = await Promise.all([wholeOf(days), playsOf(game.key, days), steered ? marketMixRepo.list(steered.mix) : []]);
     const categories = steered ? await steered.categories() : await packsOf(game.key, plays);
     const kickOff = game.key === 'zone-match';
+    // Every game with categories to steer is one that orders are written for: Kick Off its own, the others share the bank.
+    const takes = steered && code !== OTHER_MARKET
+      ? await countryOrders.takes(code).then((t) => t[kickOff ? 'kick-off' : 'quiz'], (err: unknown) => { logger.warn({ err, code }, 'Where orders can go could not be read'); return null; }) : null;
     return {
       at: new Date().toISOString(), code, key: game.key, name: game.name, days, counted: whole.counted, steer: steered ? 'category' : null, offered: kickOff ? ZONE_DRAFT_POOL : null,
-      rows: rowsOf(code, categories, plays, levels, kickOff ? chancesFor(categories, weightsFor(levels, 'category', [code])) : null),
+      rows: rowsOf(code, categories, plays, levels, kickOff ? chancesFor(categories, weightsFor(levels, 'category', [code])) : null, takes),
     };
   },
 
@@ -203,5 +217,5 @@ export const countries = {
   },
 
   /** For tests: the next read counts again. */
-  clearCache(): void { wholeCache.clear(); playsCache.clear(); },
+  clearCache(): void { wholeCache.clear(); playsCache.clear(); countryLocal.clearCache(); countryOrders.clearCache(); },
 };

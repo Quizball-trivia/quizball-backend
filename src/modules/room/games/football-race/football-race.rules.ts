@@ -179,9 +179,9 @@ const evenness = (leads: number[]) => Math.min(...leads) / Math.max(1, ...leads)
  * A balanced group of `seats` nations in one tournament: drawn from a window of similar nations (by matches played),
  * kept only if every racer leads enough stats, of enough kinds, and none leads far more than another. The bar relaxes
  * a little at a time when nothing passes, never as far as a racer that leads nothing. Null when no playable group
- * exists.
+ * exists. `wanted`: other groups are passed over.
  */
-export function dealRace(data: RaceTournamentData, seats: number, seed: number): Deal | null {
+export function dealRace(data: RaceTournamentData, seats: number, seed: number, wanted?: (racers: readonly string[]) => boolean): Deal | null {
   const random = rng(seed);
   const metricOf = new Map(data.metrics.map((m) => [m.id, m]));
   const byTier = [...data.nations].sort((a, b) => a.tier - b.tier).map((n) => n.id);
@@ -194,6 +194,7 @@ export function dealRace(data: RaceTournamentData, seats: number, seed: number):
     const balance = Math.max(0, FAIR.balance - step * 0.15);
     const start = Math.floor(random() * (byTier.length - window + 1));
     const racers = sample(byTier.slice(start, start + window), seats, random);
+    if (wanted && !wanted(racers)) continue;
     const statIds = data.stats.filter((s) => compare(s, metricOf.get(s.metric)!, racers)).map((s) => s.id);
     const per = leadsOf(data, racers, statIds);
     const leads = per.map((p) => p.count);

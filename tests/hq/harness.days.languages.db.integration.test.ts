@@ -117,13 +117,51 @@ describe.skipIf(!url)('languages of the daily games, from the database', { timeo
     expect((await lang.daysWithGaps(db.sql as never, DAY)).map((d) => d.contentVersion)).toEqual(before.map((d) => d.contentVersion));
   });
 
-  it('says what cannot be filled: a changed English text, a translation that failed three times', async () => {
+  it('says what cannot be filled: a changed English text, a translation ordered three times', async () => {
     const ids = await store();
     await db.sql`UPDATE ultimo_days SET categories = jsonb_set(categories, '{0,title,en}', '"Rewritten by a person"')`;
     for (let i = 0; i < 3; i++) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, day_round_id, status, input) VALUES ('round_localize', 'localizer', ${ids[1]!.id}, 'failed', '{"stored": true}')`;
     const states = await lang.fillStates(db.sql as never, (await lang.daysWithGaps(db.sql as never, DAY)).filter((d) => d.game === 'ultimo'));
-    expect(states[0]!.problems).toEqual(['part 1 has no round with the same English', 'part 2 (round 2): its translation failed 3 times']);
+    expect(states[0]!.problems).toEqual(['part 1 has no round with the same English', 'part 2 (round 2): ordered 3 times and still not whole']);
     expect(states[0]!.toOrder).toHaveLength(3);
+  });
+
+  it('a translation that comes back without a language counts as a try: after three nobody pays for a fourth', async () => {
+    const ids = await store();
+    const states = async () => (await lang.fillStates(db.sql as never, (await lang.daysWithGaps(db.sql as never, DAY)).filter((d) => d.game === 'ultimo')))[0]!;
+    for (let i = 0; i < 3; i++) {
+      expect((await states()).toOrder.map((r) => r.id)).toContain(ids[0]!.id);
+      await lang.orderFills(db.sql as never, [await states()]);
+      await db.sql`UPDATE harness.jobs SET status = 'done' WHERE status = 'queued'`;
+      // Checked and done, but Arabic is missing.
+      await answered(ids[0]!.id, JSON.parse(JSON.stringify(ids[0]!.whole), (k, v) => (k === 'ar' ? undefined : v)));
+    }
+    const last = await states();
+    expect(last.toOrder).toEqual([]);
+    expect(last.problems).toContain('part 1 (round 1): ordered 3 times and still not whole');
+    // A whole answer is still taken.
+    await answered(ids[0]!.id, ids[0]!.whole);
+    expect((await states()).problems.filter((p) => p.startsWith('part 1 '))).toEqual([]);
+  });
+
+  it('a day that becomes tomorrow while the command runs is neither written nor put back', async () => {
+    const ids = await store();
+    for (const { id, whole } of ids) await answered(id, whole);
+    const all = await lang.fillStates(db.sql as never, await lang.daysWithGaps(db.sql as never, DAY));
+    const put = (s: (typeof all)[number]) => db.sql.begin((tx) => lang.putDay(tx as never, { ...s.day, parts: s.parts! }, s.day.contentVersion)) as Promise<number>;
+    const midnight = Date.parse(`${DAY}T00:00:00+04:00`) - 86_400_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(midnight - 60_000);
+      expect(lang.firstOpenDay()).toBe(DAY);
+      const version = await put(all[0]!);
+      vi.setSystemTime(midnight + 1_000);
+      for (const s of all.slice(1)) await expect(put(s)).rejects.toThrow(/players may be in it/);
+      await expect(db.sql.begin((tx) => lang.putDay(tx as never, all[0]!.day, version))).rejects.toThrow(/players may be in it/);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await lang.daysWithGaps(db.sql as never, DAY)).map((d) => d.game)).toEqual(['ultimo', 'minuto']);
   });
 
   it('a waiting round without a language is sent back, never stored; after three tries a person is told', async () => {

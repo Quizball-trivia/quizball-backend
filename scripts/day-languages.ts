@@ -13,12 +13,10 @@
 import 'dotenv/config';
 import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
 import postgres from 'postgres';
-import { daysWithGaps, fillStates, LANGUAGE_GAMES, orderFills, putDay, type StoredDay } from '../src/modules/harness/harness.days.languages.js';
+import { daysWithGaps, fillStates, firstOpenDay, LANGUAGE_GAMES, orderFills, putDay, type StoredDay } from '../src/modules/harness/harness.days.languages.js';
 import { resolvePistasSeedTarget as resolveSeedTarget, SEED_TARGETS, type PistasSeedTarget as SeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 interface Journal { target: string; at: string; days: Array<{ before: StoredDay; version: number }> }
-
-const georgia = (addDays: number) => new Date(Date.now() + 4 * 3_600_000 + addDays * 86_400_000).toISOString().slice(0, 10);
 
 function argsOf(argv: string[]) {
   const args = { write: false, target: undefined as SeedTarget | undefined, journal: '', undo: '', days: 20 };
@@ -47,7 +45,7 @@ function saveJournal(path: string, journal: Journal): void {
 async function main(): Promise<void> {
   const args = argsOf(process.argv.slice(2));
   const target = resolveSeedTarget(process.env.DATABASE_URL, args.target);
-  const from = georgia(2);
+  const from = firstOpenDay();
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
   console.log(`[days] database: ${target.label}; days from ${from} on`);
   try {
@@ -56,7 +54,7 @@ async function main(): Promise<void> {
       if (journal.target !== target.kind) throw new Error(`this journal is of ${journal.target}`);
       for (const { before, version } of journal.days) {
         if (!LANGUAGE_GAMES.includes(before.game)) throw new Error('not a journal of this script');
-        if (before.day < from) { console.log(`  ${before.game} ${before.day}  kept: players may be in it`); continue; }
+        if (before.day < firstOpenDay()) { console.log(`  ${before.game} ${before.day}  kept: players may be in it`); continue; }
         // A day the run never wrote, or that changed since, is left and named; the others are put back.
         const refused = args.write ? await sql.begin((tx) => putDay(tx as never, before, version)).then(() => '', (err: Error) => err.message) : '';
         console.log(`  ${before.game} ${before.day}  ${refused ? `kept: ${refused}` : `v${version} -> v${before.contentVersion} ${args.write ? 'put back' : 'would be put back'}`}`);
@@ -85,12 +83,14 @@ async function main(): Promise<void> {
         if (version) days.push({ before: s.day, version });
       }
       saveJournal(args.journal, { target: target.kind, at: new Date().toISOString(), days });
+      let written = 0;
       for (const d of days) {
         const s = ready.find((x) => x.day === d.before)!;
-        await sql.begin((tx) => putDay(tx as never, { ...s.day, parts: s.parts! }, s.day.contentVersion));
-        console.log(`  ${s.day.game} ${s.day.day}  written, v${s.day.contentVersion} -> v${d.version}`);
+        const refused = await sql.begin((tx) => putDay(tx as never, { ...s.day, parts: s.parts! }, s.day.contentVersion)).then(() => '', (err: Error) => err.message);
+        if (!refused) written += 1;
+        console.log(`  ${s.day.game} ${s.day.day}  ${refused ? `left: ${refused}` : `written, v${s.day.contentVersion} -> v${d.version}`}`);
       }
-      console.log(`[days] ${days.length} days written; undo: --undo ${args.journal}`);
+      console.log(`[days] ${written} of ${days.length} days written; undo: --undo ${args.journal}`);
     }
     const ordered = await orderFills(sql as never, states);
     if (ordered) console.log(`[days] ${ordered} rounds ordered; run this again when HQ has worked them off`);

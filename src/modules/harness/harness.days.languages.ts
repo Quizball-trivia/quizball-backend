@@ -70,6 +70,9 @@ export const LANGUAGE_GAMES = Object.keys(PLACES) as LanguageGame[];
 
 export interface StoredDay { game: LanguageGame; day: string; number: number; contentVersion: number; parts: Json[] }
 
+/** The first day a change may touch, by the clock of this moment: not today's or tomorrow's in Georgia, players are in them. */
+export const firstOpenDay = () => new Date(Date.now() + 4 * 3_600_000 + 2 * 86_400_000).toISOString().slice(0, 10);
+
 /** Stored days from `from` on, oldest first, that lack a language. */
 export async function daysWithGaps(db: Db, from: string): Promise<StoredDay[]> {
   const found: StoredDay[] = [];
@@ -142,12 +145,13 @@ export interface FillState { day: StoredDay; missing: DayLocale[]; waiting: numb
 export async function fillStates(db: Db, days: StoredDay[]): Promise<FillState[]> {
   const states: FillState[] = [];
   for (const day of days) {
-    const rounds = await db<Array<{ id: string; number: number; localized: Json; result: Json | null; live: number; failed: number }>>`
+    const rounds = await db<Array<{ id: string; number: number; localized: Json; result: Json | null; live: number; tries: number }>>`
       SELECT r.id, r.number, r.localized,
              (SELECT j.result->'localized' FROM harness.jobs j WHERE j.day_round_id = r.id AND j.kind = 'round_locale_check' AND j.status = 'done'
                  AND j.input->>'stored' = 'true' AND j.result ? 'localized' ORDER BY j.finished_at DESC LIMIT 1) AS result,
              (SELECT count(*)::int FROM harness.jobs j WHERE j.day_round_id = r.id AND j.input->>'stored' = 'true' AND j.status IN ('queued', 'running')) AS live,
-             (SELECT count(*)::int FROM harness.jobs j WHERE j.day_round_id = r.id AND j.input->>'stored' = 'true' AND j.status = 'failed') AS failed
+             -- Every order starts with one translating job, whatever came of it or of its check.
+             (SELECT count(*)::int FROM harness.jobs j WHERE j.day_round_id = r.id AND j.kind = 'round_localize' AND j.input->>'stored' = 'true') AS tries
         FROM harness.day_rounds r WHERE r.game = ${day.game} AND r.status = 'used' AND r.used_on = ${day.day}::date ORDER BY r.number`;
     const state: FillState = { day, missing: missingLanguages(day.parts), waiting: 0, toOrder: [], problems: [], parts: null };
     const parts = day.parts.map((part, i): Json | null => {
@@ -159,7 +163,7 @@ export async function fillStates(db: Db, days: StoredDay[]): Promise<FillState[]
       const done = round.result ? filled(day.game, part, round.result) : null;
       if (done) return done;
       if (round.live > 0) state.waiting++;
-      else if (round.failed >= FILL_TRIES) state.problems.push(`part ${i + 1} (round ${round.number}): its translation failed ${round.failed} times`);
+      else if (round.tries >= FILL_TRIES) state.problems.push(`part ${i + 1} (round ${round.number}): ordered ${round.tries} times and still not whole`);
       else state.toOrder.push({ id: round.id, fill });
       return null;
     });
@@ -184,12 +188,14 @@ export async function orderFills(db: Db, states: FillState[]): Promise<number> {
 
 /**
  * Puts a day in place of the stored one through the game's own seed (its checks; a day somebody has played is refused).
- * `was`: the version the caller read; a day changed since is refused. Returns the new version.
+ * `was`: the version the caller read; a day changed since is refused, and one that has become tomorrow's while the
+ * caller was at work. Returns the new version.
  */
 export async function putDay(tx: Db, day: StoredDay, was: number): Promise<number> {
   const { table, column } = PLACES[day.game];
   const [now] = await tx<Array<{ version: string }>>`SELECT content_version::text AS version FROM ${tx(`public.${table}`)} WHERE day = ${day.day}::date FOR UPDATE`;
   if (!now || Number(now.version) !== was) throw new Error(`${day.game} ${day.day}: the stored day changed meanwhile`);
+  if (day.day < firstOpenDay()) throw new Error(`${day.game} ${day.day}: players may be in it`);
   const raw = { day: day.day, number: day.number, [column]: day.parts };
   // The same day in more languages: a list or goal the duels took up since is not this change's business.
   const opts = { dryRun: false, allowCorrection: false, allowPoolOverlap: true };

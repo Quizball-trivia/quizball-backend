@@ -131,7 +131,7 @@ export const MAKERS: readonly MakerDef[] = [
   },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
-  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin and Played for Both, once our records prove them.', steps: [] },
+  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin, Played for Both and Pass Chain, once our records prove them.', steps: [] },
   {
     key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', onlyAnswers: true, what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
     switches: ['answer_tester.on'],
@@ -182,7 +182,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'weekend-league': BANK,
   'partner-games': { store: 'bank', routes: [{ maker: 'share', reads: ['own'], when: 'types.partner' }, { maker: 'hand', reads: ['own'] }] },
   // It takes drafts that wait and opens web pages for every claim in them.
-  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] }),
+  'daily-challenges': keptUp(tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] })),
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
   'sky-shot': tested(day('longshot', 'pages', 'memory')),
   pistas: tested(day('days', 'pages')),

@@ -537,6 +537,25 @@ describe('sky shot judge', () => {
       }
     });
 
+    it('a player of the other pool still gets what memory brings after the search failed', async () => {
+      await beside({ recall: () => after(120, { ...found, source: null }), search: () => after(50, null) }, async ({ deps }) => {
+        const first = judge(prompt(0, true), matcher, 'brenmoor afc', FULL, deps);
+        await after(20, null);
+        expect(await judge(prompt(0, true), matcher, 'brenmoor afc', { ...FULL, pool: 'practice' }, deps)).toMatchObject({ fits: true });
+        expect(await first).toMatchObject({ fits: true });
+      });
+    });
+
+    it('not while the names of footballers load: a typo refused for now must not be stored', async () => {
+      const search = vi.fn(async () => found);
+      const people = { ...prompt(0, true), kind: 'footballer' as const };
+      installFootballerNames(FOOTBALLER_NAMES_LOADING);
+      try {
+        await beside({ recall: says('no', ''), search }, async ({ deps }) => { await judge(people, matcher, 'brenmoor', FULL, deps); });
+        expect(search).not.toHaveBeenCalled();
+      } finally { installFootballerNames(null); }
+    });
+
     it('never for a finite list, a short wait, or when its past cannot be read', async () => {
       const search = vi.fn(async () => found);
       await beside({ recall: says('no'), search }, async ({ deps }) => {

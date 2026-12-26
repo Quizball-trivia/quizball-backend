@@ -51,7 +51,7 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
   it('reads which seasons he played in: a division that ends in a number is no appearance', () => {
     expect(seasonsPlayed(['Lumen FC (loan) | 2016–17 | Ligue 1 | League 3 | Total 3', '2016 | Lumen | League 9', 'Lumen | 1999–2000 | First League | Total 1'])
       .map(({ names, from, to }) => [names[0], from, to])).toEqual([['lumen', 2016, 2017], ['lumen', 2016, 2016], ['lumen', 1999, 2000]]);
-    expect(seasonsPlayed(['Lumen | 2016–17 | Ligue 1', 'Lumen | 2016–17', 'Lumen | League 9', 'Lumen | 2016–17 | First League'])).toEqual([]);
+    expect(seasonsPlayed(['Lumen | 2016–17 | Ligue 1', 'Lumen | 2016 | Vesper League 1', 'Lumen | 2016 | Liga 1', 'Lumen | 2016–17', 'Lumen | League 9', 'Lumen | 2016–17 | First League'])).toEqual([]);
     expect(seasonsPlayed(undefined)).toEqual([]);
   });
 
@@ -67,6 +67,7 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
       ['on its books without a game', ['Lumen | 2010–11 | First League'], ['Lumen | 2010–11 | First League | League 9'], false],
       ['the same division, other clubs', ['Lumen | 2010–11 | First League | League 3'], ['Vesper | 2010–11 | First League | League 9'], false],
       ['the division written before the club', ['2010–11 | First League | Lumen | League 3'], ['2010–11 | First League | Vesper | League 9'], false],
+      ['clubs that share a name', ['Tarn (Northland) | 2010–11 | First League | League 3'], ['Tarn (Southland) | 2010–11 | First League | League 9'], false],
       ['a second team', ['Lumen II | 2010–11 | Third League | League 3'], ['Lumen II | 2010–11 | Third League | League 9'], false],
       ['no table', [], ['Lumen | 2010–11 | First League | League 9'], false],
     ])('teammate: %s', (_case, own, his, proven) => {
@@ -108,9 +109,10 @@ describe('Tic Tac Toe check: the stored page beside the career sheet', () => {
     });
 
     it('a title needs the honours beside the seasons, a count of leagues their names in the table', () => {
-      expect(proves(cup, man({ seasons, honours: 'Lumen Cup' }))).toBe(true);
-      expect(proves(cup, man({ honours: 'Lumen Cup' }))).toBe(false);
-      expect(proves(cup, man({ seasons, honours: 'Quill Shield' }))).toBe(false);
+      expect(proves(cup, man({ seasons, honours: 'Lumen Cup: 2010–11; runner-up: 2011–12' }))).toBe(true);
+      expect(proves(cup, man({ honours: 'Lumen Cup: 2010–11' }))).toBe(false);
+      for (const other of ['Quill Shield: 2010', 'Lumen Cup', 'Lumen Cup runner-up: 2010–11', 'Lumen Cup Player of the Month: May 2010', 'Quill Shield: 2010\nLumen Cup runner-up: 2011']) expect(proves(cup, man({ seasons, honours: other }))).toBe(false);
+      expect(proves(clue('trophy_award', 'Bundesliga winner'), man({ seasons, honours: '2. Bundesliga: 2010–11' }))).toBe(false);
       expect(proves(cup, man(null))).toBe(false);
       // Under the name it had then.
       expect(proves(clue('trophy_award', 'UEFA Champions League winner'), man({ seasons, honours: 'European Cup: 1988–89' }))).toBe(true);

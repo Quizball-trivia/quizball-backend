@@ -69,7 +69,7 @@ const WRITTEN: Omit<WishOffer, 'order' | 'says'> = { kind: 'questions', unit: ['
 /** Everybody plays the same day, so a country never takes all of them at once. */
 const DAY_AMOUNTS = [1, 3, 5] as const;
 
-const leftCache = ttlCache<'left', Map<string, Map<string, number>>>(10 * 60_000);
+const leftCache = ttlCache<'left', Map<string, Map<string, number>>>(60_000);
 /** How many Top 10 lists and Tic Tac Toe boards are left for each country. */
 async function left(): Promise<Map<string, Map<string, number>>> {
   const used = standingOf(await usedLists(sql));

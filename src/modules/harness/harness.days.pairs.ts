@@ -5,7 +5,7 @@ import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { clubPages, mentions, type Spell } from './harness.days.careers.js';
 import { clubNames, countryOf } from './harness.days.places.js';
-import type { Leans, Place, Unfit } from './harness.wishes.days.js';
+import { NO_PLACE, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
@@ -105,6 +105,9 @@ export function pairOptions(clubs: readonly PairClub[], fame: ReadonlyMap<string
   return out.sort((x, y) => y.ease - x.ease || (x.key < y.key ? -1 : 1));
 }
 
+/** Pure: whether a club is one of that country's. */
+export const isFrom = (c: Pick<PairClub, 'refs'>, place: Place | undefined): boolean => c.refs.some((r) => place?.clubs.includes(countryOf(r) ?? '') ?? false);
+
 /**
  * Pure: the ten pairs of one day, easiest first, or null when the pairs left do not make a day. `shown`: the pairs of
  * the stored days (and of the days made in this round); `rooms`: the pairs friend and online rooms use; `kept`: pairs the
@@ -127,7 +130,7 @@ export function pickPairs(day: string, options: readonly PairOption[], shown: re
     }
     for (const star of s.stars.slice(0, 2)) nearest(starSeen, star, gap);
   }
-  const home = (c: PairClub) => c.refs.some((r) => lean?.clubs.includes(countryOf(r) ?? '') ?? false);
+  const home = (c: PairClub) => isFrom(c, lean);
   const free = options.filter((o) => !rooms.has(o.key) && (lastShown.get(o.key) ?? Infinity) >= PAIR_REST_DAYS);
   if (free.length < PACK_PAIRS - kept.length) return null;
   const band = new Map(free.map((o, i) => [o.key, (i * PACK_PAIRS) / free.length - 0.5]));
@@ -230,7 +233,7 @@ export function swapClash(shown: readonly ShownPair[]): Unfit {
       for (const near of after) {
         const gap = Math.abs(daysApart(near.day, s.day));
         if (gap === 0) continue;
-        if (gap < PAIR_REST_DAYS && clubPairKey(near.a, near.b) === clubPairKey(s.a, s.b)) bad += 1_000;
+        if (gap < PAIR_REST_DAYS && clubPairKey(near.a, near.b) === clubPairKey(s.a, s.b)) bad += NO_PLACE;
         if (gap < CLUB_REST_DAYS) bad += 6 * [s.a, s.b].filter((c) => c === near.a || c === near.b).length;
         if (gap < STAR_REST_DAYS) bad += 5 * s.stars.filter((p) => near.stars.includes(p)).length;
       }
@@ -239,7 +242,7 @@ export function swapClash(shown: readonly ShownPair[]): Unfit {
   };
 }
 
-export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack }
+export interface PairsRow { day: string; number: number; contentVersion: number; content: SharedPlayerPack; plain?: true }
 
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
 export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<PairsRow[]> {
@@ -305,7 +308,8 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], _today: 
   const typed = new Map((await tx<Array<{ pid: string; fame: number }>>`
     SELECT pid, fame FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${tx.array([...new Set([...both.values()].flat())])}::text[])`).map((r) => [r.pid, r.fame]));
   const counts = new Map([...both].map(([key, pids]) => [key, new Map(pids.filter((p) => typed.has(p)).map((p) => [p, typed.get(p)!]))]));
-  return chosen.map((c) => pairsDay(c.day, release, c.picked, counts));
+  const about = (c: { day: string; picked: PairOption[] }) => !leans.has(c.day) || c.picked.some((o) => isFrom(o.a, leans.get(c.day)) || isFrom(o.b, leans.get(c.day)));
+  return chosen.map((c) => ({ ...pairsDay(c.day, release, c.picked, counts), ...(!about(c) && { plain: true as const }) }));
 }
 
 /** The names players see at the end. The rest of the list only judges what is typed, and the judge should not doubt a pair for it. */

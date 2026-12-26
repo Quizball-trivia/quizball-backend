@@ -38,6 +38,9 @@ describe('Days the team asked for', () => {
     expect(bestDay(late, days(3, 16), (_, to) => (to < days(5, 1)[0]! ? 30 : 0))).toBe(days(5, 1)[0]);
     expect(bestDay(late, days(3, 16), (_, to) => (to < days(18, 1)[0]! ? 30 : 0))).toBe(days(3, 1)[0]);
     expect(bestDay(late, [])).toBeUndefined();
+    // Never where a rule of the game is broken.
+    expect(bestDay(late, days(3, 2), (_, to) => (to === days(3, 1)[0] ? 1_000 : 0))).toBe(days(4, 1)[0]);
+    expect(bestDay(late, days(3, 2), () => 2_000)).toBeUndefined();
   });
 
   it('sees whom two days would stand beside after they changed places', () => {

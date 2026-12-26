@@ -244,6 +244,7 @@ const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has
 async function takeOut(id: string, change: Change, to: FindState, by: string, note: string): Promise<boolean> {
   const out = await sql.begin(async (t) => {
     const tx = t as unknown as Db;
+    await addsLock(tx);
     const moved = await tx`UPDATE harness.answer_finds SET state = ${to}, state_by = ${by}, state_at = now(), note = ${note} WHERE id = ${id} AND state = 'added'`;
     if (moved.count === 0 || (await answerAdds.write(tx, change, 'remove')) === null) throw new NotOut();
     return true;
@@ -252,6 +253,8 @@ async function takeOut(id: string, change: Change, to: FindState, by: string, no
   return out;
 }
 class NotOut extends Error {}
+/** One at a time on every server, and never while two days change places (harness.wishes.days.ts). */
+const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`; };
 
 /**
  * Writes a right answer into its game and tries it there. The answer and our record of it are one transaction, so
@@ -265,9 +268,8 @@ async function put(find: Findable, means: string | null, by: string, model: stri
     if (!plan) return { added: false, note: nowhere(find.game) };
     change = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
+      await addsLock(tx);
       if (perDay !== undefined) {
-        // Another server may be adding too.
-        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
         // Somebody may have switched it off since this round began.
         const [adding] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'answer_tester.add'`;
         if (!adding?.on) return 'Adding was switched off before its turn came.';

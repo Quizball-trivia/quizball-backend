@@ -125,6 +125,22 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(await db.sql.begin((tx) => answerAdds.write(tx as never, { ...change, at: 'sp-nowhere' }, 'remove'))).toBeNull();
   });
 
+  it('leaves the made day of a cancelled wish alone, and moves what the Answer Tester keeps of a Tic Tac Toe day', async () => {
+    for (let i = 0; i < 8; i += 1) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(i)}, ${10 + i}, ${i + 1}, ${db.sql.json({ boardId: randomUUID(), checksum: `sum-${i}` })})`;
+    const wish = async (state: string, on: string) => {
+      const [w] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by, state) VALUES ('grid-daily', 'tr', 1, 'Ann', ${state}) RETURNING id`;
+      await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('grid-daily', ${on}, ${w.id})`;
+    };
+    await wish('cancelled', day(3));
+    await wish('open', day(7));
+    await db.sql`INSERT INTO harness.answer_hunts (game, step, questions) VALUES ('daily-tic-tac-toe', 'done', ${db.sql.json([{ id: `${day(7)}:0`, day: day(7), title: 'Square', kind: 'many' }])})`;
+    await db.sql`INSERT INTO harness.answer_finds (game, question_id, question, day, answer, cause, verdict, state) VALUES ('daily-tic-tac-toe', ${`${day(7)}:0`}, 'Square', ${day(7)}, 'Zorquib', 'missing', 'wrong', 'closed')`;
+    await db.sql.begin((tx) => bringForward(tx as never, 'grid-daily', 'grid_daily_days', TODAY, [day(7)]));
+    expect(await db.sql`SELECT day::text AS day, board->>'checksum' AS sum FROM grid_daily_days WHERE day >= ${day(3)} ORDER BY day`).toEqual([[3, 3], [4, 4], [5, 7], [6, 6], [7, 5]].map(([d, sum]) => ({ day: day(d!), sum: `sum-${sum}` })));
+    expect(await db.sql`SELECT day::text AS day FROM harness.day_wish_days ORDER BY 1`).toEqual([{ day: day(3) }, { day: day(5) }]);
+    expect(await db.sql`SELECT f.question_id AS id, f.day::text AS day, h.questions->0->>'id' AS asked FROM harness.answer_finds f, harness.answer_hunts h`).toEqual([{ id: `${day(5)}:0`, day: day(5), asked: `${day(5)}:0` }]);
+  });
+
   it('gives the days of a cancelled wish back, but leaves what is made', async () => {
     for (const i of [13, 14, 15]) await wait(`home-${i}`, 'league:tr1', i);
     const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('tenable', 'tr', 3, 'Ann') RETURNING id`;

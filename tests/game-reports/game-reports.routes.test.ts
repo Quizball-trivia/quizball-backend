@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { Express, NextFunction, Request, Response } from 'express';
+import type { Server } from 'node:http';
+import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const userId = '6f0c2a52-93a5-4c7e-8f0e-1d2b3c4d5e6f';
@@ -17,9 +18,12 @@ const { playerReports } = await import('../../src/modules/harness/harness.player
 
 const body = { game: 'pistas', place: 'daily', context: '2027-03-02', round: 0, kind: 'question_wrong', locale: 'ar' };
 
+// One server on 127.0.0.1 only: on every address, another test run on the same port could answer in its place.
+let app: Server;
+beforeAll(async () => { app = createApp().listen(0, '127.0.0.1'); await new Promise((done) => { app.once('listening', done); }); });
+afterAll(async () => { await new Promise((done) => { app.close(done); }); });
+
 describe('sending a report', () => {
-  let app: Express;
-  beforeAll(() => { app = createApp(); });
   afterEach(() => { vi.restoreAllMocks(); });
   const send = (b: object, signedIn = true) => { const r = request(app).post('/api/v1/reports').set('x-quizball-platform', 'web'); return (signedIn ? r.set('Authorization', 'Bearer t') : r).send(b); };
 
@@ -40,10 +44,8 @@ describe('sending a report', () => {
 });
 
 describe('the answers the check fetches', () => {
-  let app: Express;
   const before = config.HQ_MACHINE_TOKENS_SHA256;
   const hash = (token: string) => createHash('sha256').update(token).digest('hex');
-  beforeAll(() => { app = createApp(); });
   beforeEach(() => {
     (config as { HQ_MACHINE_TOKENS_SHA256?: string }).HQ_MACHINE_TOKENS_SHA256 = `facts=${hash('facts-token')},desk=${hash('desk-token')}`;
     vi.spyOn(playerReports, 'answers').mockResolvedValue({ answers: [] });

@@ -64,8 +64,7 @@ const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_
  * Countdown and Career Path play the published questions themselves, under the rules the daily challenges use: public
  * only (never the Weekend League's private ones), rated content, and no market-only or featured category.
  */
-function poolOf(game: RoomGameId, source: 'pool' | 'questions' = 'pool', showDrafts = false) {
-  if (source === 'questions') return mcqPool(game, showDrafts);
+function poolOf(game: RoomGameId) {
   const type = QUESTION_ROOM_GAMES[game];
   if (type) {
     return sql`(
@@ -114,23 +113,74 @@ export function rankedBankSql(showDrafts: boolean) {
   };
 }
 
+/** Questions looked at beyond the wanted ones, per difficulty: replaces those with a picture or held by a show or the league. */
+const BANK_SPARE = 40;
+
 /**
  * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
  * the payload: those rankedBankSql allows, and none of the dailies', campaign, market-only and featured categories.
+ * Unseen first, as pickPool. Reading every question's payload and wording takes 10 s and more, so the draw is by id and
+ * only the drawn ones are read and checked; a difficulty that comes up short is then drawn from all of its questions.
  */
-function mcqPool(game: RoomGameId, showDrafts: boolean) {
-  const bank = rankedBankSql(showDrafts);
-  return sql`(
-    WITH ${bank.held}
-    SELECT ${game}::text AS game, q.id::text AS item_id, q.difficulty::text AS difficulty,
-      qp.payload || jsonb_build_object('prompt', q.prompt) AS payload, true AS enabled, '{}'::text[] AS tags
-    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-    JOIN categories c ON c.id = q.category_id
-    WHERE ${bank.allowed}
-      AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
-      AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
-  )`;
+async function pickBank(game: RoomGameId, userIds: string[], wanted: Record<string, number>): Promise<RoomPoolItem[]> {
+  const packs = showPacksSql(await hasShowDrafts());
+  const draw = (part: Record<string, number>, spare: number | null) => sql<RoomPoolItem[]>`
+    WITH ${recentItemsSql(game, userIds)}, wanted AS (
+      SELECT * FROM unnest(${Object.keys(part)}::text[], ${Object.values(part)}::int[]) AS w(difficulty, n)
+    ), ranked AS (
+      SELECT q.id, q.difficulty::text AS difficulty, rc.seen_at,
+             row_number() OVER (PARTITION BY q.difficulty ORDER BY rc.seen_at NULLS FIRST, random()) AS rn
+      FROM questions q JOIN categories c ON c.id = q.category_id LEFT JOIN recent rc ON rc.item_id = q.id::text
+      -- (A prompt not kept as an object could not be compared with the held ones.)
+      WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+        AND q.difficulty::text IN (SELECT difficulty FROM wanted) AND jsonb_typeof(q.prompt) = 'object'
+        AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')
+        AND c.is_active AND NOT c.market_only AND NOT c.campaign_only AND c.slug NOT LIKE 'daily-challenges%'
+        AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
+    ), drawn AS MATERIALIZED (
+      SELECT r.*, w.n, q.prompt, qp.payload, ARRAY(SELECT md5(k) FROM unnest(zone_prompt_keys(q.prompt)) AS k) AS keys
+      FROM ranked r JOIN wanted w ON w.difficulty = r.difficulty AND (${spare}::int IS NULL OR r.rn <= w.n + ${spare}::int)
+      JOIN questions q ON q.id = r.id JOIN question_payloads qp ON qp.question_id = r.id
+      WHERE NOT (qp.payload ? 'image')
+    ), packs AS MATERIALIZED (${packs}),
+    held_ids AS MATERIALIZED (
+      SELECT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
+      UNION SELECT held.value #>> '{}' FROM packs, jsonb_path_query(packs.doc, '$.**.source_id') AS held(value)
+    ), held_keys AS MATERIALIZED (
+      SELECT k FROM packs, unnest(wl_prompt_keys(packs.doc)) AS k
+      -- The index wl_questions_prompt_keys_idx is on this very expression.
+      UNION SELECT k FROM wl_questions w, unnest(wl_prompt_keys(w.payload)) AS k
+      WHERE wl_prompt_keys(w.payload) && (SELECT array_agg(DISTINCT x.k) FROM drawn d, unnest(d.keys) AS x(k))
+    ), fit AS (
+      SELECT d.*, row_number() OVER (PARTITION BY d.difficulty ORDER BY d.rn) AS place FROM drawn d
+      WHERE NOT EXISTS (SELECT 1 FROM wl_questions w WHERE w.source_question_id = d.id)
+        AND NOT EXISTS (SELECT 1 FROM held_ids h WHERE h.id = d.id::text)
+        AND NOT EXISTS (SELECT 1 FROM unnest(d.keys) AS x(k) JOIN held_keys h ON h.k = x.k)
+    )
+    SELECT f.id::text AS item_id, f.difficulty, f.seen_at, f.payload || jsonb_build_object('prompt', f.prompt) AS payload
+    FROM fit f WHERE f.place <= f.n ORDER BY f.difficulty, f.place`;
+  const rows = await draw(wanted, BANK_SPARE);
+  const short = Object.entries(wanted).filter(([difficulty, n]) => rows.filter((r) => r.difficulty === difficulty).length < n);
+  if (short.length === 0) return rows;
+  const again = await draw(Object.fromEntries(short), null);
+  return [...rows.filter((r) => !short.some(([difficulty]) => difficulty === r.difficulty)), ...again];
 }
+
+/** CTEs `recent_matches, recent`: when these players last met each item, over each player's own last 40 matches of the game. */
+const recentItemsSql = (game: RoomGameId, userIds: string[]) => sql`recent_matches AS (
+        -- Per player (a group playing together shares them; a seat-row LIMIT would cover only 40 / group-size matches).
+        SELECT DISTINCT r.match_id FROM unnest(${userIds}::uuid[]) AS u(user_id)
+        CROSS JOIN LATERAL (
+          SELECT s.match_id FROM room_seats s JOIN room_matches m ON m.id = s.match_id
+          WHERE s.user_id = u.user_id AND m.game = ${game}
+          ORDER BY m.created_at DESC LIMIT 40
+        ) r
+      ), recent AS (
+        SELECT i.item_id, max(m.created_at) AS seen_at
+        FROM room_match_content c JOIN room_matches m ON m.id = c.match_id CROSS JOIN LATERAL unnest(c.item_ids) AS i(item_id)
+        WHERE c.match_id IN (SELECT match_id FROM recent_matches)
+        GROUP BY i.item_id
+      )`;
 
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
@@ -145,25 +195,12 @@ export const roomRepo = {
    * they are for friends only, never for a match that counts.
    */
   async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false): Promise<RoomPoolItem[]> {
+    if (source === 'questions') return pickBank(game, userIds, wanted);
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
-    const pool = poolOf(game, source, source === 'questions' && (await hasShowDrafts())); // (The history below is the room's own, whatever the pool.)
+    const pool = poolOf(game);
     return sql<RoomPoolItem[]>`
-      WITH recent_matches AS (
-        -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only
-        -- 40 / group-size matches).
-        SELECT DISTINCT r.match_id FROM unnest(${userIds}::uuid[]) AS u(user_id)
-        CROSS JOIN LATERAL (
-          SELECT s.match_id FROM room_seats s JOIN room_matches m ON m.id = s.match_id
-          WHERE s.user_id = u.user_id AND m.game = ${game}
-          ORDER BY m.created_at DESC LIMIT 40
-        ) r
-      ), recent AS (
-        SELECT i.item_id, max(m.created_at) AS seen_at
-        FROM room_match_content c JOIN room_matches m ON m.id = c.match_id CROSS JOIN LATERAL unnest(c.item_ids) AS i(item_id)
-        WHERE c.match_id IN (SELECT match_id FROM recent_matches)
-        GROUP BY i.item_id
-      ), wanted AS (
+      WITH ${recentItemsSql(game, userIds)}, wanted AS (
         SELECT * FROM unnest(${difficulties}::text[], ${counts}::int[]) AS w(difficulty, n)
       ), ranked AS (
         -- Ids only: the payloads (about 1 KB each) are fetched for the picked rows, not sorted with the whole pool.

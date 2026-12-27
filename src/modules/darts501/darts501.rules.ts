@@ -68,7 +68,7 @@ export interface Board {
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 6;
+export const DARTS_JUDGE_REVISION = 7;
 
 /** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
 const heldRecord = (board: Board, eid: string): string => {
@@ -123,9 +123,18 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
     const value = board.entries.get(inside) ?? null;
     return { free: false, eid: inside, value, ...scoreDart(remaining, value, pro) };
   }
-  // No open holder in the category is always a miss that uses the dart, even when one was thrown before: a free repeat
-  // here would say whether another holder is in the category.
-  return { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
+  return saidBefore(board, used, text) ?? { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
+}
+
+/**
+ * A name as typed (never a typo) that would miss, when one of the men it names was thrown already and nobody else in the
+ * category has it: the player says the same man again and keeps the dart.
+ */
+function saidBefore(board: Board, used: ReadonlySet<string>, text: string): Read | null {
+  if (isTypoReading(board.directory, text)) return null;
+  const holders = sharedReadings(board.directory, text).map((other) => heldRecord(board, other));
+  const eid = holders.find((other) => used.has(other));
+  return eid === undefined || holders.some((other) => board.entries.has(other) && !used.has(other)) ? null : { free: true, verdict: 'repeat', eid };
 }
 
 /**
@@ -416,6 +425,7 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   if (!byPick && !board.entries.has(eid)) {
     const there = boardNamesake(board.directory, text, eid, (e) => board.entries.has(e)) ?? homographInCategory(board, used, text);
     if (there && !used.has(there)) eid = there;
+    else { const said = saidBefore(board, used, text); if (said) return said; }
   }
   const value = board.entries.get(eid) ?? null;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };

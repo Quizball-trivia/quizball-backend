@@ -135,8 +135,10 @@ describe('readDart: who first, then the category', () => {
     expect(readDart({ directory: named, coverage: new Set(['small']), entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', null)).toEqual({ free: true, verdict: 'uncovered', eid: 'big' });
     // A miss already thrown is a free repeat, never a rescue.
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toMatchObject({ free: true, verdict: 'repeat', eid: 'big' });
-    // A namesake already thrown is not rescued: the dart misses as it always did (no free probe of the category).
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Mett', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'big' });
+    // The namesake thrown already is said again, by the name that found him: free.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Mett', null)).toEqual({ free: true, verdict: 'repeat', eid: 'small' });
+    // The full name of the other one is that other one: it costs the dart.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Rolo Mett', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'big' });
     // A stale pick falls back to the typed text, rescue included.
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', 'nope')).toMatchObject({ verdict: 'score', eid: 'small' });
     // A picked id is that footballer.
@@ -150,11 +152,11 @@ describe('readDart: who first, then the category', () => {
     const cov = new Set(['a', 'b']);
     expect(named.identify('Vask')).toEqual({ kind: 'ambiguous' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'b' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map() }, new Set(), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
-    // Its best-known holder already thrown: the next try scores the other one when in the category, else uses the dart (never free).
+    // Its best-known holder already thrown: the next try scores the other one when in the category, else it is said again.
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(['a']), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30]]) }, new Set(['a']), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30]]) }, new Set(['a']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'a' });
     const part = new Set(['b']);
     // An uncovered holder: the one holder in the category scores, none stays free.
     expect(readDart({ directory: named, coverage: part, entries: new Map([['b', 40]]) }, new Set(), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'score', eid: 'b' });

@@ -17,7 +17,7 @@ import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { draw, pickStart } from '../room/games/name-chain/name-chain.core.js';
 import {
-  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withReleases,
+  CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, PLAYED_NOW_REFRESH_MS, SWEEP_WAIT_MS, withReleases,
 } from '../wordgame-daily/wordgame-daily.shared.js';
 import { refusedName, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
@@ -250,7 +250,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
 
     /** One pass of the settling sweep: chains whose clock ran out with nobody coming back are ended (and the run finished, on the last one). */
     async settleOverdue(): Promise<number> {
-      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), ANSWER_GRACE_MS, SETTLE_BATCH);
+      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), SWEEP_WAIT_MS, SETTLE_BATCH);
       for (const id of ids) await core.settleExpired(id).catch((error: unknown) => logger.warn({ err: error, runId: id }, 'Name chain settle failed'));
       return ids.length;
     },
@@ -286,6 +286,7 @@ export function startNameChainDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
+  setInterval(() => { void playable.warm().catch(() => undefined); }, PLAYED_NOW_REFRESH_MS).unref();
   // Not ready before today's footballers are here: a player's first answer would have to wait for them.
   return untilLoaded(async () => {
     try {

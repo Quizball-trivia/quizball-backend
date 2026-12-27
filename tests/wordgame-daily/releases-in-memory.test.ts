@@ -85,6 +85,16 @@ describe('what is played now', () => {
     expect([footballersService.held('new')?.releaseId, footballersService.held('old')?.releaseId]).toEqual(['new', 'old']);
   });
 
+  it('is looked at again: the day after has another release, the stored days did not change', async () => {
+    let now = NOW;
+    const { warm } = withReleases('name_chain', async () => DAYS, () => now);
+    await warm();
+    expect(footballersService.held('newer')).toBeUndefined();
+    now = new Date('2027-01-19T12:00:00Z');
+    await warm();
+    expect(footballersService.held('newer')?.releaseId).toBe('newer');
+  });
+
   it('is not said to be there after a read that failed; a release nobody has does not hold a server up', async () => {
     db.rooms = ['nobody-has-it'];
     const { warm } = withReleases('name_chain', async () => DAYS, () => NOW);

@@ -14,7 +14,7 @@ import { activeRussianVersion } from '../footballers/footballers.russian.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { sharedPlayerPackSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import {
-  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withReleases,
+  CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, PLAYED_NOW_REFRESH_MS, SWEEP_WAIT_MS, withReleases,
 } from '../wordgame-daily/wordgame-daily.shared.js';
 import { refusedForPair, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
@@ -180,7 +180,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
 
     /** One pass of the settling sweep: runs whose clock ran out with nobody coming back are settled (and finished, on the last pair). */
     async settleOverdue(): Promise<number> {
-      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), ANSWER_GRACE_MS, SETTLE_BATCH);
+      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), SWEEP_WAIT_MS, SETTLE_BATCH);
       for (const id of ids) await core.settleExpired(id).catch((error: unknown) => logger.warn({ err: error, runId: id }, 'Played for both settle failed'));
       return ids.length;
     },
@@ -216,6 +216,7 @@ export function startSharedPlayerDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
   startSharedPlayerDailySweep();
+  setInterval(() => { void playable.warm().catch(() => undefined); }, PLAYED_NOW_REFRESH_MS).unref();
   // Not ready before today's footballers are here: a player's first answer would have to wait for them.
   return untilLoaded(async () => {
     try {

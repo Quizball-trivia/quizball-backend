@@ -54,6 +54,13 @@ export function playerOf(req: Request): DailyPlayer {
 export const ANSWER_GRACE_MS = 1_500;
 export const LEADERBOARD_TOP = 20;
 export const LEADERBOARD_CACHE_MS = 15_000;
+/**
+ * The sweep leaves a clock that ran out alone for this long: the player's answer may have come in time and still wait for the
+ * footballers of its day (LOAD_DEADLINE_MS). What it writes down keeps the instant the clock ran out.
+ */
+export const SWEEP_WAIT_MS = 120_000;
+/** How often a replica looks which footballers are played on now: midnight brings a new tomorrow, a release new rooms. */
+export const PLAYED_NOW_REFRESH_MS = 60 * 60_000;
 /** How often a replica checks the days table for a newer seed (a cheap fingerprint query). */
 export const CONTENT_REFRESH_MS = 30_000;
 

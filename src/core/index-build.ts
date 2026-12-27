@@ -59,11 +59,12 @@ export function* sortedByText<T>(items: readonly T[], textOf: (item: T) => strin
     else groups.set(start, [item]);
   }
   const sorted: T[] = [];
-  let sinceYield = 0;
   for (const start of yield* sortedRuns([...groups.keys()], (a, b) => (a < b ? -1 : 1))) {
     const group = yield* sortedRuns(groups.get(start)!, compare);
-    for (const item of group) sorted.push(item);
-    if ((sinceYield += group.length) >= 4096) { sinceYield = 0; yield; }
+    for (const item of group) {
+      sorted.push(item);
+      if (sorted.length % 4096 === 0) yield;
+    }
   }
   return sorted;
 }

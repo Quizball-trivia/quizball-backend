@@ -16,6 +16,13 @@ it('sorts by text as one plain sort does: short ones, equal ones, any script', (
   expect(finishIndex(sortedByText(items, ({ text }) => text))).toEqual(plain);
 });
 
+it('never copies more than a slice at once, also when all begin alike', () => {
+  const items = Array.from({ length: 20_000 }, (_, i) => `moh${i}`);
+  const most = (steps: Generator<void, string[]>) => { let n = 0; while (!steps.next().done) n++; return n; };
+  const sortOnly = most(sortedRuns([...items], (a, b) => (a < b ? -1 : 1)));
+  expect(most(sortedByText(items, (text) => text))).toBe(sortOnly + 2 * Math.floor(items.length / 4096));
+});
+
 it.each(['latin', 'greek', 'cyrillic', 'arabic'] as const)('yields to sockets and preserves %s indexes', async (alphabet) => {
   const name = { arabic: 'محمد صلاح', latin: 'Alvaro Costa', greek: 'Νικος Κοστα', cyrillic: 'Иван Коста' }[alphabet];
   const game = name.split(' ')[1];

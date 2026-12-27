@@ -20,7 +20,7 @@ export interface Reading { id: string; number: number; made: Array<{ day: string
 export interface Verdict { id: string; verdict: 'good' | 'ok' | 'weak'; reasons: string[]; right: number | null; doubt: string; why: string; words?: string[] }
 interface Fault { day: string; key: string; text: string; reasons: string[]; doubt: string; why: string }
 
-const AGENT = 'day-judge';
+export const AGENT = 'day-judge';
 /** After this long a reading is given up, answered or not, and the days are made again: the facts and the scripts move on. */
 const GIVE_UP_HOURS = 24;
 /** Readings of one game in 24 hours, and the wait after one that came to nothing: a judge who likes nothing must not cost more every round. */
@@ -255,8 +255,10 @@ export async function answerOn(tx: Db, game: string, id: string, days: Reading['
   return { good: store.map((s) => s.day), again: [...back] };
 }
 
+/** Another reader than the Day Judge, with what his job has to know besides, and how often it may be tried. */
+export interface AskedOf { agent?: string; tries?: number; input?: Record<string, unknown> }
 /** Hands newly made days to the judge; those that hold nothing he has not read are returned, to be stored. Nothing when another server was first. Runs under the game's own lock. */
-export async function handToJudge(tx: Db, game: string, today: string, rows: readonly MadeDay[], items: ReadonlyArray<readonly JudgedItem[]>, { kept, seen }: Pick<NonNullable<NextStep['make']>, 'kept' | 'seen'>): Promise<MadeDay[]> {
+export async function handToJudge(tx: Db, game: string, today: string, rows: readonly MadeDay[], items: ReadonlyArray<readonly JudgedItem[]>, { kept, seen }: Pick<NonNullable<NextStep['make']>, 'kept' | 'seen'>, by: AskedOf = {}): Promise<MadeDay[]> {
   if (await openReading(tx, game)) return [];
   const made = rows.map((row, i) => ({ day: row.day, row, items: items[i]!.map((item, at): ReadItem => {
     const said = kept.get(row.day)?.said.get(item.text);
@@ -268,8 +270,8 @@ export async function handToJudge(tx: Db, game: string, today: string, rows: rea
     return [...rows];
   }
   const [reading] = await tx<Array<{ id: string }>>`INSERT INTO harness.day_readings (game, made, seen) VALUES (${game}, ${tx.json(made as never)}, ${seen}) RETURNING id`;
-  await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, input) VALUES ('day_judge', ${AGENT}, 4, ${tx.json({
-    reading: reading!.id, game, today, items: made.flatMap((m) => m.items.flatMap((item, i) => (item.said ? [] : [{ id: itemId(m.day, i), text: item.text }]))),
+  await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('day_judge', ${by.agent ?? AGENT}, 4, ${by.tries ?? 3}, ${tx.json({
+    reading: reading!.id, game, today, items: made.flatMap((m) => m.items.flatMap((item, i) => (item.said ? [] : [{ id: itemId(m.day, i), text: item.text }]))), ...by.input,
   } as never)})`;
   return [];
 }

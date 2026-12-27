@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
@@ -12,7 +13,7 @@ vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<objec
 const url = process.env.DAY_READERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { dayReaders, daysForPerson, planBadDays, readerNotes } = await import('../../src/modules/harness/harness.days.readers.js');
+const { coverage, dayReaders, planBadDays, readerNotes } = await import('../../src/modules/harness/harness.days.readers.js');
 const { loadDays, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
 const { BIG_NATIONS, raceDay, tiredNations } = await import('../../src/modules/harness/harness.days.race.js');
 const { BOARD_LANGUAGES } = await import('../../src/modules/harness/harness.days.checks.js');
@@ -42,13 +43,55 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
   const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   const readOf = async (game: string, day: string) => (await db.sql<Array<{ state: string; note: string; parts: Array<{ part: string; hard?: true }> }>>`SELECT state, note, parts FROM harness.day_reads WHERE game = ${game} AND day = ${day}`)[0];
   const boardsOn = async (day: string) => (await db.sql<Array<{ boards: Record<string, { cards: Array<{ id: string; word: string; kind: string }> }> }>>`SELECT boards FROM codenames_word_days WHERE day = ${day}`)[0]!.boards;
-  /** The judge's answer to the open reading; returns the languages he was given. */
-  const answer = (weak: Record<string, { reasons: string[]; words?: string[] }> = {}) => db.sql.begin(async (tx) => {
-    const [r] = await tx<Array<{ id: string; items: Array<{ id: string }>; made: Array<{ items: Array<{ key: string }> }> }>>`SELECT r.id, r.made, j.input->'items' AS items FROM harness.day_readings r JOIN harness.jobs j ON j.input->>'reading' = r.id::text WHERE r.status = 'reading' AND r.game = 'codenames'`;
-    const langs = r!.made[0]!.items.map((i) => i.key);
-    await tx`UPDATE harness.day_readings SET answer = ${tx.json(r!.items.map((i, n) => ({ id: i.id, verdict: weak[langs[n]!] ? 'weak' : 'good', reasons: [], right: 50, doubt: '', why: 'invented', ...weak[langs[n]!] })) as never)} WHERE id = ${r!.id}`;
+  const openOf = async (second = false) => (await db.sql<Array<{ id: string; items: Array<{ id: string; text: string }>; made: Array<{ day: string; items: Array<{ key: string }> }>; job: string; not_by: string | null }>>`
+    SELECT r.id, r.made, j.id AS job, j.input->'items' AS items, j.input->>'not_by' AS not_by FROM harness.day_readings r JOIN harness.jobs j ON j.input->>'reading' = r.id::text WHERE r.status = 'reading' AND r.answer IS NULL AND r.game = ${second ? 'codenames/second' : 'codenames'}`)[0];
+  type Weak = Record<string, { reasons: string[]; words?: string[] }>;
+  /** What a worker does with the open reading, through the database's own function; returns the languages it was given. */
+  const answer = async (weak: Weak = {}, { second = false, out = [] as string[], model = second ? 'gpt-moon-1' : 'claude-moon-1' } = {}) => {
+    const r = await openOf(second);
+    if (!r) return null;
+    const langs = r.made[0]!.items.map((i) => i.key);
+    const items = r.items.flatMap((i, n) => (out.includes(langs[n]!) ? [] : [{ id: i.id, verdict: weak[langs[n]!] ? 'weak' : 'good', reasons: [], right: 50, doubt: '', why: 'invented', ...weak[langs[n]!] }]));
+    const token = randomUUID();
+    const [j] = await db.sql<Array<{ agent_slug: string }>>`UPDATE harness.jobs SET status = 'running', attempts = attempts + 1, lease_token = ${token}, lease_until = clock_timestamp() + interval '1 hour', started_at = now() WHERE id = ${r.job} RETURNING agent_slug`;
+    const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status) VALUES (${r.job}, ${j!.agent_slug}, 'any', ${model}, 't', 't', 'succeeded') RETURNING id`;
+    expect((await db.sql`SELECT harness.day_judge_done(${r.job}, ${token}, ${run!.id}, ${db.sql.json(items as never)}) AS ok`)[0]!.ok).toBe(true);
+    await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_token = NULL, lease_until = NULL WHERE id = ${r.job}`;
     return langs;
-  });
+  };
+  const forbidden = async (day: string, lang: string): Promise<Weak> => ({ [lang]: { reasons: ['forbidden word'], words: [(await boardsOn(day))[lang]!.cards.find((c) => c.kind === 'owngoal')!.word] } });
+  /** Rounds in which the first reader answers `first` and the second `second`, until `stop` or nothing is asked any more. Returns the days made again. */
+  const rounds = async (first: Weak, second: Weak | null, stop: () => Promise<boolean> = () => Promise.resolve(false), most = 14) => {
+    const done: string[] = [];
+    for (let i = 0; i < most; i += 1) {
+      done.push(...await dayReaders.round('codenames', NOW));
+      if (await stop()) break;
+      const said = await answer(first);
+      if (second) await answer(second, { second: true });
+      if (!said && !(await openOf(true)) && i > 6) break;
+    }
+    return done;
+  };
+  const stateOf = async (day: string) => (await readOf('codenames', day))?.state;
+  /** Both readers find `lang` bad, and a new board waits to be read. */
+  const untilMade = async (lang: string) => {
+    const weak = await forbidden(OPEN, lang);
+    await rounds(weak, weak, async () => JSON.stringify((await readOf('codenames', OPEN))?.parts ?? []).includes('"made"'));
+    await dayReaders.round('codenames', NOW);
+    return weak;
+  };
+  /** Runs `between` while a round waits for the row of a day it is about to change. */
+  const heldUp = async (table: string, day: string, round: () => Promise<string[]>, between: (tx: postgres.TransactionSql) => Promise<unknown>, lock = 'FOR UPDATE') => {
+    let going: Promise<string[]> = Promise.resolve([]);
+    await db.sql.begin(async (tx) => {
+      await tx.unsafe(`SELECT 1 FROM ${table} WHERE day = '${day}' ${lock}`);
+      going = round();
+      for (let i = 0; i < 200 && !(await db.sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).length; i += 1) await new Promise((r) => setTimeout(r, 10));
+      expect(await db.sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).not.toHaveLength(0);
+      await between(tx);
+    });
+    return going;
+  };
   const storeBoards = async (day: string, number: number) => {
     const boards = Object.fromEntries(BOARD_LANGUAGES.map((lang) => [lang, dealDaily(deckOf(lang) as never, random)!]));
     await db.sql`INSERT INTO codenames_word_days (day, number, content_version, boards) VALUES (${day}, ${number}, ${boardsVersion(boards as never)}, ${db.sql.json(boards as never)})`;
@@ -63,7 +106,10 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     for (const t of ['football_race_days', 'football_race_tournaments', 'football_race_releases', 'codenames_word_days', 'draft_days', 'draft_packs', 'harness.day_reads', 'harness.replaced_days']) await db.sql.unsafe(`DELETE FROM ${t}`);
     await db.sql`DELETE FROM room_pool WHERE game = 'codenames'`;
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
-    await db.sql`DELETE FROM harness.day_readings WHERE game = 'codenames'`;
+    await db.sql`DELETE FROM harness.day_readings WHERE game LIKE 'codenames%'`;
+    await db.sql`DELETE FROM harness.runs`;
+    for (const t of ['codenames_runs', 'football_race_runs', 'draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge', 'harness.worker_skills']) await db.sql.unsafe(`DELETE FROM ${t}`);
+    await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'test'`;
     await db.sql`DELETE FROM harness.events WHERE type = 'day_judge'`;
   };
   let switches: Array<{ key: string; value: unknown }> = [];
@@ -74,83 +120,231 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
   beforeEach(async () => {
     await clean();
     for (const game of ['football-race', 'codenames', 'draft']) { await set(`days.${game}.store`, true); await set(`days.${game}.judge`, true); }
-    await set('days.readers.stored', false); await set('days.readers.per_day', 40); await set('days.readers.tries', 2);
+    await set('days.readers.stored', false); await set('days.readers.per_day', 400); await set('days.readers.replace', true); await set('days.readers.tries', 2);
+    await db.sql`INSERT INTO harness.worker_skills (skill) VALUES ('day_judge:codenames')`;
     await db.sql`INSERT INTO room_pool ${db.sql(BOARD_LANGUAGES.flatMap((lang) => deckOf(lang).map((w) => ({ game: 'codenames', item_id: w.id, difficulty: 'easy', fingerprint: w.id, payload: db.sql.json(w) as never, tags: [`word-${lang}`] }))))}`;
     await db.sql`INSERT INTO football_race_releases (release, cutoff) VALUES ('test-r1', '2026-01-01')`;
     for (const t of tournaments) await db.sql`INSERT INTO football_race_tournaments (release, tournament, payload, checksum) VALUES ('test-r1', ${t.tournament.id}, ${db.sql.json(t as never)}, ${'0'.repeat(64)})`;
   });
   afterAll(async () => { if (db.sql) { await clean(); for (const s of switches) await set(s.key, s.value); await db.sql.end(); } });
 
-  it('Codenames: every language is read, only the word that spoils a board leaves, and only that board is read again', async () => {
+  it('Codenames: a board changes only when both makers call it bad, and only for one that was read and is good', async () => {
     await storeBoards(OPEN, 1);
     const before = await boardsOn(OPEN);
+    const weak = await forbidden(OPEN, 'ka');
     const read: string[] = [];
-    expect(await dayReaders.round('codenames', NOW)).toEqual([]);
-    const out = before.ka!.cards.find((c) => c.kind === 'owngoal')!.word;
-    for (let i = 0; i < 3; i += 1) { read.push(...await answer({ ka: { reasons: ['forbidden word'], words: [out] } })); if (i < 2) expect(await dayReaders.round('codenames', NOW)).toEqual([]); }
+    for (let i = 0; i < 3; i += 1) { expect(await dayReaders.round('codenames', NOW)).toEqual([]); expect(await openOf(true)).toBeUndefined(); read.push(...(await answer(weak))!); }
     expect(read.sort()).toEqual([...BOARD_LANGUAGES].sort());
+    await dayReaders.round('codenames', NOW);
+    expect(await stateOf(OPEN)).toBe('second');
+    const asked = (await openOf(true))!;
+    expect(asked).toMatchObject({ not_by: 'claude-moon-1' });
+    expect(JSON.stringify(asked.items)).not.toMatch(/invented|weak/);
+    expect(await db.sql`SELECT agent_slug FROM harness.jobs WHERE id = ${asked.job}`).toEqual([{ agent_slug: 'day-judge-second' }]);
+    expect(await answer(weak, { second: true })).toEqual(['ka']);
+    // A new one is dealt, and waits beside the old one to be read.
+    expect(await dayReaders.round('codenames', NOW)).toEqual([]);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    await dayReaders.round('codenames', NOW);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    expect(await answer()).toEqual(['ka']);
     expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
     const after = await boardsOn(OPEN);
     expect(BOARD_LANGUAGES.filter((l) => JSON.stringify(after[l]) !== JSON.stringify(before[l]))).toEqual(['ka']);
     expect(after.ka!.cards.filter((c, i) => c.id !== before.ka!.cards[i]!.id)).toHaveLength(1);
-    expect(after.ka!.cards.some((c) => c.word === out)).toBe(false);
+    expect(after.ka!.cards.some((c) => c.word === weak.ka!.words![0])).toBe(false);
+    // What was read is what went in: nothing is read twice.
+    expect(await stateOf(OPEN)).toBe('good');
     await dayReaders.round('codenames', NOW);
-    expect(await answer()).toEqual(['ka']);
-    await dayReaders.round('codenames', NOW);
-    expect((await readOf('codenames', OPEN))!.state).toBe('good');
+    expect([await openOf(), await openOf(true)]).toEqual([undefined, undefined]);
     expect([...(await readerNotes('codenames', OPEN)).values()]).toContain('Day Judge: good. invented');
   });
 
-  it('Codenames: after two tries a person is asked, unless a word only tempts; what a person puts back stays', async () => {
-    const toTheEnd = async (day: string, reasons: string[], now: Date) => {
-      await storeBoards(day, 1);
-      for (let i = 0; i < 12; i += 1) {
-        await dayReaders.round('codenames', now);
-        if (['good', 'person'].includes((await readOf('codenames', day))?.state ?? '')) return;
-        const word = (await boardsOn(day)).el!.cards.find((c) => c.kind === 'theirs')!.word;
-        if ((await db.sql`SELECT 1 FROM harness.day_readings WHERE status = 'reading' AND answer IS NULL`).length) await answer({ el: { reasons, words: [word] } });
-      }
-    };
-    await toTheEnd(OPEN, ['clue leads nowhere'], NOW);
-    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'it was made again 2 times already' });
-    expect((await daysForPerson(NOW)).get('codenames')).toEqual([OPEN]);
-    expect((await readerNotes('codenames', OPEN)).get(0)).toContain('Waits for a person');
-    const plans = await db.sql<Array<{ plan: string }>>`SELECT plan FROM harness.replaced_days WHERE game = 'codenames' ORDER BY id`;
-    expect(plans).toHaveLength(2);
-    // The newest first, as with every plan.
-    for (const { plan } of [...plans].reverse()) expect(await undoPlan('codenames', plan, true, NOW)).toMatchObject([{ day: OPEN, done: true }]);
-    await set('days.readers.per_day', 0);
-    await dayReaders.round('codenames', NOW);
-    expect(await db.sql`SELECT 1 FROM harness.replaced_days WHERE undone_at IS NULL`).toHaveLength(0);
-    await set('days.readers.per_day', 40);
-  });
-
-  it('Codenames: after two tries a board where a word only tempts is played, with the note beside it', async () => {
+  it('Codenames: when the second reader does not agree the day stays and passes, with both words beside it', async () => {
     await storeBoards(OPEN, 1);
-    for (let i = 0; i < 12 && (await readOf('codenames', OPEN))?.state !== 'good'; i += 1) {
-      await dayReaders.round('codenames', NOW);
-      const word = (await boardsOn(OPEN)).el!.cards.find((c) => c.kind === 'theirs')!.word;
-      if ((await db.sql`SELECT 1 FROM harness.day_readings WHERE game = 'codenames' AND status = 'reading' AND answer IS NULL`).length) await answer({ el: { reasons: ['trap word'], words: [word] } });
-    }
-    expect((await readOf('codenames', OPEN))!.state).toBe('good');
-    expect(await db.sql`SELECT 1 FROM harness.replaced_days WHERE game = 'codenames'`).toHaveLength(2);
-    expect((await daysForPerson(NOW)).size).toBe(0);
-    expect([...(await readerNotes('codenames', OPEN)).values()]).toContain('Day Judge: weak. invented');
+    const before = await boardsOn(OPEN);
+    expect(await rounds(await forbidden(OPEN, 'ka'), {}, async () => (await stateOf(OPEN)) === 'good')).toEqual([]);
+    expect(await stateOf(OPEN)).toBe('good');
+    expect(await boardsOn(OPEN)).toEqual(before);
+    expect([...(await readerNotes('codenames', OPEN)).values()]).toContain('Day Judge: weak. invented Second reader: good. invented');
   });
 
-  it('a day the team marked meanwhile is not replaced and takes no other day\'s turn; a judgment of another board counts for nothing', async () => {
+  it('Codenames: with nobody free as second reader the day waits as it is, HQ says so, and other days go on', async () => {
+    await storeBoards(OPEN, 1); await storeBoards(NEXT, 2);
+    const before = await boardsOn(OPEN);
+    const weak = await forbidden(OPEN, 'ka');
+    expect(await rounds(weak, null, async () => (await stateOf(OPEN)) === 'second' && (await stateOf(NEXT)) !== 'reading')).toEqual([]);
+    expect([await stateOf(OPEN), await boardsOn(OPEN)]).toEqual(['second', before]);
+    expect((await readerNotes('codenames', OPEN)).get(0)).toContain('Waits for the second reader');
+    expect((await coverage(NOW)).get('codenames')).toMatchObject({ days: 2, second: 2, unread: 0, next: OPEN });
+    // One of the first one's own maker is no second reader, whatever its job was called.
+    await answer(weak, { second: true, model: 'claude-moon-2' });
+    expect(await rounds(weak, null, undefined, 3)).toEqual([]);
+    expect([await stateOf(OPEN), await boardsOn(OPEN)]).toEqual(['second', before]);
+  });
+
+  it('with the main switch off nothing that players get is changed, and HQ says so', async () => {
+    await set('days.readers.replace', false);
+    await storeBoards(OPEN, 1);
+    const racers = await storeRace(OPEN, 3);
+    for (const [i, day] of ['2027-02-27', '2027-02-28'].entries()) await db.sql`INSERT INTO football_race_days (day, number, content_version, race) VALUES (${day}, ${i + 1}, 1, ${db.sql.json({ racers: [racers[0]!, `A${i}`, `B${i}`, `C${i}`] })})`;
+    const all = async () => [await db.sql`SELECT * FROM codenames_word_days`, await db.sql`SELECT * FROM football_race_days ORDER BY day`];
+    const before = await all();
+    const weak = await forbidden(OPEN, 'ka');
+    expect(await rounds(weak, weak)).toEqual([]);
+    expect(await dayReaders.round('football-race', NOW)).toEqual([]);
+    expect(await all()).toEqual(before);
+    expect([await stateOf(OPEN), (await readOf('football-race', OPEN))!.state]).toEqual(['again', 'again']);
+    expect((await readerNotes('codenames', OPEN)).get(0)).toContain('changing days is switched off');
+    expect((await coverage(NOW)).get('football-race')).toMatchObject({ bad: 1, next: OPEN });
+  });
+
+  it('Codenames: two new boards that are not good either never reach players, and a person is asked', async () => {
+    await storeBoards(OPEN, 1);
+    const before = await boardsOn(OPEN);
+    const weak: Weak = { el: { reasons: ['clue leads nowhere'], words: [] } };
+    expect(await rounds(weak, weak, async () => (await stateOf(OPEN)) === 'person')).toEqual([]);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'nothing better could be made' });
+    expect(((await readOf('codenames', OPEN))!.parts as Array<{ part: string; tries?: number }>).find((p) => p.part === 'el')!.tries).toBe(2);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    expect((await coverage(NOW)).get('codenames')!.person).toEqual([OPEN]);
+    expect((await readerNotes('codenames', OPEN)).get(0)).toContain('Waits for a person');
+    // Of the boards given out, `el` was read five times at most: twice as it was, and each new one once.
+    expect(await db.sql`SELECT 1 FROM harness.day_readings WHERE game LIKE 'codenames%'`).toHaveLength(6);
+  });
+
+  it('Codenames: a board where a word only tempts both readers is played in the end, with the note beside it', async () => {
+    await storeBoards(OPEN, 1);
+    const before = await boardsOn(OPEN);
+    const weak: Weak = { el: { reasons: ['trap word'], words: [] } };
+    await rounds(weak, weak, async () => (await stateOf(OPEN)) === 'good');
+    expect([await stateOf(OPEN), await boardsOn(OPEN)]).toEqual(['good', before]);
+    expect((await coverage(NOW)).get('codenames')!.next).toBeNull();
+    expect([...(await readerNotes('codenames', OPEN)).values()]).toContain('Day Judge: weak. invented Second reader: weak. invented');
+  });
+
+  it('Codenames: a board a reader leaves out is not read, never bad, and is asked for again a day later', async () => {
     await storeBoards(OPEN, 3);
-    const [{ v }] = await db.sql<[{ v: string }]>`SELECT content_version::text AS v FROM codenames_word_days`;
-    const { cards } = (await boardsOn(OPEN)).en!;
-    const plan = async (words: string[]) => (await planBadDays('codenames', { from: OPEN, to: OPEN, now: NOW, judged: { [OPEN]: { en: { why: 'invented', words } } } })).plan.days.length;
-    expect(await plan([cards[0]!.word])).toBe(1);
-    expect(await plan(['Nowhere'])).toBe(0);
-    await db.sql`INSERT INTO harness.day_reads (game, day, content_version, state, parts) VALUES ('codenames', ${OPEN}, ${v}, 'again', ${db.sql.json([{ part: 'en', print: 'x', said: { id: '', verdict: 'weak', reasons: [], right: null, doubt: '', why: '' } }])})`;
-    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, title, mark, member, member_id) VALUES ('codenames', 'days', ${`${OPEN}:0`}, 'invented', 'bad', 'test', 'test')`;
+    const before = await boardsOn(OPEN);
+    for (let i = 0; i < 8 && (await stateOf(OPEN)) !== 'unread'; i += 1) { expect(await dayReaders.round('codenames', NOW)).toEqual([]); await answer({}, { out: ['ar'] }); }
+    await dayReaders.round('codenames', NOW);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'unread', note: 'a reader left out ar 3 times' });
+    expect(((await readOf('codenames', OPEN))!.parts as Array<{ part: string; said?: object }>).find((p) => p.part === 'ar')!.said).toBeUndefined();
+    expect([await openOf(), await boardsOn(OPEN)]).toEqual([undefined, before]);
+    expect((await coverage(NOW)).get('codenames')).toMatchObject({ unread: 1 });
+    await db.sql`UPDATE harness.day_reads SET updated_at = now() - interval '25 hours'`;
+    await dayReaders.round('codenames', NOW);
+    expect(await answer()).toEqual(['ar']);
+    await dayReaders.round('codenames', NOW);
+    expect(await stateOf(OPEN)).toBe('good');
+  });
+
+  it('Codenames: a word counts only for the very board that was read, down to an explanation', async () => {
+    await storeBoards(OPEN, 3);
+    await dayReaders.round('codenames', NOW);
+    const boards = await boardsOn(OPEN) as Record<string, { cards: Array<{ id: string; word: string; kind: string; other: string }> }>;
+    const lang = (await openOf())!.made[0]!.items[0]!.key;
+    boards[lang]!.cards.find((c) => c.kind === 'neutral')!.other = 'something else';
+    await db.sql`UPDATE codenames_word_days SET boards = ${db.sql.json(boards as never)}, content_version = content_version + 1`;
+    await answer({ [lang]: { reasons: ['forbidden word'], words: [] } });
+    await dayReaders.round('codenames', NOW);
+    const parts = (await readOf('codenames', OPEN))!.parts as Array<{ part: string; said?: object }>;
+    expect(parts.filter((p) => p.said)).toHaveLength(3);
+    expect(parts.find((p) => p.part === lang)!.said).toBeUndefined();
+    expect((await openOf())!.made[0]!.items.map((i) => i.key)).toContain(lang);
+  });
+
+  it('Codenames: what changes while a replacement waits for the day\'s row stops it: the switch, a player, the word of a reader', async () => {
+    await storeBoards(OPEN, 1);
+    const before = await boardsOn(OPEN);
+    await untilMade('ka');
+    await answer();
+    const go = () => dayReaders.round('codenames', NOW);
+    expect(await heldUp('codenames_word_days', OPEN, go, () => set('days.readers.replace', false))).toEqual([]);
+    expect([await stateOf(OPEN), await boardsOn(OPEN)]).toEqual(['again', before]);
+    await set('days.readers.replace', true);
+    // Another server took in a reader's word on it meanwhile.
+    const { parts } = (await readOf('codenames', OPEN))!;
+    expect(await heldUp('codenames_word_days', OPEN, go, () => db.sql`UPDATE harness.day_reads SET parts = ${db.sql.json(parts.map((p) => (p.part === 'ka' ? { ...p, second: { id: '', verdict: 'good', reasons: [], right: null, doubt: '', why: '', model: 'gpt-moon-1' } } : p)) as never)}`)).toEqual([]);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    await db.sql`UPDATE harness.day_reads SET parts = ${db.sql.json(parts as never)}, state = 'again', content_version = (SELECT content_version FROM codenames_word_days)`;
+    // As a start does it (daily.service.ts): the day FOR SHARE, then the run.
+    expect(await heldUp('codenames_word_days', OPEN, go, (tx) => tx`INSERT INTO codenames_runs (id, guest_id, day, ranked, content_version, state, state_version, closes_at) VALUES (${randomUUID()}, ${randomUUID()}, ${OPEN}, false, 1, '{}', 0, (${OPEN}::date + 1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires')`, 'FOR SHARE')).toEqual([]);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    await db.sql`DELETE FROM codenames_runs`;
+    await dayReaders.round('codenames', NOW);
+    expect(await boardsOn(OPEN)).not.toEqual(before);
+  });
+
+  it('asks the clock again once it holds the day: what was in time before Georgian midnight is too late after it', async () => {
+    const racers = await storeRace(OPEN, 3);
+    for (const [i, day] of ['2027-02-27', '2027-02-28'].entries()) await db.sql`INSERT INTO football_race_days (day, number, content_version, race) VALUES (${day}, ${i + 1}, 1, ${db.sql.json({ racers: [racers[0]!, `A${i}`, `B${i}`, `C${i}`] })})`;
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-03-01T19:59:50Z') });
     try {
-      expect(await dayReaders.round('codenames', NOW)).toEqual([]);
-      expect((await readOf('codenames', OPEN))!.state).toBe('reading');
-    } finally { await db.sql`DELETE FROM harness.content_marks WHERE game = 'codenames' AND member_id = 'test'`; }
+      expect(await heldUp('football_race_days', OPEN, () => dayReaders.round('football-race'), async () => vi.setSystemTime(new Date('2027-03-01T20:00:10Z')))).toEqual([]);
+      expect(await db.sql`SELECT 1 FROM harness.replaced_days`).toHaveLength(0);
+      await dayReaders.round('football-race');
+      expect((await readOf('football-race', OPEN))!.state).toBe('late');
+      // 00:00 in Georgia, 17:00 in Buenos Aires: the coming days begin a day later.
+      expect((await coverage()).get('football-race')).toMatchObject({ days: 1, unread: 1, next: OPEN });
+      vi.setSystemTime(new Date('2027-03-02T20:00:10Z'));
+      expect((await coverage()).get('football-race')).toMatchObject({ days: 0, next: null });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('Football Draft: a day somebody has played in any version is neither changed nor put back', async () => {
+    const plan = { id: 'draft-test', game: 'draft' as const, madeAt: NOW.toISOString(), rooms: '', left: [], days: [{ day: OPEN, before: { number: 3, version: '77', content: { a: 1 }, apart: null }, after: { day: OPEN, number: 3, contentVersion: 78, content: { a: 2 } }, items: { before: [], after: [] }, state: 'good' as const }] };
+    await db.sql`INSERT INTO draft_days (day, number, content_version, setup) VALUES (${OPEN}, 3, 77, '{"a":1}')`;
+    const play = (variant: string) => db.sql.unsafe(`INSERT INTO draft_runs_${variant} (id, guest_id, day, ranked, content_version, state, state_version, closes_at) VALUES ('${randomUUID()}', '${randomUUID()}', '${OPEN}', false, 77, '{}', 0, ('${OPEN}'::date + 1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires')`);
+    for (const variant of ['budget', 'classic', 'knowledge']) {
+      await play(variant);
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: OPEN, done: false, why: 'somebody has played it already' }]);
+      await db.sql.unsafe(`DELETE FROM draft_runs_${variant}`);
+    }
+    expect(await loadDays(plan, 1, NOW)).toMatchObject([{ done: true }]);
+    await play('knowledge');
+    expect(await undoPlan('draft', plan.id, true, NOW)).toEqual([{ day: OPEN, done: false, why: 'somebody has played it already' }]);
+    expect((await db.sql`SELECT content_version::int AS v FROM draft_days`)[0]).toEqual({ v: 78 });
+  });
+
+  it('Codenames: every call of both readers counts, and so does each the open jobs may still make', async () => {
+    await set('days.readers.per_day', 5);
+    await storeBoards(OPEN, 3);
+    await dayReaders.round('codenames', NOW);
+    const mostOf = async () => (await db.sql<Array<{ m: number }>>`SELECT max_attempts AS m FROM harness.jobs WHERE id = ${(await openOf())!.job}`)[0]!.m;
+    expect(await mostOf()).toBe(3);
+    // Two calls came to nothing before the third was answered.
+    const { job } = (await openOf())!;
+    for (let i = 0; i < 2; i += 1) await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status) VALUES (${job}, 'day-judge', 'any', 'claude-moon-1', 't', 't', 'failed')`;
+    await answer();
+    await dayReaders.round('codenames', NOW);
+    expect(await mostOf()).toBe(2);
+    await answer();
+    await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status) VALUES (${job}, 'day-judge-second', 'any', 'gpt-moon-1', 't', 't', 'failed')`;
+    await dayReaders.round('codenames', NOW);
+    expect(await openOf()).toBeUndefined();
+  });
+
+  it('Codenames: no job for a worker that has not said lately that it can read them', async () => {
+    await storeBoards(OPEN, 3);
+    await db.sql`UPDATE harness.worker_skills SET seen_at = now() - interval '3 hours'`;
+    await dayReaders.round('codenames', NOW);
+    expect(await openOf()).toBeUndefined();
+    expect((await coverage(NOW)).get('codenames')).toMatchObject({ unread: 1 });
+    await db.sql`UPDATE harness.worker_skills SET seen_at = now()`;
+    await dayReaders.round('codenames', NOW);
+    expect(await openOf()).toBeDefined();
+  });
+
+  it('a day the team marked is not replaced, and takes no other day\'s turn', async () => {
+    await storeBoards(OPEN, 3);
+    const before = await boardsOn(OPEN);
+    await untilMade('ka');
+    await answer();
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, title, mark, member, member_id) VALUES ('codenames', 'days', ${`${OPEN}:0`}, 'invented', 'bad', 'test', 'test')`;
+    expect(await rounds({}, {}, undefined, 3)).toEqual([]);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'marked by the team' });
   });
 
   it('never changes today or tomorrow, marks what goes out unread, and leaves days from before alone until the switch is on', async () => {
@@ -210,39 +404,29 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     expect(await dayReaders.round('football-race', NOW)).toEqual(['2027-03-06']);
   });
 
-  it('Codenames: with the tries used up, a fault code finds is mended and nothing else', async () => {
+  it('Codenames: a fault code finds needs no second reader, but its new board is read first', async () => {
     await set('days.readers.tries', 0);
     await storeBoards(OPEN, 3);
     const boards = await boardsOn(OPEN);
     boards.ka!.cards[1]!.word = boards.ka!.cards[0]!.word;
     await db.sql`UPDATE codenames_word_days SET boards = ${db.sql.json(boards as never)}`;
-    for (let i = 0; i < 3; i += 1) { await dayReaders.round('codenames', NOW); await answer({ en: { reasons: ['forbidden word'], words: [boards.en!.cards[0]!.word] } }); }
-    expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
+    await rounds({}, null, async () => JSON.stringify((await readOf('codenames', OPEN))?.parts ?? []).includes('"made"'));
+    expect((await boardsOn(OPEN)).ka).toEqual(boards.ka);
+    expect(await rounds({}, null, async () => (await stateOf(OPEN)) === 'good')).toEqual([OPEN]);
     const after = await boardsOn(OPEN);
     expect(BOARD_LANGUAGES.filter((l) => JSON.stringify(after[l]!.cards) !== JSON.stringify(boards[l]!.cards))).toEqual(['ka']);
+    expect(await db.sql`SELECT 1 FROM harness.day_readings WHERE game = 'codenames/second'`).toHaveLength(0);
   });
 
-  it('Codenames: a board the judge keeps leaving out does not hold up the others', async () => {
-    await storeBoards(OPEN, 3);
-    const boards = await boardsOn(OPEN);
-    for (let i = 0; i < 8; i += 1) {
-      await dayReaders.round('codenames', NOW);
-      const now = await boardsOn(OPEN);
-      if (JSON.stringify(now.ar) !== JSON.stringify(boards.ar)) break;
-      if (!(await db.sql`SELECT 1 FROM harness.day_readings WHERE game = 'codenames' AND status = 'reading' AND answer IS NULL`).length) continue;
-      await answer();
-      await db.sql`UPDATE harness.day_readings r SET answer = (SELECT coalesce(jsonb_agg(a), '[]') FROM jsonb_array_elements(r.answer) a WHERE a->>'id' <> ${`${OPEN}:`} || (SELECT n - 1 FROM jsonb_array_elements(r.made->0->'items') WITH ORDINALITY x(i, n) WHERE i->>'key' = 'ar')::text) WHERE status = 'reading' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.made->0->'items') i WHERE i->>'key' = 'ar')`;
-    }
-    const after = await boardsOn(OPEN);
-    expect(BOARD_LANGUAGES.filter((l) => JSON.stringify(after[l]) !== JSON.stringify(boards[l]))).toEqual(['ar']);
-  });
-
-  it('Codenames: a reading nobody answers is given up after a day', async () => {
+  it('Codenames: a reading nobody answers is given up after a day, and given out anew after a rest', async () => {
     await storeBoards(OPEN, 3);
     await dayReaders.round('codenames', NOW);
     await db.sql`UPDATE harness.day_readings SET created_at = now() - interval '25 hours' WHERE game = 'codenames'`;
     await dayReaders.round('codenames', NOW);
-    expect(await db.sql`SELECT status FROM harness.day_readings WHERE game = 'codenames' ORDER BY created_at`).toEqual([{ status: 'failed' }, { status: 'reading' }]);
+    expect(await db.sql`SELECT status FROM harness.day_readings WHERE game = 'codenames' ORDER BY created_at`).toEqual([{ status: 'failed' }]);
+    await db.sql`UPDATE harness.day_readings SET finished_at = now() - interval '4 hours' WHERE game = 'codenames'`;
+    await dayReaders.round('codenames', NOW);
+    expect(await openOf()).toBeDefined();
   });
 
   it('Football Draft: a day code cannot make better waits for a person, and is looked at again a day later', async () => {
@@ -255,9 +439,26 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     expect(await db.sql`SELECT message FROM harness.events WHERE type = 'day_judge'`).toHaveLength(1);
     await dayReaders.round('draft', NOW);
     expect(await db.sql`SELECT message FROM harness.events WHERE type = 'day_judge'`).toHaveLength(1);
-    expect((await daysForPerson(NOW)).get('draft')).toEqual([OPEN]);
+    expect((await coverage(NOW)).get('draft')!.person).toEqual([OPEN]);
     await db.sql`UPDATE harness.day_reads SET updated_at = now() - interval '25 hours'`;
     await dayReaders.round('draft', NOW);
     expect(await db.sql`SELECT message FROM harness.events WHERE type = 'day_judge'`).toHaveLength(2);
+  });
+
+  it('Football Draft: a new player pack makes what was found with the old one out of date', async () => {
+    const pack = (release: string, active: boolean) => db.sql`INSERT INTO draft_packs (release, pack, active) VALUES (${release}, ${db.sql.json({ ...inventedPack(), release } as never)}, ${active})`;
+    await pack('test-r1', true);
+    const setup = { release: 'test-r1', leagueId: 'sol', era: 'all', formation: '4-3-3', seed: 'a'.repeat(32) };
+    await db.sql`INSERT INTO draft_days (day, number, content_version, setup) VALUES (${OPEN}, 3, 77, ${db.sql.json(setup)})`;
+    await db.sql`INSERT INTO harness.day_reads (game, day, content_version, state, parts) VALUES ('draft', ${OPEN}, 77, 'good', ${db.sql.json([{ part: 'draft', print: 'x', by: '1:test-r1' }])})`;
+    await dayReaders.round('draft', NOW);
+    expect((await readOf('draft', OPEN))!.state).toBe('good');
+    await db.sql`UPDATE draft_packs SET active = false`;
+    await pack('test-r2', true);
+    await set('days.readers.replace', false);
+    await dayReaders.round('draft', NOW);
+    const now = (await readOf('draft', OPEN))!;
+    expect(now.state).toBe('again');
+    expect(JSON.stringify(now.parts)).toContain('older release (test-r1)');
   });
 });

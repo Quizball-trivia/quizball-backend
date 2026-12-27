@@ -33,11 +33,13 @@ describe('what every game must have', () => {
     expect(needs('zone-match').answers!.state).toBe('none');
   });
 
-  it('says so when coming days were found bad and wait for a person', () => {
-    const checked = (bad: string[]) => gameNeeds('codenames', { alone: true, makes: 'Moon maker', refused: refused({}), bad }).find((n) => n.key === 'checked');
-    expect(checked([])).toMatchObject({ state: 'ok' });
-    expect(checked(['2027-03-05'])).toEqual({ key: 'checked', state: 'missing', says: 'A bad day waits for a person: 2027-03-05' });
-    expect(checked(['2027-03-05', '2027-03-06', '2027-03-07', '2027-03-08'])!.says).toBe('4 bad days wait for a person: 2027-03-05, 2027-03-06, 2027-03-07 …');
+  it('says a game whose days are checked after they are stored is covered only when every coming day is', () => {
+    const checked = (days?: Parameters<typeof gameNeeds>[1]['days']) => gameNeeds('codenames', { alone: true, makes: 'Moon maker', refused: refused({}), days }).find((n) => n.key === 'checked')!;
+    const days = { days: 30, unread: 0, second: 0, bad: 0, person: [], next: null };
+    expect(checked(days).state).toBe('ok');
+    expect(checked({ ...days, second: 1, next: '2027-03-05' })).toEqual({ key: 'checked', state: 'missing', says: '1 of 30 coming days is not covered, the next on 2027-03-05: 1 waiting for the second reader' });
+    expect(checked({ ...days, unread: 4, bad: 2, person: ['2027-03-06'], next: '2027-03-05' }).says).toBe('7 of 30 coming days are not covered, the next on 2027-03-05: 4 not read, 2 found bad and not changed, 1 waiting for a person');
+    expect(checked('unknown')).toMatchObject({ state: 'missing', says: expect.stringContaining('Not known') });
   });
 
   it('knows who makes a game without a person', () => {

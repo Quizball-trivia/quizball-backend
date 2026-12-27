@@ -1,73 +1,116 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { boardsVersion, loadDecks, wordBoardsSchema, type WordBoards } from '../codenames/codenames.word-days.js';
 import { dealDaily, swapWords } from '../codenames/codenames.words.js';
 import { draftDaySetupSchema, draftPacks, type DraftDaySetup } from '../draft/draft.content.js';
 import type { DraftPack } from '../draft/draft.universe.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
-import { fold } from '../room/games/codenames/codenames.rules.js';
 import type { RoomLocale } from '../room/room.types.js';
 import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 import { BOARD_LANGUAGES, boardFaults, boardText, draftFaults, knownPeople, raceFaults } from './harness.days.checks.js';
 import { DRAWN_GAMES, lockOf, policy } from './harness.days.drawn.js';
-import { daysApart } from './harness.days.facts.js';
-import { abandon, answerOn, handToJudge, openReadingId, type Said } from './harness.days.judge.js';
+import { daysApart, type JudgedItem } from './harness.days.facts.js';
+import { abandon, AGENT, answerOn, handToJudge, openReadingId, type Said } from './harness.days.judge.js';
 import { BIG_NATIONS, foursomeKey, nextTo, RACE_REST, raceDay, raceFacts, tiredNations } from './harness.days.race.js';
-import { firstOpenDay, heldDays, loadDays, type Plan, type PlannedDay } from './harness.days.remake.js';
+import { firstOpenDay, georgiaDay, heldDays, loadDays, type Plan, type PlannedDay } from './harness.days.remake.js';
 
 // Football Race, Codenames and Football Draft store their days weeks ahead, so the calendar never runs empty. Here each stored
-// day is checked before its players get it, and a bad one is made again (its old self stays in harness.replaced_days).
+// day is checked before its players get it, and a bad one can be made again (its old self stays in harness.replaced_days).
 //
-//   code       decides Football Race and Football Draft, and the form of a Codenames board (harness.days.checks.ts). A day
-//              with a fault never passes: it is made again until it has none, or a person is asked.
+//   code       decides Football Race and Football Draft, and the form of a Codenames board (harness.days.checks.ts).
 //   Day Judge  reads what is left of Codenames, one language's board at a time: whether the clues lead to their words and to
-//              no other. The words that spoil a board leave it, at most twice for one day, then a person is asked,
-//              unless all that is left is a word of the other side that tempts: that is a note.
+//              no other.
+//   second     an AI of another maker reads the boards the Day Judge did not like, without knowing that. Only what both call
+//              bad is changed. None of his accounts free: the day waits for him and stays as it is.
+//
+// A stored day is changed only with days.readers.replace, never today or tomorrow, never once somebody has played it, and for
+// Codenames only when the Day Judge has read the new board and found nothing: until then the new board waits beside the old one
+// (`made`). Two new boards that were not good either, and a person is asked, unless both readers only named a word of the
+// other side that tempts: that is a note.
 //
 // What is known of each day is in harness.day_reads. `old` there: stored before this began, and checked only with
-// days.readers.stored, or once it was made again.
+// days.readers.stored.
 
 type Db = typeof sql;
 export type ReadGame = 'football-race' | 'codenames' | 'draft';
 export const READ_GAMES: readonly ReadGame[] = ['football-race', 'codenames', 'draft'];
 const COLUMN: Record<ReadGame, string> = { 'football-race': 'race', codenames: 'boards', draft: 'setup' };
 
-/** `print`: of what was read, so a board that did not change is not read again. `hard`: a fault code found. `silent`: how often the judge read the others and left this one out. */
-interface Part { part: string; print: string; said?: Said; hard?: true; silent?: number }
-type State = 'old' | 'reading' | 'good' | 'again' | 'person' | 'late';
+/** A reader's word, with the model that gave it. */
+type Word = Said & { model?: string };
+/**
+ * `print`: of all that was read, so a word counts only for that very content. `by`: the rules, and the player pack, code checked it
+ * with. `hard`: a fault code found. `second`: the other maker's word. `silent`: how often a reader answered for others and left this
+ * one out. `made`: the board that may take its place, `tries`: how many there were, `stuck`: none could be dealt.
+ */
+export interface Part { part: string; print: string; by?: string; said?: Word; second?: Word; hard?: true; silent?: number; tries?: number; stuck?: true; made?: { board: object; print: string; said?: Word } }
+type State = 'old' | 'reading' | 'second' | 'good' | 'again' | 'unread' | 'person' | 'late';
 interface DayRow { day: string; version: string; state: State | null; read: string | null; parts: Part[] | null; resting: boolean; undone: boolean; beside: boolean }
 
 /** Days ahead of today that are looked at: the furthest any of the three may be asked to store. */
 const AHEAD = 90;
-/** Boards the judge gets in one call, and days looked into in one round. */
+/** Boards a reader gets in one call, and days looked into in one round. */
 const BOARDS_A_CALL = 4;
 const DAYS_A_ROUND: Record<ReadGame, number> = { 'football-race': 10, codenames: 3, draft: 20 };
 /** Days made again in one round: dealing takes real work. */
 const REMADE_A_ROUND = 3;
-/** The judge may turn a day down this often, when days.readers.tries does not say otherwise. */
+/** New boards for one bad one, when days.readers.tries does not say otherwise; one that code found a fault in gets this many in any case. */
 const MOST_TRIES = 2;
-/** All that is wrong with a board is a word of the other side that tempts: after the last try it is played, with his note beside it in HQ. */
+/** All that is wrong with a board is a word of the other side that tempts. */
 const onlyTempts = (s: Said) => !s.doubt && s.reasons.length > 0 && s.reasons.every((r) => r === 'trap word');
 const REST_HOURS = 3;
+/** A board left out this often rests for a day, so it does not hold up the others. */
+const MOST_SILENT = 3;
+/** Asked for one call, a worker makes up to this many. */
+const CALLS_A_JOB = 3;
 /** A race looks back six days, and a draft day to the last one of its league: when one of these changed, a good day is checked again. */
 const DAYS_BESIDE = 14;
 export const PLAN_MARK = 'reader:';
+/** Raised when the rules of harness.days.checks.ts change: days found good by older ones are checked again. */
+const RULES = '1';
+
+/** The two readers of Codenames. Each has a reading of his own in harness.day_readings, so one that waits for an account does not stop the other. */
+interface Lane { key: string; agent: string; second: boolean }
+const LANES: readonly Lane[] = [{ key: 'codenames', agent: AGENT, second: false }, { key: 'codenames/second', agent: 'day-judge-second', second: true }];
+/** The worker writes down what it can do every few minutes (quizball-agents, worker.ts). One of before Codenames fails these jobs. */
+const SKILL = 'day_judge:codenames';
 
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
-const printOf = (text: string) => createHash('md5').update(text).digest('hex');
+/** jsonb does not keep the order of keys. */
+const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v);
+const printOf = (content: unknown) => createHash('sha256').update(JSON.stringify(sorted(content)) ?? '').digest('hex').slice(0, 32);
 const isBad = (s: Said) => s.verdict === 'weak' || !!s.doubt;
 const byCode = (faults: readonly string[]): Said => ({ id: '', verdict: faults.length ? 'weak' : 'good', reasons: [], right: null, doubt: '', why: faults.length ? `Found by code: ${faults.join('; ')}` : 'Checked by code' });
+const makerOfModel = (model: string | undefined | null): 'claude' | 'gpt' | null => (model?.startsWith('claude-') ? 'claude' : model?.startsWith('gpt-') ? 'gpt' : null);
+/** Pure: two known makers, and not the same. */
+export const independent = (a: string | undefined | null, b: string | undefined | null): boolean => { const [x, y] = [makerOfModel(a), makerOfModel(b)]; return !!x && !!y && x !== y; };
 
-/** The parts that are bad, each with the words that spoil it, where the judge named them. */
+/**
+ * Pure: what a part needs next. read, second, check (its new board): a reader's word. make: another board. ready: a new board that
+ * was read and is good. stuck: bad, and nothing better was found.
+ */
+export function stageOf(p: Part, tries: number): 'read' | 'second' | 'fine' | 'make' | 'check' | 'ready' | 'stuck' {
+  if (!p.hard) {
+    if (!p.said) return 'read';
+    if (!isBad(p.said)) return 'fine';
+    if (!p.second || !independent(p.said.model, p.second.model)) return 'second';
+    if (!isBad(p.second)) return 'fine';
+  }
+  if (p.made && !p.made.said) return 'check';
+  if (p.made?.said && !isBad(p.made.said)) return 'ready';
+  return !p.stuck && (p.tries ?? 0) < (p.hard ? Math.max(tries, MOST_TRIES) : tries) ? 'make' : 'stuck';
+}
+
+/** The parts that are bad, each with the words that spoil it, where a reader named them. */
 type Bad = ReadonlyMap<string, readonly string[]>;
 
 /** What code says of the days of one game, and how a bad one is made again. It remembers what it made, so days in a row fit together. */
 interface Checker {
-  /** `text`: what the judge still has to read. */
-  parts(day: string, content: unknown): Array<{ part: string; faults: string[]; text: string }>;
+  by: string;
+  /** `text`: what the readers get. `whole`: all of it. */
+  parts(day: string, content: unknown): Array<{ part: string; faults: string[]; text: string; whole: unknown }>;
   /** Null: nothing without a fault was found. */
   again(day: string, content: unknown, bad: Bad): Promise<{ content: object; version: number } | null>;
 }
@@ -87,9 +130,10 @@ async function raceChecker(db: Db, days: readonly string[]): Promise<Checker> {
   };
   const read = (content: unknown) => dayRaceSchema.safeParse(content).data;
   return {
+    by: RULES,
     parts(day, content) {
       const race = read(content);
-      return [{ part: 'race', faults: race ? faultsOf(day, race) : ['It cannot be read'], text: race ? `${race.data.tournament.label.en}: ${race.racers.join(', ')}` : '' }];
+      return [{ part: 'race', whole: content, faults: race ? faultsOf(day, race) : ['It cannot be read'], text: race ? `${race.data.tournament.label.en}: ${race.racers.join(', ')}` : '' }];
     },
     async again(day) {
       if (!facts) return null;
@@ -131,18 +175,22 @@ async function draftKnown(db: Db) {
   }
   return { release, known: knownOf.get(release)!, u: await draftPacks.get(release) };
 }
-async function draftChecker(db: Db): Promise<Checker> {
+const draftBy = (release: string) => `${RULES}:${release}`;
+/** The leagues take turns: the last day of each is always among so many days back. */
+const LEAGUES_BACK = 60;
+async function draftChecker(db: Db, first: string): Promise<Checker> {
   const { release, known, u } = await draftKnown(db);
-  const days = new Map((await db<Array<{ day: string; setup: unknown }>>`SELECT day::text AS day, setup FROM draft_days ORDER BY day`).flatMap((r) => { const s = draftDaySetupSchema.safeParse(r.setup); return s.success ? [[r.day, s.data] as const] : []; }));
+  const days = new Map((await db<Array<{ day: string; setup: unknown }>>`SELECT day::text AS day, setup FROM draft_days WHERE day >= ${addDays(first, -LEAGUES_BACK)}::date ORDER BY day`).flatMap((r) => { const s = draftDaySetupSchema.safeParse(r.setup); return s.success ? [[r.day, s.data] as const] : []; }));
   const around = (day: string) => {
     const mine = days.get(day);
     const lastSame = [...days].filter(([d, s]) => d < day && s.leagueId === mine?.leagueId).at(-1)?.[1];
     return { release, known, before: days.get(addDays(day, -1)), lastSame };
   };
   return {
+    by: draftBy(release),
     parts(day, content) {
       const setup = draftDaySetupSchema.safeParse(content);
-      return [{ part: 'draft', faults: setup.success ? draftFaults(u, setup.data, around(day)) : ['It cannot be read'], text: setup.success ? `${setup.data.leagueId}, ${setup.data.era}, ${setup.data.formation}, ${setup.data.seed}` : '' }];
+      return [{ part: 'draft', whole: content, faults: setup.success ? draftFaults(u, setup.data, around(day)) : ['It cannot be read'], text: setup.success ? `${setup.data.leagueId}, ${setup.data.era}, ${setup.data.formation}, ${setup.data.seed}` : '' }];
     },
     async again(day, content) {
       const old = draftDaySetupSchema.safeParse(content).data;
@@ -179,12 +227,13 @@ async function boardChecker(db: Db, days: readonly string[]): Promise<Checker> {
     return [...boards].filter(([d]) => d !== day && Math.abs(daysApart(d, day)) <= BOARDS_AROUND).sort(([a], [b]) => Math.abs(daysApart(a, day)) - Math.abs(daysApart(b, day))).map(([, b]) => b);
   };
   return {
+    by: RULES,
     parts(_day, content) {
       const all = wordBoardsSchema.safeParse(content).data;
-      if (!all) return [{ part: 'en', faults: ['It cannot be read'], text: '' }];
+      if (!all) return [{ part: 'en', whole: content, faults: ['It cannot be read'], text: '' }];
       // HQ shows the languages a day has in this order; one that is missing comes after them.
       const langs = [...BOARD_LANGUAGES].sort((a, b) => Number(!all[a]) - Number(!all[b]));
-      return langs.map((lang) => ({ part: lang, faults: boardFaults(lang, all), text: all[lang] ? boardText(lang, all[lang]) : '' }));
+      return langs.map((lang) => ({ part: lang, whole: (content as Record<string, unknown>)[lang], faults: boardFaults(lang, all), text: all[lang] ? boardText(lang, all[lang]) : '' }));
     },
     async again(day, content, bad) {
       const old = wordBoardsSchema.safeParse(content).data;
@@ -210,7 +259,7 @@ async function boardChecker(db: Db, days: readonly string[]): Promise<Checker> {
     },
   };
 }
-const checkerOf = (game: ReadGame, db: Db, days: readonly string[]): Promise<Checker> => (game === 'football-race' ? raceChecker(db, days) : game === 'draft' ? draftChecker(db) : boardChecker(db, days));
+const checkerOf = (game: ReadGame, db: Db, days: readonly string[]): Promise<Checker> => (game === 'football-race' ? raceChecker(db, days) : game === 'draft' ? draftChecker(db, days[0]!) : boardChecker(db, days));
 
 interface Stored { day: string; number: number; version: string; content: object }
 // Table and column come from the fixed lists above.
@@ -223,14 +272,9 @@ const plannedDay = (s: Stored, made: { content: object; version: number }, texts
 });
 const newPlan = (game: ReadGame, now: Date, days: PlannedDay[]): Plan => ({ id: `${PLAN_MARK}${game}-${now.toISOString().slice(0, 19)}-${randomBytes(3).toString('hex')}`, game, madeAt: now.toISOString(), rooms: '', days, left: [] });
 
-/** What the Day Judge did not like: day → language → why, and the words that spoil the board. */
-export type Judged = Record<string, Record<string, { why: string; words: string[] }>>;
 export interface BadDay { day: string; faults: Array<{ part: string; why: string }> }
-/**
- * Reads only: the stored days that are bad, nearest first, and each made again (scripts/remake-days.ts --bad; loadDays and
- * undoPlan do the rest). `judged`: boards read elsewhere, outside HQ.
- */
-export async function planBadDays(game: ReadGame, { from, to, judged = {}, now = new Date() }: { from: string; to: string; judged?: Judged; now?: Date }): Promise<{ plan: Plan; bad: BadDay[]; read: number; skipped: Map<string, string> }> {
+/** Reads only: the stored Football Race and Football Draft days code finds bad, nearest first, and each made again (scripts/remake-days.ts --bad; loadDays and undoPlan do the rest). */
+export async function planBadDays(game: Exclude<ReadGame, 'codenames'>, { from, to, now = new Date() }: { from: string; to: string; now?: Date }): Promise<{ plan: Plan; bad: BadDay[]; read: number; skipped: Map<string, string> }> {
   if (from < firstOpenDay(now)) throw new Error(`Only days from ${firstOpenDay(now)} on: today and tomorrow stay as they are`);
   const span = Array.from({ length: Math.max(0, daysApart(from, to) + 1) }, (_, i) => addDays(from, i));
   const stored = span.length ? await contentOf(sql, game, span) : [];
@@ -242,16 +286,13 @@ export async function planBadDays(game: ReadGame, { from, to, judged = {}, now =
   const checker = await checkerOf(game, sql, span);
   for (const s of stored) {
     const parts = checker.parts(s.day, s.content);
-    // A word he named that is no longer there: he read another board.
-    const said = (part: string) => { const j = judged[s.day]?.[part]; const cards = game === 'codenames' ? wordBoardsSchema.safeParse(s.content).data?.[part as RoomLocale]?.cards ?? [] : []; return j && j.words.length > 0 && j.words.every((w) => cards.some((c) => fold(c.word) === fold(w))) ? j : undefined; };
-    const faults = parts.flatMap((p) => { const j = said(p.part); const why = [...p.faults, ...(j ? [j.why] : [])]; return why.length ? [{ part: p.part, why: why.join('; ') }] : []; });
+    const faults = parts.flatMap((p) => (p.faults.length ? [{ part: p.part, why: p.faults.join('; ') }] : []));
     if (faults.length === 0) continue;
     bad.push({ day: s.day, faults });
     if (skipped.has(s.day)) continue;
-    const names = faults.map((f) => f.part);
-    const made = await checker.again(s.day, s.content, new Map(faults.map((f) => [f.part, said(f.part)?.words ?? []])));
+    const made = await checker.again(s.day, s.content, new Map(faults.map((f) => [f.part, []])));
     if (!made) { plan.left.push(s.day); continue; }
-    const text = (all: typeof parts) => all.filter((p) => names.includes(p.part)).map((p) => p.text).join(' || ');
+    const text = (all: typeof parts) => all.map((p) => p.text).join(' || ');
     plan.days.push(plannedDay(s, made, { before: text(parts), after: text(checker.parts(s.day, made.content)) }));
   }
   return { plan, bad, read: stored.length, skipped };
@@ -262,41 +303,107 @@ const PUT_BACK = 'a person put it back';
 const putBack = async (tx: Db, game: ReadGame, day: string, version: string): Promise<boolean> =>
   (await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${game} AND day = ${day} AND content_version = ${version}::bigint AND undone_at IS NOT NULL AND starts_with(plan, ${PLAN_MARK}) LIMIT 1`).length > 0;
 
-/** A board he leaves out again and again must not keep the others waiting: it counts as one he does not like. */
-const MOST_SILENT = 3;
-const heard = (p: Part, said: Said | undefined): Part => {
-  if (said) return { ...p, said };
-  const silent = (p.silent ?? 0) + 1;
-  return { ...p, silent, ...(silent >= MOST_SILENT && { said: { id: '', verdict: 'ok', reasons: [], right: null, doubt: 'no answer', why: `The Day Judge gave no answer ${silent} times` } }) };
-};
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const save = (tx: Db, game: ReadGame, day: string, version: string, state: State, parts: readonly Part[], note = '') => tx`
   INSERT INTO harness.day_reads (game, day, content_version, state, parts, note) VALUES (${game}, ${day}, ${version}, ${state}, ${tx.json(parts as never)}, ${note.slice(0, 500)})
   ON CONFLICT (game, day) DO UPDATE SET content_version = EXCLUDED.content_version, state = EXCLUDED.state, parts = EXCLUDED.parts, note = EXCLUDED.note, updated_at = now()`;
+const triesOf = async (db: Db): Promise<number> => { const n = await policy(db, 'days.readers.tries'); return typeof n === 'number' ? n : MOST_TRIES; };
 
-async function triesOf(db: Db, game: ReadGame, day: string): Promise<{ had: number; left: number }> {
-  const [row] = await db<[{ had: number }]>`SELECT count(*)::int AS had FROM harness.replaced_days WHERE game = ${game} AND day = ${day} AND undone_at IS NULL AND starts_with(plan, ${PLAN_MARK})`;
-  return { had: row.had, left: Number(await policy(db, 'days.readers.tries') ?? MOST_TRIES) - row.had };
-}
-
-/** Where a day stands once all of it was read. */
-async function settle(tx: Db, game: ReadGame, s: Stored, parts: readonly Part[]): Promise<State> {
-  const label = DRAWN_GAMES[game].label;
-  const bad = parts.filter((p) => isBad(p.said!));
-  if (bad.length === 0) { await save(tx, game, s.day, s.version, 'good', parts); return 'good'; }
-  const tries = await triesOf(tx, game, s.day);
-  const spent = !bad.some((p) => p.hard) && tries.left <= 0;
-  if (spent && bad.every((p) => onlyTempts(p.said!))) { await save(tx, game, s.day, s.version, 'good', parts); return 'good'; }
-  const held = (await heldDays(tx, game, [s.day])).get(s.day);
-  const why = (await putBack(tx, game, s.day, s.version)) ? PUT_BACK : held ?? (spent ? `it was made again ${tries.had} times already` : null);
-  if (!why) { await save(tx, game, s.day, s.version, 'again', parts); return 'again'; }
-  await save(tx, game, s.day, s.version, 'person', parts, why);
-  await event(tx, 'warn', `${label}: the day of ${s.day} is not good (${bad.map((p) => p.part).join(', ')}) and stays as it is, because ${why}. A person should look at it`);
+/** Writes down where a day stands, by what is known of its parts. */
+async function settle(tx: Db, game: ReadGame, day: string, version: string, parts: readonly Part[], tries: number): Promise<State> {
+  const all = parts.map((p) => ({ p, stage: stageOf(p, tries) }));
+  const at = (stage: ReturnType<typeof stageOf>) => all.filter((x) => x.stage === stage).map((x) => x.p);
+  const put = async (state: State, note = '') => { await save(tx, game, day, version, state, parts, note); return state; };
+  const waits = (p: Part) => (p.silent ?? 0) < MOST_SILENT;
+  if (at('read').some(waits)) return put('reading');
+  if (at('second').some(waits)) return put('second');
+  const left = [...at('read'), ...at('second')];
+  if (left.length) return put('unread', `a reader left out ${left.map((p) => p.part).join(', ')} ${MOST_SILENT} times`);
+  const bad = all.filter((x) => x.stage !== 'fine');
+  if (bad.length === 0) return put('good');
+  const goesOn = bad.some((x) => x.stage !== 'stuck');
+  if (!goesOn && bad.every(({ p }) => !p.hard && onlyTempts(p.said!) && onlyTempts(p.second!))) return put('good');
+  const why = (await putBack(tx, game, day, version)) ? PUT_BACK : (await heldDays(tx, game, [day])).get(day) ?? (goesOn ? null : 'nothing better could be made');
+  if (!why) return put('again');
+  await put('person', why);
+  await event(tx, 'warn', `${DRAWN_GAMES[game].label}: the day of ${day} is not good (${bad.map(({ p }) => p.part).join(', ')}) and stays as it is, because ${why}. A person should look at it`);
   return 'person';
 }
 
-/** One look at a game: takes in the judge's word, marks what players get unread, checks the next days. Returns the days to make again. */
-async function look(game: ReadGame, now: Date): Promise<string[]> {
+type Asked = JudgedItem & { print: string; said?: Said };
+/** Pure: a part after a reading of these prints. What the reader left out has no word: it is asked again, and a new board left out too often is given up. */
+export function heard(p: Part, lane: Pick<Lane, 'second'>, answers: ReadonlyMap<string, Said | undefined>, model: string | null): Part {
+  const word = (print: string): Word | undefined => { const said = answers.get(print); return said && model ? { ...said, model } : undefined; };
+  const { silent = 0, ...rest } = p;
+  const left = { ...rest, silent: silent + 1 };
+  if (lane.second) {
+    if (p.hard || p.second || !p.said || !answers.has(p.print)) return p;
+    const second = word(p.print);
+    return second && independent(p.said.model, second.model) ? { ...rest, second } : left;
+  }
+  if (!p.hard && !p.said && answers.has(p.print)) { const said = word(p.print); return said ? { ...rest, said } : left; }
+  if (p.made && !p.made.said && answers.has(p.made.print)) {
+    const said = word(p.made.print);
+    if (said) return { ...rest, made: { ...p.made, said } };
+    if (left.silent < MOST_SILENT) return left;
+    const { made: _, ...without } = rest;
+    return without;
+  }
+  return p;
+}
+
+/** Takes in what a reader answered. Returns whether he is still at it. */
+async function hear(tx: Db, lane: Lane, tries: number): Promise<boolean> {
+  const id = await openReadingId(tx, lane.key);
+  if (!id) return false;
+  const reading = async () => (await tx<Array<{ made: Array<{ day: string; row: never; items: Asked[] }>; model: string | null; old: boolean }>>`SELECT made, model, created_at < now() - interval '24 hours' AS old FROM harness.day_readings WHERE id = ${id}`)[0]!;
+  const { made, old } = await reading();
+  const word = await answerOn(tx, lane.key, id, made);
+  if (word === 'waits') { if (old) await abandon(tx, lane.key); return !old; }
+  if (word === 'failed') return false;
+  const { made: read, model } = await reading();
+  for (const { day, items } of read) {
+    const [row] = await tx<Array<{ version: string; state: State; parts: Part[] }>>`SELECT content_version::text AS version, state, parts FROM harness.day_reads WHERE game = 'codenames' AND day = ${day} FOR UPDATE`;
+    if (!row || !(['reading', 'second', 'again', 'unread'] as State[]).includes(row.state)) continue;
+    const answers = new Map(items.map((i) => [i.print, i.said]));
+    await settle(tx, 'codenames', day, row.version, row.parts.map((p) => heard(p, lane, answers, model)), tries);
+  }
+  return false;
+}
+
+/** Gives a reader the nearest boards that wait for him. */
+async function ask(tx: Db, lane: Lane, today: string, open: string, tries: number): Promise<void> {
+  const [lately] = await tx<Array<{ calls: number; rests: boolean; able: boolean }>>`
+    SELECT (SELECT count(*) FROM harness.runs r JOIN harness.jobs j ON j.id = r.job_id
+             WHERE r.agent_slug = ANY(${tx.array(LANES.map((l) => l.agent))}::text[]) AND r.started_at > now() - interval '24 hours' AND j.kind = 'day_judge' AND j.input->>'game' = 'codenames')::int
+         + (SELECT coalesce(sum(j.max_attempts - j.attempts), 0) FROM harness.jobs j WHERE j.kind = 'day_judge' AND j.input->>'game' = 'codenames' AND j.status IN ('queued', 'running'))::int AS calls,
+           EXISTS (SELECT 1 FROM harness.day_readings WHERE game = ${lane.key} AND status = 'failed' AND finished_at > now() - make_interval(hours => ${REST_HOURS})) AS rests,
+           EXISTS (SELECT 1 FROM harness.worker_skills WHERE skill = ${SKILL} AND seen_at > now() - interval '2 hours') AS able`;
+  const perDay = Number(await policy(tx, 'days.readers.per_day'));
+  const calls = Math.min(CALLS_A_JOB, (Number.isFinite(perDay) ? perDay : 0) - lately!.calls);
+  if (lately!.rests || !lately!.able || calls < 1) return;
+  const rows = await tx<Array<{ day: string; number: number; version: string; content: Record<string, unknown>; parts: Part[] }>>`
+    SELECT d.day::text AS day, d.number, d.content_version::text AS version, d.boards AS content, r.parts FROM codenames_word_days d
+      JOIN harness.day_reads r ON r.game = 'codenames' AND r.day = d.day AND r.content_version = d.content_version
+     WHERE d.day BETWEEN ${open}::date AND ${addDays(today, AHEAD)}::date AND r.state = ANY(${tx.array(lane.second ? ['second'] : ['reading', 'again'])}::text[]) ORDER BY d.day`;
+  for (const r of rows) {
+    const textOf = (lang: string, board: unknown) => boardText(lang as RoomLocale, board as Parameters<typeof boardText>[1]);
+    const items = r.parts.flatMap((p): Asked[] => {
+      const stage = stageOf(p, tries);
+      if (stage === 'check') return lane.second ? [] : [{ key: p.part, print: p.made!.print, text: textOf(p.part, p.made!.board) }];
+      return stage === (lane.second ? 'second' : 'read') && (p.silent ?? 0) < MOST_SILENT && printOf(r.content[p.part]) === p.print ? [{ key: p.part, print: p.print, text: textOf(p.part, r.content[p.part]) }] : [];
+    }).slice(0, BOARDS_A_CALL);
+    if (items.length === 0) continue;
+    const first = r.parts.find((p) => p.part === items[0]!.key)!.said?.model;
+    // The day itself is not kept with the reading: it is stored already.
+    await handToJudge(tx, lane.key, today, [{ day: r.day, number: r.number, contentVersion: Number(r.version), content: {} }], [items], { kept: new Map(), seen: '' },
+      { agent: lane.agent, tries: calls, input: { game: 'codenames', ...(lane.second && { not_by: first }) } });
+    return;
+  }
+}
+
+/** One look at a game: takes in what the readers said, marks what players get unread, checks the next days. Returns the days to make again. */
+async function look(game: ReadGame, clock?: Date): Promise<string[]> {
   const { table, label } = DRAWN_GAMES[game];
   return await sql.begin(async (t) => {
     const tx = t as unknown as Db;
@@ -305,108 +412,140 @@ async function look(game: ReadGame, now: Date): Promise<string[]> {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
     if ((await policy(tx, `days.${game}.store`)) !== true || (await policy(tx, `days.${game}.judge`)) !== true) return [];
     const stored = (await policy(tx, 'days.readers.stored')) === true;
-    const today = releaseDay(now);
+    const tries = await triesOf(tx);
+    const now = clock ?? new Date();
+    const today = georgiaDay(now);
     const open = firstOpenDay(now);
 
-    const reading = game === 'codenames' ? await openReadingId(tx, game) : null;
-    let waits = false;
-    if (reading) {
-      const madeOf = async () => (await tx<Array<{ made: Array<{ day: string; row: never; items: Array<{ key: string; text: string; said?: Said }> }> }>>`SELECT made FROM harness.day_readings WHERE id = ${reading}`)[0]!.made;
-      const word = await answerOn(tx, game, reading, await madeOf());
-      waits = word === 'waits';
-      const [old] = waits ? await tx`SELECT 1 FROM harness.day_readings WHERE id = ${reading} AND created_at < now() - interval '24 hours'` : [];
-      if (old) { await abandon(tx, game); waits = false; }
-      if (word !== 'waits' && word !== 'failed') for (const { day, items } of await madeOf()) {
-        const [row] = await tx<Array<{ parts: Part[] }>>`SELECT parts FROM harness.day_reads WHERE game = ${game} AND day = ${day} FOR UPDATE`;
-        const said = new Map(items.map((i) => [printOf(i.text), i.said]));
-        if (row) await tx`UPDATE harness.day_reads SET parts = ${tx.json(row.parts.map((p) => (said.has(p.print) && !p.said ? heard(p, said.get(p.print)) : p)) as never)}, updated_at = now() WHERE game = ${game} AND day = ${day}`;
-      }
-    }
+    const busy = new Set<string>();
+    if (game === 'codenames') for (const lane of LANES) if (await hear(tx, lane, tries)) busy.add(lane.key);
 
-    // A fault code found is looked at again every day: new records or words can mend it.
+    const [pack] = game === 'draft' ? await tx<Array<{ release: string }>>`SELECT release FROM draft_packs WHERE active ORDER BY release DESC LIMIT 1` : [];
+    const by = pack ? draftBy(pack.release) : RULES;
+    // What code or silent readers left is looked at again every day: new records or words can mend it.
     const rows = (await tx.unsafe<DayRow[]>(`
       SELECT d.day::text AS day, d.content_version::text AS version, r.state, r.content_version::text AS read, r.parts,
-             (r.state = 'person' AND NOT (jsonb_path_exists(r.parts, '$[*].hard') AND r.updated_at < now() - interval '1 day')) IS TRUE AS resting,
+             ((r.state = 'person' AND NOT jsonb_path_exists(r.parts, '$[*].hard')) OR r.updated_at > now() - interval '1 day') IS TRUE AS resting,
              (r.state = 'again' AND EXISTS (SELECT 1 FROM harness.replaced_days u WHERE u.game = $1 AND u.day = d.day AND u.content_version = d.content_version AND u.undone_at IS NOT NULL)) IS TRUE AS undone,
              ${game === 'codenames' ? 'false' : `(r.state = 'good' AND EXISTS (SELECT 1 FROM public.${table} n WHERE n.day < d.day AND n.day >= d.day - ${DAYS_BESIDE} AND n.updated_at > r.updated_at))`} AS beside
         FROM public.${table} d LEFT JOIN harness.day_reads r ON r.game = $1 AND r.day = d.day WHERE d.day BETWEEN $2::date AND $3::date ORDER BY d.day`, [game, today, addDays(today, AHEAD)]))
       .filter((r) => r.state !== 'old' || r.read !== r.version || stored);
 
     const late = rows.filter((r) => r.day < open && !(['good', 'person', 'late'] as Array<State | null>).includes(r.state));
-    for (const r of late) await save(tx, game, r.day, r.version, 'late', r.parts ?? [], r.state === 'again' ? 'It was found bad too late to be changed' : 'Players get it unchecked: its turn did not come in time');
+    for (const r of late) await save(tx, game, r.day, r.version, 'late', r.parts ?? [], r.state === 'again' ? 'It was found bad and not changed in time' : 'Players get it unchecked: its turn did not come in time');
     if (late.length) await event(tx, 'warn', `${label}: ${late.map((r) => r.day).join(', ')} ${late.length === 1 ? 'goes' : 'go'} to players without a finished check`);
 
     const again = rows.filter((r) => r.day >= open && r.state === 'again' && !r.undone && r.read === r.version).map((r) => r.day);
-    const todo = rows.filter((r) => r.day >= open && (r.read !== r.version || r.undone || r.beside || r.state === 'old' || r.state === 'reading' || (r.state === 'person' && !r.resting))).slice(0, DAYS_A_ROUND[game]);
-    if (todo.length === 0) return again;
-    const checker = await checkerOf(game, tx, todo.map((r) => r.day));
-    const toRead: Array<{ s: Stored; parts: Array<Part & { text: string }> }> = [];
-    for (const s of await contentOf(tx, game, todo.map((r) => r.day))) {
-      const before = todo.find((r) => r.day === s.day)!.parts ?? [];
-      const known = new Map(before.flatMap((p) => (p.said && !p.hard ? [[p.print, p.said] as const] : [])));
-      const parts = checker.parts(s.day, s.content).map(({ part, faults, text }): Part & { text: string } => {
-        const print = printOf(text);
-        const said = faults.length || game !== 'codenames' ? byCode(faults) : known.get(print);
-        const silent = before.find((p) => p.print === print)?.silent;
-        return { part, print, text, ...(silent && { silent }), ...(said && { said }), ...(faults.length && { hard: true as const }) };
-      });
-      const kept = parts.map(({ text: _, ...p }) => p);
-      if (kept.every((p) => p.said)) { if ((await settle(tx, game, s, kept)) === 'again') again.push(s.day); continue; }
-      await save(tx, game, s.day, s.version, 'reading', kept);
-      toRead.push({ s, parts: parts.filter((p) => !p.said) });
+    const todo = rows.filter((r) => r.day >= open && (r.read !== r.version || r.undone || r.beside || r.state === 'old' || (r.state === 'good' && r.parts?.some((p) => p.by !== by)) || ((r.state === 'person' || r.state === 'unread') && !r.resting))).slice(0, DAYS_A_ROUND[game]);
+    if (todo.length) {
+      const checker = await checkerOf(game, tx, todo.map((r) => r.day));
+      for (const s of await contentOf(tx, game, todo.map((r) => r.day))) {
+        // A word stays with the very board it was said of, and so does what was tried for it.
+        const known = new Map((todo.find((r) => r.day === s.day)!.parts ?? []).flatMap((p) => (p.hard ? [] : [[p.print, p] as const])));
+        const parts = checker.parts(s.day, s.content).map(({ part, faults, whole }): Part => {
+          const print = printOf(whole);
+          if (faults.length || game !== 'codenames') return { part, print, by: checker.by, said: byCode(faults), ...(faults.length && { hard: true as const }) };
+          const { silent: _, ...before } = known.get(print) ?? {};
+          return { ...before, part, print, by: checker.by };
+        });
+        if ((await settle(tx, game, s.day, s.version, parts, tries)) === 'again') again.push(s.day);
+      }
     }
-    if (toRead.length === 0 || waits) return again;
-
-    const perDay = Number(await policy(tx, 'days.readers.per_day'));
-    const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
-      SELECT count(*)::int AS n, coalesce(bool_or(status = 'failed' AND finished_at > now() - make_interval(hours => ${REST_HOURS})), false) AS rests
-        FROM harness.day_readings WHERE game = ${game} AND created_at > now() - interval '24 hours'`;
-    if (lately!.rests || lately!.n >= (Number.isFinite(perDay) ? perDay : 0)) return again;
-    const { s, parts } = toRead[0]!;
-    // The day itself is not kept with the reading: it is stored already.
-    await handToJudge(tx, game, today, [{ day: s.day, number: s.number, contentVersion: Number(s.version), content: {} }], [parts.slice(0, BOARDS_A_CALL).map((p) => ({ key: p.part, text: p.text }))], { kept: new Map(), seen: '' });
+    if (game === 'codenames') for (const lane of LANES) if (!busy.has(lane.key)) await ask(tx, lane, today, open, tries);
     return again;
   }) as string[];
 }
 
-/** Makes bad days again and puts them in place, one transaction a day; the next round checks them like any other. */
-async function mend(game: ReadGame, days: readonly string[], now: Date): Promise<string[]> {
-  const span = [...new Set(days)].sort().slice(0, REMADE_A_ROUND);
-  if (span.length === 0) return [];
+const OFF = 'changing days is switched off';
+/** Asked in the transaction that changes a day, whatever was true when the new one was made. */
+const mayReplace = (game: ReadGame, s: Stored, parts: readonly Part[], next: { content: object; version: number }, tries: number) => async (tx: Db): Promise<string | null> => {
+  for (const key of [`days.${game}.store`, `days.${game}.judge`, 'days.readers.replace']) if ((await policy(tx, key)) !== true) return OFF;
+  const [row] = await tx`SELECT 1 FROM harness.day_reads WHERE game = ${game} AND day = ${s.day} AND content_version = ${s.version}::bigint AND state = 'again' AND parts = ${tx.json(parts as never)} FOR UPDATE`;
+  if (!row) return 'read anew since';
+  if (game === 'draft') return (await tx`SELECT 1 FROM draft_packs WHERE active AND release = ${(next.content as DraftDaySetup).release}`).length ? null : 'another player pack is in use since';
+  if (game !== 'codenames') return null;
+  const [was, will] = [s.content, next.content] as Array<Record<string, unknown>>;
+  const unproven = Object.keys({ ...was, ...will }).filter((lang) => printOf(was![lang]) !== printOf(will![lang])).filter((lang) => {
+    const p = parts.find((x) => x.part === lang);
+    return !p || stageOf(p, tries) !== 'ready' || p.print !== printOf(was![lang]) || p.made!.print !== printOf(will![lang]);
+  });
+  return unproven.length ? `not read by both: ${unproven.join(', ')}` : null;
+};
+
+/** Deals the boards a day still needs; they wait beside the old ones until they were read. */
+async function dealAgain(s: Stored, parts: readonly Part[], tries: number, checker: Checker): Promise<void> {
+  let content = { ...s.content, ...Object.fromEntries(parts.flatMap((p) => (p.made ? [[p.part, p.made.board]] : []))) } as Record<string, object>;
+  const next: Part[] = [];
+  for (const p of parts) {
+    if (stageOf(p, tries) !== 'make') { next.push(p); continue; }
+    const words = p.made ? p.made.said?.words : p.hard ? [] : [...(p.said?.words ?? []), ...(p.second?.words ?? [])];
+    const made = await checker.again(s.day, content, new Map([[p.part, [...new Set(words ?? [])]]]));
+    const { made: _, silent: __, ...rest } = p;
+    if (made) content = made.content as Record<string, object>;
+    next.push(made ? { ...rest, tries: (p.tries ?? 0) + 1, made: { board: content[p.part]!, print: printOf(content[p.part]) } } : { ...rest, stuck: true });
+  }
+  await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SET LOCAL lock_timeout = '5s'`;
+    // Another server may have been at it meanwhile.
+    const [row] = await tx`SELECT 1 FROM harness.day_reads WHERE game = 'codenames' AND day = ${s.day} AND content_version = ${s.version}::bigint AND state = 'again' AND parts = ${tx.json(parts as never)} FOR UPDATE`;
+    if (row) await settle(tx, 'codenames', s.day, s.version, next, tries);
+  });
+}
+
+/** Makes bad days again and puts them in place, one transaction a day. */
+async function mend(game: ReadGame, days: readonly string[], clock?: Date): Promise<string[]> {
+  if (days.length === 0 || (await policy(sql, 'days.readers.replace')) !== true) return [];
+  const tries = await triesOf(sql);
+  const rows = await sql<Array<{ day: string; version: string; parts: Part[] }>>`SELECT day::text AS day, content_version::text AS version, parts FROM harness.day_reads WHERE game = ${game} AND state = 'again' AND day = ANY(${sql.array([...days])}::date[]) ORDER BY day`;
+  // A day whose new boards are being read takes no other day's turn.
+  const todo = rows.filter((r) => !r.parts.some((p) => stageOf(p, tries) === 'check')).slice(0, REMADE_A_ROUND);
+  if (todo.length === 0) return [];
+  const span = todo.map((r) => r.day);
   const checker = await checkerOf(game, sql, span);
   const done: string[] = [];
   for (const s of await contentOf(sql, game, span)) {
-    const [row] = await sql<Array<{ parts: Part[] }>>`SELECT parts FROM harness.day_reads WHERE game = ${game} AND day = ${s.day} AND content_version = ${s.version}::bigint AND state = 'again'`;
+    const row = todo.find((r) => r.day === s.day && r.version === s.version);
     if (!row) continue;
     const still = sql`game = ${game} AND day = ${s.day} AND content_version = ${s.version}::bigint AND state = 'again'`;
-    // Once the tries are used up, only what code found is changed.
-    const { left } = await triesOf(sql, game, s.day);
-    const made = await checker.again(s.day, s.content, new Map(row.parts.filter((p) => p.said && isBad(p.said) && (p.hard || left > 0)).map((p) => [p.part, p.said!.words ?? []])));
+    // The next round looks at it anew, so it takes no other day's turn.
+    const anew = () => sql`UPDATE harness.day_reads SET content_version = 0 WHERE ${still}`;
+    let made: { content: object; version: number } | null;
+    if (game === 'codenames') {
+      if (row.parts.some((p) => stageOf(p, tries) === 'make')) { await dealAgain(s, row.parts, tries, checker); continue; }
+      const content = { ...s.content, ...Object.fromEntries(row.parts.filter((p) => stageOf(p, tries) === 'ready').map((p) => [p.part, p.made!.board])) } as WordBoards;
+      if (checker.parts(s.day, content).some((p) => p.faults.length && stageOf(row.parts.find((x) => x.part === p.part)!, tries) !== 'stuck')) { await anew(); continue; }
+      made = { content, version: boardsVersion(content) };
+    } else {
+      // Found bad some rounds ago, perhaps: records and days beside it may have changed.
+      if (checker.parts(s.day, s.content).every((p) => p.faults.length === 0)) { await anew(); continue; }
+      made = await checker.again(s.day, s.content, new Map());
+    }
     if (await putBack(sql, game, s.day, s.version)) continue;
-    const out = made && (await loadDays(newPlan(game, now, [plannedDay(s, made, { before: '', after: '' })]), 1, now))[0];
-    if (out?.done) {
-      done.push(s.day);
+    if (!made) {
+      if ((await sql`UPDATE harness.day_reads SET state = 'person', note = 'nothing better could be made', updated_at = now() WHERE ${still} RETURNING day`).length)
+        await event(sql, 'warn', `${DRAWN_GAMES[game].label}: nothing better could be made for ${s.day}, so it stays as it is. A person should look at it`);
       continue;
     }
-    if (made) {
-      logger.warn({ game, day: s.day, why: out?.why }, 'A bad day was not replaced');
-      // The next round looks at it anew, so a day somebody marked meanwhile takes no other day's turn.
-      await sql`UPDATE harness.day_reads SET state = 'reading' WHERE ${still}`;
-      continue;
-    }
-    // Another server may have mended it meanwhile.
-    if ((await sql`UPDATE harness.day_reads SET state = 'person', note = 'nothing better could be made', updated_at = now() WHERE ${still} RETURNING day`).length === 0) continue;
-    await event(sql, 'warn', `${DRAWN_GAMES[game].label}: nothing better could be made for ${s.day}, so it stays as it is. A person should look at it`);
+    const next = made;
+    const [out] = await loadDays(newPlan(game, clock ?? new Date(), [plannedDay(s, next, { before: '', after: '' })]), 1, clock, {
+      guard: mayReplace(game, s, row.parts, next, tries),
+      // What was read of the new boards is what is known of the day from now on.
+      ...(game === 'codenames' && { done: async (tx: Db) => { await settle(tx, game, s.day, String(next.version), row.parts.map((p) => (stageOf(p, tries) === 'ready' ? { part: p.part, print: p.made!.print, ...(p.by && { by: p.by }), said: p.made!.said! } : p)), tries); } }),
+    });
+    if (out?.done) { done.push(s.day); continue; }
+    logger.warn({ game, day: s.day, why: out?.why }, 'A bad day was not replaced');
+    if (out?.why !== OFF) await anew();
   }
   return done;
 }
 
 export const dayReaders = {
-  /** One round of one game. Returns the days it made again. */
-  async round(game: ReadGame, now: Date = new Date()): Promise<string[]> {
+  /** One round of one game. Returns the days it made again. `clock`: for tests; without it every transaction asks the time itself. */
+  async round(game: ReadGame, clock?: Date): Promise<string[]> {
     // The player pack is large: it is read before the lock that the makers wait for.
     if (game === 'draft' && (await policy(sql, 'days.draft.judge')) === true && (await sql`SELECT 1 FROM draft_packs WHERE active`).length) await draftKnown(sql);
-    return mend(game, await look(game, now), now);
+    return mend(game, await look(game, clock), clock);
   },
 
   async runDue(): Promise<void> {
@@ -414,23 +553,41 @@ export const dayReaders = {
   },
 };
 
+const says = (who: string, s: Said) => `${who}: ${s.verdict}.${s.why ? ` ${s.why}` : ''}`;
 /** What was said of the parts of one stored day, by the place of each in the day, in words for people. */
 export async function readerNotes(game: string, day: string): Promise<Map<number, string>> {
   if (!READ_GAMES.includes(game as ReadGame)) return new Map();
   const { table } = DRAWN_GAMES[game as ReadGame];
-  const [row] = await sql.unsafe<Array<{ state: State; parts: Part[]; note: string }>>(
-    `SELECT r.state, r.parts, r.note FROM harness.day_reads r JOIN public.${table} d ON d.day = r.day AND d.content_version = r.content_version WHERE r.game = $1 AND r.day = $2::date`, [game, day]);
-  if (!row || row.state === 'old') return new Map();
-  const out = new Map(row.parts.flatMap((p, i) => (p.said ? [[i, p.hard || game !== 'codenames' ? `${p.said.why}.` : `Day Judge: ${p.said.verdict}.${p.said.why ? ` ${p.said.why}` : ''}`] as const] : [])));
-  if (row.state === 'person' || row.state === 'late') out.set(0, [row.state === 'late' ? `${row.note}.` : `Waits for a person: ${row.note}.`, out.get(0)].filter(Boolean).join(' '));
+  const [row] = await sql.unsafe<Array<{ state: State | null; parts: Part[] | null; note: string | null; replace: boolean }>>(
+    `SELECT r.state, r.parts, r.note, coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'days.readers.replace'), false) AS replace
+       FROM public.${table} d LEFT JOIN harness.day_reads r ON r.game = $1 AND r.day = d.day AND r.content_version = d.content_version WHERE d.day = $2::date`, [game, day]);
+  if (!row) return new Map();
+  const out = new Map((row.parts ?? []).flatMap((p, i) => (p.said ? [[i, p.hard || game !== 'codenames' ? `${p.said.why}.` : [says('Day Judge', p.said), p.second && says('Second reader', p.second)].filter(Boolean).join(' ')] as const] : [])));
+  const standing: Record<State, string> = {
+    old: 'Not checked: it was stored before the checks began.', reading: 'Not read to the end yet.', second: 'Waits for the second reader, and stays as it is.', good: '',
+    again: row.replace ? 'Found bad: a new one is being made and read.' : 'Found bad, and stays as it is: changing days is switched off.', unread: `Not read: ${row.note}. It is tried again a day later.`,
+    person: `Waits for a person: ${row.note}.`, late: `${row.note}.`,
+  };
+  const first = row.state ? standing[row.state] : 'Not checked yet.';
+  if (first) out.set(0, [first, out.get(0)].filter(Boolean).join(' '));
   return out;
 }
 
-/** By game: the coming days that are not good and that nobody has marked yet. */
-export async function daysForPerson(now: Date = new Date()): Promise<Map<string, string[]>> {
-  const rows = await sql<Array<{ game: string; days: string[] }>>`
-    SELECT r.game, array_agg(r.day::text ORDER BY r.day) AS days FROM harness.day_reads r
-     WHERE r.state = 'person' AND r.day > ${releaseDay(now)}::date
-       AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = r.game AND m.shelf = 'days' AND left(m.item_id, 10) = r.day::text) GROUP BY 1`;
-  return new Map(rows.map((r) => [r.game, r.days]));
+/** The coming days of a game that are stored: how many, and which are not covered by a finished check. `next`: the nearest of these. */
+export interface Coverage { days: number; unread: number; second: number; bad: number; person: string[]; next: string | null }
+/** By game. A day somebody marked is his. */
+export async function coverage(clock: Date = new Date()): Promise<Map<string, Coverage>> {
+  const today = georgiaDay(clock);
+  const out = new Map<string, Coverage>();
+  for (const game of READ_GAMES) {
+    const rows = await sql.unsafe<Array<{ day: string; state: State | null; marked: boolean }>>(`
+      SELECT d.day::text AS day, r.state, EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = $1 AND m.shelf = 'days' AND left(m.item_id, 10) = d.day::text) AS marked
+        FROM public.${DRAWN_GAMES[game].table} d LEFT JOIN harness.day_reads r ON r.game = $1 AND r.day = d.day AND r.content_version = d.content_version
+       WHERE d.day > $2::date ORDER BY d.day`, [game, today]);
+    const open = rows.filter((r) => r.state !== 'good' && !(r.state === 'person' && r.marked));
+    const of = (...states: State[]) => open.filter((r) => r.state && states.includes(r.state));
+    const [second, bad, person] = [of('second'), of('again'), of('person')];
+    out.set(game, { days: rows.length, unread: open.length - second.length - bad.length - person.length, second: second.length, bad: bad.length, person: person.map((r) => r.day), next: open[0]?.day ?? null });
+  }
+  return out;
 }

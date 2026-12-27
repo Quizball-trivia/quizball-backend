@@ -7,11 +7,11 @@
  *   npx tsx scripts/remake-days.ts load  --plan <file> --target … [--limit 5] [--write]
  *   npx tsx scripts/remake-days.ts undo  --plan <file> --target … [--write]
  *
- * football-race, codenames and draft: only the days that are bad, listed nearest first, each with one to take its place. HQ
- * does the same by itself every half hour (harness.days.readers.ts). --judged: what the Day Judge said of the Codenames boards when he
- * was asked outside HQ, as {day: {language: {why, words}}}. A day HQ replaced has no file: it is undone by its name in harness.replaced_days.
+ * football-race and draft: only the days code finds bad, listed nearest first, each with one to take its place. HQ does the same by
+ * itself every half hour with days.readers.replace (harness.days.readers.ts), and Codenames only there: its new boards have to be read
+ * first. A day HQ replaced has no file: it is undone by its name in harness.replaced_days.
  *
- *   npx tsx scripts/remake-days.ts plan  --bad --game codenames --from … --to … --plan <private file> [--judged <private file>] --target …
+ *   npx tsx scripts/remake-days.ts plan  --bad --game draft --from … --to … --plan <private file> --target …
  *   npx tsx scripts/remake-days.ts undo  --plan-id reader:… --game codenames --target … [--write]
  *
  * plan only reads: it writes the file, and prints numbers before and after and five days to look at. judge hands the new days to
@@ -54,10 +54,9 @@ const tally = (words: readonly string[]) => Object.fromEntries([...new Set(words
 try {
   if (what === 'plan' && process.argv.includes('--bad')) {
     if (existsSync(file)) throw new Error(`${file} exists already: a plan that was loaded is its own way back`);
-    const game = READ_GAMES.find((g) => g === need('game'));
-    if (!game) throw new Error(`--game must be one of ${READ_GAMES.join(', ')}`);
-    const judged = arg('judged');
-    const { plan, bad, read, skipped } = await planBadDays(game, { from: need('from'), to: need('to'), ...(judged && { judged: JSON.parse(readFileSync(judged, 'utf8')) }) });
+    const game = (['football-race', 'draft'] as const).find((g) => g === need('game'));
+    if (!game) throw new Error('--game must be football-race or draft');
+    const { plan, bad, read, skipped } = await planBadDays(game, { from: need('from'), to: need('to') });
     save(plan);
     for (const b of bad) {
       console.log(`${b.day}${skipped.has(b.day) ? ` (stays: ${skipped.get(b.day)})` : plan.left.includes(b.day) ? ' (nothing better could be made)' : ''}`);

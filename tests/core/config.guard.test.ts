@@ -22,6 +22,12 @@ it('accepts a blank optional App Store ID without allowing invalid IDs', () => {
   expect(() => parseConfig(baseEnv({ APP_STORE_APP_ID: '0' }))).toThrow();
 });
 
+it('reads and writes unless DB_READ_ONLY says otherwise, and does not start on a misspelt one', () => {
+  for (const unset of [undefined, '', 'off']) expect(parseConfig(baseEnv({ DB_READ_ONLY: unset })).DB_READ_ONLY).toBe(false);
+  expect(parseConfig(baseEnv({ DB_READ_ONLY: 'on' })).DB_READ_ONLY).toBe(true);
+  for (const wrong of ['onn', 'ON', 'true', 'yes', ' on']) expect(() => parseConfig(baseEnv({ DB_READ_ONLY: wrong }))).toThrow(/DB_READ_ONLY/);
+});
+
 it('keeps billing management available when checkout URLs or webhook settings are incomplete', () => {
   const parsed = parseConfig(baseEnv({
     NODE_ENV: 'prod', SUPABASE_SMS_HOOK_SECRET: 'x'.repeat(32),

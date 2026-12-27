@@ -3,9 +3,10 @@ Description=Quizball: the daily player plays every game with the stored content 
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/quizball-private/daily-player/code
+# Its own checkout: nobody else's work changes the code under it.
+WorkingDirectory=%h/.local/share/quizball-daily-player/code
 Environment=NODE_ENV=local LOG_LEVEL=error PORT=8398 DB_READ_ONLY=on DB_POOL_MAX=2 CORS_ORIGINS=http://localhost SUPABASE_URL=https://example.invalid SUPABASE_JWKS_URL=https://example.invalid/jwks SUPABASE_ANON_KEY=x SUPABASE_JWT_ISSUER=x NODE_OPTIONS=--max-old-space-size=2000
-Environment=DAILY_PLAYER_OUT=%h/quizball-private/daily-player/runs
+Environment=DAILY_PLAYER_OUT=%h/quizball-private/daily-player/runs DAILY_PLAYER_AFTER=quizball-guard-gaps.service
 LoadCredentialEncrypted=ttt-production:%h/.local/share/quizball-ttt-daily/ttt-production.cred
 ExecCondition=/bin/sh -c '%h/bin/maker ask daily-player; test $? -ne 10'
 ExecStartPre=-%h/bin/maker start daily-player
@@ -18,4 +19,5 @@ OOMScoreAdjust=900
 # A part that is stopped is named in the report; the others are still played.
 OOMPolicy=continue
 Nice=15
-TimeoutStartSec=45min
+# Gone by 07:15 whatever happens: the jobs of the morning begin at 07:20.
+TimeoutStartSec=30min

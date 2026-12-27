@@ -24,7 +24,7 @@ beforeAll(async () => {
 beforeEach(async (context) => {
   if (!dbAvailable) return context.skip();
   if (id) await sql`DELETE FROM users WHERE id = ${id}`;
-  [{ id }] = await sql<{ id: string }[]>`INSERT INTO users (nickname) VALUES ('fan_club_clear') RETURNING id`;
+  [{ id }] = await sql<{ id: string }[]>`INSERT INTO users (nickname) VALUES (${`fan_club_clear_${Date.now()}`}) RETURNING id`;
 });
 
 afterAll(async () => {

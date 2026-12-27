@@ -17,11 +17,11 @@ const SIGNS = /[\s!"&'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf
 export function readsAs(text: string, lang: string): string {
   const said = foldLatin(text.normalize('NFKD').replace(MARKS, '').toLowerCase())
     .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15))
-    .replace(/(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])/g, '¤').replace(/(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])/g, '¬').replace(/(?<=[0-9])\s*\/\s*(?=[0-9])/g, '¦')
+    .replace(/(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])/g, '¤').replace(/(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])/g, '¬').replace(/(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])/g, '¦')
     .replace(/^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])/, '¬').replace(/(\s)[-\u2212](?=[0-9])/g, '$1¬')
-    .replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim();
+    .trim().replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim().replace(/(?<=[0-9]) (?=[0-9])/g, '¸');
   // (Signs alone, "—", are read as they stand.)
-  return said.replace(LEADING.get(lang) ?? /^$/, '').replace(/ /g, '') || text.normalize('NFKD').replace(/\s/g, '');
+  return said.replace(LEADING.get(lang) ?? /^$/, '').replace(/ /g, '') || text.normalize('NFKD').replace(/[\s\u00ad\u200b-\u200f\u2060\ufeff]/g, '');
 }
 
 type Text = Partial<Record<string, string>>;

@@ -22,16 +22,17 @@ BEGIN
   v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
   v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
   v := regexp_replace(v, '(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])', '¬', 'g');
-  v := regexp_replace(v, '(?<=[0-9])\s*/\s*(?=[0-9])', '¦', 'g');
+  v := regexp_replace(v, '(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])', '¦', 'g');
   v := regexp_replace(v, '^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])', '¬');
   v := regexp_replace(v, '(\s)[-\u2212](?=[0-9])', '\1¬', 'g');
-  v := regexp_replace(v, '^(\S)\.\s*', '\1');
+  v := regexp_replace(regexp_replace(v, '^\s+', ''), '^(\S)\.\s*', '\1');
   v := btrim(regexp_replace(v, '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
+  v := regexp_replace(v, '(?<=[0-9]) (?=[0-9])', '¸', 'g');
   IF lang = 'ar' THEN v := regexp_replace(v, '^ال(?=\S{2})', '');
   ELSIF articles IS NOT NULL THEN v := regexp_replace(v, '^(?:' || articles || ') (?=\S)', '');
   END IF;
   -- (Signs alone are read as they stand.)
-  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '\s', '', 'g'));
+  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '[\s\u00ad\u200b-\u200f\u2060\ufeff]', '', 'g'));
 END;
 $$;
 

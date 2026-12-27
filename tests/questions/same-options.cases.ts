@@ -19,4 +19,7 @@ export const CASES: ReadonlyArray<readonly [string, string, string, boolean]> = 
   ['en', '- 1', '-1', true], ['en', '- 1', '1', false], ['en', '–1', '1', false], ['el', 'Τη Σελήνη', 'Σελήνη', true],
   // An invisible hyphen from a copied text.
   ['en', 'Real Lunaro', 'Real Lunaro\u00ad', true],
+  // Several figures in one answer stay several, and a pasted space before an initial.
+  ['en', '½', '12', false], ['en', '½', '1/2', true], ['en', '1 & 23', '12 & 3', false], ['en', '1 23', '123', false], ['en', '7 and 11', '7 and 11 ', true],
+  ['en', '\u00a0A. Moon', 'Moon', false], ['en', '\u00a0The Crabs', 'Crabs', true],
 ];

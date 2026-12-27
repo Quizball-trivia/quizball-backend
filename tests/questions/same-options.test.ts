@@ -40,6 +40,7 @@ describe('two answers that read the same', () => {
     expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Auster'))).not.toThrow();
     expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Hummer'))).not.toThrow();
     expect(save(four('\u200b', '\u200c', 'Hummer', 'Muschel'))).toThrow('German');
+    expect(save(four('—', 'Krabbe', 'Hummer', 'Muschel'))).toThrow('An answer without a letter or a figure (de: —)');
     // The same words now, where only an article told them apart before.
     expect(save(four('Krabben', 'Krabben', 'Hummer', 'Muschel'), four('Die Krabben', 'Krabben', 'Hummer', 'Muschel'))).toThrow('German: Krabben / Krabben');
     expect(save(four('Krabben', 'Krabben', 'Hummer', 'Muschel'))).toThrow(/^(?!.*German.*German)/s);

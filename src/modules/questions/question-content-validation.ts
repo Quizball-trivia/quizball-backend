@@ -287,7 +287,7 @@ function validateOptions(payload: Record<string, unknown>, issues: QuestionConte
       code: 'duplicate-options',
       path: `payload.options[*].text.${clash.lang}`,
       severity: 'block',
-      message: sameAnswers([clash.said]),
+      message: clash.key.endsWith('=') && clash.size === 1 ? `An answer without a letter or a figure (${clash.said}). Write it out, then save again.` : sameAnswers([clash.said]),
       key: clash.key,
       size: clash.size,
     });

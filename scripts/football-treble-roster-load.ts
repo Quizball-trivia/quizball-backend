@@ -24,6 +24,8 @@ const missing = leagues.flatMap((l) => ROOM_LOCALES.filter((lang) => !l.name[lan
 if (missing.length > 0) throw new Error(`League names missing: ${missing.join(', ')}`);
 
 const itemId = `roster-${args.release}`;
+const { username, hostname, pathname } = new URL(url);
+console.log(`Database: ${username}@${hostname}${pathname}`);
 const sql = postgres(url, { max: 1, prepare: false, onnotice: () => undefined });
 try {
   await sql.begin(async (transaction) => {

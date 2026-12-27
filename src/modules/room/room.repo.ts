@@ -150,7 +150,9 @@ async function pickBank(game: RoomGameId, userIds: string[], wanted: Record<stri
       SELECT held.value #>> '{}' AS id FROM packs, jsonb_path_query(packs.doc, '$.**.source_question_id') AS held(value)
       UNION SELECT held.value #>> '{}' FROM packs, jsonb_path_query(packs.doc, '$.**.source_id') AS held(value)
     ), held_keys AS MATERIALIZED (
+      -- Only the keys drawn above ("IS TRUE" makes it one hash lookup): every drawn question reads this list whole.
       SELECT k FROM packs, unnest(wl_prompt_keys(packs.doc)) AS k
+      WHERE (k IN (SELECT x.k FROM drawn d, unnest(d.keys) AS x(k))) IS TRUE
       -- The index wl_questions_prompt_keys_idx is on this very expression.
       UNION SELECT k FROM wl_questions w, unnest(wl_prompt_keys(w.payload)) AS k
       WHERE wl_prompt_keys(w.payload) && (SELECT array_agg(DISTINCT x.k) FROM drawn d, unnest(d.keys) AS x(k))

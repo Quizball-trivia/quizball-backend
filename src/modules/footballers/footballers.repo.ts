@@ -11,9 +11,18 @@ export const footballersRepo = {
     return row ?? null;
   },
 
-  /** The newest release built for this matcher version, if any. */
-  async newestRelease(matcherVersion: number): Promise<string | null> {
-    const [row] = await sql<Array<{ id: string }>>`
+  /** Those of these releases that are here and were built for this matcher version. */
+  async playable(ids: readonly string[], matcherVersion: number): Promise<Set<string>> {
+    const rows = await sql<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE matcher_version = ${matcherVersion} AND id = ANY(${sql.array([...ids])}::text[])`;
+    return new Set(rows.map((r) => r.id));
+  },
+
+  /**
+   * The release in use: the newest one built for this matcher version, if any. Newest by date, never by id: taking a
+   * release back only dates it before the one it replaced.
+   */
+  async newestRelease(matcherVersion: number, db: typeof sql = sql): Promise<string | null> {
+    const [row] = await db<Array<{ id: string }>>`
       SELECT id FROM wordgame_releases WHERE matcher_version = ${matcherVersion} ORDER BY created_at DESC, id DESC LIMIT 1
     `;
     return row?.id ?? null;

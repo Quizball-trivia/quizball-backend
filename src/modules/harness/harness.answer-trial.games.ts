@@ -37,7 +37,7 @@ import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
 import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
 import { wlSkyScore, type WlSkyAnswer } from '../weekend-league/wl-sky-shot.js';
-import { frozenUniverse, overlaysForStart, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
+import { frozenUniverse, overlaysForStart } from '../wordgame-daily/wordgame-daily.shared.js';
 import type { AnswerKind, Trial, TrialGame, TrialQuestion, TrialTitle } from './harness.answer-trial.js';
 
 // One entry per game where a player types an answer: which questions it has, and what its own judge says of a text. Each
@@ -116,10 +116,8 @@ function stored<Item, Day extends { day: string }>(head: Pick<TrialGame, 'id' | 
 
 /** The footballers of a release, read with today's Russian, Greek and Arabic names, as a game started now would. */
 async function universeOf(release: string): Promise<Universe> {
-  const day = (await withUniverses(async () => new Map([['x', { release }]]))()).get('x');
-  if (!day) throw new Error(`Footballer release ${release} could not be loaded`);
   const o = await overlaysForStart('ar');
-  return frozenUniverse(day.universe, { ...(o.russianVersion ? { ov: o.russianVersion } : {}), ...(o.greekVersion ? { oe: o.greekVersion } : {}), ...(o.arabicVersion ? { oa: o.arabicVersion } : {}) }, 'latin', true);
+  return frozenUniverse(release, { ...(o.russianVersion ? { ov: o.russianVersion } : {}), ...(o.greekVersion ? { oe: o.greekVersion } : {}), ...(o.arabicVersion ? { oa: o.arabicVersion } : {}) }, 'latin', true);
 }
 
 const UNIT: Record<string, string> = { eur_m: 'million euros', apps: 'matches' };

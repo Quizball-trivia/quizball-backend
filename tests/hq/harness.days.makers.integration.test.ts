@@ -26,6 +26,9 @@ const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones
 const { dayCardsSchema } = await import('../../src/modules/dato-falso/dato-falso.rules.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
 
+const { footballersRepo } = await import('../../src/modules/footballers/footballers.repo.js');
+const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
+
 const NOW = new Date('2027-03-01T15:00:00Z');
 const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
 
@@ -44,6 +47,24 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     if (!db.sql) return;
     for (const s of switches) await switchTo(s.key, s.value);
     await db.sql.end();
+  });
+
+  it('the footballers in use are the newest list by date: taking a list back is a full undo', async () => {
+    const sql = db.sql;
+    const later = '2099-01-01-invented';
+    await sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players, created_at) VALUES (${later}, 'invented-later', 1, 1, now() + interval '1 minute')`;
+    try {
+      expect(await newestRelease(sql)).toBe(later);
+      // As the loader takes a list back: it stays, dated before the one it replaced.
+      await sql`UPDATE wordgame_releases SET created_at = (SELECT created_at FROM wordgame_releases WHERE id = ${RELEASE}) - interval '1 day' WHERE id = ${later}`;
+      expect(await newestRelease(sql)).toBe(RELEASE);
+      // A list for another matcher is never in use, however new.
+      await sql`UPDATE wordgame_releases SET created_at = now() + interval '1 day', matcher_version = 99 WHERE id = ${later}`;
+      expect(await newestRelease(sql)).toBe(RELEASE);
+      expect(await footballersRepo.playable([RELEASE, later, 'not-here'], 1)).toEqual(new Set([RELEASE]));
+    } finally {
+      await sql`DELETE FROM wordgame_releases WHERE id = ${later}`;
+    }
   });
 
   describe('Played for Both', () => {

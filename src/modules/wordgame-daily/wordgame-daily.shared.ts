@@ -1,15 +1,17 @@
 import type { Request } from 'express';
 import { z } from 'zod';
+import { logger } from '../../core/logger.js';
+import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { guestSessionRequired } from '../daily/daily.errors.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
 import { LoadFirst } from '../daily/daily.service.js';
 import { activeGreekVersion, greekIndex, greekView, heldGreekIndex } from '../footballers/footballers.greek.js';
 import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex } from '../footballers/footballers.arabic.js';
 import { judgingUniverse, type ChainAlphabet } from '../footballers/footballers.overlay.js';
-import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex, russianView } from '../footballers/footballers.russian.js';
+import { footballersRepo } from '../footballers/footballers.repo.js';
 import { footballersService } from '../footballers/footballers.service.js';
-import type { ScopableIndex, Universe } from '../footballers/footballers.universe.js';
+import { MATCHER_VERSION, type ScopableIndex, type Universe } from '../footballers/footballers.universe.js';
 
 /** What the two word-game dailies share: request shapes, who is playing, and the footballers a day is played on. */
 
@@ -56,28 +58,41 @@ export const LEADERBOARD_CACHE_MS = 15_000;
 export const CONTENT_REFRESH_MS = 30_000;
 
 /**
- * The served days with the footballers of their release attached. A day names its release, and the rules are
- * synchronous, so the release is loaded (once per process) before the days are handed out; a day whose release cannot
- * be loaded is left out rather than judged against the wrong names.
+ * The served days, without their footballers: a release is the largest thing a server holds, so it is loaded when a day of it is played
+ * (frozenUniverse) and never to list the days; only what today and tomorrow are played on is loaded at once. A day whose
+ * release is not here, or was built for another matcher, is left out rather than judged against the wrong names.
  */
-export function withUniverses<Day extends { release: string }>(days: () => Promise<ReadonlyMap<string, Day>>): () => Promise<ReadonlyMap<string, Day & { universe: Universe }>> {
-  let hydrated: { from: ReadonlyMap<string, Day>; loadedAgain: number; index: ReadonlyMap<string, Day & { universe: Universe }> } | null = null;
-  return async () => {
+export function withReleases<Day extends { day: string; release: string }>(
+  days: () => Promise<ReadonlyMap<string, Day>>, now: () => Date = () => new Date(),
+): { days(): Promise<ReadonlyMap<string, Day>>; /** Resolves when today's footballers are here. */ warm(): Promise<ReadonlyMap<string, Day>> } {
+  let known: { from: ReadonlyMap<string, Day>; index: ReadonlyMap<string, Day> } | null = null;
+  const loadNear = async (index: ReadonlyMap<string, Day>) => {
+    const today = releaseDay(now());
+    const near = new Set([today, addDays(today, 1)].flatMap((id) => index.get(id)?.release ?? []));
+    // One after another: each can be a whole release.
+    for (const release of near) {
+      await footballersService.universe(release).catch((error: unknown) => logger.warn({ err: error, release }, 'The footballers of a day could not be loaded ahead'));
+    }
+  };
+  const served = async () => {
     const index = await days();
-    const loadedAgain = timesLoadedAgain();
-    if (hydrated?.from === index && hydrated.loadedAgain === loadedAgain) return hydrated.index;
-    const universes = new Map<string, Universe | null>();
-    for (const release of new Set([...index.values()].map((day) => day.release))) {
-      universes.set(release, await footballersService.universe(release).catch(() => null));
+    if (known?.from === index) return known.index;
+    const here = await footballersRepo.playable([...new Set([...index.values()].map((day) => day.release))], MATCHER_VERSION);
+    const out = new Map([...index].filter(([, day]) => here.has(day.release)));
+    // Only a complete list is kept: a release that was not here is looked for again on the next read.
+    if (out.size === index.size) {
+      known = { from: index, index: out };
+      void loadNear(out);
     }
-    const out = new Map<string, Day & { universe: Universe }>();
-    for (const [id, day] of index) {
-      const universe = universes.get(day.release);
-      if (universe) out.set(id, { ...day, universe });
-    }
-    // Only a complete hydration is kept: a release that failed to load is tried again on the next read.
-    if (out.size === index.size) hydrated = { from: index, loadedAgain, index: out };
     return out;
+  };
+  return {
+    days: served,
+    async warm() {
+      const index = await served();
+      await loadNear(index);
+      return index;
+    },
   };
 }
 
@@ -94,13 +109,14 @@ export async function overlaysForStart(locale?: string): Promise<{ russianVersio
 }
 
 /**
- * A run's release read with the overlays it froze (`ov` Russian, `oe` Greek), on the letters it plays with. Under a
- * run's transaction only what this process holds (whatever is missing is loaded first, outside it, by `LoadFirst`); a
- * report or review (no transaction) may load. A run that froze nothing is the release itself.
+ * A run's release (the footballers, or its id) read with the overlays it froze (`ov` Russian, `oe` Greek), on the letters
+ * it plays with. Under a run's transaction only what this process holds (whatever is missing is loaded first, outside it,
+ * by `LoadFirst`); a report or review (no transaction) may load. A run that froze nothing is the release itself.
  */
-export async function frozenUniverse(universe: Universe, s: { ov?: string; oe?: string; oa?: string }, alphabet: ChainAlphabet, outsideTx: boolean): Promise<Universe> {
-  if (!s.ov && !s.oe && !s.oa) return universe;
+export async function frozenUniverse(of: Universe | string, s: { ov?: string; oe?: string; oa?: string }, alphabet: ChainAlphabet, outsideTx: boolean): Promise<Universe> {
   const missing: Array<() => Promise<unknown>> = [];
+  const universe = typeof of !== 'string' ? of : outsideTx ? await footballersService.universe(of) : footballersService.held(of);
+  if (!universe) missing.push(() => footballersService.universe(of as string));
   const pick = async (version: string | undefined, held: (v: string) => ScopableIndex | undefined, load: (v: string) => Promise<ScopableIndex>) => {
     if (!version) return null;
     const index = held(version) ?? (outsideTx ? await load(version) : undefined);
@@ -110,6 +126,7 @@ export async function frozenUniverse(universe: Universe, s: { ov?: string; oe?: 
   const ru = await pick(s.ov, heldRussianIndex, russianIndex);
   const el = await pick(s.oe, heldGreekIndex, greekIndex);
   const ar = await pick(s.oa, heldArabicIndex, arabicIndex);
-  if (missing.length > 0) throw new LoadFirst(() => Promise.all(missing.map((load) => load())));
+  if (!universe || missing.length > 0) throw new LoadFirst(() => Promise.all(missing.map((load) => load())));
+  if (!s.ov && !s.oe && !s.oa) return universe;
   return judgingUniverse(universe, ru && russianView(universe, ru), alphabet, el && greekView(universe, el), ar && arabicView(universe, ar));
 }

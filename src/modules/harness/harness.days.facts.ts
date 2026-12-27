@@ -1,4 +1,6 @@
 import type { sql } from '../../db/index.js';
+import { footballersRepo } from '../footballers/footballers.repo.js';
+import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
 import type { Leans, Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
@@ -156,11 +158,11 @@ export async function answerSet(tx: Db): Promise<string> {
   return row.id;
 }
 
-/** The newest footballer release: how famous everyone is today. */
+/** The footballer release in use: how famous everyone is today. */
 export async function newestRelease(tx: Db): Promise<string> {
-  const [row] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
-  if (!row) throw new Error('No footballer release is here, so nobody knows who is famous');
-  return row.id;
+  const id = await footballersRepo.newestRelease(MATCHER_VERSION, tx);
+  if (!id) throw new Error('No footballer release is here, so nobody knows who is famous');
+  return id;
 }
 
 /** From this fame up, a footballer whose release record holds no fact is looked for under his other record. */

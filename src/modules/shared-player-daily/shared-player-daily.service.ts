@@ -13,7 +13,7 @@ import { activeRussianVersion } from '../footballers/footballers.russian.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { sharedPlayerPackSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import {
-  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
+  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withReleases,
 } from '../wordgame-daily/wordgame-daily.shared.js';
 import { refusedForPair, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
@@ -30,15 +30,22 @@ export interface LeaderboardEntry {
   country: string | null; tier: string | null; score: number; speed: number;
 }
 interface IndexedDay { day: string; number: number; contentVersion: number; release: string; pairs: SharedPlayerItem[] }
-type ServedDay = IndexedDay & { universe: Universe };
+/** `universe`: only once a run is read on it (dayForRun). */
+type ServedDay = IndexedDay & { universe?: Universe };
+type PlayedDay = IndexedDay & { universe: Universe };
 
 /**
  * The day as one run sees it: Cyrillic (Greek) answers read with the Russian (Greek) names it froze, shown in Russian
  * (Greek) when it started in that language.
  */
-async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; oa?: string; ar?: true; gr?: true }, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe && !s.oa) return day;
-  return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
+async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; oa?: string; ar?: true; gr?: true }, outsideTx = false): Promise<PlayedDay> {
+  return { ...day, universe: await frozenUniverse(day.universe ?? day.release, s, rules.alphabetOf(s), outsideTx) };
+}
+
+/** A move is judged on what `dayForRun` gave it, so the footballers are there. */
+function footballersOf(day: ServedDay): Universe {
+  if (!day.universe) throw new Error('A run was read without its footballers');
+  return day.universe;
 }
 
 export type RunResponse = DailyRunResponse<rules.PublicRunState>;
@@ -122,8 +129,8 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const pair = day.pairs[s.r];
         if (!pair) throw contentChanged();
-        const out = rules.answer(s, pair, day.universe, text, now, rules.raceMsFor(day.day));
-        if (out.result === 'wrong' || out.result === 'ok') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe, s.oa, out.result === 'ok'));
+        const out = rules.answer(s, pair, footballersOf(day), text, now, rules.raceMsFor(day.day));
+        if (out.result === 'wrong' || out.result === 'ok') seen.gap = safeGap(() => sharedPlayerGap(footballersOf(day), pair, text, s.ov, s.oe, s.oa, out.result === 'ok'));
         seen.locale = s.ru ? 'ru' : s.gr ? 'el' : s.ar ? 'ar' : null;
         return { state: out.state, extra: { result: out.result } };
       });
@@ -162,7 +169,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         : null;
       const day = version ? await dayForRun(closed, { ov: version, ru: true }, true)
         : arabicVersion ? await dayForRun(closed, { oa: arabicVersion, ar: true }, true)
-        : greekVersion ? await dayForRun(closed, { oe: greekVersion, gr: true }, true) : closed;
+        : greekVersion ? await dayForRun(closed, { oe: greekVersion, gr: true }, true) : await dayForRun(closed, {}, true);
       const shown = rules.publicState({ ...rules.newState(), res: day.pairs.map(() => ({ pid: null, left: 0 })), done: true }, dayId, day.pairs, day.universe, 0, { ranked: false, disclose: true });
       return { day: dayId, pairs: shown.results };
     },
@@ -178,12 +185,11 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
   };
 }
 
-// Warm the same hydrated days used by requests, including archived releases.
-const playableDays = withUniverses(() => sharedPlayerDailyContent.get());
+const playable = withReleases(() => sharedPlayerDailyContent.get());
 
 export const sharedPlayerDailyService = createSharedPlayerDailyService({
   repo: sharedPlayerDailyRepo,
-  content: playableDays,
+  content: playable.days,
   contentStale: () => sharedPlayerDailyContent.invalidate(),
   now: () => new Date(),
   reports: wordgameReportsService,
@@ -208,7 +214,7 @@ export function startSharedPlayerDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
   startSharedPlayerDailySweep();
-  return playableDays().then(
+  return playable.warm().then(
     (index) => {
       if (index.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
       else logger.info({ days: index.size }, 'Played for both days loaded');

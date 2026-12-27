@@ -138,8 +138,8 @@ let redis: FakeRedis;
 let url: string;
 let clients: RedisClientType[];
 
-async function connectClient(): Promise<RedisClientType> {
-  const client: RedisClientType = createClient({ url, socket: { reconnectStrategy: () => 20 } });
+async function connectClient(options: { disableClientInfo?: boolean } = {}): Promise<RedisClientType> {
+  const client: RedisClientType = createClient({ ...options, url, socket: { reconnectStrategy: () => 20 } });
   client.on('error', () => {});
   clients.push(client);
   await client.connect();
@@ -261,9 +261,11 @@ describe('redis replies after a reconnect', () => {
   });
 
   it('are read whole after a connection dropped inside a letter of several bytes', async () => {
-    const client = await connectClient();
+    // Without the library's own first message, whose reply would take the broken letter.
+    const client = await connectClient({ disableClientInfo: true });
     await client.set('georgian', 'ა'.repeat(30));
-    redis.cutNextReadAt = 20;
+    // The header is 5 bytes and each letter 3: one byte into the sixth letter.
+    redis.cutNextReadAt = 21;
     await expect(client.get('georgian')).rejects.toThrow();
 
     expect(await client.get('georgian')).toBe('ა'.repeat(30));
@@ -285,11 +287,22 @@ describe('redis replies after a reconnect', () => {
       const errors = vi.fn();
       client.on('error', errors);
 
+      // The new socket says it is full: nothing more is written until it drains itself.
+      const current = opened[1]!;
+      const write = current.write.bind(current) as (...args: unknown[]) => boolean;
+      const written = vi.spyOn(current, 'write').mockImplementation(((...args: unknown[]) => { write(...args); return false; }) as never);
       const read = client.get('kept');
+      await vi.waitFor(() => expect(written).toHaveBeenCalled());
+      const waiting = client.get('kept');
+      const before = written.mock.calls.length;
       opened[0]!.emit('drain');
       opened[0]!.emit('error', new Error('late'));
-
       expect(await read).toBe('value');
+      expect(written).toHaveBeenCalledTimes(before);
+      written.mockRestore();
+      current.emit('drain');
+
+      expect(await waiting).toBe('value');
       expect(client.isReady).toBe(true);
       expect(errors).not.toHaveBeenCalled();
       expect(opened).toHaveLength(2);

@@ -231,10 +231,11 @@ async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, write
   const { maker, table } = formOf(game);
   const days = [...want.keys()].sort();
   let moves = 0;
+  const farEnough = () => { if (tooNear(days[0]!, now)) throw new Error(`${days[0]} is too near: today and tomorrow stay as they are`); };
   for (const day of days) {
     moves += await locked(game, async (tx) => {
       const live = new Map((await tx.unsafe<Array<{ day: string; version: string }>>(`SELECT day::text AS day, content_version::text AS version FROM public.${table} WHERE day = ANY($1::date[]) ORDER BY day FOR UPDATE`, [days])).map((r) => [r.day, r.version]));
-      if (tooNear(days[0]!, now)) throw new Error(`${days[0]} is too near: today and tomorrow stay as they are`);
+      farEnough();
       if ([...live.values()].sort().join() !== [...want.values()].sort().join()) throw new Error('The stored lists changed since it was planned: plan it again');
       if (live.get(day) === want.get(day)) return 0;
       const held = await heldDays(tx, game, days);
@@ -242,6 +243,8 @@ async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, write
       if (!write) return 0;
       const src = days.find((d) => live.get(d) === want.get(day))!;
       await changePlaces(tx, game, table, day, src, maker?.moved && ((a, b) => maker.moved!(tx, a, b)));
+      // Again as the last thing: an error takes this change back.
+      farEnough();
       return 1;
     });
   }

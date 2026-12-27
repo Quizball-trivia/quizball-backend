@@ -1,5 +1,15 @@
 BEGIN;
-LOCK TABLE public.questions, public.question_payloads, public.room_pool IN ACCESS EXCLUSIVE MODE;
+-- All three tables or none, as in the migration.
+DO $$ BEGIN
+  FOR i IN 1..200 LOOP
+    BEGIN
+      LOCK TABLE public.questions, public.question_payloads, public.room_pool IN ACCESS EXCLUSIVE MODE NOWAIT;
+      RETURN;
+    EXCEPTION WHEN lock_not_available THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+  RAISE EXCEPTION 'Somebody is still saving questions: nothing was changed, run this again' USING ERRCODE = 'lock_not_available';
+END $$;
 DROP TRIGGER IF EXISTS question_payloads_options_read_apart ON public.question_payloads;
 DROP TRIGGER IF EXISTS questions_options_read_apart ON public.questions;
 DROP TRIGGER IF EXISTS room_pool_options_read_apart_insert ON public.room_pool;

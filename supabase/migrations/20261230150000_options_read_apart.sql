@@ -6,8 +6,18 @@
 -- already can still be corrected step by step.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
--- In the order in which the CMS writes them, so that a save going on now is waited for.
-LOCK TABLE public.questions, public.question_payloads, public.room_pool IN SHARE ROW EXCLUSIVE MODE;
+-- All three tables or none, for ten seconds: some saves write the question first, others its options first, and a wait
+-- with one table in hand would end one of the two.
+DO $$ BEGIN
+  FOR i IN 1..200 LOOP
+    BEGIN
+      LOCK TABLE public.questions, public.question_payloads, public.room_pool IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      RETURN;
+    EXCEPTION WHEN lock_not_available THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+  RAISE EXCEPTION 'Somebody is still saving questions: nothing was changed, run this again' USING ERRCODE = 'lock_not_available';
+END $$;
 
 -- readsAs() of src/modules/questions/same-options.ts, sign for sign.
 CREATE FUNCTION public.option_reads_as(p text, lang text) RETURNS text

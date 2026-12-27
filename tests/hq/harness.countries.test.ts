@@ -4,7 +4,8 @@ import '../setup.js';
 
 const { gameOfMode, mayCount, together } = await import('../../src/modules/harness/harness.country-count.js');
 const { gameKey, gamesOf, rowsOf, whyNot } = await import('../../src/modules/harness/harness.countries.js');
-const { categoryFor, orderView, partsOf, statusOf } = await import('../../src/modules/harness/harness.country-orders.js');
+const { categoryFor, orderView, partsOf, statusOf, takesOrder } = await import('../../src/modules/harness/harness.country-orders.js');
+const { forPlayersIn, inSentence } = await import('../../src/modules/harness/harness.wishes.days.js');
 const { drawnFrom } = await import('../../src/modules/harness/harness.market-mix.js');
 const { countryDaysQuerySchema, createCountryOrderBodySchema, setCountryLevelsBodySchema } = await import('../../src/modules/harness/harness.schemas.js');
 
@@ -47,7 +48,7 @@ describe('the page of one country', () => {
     };
     expect(gamesOf(whole, 'moon', list, (key) => (key === 'quiz' ? 3 : 0))).toEqual([
       { key: 'quiz', name: 'Old quiz', people: 4, plays: 6, share: 0.75, everyone: 0.3, steer: 'category', why: '', changed: 3 },
-      { key: 'auction', name: 'Auction', people: 2, plays: 2, share: 0.25, everyone: 0.5, steer: null, why: 'Auction waits for a decision', changed: 0 },
+      { key: 'auction', name: 'Auction', people: 2, plays: 2, share: 0.25, everyone: 0.5, steer: null, why: 'A pack kept for a country is one of those that can come up when everybody at the table is from there or plays in its language', changed: 0 },
       { key: 'tenable', name: 'Tenable', people: 0, plays: 0, share: 0, everyone: 0.2, steer: null, why: 'Everyone gets the same puzzle that day', changed: 0 },
       { key: 'zone-match', name: 'Kick Off', people: 0, plays: 0, share: 0, everyone: 0, steer: 'category', why: '', changed: 0 },
     ]);
@@ -67,10 +68,10 @@ describe('the page of one country', () => {
     const rows = rowsOf('moon', [category('blip'), category('zorb', { home: 'moon' }), category('far', { home: 'mars', only: true })],
       [{ ...none, market: 'moon', key: 'zorb', people: 3, plays: 4, picked: 2 }, { ...none, market: 'mars', key: 'zorb', people: 1, plays: 6, answered: 7 }],
       [{ market: 'moon', scope: 'category', key: 'zorb', level: 'most', set_by: 'Tato', updated_at: at }, { market: 'mars', scope: 'category', key: 'blip', level: 'never', set_by: 'Tato', updated_at: at }],
-      { zorb: 0.8 });
+      { zorb: 0.8 }, new Set(['zorb']));
     expect(rows.map((r) => r.key)).toEqual(['zorb', 'blip']);
-    expect(rows[0]).toEqual({ key: 'zorb', name: 'zorb', home: 'moon', questions: 9, level: 'most', by: 'Tato', setAt: at.toISOString(), chance: 0.8, ...none, plays: 4, picked: 2, people: 3, everyone: { ...none, plays: 10, picked: 2, answered: 7 }, worldCup: null });
-    expect(rows[1]).toMatchObject({ level: 'normal', by: null, setAt: null, chance: 0, plays: 0, everyone: none });
+    expect(rows[0]).toEqual({ key: 'zorb', name: 'zorb', home: 'moon', questions: 9, level: 'most', by: 'Tato', setAt: at.toISOString(), chance: 0.8, ...none, plays: 4, picked: 2, people: 3, everyone: { ...none, plays: 10, picked: 2, answered: 7 }, worldCup: null, orderable: true });
+    expect(rows[1]).toMatchObject({ orderable: false, level: 'normal', by: null, setAt: null, chance: 0, plays: 0, everyone: none });
   });
 
   it('leaves out a category the game has no questions of', () => {
@@ -103,6 +104,16 @@ describe('ordering questions for a country', () => {
   const moon = { code: 'moon', name: 'Moonland' };
   it("takes the country's own category with the most questions that is in the game", () => {
     expect(categoryFor([c('zorb', { home: 'moon', questions: 5 }), c('krill', { home: 'moon', questions: 9 }), c('blip', { home: 'moon', questions: 99, fits: false }), c('cup', { questions: 500 })], moon, 'kick-off')).toEqual({ id: 'krill', name: 'krill club' });
+  });
+  it('takes exactly the categories the page offers for that country', () => {
+    const all = [c('zorb', { home: 'moon', only: true }), c('blip'), c('far', { home: 'mars', only: true }), c('mars', { home: 'mars' }), c('krill', { fits: false })];
+    for (const market of [moon, null]) for (const one of all) expect('id' in categoryFor(all, market, 'kick-off', one.id)).toBe(takesOrder(one, market?.code ?? null));
+    expect(all.filter((x) => takesOrder(x, 'moon')).map((x) => x.id)).toEqual(['zorb', 'blip', 'mars']);
+  });
+  it('writes a group of countries as in a sentence', () => {
+    expect(['Turkey', 'Nordic countries', 'Rest of Latin America', 'Arab countries', 'Germany and Austria', 'Netherlands and Belgium', 'Arabia Zorb'].map(inSentence))
+      .toEqual(['Turkey', 'the Nordic countries', 'the rest of Latin America', 'the Arab countries', 'Germany and Austria', 'the Netherlands and Belgium', 'Arabia Zorb']);
+    expect(forPlayersIn('Nordic countries', 'Zorb')).toBe('For players in the Nordic countries: Zorb');
   });
   it('never guesses: without a category of its own it says what can be chosen', () => {
     expect(categoryFor([c('zorb', { home: 'moon', fits: false }), c('cup', { questions: 5 }), c('far', { home: 'mars', only: true }), c('blip')], moon, 'kick-off'))

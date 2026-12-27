@@ -124,6 +124,7 @@ router.get('/market-mix', harnessController.marketMix);
 router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
 router.get('/countries', validate({ query: countryDaysQuerySchema }), harnessController.countries);
 router.get('/countries/:market', validate({ params: countryParamSchema, query: countryDaysQuerySchema }), harnessController.country);
+router.get('/countries/:market/asked', validate({ params: countryParamSchema }), harnessController.countryAsked);
 router.get('/countries/:market/games/:game', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema }), harnessController.countryGame);
 router.put('/countries/:market/games/:game/levels', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema, body: setCountryLevelsBodySchema }), harnessController.setCountryLevels);
 router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);

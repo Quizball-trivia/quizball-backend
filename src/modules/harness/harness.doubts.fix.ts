@@ -40,13 +40,16 @@ const MAKE_HOURS = 48;
 /** So long a puzzle that is on somebody's day today is waited for. */
 const PUZZLE_DAYS = 7;
 const BANK: readonly string[] = ['bank', 'types', 'partner'];
+/** Kinds of question whose puzzles of the day are kept where a program cannot look them up, and of which not every published one is asked. */
+const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
 const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable'];
 /** How many days before its own a board has to be right: after that a person looks at it. */
 export const MAKER_DAYS = 3;
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Pure: why no program repairs a list, for a person to read; null when one does. */
-export function whyPerson(game: string, shelf: string): string | null {
+export function whyPerson(game: string, shelf: string, type: string | null = null): string | null {
+  if (type && BY_HAND.includes(type)) return 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.';
   if (shelf === 'show') return 'The Monday show is approved by a person, so a person has to change it.';
   if (shelf === 'sky') return 'Sky Shot has a page of its own where a question is corrected or taken out, in the library and in its day. Do it there.';
   if (shelf === 'goals') return 'There are few goals, so no program takes one out. Correct it under Goals.';
@@ -132,8 +135,6 @@ const DAILY_OF: Readonly<Record<string, DailyChallengeType>> = {
   countdown_list: 'countdown', clue_chain: 'clues', career_path: 'careerPath', high_low: 'highLow', football_logic: 'footballLogic', put_in_order: 'putInOrder',
   imposter_multi_select: 'imposter', true_false: 'trueFalse', mcq_single: 'moneyDrop', pass_chain: 'passChain',
 };
-/** Their puzzles of the day are kept where a program cannot look them up, and not every published one is asked. */
-const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
 /** Somebody has it among the puzzles of his day (daily challenges turn at midnight UTC). */
 async function onADayNow(tx: Db, id: string, type: string): Promise<boolean> {
   const [served] = await tx`SELECT 1 FROM daily_challenge_served_questions WHERE question_id = ${id}::uuid AND served_at >= date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' LIMIT 1`;
@@ -143,10 +144,17 @@ async function onADayNow(tx: Db, id: string, type: string): Promise<boolean> {
   return daily !== undefined && (await dailyChallengesService.listPublicGuestSetQuestionIds(daily)).includes(id);
 }
 
+/** What else a game looks at before it asks a question (`a`), beside the one that would go (`b`): pictures are not asked everywhere, true and false statements are both needed, and a list to put in order must be long enough. */
+const LIKE_IT: Readonly<Record<string, string>> = {
+  mcq_single: `(a.payload ? 'image') = (b.payload ? 'image')`,
+  true_false: `a.payload #> '{options,0,is_correct}' = b.payload #> '{options,0,is_correct}'`,
+  put_in_order: `jsonb_array_length(a.payload -> 'items') >= coalesce((SELECT (d.settings ->> 'itemsPerRound')::int FROM daily_challenge_configs d WHERE d.challenge_type = 'putInOrder'), 0)`,
+};
 /** Too few left where this question is played: of its kind in the daily games, of its category in the matches, in each of its languages, and in each partner game. */
 async function fewLeft(tx: Db, id: string, type: string): Promise<Outcome | null> {
   const match = type === 'mcq_single';
   const daily = DAILY_OF[type] ?? '';
+  const asked = LIKE_IT[type];
   const bank = await count(tx, `
     WITH me AS (SELECT q.type, q.prompt, q.category_id, c.market_only FROM questions q JOIN categories c ON c.id = q.category_id WHERE q.id = $1::uuid),
          pool AS MATERIALIZED (SELECT q.prompt FROM me JOIN questions q ON q.type = me.type JOIN categories c ON c.id = q.category_id
@@ -154,7 +162,7 @@ async function fewLeft(tx: Db, id: string, type: string): Promise<Outcome | null
                      AND (NOT ${match ? 'true' : 'me.market_only'} OR q.category_id = me.category_id)
                      AND (${match ? 'true' : 'false'} OR me.market_only OR (NOT EXISTS (SELECT 1 FROM featured_categories f WHERE f.category_id = q.category_id)
                        AND NOT EXISTS (SELECT 1 FROM daily_challenge_configs d WHERE d.challenge_type = $2 AND jsonb_array_length(d.settings -> 'categoryIds') > 0 AND NOT d.settings -> 'categoryIds' ? q.category_id::text)))
-                     ${type === 'true_false' ? `AND EXISTS (SELECT 1 FROM question_payloads a, question_payloads b WHERE a.question_id = q.id AND b.question_id = $1::uuid AND a.payload #> '{options,0,is_correct}' = b.payload #> '{options,0,is_correct}')` : ''})
+                     AND ${asked ? `EXISTS (SELECT 1 FROM question_payloads a, question_payloads b WHERE a.question_id = q.id AND b.question_id = $1::uuid AND ${asked})` : 'true'})
     SELECT coalesce(min(n), 0)::int AS n FROM (SELECT (SELECT count(*) FROM pool WHERE pool.prompt ->> l.key <> '') AS n FROM me, jsonb_each_text(me.prompt) AS l WHERE l.value <> '') x`, [id, daily]);
   const few = tooFew(bank, match ? 'questions of its category' : 'questions of this kind');
   if (few) return few;
@@ -170,7 +178,8 @@ async function question(tx: Db, c: Check): Promise<Work> {
   if (!ID.test(c.item_id)) return { o: CHANGED };
   const [q] = await tx<Array<{ type: string; status: string }>>`SELECT q.type, q.status FROM questions q WHERE q.id = ${c.item_id}::uuid`;
   if (q?.status !== 'published') return { o: CHANGED };
-  if (BY_HAND.includes(q.type)) return { o: { state: 'person', note: 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.' } };
+  const byHand = whyPerson(c.game, c.shelf, q.type);
+  if (byHand) return { o: { state: 'person', note: byHand } };
   const closed = q.type === 'mcq_single' || q.type === 'true_false';
   const few = await fewLeft(tx, c.item_id, q.type);
   if (few) return { o: few };
@@ -239,6 +248,7 @@ async function pairList(tx: Db, c: Check, day: string): Promise<Work | null> {
   const accepted = pair?.accepted ?? [];
   const out = new Set(agreed(c.opinions, c.round, 'out').map(answerKey));
   if (out.size > 0) {
+    if (c.opinions.some((o) => o.round === c.round && o.now)) return { o: { state: 'person', note: `Not a right answer: ${[...agreed(c.opinions, c.round, 'out')].join(', ')}. The AIs also want something else there, and no program adds an answer to this game.` } };
     const names = await namesOf(stored.payload, accepted);
     const gone = accepted.filter((id) => out.has(answerKey(names.get(id) ?? '')));
     // The game wants three at least.
@@ -258,8 +268,6 @@ async function writeDown(tx: Db, c: Check, o: Outcome, tell: Tell): Promise<bool
       repaired_at = CASE WHEN ${o.state === 'fixed' && !c.decided_by} THEN clock_timestamp() ELSE repaired_at END, updated_at = now()
      WHERE id = ${c.id} AND state = 'wrong' AND md5(coalesce(fix::text, '')) = ${c.mark}`;
   if (did.count === 0) return false;
-  // What was read about it was about its old text: the Quality Reader has to read the new one.
-  if (o.state === 'fixed' && /^\{"way":"answers"/.test(o.fix ?? '')) await tx`DELETE FROM harness.quality_readings WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id}`;
   if (o.state !== 'wrong' && o.state !== 'dropped') await tell(tx, o);
   return true;
 }

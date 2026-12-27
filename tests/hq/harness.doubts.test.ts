@@ -39,6 +39,8 @@ describe('what follows from two opinions', () => {
     expect(sameFault(codex('wrong', { add: ['—'], fault: 'missing' }), claude('wrong', { add: ['Pell'], fault: 'missing' }))).toBe(false);
     // Both take one name off, and would put another in its place.
     expect(to(codex('wrong', { out: ['Pell'], now: 'Dru' }), claude('wrong', { out: ['Pell'], now: 'Zib' }))).toBe('again');
+    // What no page can prove goes to a person at once.
+    for (const now of ['3', '2-1', '-3 goals']) expect(to(codex('wrong', { now }), claude('wrong', { now }))).toBe('person');
     // The same kind of mistake is not the same mistake: the right value has to be one, and one that cannot be compared is not.
     expect(to(codex('wrong', { now: '1904' }), claude('wrong'))).toBe('again');
     expect(to(codex('wrong', { now: '' }), claude('wrong'))).toBe('again');

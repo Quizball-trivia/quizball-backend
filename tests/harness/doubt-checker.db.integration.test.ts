@@ -333,7 +333,13 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
   it('counts for the day only what an AI began', async () => {
     for (const id of await list(2)) await read('daily-challenges', 'types', id);
     await run();
-    await s()`UPDATE harness.jobs SET attempts = 1 WHERE id = ${(await jobs())[0]!.id}`;
+    expect((await checks()).map((c) => c.asked_at)).toEqual([null, null]);
+    await s()`UPDATE harness.jobs SET started_at = now() - interval '1 hour' WHERE id = ${(await jobs())[0]!.id}`;
+    // What waits for an AI holds its place.
+    await set('doubts.per_day', 2);
+    await read('daily-challenges', 'types', (await list())[0]!);
+    await run();
+    expect(await checks()).toHaveLength(2);
     await set('doubts.on', false);
     await run();
     expect((await checks()).map((c) => [c.state, c.asked_at !== null]).sort()).toEqual([['dropped', false], ['dropped', true]]);
@@ -565,11 +571,11 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run();
       expect((await only()).note).toContain('Pim Dovarel');
       expect(await accepted()).toEqual(['p0', 'p2', 'p3']);
-      // Read meanwhile, without the name.
+      // Read meanwhile, without the name: that is somebody else's work and stays.
       await read('shared-player', 'room', 'shared_player:doubt-pair', { doubt: '' });
       await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
       expect(await accepted()).toEqual(['p0', 'p1', 'p2', 'p3']);
-      expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(0);
+      expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(1);
     });
   });
 
@@ -678,6 +684,21 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run();
       expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('whose puzzle it is today') });
       expect(await live(ids[0]!)).toBe('published');
+      await read('daily-challenges', 'types', ids[0]!);
+      await s()`UPDATE harness.doubt_checks c SET read_at = r.read_at FROM harness.quality_readings r WHERE r.item_id = c.item_id`;
+      expect((await doubtChecker.status()).person).toMatchObject([{ state: 'person', canOut: false }]);
+      await expect(doubtChecker.decide((await only()).id, { action: 'out' }, 'Tova')).rejects.toThrow(/by hand/);
+      // Too short for the daily game: they are no spares.
+      await s()`DELETE FROM harness.doubt_checks`;
+      const items = (n: number) => ({ type: 'put_in_order', items: Array.from({ length: n }, (_, i) => ({ id: `i${i}` })) });
+      await as('put_in_order', ids, items(2));
+      await as('put_in_order', ids.slice(0, 14), items(8));
+      const [had] = await s()<J[]>`SELECT settings FROM daily_challenge_configs WHERE challenge_type = 'putInOrder'`;
+      await s()`INSERT INTO daily_challenge_configs (challenge_type, sort_order, settings) VALUES ('putInOrder', 1, ${s().json({ categoryIds: [], itemsPerRound: 4 })}) ON CONFLICT (challenge_type) DO UPDATE SET settings = EXCLUDED.settings`;
+      await agreedOn([ids[0]!]);
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 14 questions of this kind/) });
+      await (had ? s()`UPDATE daily_challenge_configs SET settings = ${s().json(had.settings)} WHERE challenge_type = 'putInOrder'` : s()`DELETE FROM daily_challenge_configs WHERE challenge_type = 'putInOrder'`);
     });
   });
 

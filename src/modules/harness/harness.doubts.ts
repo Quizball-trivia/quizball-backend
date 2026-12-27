@@ -59,6 +59,8 @@ export function sameFault(a: Said, b: Said): boolean {
   const [was, other] = [numbersOf(a.was), numbersOf(b.was)];
   return sameValue(a.now ?? '', b.now ?? '') && !(was && other && was !== other);
 }
+/** Pure: a small number, a score or a part of one stands on every page, so no program can say that a page proves it. */
+const smallNumber = (s = ''): boolean => numbersOf(s) !== '' && !/\d{4}/.test(numbersOf(s));
 /** Pure: whether a program opened a page of his and found there what he says is right. */
 export const proven = (o: Said): boolean => (o.links ?? []).some((l) => l.proves);
 
@@ -73,6 +75,7 @@ export function decideDoubt(said: readonly Said[], round: number): Decision {
   if (all('fine')) return { to: 'fine', note: 'Both AIs looked it up and found nothing wrong.' };
   // Two models of one maker can share a mistake: enough to leave a question alone, not to take it out.
   const same = all('wrong') && said.length === AGENTS.length && sameFault(said[0]!, said[1]!);
+  if (same && said.some((o) => smallNumber(o.now))) return { to: 'person', note: 'Both AIs name the same mistake, but a small number is part of what is right, and no program can check one on a page.' };
   if (same && said.every(proven)) return standsIn(pair) ? { to: 'retry', note: 'Two models of one maker call it wrong. It is asked again when the other maker can answer.' } : { to: 'wrong', note: 'Both AIs found a mistake.' };
   if (round === 1) return { to: 'again', note: '' };
   if (same) return { to: 'person', note: 'Both AIs name the same mistake, but no program could open a page that says so for each of them.' };
@@ -93,11 +96,13 @@ const nameOf = (r: { game: string; shelf: string; item_id: string }) => placeOf(
 /** The day, or nothing: what HQ's log says of an item never tells an answer. */
 const whereOf = (r: { game: string; shelf: string; item_id: string }) => { const day = dayOfItem(r.shelf, r.item_id); return `${nameOf(r)}${day ? `, ${day}` : ''}`; };
 
-/** A check whose jobs no worker ever took cost nothing: it does not count for the day. */
+/** A check counts for the day in which an AI began with it, not for the one in which it was asked. */
+const noteBegin = (tx: Db, id: string) => tx`
+  UPDATE harness.doubt_checks c SET asked_at = (SELECT min(j.started_at) FROM harness.jobs j WHERE j.id = ANY(c.jobs)) WHERE c.id = ${id} AND c.asked_at IS NULL`;
 const cancelJobs = async (tx: Db, c: { id: string; jobs: string[] }, why: string): Promise<void> => {
+  await noteBegin(tx, c.id);
   await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
      WHERE id = ANY(${c.jobs}::uuid[]) AND status IN ('queued', 'running')`;
-  await tx`UPDATE harness.doubt_checks SET asked_at = NULL WHERE id = ${c.id} AND NOT EXISTS (SELECT 1 FROM harness.jobs WHERE id = ANY(${c.jobs}::uuid[]) AND attempts > 0)`;
 };
 const setState = (tx: Db, id: string, state: string, note: string) => tx`UPDATE harness.doubt_checks SET state = ${state}, note = ${note.slice(0, 1000)}, updated_at = now() WHERE id = ${id}`;
 
@@ -108,7 +113,7 @@ async function ask(tx: Db, c: Pick<Row, 'id' | 'game' | 'shelf' | 'item_id' | 'i
   const { name, about } = placeOf(c);
   for (const a of who) await tx`WITH j AS (INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input)
     VALUES ('doubt_check', ${a.slug}, ${PRIORITY}, 2, ${tx.json({ check: c.id, round: c.round, agent: a.slug, game: c.game, name, about, item: c.item, doubt: c.doubt, strict: c.round > 1, point } as never)}) RETURNING id)
-    UPDATE harness.doubt_checks d SET jobs = d.jobs || j.id, asked_at = coalesce(d.asked_at, clock_timestamp()) FROM j WHERE d.id = ${c.id}`;
+    UPDATE harness.doubt_checks d SET jobs = d.jobs || j.id FROM j WHERE d.id = ${c.id}`;
 }
 /** The doubt is settled: the reader's word stays, without it. (By way of text: a date sent as one loses its last digits.) */
 const closeDoubt = (tx: Db, c: Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'>) => tx`
@@ -124,6 +129,7 @@ async function settle(id: string, now: Date): Promise<void> {
              c.round_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS old
         FROM harness.doubt_checks c WHERE c.id = ${id} AND c.state = 'checking' FOR UPDATE OF c SKIP LOCKED`;
     if (!c) return;
+    await noteBegin(tx, id);
     const drop = async (note: string) => { await cancelJobs(tx, c, 'the check was given up'); await setState(tx, id, 'dropped', note); };
     const day = dayOfItem(c.shelf, c.item_id);
     if (day && hasBegun(day, now)) { await cancelJobs(tx, c, 'its day has begun'); await setState(tx, id, 'late', 'Its day began before it could be settled.'); return; }
@@ -172,7 +178,7 @@ async function start(): Promise<number> {
     if (active < AGENTS.length) return 0;
     const [used] = await tx<[{ perDay: number; day: number; open: number }]>`
       SELECT coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'doubts.per_day'), 0) AS "perDay",
-             (SELECT count(*)::int FROM harness.doubt_checks WHERE asked_at > now() - interval '24 hours') AS day, (SELECT count(*)::int FROM harness.doubt_checks WHERE state = 'checking') AS open`;
+             (SELECT count(*)::int FROM harness.doubt_checks WHERE asked_at > now() - interval '24 hours' OR (state = 'checking' AND asked_at IS NULL)) AS day, (SELECT count(*)::int FROM harness.doubt_checks WHERE state = 'checking') AS open`;
     let room = Math.min(used.perDay - used.day, AT_ONCE - used.open);
     if (room <= 0) return 0;
     const rows = await tx<Array<{ game: string; shelf: string; item_id: string; title: string; tags: string[]; doubt: string; read_at: string }>>`
@@ -218,7 +224,9 @@ const each = async (rows: ReadonlyArray<{ id: string }>, work: (id: string) => P
 export const decideDoubtBodySchema = z.object({ action: z.enum(['fine', 'out', 'undo']) }).strict();
 export const doubtParamSchema = z.object({ id: z.string().uuid() });
 export type DecideDoubt = z.infer<typeof decideDoubtBodySchema>;
-const rowOf = (r: CheckRow & { game: string; shelf: string; item_id: string; title: string }) => ({ ...wordOf({ ...r, canOut: whyPerson(r.game, r.shelf) === null, near: tooNear(r) }), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
+/** Of `c`: which kind of question it is, for what the bank holds. */
+const typeOf = sql`(SELECT q.type FROM questions q WHERE q.id = CASE WHEN c.shelf IN ('bank', 'types', 'partner') AND c.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN c.item_id::uuid END) AS type`;
+const rowOf = (r: CheckRow & { game: string; shelf: string; item_id: string; title: string; type: string | null }) => ({ ...wordOf({ ...r, canOut: whyPerson(r.game, r.shelf, r.type) === null, near: tooNear(r) }), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
 const tooNear = (r: { shelf: string; item_id: string }) => { const day = dayOfItem(r.shelf, r.item_id); return day !== '' && dayTrouble(day, new Date()) !== null; };
 export type DoubtRow = ReturnType<typeof rowOf>;
 
@@ -256,8 +264,8 @@ export const doubtChecker = {
 
   /** For HQ: whether it works, what waits for a person, and what it did, the newest first. */
   async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[] }> {
-    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string }>>`
-      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
+    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string; type: string | null }>>`
+      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf} FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
     // A person's list holds what is still so: an item corrected or taken out since has left it.
     const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND r.doubt <> '' AND NOT r.gone)`;
     const [on, [run], [open], person, maker, fixed, closed] = await Promise.all([
@@ -284,15 +292,14 @@ export const doubtChecker = {
       await undoFix(c, by, now, async (tx) => {
         await tx`UPDATE harness.doubt_checks SET state = 'fine', decided_by = ${by}, note = ${note}, updated_at = now() WHERE id = ${id}`;
         await closeDoubt(tx, c);
-        // Its text is the old one again, so what was read of the other one meanwhile is not about it.
-        if (c.fix?.way === 'answers') await tx`DELETE FROM harness.quality_readings WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id}`;
         await say(tx, `Doubt Checker: ${by} put something in ${whereOf(c)} back as it was`);
       });
       return { state: 'fine', note };
     }
-    const [c] = await sql<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'>>>`SELECT game, shelf, item_id, read_at::text AS read_at FROM harness.doubt_checks WHERE id = ${id}`;
+    const [c] = await sql<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'> & { type: string | null }>>`SELECT c.game, c.shelf, c.item_id, c.read_at::text AS read_at, ${typeOf} FROM harness.doubt_checks c WHERE c.id = ${id}`;
     if (!c) throw new NotFoundError('This doubt is no longer there');
-    if (action === 'out' && whyPerson(c.game, c.shelf)) throw new ConflictError(whyPerson(c.game, c.shelf)!);
+    const byHand = whyPerson(c.game, c.shelf, c.type);
+    if (action === 'out' && byHand) throw new ConflictError(byHand);
     await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const moved = action === 'fine'

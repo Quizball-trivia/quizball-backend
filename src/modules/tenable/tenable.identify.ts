@@ -282,7 +282,13 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
   }
+  const shortTops = new Map<string, number[]>();
+  for (const [prefix, { shown, other: rest }] of short) {
+    if (shortTops.size % 4096 === 4095) yield;
+    shortTops.set(prefix, [...shown, ...rest].slice(0, SUGGEST_LIMIT));
+  }
   // Build-only state shares the scope the returned functions keep alive.
+  short.clear();
   other.clear();
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
@@ -513,12 +519,11 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
     return [...first, ...rest].slice(0, max);
   };
-  const shortTop = (q: string) => [...(short.get(q)?.shown ?? []), ...(short.get(q)?.other ?? [])].slice(0, SUGGEST_LIMIT);
   const suggest = (query: string, limit = SUGGEST_LIMIT): Suggestion[] => {
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];
     const max = Math.max(0, Math.min(limit, SUGGEST_LIMIT));
-    const top = q.length <= SHORT_PREFIX ? shortTop(q).slice(0, max) : rank(q, max);
+    const top = q.length <= SHORT_PREFIX ? (shortTops.get(q) ?? []).slice(0, max) : rank(q, max);
     return top.map((i) => ({ eid: all[i].eid, label: all[i].name, qualifier: all[i].qualifier }));
   };
 

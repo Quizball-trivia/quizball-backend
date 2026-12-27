@@ -14,11 +14,12 @@ beforeAll(async () => {
   try {
     ({ sql } = await import('../../src/db/index.js'));
     await sql`SELECT 1 FROM users LIMIT 1`;
-    ({ usersRepo } = await import('../../src/modules/users/users.repo.js'));
     dbAvailable = true;
   } catch {
     console.warn('No database: favourite club tests skipped');
+    return;
   }
+  ({ usersRepo } = await import('../../src/modules/users/users.repo.js'));
 });
 
 beforeEach(async (context) => {

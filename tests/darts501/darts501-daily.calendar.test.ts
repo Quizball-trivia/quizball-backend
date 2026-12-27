@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { category, coverage, directory } from './fixture.js';
+import { buildDirectory, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 import { createDarts501DailyService, type D501CalendarReads } from '../../src/modules/darts501-daily/darts501-daily.service.js';
 import { dayEndsAt } from '../../src/modules/daily/daily.calendar.js';
 import type { D501Category } from '../../src/modules/darts501/darts501.content.js';
@@ -43,6 +44,24 @@ function service(opts: { days: string[]; hydrated?: string[]; now?: Date; dbNow?
     reports: { file: async () => undefined },
   }), { boards });
 }
+
+describe('the look back at a closed day', () => {
+  it('names a footballer the board holds under two records once', async () => {
+    const past = served('2026-11-24');
+    const twins = ['p0', 'p8'];
+    const rows = past.category.entries.map(({ eid }) => ({ ...directory.entity(eid)!, ...(twins.includes(eid) ? { records: twins } : {}) })) as TenableEntity[];
+    const top = async (from: typeof directory) => (await createDarts501DailyService({
+      repo: { isClosed: async () => true } as never, index: async () => new Map([[past.day, past]]), content: async () => new Map([[past.day, { ...past, directory: from }]]),
+      contentStale: () => undefined, now: () => NOON, reports: { file: async () => undefined },
+    }).review(past.day, 'en')).top.map((man) => man.name);
+    const before = await top(directory);
+    expect(before).toEqual(expect.arrayContaining(['Aro Bandel', 'Quin Rask']));
+    const after = await top(buildDirectory('player', 'rel', rows));
+    expect(after).toEqual(expect.arrayContaining(['Aro Bandel']));
+    expect(after).not.toContain('Quin Rask');
+    expect(after).toHaveLength(before.length);
+  });
+});
 
 describe('GET /darts501/days', () => {
   it("lists seeded days up to today; today's category stays secret (number and tier only), no future day is listed", async () => {

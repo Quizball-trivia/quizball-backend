@@ -9,6 +9,8 @@ export const SAME_MAN_VERSION = 1;
 /** A game waits this long for the list, and no longer: without it a man's records are read as they were before the list. */
 export const SAME_MAN_WAIT_MS = 2_000;
 export const SAME_MAN_AGAIN_MS = 30_000;
+/** A read that never answers is given up then: its connection may be gone, and a new question goes out over another. */
+export const SAME_MAN_GIVE_UP_MS = 600_000;
 /** A whole release loads in about a minute at worst. */
 const LOAD_AGAIN_DEADLINE_MS = 180_000;
 const LOAD_AGAIN_TRIES = 5;
@@ -29,10 +31,17 @@ function later(work: () => unknown): void {
 
 // One question at a time, also when it hangs: each would hold a place at the database.
 async function ask(): Promise<void> {
+  const slow = setTimeout(() => { logger.warn({ waiting: without.size }, 'Footballers with two records do not answer: the games go on without them'); }, SAME_MAN_WAIT_MS);
+  slow.unref();
+  let giveUp: NodeJS.Timeout | undefined;
   try {
-    const links = await withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ pid: string | null; same_as: string | null }>>`
+    const read = withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ pid: string | null; same_as: string | null }>>`
       SELECT s.pid, s.same_as FROM footballer_same_man_maps m LEFT JOIN footballer_same_man s ON s.version = m.version
        WHERE m.version = ${SAME_MAN_VERSION} ORDER BY s.pid, s.same_as`);
+    const links = await Promise.race([read, new Promise<never>((_resolve, reject) => {
+      giveUp = setTimeout(() => { reject(new Error('footballer_same_man_no_answer')); }, SAME_MAN_GIVE_UP_MS);
+      giveUp.unref();
+    })]);
     if (links.length === 0) throw new Error('footballer_same_man_missing');
     list = joined(links.flatMap(({ pid, same_as: sameAs }) => (pid && sameAs ? [[pid, sameAs]] : [])));
   } catch (error) {
@@ -40,6 +49,8 @@ async function ask(): Promise<void> {
     later(start);
     return;
   } finally {
+    clearTimeout(slow);
+    clearTimeout(giveUp);
     asked = null;
   }
   void catchUp();
@@ -48,11 +59,15 @@ async function ask(): Promise<void> {
 /** One after another: each can be a whole release of footballers. One that fails is tried again; until then it stays as it was. */
 async function catchUp(): Promise<void> {
   for (const [what, entry] of [...without]) {
+    // One that passed the deadline may still end well: it counts then, and until then nothing starts beside it.
+    if (loads.stuck(what)) continue;
     try {
-      await loads.run(what, LOAD_AGAIN_DEADLINE_MS, entry.load);
-      without.delete(what);
-      loadedAgain += 1;
-      logger.info({ what }, 'Loaded again with the footballers who have two records');
+      await loads.run(what, LOAD_AGAIN_DEADLINE_MS, async () => {
+        await entry.load();
+        without.delete(what);
+        loadedAgain += 1;
+        logger.info({ what }, 'Loaded again with the footballers who have two records');
+      });
     } catch (error) {
       entry.tries += 1;
       if (entry.tries >= LOAD_AGAIN_TRIES) without.delete(what);

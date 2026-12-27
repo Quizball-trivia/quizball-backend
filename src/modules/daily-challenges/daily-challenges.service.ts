@@ -928,8 +928,8 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
   notePassChain(universe, `${puzzleId}#${at.from.id}`, text, 'miss', locale, at.tried.id);
 }
 
-async function loadPassChainUniverse(): Promise<PassChainUniverse> {
-  if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
+async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Promise<PassChainUniverse> {
+  if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < maxAgeMs) return passChainUniverseCache;
   return readPassChainUniverse();
 }
 
@@ -1367,7 +1367,8 @@ export const dailyChallengesService = {
 
   /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
   async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }, locale?: string) {
-    const universe = await loadPassChainUniverse();
+    // The caller warmed it before it took the lock of the attempt: one that expired since then is still good here.
+    const universe = await loadPassChainUniverse(2 * PASS_CHAIN_UNIVERSE_TTL_MS);
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');

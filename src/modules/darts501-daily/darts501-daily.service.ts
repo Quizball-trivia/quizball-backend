@@ -7,6 +7,7 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
+import { eachOnce } from '../footballers/footballers.universe.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
@@ -351,7 +352,8 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
         note: text.note,
         unit: day.category.unit,
         asOf: day.category.asOf,
-        top: [...day.category.entries].sort((a, b) => b.value - a.value || (a.eid < b.eid ? -1 : 1)).slice(0, REVIEW_TOP).map((e) => named(e.eid, e.value)),
+        top: eachOnce([...day.category.entries].sort((a, b) => b.value - a.value || (a.eid < b.eid ? -1 : 1)).map((e) => e.eid), (eid) => day.directory.entity(eid))
+          .slice(0, REVIEW_TOP).map((eid) => named(eid, entries.get(eid)!)),
         finishes: REVIEW_FROM.map((from) => ({ from, players: finishes(day.directory, entries, none, from, 3).map((f) => named(f.eid, f.value)) })),
       };
     },

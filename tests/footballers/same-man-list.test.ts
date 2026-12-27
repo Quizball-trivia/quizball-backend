@@ -34,7 +34,8 @@ vi.mock('../../src/modules/tenable/tenable.greek.js', () => ({ greekPinOf: async
 vi.mock('../../src/modules/tenable/tenable.arabic.js', () => ({ arabicPinOf: async () => null, arabicRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.aliases.js', () => ({ ALIAS_KINDS: new Set(), aliasPinsOf: async () => [], withAliases: async (_db: unknown, _kind: unknown, entities: unknown[]) => { await db.gate; return [...entities]; } }));
 
-const { forgetSameMan, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_WAIT_MS } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { forgetSameMan, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_GIVE_UP_MS, SAME_MAN_WAIT_MS, timesLoadedAgain } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { logger } = await import('../../src/core/logger.js');
 const { tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
 const { withBoards } = await import('../../src/modules/darts501-daily/darts501-daily.service.js');
 const { withUniverses } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
@@ -90,6 +91,35 @@ describe('the list of footballers with two records', () => {
     expect(db.asked).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
     expect([db.asked, await known()]).toEqual([2, true]);
+  });
+
+  it('a read that never answers is said once, given up after ten minutes, and asked anew', async () => {
+    const said = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    db.list = 'hangs';
+    const again = vi.fn(async () => undefined);
+    await within(recordsOfOneMan('a', again), SAME_MAN_WAIT_MS);
+    await within(recordsOfOneMan('a', again), SAME_MAN_WAIT_MS);
+    expect(said.mock.calls.map(([, text]) => text)).toEqual(['Footballers with two records do not answer: the games go on without them']);
+    said.mockRestore();
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_GIVE_UP_MS - 2 * SAME_MAN_WAIT_MS - 1);
+    expect(db.asked).toBe(1);
+    await vi.advanceTimersByTimeAsync(1 + SAME_MAN_AGAIN_MS);
+    expect([db.asked, again.mock.calls.length]).toEqual([2, 1]);
+  });
+
+  it('a load that ends well long after its deadline counts then, and nothing is started beside it', async () => {
+    db.list = 'fails';
+    let end!: () => void;
+    const slow = vi.fn(() => new Promise<void>((resolve) => { end = resolve; }));
+    await recordsOfOneMan('slow', slow);
+    const before = timesLoadedAgain();
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS + 180_000 + 20 * SAME_MAN_AGAIN_MS);
+    expect([slow.mock.calls.length, timesLoadedAgain() - before]).toEqual([1, 0]);
+    end();
+    await vi.advanceTimersByTimeAsync(5 * SAME_MAN_AGAIN_MS);
+    expect([slow.mock.calls.length, timesLoadedAgain() - before]).toEqual([1, 1]);
   });
 
   it('one load that fails does not keep the others from being loaded again, and is tried again itself', async () => {

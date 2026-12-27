@@ -49,17 +49,26 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
 
 describe('a footballer the pool holds twice', () => {
   const { players } = rows;
-  // The universe is held for ten minutes: each case starts after that.
+  // The universe is held for ten minutes, twice as long inside an attempt: each case starts after that.
   let now = Date.now();
-  beforeEach(() => { vi.useFakeTimers({ now: (now += 11 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['y'])]; });
+  beforeEach(() => { vi.useFakeTimers({ now: (now += 21 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['y'])]; });
   afterEach(() => { vi.useRealTimers(); rows.players = players; });
 
   it('is never linked to himself, also before the shared names have loaded', async () => {
     expect(await judge('Aro Bentil')).toMatchObject({ status: 'noLink', player: { id: 'a' } });
     expect((await judge('Eli Farr')).status).toBe('linked');
     map.records = [];
-    vi.setSystemTime(now += 11 * 60_000);
+    vi.setSystemTime(now += 21 * 60_000);
     expect(await judge('Aro Bentil')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
+  });
+
+  it('is judged by the pool warmed before the attempt was locked, also when that expired in between', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = [];
+    vi.setSystemTime(now += 10 * 60_000 + 1_000);
+    expect((await judge('Eli Farr')).status).toBe('linked');
+    await dailyChallengesService.warmPassChainUniverse();
+    await expect(judge('Eli Farr')).rejects.toThrow('Puzzle not found');
   });
 
   it('is read under both ids by a name only the release gives one of them, whichever release a server holds', async () => {
@@ -74,7 +83,7 @@ describe('a footballer the pool holds twice', () => {
 
   it('links by either of his records, whichever a name of the pool stands on', async () => {
     rows.players = [...players, man('a2', 5, 'Aro Bentil', ['z']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['z'])];
-    vi.setSystemTime(now += 11 * 60_000);
+    vi.setSystemTime(now += 21 * 60_000);
     // Only 'a2' shares a club with this end of the chain; the name typed is the other record's.
     expect(await judge('Aro Bent', 'e')).toMatchObject({ status: 'linked', player: { id: 'a' }, viaClub: 'Club z' });
     expect((await judge('Cid Dorn', 'e')).status).toBe('noLink');
@@ -83,7 +92,7 @@ describe('a footballer the pool holds twice', () => {
   it('ends the chain when one record has the club he comes by and the other the club of the target', async () => {
     map.records = [['c', 'c2']];
     rows.players = [...players.filter((row) => (row as { id: string }).id !== 'c'), man('c', 3, 'Eli Farr', ['x']), man('c2', 8, 'Farr Elio', ['y'])];
-    vi.setSystemTime(now += 11 * 60_000);
+    vi.setSystemTime(now += 21 * 60_000);
     for (const text of ['Eli Farr', 'Farr Elio']) expect(await judge(text), text).toMatchObject({ status: 'linked', reachesTarget: true, viaClub: 'Club x', targetClub: 'Club y' });
     // The next man may be linked by the record that was not named.
     expect(await judge('Cid Dorn', 'c')).toMatchObject({ status: 'linked', viaClub: 'Club y' });
@@ -128,7 +137,7 @@ describe('a footballer the pool holds twice', () => {
       // Two men of that name stay two.
       map.records = [];
       rows.players = [...players, man('k1', 8, 'Jun Kim', ['x']), man('k2', 9, 'Jin Kim', ['x'])];
-      vi.setSystemTime(now += 11 * 60_000);
+      vi.setSystemTime(now += 21 * 60_000);
       expect((await judge('Kim')).status).not.toBe('linked');
     } finally {
       installFootballerNames(null);

@@ -381,6 +381,24 @@ describe.skipIf(!url)('room runtime on real Postgres', () => {
     read.mockRestore();
   }, 15_000);
 
+  it('a match that has its content is not held up by rooms whose reads hang', async () => {
+    const r = await started(2);
+    vi.resetModules();
+    const { roomService: restarted } = await import('../../src/modules/room/room.service.js');
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
+    const before = await matchRow(r.matchId);
+    // Not due yet: this only loads the content.
+    await restarted.expire(r.matchId, before.phase_token);
+    const read = vi.spyOn(roomRepo, 'getMatch').mockReturnValue(new Promise(() => undefined));
+    const hung = Array.from({ length: 5 }, () => restarted.expire(randomUUID(), 1).catch((error: { code?: string }) => error.code));
+    await db.sql`UPDATE room_matches SET phase_deadline_at = clock_timestamp() - interval '10 milliseconds',
+      state = jsonb_set(state, '{deadline}', to_jsonb((extract(epoch FROM clock_timestamp()) * 1000)::bigint - 10)) WHERE id = ${r.matchId}`;
+    await restarted.expire(r.matchId, before.phase_token);
+    expect((await matchRow(r.matchId)).phase_token).toBeGreaterThan(before.phase_token);
+    expect(await Promise.all(hung)).toEqual(Array(5).fill('room_content_unavailable'));
+    read.mockRestore();
+  }, 15_000);
+
   it('a long stall (outage) gives the open question a fresh window instead of charging everyone', async () => {
     const r = await started(2);
     await db.sql`UPDATE room_matches SET phase_deadline_at = clock_timestamp() - interval '1 minute',

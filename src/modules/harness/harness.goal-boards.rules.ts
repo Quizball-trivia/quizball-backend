@@ -204,6 +204,11 @@ const ready = (said: J): boolean => said.claims !== undefined;
 const repairs = (said: J): number => (typeof said.repairs === 'number' ? said.repairs : 0);
 const leaveSchema = z.array(z.object({ about: z.enum(['fun_fact', 'bonus']), why: z.string() }));
 const DIFFERS = 'The finished animation differs from the clip:';
+/** What whoever drew it says is missing before its first second. Nothing of that from an older worker. */
+const beginsLate = (board: unknown): string[] => {
+  const b = obj(board);
+  return !('begins' in b) || (b.begins === 'move' && !str(b.missing)) ? [] : [`The board may begin after the move did${str(b.missing) ? `. Not drawn: ${str(b.missing).slice(0, 300)}` : ''}`];
+};
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
@@ -214,6 +219,7 @@ export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal,
   const other = (['draw', 'check', 'read', ...(look.need || obj(row.said.look).silent === true ? [] : ['look' as const])] as const).filter((step) => row.said[step] && !sawClip(step, row.said, goal.mirrored_url));
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
+    ...beginsLate(row.board),
     ...(passed ? [] : ['It is not known that the drawing was compared with the clip and nothing was found']),
     ...(fault ? [`Whoever compared it says of the clip: ${fault}`] : []),
     ...(fixes.length ? [`Whoever compared it wants something changed: ${fixes.join(' ')}`] : []),

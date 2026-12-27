@@ -103,6 +103,16 @@ describe('a goal that a second reader has read', () => {
     expect(done).toMatchObject({ state: 'waiting', said: { gate: { ok: true, reasons: [] } } });
     expect(done.said).not.toHaveProperty('repairs');
   });
+  it('never lets in by itself a board that begins after its move, or does not say so clearly, though everybody agrees with what is drawn', () => {
+    const drawn = (over: J) => { const b = { ...(MEASURED as J), ...over }; return R.gated(at({ ...before(goal(), b), read: read(), look: look() }, { board: b }), goal(), [KNOWN]); };
+    expect(drawn({ begins: 'move', missing: '' })).toMatchObject({ ok: true, reasons: [] });
+    for (const odd of [{ begins: 'late', missing: 'the first dribble' }, { begins: 'late', missing: '' }, { begins: null, missing: '' }, { begins: 'MOVE' }, { begins: ['move'] }, { begins: 'move', missing: 'the first dribble' }]) {
+      const w = drawn(odd);
+      expect(w.ok, JSON.stringify(odd)).toBe(false);
+      expect(w.reasons.join(), JSON.stringify(odd)).toContain('may begin after the move did');
+    }
+    expect(drawn({ begins: 'late', missing: 'the first dribble' }).reasons.join()).toContain('Not drawn: the first dribble');
+  });
   it('tells the reader neither the goal nor the drawing, and the looker neither the goal nor what we think', () => {
     expect(R.goalInput(at(), goal())).toEqual({ board: 'b1', clip: CLIP, start: 2, goal: 4.5, not_by: 'claude-x' });
     expect(R.goalInput(at({}, { state: 'look' }), goal())).toEqual({ board: 'b1', clip: CLIP, animation: DRAWN, of: LOOKED, not_by: 'claude-x' });
@@ -291,7 +301,7 @@ describe('a goal that a second reader has read', () => {
 describe('what HQ shows of a goal', () => {
   it('lets the owner change both limits on paid calls, within bounds (review 7, finding 15)', async () => {
     const { EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
-    for (const [key, good, bad] of [['goals.calls_per_goal', [1, 25, 60], [0, 61, 2.5, '25']], ['goals.calls_per_day', [0, 60, 300], [-1, 301, null]]] as const) {
+    for (const [key, good, bad] of [['goals.calls_per_goal', [1, 25, 60], [0, 61, 2.5, '25']], ['goals.calls_per_day', [0, 60, 300], [-1, 301, null]], ['goals.most_waiting', [0, 12, 100], [-1, 101, 2.5, '12', null]]] as const) {
       const schema = (EDITABLE_POLICIES as J)[key];
       for (const v of good) expect(schema.safeParse(v).success, `${key} ${v}`).toBe(true);
       for (const v of bad) expect(schema.safeParse(v).success, `${key} ${v}`).toBe(false);

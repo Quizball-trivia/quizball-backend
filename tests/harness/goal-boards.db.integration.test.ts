@@ -113,8 +113,84 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     // Another number each time: a server looks for a day's goals once.
     perDay += 1; store.down = false; store.copied = []; store.file = null; store.loose = 'c'.repeat(64); store.gone = ''; store.asked = []; store.meanwhile = null;
     await set('goals.on', true); await set('goals.per_day', perDay); await set('goals.auto', false); await set('goals.auto_per_day', 2);
-    await s()`DELETE FROM harness.goal_calls`; await set('goals.calls_per_goal', 25); await set('goals.calls_per_day', 60);
+    await s()`DELETE FROM harness.goal_calls`; await set('goals.calls_per_goal', 25); await set('goals.calls_per_day', 60); await s()`DELETE FROM harness.goal_clip_looks`; await set('goals.most_waiting', 12);
     agentWork.clearCache();
+  });
+
+  /** What somebody saw of this goal in that clip. */
+  const looked = (id: string, clip: string, shows: string, cut = false) => s()`INSERT INTO harness.goal_clip_looks (goal_id, clip, shows, cut, looked_by) VALUES (${id}, ${clip}, ${shows}, ${cut}, 'test')`;
+  const own = (letter: string) => CLIP.replace(/[0-9a-f]{64}/, letter.repeat(64));
+
+  it('draws from the good clips first and from none without the live move', async () => {
+    const [late1, unseen, replays, none, whole] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') }), await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') }), await add({ mirrored_url: own('5') })];
+    await looked(late1, own('1'), 'late'); await looked(replays, own('3'), 'replays'); await looked(none, own('4'), 'none'); await looked(whole, own('5'), 'whole');
+    expect((await goalBoards.view()).stock).toMatchObject({ next: 3, noClip: 2 });
+    const drawn: string[] = [];
+    for (let i = 1; i <= 5; i += 1) { await goalBoards.takeDay(i, late()); drawn.push(...(await s()<J[]>`SELECT goal_id FROM harness.goal_boards WHERE goal_id <> ALL(${drawn})`).map((r) => r.goal_id)); }
+    expect(drawn).toEqual([whole, unseen, late1]);
+    expect((await goalBoards.view()).stock).toMatchObject({ next: 0, noClip: 2 });
+    // With another clip nobody has looked at, it is one like any other.
+    await s()`UPDATE goal_choreographies SET mirrored_url = ${own('6')} WHERE id = ${none}`;
+    expect((await goalBoards.view()).stock).toMatchObject({ next: 1, noClip: 1 });
+  });
+
+  it('keeps what a clip shows apart for two goals of one video', async () => {
+    const [there, notThere] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('1') })];
+    await looked(there, own('1'), 'whole'); await looked(notThere, own('1'), 'none');
+    expect(await goalBoards.takeDay(perDay, late())).toBe(1);
+    expect([(await line(there))?.state, await line(notThere)]).toEqual(['draw', undefined]);
+  });
+
+  it('counts a goal without a usable clip once', async () => {
+    const [noFile, seenBad, given] = [await add({ mirrored_url: null }), await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') })];
+    await looked(seenBad, own('1'), 'replays');
+    for (const [id, clip] of [[noFile, own('3')], [seenBad, own('1')], [given, own('4')]] as const) await s()`INSERT INTO harness.goal_boards (goal_id, clip, state) VALUES (${id}, ${clip}, 'no_clip')`;
+    // The third has a new clip since: it is one to be drawn.
+    expect((await goalBoards.view()).stock).toMatchObject({ next: 1, noClip: 2 });
+  });
+
+  it('stops at the number that may wait, as HQ sets it', async () => {
+    for (let i = 1; i <= 3; i += 1) await add({ mirrored_url: own(String(i)) });
+    await set('goals.most_waiting', 2);
+    expect(await goalBoards.takeDay(perDay + 1000, late())).toBe(2);
+    expect(await goalBoards.takeDay(perDay + 1001, late())).toBe(0);
+    await set('goals.most_waiting', 3);
+    // Another number a day: a server that took some looks once.
+    expect(await goalBoards.takeDay(perDay + 1002, late())).toBe(1);
+  });
+
+  it('leaves whatever is drawn from a clip we put together, or from one that begins late, to a person: no blind reader, no gate, also after it was sent back', async () => {
+    const [ours, theirs, begun] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') }), await add({ mirrored_url: own('3') })];
+    await looked(ours, own('1'), 'whole', true); await looked(begun, own('3'), 'late'); await looked(theirs, own('2'), 'whole');
+    for (const id of [ours, theirs, begun]) await s()`INSERT INTO harness.goal_facts (goal_id, facts) VALUES (${id}, ${s().json([KNOWN] as never)}) ON CONFLICT (goal_id) DO UPDATE SET facts = excluded.facts`;
+    await set('goals.auto', true);
+    const asked: string[] = [];
+    const say = (step: string, input: J) => { if (step === 'read' || step === 'look') asked.push(input.clip as string); return undefined; };
+    await through(say);
+    expect(new Set(asked)).toEqual(new Set([own('2')]));
+    for (const id of [ours, begun]) { expect((await line(id)).state).toBe('waiting'); expect((await goalNow(id)).status).toBe('draft'); }
+    await decide((await line(ours)).id, { action: 'again', note: 'The other foot' }, 'Moon editor');
+    // Even if the mark got lost.
+    await through(say);
+    await s()`UPDATE harness.goal_boards SET said = said - 'hand' WHERE goal_id = ${ours}`;
+    await goalBoards.letIn(() => late());
+    expect((await line(ours)).state).toBe('waiting');
+    expect((await goalNow(ours)).status).toBe('draft');
+  });
+
+  it('can be rolled back whole and brought again, but not under a clip we put together', async () => {
+    const file = (at: string) => readFileSync(new URL(`../../supabase/${at}.sql`, import.meta.url), 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
+    const id = await add({ mirrored_url: own('1') });
+    await looked(id, own('1'), 'whole', true);
+    const back = 'rollbacks/20261229130000_harness_goal_clip_looks_rollback', there = async (tx: ReturnType<typeof postgres> | postgres.TransactionSql) => (await tx<J[]>`SELECT to_regclass('harness.goal_clip_looks') IS NOT NULL AS t, EXISTS (SELECT 1 FROM harness.policies WHERE key = 'goals.most_waiting') AS p`)[0];
+    await expect(s().begin((tx) => tx.unsafe(file(back)))).rejects.toThrow('Take those back first');
+    await s()`UPDATE goal_choreographies SET mirrored_url = ${own('2')} WHERE id = ${id}`;
+    await s().begin(async (tx) => {
+      await tx.unsafe(file(back));
+      expect(await there(tx)).toEqual({ t: false, p: false });
+      await tx.unsafe(file('migrations/20261229130000_harness_goal_clip_looks'));
+    });
+    expect(await there(s())).toEqual({ t: true, p: true });
   });
 
   it('does nothing while its switch is off', async () => {

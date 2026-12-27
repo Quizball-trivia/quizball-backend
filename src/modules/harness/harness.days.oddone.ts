@@ -5,6 +5,7 @@ import { dayCardsSchema, type DayCards } from '../dato-falso/dato-falso.rules.js
 import {
   DATO_FALSO_CONTENT_LOCK, DF_ORDER, dfCardSchema, dfPlayerKeys, type DfArt, type DfCard, type DfCategory, type DfDifficulty,
 } from '../room/games/dato-falso/dato-falso.rules.js';
+import { optionClashes } from '../questions/same-options.js';
 import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
@@ -163,7 +164,7 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
     explain: revealLine(kind, options.filter((t) => t !== fake).map((t) => t.option.label), fake.option.label),
   });
   // A line too long for the game, or two options that read the same in one language.
-  return card.success ? { card: card.data, fake: fake.key } : null;
+  return card.success && optionClashes(card.data.options.map((o) => o.label)).length === 0 ? { card: card.data, fake: fake.key } : null;
 }
 
 /** Cards a day has already, by their place in it. */

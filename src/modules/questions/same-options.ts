@@ -1,3 +1,5 @@
+import { foldLatin } from '../../lib/latin-fold.js';
+
 // Two answers a player of one language reads as the same: whoever knows the right one can still lose. Every place that
 // writes options asks here, and the database refuses what gets past them (option_clashes() in the migration
 // 20261230150000 is this file in SQL; its test runs both on the same texts). The agents have a copy: src/same-options.ts.
@@ -5,18 +7,18 @@
 /** What stands before a name and says nothing. Words of one language, for "la" is an article in one and a note in another. */
 const ARTICLES: Readonly<Record<string, string>> = {
   en: 'the|an|a', es: 'el|la|los|las|una|un', pt: 'os|as|o|a|uma|um', fr: 'les|le|la|l|une|un|des', it: 'il|lo|la|gli|le|i|l|una|uno|un',
-  de: 'der|die|das|den|dem|eine|einen|ein', el: 'ο|η|το|οι|τα|τον|την|ενασ|μια|ενα', tr: 'bir',
+  de: 'der|die|das|den|dem|eine|einen|ein', el: 'ο|η|το|οι|τα|τον|την|τη|τουσ|τισ|ενασ|εναν|μια|ενα', tr: 'bir',
 };
 const LEADING = new Map([...Object.entries(ARTICLES).map(([l, a]) => [l, new RegExp(`^(?:${a}) (?=\\S)`)] as const), ['ar', /^ال(?=\S{2})/] as const]);
 const MARKS = /[\u0300-\u036f\u0640\u064b-\u065f\u0670]/g;
-const SIGNS = /[\s!"'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+/g;
+const SIGNS = /[\s!"&'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+/g;
 
 /** A text without case, accents, spaces, signs and a leading article. Between and before figures a sign counts: 1-0 is not 10. An initial is no article: "A. Moon". */
 export function readsAs(text: string, lang: string): string {
-  const said = text.normalize('NFKD').replace(MARKS, '').toLowerCase().replace(/ς/g, 'σ').replace(/ı/g, 'i')
+  const said = foldLatin(text.normalize('NFKD').replace(MARKS, '').toLowerCase())
     .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15))
     .replace(/(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])/g, '¤').replace(/(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])/g, '¬').replace(/(?<=[0-9])\s*\/\s*(?=[0-9])/g, '¦')
-    .replace(/(^|\s)[-\u2212](?=[0-9])/g, '$1¬')
+    .replace(/^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])/, '¬').replace(/(\s)[-\u2212](?=[0-9])/g, '$1¬')
     .replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim();
   // (Signs alone, "—", are read as they stand.)
   return said.replace(LEADING.get(lang) ?? /^$/, '').replace(/ /g, '') || text.normalize('NFKD').replace(/\s/g, '');
@@ -29,7 +31,7 @@ const shown = (o: Text, lang: string): string => { const t = o?.[lang]; return (
 /** Pure: the options that read the same, per language: `de: Die Krabben (The Crabs / The Lobsters)`. */
 export function clashesOf(options: readonly Text[]): Clash[] {
   const out: Clash[] = [];
-  for (const lang of new Set(options.flatMap((o) => Object.keys(o ?? {})))) {
+  for (const lang of new Set(options.flatMap((o) => Object.keys(o ?? {}).filter((k) => /^[a-z]{2}$/.test(k))))) {
     const alike = new Map<string, Text[]>();
     for (const o of options) {
       const key = readsAs(shown(o, lang), lang);

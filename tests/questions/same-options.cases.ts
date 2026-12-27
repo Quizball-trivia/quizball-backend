@@ -14,4 +14,7 @@ export const CASES: ReadonlyArray<readonly [string, string, string, boolean]> = 
   ['en', 'A. Moon', 'Moon', false], ['en', 'A. Moon', 'a Moon', false], ['pt', 'O. Krab', 'Krab', false], ['en', 'J. Moon', 'J Moon', true], ['it', 'L. Luna', 'L’Luna', false],
   // Signs alone.
   ['en', '—', ' — ', true], ['en', '—', '?', false],
+  // Letters players type without their stroke, a sign before a figure with a space, more articles.
+  ['en', 'Østvik', 'Ostvik', true], ['de', 'Großkrabbe', 'GROSSKRABBE', true], ['en', 'Łunar', 'Lunar', true], ['en', 'Æther', 'Aether', true], ['en', 'Crab & Claw', 'Crab Claw', true],
+  ['en', '- 1', '-1', true], ['en', '- 1', '1', false], ['en', '–1', '1', false], ['el', 'Τη Σελήνη', 'Σελήνη', true],
 ];

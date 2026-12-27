@@ -102,6 +102,9 @@ describe.skipIf(!url)('the database refuses two answers that read the same', () 
     expect(await said([{ en: 'Crab', de: 'Hummer' }, { en: 'Hummer' }])).toEqual(['de: Hummer (Crab / Hummer)']);
     expect(await said([{ en: '—' }, { en: '—' }])).toEqual(['en: —']);
     expect(await said([{ en: ' ' }, { en: '' }])).toEqual([]);
+    // A room game's options are the texts themselves, and may lack English.
+    const plain = { options: [{ de: 'Krabben' }, { en: 'Lobsters', de: 'Krabben', '#': '1' }, { en: 'Shrimps' }, { en: 'Mussels' }] };
+    expect((await sql`SELECT said FROM option_clashes(${sql.json(plain)})`).map((r) => r.said)).toEqual(['de: Krabben (Lobsters)']);
   });
   it('an item of a room game stays off and does not stop the load', async () => {
     expect(await room(good)).toMatchObject({ enabled: true });

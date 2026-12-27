@@ -13,18 +13,20 @@ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v text := replace(replace(lower(regexp_replace(normalize(p, NFKD), '[\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'ς', 'σ'), 'ı', 'i');
+  v text := translate(lower(regexp_replace(normalize(p, NFKD), '[\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
   articles text := CASE lang
     WHEN 'en' THEN 'the|an|a' WHEN 'es' THEN 'el|la|los|las|una|un' WHEN 'pt' THEN 'os|as|o|a|uma|um' WHEN 'fr' THEN 'les|le|la|l|une|un|des'
-    WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|ενασ|μια|ενα' WHEN 'tr' THEN 'bir' END;
+    WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|τη|τουσ|τισ|ενασ|εναν|μια|ενα' WHEN 'tr' THEN 'bir' END;
 BEGIN
+  v := replace(replace(replace(replace(v, 'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th');
   v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
   v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
   v := regexp_replace(v, '(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])', '¬', 'g');
   v := regexp_replace(v, '(?<=[0-9])\s*/\s*(?=[0-9])', '¦', 'g');
-  v := regexp_replace(v, '(^|\s)[-\u2212](?=[0-9])', '\1¬', 'g');
+  v := regexp_replace(v, '^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])', '¬');
+  v := regexp_replace(v, '(\s)[-\u2212](?=[0-9])', '\1¬', 'g');
   v := regexp_replace(v, '^(\S)\.\s*', '\1');
-  v := btrim(regexp_replace(v, '[\s!"''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
+  v := btrim(regexp_replace(v, '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
   IF lang = 'ar' THEN v := regexp_replace(v, '^ال(?=\S{2})', '');
   ELSIF articles IS NOT NULL THEN v := regexp_replace(v, '^(?:' || articles || ') (?=\S)', '');
   END IF;
@@ -44,8 +46,8 @@ AS $$
            s.lang || ': ' || min(s.shown) || CASE WHEN s.lang = 'en' THEN '' ELSE coalesce(' (' || string_agg(s.en, ' / ' ORDER BY s.en) || ')', '') END AS said
       FROM jsonb_path_query(payload, 'strict $.**.options ? (@.type() == "array")') WITH ORDINALITY l(options, nr),
            -- { text: { en: … } }, { label: { en: … } } or the texts themselves.
-           LATERAL (SELECT jsonb_agg(CASE WHEN jsonb_typeof(o -> 'text') = 'object' THEN o -> 'text' WHEN jsonb_typeof(o -> 'label') = 'object' THEN o -> 'label' WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ELSE '{}' END) AS list FROM jsonb_array_elements(l.options) o) t,
-           LATERAL (SELECT DISTINCT k AS lang FROM jsonb_array_elements(t.list) o, jsonb_object_keys(o) k) g,
+           LATERAL (SELECT jsonb_agg(CASE WHEN jsonb_typeof(o -> 'text') = 'object' THEN o -> 'text' WHEN jsonb_typeof(o -> 'label') = 'object' THEN o -> 'label' WHEN jsonb_typeof(o) = 'object' AND NOT jsonb_path_exists(o, '$.keyvalue() ? (!(@.key like_regex "^([a-z]{2}|#)$"))', '{}', true) THEN o ELSE '{}' END) AS list FROM jsonb_array_elements(l.options) o) t,
+           LATERAL (SELECT DISTINCT k AS lang FROM jsonb_array_elements(t.list) o, jsonb_object_keys(o) k WHERE k ~ '^[a-z]{2}$') g,
            -- What the games show: the English where a language is missing.
            LATERAL (SELECT btrim(coalesce(CASE WHEN jsonb_typeof(o -> g.lang) = 'string' THEN nullif(btrim(o ->> g.lang), '') END, CASE WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ->> 'en' END, '')) AS shown, nullif(btrim(o ->> 'en'), '') AS en FROM jsonb_array_elements(t.list) o) w,
            LATERAL (SELECT g.lang, w.shown, w.en, public.option_reads_as(w.shown, g.lang) AS reads) s
@@ -93,7 +95,7 @@ GRANT EXECUTE ON FUNCTION public.option_clashes(jsonb), public.option_reads_as(t
 
 -- A database that lowers only a to z would read two texts apart that the code reads the same.
 DO $$ BEGIN
-  IF public.option_reads_as('ÉИΣıŞ', 'tr') <> 'eиσis' THEN RAISE EXCEPTION 'lower() of this database leaves letters outside a to z as they are'; END IF;
+  IF public.option_reads_as('ÉИΣıŞØ', 'tr') <> 'eиσiso' THEN RAISE EXCEPTION 'lower() of this database leaves letters outside a to z as they are'; END IF;
 END $$;
 
 CREATE TRIGGER question_payloads_options_read_apart BEFORE INSERT OR UPDATE OF payload ON public.question_payloads

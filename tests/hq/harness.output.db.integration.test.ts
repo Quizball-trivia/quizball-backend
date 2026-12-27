@@ -1,0 +1,70 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+
+/** Opt-in, real PostgreSQL with all migrations applied: AGENT_WORK_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_hqagents */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+const root = url ? postgres(url, { max: 1 }) : null!;
+// Some modules build a fragment while they load.
+db.sql = root ?? ((() => ({})) as never);
+const { output } = await import('../../src/modules/harness/harness.output.js');
+
+const NOW = new Date('2099-03-10T12:00:00Z');
+const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, '') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+const one = async (key: string) => { output.clearCache(); const board = await output.board(NOW); return { board, line: board.outputs.find((o) => o.key === key)! }; };
+
+/** Everything is written in a transaction that is thrown away. */
+describe.skipIf(!url)('what really came out, read from the database', () => {
+  beforeAll(async () => { await root`SELECT 1`; });
+  afterAll(async () => { await root.end(); });
+  let undo: () => void;
+  let done: Promise<unknown>;
+  beforeEach(async () => {
+    let open!: () => void;
+    const ready = new Promise<void>((r) => { open = r; });
+    done = root.begin(async (tx) => {
+      db.sql = tx as never;
+      await tx`UPDATE harness.settings SET paused = false`;
+      await tx`DELETE FROM harness.jobs`;
+      open();
+      await new Promise<void>((_, no) => { undo = () => no(new Error('undo')); });
+    }).catch((e: Error) => { if (e.message !== 'undo') throw e; });
+    await Promise.race([ready, done]);
+    return async () => { undo(); await done; };
+  });
+
+  it('reads every line without an error and names each once', async () => {
+    const { board } = await one('pistas');
+    expect(new Set(board.outputs.map((o) => o.key)).size).toBe(board.outputs.length);
+    expect(board.outputs.map((o) => o.key)).toEqual(expect.arrayContaining(['pistas', 'kick-off', 'daily-challenges', 'guess-the-goal', 'sky-shot-questions', 'football-grid', 'duels']));
+    expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
+  });
+
+  it('Who Am I? stands still: drafts are dropped, and every job says it went well', async () => {
+    await set('days.pistas.ahead', 30);
+    await set('days.pistas.store', true);
+    await db.sql`UPDATE pistas_days SET created_at = ${new Date('2099-03-01T00:00:00Z')}`;
+    await db.sql`INSERT INTO harness.day_rounds (game, status, difficulty, subject, subject_key, updated_at) VALUES ('pistas', 'dropped', 'easy', 'Ollo Brindle', 'outputtest1', ${new Date('2099-03-05T00:00:00Z')})`;
+    const { line, board } = await one('pistas');
+    expect(line).toMatchObject({ state: 'stopped', want: 30, have: 0, why: '1 was made and turned down, none passed' });
+    expect(board.alarms.find((a) => a.key === 'output:pistas')?.level).toBe('red');
+    await db.sql`UPDATE harness.day_rounds SET status = 'planned' WHERE subject_key = 'outputtest1'`;
+    await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, day_round_id, finished_at) SELECT 'round_write', 'day-builder', 'done', id, ${new Date('2099-03-06T00:00:00Z')} FROM harness.day_rounds WHERE subject_key = 'outputtest1'`;
+    expect((await one('pistas')).line.why).toBe('1 job ended well, but nothing came out');
+  });
+
+  it('an empty account is named with the jobs that wait for it', async () => {
+    await db.sql`UPDATE harness.accounts SET state = 'ok', blocked_until = NULL, windows = '{}'`;
+    const [agent] = await db.sql<Array<{ slug: string; account: string }>>`SELECT slug, primary_account AS account FROM harness.agents WHERE provider = 'codex' LIMIT 1`;
+    await db.sql`UPDATE harness.agents SET status = 'active', alt_provider = NULL, alt_model = NULL, fallback_accounts = '{}' WHERE slug = ${agent!.slug}`;
+    await db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, provider = 'codex', state = 'limit', last_error = 'or try again at Mar 12th, 2099 10:02 PM.' WHERE id = ${agent!.account}`;
+    await db.sql`INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker, status, started_at) VALUES (${agent!.slug}, ${agent!.account}, 'codex', 'gpt-x', 'v1', 'test', 'failed', ${new Date('2099-03-09T12:00:00Z')})`;
+    await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at) VALUES ('refusal_read', ${agent!.slug}, 'queued', '{"items":[]}', ${new Date('2099-03-09T10:00:00Z')})`;
+    const { board } = await one('pistas');
+    expect(board.seats.find((s) => s.id === agent!.account)).toMatchObject({ state: 'empty', since: '2099-03-09T12:00:00.000Z', backAt: '2099-03-12T22:02:00.000Z', waiting: 1 });
+    expect(board.alarms.find((a) => a.key === `seat:${agent!.account}`)?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
+  });
+});

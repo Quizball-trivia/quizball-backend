@@ -224,6 +224,9 @@ export const goalBoards = {
     return named;
   },
 
+  /** Goals the maker could still take. */
+  undrawnCount: async (): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM goal_choreographies g WHERE ${undrawn(sql)}`)[0]!.n,
+
   /** The day's goals: new ones for the players first, then those in the game with a board nobody drew from footage. */
   async takeDay(perDay: number, now: Date = new Date(), auto = false, most = MOST_WAITING): Promise<number> {
     const day = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });

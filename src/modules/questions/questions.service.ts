@@ -56,7 +56,7 @@ export function assertPublishableContent(input: {
   const known = input.live === undefined ? [] : validateQuestionContent({ ...input, payload: input.live }).filter((i) => i.code === 'duplicate-options');
   const blockers = blockingIssues(issues).filter((i) => !(i.code === 'duplicate-options' && known.some((k) => k.key === i.key && k.size! >= i.size!)))
     // Both comparisons found it: said once.
-    .filter((i, n, all) => !(i.key?.[2] === '=' && all.some((x) => x.key?.[2] === ':' && x.path === i.path)));
+    .filter((i, _n, all) => !(i.key?.[2] === '=' && all.some((x) => x.key?.[2] === ':' && x.path === i.path)));
   const review = issues.filter((issue) => issue.severity === 'review');
   if (review.length > 0) {
     logger.info({ questionId: input.id, issues: review }, 'Question content review signals');

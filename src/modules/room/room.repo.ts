@@ -156,19 +156,19 @@ export const roomRepo = {
     return sql<RoomPoolItem[]>`
       WITH ${careers ? sql`careers AS MATERIALIZED (
         SELECT item_id, first_value(item_id) OVER (PARTITION BY man ORDER BY difficulty = 'easy' DESC, item_id) AS dealt_id
-        FROM (
-          -- One man: the rows of one name, and the rows of one road.
-          SELECT item_id, difficulty, clubs, min(name_road) OVER (PARTITION BY road) AS man
-          FROM (
-            SELECT item_id, difficulty, clubs, road, min(road) OVER (PARTITION BY name) AS name_road
-            FROM (
-              SELECT p.item_id, p.difficulty, lower(en.clubs::text) AS road, jsonb_array_length(en.clubs) AS clubs,
-                     COALESCE(lower(btrim(p.payload->'display_answer'->>'en')), p.item_id) AS name
-              FROM ${pool} p CROSS JOIN LATERAL (SELECT jsonb_path_query_array(p.payload, '$.clubs[*].en') AS clubs) en
-            ) rows
-          ) names
-        ) roads
-        WHERE clubs BETWEEN ${CAREER_CLUBS.min} AND ${CAREER_CLUBS.max}
+        -- One man: the rows of one name, those of the same road, and the rows of their names again.
+        FROM (SELECT *, min(road_man) OVER (PARTITION BY name) AS man
+          FROM (SELECT *, min(name_road) OVER (PARTITION BY road) AS road_man
+            FROM (SELECT *, min(road) OVER (PARTITION BY name) AS name_road
+              FROM (
+                SELECT p.item_id, p.difficulty, lower(en.clubs::text) AS road,
+                       COALESCE(NULLIF(lower(btrim(p.payload->'display_answer'->>'en')), ''), p.item_id) AS name
+                FROM ${pool} p CROSS JOIN LATERAL (SELECT jsonb_path_query_array(p.payload, '$.clubs[*].en') AS clubs) en
+                WHERE jsonb_array_length(en.clubs) BETWEEN ${CAREER_CLUBS.min} AND ${CAREER_CLUBS.max}
+              ) a
+            ) b
+          ) c
+        ) d
       ), ` : sql``}recent_matches AS (
         -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only
         -- 40 / group-size matches).

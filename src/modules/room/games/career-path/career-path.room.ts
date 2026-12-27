@@ -10,8 +10,6 @@ import {
 
 /** The match's difficulty curve. */
 export const CP_ORDER = ['easy', 'easy', 'medium', 'easy', 'medium', 'hard', 'medium', 'easy', 'medium', 'hard'] as const;
-/** Drawn per career played: spares for careers the screen cannot show and footballers asked twice. */
-const SPARE = 3;
 
 /** A published `career_path` question, as the daily Career Path plays it. */
 const questionSchema = z.object({ clubs: z.array(textsSchema).min(1), display_answer: textsSchema, accepted_answers: z.array(z.string()) }).passthrough();
@@ -35,15 +33,14 @@ export const careerPathRoomEngine: RoomEngine<CareerPathContent, CareerPathState
 
   /** Ten careers on the difficulty curve, each footballer once, preferring careers neither player met lately. */
   async deal(pick) {
-    const wanted: Record<string, number> = {};
-    for (const d of CP_ORDER) wanted[d] = (wanted[d] ?? 0) + SPARE;
+    // Enough of each difficulty to fill the match alone: one that ran out must not keep it from starting.
+    const wanted = Object.fromEntries(CP_ORDER.map((d) => [d, CP_ORDER.length]));
     const left = (await pick(wanted)).flatMap((item) => careerOf(item) ?? []);
     const met = new Set<string>();
     const careers: Career[] = [];
     for (const d of CP_ORDER) {
       const fresh = (c: Career) => !met.has(textIn(c.answer, 'en').toLowerCase());
       const rated = left.findIndex((c) => c.difficulty === d && fresh(c));
-      // A difficulty that ran out must not keep a match from starting.
       const at = rated >= 0 ? rated : left.findIndex(fresh);
       if (at < 0) return null;
       const [next] = left.splice(at, 1);

@@ -92,6 +92,12 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
     expect((await all()).map((r) => r.item_id).sort()).toEqual([easy, other].sort());
   });
 
+  it('spellings join up over several copies; a road too short to show joins nobody', async () => {
+    for (const [name, key] of [['Nuno', 'z'], ['Nuno', 'b'], ['N. Uno', 'b'], ['N. Uno', 'a']]) await add('medium', name, road(key));
+    for (const name of ['Pavo', 'Quino']) { await add('easy', name, road(`m ${name}`)); await add('easy', name, ['Alba', 'Brisa']); }
+    expect((await all()).map((r) => (r.payload as { display_answer: { en: string } }).display_answer.en.replace('N. U', 'Nu')).sort()).toEqual(['Nuno', 'Pavo', 'Quino']);
+  });
+
   it('a footballer met as one copy is met as every copy', async () => {
     const [me, rival] = [randomUUID(), randomUUID()];
     const copy = await add('medium', 'Bruno Invento', ['Alba', 'Brisa', 'Cometa']);
@@ -140,10 +146,15 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
     }
   });
 
+  it.each([{ hard: 10 }, { easy: 1, medium: 1, hard: 8 }])('any ten footballers are a match: %j', async (count) => {
+    await bank(count);
+    expect(new Set((await deal([]))?.names).size).toBe(10);
+  });
+
   it('a career without an English name or club list neither breaks the draw nor swallows the others', async () => {
     const good = await add('easy', 'Bruno Invento', road('a'));
-    const nameless = [await add('easy', 'x', road('b')), await add('easy', 'x', road('c'))];
-    await db.sql`UPDATE question_payloads SET payload = payload || '{"display_answer": {"es": "Invento"}}' WHERE question_id = ANY(${nameless}::uuid[])`;
+    const nameless = [await add('easy', 'x', road('b')), await add('easy', 'x', road('c')), await add('easy', ' ', road('e')), await add('easy', ' ', road('f'))];
+    await db.sql`UPDATE question_payloads SET payload = payload || '{"display_answer": {"es": "Invento"}}' WHERE question_id = ANY(${nameless.slice(0, 2)}::uuid[])`;
     const odd = await add('easy', 'Dario Nombrado', road('d'));
     for (const clubs of ['null', '"text"', '["a", "b", "c", "d"]', '{}']) {
       await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{clubs}', ${clubs}::text::jsonb) WHERE question_id = ${odd}`;

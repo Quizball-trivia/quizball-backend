@@ -7,6 +7,7 @@ import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { dailyTypes } from './harness.daily-types.js';
 import { goalBoards } from './harness.goal-boards.js';
+import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { seatIsAlarm, seatsDown, seatView, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
@@ -197,7 +198,7 @@ const readAgents = () => sql<Array<SeatAgent & { last: Date | null }>>`
    WHERE a.status <> 'archived'`;
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string }
-export interface OutputBoard { at: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; alarms: Alarm[] }
+export interface OutputBoard { at: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -227,19 +228,23 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at'>, makers: readonly
     text: `AI account ${s.name} ${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'} since ${ge(s.since!)}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`,
   }));
   const queues = b.queues.map((q): Alarm => ({ key: `queue:${q.agent}`, name: q.name, level: 'orange', text: `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${q.why}` }));
+  const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', text: `${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it` }));
+  const open = b.lists.unfinished;
+  // Loaded in steps: a day is plenty to finish it.
+  if (open && now.getTime() - Date.parse(open.at) > DAY) lists.push({ key: 'list:unfinished', name: 'List of footballers', level: 'orange', text: `The list of footballers ${open.id} lacks its Russian, Greek or Arabic names since ${ge(open.at)}, so no game takes it` });
   const said = new Set(b.outputs.filter((o) => o.state === 'stopped').map((o) => MAKER_OF[o.key]));
   const stands = makers.flatMap((m): Alarm[] => {
     const since = said.has(m.id) ? null : makerStands(m, now);
     return since ? [{ key: `maker:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', text: `${m.name}: no good run since ${ge(since)}. ${m.says || 'It says nothing'}`.trim() }] : [];
   });
-  return [...outputs, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...outputs, ...lists, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-/** Kick Off's shortage takes the database seconds to count, so not more often. */
-const supply = ttlCache<'supply', { types: number; goals: number; kickOff: number }>(2 * HOUR);
-const readSupply = async () => {
+/** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. */
+const supply = ttlCache<'supply', { types: number; goals: number; kickOff: number; lists: ListCheck }>(2 * HOUR);
+const readSupply = async (today: string) => {
   const types = [...(await dailyTypes.byKind()).values()].reduce((n, k) => n + k.waiting, 0);
-  return { types, goals: await goalBoards.undrawnCount(), kickOff: await readShortage() };
+  return { types, goals: await goalBoards.undrawnCount(), kickOff: await readShortage(), lists: await checkLists(today) };
 };
 
 async function look(now: Date): Promise<OutputBoard> {
@@ -249,7 +254,7 @@ async function look(now: Date): Promise<OutputBoard> {
     readDays,
     readLines,
     () => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key ~ '^(days|classic\\.kick_off|types|goals|duels|refusals|content_write)\\.'`,
-    () => supply.get('supply', readSupply),
+    () => supply.get('supply', () => readSupply(today)),
     readSeats,
     readAgents,
     () => makersService.list(now),
@@ -308,7 +313,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), why: 'No agent has started a job for two hours' }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), why: down.get(a.slug) ?? '' }));
-  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues };
+  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists };
   return { at: now.toISOString(), ...board, alarms: alarmsOf(board, makers.makers, now) };
 }
 

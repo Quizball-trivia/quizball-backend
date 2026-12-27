@@ -5,6 +5,7 @@ import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { clubPages, mentions, type Spell } from './harness.days.careers.js';
 import { clubNames, countryOf } from './harness.days.places.js';
+import { playersList } from './harness.lists.js';
 import { NO_PLACE, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
@@ -276,12 +277,12 @@ async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; c
 }
 
 /** The footballers the reviewed lists of the stored pairs accept, club by club. */
-async function reviewed(tx: Db, release: string, clubs: readonly string[]): Promise<Map<string, string[]>> {
+async function reviewed(tx: Db, releases: readonly string[], clubs: readonly string[]): Promise<Map<string, string[]>> {
   const rows = await tx<Array<{ key: string; players: string[] }>>`
     WITH pairs AS (
-      SELECT p FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p WHERE d.pairs->>'release' = ${release}
-      UNION ALL SELECT p FROM harness.replaced_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player' AND d.content->>'release' = ${release}
-      UNION ALL SELECT payload FROM room_pool WHERE game = 'shared_player' AND payload->>'release' = ${release}
+      SELECT p FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p WHERE d.pairs->>'release' = ANY(${tx.array([...releases])}::text[])
+      UNION ALL SELECT p FROM harness.replaced_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player' AND d.content->>'release' = ANY(${tx.array([...releases])}::text[])
+      UNION ALL SELECT payload FROM room_pool WHERE game = 'shared_player' AND payload->>'release' = ANY(${tx.array([...releases])}::text[])
     ), sides AS (
       SELECT p->'a'->>'key' AS key, p->'accepted' AS accepted FROM pairs UNION ALL SELECT p->'b'->>'key', p->'accepted' FROM pairs
     )
@@ -314,10 +315,9 @@ export interface PairsRow { day: string; number: number; contentVersion: number;
 /** The rows for the missing days, nearest first; fewer when the good pairs run out. */
 /** Every pair a day could ask today, with all that was read to know it. */
 export async function pairsNow(tx: Db, today: string) {
-  const { shown, rooms, clubs: stored, release } = await used(tx);
-  // The footballers of the newest stored day judge the new ones too: a server holds two releases at a time.
-  const [known] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${release}`;
-  if (!release || !known) throw new Error('The footballer release Played for Both plays on is not here');
+  const { shown, rooms, clubs: stored, release: before } = await used(tx);
+  const release = before && (await playersList(tx, before));
+  if (!release) throw new Error('The footballer release Played for Both plays on is not here');
   const version = await answerSet(tx);
   const people = await footballers(tx, version, release, KNOWN_FAME);
   const pidOf = new Map(people.map((p) => [p.id, p.pid]));
@@ -335,11 +335,11 @@ export async function pairsNow(tx: Db, today: string) {
     const [a, b] = [byKey.get(x), byKey.get(y)];
     return a && b && easeOf(a, b, Math.min(standing(a.players, fame), standing(b.players, fame)), sharedOf(a, b, fame), fame, played);
   };
-  return { shown, rooms, release, version, pidOf, idOf, options: pairOptions(clubs, fame, played), chance };
+  return { shown, rooms, release, before, version, pidOf, idOf, options: pairOptions(clubs, fame, played), chance };
 }
 
 export async function sharedPlayerRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<PairsRow[]> {
-  const { shown: everShown, rooms, release, version, pidOf, idOf, options: all } = await pairsNow(tx, today);
+  const { shown: everShown, rooms, release, before: releaseBefore, version, pidOf, idOf, options: all } = await pairsNow(tx, today);
   // What a day holds now does not stand in its own way when it is made again.
   const shown = everShown.filter((s) => !days.includes(s.day));
   const options = all.filter((o) => !avoid.has(o.key));
@@ -377,7 +377,8 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], today: s
       LEFT JOIN wordgame_players w ON w.release_id = ${release} AND w.pid = 'wd:' || p.wikidata_id GROUP BY 1`) {
     for (const id of r.players) at.get(keyOf.get(r.ref)!)!.add(pidOf.get(id) ?? id);
   }
-  const lists = await reviewed(tx, release, [...at.keys()]);
+  // The first days on a new list: the reviewed answers stand in those made with the one before. A man keeps his id.
+  const lists = await reviewed(tx, [release, releaseBefore], [...at.keys()]);
   const also = inPlay.flatMap((club) => (lists.get(club.key) ?? []).filter((pid) => !at.get(club.key)!.has(pid)).map((pid) => ({ club, pid, id: idOf.get(pid) ?? pid })));
   const never = await ruledOutLinks(tx, also.flatMap(({ club, id }) => club.refs.map((ref) => ({ id, ref }))));
   const careersOf = await clubPages(tx, [...new Set(also.map((x) => x.id))].filter((id) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id)));

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { alarmsOf, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { listUse } = await import('../../src/modules/harness/harness.lists.js');
+const NO_LISTS = { games: [], unfinished: null };
 const { namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
 type Evidence = Parameters<typeof outputOf>[0];
 type Seat = Parameters<typeof seatView>[0];
@@ -26,7 +28,7 @@ describe('when nothing comes out although it is wanted', () => {
     const down = new Map([...seatsDown([checker], [empty], now)].map(([a]) => [a, seatWords([view])]));
     const out = outputOf(line(), down, now);
     expect(out).toMatchObject({ state: 'stopped', why: 'AI account Moon is empty until 13 Mar 02:02' });
-    const alarms = alarmsOf({ paused: false, outputs: [out], seats: [view], queues: [] }, [], now);
+    const alarms = alarmsOf({ paused: false, outputs: [out], seats: [view], queues: [], lists: NO_LISTS }, [], now);
     expect(alarms.map((a) => [a.key, a.level])).toEqual([['output:moon-quiz', 'red'], ['seat:moon-1', 'red']]);
     expect(alarms[1]!.text).toBe('AI account Moon is empty since 6 Mar 13:00. Back 13 Mar 02:02. 4 jobs wait.');
   });
@@ -53,12 +55,12 @@ describe('when it is quiet for a good reason', () => {
   it('knows the difference between a stop and a queue in front of a person', () => {
     const out = outputOf(line({ unit: ['goal', 'goals'], forPerson: { n: 5, since: ago(80) } }), none, now);
     expect(out).toMatchObject({ state: 'person', why: '5 goals wait for a person' });
-    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [] }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
+    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
     expect(outputOf(line({ forPerson: { n: 5, since: ago(80) }, lastAt: ago(3) }), none, now).state).toBe('ok');
   });
   it('says one thing while HQ is paused', () => {
     const out = outputOf(line(), none, now);
-    expect(alarmsOf({ paused: true, outputs: [out], seats: [], queues: [] }, [], now).map((a) => a.key)).toEqual(['paused']);
+    expect(alarmsOf({ paused: true, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now).map((a) => a.key)).toEqual(['paused']);
   });
 });
 
@@ -112,5 +114,29 @@ describe('makers outside HQ', () => {
     expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), runs: [{ at: ago(4).toISOString(), result: 'nothing', says: '' }] }, now)).toBeNull();
     expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), isOn: false }, now)).toBeNull();
     expect(makerStands({ ...maker, id: 'squad-spin-lists-prod', lastOkAt: ago(50).toISOString() }, now)).toBeNull();
+  });
+});
+
+describe('which list of names a game uses', () => {
+  const at = (iso: string) => new Date(iso);
+  const newest = [{ key: 'name-chain', kind: 'player' as const, id: 'moon-2', since: at('2027-03-01T10:00:00Z') }];
+  const made = (list: string, last: string, place: 'day' | 'room' = 'day', n = 3) => ({ key: 'name-chain', kind: 'player' as const, place, list, n, last: at(last) });
+  const say = (rows: ReturnType<typeof made>[]) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: listUse(rows, newest), unfinished: null } }, [], at('2027-03-06T10:00:00Z'));
+
+  it('leaves days alone that were stored before the newest list, and rooms', () => {
+    const rows = [made('moon-1', '2027-02-27T03:00:00Z'), made('moon-1', '2027-03-05T03:00:00Z', 'room', 40), made('moon-2', '2027-03-05T03:00:00Z')];
+    expect(listUse(rows, newest)).toEqual([{ key: 'name-chain', name: 'Name Chain', kind: 'player', newest: 'moon-2', days: 3, rooms: 40, wrong: false }]);
+    expect(say(rows)).toEqual([]);
+  });
+
+  it('is red when a new day was made with an old one, but not for a job that ran while the list went in', () => {
+    expect(say([made('moon-1', '2027-03-02T09:00:00Z')])).toEqual([]);
+    expect(say([made('moon-1', '2027-03-05T03:00:00Z')])).toMatchObject([{ key: 'list:name-chain:player', level: 'red' }]);
+  });
+
+  it('says once that a list was loaded without all its names', () => {
+    const board = { paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-05T03:00:00Z' } } };
+    expect(alarmsOf(board, [], at('2027-03-05T20:00:00Z'))).toEqual([]);
+    expect(alarmsOf(board, [], at('2027-03-06T10:00:00Z')).map((a) => a.key)).toEqual(['list:unfinished']);
   });
 });

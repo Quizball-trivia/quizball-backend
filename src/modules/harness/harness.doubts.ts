@@ -200,7 +200,8 @@ async function start(): Promise<number> {
       const item = whole ? wholeText(whole) : '';
       const words = hash(item);
       const before = (await tx<Array<{ id: string; state: string; doubt: string }>>`SELECT id, state, doubt FROM harness.doubt_checks WHERE game = ${r.game} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND words = ${words} ORDER BY created_at DESC`).filter((b) => sameDoubt(b.doubt, r.doubt));
-      const known = before.find((b) => b.state === 'fine' || b.state === 'person');
+      // What nobody could read has no words of its own, so a "fine" about it says nothing about the item now.
+      const known = before.find((b) => (b.state === 'fine' && item !== '') || b.state === 'person');
       if (known) {
         // Looked up already, and not a word of the item or of the doubt changed since: what was found then still holds.
         await tx`UPDATE harness.doubt_checks SET read_at = ${r.read_at}::text::timestamptz, updated_at = now() WHERE id = ${known.id}`;

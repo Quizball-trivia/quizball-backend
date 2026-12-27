@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -434,6 +434,16 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await run();
     expect(await checks()).toHaveLength(4);
     expect(await jobs()).toHaveLength(0);
+  });
+
+  it('takes no "fine" of a person over for an item that cannot be read', async () => {
+    const id = randomUUID();
+    await read('daily-challenges', 'types', id);
+    await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, decided_by, created_at)
+      SELECT game, shelf, item_id, title, doubt, read_at - interval '1 day', ${createHash('sha256').update('').digest('hex').slice(0, 32)}, '', 'fine', 'Tova', now() - interval '1 day' FROM harness.quality_readings`;
+    await run();
+    expect((await checks()).map((c) => c.state)).toEqual(['fine', 'dropped']);
+    expect(await doubtOf(id)).not.toBe('');
   });
 
   it('gives an item too long to be read whole to a person, once, and never half of it to an AI', async () => {

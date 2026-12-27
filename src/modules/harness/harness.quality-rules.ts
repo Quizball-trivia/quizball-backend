@@ -88,8 +88,8 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels',
   'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
-  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',
-  'draft:days': 'A draw of rules, no question', 'football-race:days': 'A draw from match records, no question', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
+  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words, read by the Day Judge',
+  'draft:days': 'A draw of rules, no question; code plays it through', 'football-race:days': 'A draw from match records, no question; code checks it', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
   'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
   'football-grid:boards': 'Boards are scored from how players do on them',
 };

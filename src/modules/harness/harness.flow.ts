@@ -128,8 +128,8 @@ export const MAKERS: readonly MakerDef[] = [
     ],
   },
   {
-    key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. For the games made from football facts an AI editor reads every day first, and weak ones are made again.',
-    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable'] }],
+    key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. An AI editor reads every day of the games made from football facts first, and code checks every Horserace and Football Draft day; Codenames boards are read once they are stored, before their day. Bad ones are made again.',
+    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable', 'codenames'] }],
   },
   { key: 'darts', name: 'Darts board maker', run: 'outside', outside: 'darts-days', store: 'calendar', what: 'Counts every day which boards the football database can make, checks them against every rule and adds new days.', steps: [] },
   { key: 'cards', name: 'Auction keeper', run: 'outside', outside: 'auction-keeper-prod', store: 'pools', what: 'Compares every footballer in Auction with the football database each day: right club, right packs, and new footballers.', steps: [] },

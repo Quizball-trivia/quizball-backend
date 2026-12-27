@@ -16,8 +16,8 @@ type ReadItem = JudgedItem & { said?: Said };
 /** `at`: when it was said, so a word carried from day to day ages. */
 export type Said = Verdict & { at?: string };
 export interface Reading { id: string; number: number; made: Array<{ day: string; row: MadeDay; items: ReadItem[] }>; answer: Verdict[] | null; seen: string; old: boolean }
-/** `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue, or empty. */
-export interface Verdict { id: string; verdict: 'good' | 'ok' | 'weak'; reasons: string[]; right: number | null; doubt: string; why: string }
+/** `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue, or empty. `words`: what has to leave a Codenames board. */
+export interface Verdict { id: string; verdict: 'good' | 'ok' | 'weak'; reasons: string[]; right: number | null; doubt: string; why: string; words?: string[] }
 interface Fault { day: string; key: string; text: string; reasons: string[]; doubt: string; why: string }
 
 const AGENT = 'day-judge';

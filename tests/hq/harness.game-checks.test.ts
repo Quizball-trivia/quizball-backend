@@ -33,6 +33,13 @@ describe('what every game must have', () => {
     expect(needs('zone-match').answers!.state).toBe('none');
   });
 
+  it('says so when coming days were found bad and wait for a person', () => {
+    const checked = (bad: string[]) => gameNeeds('codenames', { alone: true, makes: 'Moon maker', refused: refused({}), bad }).find((n) => n.key === 'checked');
+    expect(checked([])).toMatchObject({ state: 'ok' });
+    expect(checked(['2027-03-05'])).toEqual({ key: 'checked', state: 'missing', says: 'A bad day waits for a person: 2027-03-05' });
+    expect(checked(['2027-03-05', '2027-03-06', '2027-03-07', '2027-03-08'])!.says).toBe('4 bad days wait for a person: 2027-03-05, 2027-03-06, 2027-03-07 …');
+  });
+
   it('knows who makes a game without a person', () => {
     const m = (name: string, over = {}) => ({ name, run: 'code' as const, state: 'today' as const, ...over });
     expect(madeAlone('tenable', [m('Moon draw')])).toEqual({ alone: true, makes: 'Moon draw' });

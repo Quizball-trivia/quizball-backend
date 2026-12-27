@@ -37,11 +37,11 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   tenable: { checkedBy: DAY_READ, typed: ['tenable'], reports: REFUSED },
   minuto: { checkedBy: 'An AI checks the goal and its minute', typed: null, reports: null },
   darts501: { checkedBy: BY_CODE, typed: ['darts'], reports: null },
-  draft: { checkedBy: null, typed: null, reports: null },
+  draft: { checkedBy: BY_CODE, typed: null, reports: null },
   conexiones: { checkedBy: DAY_READ, typed: null, reports: null },
   'dato-falso': { checkedBy: DAY_READ, typed: null, reports: null },
-  codenames: { checkedBy: null, typed: null, reports: null },
-  'football-race': { checkedBy: null, typed: null, reports: null },
+  codenames: { checkedBy: DAY_READ, typed: null, reports: null },
+  'football-race': { checkedBy: BY_CODE, typed: null, reports: null },
   'shared-player': { checkedBy: DAY_READ, typed: ['played-for-both'], reports: REFUSED },
   'sky-shot': { checkedBy: 'Two AI reviewers', typed: [], readBy: { maker: 'sky-shot-learner', says: 'Unsure answers are looked up again every hour' }, reports: null },
   'name-chain': { checkedBy: BY_CODE, typed: ['name-chain'], reports: REFUSED },
@@ -71,7 +71,7 @@ export const REFUSED_LATE_DAYS = 3;
 const READ_SHARE = 0.9;
 
 /** Pure: what a game has of what it needs. `alone`: something makes its content without a person. */
-export function gameNeeds(key: string, { alone, makes, refused, runs = () => true }: { alone: boolean; makes: string; refused: ReadonlyMap<string, RefusedLately>; /** The maker of this id is switched on. */ runs?: (maker: string) => boolean }): Need[] {
+export function gameNeeds(key: string, { alone, makes, refused, runs = () => true, bad = [] }: { alone: boolean; makes: string; refused: ReadonlyMap<string, RefusedLately>; /** The maker of this id is switched on. */ runs?: (maker: string) => boolean; /** Coming days that were found bad and wait for a person. */ bad?: readonly string[] }): Need[] {
   const c = GAME_CHECKS[key];
   if (!c) return [];
   const known = (c.typed ?? []).map((g) => refused.get(g));
@@ -85,7 +85,8 @@ export function gameNeeds(key: string, { alone, makes, refused, runs = () => tru
     : { key: 'answers', state: 'ok', says: sum((r) => r.refused) === 0 ? 'Read every day: nothing was refused' : `Read every day: ${n(sum((r) => r.right))} of ${n(sum((r) => r.refused))} refused were right` };
   return [
     { key: 'made', state: alone ? 'ok' : 'missing', says: makes },
-    c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
+    bad.length ? { key: 'checked', state: 'missing', says: `${bad.length === 1 ? 'A bad day waits' : `${bad.length} bad days wait`} for a person: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ' …' : ''}` }
+      : c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
     answers,
     c.reports ? { key: 'reports', state: 'ok', says: c.reports } : { key: 'reports', state: 'missing', says: 'No button in the game' },
   ];

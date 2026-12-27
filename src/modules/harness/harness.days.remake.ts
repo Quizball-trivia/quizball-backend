@@ -2,10 +2,10 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
-import { DRAWN_GAMES, makerOf, policy } from './harness.days.drawn.js';
+import { DRAWN_GAMES, lockOf, makerOf, policy } from './harness.days.drawn.js';
 import { DAYS_PER_ROUND, type JudgedItem, type MadeDay } from './harness.days.facts.js';
 import { answerOn, handToJudge, hasRoom, itemId, openReadingId, roomsNow, seenNow, toMake, type Said } from './harness.days.judge.js';
-import { FOOTBALL_RACE_CONTENT_LOCK, raceRows } from './harness.days.race.js';
+import { raceRows } from './harness.days.race.js';
 import { betterOrder, listsAround } from './harness.days.top10.js';
 import { changePlaces } from './harness.wishes.days.js';
 
@@ -18,10 +18,11 @@ import { changePlaces } from './harness.wishes.days.js';
 //   undo    puts back what a plan replaced
 //
 // Top 10 lists are not made again: the same lists change places (harness.days.top10.ts, betterOrder).
+// Football Race, Codenames and Football Draft are planned by harness.days.readers.ts: only the days that are bad.
 // Friend rooms and duels keep their own copies of what they ask, so nothing of theirs changes with a day.
 
 type Db = typeof sql;
-export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'tenable' | 'football-race';
+export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'tenable' | 'football-race' | 'codenames' | 'draft';
 export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'football-race'];
 
 interface Stored { number: number; version: string; content: object; apart: Record<string, object> | null }
@@ -37,9 +38,10 @@ const georgiaDay = (now: Date): string => new Date(now.getTime() + 4 * 3_600_000
 /** Pure: the first day that may change. Today and tomorrow never do, by the clock that is furthest ahead. */
 export const firstOpenDay = (now: Date): string => addDays([releaseDay(now), georgiaDay(now)].sort()[1]!, 2);
 
+const COLUMNS: Partial<Record<RemadeGame, string>> = { 'football-race': 'race', codenames: 'boards', draft: 'setup' };
 const formOf = (game: RemadeGame) => {
   const maker = makerOf(game);
-  return { maker, table: DRAWN_GAMES[game].table, column: maker?.column ?? 'race', apart: maker?.apart, lock: maker?.lock ?? FOOTBALL_RACE_CONTENT_LOCK, label: DRAWN_GAMES[game].label };
+  return { maker, table: DRAWN_GAMES[game].table, column: maker?.column ?? COLUMNS[game]!, apart: maker?.apart, lock: lockOf(game), label: DRAWN_GAMES[game].label };
 };
 
 /** Runs under the locks of the game's maker and seed scripts, and of answers being added to a day. */
@@ -60,7 +62,7 @@ async function storedDays(tx: Db, game: RemadeGame, from: string, to: string): P
 }
 
 /** Days that stay out: given to a wish, or somebody tried answers or marked something there. */
-async function heldDays(tx: Db, game: RemadeGame, days: readonly string[]): Promise<Map<string, string>> {
+export async function heldDays(tx: Db, game: RemadeGame, days: readonly string[]): Promise<Map<string, string>> {
   const all = tx.array([...days]);
   const rows = await tx<Array<{ day: string; why: string }>>`
     SELECT day::text AS day, 'given to a wish' AS why FROM harness.day_wish_days WHERE game = ${game} AND day = ANY(${all}::date[])
@@ -195,6 +197,8 @@ export async function loadDays(plan: Plan, limit: number, now?: Date): Promise<O
       if (live !== d.before.version) return say(d.day, 'changed since it was planned: plan it again');
       const held = (await heldDays(tx, plan.game, [d.day])).get(d.day);
       if (held) return say(d.day, held);
+      const [undone] = await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${plan.game} AND day = ${d.day} AND plan <> ${plan.id} AND undone_at > ${plan.madeAt}::timestamptz LIMIT 1`;
+      if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day));
       await put(tx, plan.game, d.after);

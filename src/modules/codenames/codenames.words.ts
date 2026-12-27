@@ -151,6 +151,38 @@ export function dealDaily(deck: readonly CodenamesWordItem[], random: () => numb
   return null;
 }
 
+/**
+ * The same board with other words in the place of `out`: one of the player's gets another word of its clue, any other card
+ * a word no clue fits. Null: a word of `out` is not on the board, or the deck has nothing to put there.
+ */
+export function swapWords(deck: readonly CodenamesWordItem[], board: Pick<PracticeBoard, 'cards' | 'clues'>, out: readonly string[], random: () => number, recent: ReadonlyArray<Pick<PracticeBoard, 'cards'>> = []): Pick<PracticeBoard, 'cards' | 'clues'> | null {
+  const { words } = groupsOf(deck);
+  const goes = new Set(out.map(fold));
+  const leaving = board.cards.filter((c) => goes.has(fold(c.word)));
+  if (goes.size === 0 || leaving.length !== goes.size) return null;
+  const clueOf = new Map(board.clues.flatMap((c) => c.cards.map(({ id }) => [id, fold(c.word)] as const)));
+  const given = new Set(board.clues.map((c) => fold(c.word)));
+  const taken = new Set(board.cards.map((c) => fold(c.word)));
+  const resting = new Set(recent.flatMap((b) => b.cards.map((c) => c.id)));
+  const swapped = new Map<string, PreparedWord>();
+  for (const card of leaving) {
+    const clue = clueOf.get(card.id);
+    const fits = words.filter((w) => {
+      const said = w.clueIds.map((t) => fold(t.clue)).filter((c) => given.has(c));
+      return !taken.has(fold(w.word)) && (clue === undefined ? said.length === 0 : said.length === 1 && said[0] === clue);
+    });
+    const fresh = fits.filter((w) => !resting.has(w.id));
+    const [next] = fits.length ? pickWords(fresh.length ? fresh : fits, 1, random) : [];
+    if (!next) return null;
+    taken.add(fold(next.word));
+    swapped.set(card.id, next);
+  }
+  return {
+    cards: board.cards.map((c) => { const w = swapped.get(c.id); return w ? { ...c, id: w.id, word: w.word, football: w.football, other: w.other } : c; }),
+    clues: board.clues.map((c) => ({ ...c, cards: c.cards.map((x) => { const w = swapped.get(x.id); return w ? { id: w.id, why: `${w.football} · ${w.other}` } : x; }) })),
+  };
+}
+
 const grouped = new WeakMap<readonly CodenamesWordItem[], { words: PreparedWord[]; groups: PreparedWord[][] }>();
 
 /** The deck's clues that fit two or more words, each with its words (worked out once per deck). */

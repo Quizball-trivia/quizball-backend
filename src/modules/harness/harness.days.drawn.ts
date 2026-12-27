@@ -114,13 +114,15 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 
 const SCHEDULE = 'schedule';
 
+/** The lock of the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave. */
+export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft');
+
 /** The switches and the missing days with the country some lean towards, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
 async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {
   const def = DRAWN_GAMES[game];
   await tx`SET LOCAL lock_timeout = '5s'`;
   await tx`SET LOCAL statement_timeout = '30s'`;
-  // The same lock as the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave.
-  await tx`SELECT pg_advisory_xact_lock(hashtext(${makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft')}))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
   // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;
   const wanted = Number(await policy(tx, `days.${game}.ahead`));

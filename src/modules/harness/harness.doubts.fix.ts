@@ -252,6 +252,7 @@ async function pairList(tx: Db, c: Check, day: string): Promise<Work | null> {
     if (c.opinions.some((o) => o.round === c.round && o.now)) return { o: { state: 'person', note: `Not a right answer: ${[...agreed(c.opinions, c.round, 'out')].join(', ')}. The AIs also want something else there, and no program adds an answer to this game.` } };
     const names = await namesOf(stored.payload, accepted);
     const gone = accepted.filter((id) => out.has(answerKey(names.get(id) ?? '')));
+    if (new Set(gone.map((id) => answerKey(names.get(id)!))).size < gone.length) return { o: { state: 'person', note: `Not a right answer: ${agreed(c.opinions, c.round, 'out').join(', ')}. Two footballers of the list have that name, and no program can tell which of them is meant.` } };
     // The game wants three at least.
     if (gone.length > 0 && accepted.length - gone.length >= 3) {
       const change: Change = room ? { table: 'room_pool', key: poolId, at: 'shared_player', added: gone } : { table: 'shared_player_days', key: day, at: String(pair!.id), added: gone };

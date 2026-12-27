@@ -429,6 +429,30 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await db.sql`SELECT prompt->>'en' AS en FROM questions WHERE id = ANY(${ids.slice(0, 2)}::uuid[]) ORDER BY en`).map((r) => r.en)).toEqual(['Rewritten by hand?', 'Which moon club won invented cup 0?']);
     });
 
+    it('writes nothing over a Kick Off copy a person changed or switched meanwhile, and orders no repair for it', async () => {
+      const pools: string[] = [];
+      for (const [i, id] of ids.slice(0, 3).entries()) {
+        const pool = await poolId(id);
+        const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T(`Which moon club won invented cup ${i}?`), options: OPTIONS.map(T), correctIndex: 1 };
+        await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', ${`fp-touched-${i}`}, ${db.sql.json(payload)}, ARRAY['mcq'])`;
+        pools.push(pool);
+      }
+      await repaired(3, (id) => fix(id));
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Corrected by hand?"'), updated_at = now() WHERE item_id = ${pools[0]!}`;
+      // On and off again: it reads as it did, but a person had the last word.
+      for (const on of [true, false]) await db.sql`UPDATE room_pool SET enabled = ${on}, updated_at = now() WHERE item_id = ${pools[1]!}`;
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'failed', [ids[1]!]: 'failed', [ids[2]!]: 'back' });
+      expect(await statusOf(ids[0]!)).toBe('archived');
+      expect((await db.sql`SELECT payload->'prompt'->>'en' AS en, enabled FROM room_pool WHERE item_id = ${pools[0]!}`)[0]).toEqual({ en: 'Corrected by hand?', enabled: false });
+      expect((await questionChecker.status()).off.map((o) => [o.id, o.repair, o.note]).sort()).toEqual(ids.slice(0, 2).map((id) => [id, 'failed', 'Somebody changed its Kick Off copy meanwhile']).sort());
+      // Changed before any repair was ordered: none is, and HQ gives it to a person.
+      await db.sql`DELETE FROM harness.question_repairs WHERE question_id = ANY(${ids.slice(0, 2)}::uuid[])`;
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status = 'queued'`).toHaveLength(0);
+      expect((await questionChecker.status()).off.map((o) => o.repair)).toEqual(['person', 'person']);
+    });
+
     it('drops a repair round nobody answers, and one the switch ends', async () => {
       await db.sql`DELETE FROM harness.question_repairs`;
       await questionChecker.runDue(MIDNIGHT);

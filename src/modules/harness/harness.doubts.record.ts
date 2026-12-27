@@ -2,9 +2,9 @@ import { ConflictError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
 
 // The change record of the Doubt Checker's repairs (harness.doubts.fix.ts), the same for every list: each row a repair
-// changes, or whose text its verdict is about, exactly as it was, with a fingerprint of it before and after. It is written in
-// the transaction of the change. A row that no longer has the "after" fingerprint was changed since, by somebody else: then
-// nothing is put back.
+// changes, or whose text its verdict is about, exactly as it was, with a fingerprint of it before, and its version after. It is written in
+// the transaction of the change. A row of another version was written since, by somebody else: then nothing is put back,
+// also when it reads the same again (switched on and off once more by a person).
 
 type Db = typeof sql;
 /** By table: its key, and what putting back writes. A table without columns to write is only watched, or put back by the program of its game. */
@@ -25,9 +25,14 @@ export interface RowKey { table: keyof typeof TABLES; key: string[] }
 export interface Kept extends RowKey { before: string; after: string }
 
 const at = (r: RowKey) => TABLES[r.table].key.map(([column, type], i) => `t.${column} = $${i + 1}::${type}`).join(' AND ');
-/** The row as the database writes it: read into this program and back, a number could lose a digit. */
-async function held(tx: Db, r: RowKey): Promise<{ print: string; row: string } | null> {
-  const [found] = await tx.unsafe<Array<{ print: string; row: string }>>(`SELECT md5((to_jsonb(t) - 'updated_at')::text) AS print, to_jsonb(t)::text AS row FROM ${r.table} t WHERE ${at(r)} FOR UPDATE`, r.key);
+type Held = Record<'before' | 'after' | 'row', string>;
+/**
+ * The row as the database writes it: read into this program and back, a number could lose a digit. `before` is what it says;
+ * `after` has the transaction that wrote it last too (xmin), which every table has and no writer can forget.
+ */
+async function held(tx: Db, r: RowKey): Promise<Held | null> {
+  const [found] = await tx.unsafe<Held[]>(`SELECT x.print AS before, x.print || '/' || x.xmin AS after, x.row FROM (
+    SELECT md5((to_jsonb(t) - 'updated_at')::text) AS print, t.xmin::text AS xmin, to_jsonb(t)::text AS row FROM ${r.table} t WHERE ${at(r)} FOR UPDATE) x`, r.key);
   return found ?? null;
 }
 
@@ -39,7 +44,7 @@ export async function changing<T>(tx: Db, rows: readonly RowKey[], work: () => P
 }
 /** The same in two steps, for a change another program makes in between. */
 export async function opening(tx: Db, rows: readonly RowKey[]): Promise<() => Promise<string>> {
-  const before: Array<{ print: string; row: string }> = [];
+  const before: Held[] = [];
   for (const r of rows) {
     const now = await held(tx, r);
     if (!now) throw new Error(`Nothing is stored in ${r.table} for ${r.key.join(', ')}`);
@@ -49,7 +54,7 @@ export async function opening(tx: Db, rows: readonly RowKey[]): Promise<() => Pr
     const out: string[] = [];
     for (const [i, r] of rows.entries()) {
       const after = await held(tx, r);
-      out.push(`{"table":${JSON.stringify(r.table)},"key":${JSON.stringify(r.key)},"before":"${before[i]!.print}","after":"${after?.print ?? 'gone'}","row":${before[i]!.row}}`);
+      out.push(`{"table":${JSON.stringify(r.table)},"key":${JSON.stringify(r.key)},"before":"${before[i]!.before}","after":"${after?.after ?? 'gone'}","row":${before[i]!.row}}`);
     }
     return `[${out.join(',')}]`;
   };
@@ -59,7 +64,7 @@ export const CHANGED_SINCE = 'It was changed since, by a person or another progr
 /** Throws unless every row is still as the repair left it, or, with `before`, as it was before the repair. */
 export async function untouched(tx: Db, rows: readonly Kept[], which: 'after' | 'before' = 'after'): Promise<void> {
   if (rows.length === 0) throw new ConflictError('Nothing was kept of it, so it cannot be put back.');
-  for (const r of rows) if ((await held(tx, r))?.print !== r[which]) throw new ConflictError(CHANGED_SINCE);
+  for (const r of rows) if ((await held(tx, r))?.[which] !== r[which]) throw new ConflictError(CHANGED_SINCE);
 }
 
 /** Writes the kept rows of a check over what is there now. Everything is as it was before the repair, or this throws. */

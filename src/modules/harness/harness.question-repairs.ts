@@ -66,11 +66,14 @@ export function proposal(before: Wording, r: Handed): Wording | string {
   return contentHash(after) === contentHash(before) ? 'Nothing was changed' : after;
 }
 
+/** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was written since: then a person has decided about it, or has to. */
+export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool k WHERE k.game = 'zone_match' AND k.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')) AND (k.enabled OR k.updated_at > w.off_at))`;
+
 interface Off { id: string; category_id: string; category: string | null; prompt: Text; options: BankOption[]; reason: string | null; failed: number }
 
 /**
  * Orders the next repair round: questions the checker took off that have no repair yet, those no round failed on first,
- * then the newest. One a person has touched since (edited, or published and archived again) is theirs.
+ * then the newest. One a person has touched since (edited, or published and archived again), or whose Kick Off copy they touched, is theirs.
  */
 export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
   const [state] = await tx<Array<{ open: boolean; tonight: number }>>`
@@ -84,7 +87,7 @@ export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
       FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      CROSS JOIN LATERAL (SELECT count(*)::int AS rounds FROM harness.content_rounds x WHERE x.game = ${GAME} AND x.status = 'failed' AND x.created_at >= w.off_at
                             AND x.error IS DISTINCT FROM ${SWITCHED_OFF} AND x.asked @> jsonb_build_array(jsonb_build_object('id', q.id))) f
-     WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND q.updated_at <= w.off_at
+     WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND q.updated_at <= w.off_at AND NOT ${copyTouched()}
        AND NOT EXISTS (SELECT 1 FROM harness.question_repairs r WHERE r.question_id = q.id AND (r.created_at >= w.off_at OR r.state IN ('writing', 'proposed')))
        AND (SELECT count(*) FROM harness.question_repairs r WHERE r.question_id = q.id) < ${TIMES}
      ORDER BY f.rounds, w.off_at DESC LIMIT ${PER_ROUND}`;
@@ -251,6 +254,9 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
     return 'failed' as const;
   };
   if (!r.off_with || r.touched || !now || contentHash(now) !== contentHash({ ...r.before, category })) return fail('Somebody changed the question meanwhile');
+  await tx`SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${r.off_with.pool}::text[]) FOR UPDATE`;
+  const [copy] = await tx<[{ touched: boolean }]>`SELECT ${copyTouched()} AS touched FROM harness.question_watch w WHERE w.question_id = ${r.question_id}::uuid`;
+  if (copy.touched) return fail('Somebody changed its Kick Off copy meanwhile');
   if (contentHash({ ...r.after, category }) !== hash) return 'gone';
   if (said.length < 2 || said.some((j) => j.verdict !== 'ok')) return fail(`The checkers did not both agree with the repair. ${reasonOf(said)}`);
 

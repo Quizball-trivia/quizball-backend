@@ -24,7 +24,7 @@ CREATE TABLE harness.doubt_checks (
   opinions    jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(opinions) = 'array'),
   -- In plain words: what was done, or why a person has to look.
   note        text NOT NULL DEFAULT '' CHECK (char_length(note) <= 1000),
-  -- The change record: every row that was changed as it was before, with a fingerprint of it before and after. Undoing needs the row to still be as it was left.
+  -- The change record: every row that was changed as it was before, with a fingerprint of it before, and its version after. Undoing needs that nobody wrote the row since.
   fix         jsonb CHECK (jsonb_typeof(fix) = 'object'),
   -- The person who had the last word.
   decided_by  text,
@@ -124,7 +124,7 @@ END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('doubts.on', 'false'::jsonb, 'Doubt Checker: whether two AIs look up what the Quality Reader found untrue, and repair or take out what both call wrong.'),
-  ('doubts.per_day', '35'::jsonb, 'Doubt Checker: how many doubts it gives to the AIs in 24 hours.')
+  ('doubts.per_day', '5'::jsonb, 'Doubt Checker: how many doubts it gives to the AIs in 24 hours.')
 ON CONFLICT (key) DO NOTHING;
 
 DO $$

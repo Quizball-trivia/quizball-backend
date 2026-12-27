@@ -573,6 +573,26 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       expect(await only()).toMatchObject({ state: 'fixed', decided_by: null });
     });
 
+    it('puts nothing back over a later word of a person, also when the item reads as the checker left it', async () => {
+      const [id] = await list(31);
+      await read('daily-challenges', 'types', id!);
+      await run(); await both(WRONG, WRONG); await run();
+      for (const status of ['published', 'archived']) await s()`UPDATE questions SET status = ${status} WHERE id = ${id!}`;
+      await expect(doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova')).rejects.toThrow(/changed since/);
+      expect(await live(id!)).toBe('archived');
+    });
+
+    it('the same for a round, which keeps no note of who switched it', async () => {
+      for (let i = 0; i < 31; i += 1) await s()`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('pistas', ${`doubt-${i}`}, 'easy', ${`doubt-${i}`}, '{}')`;
+      const { changing, putBackRows } = await import('../../src/modules/harness/harness.doubts.record.js');
+      const row = { table: 'duel_pool' as const, key: ['pistas', 'doubt-0'] };
+      const put = (enabled: boolean, db: J = s()) => db`UPDATE duel_pool SET enabled = ${enabled} WHERE item_id = 'doubt-0'`;
+      const kept = await s().begin((tx) => changing(tx as never, [row], async () => put(false, tx)));
+      const [c] = await s()<J[]>`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, fix) VALUES ('pistas', 'duel', 'pistas:doubt-0', 't', 'd', now(), 'w', 'i', 'fixed', ${`{"way":"rows","rows":${kept!.rows}}`}::text::jsonb) RETURNING id, fix`;
+      await put(true); await put(false);
+      await expect(s().begin((tx) => putBackRows(tx as never, c!.id, c!.fix.rows))).rejects.toThrow(/changed since/);
+    });
+
     it('waits for a person who is writing it at that moment, and then leaves his word', async () => {
       const [id] = await list(31);
       await read('daily-challenges', 'types', id!);
@@ -607,6 +627,35 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       expect(await accepted()).toEqual(['p0', 'p1', 'p2', 'p3']);
       expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(0);
     });
+  });
+
+  it('leaves two footballers of one name in a pair to a person', async () => {
+    await s()`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES ('doubt-release', 'doubt-test', 1, 5)`;
+    for (const [i, n] of ['Ollo Brindle', 'Pim Dovarel', 'Tarin Vexor', 'Zib Oolman', 'Pim Dovarel'].entries()) await s()`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame) VALUES ('doubt-release', ${`p${i}`}, ${n}, ${n}, 50)`;
+    const club = (key: string, n: string) => ({ key, label: L(n), crest: 'none' });
+    const accepted = ['p0', 'p1', 'p2', 'p3', 'p4'];
+    await s()`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', 'doubt-pair', 'easy', 'doubt-pair', ${s().json({ id: 'doubt-pair', release: 'doubt-release', a: club('c1', 'Moon Rovers'), b: club('c2', 'Atlantis'), accepted, examples: 2 } as never)})`;
+    const item = wholeText((await readWhole(s() as never, 'shared-player', 'room', 'shared_player:doubt-pair'))!);
+    await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, opinions) VALUES ('shared-player', 'room', 'shared_player:doubt-pair', 't', 'd', now(), 'w', ${item}, 'wrong', ${s().json([{ ...WRONG, round: 1, agent: 'a', model: 'm' }, { ...WRONG, round: 1, agent: 'b', model: 'n' }] as never)})`;
+    await run();
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('Two footballers'), fix: null });
+    expect((await s()<J[]>`SELECT enabled, payload->'accepted' AS a FROM room_pool WHERE item_id = 'doubt-pair'`)[0]).toEqual({ enabled: true, a: accepted });
+  });
+
+  it('a Pass Chain puzzle that was given out before it was taken out is played to its end', async () => {
+    const { dailyChallengesRepo } = await import('../../src/modules/daily-challenges/daily-challenges.repo.js');
+    const ids: string[] = [];
+    for (let i = 0; i < 31; i += 1) {
+      const [q] = await s()<J[]>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${CAT}, 'pass_chain', 'easy', 'published', ${s().json(L(`From Brindle to Vexor ${i}`) as never)}) RETURNING id`;
+      await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${s().json({ type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, via: L('Moon Rovers') }] } as never)})`;
+      ids.push(q!.id);
+    }
+    await read('daily-challenges', 'types', ids[0]!, { title: 'From Brindle to Vexor' });
+    await run(); await both(WRONG, WRONG); await run();
+    expect(await live(ids[0]!)).toBe('archived');
+    expect(await dailyChallengesRepo.getQuestionPayload(ids[0]!)).toMatchObject({ type: 'pass_chain', payload: { target_tm_id: 2 } });
+    await s()`UPDATE questions SET status = 'draft' WHERE id = ${ids[1]!}`;
+    expect(await dailyChallengesRepo.getQuestionPayload(ids[1]!)).toBeNull();
   });
 
   describe('one repair at a time', () => {

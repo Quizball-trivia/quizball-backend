@@ -283,9 +283,7 @@ describe('redis replies after a reconnect', () => {
       await client.set('kept', 'value');
       await forceReconnect(client);
       const errors = vi.fn();
-      const drains = vi.fn();
       client.on('error', errors);
-      client.on('drain', drains);
 
       const read = client.get('kept');
       opened[0]!.emit('drain');
@@ -296,6 +294,23 @@ describe('redis replies after a reconnect', () => {
       expect(errors).not.toHaveBeenCalled();
       expect(opened).toHaveLength(2);
       expect(redis.sockets.size).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('come after a connection that was lost the moment it opened', async () => {
+    const client = await connectClient();
+    const connect = net.connect;
+    const spy = vi.spyOn(net, 'connect').mockImplementationOnce(((...args: Parameters<typeof net.connect>) => {
+      const socket = connect(...args);
+      socket.prependOnceListener('connect', () => socket.destroy(new Error('lost at once')));
+      return socket;
+    }) as typeof net.connect);
+    try {
+      await dropAndWaitForLibraryReconnect(client);
+      expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
+      expect(spy).toHaveBeenCalledTimes(2);
     } finally {
       spy.mockRestore();
     }

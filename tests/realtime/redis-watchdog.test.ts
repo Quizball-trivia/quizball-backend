@@ -6,7 +6,7 @@ vi.mock('../../src/core/config.js', () => ({
 
 const { fatal } = vi.hoisted(() => ({ fatal: vi.fn() }));
 vi.mock('../../src/core/logger.js', () => ({
-  logger: { info: vi.fn(), error: vi.fn(), fatal },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal },
 }));
 
 import { closeRedisClients, runWatchdogTick, __watchdogTestHooks } from '../../src/realtime/redis.js';
@@ -156,24 +156,71 @@ describe('redis watchdog tick', () => {
     expect(shifted.calls.disconnect).toBe(1);
   });
 
-  it('subscribes again when a reconnect lost the subscriptions, although PING is answered', async () => {
-    let answers = false;
-    const sub = makeClient('sub', () => (answers ? { reply: 'pong' } : 'reject'));
-    const subscribe = vi.fn(async () => undefined);
-    Object.assign(sub.client, { unsubscribe: vi.fn(async () => undefined), subscribe });
-    await __watchdogTestHooks.trackSubClientSubscriptions(sub.client).subscribe('room', () => undefined);
-    const options = { pingTimeoutMs: 8000, maxStalledRounds: 5, onFatal: vi.fn() };
+  describe('subscriptions', () => {
+    // The limits of production: a second stalled round would end the process.
+    const onFatal = vi.fn();
+    const options = { pingTimeoutMs: 8000, maxStalledRounds: 2, onFatal };
+    function subscriber() {
+      const state = { answers: true };
+      const sub = makeClient('sub', () => (state.answers ? { reply: 'pong' } : 'reject'));
+      const heard = new Set<unknown>();
+      const subscribe = vi.fn(async (channel: string) => { heard.add(channel); });
+      const unsubscribe = vi.fn(async (channel: string) => { heard.delete(channel); });
+      Object.assign(sub.client, { subscribe, unsubscribe });
+      return { state, sub, heard, subscribe, unsubscribe, adapter: __watchdogTestHooks.trackSubClientSubscriptions(sub.client) };
+    }
+    afterEach(() => { expect(onFatal).not.toHaveBeenCalled(); });
 
-    subscribe.mockRejectedValueOnce(new Error('dropped again'));
-    await runWatchdogTick([sub], options);
-    expect(sub.calls.connect).toBe(1);
+    it('lost by a reconnect come back although PING is answered, and the process goes on', async () => {
+      const { state, sub, heard, subscribe, adapter } = subscriber();
+      await adapter.subscribe('room', () => undefined);
+      state.answers = false;
+      subscribe.mockRejectedValueOnce(new Error('dropped again'));
+      await runWatchdogTick([sub], options);
+      expect(heard.size).toBe(0);
 
-    answers = true;
-    await runWatchdogTick([sub], options);
-    expect(sub.calls.connect).toBe(2);
-    await runWatchdogTick([sub], options);
-    expect(sub.calls.connect).toBe(2);
-    expect(__watchdogTestHooks.getStalledRounds()).toBe(0);
+      state.answers = true;
+      subscribe.mockRejectedValueOnce(new Error('and again'));
+      await runWatchdogTick([sub], options);
+      await runWatchdogTick([sub], options);
+      expect([...heard]).toEqual(['room']);
+      expect(sub.calls.connect).toBe(1);
+      const asked = subscribe.mock.calls.length;
+      await runWatchdogTick([sub], options);
+      expect(subscribe).toHaveBeenCalledTimes(asked);
+    });
+
+    it('the adapter could not make are made by the watchdog, with no unhandled rejection', async () => {
+      const { sub, heard, subscribe, adapter } = subscriber();
+      subscribe.mockRejectedValueOnce(new Error('dropped'));
+      await expect(adapter.subscribe('room', () => undefined)).resolves.toBeUndefined();
+      await runWatchdogTick([sub], options);
+      expect([...heard]).toEqual(['room']);
+    });
+
+    it('removed while they are restored stay removed, and the next one is not skipped', async () => {
+      const { state, sub, heard, unsubscribe, adapter } = subscriber();
+      const listener = () => undefined;
+      for (const room of ['a', 'b', 'c']) await adapter.subscribe(room, listener);
+      state.answers = false;
+      unsubscribe.mockImplementationOnce(async (channel) => { heard.delete(channel); await adapter.unsubscribe('a', listener); });
+      heard.clear();
+      await runWatchdogTick([sub], options);
+      expect([...heard].sort()).toEqual(['b', 'c']);
+    });
+
+    it('that hang do not stop the watchdog', async () => {
+      const { state, sub, heard, subscribe, adapter } = subscriber();
+      await adapter.subscribe('room', () => undefined);
+      state.answers = false;
+      subscribe.mockImplementationOnce(() => new Promise(() => undefined));
+      const tick = runWatchdogTick([sub], options);
+      await vi.advanceTimersByTimeAsync(8_000);
+      await tick;
+      state.answers = true;
+      await runWatchdogTick([sub], options);
+      expect([...heard]).toEqual(['room']);
+    });
   });
 
   it('opens no connection once the server has begun to close', async () => {

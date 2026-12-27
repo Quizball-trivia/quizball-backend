@@ -45,7 +45,6 @@ import type {
   SetEngTaskBody,
   ScoutIdeasBody,
   CreateReportBody,
-  ComedianReactionBody,
   ReplanGameChangeBody,
   ApproveShowPackBody,
   SendShowEmailBody,
@@ -101,16 +100,6 @@ export const harnessController = {
   },
   async createReport(req: Request, res: Response): Promise<void> {
     res.status(201).json(await harnessService.createReport((req.validated.body as CreateReportBody).agent, userId(req)));
-  },
-  /** The comedian who opens the HQ home page: his newest sets, and how the reader marked them. */
-  async comedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.comedian(userId(req)));
-  },
-  async askComedian(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await harnessService.askComedian(userId(req)));
-  },
-  async reactToComedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.reactToComedian((req.validated.params as IdParam).id, (req.validated.body as ComedianReactionBody).reaction, userId(req)));
   },
   async archiveReport(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.archiveReport((req.validated.params as IdParam).id, userId(req)));

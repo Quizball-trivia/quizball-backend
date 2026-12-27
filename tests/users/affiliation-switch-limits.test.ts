@@ -133,6 +133,31 @@ describe('club and country switches', () => {
   });
 });
 
+describe('leaving a club', () => {
+  it('is allowed at any time, also inside the 30 days', async () => {
+    getByIdMock.mockResolvedValue(makeUser({ club_changed_at: daysAgo(3) }));
+    await usersService.updateProfile(USER_ID, { favoriteClub: null });
+    expect(updateMock.mock.calls[0][1]).toMatchObject({ favoriteClub: null, enforceAffiliationLock: true });
+  });
+
+  it('does not open a way around the lock: the next club waits for it', async () => {
+    getByIdMock.mockResolvedValue(makeUser({ favorite_club: null, club_changed_at: daysAgo(3) }));
+    await expect(usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' })).rejects.toMatchObject({
+      statusCode: 409,
+      details: { field: 'favoriteClub', reason: 'affiliation_cooldown', retryAt: expect.any(String) },
+    });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it('lets a player who never had a club, or left one long ago, pick one', async () => {
+    getByIdMock.mockResolvedValue(makeUser({ favorite_club: null }));
+    await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
+    getByIdMock.mockResolvedValue(makeUser({ favorite_club: null, club_changed_at: new Date(0).toISOString() }));
+    await usersService.updateProfile(USER_ID, { favoriteClub: 'Real Madrid CF' });
+    expect(updateMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('racing switches', () => {
   it('reports the lock when another request switched between the check and the write', async () => {
     getByIdMock

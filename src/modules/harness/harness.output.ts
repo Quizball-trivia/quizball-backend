@@ -325,7 +325,8 @@ export function seatWords(seats: readonly SeatView[]): string {
   return `AI account ${names} ${seats.every((s) => s.state === 'refused') ? (seats.length > 1 ? 'are refused' : 'is refused') : seats.length > 1 ? 'are empty' : 'is empty'}${back ? ` until ${ge(back)}` : ''}`;
 }
 
-const cache = ttlCache<'board', OutputBoard>(2 * 60_000);
+/** Its waits are counted in hours, and counting Sky Shot's unused questions alone takes seconds. */
+const cache = ttlCache<'board', OutputBoard>(10 * 60_000);
 export const output = {
   board: (now: Date = new Date()): Promise<OutputBoard> => cache.get('board', () => look(now)),
   /** What the content watch says on Telegram. */

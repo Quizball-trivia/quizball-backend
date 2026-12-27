@@ -174,6 +174,7 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
     subClient = null;
     adapterSubClient = null;
     trackedSubClientSubscriptions.length = 0;
+    subscriptionsLost = false;
     return;
   }
 
@@ -183,7 +184,7 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
     results.push(...await Promise.allSettled([sayGoodbye(subClient, () => within('quit', subClient!.quit(), subscriberMs))]));
     await new Promise((resolve) => { setImmediate(resolve); });
   }
-  results.push(...await Promise.allSettled(clients.filter((client) => client !== subClient).map((client) => sayGoodbye(client, () => client.quit()))));
+  results.push(...await Promise.allSettled(clients.filter((client) => client !== subClient && client.isOpen).map((client) => sayGoodbye(client, () => client.quit()))));
 
   // Log any quit failures but continue with cleanup
   results.forEach((result, index) => {

@@ -1,5 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord } from './harness.doubts.words.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -7,7 +8,7 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
-import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
+import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
@@ -42,7 +43,7 @@ export interface ShelfGroup {
 export type LineMark = 'right' | 'wrong' | null;
 export type ReadVerdict = 'good' | 'medium' | 'bad';
 /** What the Quality Reader said of an item (harness.quality.ts). `right`: of 100 fans, how many would get it right. `doubt`: what looks untrue in it. */
-export interface QualityWord { verdict: ReadVerdict; reasons: string[]; right: number | null; doubt: string; why: string; at: string }
+export interface QualityWord { verdict: ReadVerdict; reasons: string[]; right: number | null; doubt: string; why: string; at: string; /** What became of the doubt. */ check?: DoubtWord }
 export interface ShelfItem {
   id: string;
   title: string;
@@ -85,8 +86,8 @@ function lineUp(p: J): J[] {
   return missingXiServedSlots({ slots: slots as Array<J & MissingXiLayoutSlot>, verified: { source: str(obj(p.verified).source) }, layout_version: Number(p.layout_version) || null });
 }
 
-/** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. */
-export function questionLines(type: string, payload: unknown): ShelfItem['lines'] {
+/** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. `most`: lines at most, and with Infinity no line is cut either. */
+export function questionLines(type: string, payload: unknown, most = LINES): ShelfItem['lines'] {
   const p = obj(payload);
   const lines = ((): ShelfItem['lines'] => {
     switch (type) {
@@ -114,15 +115,15 @@ export function questionLines(type: string, payload: unknown): ShelfItem['lines'
       default: return [];
     }
   })();
-  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text), LINES);
+  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, most === Infinity ? undefined : 400) })).filter((l) => l.text), most);
 }
 
 /** Pure: the question itself. Some kinds keep it in the payload, and a few have none of their own. */
-export function questionTitle(type: string, prompt: unknown, payload: unknown): string {
+export function questionTitle(type: string, prompt: unknown, payload: unknown, most = 400): string {
   const p = obj(payload);
   if (type === 'high_low') return en(p.stat_label) || en(prompt);
   if (type === 'missing_xi') return en(p.match_label) || en(prompt);
-  return (en(prompt) || en(p.prompt)).slice(0, 400);
+  return (en(prompt) || en(p.prompt)).slice(0, most);
 }
 
 /** Pure: the pages a question was written from. HQ keeps them per claim, others as plain links. */
@@ -409,7 +410,7 @@ export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
   if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };
-  const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
+  const sections = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra).sections.map((s) => ({ ...s, lines: pageLines(s.lines) }));
   const [first, ...rest] = sections;
   if (r.game === 'conexiones') return { ...base, title: `Board ${r.item_id}`, lines: sections.map((s) => right(`${s.title}: ${s.lines.join(', ')}`)), missing: [] };
   return { ...base, title: first?.title ?? r.item_id, lines: [...(first?.lines ?? []), ...rest.flatMap((s) => [s.title, ...s.lines])].map(markSection).slice(0, 40), missing: [] };
@@ -777,32 +778,33 @@ const boards: ShelfDef = {
 // ── what the Quality Reader said, across all lists of a game ──
 
 const SAID: ReadonlyArray<[string, string, string]> = [
-  ['doubt', 'Looks untrue', 'Somebody has to check it: the reader can be wrong'], ['bad', 'Weak', ''], ['medium', 'So-so', ''], ['good', 'Good', ''],
+  ['doubt', 'Looks untrue', 'The reader can be wrong. The Doubt Checker looks it up, and what it cannot settle waits for a person'], ['bad', 'Weak', ''], ['medium', 'So-so', ''], ['good', 'Good', ''],
 ];
 const homeOf = (game: string) => SAME_AS[game] ?? game;
-const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND doubt <> ''` : group ? sql`AND verdict = ${group}` : sql``);
+const saidWhere = (on: boolean, group?: string) => (group === 'doubt' ? sql`AND ${isOpen(on)}` : group ? sql`AND r.verdict = ${group}` : sql``);
 const judged: ShelfDef = {
   title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
   groups: async (game) => {
     // Without this list the game's page still opens.
-    const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
-      SELECT k.key, count(*)::int AS n, max(read_at) AS last
-        FROM harness.quality_readings CROSS JOIN LATERAL (SELECT verdict AS key UNION ALL SELECT 'doubt' WHERE doubt <> '') k WHERE game = ${homeOf(game)} AND NOT gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
+    const rows = await checksOn().then((on) => sql<Array<{ key: string; n: number; last: Date }>>`
+      SELECT k.key, count(*)::int AS n, max(r.read_at) AS last
+        FROM harness.quality_readings r ${lastCheck(on, true)} CROSS JOIN LATERAL (SELECT r.verdict AS key UNION ALL SELECT 'doubt' WHERE ${isOpen(on)}) k WHERE r.game = ${homeOf(game)} AND NOT r.gone GROUP BY 1`).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
     const by = new Map(rows.map((r) => [r.key, r]));
     return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
   },
   items: async (game, { group, q, page }) => {
-    const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; total: number }>>`
-      SELECT shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, doubt, why, read_at, count(*) OVER ()::int AS total FROM harness.quality_readings
-       WHERE game = ${homeOf(game)} AND NOT gone ${saidWhere(group)} ${q ? sql`AND title ILIKE ${like(q)}` : sql``}
-       ORDER BY read_at DESC, shelf, item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
+    const on = await checksOn();
+    const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; checked: CheckRow | null; total: number }>>`
+      SELECT r.shelf, r.item_id, r.item_group, r.title, r.lines, r.tags, r.made_by, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf(on)} AS checked, count(*) OVER ()::int AS total FROM harness.quality_readings r ${lastCheck(on)}
+       WHERE r.game = ${homeOf(game)} AND NOT r.gone ${saidWhere(on, group)} ${q ? sql`AND r.title ILIKE ${like(q)}` : sql``}
+       ORDER BY ${group === 'doubt' ? sql`(c.state = 'person') DESC NULLS LAST,` : sql``} r.read_at DESC, r.shelf, r.item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
         // Where it is asked: its day, its category or its kind.
         tags: [...new Set([r.shelf === 'days' ? dayText(r.item_id.slice(0, 10)) : r.item_group, ...r.tags])].filter(Boolean),
         id: r.item_id, shelf: r.shelf, title: r.title, lines: r.lines, missing: [], madeBy: r.made_by, madeAt: null, live: true, sources: [], note: '',
-        quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() },
+        quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString(), ...(r.checked && { check: wordOf(r.checked) }) },
       })),
     };
   },

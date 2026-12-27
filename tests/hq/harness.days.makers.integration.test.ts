@@ -652,6 +652,35 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       }
     });
 
+    it('puts another waiting list in the place of a wrong one, once, and puts the old one back', async () => {
+      const { loadDays, planDays, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+      const DAY = '2027-03-03';
+      const wrong = { ...waiting(100), id: 'wrong-1', topicKey: 'wrong-1', release: TEN, matcher: 1 };
+      await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${DAY}, 143, 77, ${db.sql.json(wrong as never)})`;
+      await enter('day', 'wrong-1', eidsAt(100));
+      await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, doubt, model) VALUES ('tenable', 'days', ${`${DAY}:0`}, 'invented', '[]', '{}', 'good', 'It is wrong', 'm') ON CONFLICT DO NOTHING`;
+      const on = async (day: string) => (await days()).find((d) => d.day === day)! as { number: number; list: { topicKey: string } };
+      const options = { from: DAY, to: DAY, again: true, other: true, now: NOW, seed: 4 };
+      const { plan } = await planDays('tenable', options);
+      const late = await planDays('tenable', { ...options, seed: 9 });
+      expect(plan).toMatchObject({ other: true, left: [], days: [{ day: DAY, state: 'good' }] });
+      expect((await on(DAY)).list.topicKey).toBe('wrong-1');
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: DAY, done: true, why: 'made again' }]);
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: DAY, done: false, why: 'in place already' }]);
+      const now = await on(DAY);
+      expect(now.number).toBe(143);
+      expect(['a-1', 'b-1', 'c-1', 'd-1', 'e-1']).toContain(now.list.topicKey);
+      expect(await db.sql`SELECT 1 FROM tenable_content_ledger WHERE day = ${DAY} AND topic_key = ${now.list.topicKey}`).toHaveLength(1);
+      expect(await db.sql`SELECT 1 FROM harness.quality_readings WHERE game = 'tenable' AND item_id = ${`${DAY}:0`}`).toHaveLength(0);
+      // A plan from before it.
+      if (late.plan.days[0]!.after.contentVersion !== plan.days[0]!.after.contentVersion) expect((await loadDays(late.plan, 1, NOW))[0]).toMatchObject({ done: false });
+      expect((await on('2027-03-02')).list.topicKey).toBe('stored');
+      expect(await undoPlan('tenable', plan.id, true, NOW)).toEqual([{ day: DAY, done: true, why: 'its old self is back' }]);
+      expect((await on(DAY)).list.topicKey).toBe('wrong-1');
+      expect(await db.sql`SELECT doubt FROM harness.quality_readings WHERE game = 'tenable' AND item_id = ${`${DAY}:0`}`).toEqual([{ doubt: 'It is wrong' }]);
+      expect(await undoPlan('tenable', plan.id, true, NOW)).toEqual([]);
+    });
+
     it('shows the judge the title, the note, the ten names and the figures', async () => {
       const withNote = { ...waiting(120), note: text('An invented rule') };
       await db.sql`DELETE FROM harness.top_lists`;

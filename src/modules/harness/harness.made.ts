@@ -247,8 +247,9 @@ export function goalSteps(r: GoalLine & { running: boolean }, nameOf: (slug: str
     return here ? (out ? { ...base, state: 'out', at, says: r.reason } : { ...base, state: r.running ? 'now' : 'waits' }) : { ...base, state: GOAL_STEPS.indexOf(of) < place ? 'done' : 'next', says: String(spoke[of]?.why ?? '') };
   };
   const [through, live, waits] = [place === GOAL_STEPS.length, r.state === 'live', r.state === 'waiting'];
+  const reached = GOAL_STEPS[place];
   return [
-    step('write', 'draw'), step('quality', r.state === 'read' || r.state === 'look' ? r.state : 'check'), step('facts', 'facts'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
+    step('write', 'draw'), step('quality', reached === 'read' || reached === 'look' ? reached : 'check'), step('facts', 'facts'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
     { key: 'game', state: live ? 'done' : waits ? 'waits' : through ? 'out' : 'next', who: '', model: '', at: through && !waits ? at : null, says: waits ? 'Waits for a person to look at it next to the clip' : through && !live ? r.reason || `Taken out: ${r.decided_by ?? ''}` : '' },
   ];
 }

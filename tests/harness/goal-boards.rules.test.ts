@@ -214,6 +214,13 @@ describe('a goal that a second reader has read', () => {
   it('takes no answer for one about the goal as it is now when it changed in between', () => {
     const asked = R.goalInput(at({}, { state: 'read' }), goal());
     expect(R.goalMoved(at(), goal({ mirrored_url: clipAt('tide') }), read(), [KNOWN], asked)).toMatchObject({ state: 'read', lost: 0 });
+    // No answer about the old one does not count against the new one either.
+    for (const lost of [2, Infinity]) {
+      const changed = R.goalMoved(at({}, { lost }), goal({ mirrored_url: clipAt('tide') }), null, [KNOWN], asked);
+      expect(changed).toMatchObject({ state: 'read', lost: lost === 2 ? 2 : 0 });
+      expect(changed.said.tried).toBeUndefined();
+    }
+    expect(R.goalMoved(at({}, { lost: 2 }), goal(), null, [KNOWN], asked)).toMatchObject({ state: 'waiting' });
     expect(R.goalMoved(at(), goal(), read(), [KNOWN], asked)).toMatchObject({ state: 'look' });
     expect(R.goalMoved(at({ read: read() }, { state: 'look' }), goal(), look({ of: 'another animation' }), [KNOWN])).toMatchObject({ state: 'look', lost: 1 });
   });

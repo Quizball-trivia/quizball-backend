@@ -239,6 +239,8 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
   /** To a person, with what is against it. */
   const waits = (reasons: string[], more: J = {}): GoalMove => ({ ...stay, state: 'waiting', said: { ...row.said, ...more, gate: { ok: false, reasons, look: [], proof: [] } }, lost: 0, reason: '' });
   const now = row.state === 'draw' ? '' : stampNow(row.state, row, goal);
+  // The goal changed while it was looked at: an answer is about the old one, and no answer counts against the new one.
+  if (asked && row.state !== 'draw' && stampOf(row.state, asked) !== now) return { ...stay, state: row.state, lost: Number.isFinite(row.lost) ? row.lost : 0, reason: '' };
   if (!answer) {
     const lost = row.lost + 1;
     // Drawn and checked already: without a second reader it is a person's again.
@@ -251,8 +253,6 @@ export function goalMoved(row: GoalRow, goal: Goal, answer: J | null, known: unk
     if (ready(row.said) && lost >= MOST.lost) return waits([repairs(row.said) ? `No answer came to its repair (${row.state})` : `No answer came in the step “${row.state}”`, ...list(row.said.fixes)], tried);
     return lost < MOST.lost ? { ...stay, state: row.state, lost, reason: '' } : { ...stay, state: 'dropped', said: { ...row.said, ended: row.state, silent: true }, lost, reason: `No answer came in the step “${row.state}”, ${MOST.lost} times` };
   }
-  // The goal changed while it was looked at: the answer is about the old one.
-  if (asked && row.state !== 'draw' && stampOf(row.state, asked) !== now) return { ...stay, state: row.state, reason: '' };
   if (row.state === 'look' && answer.of !== now) return goalMoved(row, goal, null, known);
   const said: J = { ...row.said, [row.state]: { ...answer, board: undefined, game: undefined, ...(row.state === 'draw' ? {} : { of: now }) } };
   const no = (state: GoalState, reason: string): GoalMove => ({ ...stay, state, said: { ...said, ended: row.state }, reason: reason.slice(0, 600) });

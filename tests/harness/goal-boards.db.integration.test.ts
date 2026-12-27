@@ -874,6 +874,9 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect((await line(id)).state).toBe('read');
       expect((await goalBoards.view()).cards[0]!.state).toBe('check');
       expect(goalSteps({ ...(await line(id)), running: false } as never, (slug) => slug).map((x) => x.state)).toEqual(['done', 'waits', 'done', 'none', 'next']);
+      // Let go in that same step: it is the check that did not end, not one that is done.
+      const gone = { ...(await line(id)), state: 'dropped', reason: 'It has another clip', running: false };
+      expect(goalSteps({ ...gone, said: { ...gone.said, ended: 'read' } } as never, (slug) => slug)[1]).toMatchObject({ state: 'out', says: 'It has another clip' });
       await work(measured); await goalBoards.settle();
       expect((await agentWork.latest('goal-reader')).outputs[0]).toMatchObject({ verdict: 'Compared with the drawing', tone: 'good' });
     });
@@ -1044,7 +1047,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       await goalBoards.give();
       await s()`UPDATE harness.goal_boards SET state = 'look' WHERE goal_id = ${looking}`;
       // From before clips had a name of their own, with a word that server does not show.
-      await s()`UPDATE harness.goal_boards SET clip = ${LOOSE}, said = jsonb_set(said - 'from', '{check,notes}', '["Another man scores"]') WHERE goal_id = ${waiting}`;
+      await s()`UPDATE harness.goal_boards SET clip = ${LOOSE}, said = jsonb_set(said - 'from', '{check,notes}', '["Another man scores"]') || '{"fixes": ["The other corner"]}' WHERE goal_id = ${waiting}`;
       const file = (name: string) => readFileSync(new URL(`../../supabase/rollbacks/${name}_rollback.sql`, import.meta.url), 'utf8').replace(/^(BEGIN|COMMIT);$/gm, '');
       await s().begin(async (tx) => {
         await tx.unsafe(file('20261228200000_harness_goal_limits'));
@@ -1058,7 +1061,8 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         const rows = new Map((await tx<J[]>`SELECT b.*, g.mirrored_url FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id`).map((r) => [r.goal_id, r]));
         expect(rows.get(inGame)).toMatchObject({ state: 'live' });
         for (const id of [looking, waiting, asked]) expect(rows.get(id)).toMatchObject({ state: 'draw', clip: rows.get(id)!.mirrored_url, board: null, game: null, job_id: null, rounds: 0 });
-        expect(rows.get(waiting)!.said).toEqual({ hand: true, set_aside: '' });
+        expect(rows.get(waiting)!.said).toEqual({ hand: true, set_aside: '', fixes: ['The other corner'] });
+        expect(rows.get(looking)!.said).toEqual({ hand: true, set_aside: '' });
         expect(rows.get(asked)!.said).toEqual({ hand: true, fixes: ['Moon editor looked at it next to the clip: The other foot'] });
         expect(await tx`SELECT 1 FROM harness.jobs WHERE starts_with(kind, 'goal_') AND status = 'queued'`).toHaveLength(0);
         throw new Error('put it all back');

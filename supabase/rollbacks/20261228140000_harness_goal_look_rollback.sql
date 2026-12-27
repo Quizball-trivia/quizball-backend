@@ -8,7 +8,7 @@ SET LOCAL lock_timeout = '2s';
 UPDATE harness.policies SET value = 'false'::jsonb WHERE key IN ('goals.auto', 'goals.on');
 UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'the goal is drawn again' FROM harness.goal_boards b WHERE j.id = b.job_id AND j.status = 'queued';
 UPDATE harness.goal_boards b SET state = 'draw', clip = coalesce(g.mirrored_url, b.clip), board = NULL, game = NULL, rounds = 0, lost = 0, reason = '', job_id = NULL, answer = NULL, updated_at = now(),
-       said = jsonb_strip_nulls(jsonb_build_object('hand', true, 'set_aside', CASE WHEN NOT b.said ? 'hand' THEN coalesce(b.decided_at::text, '') END, 'fixes', CASE WHEN b.state = 'draw' THEN b.said -> 'fixes' END))
+       said = jsonb_strip_nulls(jsonb_build_object('hand', true, 'set_aside', CASE WHEN NOT b.said ? 'hand' THEN coalesce(b.decided_at::text, '') END, 'fixes', nullif(b.said -> 'fixes', '[]'::jsonb)))
   FROM public.goal_choreographies g WHERE g.id = b.goal_id AND b.state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting');
 -- What came to an end gets the address of its goal back, or that server would take it for a goal nobody has drawn.
 UPDATE harness.goal_boards b SET clip = g.mirrored_url FROM public.goal_choreographies g

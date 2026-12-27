@@ -237,7 +237,14 @@ async function prepareSoon(matchId: string): Promise<void> {
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => { mine.late = true; reject(unavailable()); }, crowded ? EXPIRE_WAIT_CROWDED_MS : EXPIRE_WAIT_MS);
   });
-  await Promise.race([mine.work, late]).finally(() => clearTimeout(timer));
+  try {
+    await Promise.race([mine.work, late]);
+  } catch (error) {
+    // Only the optional names could not be looked up (slow, or every place was taken): the match goes on without them.
+    if (!isPrepared(matchId)) throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const effectsOf = (row: RoomMatchRow, seats: RoomSeatRow[], status: RoomStatus, timer: RoomEffects['timer']): RoomEffects => ({

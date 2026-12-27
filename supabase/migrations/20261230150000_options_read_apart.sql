@@ -50,7 +50,7 @@ AS $$
            LATERAL (SELECT jsonb_agg(CASE WHEN jsonb_typeof(o -> 'text') = 'object' THEN o -> 'text' WHEN jsonb_typeof(o -> 'label') = 'object' THEN o -> 'label' WHEN jsonb_typeof(o) = 'object' AND NOT jsonb_path_exists(o, '$.keyvalue() ? (!(@.key like_regex "^([a-z]{2}|#)$"))', '{}', true) THEN o ELSE '{}' END) AS list FROM jsonb_array_elements(l.options) o) t,
            LATERAL (SELECT DISTINCT k AS lang FROM jsonb_array_elements(t.list) o, jsonb_object_keys(o) k WHERE k ~ '^[a-z]{2}$') g,
            -- What the games show: the English where a language is missing.
-           LATERAL (SELECT btrim(coalesce(CASE WHEN jsonb_typeof(o -> g.lang) = 'string' THEN nullif(btrim(o ->> g.lang), '') END, CASE WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ->> 'en' END, '')) AS shown, nullif(btrim(o ->> 'en'), '') AS en FROM jsonb_array_elements(t.list) o) w,
+           LATERAL (SELECT btrim(coalesce(CASE WHEN jsonb_typeof(o -> g.lang) = 'string' AND public.option_reads_as(o ->> g.lang, g.lang) <> '' THEN o ->> g.lang END, CASE WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ->> 'en' END, '')) AS shown, nullif(btrim(o ->> 'en'), '') AS en FROM jsonb_array_elements(t.list) o) w,
            LATERAL (SELECT g.lang, w.shown, w.en, public.option_reads_as(w.shown, g.lang) AS reads) s
      WHERE s.reads <> ''
      GROUP BY l.nr, s.lang, s.reads

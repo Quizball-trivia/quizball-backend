@@ -100,6 +100,7 @@ describe.skipIf(!url)('the database refuses two answers that read the same', () 
   it('counts a missing language as its English, and signs alone as they stand', async () => {
     const said = async (options: object[]) => (await sql`SELECT said FROM option_clashes(${bank(options)})`).map((r) => r.said);
     expect(await said([{ en: 'Crab', de: 'Hummer' }, { en: 'Hummer' }])).toEqual(['de: Hummer (Crab / Hummer)']);
+    expect(await said([{ en: 'Crab', de: 'Hummer' }, { en: 'Hummer', de: '\u00a0' }])).toEqual(['de: Hummer (Crab / Hummer)']);
     expect(await said([{ en: '—' }, { en: '—' }])).toEqual(['en: —']);
     expect(await said([{ en: ' ' }, { en: '' }])).toEqual([]);
     // A room game's options are the texts themselves, and may lack English.

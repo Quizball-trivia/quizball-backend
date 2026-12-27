@@ -13,7 +13,7 @@ vi.mock('../../src/http/middleware/auth.js', () => ({ authMiddleware: (req: { us
 vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => h.member } }));
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 const { config } = await import('../../src/core/config.js');
-const { downloadName, shortsService, shortsViewSchema } = await import('../../src/modules/harness/harness.shorts.js');
+const { downloadName, shortsAskBodies, shortsService, shortsViewSchema } = await import('../../src/modules/harness/harness.shorts.js');
 const { adminShortsRoutes } = await import('../../src/http/routes/admin-shorts.routes.js');
 const { agentShortsRoutes } = await import('../../src/http/routes/agent-shorts.routes.js');
 const { agentMakersRoutes } = await import('../../src/http/routes/agent-makers.routes.js');
@@ -47,6 +47,10 @@ describe('Shorts in HQ', () => {
       ['/page/s1/take-back', {}, ['s1', 'take-back']],
       ['/page/s1/decide', { version: 2, state: 'approved' }, ['s1', 'decide']],
       ['/page/s1/posted', { url: '' }, ['s1', 'posted']],
+      ['/page/s1/posted', { network: 'tiktok', url: 'https://www.tiktok.com/@ours/video/1' }, ['s1', 'posted']],
+      ['/page/s1/post', { version: 2, networks: ['youtube', 'instagram'], now: true }, ['s1', 'post']],
+      ['/page/s1/unpost', {}, ['s1', 'unpost']],
+      ['/page/settings', { posting: true, times: ['13:00', '19:30'] }, ['settings']],
     ];
     for (const [url, body, path] of calls) {
       expect((await request(app).post(url).send(body)).status).toBe(200);
@@ -58,7 +62,7 @@ describe('Shorts in HQ', () => {
   it('takes nothing it does not know, and nothing from outside the team', async () => {
     const bad: Array<[string, object]> = [
       ['/page/s1/decide', { version: 2, state: 'posted' }], ['/page/s1/decide', { state: 'approved' }], ['/page/s1/comment', { version: 1, text: ' a ' }],
-      ['/page/s1/posted', { url: 'javascript:alert(1)' }], ['/page/videos', { url: 'x', path: ['settings'] }], ['/page/s..1/comment', { version: 1, text: 'shorter' }],
+      ['/page/s1/posted', { url: 'javascript:alert(1)' }], ['/page/s1/post', { version: 2, networks: ['tiktok'] }], ['/page/s1/post', { version: 2, networks: [] }], ['/page/settings', { times: ['25:00'] }], ['/page/videos', { url: 'x', path: ['settings'] }], ['/page/s..1/comment', { version: 1, text: 'shorter' }],
     ];
     for (const [url, body] of bad) expect((await request(app).post(url).send(body)).status, url).toBe(422);
     expect((await request(app).post('/page/s1/delete').send({})).status).toBe(404);
@@ -84,6 +88,9 @@ describe('Shorts in HQ', () => {
     expect(await up({ video: 'abcdefghijk', person: 'p1' })).toBe(200);
     for (const bad of [{ short: '../x', version: 1 }, { short: 'a1b2' }, { video: 'abcdefghijk', person: 'p/1' }, { short: 'a1', version: 1, video: 'b', person: 'c' }]) expect(await up(bad)).toBe(422);
     expect(link).toHaveBeenCalledTimes(2);
+    vi.spyOn(shortsService, 'link').mockResolvedValue({ url: 'https://files.test/y' });
+    const show = async (t: string, body: object) => (await request(app).post('/machine/link').set({ authorization: `Bearer ${t}` }).send(body)).status;
+    expect([await show(token, { short: 'a1b2', version: 3 }), await show(token, { video: 'abcdefghijk', person: 'p1' }), await show(other, { short: 'a1b2', version: 3 })]).toEqual([200, 422, 401]);
   });
   it('names the download after the Short', () => {
     expect(downloadName('He knows the legend, but… 😭')).toBe('he-knows-the-legend-but.mp4');
@@ -94,5 +101,13 @@ describe('Shorts in HQ', () => {
     const view = { maker: { on: true, auto: false, perDay: 2 }, videos: [{ id: 'abcdefghijk', people: null }], shorts: [{ id: 's1', title: 'A', versions: [{ n: 1, at: 'x' }], comments: [] }] };
     expect(shortsViewSchema.parse(view)).toEqual(view);
     expect(shortsViewSchema.safeParse({ ...view, shorts: [{ id: 's1', title: 'A', versions: [] }] }).success).toBe(false);
+  });
+});
+
+describe('posting again after an unclear try', () => {
+  const body = (looked?: unknown) => shortsAskBodies.post.safeParse({ version: 1, networks: ['youtube'], now: true, ...(looked === undefined ? {} : { looked }) }).success;
+  it('takes which try a person looked after, never a bare yes', () => {
+    expect([body(), body({}), body({ youtube: '2026-12-27T00:00:00+00:00' })]).toEqual([true, true, true]);
+    expect([body(true), body({ tiktok: 'x' }), body({ youtube: 'x'.repeat(41) })]).toEqual([false, false, false]);
   });
 });

@@ -13,12 +13,15 @@ vi.mock('../../src/modules/harness/harness.answer-trial.games.js', () => ({ get 
 const url = process.env.ANSWER_TESTER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { answerTester, causeOf, nextGames, verdictOf } = await import('../../src/modules/harness/harness.answer-tester.js');
+const names = vi.hoisted(() => ({ now: { holders: () => [], pending: () => false, spelled: () => [] } as object | null }));
+vi.mock('../../src/modules/footballers/footballers.names.js', async (original) => { const real = await original<typeof import('../../src/modules/footballers/footballers.names.js')>(); return { ...real, currentFootballerNames: () => names.now }; });
+const { answerTester, causeOf, heldBack, nextGames, verdictOf } = await import('../../src/modules/harness/harness.answer-tester.js');
 const { answerAdds, bankList, edit } = await import('../../src/modules/harness/harness.answer-adds.js');
 type Change = import('../../src/modules/harness/harness.answer-adds.js').Change;
 type ToAdd = import('../../src/modules/harness/harness.answer-adds.js').ToAdd;
 type Trial = import('../../src/modules/harness/harness.answer-trial.js').Trial;
 
+const NOBODY = names.now;
 const yes = (means: string | null = 'Zed Vexor'): Trial => ({ verdict: 'accepted', means, note: '' });
 const no = (means: string | null = null): Trial => ({ verdict: 'refused', means, note: '' });
 const unclear: Trial = { verdict: 'unclear', means: null, note: '' };
@@ -49,19 +52,71 @@ describe('what a refusal means', () => {
 });
 
 describe('what the checker’s word makes of it', () => {
-  const said = (over: object) => ({ n: 1, fits: 'yes' as const, forms: [], proved: true, page: 'https://moon.example/pell' as string | null, quote: null, why: '', ...over });
+  const said = (over: object) => ({ n: 1, fits: 'yes' as const, forms: [], proved: true, conditions: 1, page: 'https://moon.example/pell' as string | null, quote: null, why: '', ...over });
   it('takes an answer only with a page our code has read', () => {
-    expect(verdictOf({ forms: [] }, said({})).verdict).toBe('right');
-    expect(verdictOf({ forms: [] }, said({ proved: false })).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [], needs: 1 }, said({})).verdict).toBe('right');
+    // Asked before the conditions were counted, or proved by a worker that does not count them.
+    expect(verdictOf({ forms: [] }, said({})).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [], needs: 1 }, said({ conditions: 0 })).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [], needs: 1 }, said({ proved: false })).verdict).toBe('unsure');
     expect(verdictOf({ forms: [] }, said({ fits: 'no' })).verdict).toBe('wrong');
     expect(verdictOf({ forms: [] }, undefined).verdict).toBe('unsure');
+  });
+  it('takes no answer proved for fewer conditions than its question has', () => {
+    expect(verdictOf({ forms: [], needs: 2 }, said({})).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [], needs: 2 }, said({ conditions: 2 })).verdict).toBe('right');
+  });
+  it('takes no spelling of an answer the checker is unsure of', () => {
+    expect(verdictOf({ forms: ['Vexxor'] }, said({ fits: 'unsure', forms: ['Vexxor'] })).verdict).toBe('unsure');
   });
   it('keeps the spellings it knows, and never one it was not asked about', () => {
     expect(verdictOf({ forms: ['Vexxor', 'Wexor'] }, said({ forms: ['Wexor', 'Pell'], proved: false }))).toEqual({ verdict: 'right', forms: ['Wexor'] });
     expect(verdictOf({ forms: ['Vexxor'] }, said({ forms: [] })).verdict).toBe('wrong');
     expect(verdictOf({ forms: ['Vexxor'] }, said({ fits: 'no', forms: ['Vexxor'] })).verdict).toBe('wrong');
-    expect(verdictOf({ forms: [] }, said({ page: null })).verdict).toBe('unsure');
+    expect(verdictOf({ forms: [], needs: 1 }, said({ page: null })).verdict).toBe('unsure');
   });
+});
+
+it('holds back a spelling that is somebody else’s name, and one nobody can look up yet', () => {
+  const holders: Record<string, string[]> = { 'Zed Vexor': ['p1'], Vexxor: ['p1', 'p2'], 'Zed Pell': ['p2'] };
+  const find = (...forms: string[]) => ({ answer: 'Zed Vexor', forms });
+  try {
+    names.now = { holders: (t: string) => holders[t] ?? [], pending: (t: string) => t === 'Wexor', spelled: () => [] };
+    expect(heldBack(find('Vexxor', 'Zeddy'), null)).toBeNull();
+    expect(heldBack(find('Vexxor', 'Zed Pell'), null)).toMatch(/another footballer/);
+    expect(heldBack(find('Wexor'), null)).toMatch(/loading/);
+    expect(heldBack(find(), null)).toBeNull();
+    // A Russian name says nothing until the Russian names are there.
+    names.now = { ...names.now, russian: () => false };
+    expect(heldBack(find('Зед Пелл'), null)).toMatch(/loading/);
+    expect(heldBack(find('Zeddy'), null)).toBeNull();
+    names.now = null;
+    expect(heldBack(find('Zeddy'), null)).toMatch(/loading/);
+    expect(heldBack(find(), null)).toMatch(/loading/);
+    // Nor a Greek one without the Greek names, nor any without the list of spellings.
+    names.now = { holders: (t: string) => holders[t] ?? [], pending: () => false, spelled: () => [] };
+    expect(heldBack(find('Ζεντ Πελ'), null)).toMatch(/loading/);
+    names.now = { ...names.now, greek: true };
+    expect(heldBack(find('Ζεντ Πελ'), null)).toBeNull();
+    names.now = { ...names.now, spelled: undefined };
+    expect(heldBack(find('Zeddy'), null)).toMatch(/loading/);
+    // Another man's name without its space, and another man's surname alone.
+    names.now = { ...names.now, spelled: () => [], surnamed: (t: string) => (t.endsWith('Pell') ? ['p2'] : t === 'Vexor' ? ['p1', 'p3'] : []) };
+    expect(heldBack(find('ZedPell'), null)).toMatch(/another footballer/);
+    expect(heldBack(find('Pell'), null)).toMatch(/another footballer/);
+    expect(heldBack(find('de Pell'), null)).toMatch(/another footballer/);
+    expect(heldBack(find('Vexor'), null)).toBeNull();
+    expect(heldBack({ answer: 'Mossford', forms: ['Pell'] }, null)).toBeNull();
+    expect(heldBack({ answer: 'Ool Unknown', forms: ['Pell'] }, null, true)).toMatch(/another footballer/);
+    expect(heldBack({ answer: 'Mossford', forms: ['Mossies'] }, null)).toBeNull();
+    // The game calls two brothers by one word: his whole name says which he is.
+    names.now = { holders: (t: string) => ({ Vexor: ['p1', 'p2'], 'Zed Vexor': ['p1'], 'Yad Vexor': ['p2'] } as Record<string, string[]>)[t] ?? [], pending: () => false, spelled: () => [] };
+    expect(heldBack(find('Yad Vexor'), 'Vexor')).toMatch(/another footballer/);
+    expect(heldBack(find('Zeddy'), 'Vexor')).toBeNull();
+    // Another man's name in the list of spellings only.
+    names.now = { ...names.now, spelled: (t: string) => (t === 'Zeddy' ? ['p2'] : []) };
+    expect(heldBack(find('Zeddy'), null)).toMatch(/another footballer/);
+  } finally { names.now = NOBODY; }
 });
 
 it('gives each game one turn a day, the longest untouched first', () => {
@@ -104,7 +159,8 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     list: async () => [{ id: `${Q}:answer`, day: null, title: 'Zed Vexor' }],
     open: async () => ({ id: `${Q}:answer`, day: null, title: 'Zed Vexor', kind: 'one', ask: 'Which pebble rolled from Moon to Mars?', total: 1, answers: await accepted(), judge: async (t: string) => (take && (await accepted()).includes(t) ? yes() : t === 'Zed Vexor' ? yes() : no()) }),
   });
-  const factGame = { id: 'tic-tac-toe', name: 'Moon Grid', about: 'Two conditions.', people: false, list: async () => [{ id: 'b:1', day: null, title: 'Moon and Mars' }], open: async () => ({ id: 'b:1', day: null, title: 'Moon and Mars', kind: 'many', ask: 'Name who was on both.', total: 1, answers: ['Dru'], judge: (t: string) => (t === 'Dru' ? yes('Dru') : no(t === 'Pell' ? 'Pell' : null)) }) };
+  const BOTH = [{ say: 'He was on the Moon.', names: ['Moon'] }, { say: 'He was on Mars.', names: ['Mars'] }];
+  const factGame = { id: 'tic-tac-toe', name: 'Moon Grid', about: 'Two conditions.', people: false, list: async () => [{ id: 'b:1', day: null, title: 'Moon and Mars' }], open: async () => ({ id: 'b:1', day: null, title: 'Moon and Mars', kind: 'many', ask: 'Name who was on both.', conditions: BOTH, total: 1, answers: ['Dru'], judge: (t: string) => (t === 'Dru' ? yes('Dru') : no(t === 'Pell' ? 'Pell' : null)) }) };
 
   beforeAll(() => { db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never }); });
   const clean = async () => {
@@ -342,10 +398,37 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     const [find] = await finds();
     const game = bankGame();
     let opened = 0;
-    trial.games = [{ ...game, open: async () => { if ((opened += 1) > 1) throw new Error('no connection'); return game.open(); } }];
+    trial.games = [{ ...game, open: async () => { if ((opened += 1) > 2) throw new Error('no connection'); return game.open(); } }];
     expect(await answerTester.decide(find!.id, { action: 'add' }, 'u')).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });
     expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
     expect((await finds())[0]).toMatchObject({ state: 'added', note: expect.stringContaining('could not be tried') });
+  });
+
+  it('leaves somebody else’s name to a person, and adds the rest once the names are there', async () => {
+    let loading = true;
+    names.now = { holders: (t: string) => (t === 'Vexxor' ? ['p2'] : t === 'Zed Vexor' ? ['p1'] : []), pending: () => loading, spelled: () => [] };
+    trial.games = [{ ...bankGame(), people: true }];
+    try {
+      await rule('add', false);
+      await answerTester.runDue(NOW);
+      loading = false;
+      await answer((await waiting())[0]!.id, hunted);
+      await answerTester.runDue(NOW);
+      await answer((await waiting())[0]!.id, [ok]);
+      await rule('add', true);
+      loading = true;
+      await answerTester.runDue(NOW);
+      expect((await finds())[0]).toMatchObject({ state: 'waiting', note: expect.stringContaining('loading') });
+      loading = false;
+      await answerTester.runDue(NOW);
+      expect((await finds())[0]).toMatchObject({ state: 'waiting', note: expect.stringContaining('another footballer') });
+      expect(await accepted()).toEqual(['Zed Vexor']);
+      names.now = NOBODY;
+      await db.sql`UPDATE harness.answer_finds SET note = 'The names were still loading: it is tried again.'`;
+      await answerTester.runDue(NOW);
+      expect((await finds())[0]).toMatchObject({ state: 'added' });
+      expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    } finally { names.now = NOBODY; }
   });
 
   it('stops at the most a day, and lets only active people decide', async () => {
@@ -380,16 +463,72 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await hunts()).toMatchObject([{ step: 'failed', error: 'the names did not load' }]);
   });
 
-  it('leaves a game that works from facts alone, and says so', async () => {
+  it('leaves a new answer to a person, however well it is proved', async () => {
+    const plan = vi.spyOn(answerAdds, 'plan');
     trial.games = [factGame];
     await answerTester.runDue(NOW);
     await answer((await waiting())[0]!.id, [{ n: 1, answer: 'Dru', forms: [], page: null }, { n: 1, answer: 'Pell', forms: ['pell'], page: null }, { n: 1, answer: 'Ool', forms: [], page: null }]);
     await answerTester.runDue(NOW);
     const [check] = await waiting();
     expect((check!.input.claims as unknown[]).length).toBe(2);
-    await answer(check!.id, [{ ...ok, forms: [], proved: true, page: 'https://moon.example/pell', quote: 'Pell was on both of them once' }, { ...ok, n: 2, fits: 'no', forms: [] }]);
+    expect(check!.input.questions).toEqual([{ n: 1, ask: 'Name who was on both.', conditions: BOTH }]);
+    await answer(check!.id, [{ ...ok, forms: [], proved: true, conditions: 2, page: 'https://moon.example/pell', quote: 'Pell was on both of them once' }, { ...ok, n: 2, fits: 'no', forms: [] }]);
     await answerTester.runDue(NOW);
-    expect(await finds()).toMatchObject([{ answer: 'Ool', verdict: 'wrong', state: 'closed', cause: 'unknown_name' }, { answer: 'Pell', verdict: 'right', state: 'waiting', cause: 'missing', note: expect.stringContaining('no list') }]);
+    expect(await finds()).toMatchObject([{ answer: 'Ool', verdict: 'wrong', state: 'closed', cause: 'unknown_name' }, { answer: 'Pell', verdict: 'right', state: 'waiting', cause: 'missing', note: '' }]);
+    // Nor on a later round.
+    await db.sql`UPDATE harness.answer_finds SET note = 'The most a day was reached: it is added tomorrow.' WHERE answer = 'Pell'`;
+    await answerTester.runDue(NOW);
+    expect(plan).not.toHaveBeenCalled();
+    plan.mockRestore();
+  });
+
+  it('leaves an answer without proof to a person', async () => {
+    trial.games = [factGame];
+    await answerTester.runDue(NOW);
+    await answer((await waiting())[0]!.id, [{ n: 1, answer: 'Pell', forms: [], page: null }]);
+    await answerTester.runDue(NOW);
+    // Of two conditions one was proved.
+    await answer((await waiting())[0]!.id, [{ ...ok, forms: [], proved: true, page: 'https://moon.example/pell', quote: 'Pell was on the Moon once' }]);
+    await answerTester.runDue(NOW);
+    const [find] = await finds();
+    expect(find).toMatchObject({ verdict: 'unsure', state: 'held', note: expect.stringContaining('a person looks') });
+    // He says it is right.
+    trial.games = [bankGame()];
+    await db.sql`UPDATE harness.answer_finds SET game = 'career-path', question_id = ${`${Q}:answer`}, answer = 'Zed Vexor', forms = '{Vexxor}' WHERE id = ${find!.id}`;
+    await answerTester.decide(find!.id, { action: 'add' }, 'u');
+    expect((await finds())[0]).toMatchObject({ verdict: 'right', state: 'added' });
+    await db.sql`UPDATE harness.answer_finds SET state = 'closed' WHERE id = ${find!.id}`;
+    await expect(answerTester.decide(find!.id, { action: 'add' }, 'u')).rejects.toThrow(/not found right/);
+  });
+
+  it('goes on with the next one when one left over cannot be read', async () => {
+    await rule('add', false);
+    await run([ok]);
+    await db.sql`INSERT INTO harness.answer_finds (game, question_id, question, answer, forms, cause, verdict, state, note, created_at) VALUES ('gone-game', 'x', 'x', 'x', '{x}', 'spelling', 'right', 'waiting', 'The most a day was reached: it is added tomorrow.', now() - interval '3 days'),
+      ('broken-game', 'y', 'y', 'y', '{y}', 'spelling', 'right', 'waiting', 'The most a day was reached: it is added tomorrow.', now() - interval '2 days')`;
+    trial.games = [bankGame(), { ...bankGame(), id: 'broken-game', open: async () => { throw new Error('cannot be read'); } }];
+    await db.sql`UPDATE harness.answer_finds SET note = 'The most a day was reached: it is added tomorrow.'`;
+    await rule('add', true);
+    await answerTester.runDue(NOW);
+    expect(await finds()).toMatchObject([{ answer: 'x', state: 'waiting', note: expect.stringContaining('not in the game') }, { answer: 'y', state: 'waiting' }, { answer: 'Zed Vexor', state: 'added' }]);
+  });
+
+  it('adds no spelling to a question that means somebody else by now', async () => {
+    await rule('add', false);
+    await run([ok]);
+    await db.sql`UPDATE harness.answer_finds SET note = 'The most a day was reached: it is added tomorrow.'`;
+    await db.sql`UPDATE question_payloads SET payload = ${db.sql.json({ accepted_answers: ['Yad Pell'] })} WHERE question_id = ${Q}`;
+    trial.games = [{ ...bankGame(), open: async () => ({ id: `${Q}:answer`, day: null, title: 'Yad Pell', kind: 'one', ask: 'Which pebble?', total: 1, answers: await accepted(), judge: async (t: string) => ((await accepted()).includes(t) ? yes('Yad Pell') : no()) }) }];
+    await rule('add', true);
+    await answerTester.runDue(NOW);
+    expect(await accepted()).toEqual(['Yad Pell']);
+    expect(await finds()).toMatchObject([{ state: 'waiting', note: expect.stringContaining('changed since') }]);
+  });
+
+  it('keeps for a person the spellings of an answer the checker is unsure of', async () => {
+    await run([{ ...ok, fits: 'unsure' }]);
+    expect(await finds()).toMatchObject([{ verdict: 'unsure', state: 'held', forms: ['Vexxor'], note: expect.stringContaining('not sure') }]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
   });
 
   it('gives a hunt up when its agent failed, and tries the game again tomorrow', async () => {

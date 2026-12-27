@@ -73,8 +73,6 @@ export const LOAD_DEADLINE_MS = 90_000;
 // While a given-up load still runs (it holds a database admission slot), the release is refused at once, not loaded again.
 const timedOut = (key: string) => new Error(`tenable_directory_load_timeout:${key}`);
 const loads = createDeadlineGuard(timedOut);
-/** How often a list to be loaded again looks whether the one given up before it has ended. */
-const STUCK_LOOK_MS = 5_000;
 /**
  * Whether each release this process has loaded had Russian names, kept for the life of the process (it outlives
  * eviction): a release evicted and loaded again keeps the first answer, so every day and match on this replica reads a
@@ -106,7 +104,7 @@ async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheCloc
     asked.catch(() => { if (aliasPins.get(key) === asked) aliasPins.delete(key); });
   }
   // A footballer the release holds twice goes by the names of both records, in every script.
-  const twice = kind === 'player' ? await recordsOfOneMan(key, () => loadAgain(kind, releaseId)) : [];
+  const twice = kind === 'player' ? await recordsOfOneMan(key, () => loadAgain(kind, releaseId), () => loads.stuck(key)) : [];
   const shared = (held: TenableEntity[]) => withSharedNames(held, twice, (row) => row.eid, (row) => [row.name, row.known]);
   const entities = shared(await withAliases(sql, kind, own, await pins));
   // Managers were footballers: another footballer's own name is not a misspelt manager.
@@ -166,8 +164,6 @@ async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheCloc
  */
 async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   const key = `${kind}:${releaseId}`;
-  // One given up still runs, and puts its list there when it ends: that is the one to build anew.
-  while (loads.stuck(key)) await new Promise<void>((resolve) => { setTimeout(resolve, STUCK_LOOK_MS).unref(); });
   const before = held.get(key);
   if (!before) return;
   await before;

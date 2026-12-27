@@ -175,7 +175,12 @@ describe('a list that comes while a release still loads', () => {
     const refused = expect(tenableDirectories.get('player', 'stuck')).rejects.toThrow('tenable_directory_load_timeout');
     await vi.advanceTimersByTimeAsync(LOAD_DEADLINE_MS);
     await refused;
+    const other = vi.fn(async () => undefined);
+    // It holds nobody else up.
+    await recordsOfOneMan('other', other);
     db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    expect(other).toHaveBeenCalledTimes(1);
     // Longer than five tries take.
     await vi.advanceTimersByTimeAsync(40 * SAME_MAN_AGAIN_MS);
     expect(db.reads).toBe(1);

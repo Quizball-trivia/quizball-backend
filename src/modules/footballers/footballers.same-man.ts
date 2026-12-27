@@ -21,7 +21,7 @@ let asked: { at: number; done: Promise<void> } | null = null;
 let timer: NodeJS.Timeout | null = null;
 const unanswered = new Set<Promise<unknown>>();
 /** What was loaded without the list: loaded once more when it is there. */
-const without = new Map<string, { load: () => Promise<unknown>; tries: number }>();
+const without = new Map<string, { load: () => Promise<unknown>; notYet: () => boolean; tries: number }>();
 const loads = createDeadlineGuard((what) => new Error(`same_man_load_again_timeout:${what}`));
 let loadedAgain = 0;
 
@@ -65,7 +65,7 @@ async function ask(): Promise<void> {
 async function catchUp(): Promise<void> {
   for (const [what, entry] of [...without]) {
     // One that passed the deadline may still end well: it counts then, and until then nothing starts beside it.
-    if (loads.stuck(what)) continue;
+    if (loads.stuck(what) || entry.notYet()) continue;
     try {
       await loads.run(what, LOAD_AGAIN_DEADLINE_MS, async () => {
         await entry.load();
@@ -90,17 +90,18 @@ function start(): { at: number; done: Promise<void> } {
 /**
  * Footballers the name games hold under several ids: one frozen list (footballer_same_man) for every release, every
  * alphabet and Pass Chain, read once per process. It never keeps a game from loading: while it cannot be read, or not in
- * time, the caller gets an empty list, and `loadAgain` is called when it is there. `what` names what the caller loads.
+ * time, the caller gets an empty list, and `loadAgain` is called when it is there. `what` names what the caller loads;
+ * `notYet`: its first load was given up but still runs, so there is nothing to load again so far.
  * A match under way keeps the names it began with.
  */
-export async function recordsOfOneMan(what: string, loadAgain: () => Promise<unknown>): Promise<string[][]> {
+export async function recordsOfOneMan(what: string, loadAgain: () => Promise<unknown>, notYet: () => boolean = () => false): Promise<string[][]> {
   if (!list && !timer) {
     const { at, done } = start();
     const left = at + SAME_MAN_WAIT_MS - Date.now();
     if (left > 0) await Promise.race([done, pause(left)]);
   }
   if (list) return list;
-  without.set(what, { load: loadAgain, tries: 0 });
+  without.set(what, { load: loadAgain, notYet, tries: 0 });
   return [];
 }
 

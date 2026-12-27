@@ -19,7 +19,7 @@ import { outreach, type DecideReplyBody, type OutreachSettings, type SetInvestor
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
-import { secondReaderRepo, waitingState } from './harness.second-reader.js';
+import { refusedLanguages, secondReaderRepo, waitingState } from './harness.second-reader.js';
 import { brokenStep } from './harness.try-again.js';
 import { cardOfSeat, seatNow, seatOpen } from '../open-answers/open-answers.seat.js';
 import {
@@ -96,8 +96,8 @@ function questionView(payload: unknown) {
     explanation: p.explanation ?? {},
   };
 }
-const issuesView = (v: unknown) =>
-  (Array.isArray(v) ? v : []).map((i: any) => String(i?.problem ?? i?.message ?? i ?? '')).filter(Boolean).slice(0, 6);
+const issuesView = (v: unknown, most = 6) =>
+  (Array.isArray(v) ? v : []).map((i: any) => String(i?.problem ?? i?.message ?? i ?? '')).filter(Boolean).slice(0, most);
 
 /** What the card of the checking subscription shows: today in all and per game, the week per day, and whether it has room. */
 function liveChecksOf(rows: Awaited<ReturnType<typeof harnessRepo.liveChecks>>) {
@@ -281,7 +281,8 @@ export const harnessService = {
           category: catName(i.category_id),
           difficulty: i.difficulty,
           question: questionView(i.payload),
-          issues: issuesView(i.last_issues),
+          languages: refusedLanguages(i.last_issues),
+          issues: issuesView(i.last_issues, 24),
           updatedAt: iso(i.updated_at),
         })),
       },
@@ -417,6 +418,9 @@ export const harnessService = {
     if (!parsed.success) throw new ValidationError(`Invalid value for ${key}`, { field: 'value' });
     if (key === 'classic.kick_off.on' && parsed.data === true && !(await harnessRepo.classicBar())) {
       throw new ValidationError('The writing rules in use do not hold the editors\u2019 quality rules yet, so nothing written would get into Kick Off. Put the new rules in use first.', { field: 'value' });
+    }
+    if (key === 'classic.second_reader.on' && parsed.data === true && !(await secondReaderRepo.bothMakers())) {
+      throw new ValidationError('The Locale Checker has a model of one AI maker only, so nobody could be the second reader and every question would wait. Give it a second model first.', { field: 'value' });
     }
     const ok = await harnessRepo.setPolicy(key, parsed.data);
     if (!ok) throw new ValidationError(`Unknown policy ${key}`, { field: 'key' });

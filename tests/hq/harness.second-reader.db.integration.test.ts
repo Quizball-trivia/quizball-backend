@@ -66,5 +66,9 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     expect(now).toMatchObject({ stage: 'approved', last_issues: [], question_id: null, released_at: null });
     expect(await use(id, 6)).toEqual({ ok: false, reason: 'moved' });
     expect(await secondReaderRepo.setAside()).toEqual([]);
+    await db.sql`UPDATE harness.agents SET alt_provider = 'claude', alt_model = 'claude-x' WHERE slug = 'locale-checker'`;
+    expect(await secondReaderRepo.bothMakers()).toBe(true);
+    await db.sql`UPDATE harness.agents SET alt_provider = NULL, alt_model = NULL WHERE slug = 'locale-checker'`;
+    expect(await secondReaderRepo.bothMakers()).toBe(false);
   });
 });

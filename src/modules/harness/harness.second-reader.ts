@@ -29,11 +29,21 @@ export const secondReaderRepo = {
       FROM harness.jobs j JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version
      WHERE j.kind = 'locale_check' AND j.status IN ('queued', 'running') AND j.result ? 'waiting_since' GROUP BY 1`,
 
+  /** The two AI makers the Locale Checker may run on: with one alone every corrected translation would wait for ever. */
+  async bothMakers(): Promise<boolean> {
+    const [a] = await sql<Array<{ both: boolean }>>`SELECT alt_provider IS NOT NULL AND alt_provider <> provider AND alt_model IS NOT NULL AS both FROM harness.agents WHERE slug = 'locale-checker' AND status = 'active'`;
+    return a?.both === true;
+  },
+
   setAside: () => sql<Array<{ id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; version: number; updated_at: Date; total: number }>>`
     SELECT id, category_id, difficulty, payload, last_issues, version, updated_at, count(*) OVER ()::int AS total
       FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
      ORDER BY updated_at DESC LIMIT ${SHOWN}`,
 };
+
+/** Pure: every language somebody objected to: a person reads each of them before "Use it", which publishes them all. */
+export const refusedLanguages = (issues: unknown): string[] =>
+  [...new Set((Array.isArray(issues) ? issues : []).map((i: { field?: unknown } | null) => String(i?.field ?? '')).filter((f) => /^[a-z]{2}$/.test(f)))];
 
 /** Pure: whether a person may put this one into the game after all: only the second reader's word stands against it. */
 export const isSetAside = (stage: string, issues: unknown): boolean =>

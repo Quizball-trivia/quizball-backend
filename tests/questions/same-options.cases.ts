@@ -23,4 +23,5 @@ export const CASES: ReadonlyArray<readonly [string, string, string, boolean]> = 
   ['en', '½', '12', false], ['en', '½', '1/2', true], ['en', '1 & 23', '12 & 3', false], ['en', '1 23', '123', false], ['en', '7 and 11', '7 and 11 ', true],
   ['en', '\u00a0A. Moon', 'Moon', false], ['en', '\u00a0The Crabs', 'Crabs', true],
   ['en', 'GD –2', 'GD 2', false], ['en', 'GD - 2', 'GD -2', true], ['en', '.5', '5', false],
+  ['en', '-.5', '5', false], ['en', '-.5', '.5', false], ['en', '- .5', '-.5', true], ['es', '1.5', '1,5', true],
 ];

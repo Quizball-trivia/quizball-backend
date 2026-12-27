@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { finishIndex, sortedRuns } from '../src/core/index-build.js';
+import { finishIndex, sortedByText, sortedRuns } from '../src/core/index-build.js';
 import { buildDirectory, loadDirectoryIndex } from '../src/modules/tenable/tenable.identify.js';
 import { buildArabicIndex, buildUniverse, buildGreekIndex, buildRussianIndex, loadPlayerIndex } from '../src/modules/footballers/footballers.universe.js';
 
@@ -7,6 +7,13 @@ it('preserves stable ties across uneven runs', () => {
   const items = Array.from({ length: 17843 }, (_, i) => ({ i, key: (i * 29) % 187 }));
   const compare = (a: typeof items[number], b: typeof items[number]) => a.key - b.key;
   expect(finishIndex(sortedRuns([...items], compare))).toEqual(items.sort(compare));
+});
+
+it('sorts by text as one plain sort does: short ones, equal ones, any script', () => {
+  const letters = ['a', 'b', ' ', 'я', 'ა', '😀', ''];
+  const items = Array.from({ length: 20_011 }, (_, i) => ({ i, text: [i, i >> 2, i >> 5, i >> 7, i >> 9].map((n) => letters[(n * 31) % 7]).join('') }));
+  const plain = [...items].sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  expect(finishIndex(sortedByText(items, ({ text }) => text))).toEqual(plain);
 });
 
 it.each(['latin', 'greek', 'cyrillic', 'arabic'] as const)('yields to sockets and preserves %s indexes', async (alphabet) => {

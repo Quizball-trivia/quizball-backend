@@ -1,9 +1,9 @@
 import { NameHolders } from '../../core/name-holders.js';
-import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
+import { finishIndex, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { namesPending, namesSomeoneElseThan, type FootballerNames } from '../footballers/footballers.names.js';
 import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
+import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, surnameOfCyrillicKey, surnameOfGreekKey, surnameOf as surnameOfLatin, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
  * Who a typed text means, decided against every entity of one kind and never against a hidden list: every verdict a
@@ -76,11 +76,12 @@ function typoReadable(key: string): boolean {
 
 /** How names are compared: the Latin alphabet (every list's own names), Cyrillic (Russian names) or Greek (Greek names). */
 export type DirectoryAlphabet = 'latin' | 'cyrillic' | 'greek' | 'arabic';
+/** `surname` reads a normalised name. */
 const ALPHABETS = {
-  latin: { normalize: normalizeLatin, surname: surnameOfLatin, particles: PARTICLES },
-  cyrillic: { normalize: normalizeNameCyrillic, surname: surnameOfCyrillic, particles: PARTICLES_CYRILLIC },
-  arabic: { normalize: normalizeNameArabic, surname: (text: string) => normalizeNameArabic(text).split(' ').at(-1) ?? '', particles: new Set(['بن','ابن','ال','نادي','منتخب','دي','دو','دا','فان','فون']) },
-  greek: { normalize: normalizeNameGreek, surname: surnameOfGreek, particles: PARTICLES_GREEK },
+  latin: { normalize: normalizeLatin, surname: surnameOfLatinKey, particles: PARTICLES },
+  cyrillic: { normalize: normalizeNameCyrillic, surname: surnameOfCyrillicKey, particles: PARTICLES_CYRILLIC },
+  arabic: { normalize: normalizeNameArabic, surname: (key: string) => key.slice(key.lastIndexOf(' ') + 1), particles: new Set(['بن','ابن','ال','نادي','منتخب','دي','دو','دا','فان','فون']) },
+  greek: { normalize: normalizeNameGreek, surname: surnameOfGreekKey, particles: PARTICLES_GREEK },
 } as const;
 const MIN_WORD = 3;
 export const SUGGEST_MIN = 2;
@@ -170,7 +171,8 @@ export function loadDirectoryIndex(...args: Parameters<typeof buildDirectory>): 
 
 function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly TenableEntity[], alphabet: DirectoryAlphabet,
   typoVeto: (() => TypoVeto | undefined) | undefined, warmTails: boolean): Generator<void, Directory> {
-  const { normalize: normalizeName, surname: surnameOf, particles } = ALPHABETS[alphabet];
+  const { normalize: normalizeName, surname: surnameOfKey, particles } = ALPHABETS[alphabet];
+  const surnameOf = (name: string) => surnameOfKey(normalizeName(name));
   // Best known first, ties by id: every "best known" decision depends on the release only.
   const all = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
   const byEid = new Map<string, number>();
@@ -201,15 +203,13 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   // Suggestions matching the shown name come before ones found only through an alias or another spelling ("sp":
   // Sporting before Tottenham's "Spurs"). The best known holders of every short prefix, the two kinds apart: entities
   // arrive best known first, so the first few of each are the answer (the same as rank() below, built in one pass).
-  const shortShown = new Map<string, number[]>();
-  const shortOther = new Map<string, number[]>();
-  // The last entity each short prefix was counted for, per kind: no per-entity sets on a 100k-name release.
-  const lastShown = new Map<string, number>();
-  const lastOther = new Map<string, number>();
-  const keepTop = (map: Map<string, number[]>, prefix: string, i: number) => {
-    const top = map.get(prefix);
-    if (!top) map.set(prefix, [i]);
-    else if (top.length < SUGGEST_LIMIT) top.push(i);
+  // `last…`: the last entity the prefix was counted for, so none is counted twice.
+  const short = new Map<string, { shown: number[]; other: number[]; lastShown: number; lastOther: number }>();
+  const shortOf = (key: string, length: number) => {
+    const prefix = key.slice(0, length);
+    let held = short.get(prefix);
+    if (!held) short.set(prefix, (held = { shown: [], other: [], lastShown: -1, lastOther: -1 }));
+    return held;
   };
   // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
   // (A wrong answer costs a life or a dart: only Georgian is read by ear here.)
@@ -222,10 +222,12 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     if (byEid.has(e.eid)) throw new Error('Duplicate entity id in the release');
     byEid.set(e.eid, i);
     other.clear();
-    const own = [normalizeName(e.name), normalizeName(e.known)];
+    const name = normalizeName(e.name);
+    const own = [name, e.known === e.name ? name : normalizeName(e.known)];
     const aliases = e.aliases.map(normalizeName);
+    const surname = surnameOfKey(name);
     const whole = new Set([...own, ...aliases].filter(Boolean));
-    if (alphabet === 'latin' && (kind !== 'player' || e.fame >= MISSPELT_MIN_FAME)) ear.add(i, TEAM_KINDS.has(kind) ? whole : own, TEAM_KINDS.has(kind) ? [] : [surnameOf(own[0])]);
+    if (alphabet === 'latin' && (kind !== 'player' || e.fame >= MISSPELT_MIN_FAME)) ear.add(i, TEAM_KINDS.has(kind) ? whole : own, TEAM_KINDS.has(kind) ? [] : [surname]);
     if (!TEAM_KINDS.has(kind)) for (const key of whole) if (isGeorgian(key)) for (const word of key.split(' ').slice(0, -1)) given.add(word);
     for (const key of whole) {
       const joined = compact(key);
@@ -246,7 +248,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
     // One word identifies only as a surname or a one-word name, never as a first name or a particle.
-    for (const word of new Set([surnameOf(own[0]), ...[...whole].filter((k) => !k.includes(' '))])) {
+    for (const word of new Set([surname, ...[...whole].filter((k) => !k.includes(' '))])) {
       if (word.length >= MIN_WORD && !particles.has(word)) {
         other.add(word);
         words.add(word, i);
@@ -265,24 +267,22 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     for (const key of visible) {
       if (!other.has(key)) shownOnly.add(key, i);
       for (let n = SUGGEST_MIN; n <= Math.min(SHORT_PREFIX, key.length); n += 1) {
-        const prefix = key.slice(0, n);
-        if (lastShown.get(prefix) === i) continue;
-        lastShown.set(prefix, i);
-        keepTop(shortShown, prefix, i);
+        const held = shortOf(key, n);
+        if (held.lastShown === i) continue;
+        held.lastShown = i;
+        if (held.shown.length < SUGGEST_LIMIT) held.shown.push(i);
       }
     }
     for (const key of other) {
       for (let n = SUGGEST_MIN; n <= Math.min(SHORT_PREFIX, key.length); n += 1) {
-        const prefix = key.slice(0, n);
-        if (lastShown.get(prefix) === i || lastOther.get(prefix) === i) continue;
-        lastOther.set(prefix, i);
-        keepTop(shortOther, prefix, i);
+        const held = shortOf(key, n);
+        if (held.lastShown === i || held.lastOther === i) continue;
+        held.lastOther = i;
+        if (held.other.length < SUGGEST_LIMIT) held.other.push(i);
       }
     }
   }
   // Build-only state shares the scope the returned functions keep alive.
-  lastShown.clear();
-  lastOther.clear();
   other.clear();
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
@@ -444,7 +444,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
     const { last, single } = builder;
-    const sorted = yield* sortedRuns(single, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+    // Pushed in rising order of owner, which equal words keep.
+    const sorted = yield* sortedByText(single, ([word]) => word);
     const reversed: string[] = [];
     const owner = new Int32Array(sorted.length);
     for (let i = 0; i < sorted.length; i++) {
@@ -481,16 +482,16 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const namesakes = (text: string): readonly string[] => read(text).held;
 
   // Prefix search: every key (whole names, compact forms, identifying words, shown-only words), sorted once.
-  const keys = new Set<string>();
-  for (const map of [names, words, shownOnly]) {
+  const keys: string[] = [];
+  for (const [map, ...before] of [[names], [words, names], [shownOnly, words, names]]) {
     let count = 0;
     for (const key of map.keys()) {
       if (++count % 4096 === 0) yield;
-      keys.add(key);
+      if (!before.some((earlier) => earlier.has(key))) keys.push(key);
     }
   }
-  const prefixKeys = yield* sortedRuns([...keys], (a, b) => a < b ? -1 : a > b ? 1 : 0);
-  keys.clear();
+  const prefixKeys = yield* sortedByText(keys, (key) => key);
+  keys.length = 0;
   const holdersOf = (k: string) => [...(names.get(k) ?? []), ...(words.get(k) ?? []), ...(shownOnly.get(k) ?? [])];
   const rank = (q: string, max: number): number[] => {
     let lo = 0;
@@ -512,7 +513,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
     return [...first, ...rest].slice(0, max);
   };
-  const shortTop = (q: string) => [...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])].slice(0, SUGGEST_LIMIT);
+  const shortTop = (q: string) => [...(short.get(q)?.shown ?? []), ...(short.get(q)?.other ?? [])].slice(0, SUGGEST_LIMIT);
   const suggest = (query: string, limit = SUGGEST_LIMIT): Suggestion[] => {
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];

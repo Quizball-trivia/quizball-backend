@@ -21,8 +21,9 @@ const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-
 
 type Row = GameRow & { key: string };
 
-/** What is still open. Only the ids stand here, because this repository is public. Take an id out once its duty is done; never add one without asking. */
-const OPEN = Array.from({ length: 63 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`);
+/** What is still open. Only the ids stand here, because this repository is public. Once a duty is done its id goes to CLOSED and is never used again; never add one without asking. */
+const CLOSED = ['G31'];
+const OPEN = Array.from({ length: 63 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
 const NOT_A_GAME = new Set([
@@ -102,7 +103,7 @@ function troubles(row: Row, open: readonly string[] = OPEN): string[] {
     const duty = row.duties?.[key];
     const lacks = `${row.name} has ${DUTIES[key].lacks}.`;
     if (!duty || (duty.by === 'open' && !open.includes(duty.id))) return [`${lacks} ${DUTIES[key].how}.`];
-    if (duty.by === 'open') return CLOSES.includes(key) && LISTS[key]!(row) ? [`${row.name}: ${duty.id} is done. Write “listed” in its row and take ${duty.id} out of OPEN.`] : [];
+    if (duty.by === 'open') return CLOSES.includes(key) && LISTS[key]!(row) ? [`${row.name}: ${duty.id} is done. Write “listed” in its row and put ${duty.id} in CLOSED.`] : [];
     const no = wrong(row, key, duty);
     return no ? [`${lacks} Its row says otherwise, but ${no}.`] : [];
   });
@@ -112,7 +113,7 @@ function troubles(row: Row, open: readonly string[] = OPEN): string[] {
 function stale(rows: readonly Row[], open: readonly string[]): string[] {
   const used = rows.flatMap((r) => Object.values(r.duties ?? {}).flatMap((d: Duty) => (d.by === 'open' ? [d.id] : [])));
   return [
-    ...open.filter((id) => !used.includes(id)).map((id) => `${id} is open in no row any more, so take it out of OPEN.`),
+    ...open.filter((id) => !used.includes(id)).map((id) => `${id} is open in no row any more, so put it in CLOSED.`),
     ...used.filter((id, i) => used.indexOf(id) !== i).map((id) => `${id} stands for two things.`),
   ];
 }
@@ -193,7 +194,7 @@ describe('what it says about a game that was forgotten', () => {
   });
 
   it('that an open id is done', () => {
-    expect(troubles(moonBall({ page: { by: 'open', id: 'G01' } }))).toEqual(['Moon Ball: G01 is done. Write “listed” in its row and take G01 out of OPEN.']);
-    expect(stale([moonBall({ page: { by: 'open', id: 'G01' } })], ['G01', 'G02'])).toEqual(['G02 is open in no row any more, so take it out of OPEN.']);
+    expect(troubles(moonBall({ page: { by: 'open', id: 'G01' } }))).toEqual(['Moon Ball: G01 is done. Write “listed” in its row and put G01 in CLOSED.']);
+    expect(stale([moonBall({ page: { by: 'open', id: 'G01' } })], ['G01', 'G02'])).toEqual(['G02 is open in no row any more, so put it in CLOSED.']);
   });
 });

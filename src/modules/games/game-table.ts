@@ -36,8 +36,8 @@ export interface Duties {
   writer: Maker | Person | Open;
   /** Whether it is true: an AI of another maker than the writer's, or code over records. */
   facts: Agents | Code | Open;
-  /** Whether the whole thing makes sense: one AI or person at least. Code never does this. */
-  sense: Agents | Person | Listed | Open;
+  /** Whether the whole thing makes sense: one AI or person at least. Code never does this; only a day with nothing to read goes without. */
+  sense: Agents | Person | Listed | NotNeeded | Open;
   /** All twelve languages, before it is played. */
   languages: Agents | Place | NotNeeded | Open;
   /** What is made again before it runs out. */
@@ -216,7 +216,7 @@ export const GAME_TABLE = {
   'name-chain': {
     name: 'Name Chain', ids: { hq: 'name-chain', room: 'name_chain', cards: ['name-chain'], reports: ['name-chain'], typed: ['name-chain'], tables: ['name_chain_days', 'name_chain_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.drawn.test.ts', 'the list of footballers'), sense: open('G31'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.drawn.test.ts', 'the list of footballers'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G32'), stuck: ROOM,
     },
   },

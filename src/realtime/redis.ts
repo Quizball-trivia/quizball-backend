@@ -19,6 +19,8 @@ type LostSubscription = {
  * subscribes again by itself before a new connection counts as ready.
  */
 const lostSubscriptions: LostSubscription[] = [];
+// Asked for, no answer yet: one that is given up meanwhile must not count as lost when it fails.
+const pendingSubscriptions = new Set<LostSubscription>();
 
 // Named error handlers for Redis clients
 const handleCommandError = (err: Error) => {
@@ -178,6 +180,7 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
     subClient = null;
     adapterSubClient = null;
     lostSubscriptions.length = 0;
+    pendingSubscriptions.clear();
     return;
   }
 
@@ -204,6 +207,7 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
   subClient = null;
   adapterSubClient = null;
   lostSubscriptions.length = 0;
+  pendingSubscriptions.clear();
 
   logger.info('Redis clients disconnected');
 }
@@ -286,16 +290,20 @@ function keepLostSubscriptions(client: RedisClientType): RedisClientType {
         const subscribe = property === 'subscribe'
           ? target.subscribe.bind(target)
           : target.pSubscribe.bind(target);
-        return (
+        return async (
           channels: string | string[],
           listener: LostSubscription['listener'],
           bufferMode?: boolean
         ) => {
+          const asked = [channels].flat().map((channel): LostSubscription => ({ method: property, channel, listener, bufferMode }));
+          for (const one of asked) pendingSubscriptions.add(one);
           // The adapter does not look at the result (see neverRejectingPublish): the watchdog asks again.
-          return subscribe(channels, listener as never, bufferMode as never).catch((error: unknown) => {
-            for (const channel of [channels].flat()) lostSubscriptions.push({ method: property, channel, listener, bufferMode });
+          try { await subscribe(channels, listener as never, bufferMode as never); } catch (error) {
+            lostSubscriptions.push(...asked.filter((one) => pendingSubscriptions.has(one)));
             logIgnoredFailure(error, 'subscribe');
-          });
+          } finally {
+            for (const one of asked) pendingSubscriptions.delete(one);
+          }
         };
       }
 
@@ -309,7 +317,7 @@ function keepLostSubscriptions(client: RedisClientType): RedisClientType {
           listener?: LostSubscription['listener'],
           bufferMode?: boolean
         ) => {
-          forgetLostSubscriptions(method, channels, listener);
+          forgetLostSubscriptions(method, channels, listener, bufferMode);
           // The adapter does not look at the result when it closes (see neverRejectingPublish).
           try { await unsubscribe(channels, listener as never, bufferMode as never); } catch (error) { logIgnoredFailure(error, 'unsubscribe'); }
         };
@@ -321,11 +329,13 @@ function keepLostSubscriptions(client: RedisClientType): RedisClientType {
   }) as RedisClientType;
 }
 
-function forgetLostSubscriptions(method: LostSubscription['method'], channels?: string | string[], listener?: LostSubscription['listener']): void {
+function forgetLostSubscriptions(method: LostSubscription['method'], channels?: string | string[], listener?: LostSubscription['listener'], bufferMode?: boolean): void {
   const removed = channels ? new Set([channels].flat()) : null;
-  const kept = lostSubscriptions.filter((lost) =>
-    lost.method !== method || (removed && !removed.has(lost.channel)) || (listener && lost.listener !== listener));
-  lostSubscriptions.splice(0, Infinity, ...kept);
+  // As the library does: with a listener, only that listener in that mode.
+  const givenUp = (one: LostSubscription) => one.method === method && (!removed || removed.has(one.channel))
+    && (!listener || (one.listener === listener && Boolean(one.bufferMode) === Boolean(bufferMode)));
+  lostSubscriptions.splice(0, Infinity, ...lostSubscriptions.filter((one) => !givenUp(one)));
+  for (const one of pendingSubscriptions) if (givenUp(one)) pendingSubscriptions.delete(one);
 }
 
 /** Each channel on its own: one that is refused again stays lost and does not keep the others from coming back. */
@@ -455,6 +465,7 @@ export const __watchdogTestHooks = {
     watchdogTickInFlight = false;
     watchdogGeneration = 0;
     lostSubscriptions.length = 0;
+    pendingSubscriptions.clear();
   },
   getStalledRounds: () => stalledRounds,
   forceReconnect,

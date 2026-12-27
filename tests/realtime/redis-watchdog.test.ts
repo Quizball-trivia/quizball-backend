@@ -175,6 +175,31 @@ describe('redis watchdog tick', () => {
       expect([...heard].sort()).toEqual(['b', 'c']);
     });
 
+    it('given up before the first answer stay given up when that answer is a failure', async () => {
+      const { sub, heard, subscribe, adapter } = subscriber();
+      const listener = () => undefined;
+      let fail = (_: Error): void => undefined;
+      subscribe.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      const asked = adapter.subscribe(['a', 'b'], listener);
+      await adapter.unsubscribe('a', listener);
+      fail(new Error('dropped'));
+      await asked;
+      await runWatchdogTick([sub], options);
+      expect([...heard]).toEqual(['b']);
+    });
+
+    it('given up in one mode still come back in the other', async () => {
+      const { sub, subscribe, adapter } = subscriber();
+      const listener = () => undefined;
+      subscribe.mockRejectedValueOnce(new Error('dropped')).mockRejectedValueOnce(new Error('dropped'));
+      await adapter.subscribe('room', listener, true);
+      await adapter.subscribe('room', listener);
+      await adapter.unsubscribe('room', listener, false);
+      subscribe.mockClear();
+      await runWatchdogTick([sub], options);
+      expect(subscribe.mock.calls).toEqual([['room', listener, true]]);
+    });
+
     it('that keep failing leave the healthy ones alone and do not hold back the others', async () => {
       const { sub, heard, subscribe, unsubscribe, adapter } = subscriber();
       const refuse = (refused: string[]) => subscribe.mockImplementation(async (channels) => {

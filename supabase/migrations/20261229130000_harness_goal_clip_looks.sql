@@ -28,26 +28,35 @@ CREATE FUNCTION harness.goal_for_person(b harness.goal_boards) RETURNS boolean L
   SELECT EXISTS (SELECT 1 FROM harness.goal_clip_looks l WHERE l.goal_id = b.goal_id AND l.clip IN (b.clip, b.said ->> 'from') AND (l.cut OR l.shows <> 'whole'))
 $$;
 
--- Marks those on their way or waiting, for good. What only the gate wanted of them (a blind reader, a second look, a repair) stops: a job nobody has begun is taken back, one that runs is found when it is done.
+-- Marks those on their way or waiting, for good. What only the gate wanted of them (a blind reader, a second look, a repair) ends there: a job nobody has begun is taken back, and the answer of one that runs comes to nothing.
+-- `unclear`: also whatever is still being drawn or does not say plainly that the whole move is there (for a rollback, the gate before this one does not ask).
 -- Whoever calls this holds the lock of the maker's round ('harness_goal_boards').
-CREATE FUNCTION harness.goal_boards_to_person() RETURNS integer LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
-DECLARE n integer;
+CREATE FUNCTION harness.goal_boards_to_person(unclear boolean DEFAULT false) RETURNS integer LANGUAGE plpgsql SET search_path = harness, pg_temp AS $$
+DECLARE
+  r record;
+  n integer := 0;
 BEGIN
-  UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'a person decides on this goal' FROM harness.goal_boards b
-   WHERE j.id = b.job_id AND j.status = 'queued' AND NOT b.said ? 'hand' AND (b.state IN ('read', 'look') OR (b.state IN ('draw', 'check') AND b.said ? 'gate_work')) AND harness.goal_for_person(b);
-  UPDATE harness.goal_boards b SET said = (b.said - CASE WHEN b.said ? 'gate_work' THEN '{gate_work,stood}' ELSE '{}' END::text[]) || '{"hand": "clip"}'::jsonb || CASE WHEN g.gate AND b.state IN ('draw', 'check') THEN jsonb_build_object('held', b.state) ELSE '{}'::jsonb END,
-         state = CASE WHEN g.gate THEN 'waiting' ELSE b.state END, job_id = CASE WHEN g.gate THEN NULL ELSE b.job_id END, answer = CASE WHEN g.gate THEN NULL ELSE b.answer END, updated_at = now()
-    FROM (SELECT o.id, o.state IN ('read', 'look') OR (o.state IN ('draw', 'check') AND o.said ? 'gate_work') AS gate FROM harness.goal_boards o) g
-   WHERE g.id = b.id AND b.state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT b.said ? 'hand' AND harness.goal_for_person(b)
-     AND (NOT g.gate OR b.job_id IS NULL OR EXISTS (SELECT 1 FROM harness.jobs j WHERE j.id = b.job_id AND j.status = 'cancelled'));
-  GET DIAGNOSTICS n = ROW_COUNT;
+  FOR r IN
+    SELECT b.id, b.job_id, b.state, b.state IN ('read', 'look') OR b.said ? 'gate_work' AS gate FROM harness.goal_boards b
+     WHERE b.state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT b.said ? 'hand'
+       AND (harness.goal_for_person(b) OR (unclear AND (b.state = 'draw' OR (b.board -> 'begins' = '"move"'::jsonb AND b.board -> 'missing' = '""'::jsonb) IS NOT TRUE)))
+     ORDER BY b.created_at, b.id FOR UPDATE OF b
+  LOOP
+    UPDATE harness.goal_boards SET said = said || '{"hand": "clip"}'::jsonb, updated_at = now() WHERE id = r.id;
+    IF r.gate THEN
+      UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = 'a person decides on this goal' WHERE id = r.job_id AND status = 'queued';
+      UPDATE harness.goal_boards SET said = said - '{gate_work,stood}'::text[] || CASE WHEN r.state IN ('draw', 'check') THEN jsonb_build_object('held', r.state) ELSE '{}'::jsonb END,
+             state = CASE WHEN r.state = 'facts' THEN 'facts' ELSE 'waiting' END, job_id = CASE WHEN r.state = 'facts' THEN job_id END, answer = CASE WHEN r.state = 'facts' THEN answer END, lost = 0 WHERE id = r.id;
+    END IF;
+    n := n + 1;
+  END LOOP;
   RETURN n;
 END;
 $$;
 
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN GRANT ALL ON harness.goal_clip_looks TO service_role; GRANT EXECUTE ON FUNCTION harness.goal_for_person(harness.goal_boards), harness.goal_boards_to_person() TO service_role; END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN GRANT ALL ON harness.goal_clip_looks TO service_role; GRANT EXECUTE ON FUNCTION harness.goal_for_person(harness.goal_boards), harness.goal_boards_to_person(boolean) TO service_role; END IF;
 END $$;
 
 NOTIFY pgrst, 'reload schema';

@@ -761,6 +761,32 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect((await line(more)).state).toBe('draw');
     });
 
+    it('ends what an agent is doing for the gate, and starts no repair again that had used up its calls', async () => {
+      const [reading, spent] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2'), status: 'archived' })];
+      for (const id of [reading, spent]) await knows(id);
+      // Said while the reader is at it, and taken back before anybody took in his answer: it stays a person's.
+      await through(async (step, input) => {
+        if (step === 'read') { await looked(reading, own('1'), 'late'); await s()`SELECT harness.goal_boards_to_person()`; await s()`DELETE FROM harness.goal_clip_looks`; return null; }
+        return measured(step, input);
+      });
+      expect(await line(reading)).toMatchObject({ state: 'waiting', job_id: null, said: { hand: 'clip' } });
+      expect((await goalNow(reading)).status).toBe('draft');
+
+      await s()`UPDATE goal_choreographies SET status = 'draft' WHERE id = ${spent}`; await goalBoards.takeDay(97, late(), true);
+      let calls = 0;
+      await through((step, input) => { if (step === 'read') { calls = 1; return { goal_s: 7.3 }; } return measured(step, input); }, late());
+      expect(calls).toBe(1);
+      const row = await line(spent);
+      await s()`UPDATE harness.goal_boards SET state = 'waiting', job_id = NULL, said = (said - 'gate'::text) || '{"gate_work": true, "stood": "draw", "spent": 1, "repairs": 1, "hand": "clip"}' WHERE id = ${row.id}`;
+      const control = async () => { await goalBoards.give(); return (await line(spent)).state; };
+      // The danger: with nothing but the mark it would go on where it stood, as work a person asked for.
+      expect(await control()).toBe('draw');
+      await s()`UPDATE harness.goal_boards SET state = 'waiting', job_id = NULL, said = (said - 'hand'::text) || '{"gate_work": true, "stood": "draw", "spent": 1}' WHERE id = ${row.id}`; await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'goal_')`;
+      await looked(spent, own('2'), 'late');
+      for (const auto of [false, true]) { await set('goals.auto', auto); expect(await control(), String(auto)).toBe('waiting'); }
+      expect(await s()`SELECT 1 FROM harness.jobs WHERE kind = 'goal_draw'`).toHaveLength(0);
+    });
+
     it('never lets in by itself a board that begins late or says nothing of it, and counts what only a person may decide', async () => {
       const [says, silent] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') })];
       for (const id of [says, silent]) await knows(id);

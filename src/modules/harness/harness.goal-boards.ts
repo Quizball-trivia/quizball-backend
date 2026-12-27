@@ -136,9 +136,10 @@ const knownGoal = async (id: string): Promise<(Goal & { known: unknown }) | unde
   (await sql<Array<Goal & { known: unknown }>>`SELECT ${goalOf(sql)}, (SELECT facts FROM harness.goal_facts f WHERE f.goal_id = g.id) AS known FROM goal_choreographies g WHERE g.id = ${id}`)[0];
 /** The words with which an agent's worker gives up when no account could take its job for a day. */
 const NO_ACCOUNT = 'no account';
+/** Not when it was given to a person since `row` was read: then the next round reads it afresh. */
 const moved = async (db: Db, row: Row, move: GoalMove): Promise<number> => (await db`
   UPDATE harness.goal_boards SET state = ${move.state}, board = ${orNull(db, move.board)}, game = ${orNull(db, move.game)}, said = ${json(db, move.said)}, rounds = ${move.rounds}, lost = ${Math.min(move.lost, 99)}, reason = ${move.reason},
-         answer = NULL, job_id = NULL, updated_at = now() WHERE id = ${row.id} AND job_id IS NOT DISTINCT FROM ${row.job_id} AND state = ${row.state}`).count;
+         answer = NULL, job_id = NULL, updated_at = now() WHERE id = ${row.id} AND job_id IS NOT DISTINCT FROM ${row.job_id} AND state = ${row.state} AND said ? 'hand' = ${'hand' in row.said}`).count;
 
 /** The day this server last found too little to draw, and how many it was asked for. */
 let looked = '';

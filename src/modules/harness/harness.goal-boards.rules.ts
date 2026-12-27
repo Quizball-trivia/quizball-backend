@@ -397,11 +397,11 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
   const bonus = obj(r.bonus);
   const copy = noCopy(said);
   const open = r.state === 'waiting' || r.state === 'live';
+  // First of all: what is missing cannot be seen on the board itself.
+  const start = r.state === 'waiting' && 'begins' in obj(r.board) ? beginsLate(r.board) : [];
   const alone = r.state === 'waiting' ? [
-    // First of all: what is missing cannot be seen on the board itself.
-    ...('begins' in obj(r.board) ? beginsLate(r.board) : []),
     ...(copy ? [copy.next === 'infinity' ? notCopied(copy) : 'Its video could not be copied yet. It is tried again by itself.'] : []),
-    ...(said.held ? [`Its repair stopped because the gate is switched off. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
+    ...(said.held ? [`Its repair stopped because ${said.hand === BY_CLIP ? 'a person decides on this goal' : 'the gate is switched off'}. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
     ...(typeof said.spent === 'number' ? [usedUp(r as unknown as Goal, said, said.spent)] : []),
     ...(clipSha(r.clip) ? [] : [NO_SHA]),
     ...(said.draw && !said.check ? ['Nobody has compared this drawing with the clip yet.'] : []),
@@ -410,7 +410,7 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
     // For who looks at the page the second read and the second look are more comparisons with the clip.
     id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [...alone, ...(now ? gateNotes(said, now) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [said.hand === BY_CLIP ? HAND_CLIP : HAND] : []), ...(said.new_file ? [NEW_FILE] : []), ...(open ? [playedPart(r, r.game)] : []), str(said.doubt), ...list(draw.unsure, 6),
+    notes: [...start, ...alone, ...(now ? gateNotes(said, now).filter((n) => !start.some((l) => n.endsWith(l))) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [said.hand === BY_CLIP ? HAND_CLIP : HAND] : []), ...(said.new_file ? [NEW_FILE] : []), ...(open ? [playedPart(r, r.game)] : []), str(said.doubt), ...list(draw.unsure, 6),
       ...(str(check.why) ? [str(check.why)] : []), ...fixesOf(check, 'notes').map((n) => `A small thing, says whoever compared it: ${n}`)].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),

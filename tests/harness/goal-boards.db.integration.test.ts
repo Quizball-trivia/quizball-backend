@@ -167,8 +167,13 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const back = 'rollbacks/20261229130000_harness_goal_clip_looks_rollback', there = async (tx: ReturnType<typeof postgres> | postgres.TransactionSql) => (await tx<J[]>`SELECT to_regclass('harness.goal_clip_looks') IS NOT NULL AS t, EXISTS (SELECT 1 FROM harness.policies WHERE key = 'goals.most_waiting') AS p`)[0];
     await expect(s().begin((tx) => tx.unsafe(file(back)))).rejects.toThrow('Take those back first');
     await s()`UPDATE goal_choreographies SET mirrored_url = ${own('2')} WHERE id = ${id}`;
+    // What waits because of its clip or its beginning is a person's for the gate before, too.
+    const [clip, begins, clean] = [await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') }), await add({ mirrored_url: own('5') })];
+    await looked(clip, own('3'), 'late');
+    for (const [goal, at, board] of [[clip, own('3'), MEASURED], [begins, own('4'), { ...MEASURED, begins: 'late', missing: 'a pass' }], [clean, own('5'), MEASURED]] as const) await s()`INSERT INTO harness.goal_boards (goal_id, clip, state, board) VALUES (${goal}, ${at}, 'waiting', ${s().json(board as never)})`;
     await s().begin(async (tx) => {
       await tx.unsafe(file(back));
+      for (const [goal, hand] of [[clip, 'clip'], [begins, 'clip'], [clean, undefined]] as const) expect((await tx<J[]>`SELECT said FROM harness.goal_boards WHERE goal_id = ${goal}`)[0]!.said.hand).toBe(hand);
       expect(await there(tx)).toEqual({ t: false, p: false });
       expect((await tx<J[]>`SELECT harness.goal_gate_version() AS v`)[0]!.v).toBe(2);
       await tx.unsafe(file('migrations/20261229130000_harness_goal_clip_looks'));
@@ -716,6 +721,41 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       await s()`UPDATE goal_choreographies SET mirrored_url = ${own('3')} WHERE id = ${reading}`;
       await through(measured, late(2));
       expect((await line(reading)).state).toBe('live');
+    });
+
+    it('stops what only the gate wanted when a clip turns out to be for a person: a reader in the queue, a repair, with the switch on or off', async () => {
+      const [read, repair] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') })];
+      for (const id of [read, repair]) await knows(id);
+      const job = async (id: string) => (await s()<J[]>`SELECT j.* FROM harness.jobs j WHERE j.input ->> 'board' = ${(await line(id)).id} ORDER BY j.created_at DESC LIMIT 1`)[0]!;
+      const until = async (id: string, state: string, say: Say) => { for (let i = 0; i < 12; i += 1) { await goalBoards.runDue(late()); if ((await line(id)).state === state && (await job(id)).status === 'queued' && (state !== 'draw' || (await line(id)).said.gate_work)) return; await work(say); } throw new Error(`never came to ${state}`); };
+      await s()`UPDATE goal_choreographies SET status = 'archived' WHERE id = ${repair}`;
+      await until(read, 'read', measured);
+      await looked(read, own('1'), 'late');
+      await goalBoards.give();
+      expect((await job(read)).status).toBe('cancelled');
+      expect(await line(read)).toMatchObject({ state: 'waiting', job_id: null, said: { hand: 'clip' } });
+      expect(await work(measured)).toEqual([]);
+
+      await s()`UPDATE goal_choreographies SET status = 'draft' WHERE id = ${repair}`; await goalBoards.takeDay(99, late(), true);
+      await until(repair, 'draw', (step, input) => (step === 'read' ? { goal_s: 7.3 } : measured(step, input)));
+      await looked(repair, own('2'), 'whole', true);
+      await set('goals.auto', false);
+      await goalBoards.give();
+      expect((await job(repair)).status).toBe('cancelled');
+      const row = await line(repair);
+      expect(row).toMatchObject({ state: 'waiting', said: { hand: 'clip', held: 'draw' } });
+      expect(row.said).not.toHaveProperty('gate_work');
+      expect((await cardOf(row.id))?.notes.join()).toContain('Its repair stopped because a person decides on this goal');
+      await set('goals.auto', true);
+      expect(await through(measured, late())).toEqual([]);
+      // Sent back by a person it is still one that only a person decides on: it takes a place among those that wait.
+      await decide(row.id, { action: 'again', note: 'The other foot' }, 'Moon editor');
+      await through(measured, late());
+      expect(await line(repair)).toMatchObject({ state: 'waiting', said: { hand: true } });
+      const more = await add({ mirrored_url: own('3') });
+      expect(await goalBoards.takeDay(98, late(), true, 2)).toBe(0);
+      expect(await goalBoards.takeDay(98, late(), true, 3)).toBe(1);
+      expect((await line(more)).state).toBe('draw');
     });
 
     it('never lets in by itself a board that begins late or says nothing of it, and counts what only a person may decide', async () => {

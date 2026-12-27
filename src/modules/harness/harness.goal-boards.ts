@@ -74,8 +74,8 @@ const markKey = (db: Db) => db`(m.id::text || ' ' || extract(epoch FROM m.marked
 const clipShows = (db: Db) => db`(SELECT l.shows FROM harness.goal_clip_looks l WHERE l.goal_id = g.id AND l.clip = g.mirrored_url)`;
 /** Its clip does not show how the goal was scored, so drawing it would only cost a call. */
 const poorClip = (db: Db) => db`coalesce(${clipShows(db)} IN ('replays', 'none'), false)`;
-/** We put its clip together ourselves, or somebody saw that it does not show the whole move: what is drawn from it is for a person to decide. The copy a board goes by is the same video. (Of `harness.goal_boards b`.) */
-const forPerson = (db: Db) => db`EXISTS (SELECT 1 FROM harness.goal_clip_looks l WHERE l.goal_id = b.goal_id AND l.clip IN (b.clip, b.said ->> 'from') AND (l.cut OR l.shows <> 'whole'))`;
+/** We put its clip together ourselves, or somebody saw that it does not show the whole move: what is drawn from it is for a person to decide. (Of `harness.goal_boards b`.) */
+const forPerson = (db: Db) => db`harness.goal_for_person(b)`;
 /** Goals with a clip that nobody has drawn from it yet. (Of `goal_choreographies g`.) */
 const undrawn = (db: Db) => db`
   g.mirrored_url IS NOT NULL AND g.status <> 'archived' AND NOT ${poorClip(db)}
@@ -231,7 +231,7 @@ export const goalBoards = {
     if (hour < FROM_HOUR || looked === asked) return 0;
     const taken = await alone(async (tx) => {
       const [n] = await tx<Array<{ today: number; waiting: number }>>`
-        SELECT count(*) FILTER (WHERE (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date)::int AS today, count(*) FILTER (WHERE state = ANY(${[...GOAL_STEPS, 'waiting']}::text[]) AND NOT (${auto} AND state = 'waiting' AND said ?| '{gate,hand}'::text[] AND said ->> 'hand' IS DISTINCT FROM ${BY_CLIP}))::int AS waiting FROM harness.goal_boards`;
+        SELECT count(*) FILTER (WHERE (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date)::int AS today, count(*) FILTER (WHERE state = ANY(${[...GOAL_STEPS, 'waiting']}::text[]) AND NOT (${auto} AND state = 'waiting' AND said ?| '{gate,hand}'::text[] AND said ->> 'hand' IS DISTINCT FROM ${BY_CLIP} AND NOT ${forPerson(tx)}))::int AS waiting FROM harness.goal_boards b`;
       const left = Math.min(perDay - n!.today, most - n!.waiting);
       // Too many wait now; that can change today. What the gate has seen no longer holds up the others; what it may never see does.
       if (left <= 0) return n!.today >= perDay ? 0 : null;
@@ -253,8 +253,7 @@ export const goalBoards = {
     return (await alone(async (tx) => {
       const { on, auto, mostCalls } = await rulesNow(tx, true);
       // Also one that was taken before anybody had looked at its clip, and one whose clip got a name of its own since. What a reader or looker is doing this minute is found when he is done.
-      await tx`UPDATE harness.goal_boards b SET said = b.said || ${json(tx, { hand: BY_CLIP })}, state = CASE WHEN b.state IN ('read', 'look') THEN 'waiting' ELSE b.state END
-                WHERE b.state = ANY(${[...GOAL_STEPS, 'waiting']}::text[]) AND NOT b.said ? 'hand' AND (b.state NOT IN ('read', 'look') OR b.job_id IS NULL) AND ${forPerson(tx)}`;
+      await tx`SELECT harness.goal_boards_to_person()`;
       if (!auto) {
         // Off means no new paid work: what no worker has taken yet is taken back. A repair goes on where it stood when the switch is on again.
         await tx`UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'the gate is switched off' FROM harness.goal_boards b WHERE j.id = b.job_id AND j.status = 'queued' AND ${gateWork(tx)}`;

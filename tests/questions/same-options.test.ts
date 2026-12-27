@@ -39,6 +39,11 @@ describe('two answers that read the same', () => {
     for (const [a, b] of [['4-4-2', '4 4 2'], ['A. Mond', 'A Mond']]) expect(save(four(a!, b!, 'Hummer', 'Muschel'))).toThrow(`German: ${a}`);
     expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Auster'))).not.toThrow();
     expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Hummer'))).not.toThrow();
+    expect(save(four('\u200b', '\u200c', 'Hummer', 'Muschel'))).toThrow('German');
+    // The same words now, where only an article told them apart before.
+    expect(save(four('Krabben', 'Krabben', 'Hummer', 'Muschel'), four('Die Krabben', 'Krabben', 'Hummer', 'Muschel'))).toThrow('German: Krabben / Krabben');
+    expect(save(four('Krabben', 'Krabben', 'Hummer', 'Muschel'))).toThrow(/^(?!.*German.*German)/s);
+    expect(save(four('4-4-2', 'Hummer', '3-4-3', '3 4 3'), four('4-4-2', '4 4 2', '3-4-3', 'Hummer'))).toThrow('German: 3-4-3 / 3 4 3');
     // One more of the same is worse, one less is better.
     const [two, three] = [four('Krabbe', 'Krabbe', 'Hummer', 'Muschel'), four('Krabbe', 'Krabbe', 'Krabbe', 'Muschel')];
     expect(save(three, two)).toThrow('Club 0 / Club 1 / Club 2');

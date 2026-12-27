@@ -9,8 +9,9 @@ export const SAME_MAN_VERSION = 1;
 /** A game waits this long for the list, and no longer: without it a man's records are read as they were before the list. */
 export const SAME_MAN_WAIT_MS = 2_000;
 export const SAME_MAN_AGAIN_MS = 30_000;
-/** A read that never answers is given up then: its connection may be gone, and a new question goes out over another. */
+/** A read that never answers is given up then: its connection may be gone, and a new question goes out over another. Three at most. */
 export const SAME_MAN_GIVE_UP_MS = 600_000;
+const MOST_UNANSWERED = 3;
 /** A whole release loads in about a minute at worst. */
 const LOAD_AGAIN_DEADLINE_MS = 180_000;
 const LOAD_AGAIN_TRIES = 5;
@@ -18,6 +19,7 @@ const LOAD_AGAIN_TRIES = 5;
 let list: string[][] | null = null;
 let asked: { at: number; done: Promise<void> } | null = null;
 let timer: NodeJS.Timeout | null = null;
+const unanswered = new Set<Promise<unknown>>();
 /** What was loaded without the list: loaded once more when it is there. */
 const without = new Map<string, { load: () => Promise<unknown>; tries: number }>();
 const loads = createDeadlineGuard((what) => new Error(`same_man_load_again_timeout:${what}`));
@@ -38,8 +40,11 @@ async function ask(): Promise<void> {
     const read = withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ pid: string | null; same_as: string | null }>>`
       SELECT s.pid, s.same_as FROM footballer_same_man_maps m LEFT JOIN footballer_same_man s ON s.version = m.version
        WHERE m.version = ${SAME_MAN_VERSION} ORDER BY s.pid, s.same_as`);
+    unanswered.add(read);
+    const answered = () => { unanswered.delete(read); };
+    read.then(answered, answered);
     const links = await Promise.race([read, new Promise<never>((_resolve, reject) => {
-      giveUp = setTimeout(() => { reject(new Error('footballer_same_man_no_answer')); }, SAME_MAN_GIVE_UP_MS);
+      giveUp = setInterval(() => { if (unanswered.size < MOST_UNANSWERED) reject(new Error('footballer_same_man_no_answer')); }, SAME_MAN_GIVE_UP_MS);
       giveUp.unref();
     })]);
     if (links.length === 0) throw new Error('footballer_same_man_missing');
@@ -50,7 +55,7 @@ async function ask(): Promise<void> {
     return;
   } finally {
     clearTimeout(slow);
-    clearTimeout(giveUp);
+    clearInterval(giveUp);
     asked = null;
   }
   void catchUp();
@@ -115,6 +120,7 @@ export function forgetSameMan(): void {
   if (timer) clearTimeout(timer);
   timer = null;
   without.clear();
+  unanswered.clear();
 }
 
 /** Lists that share an id are one man's. */

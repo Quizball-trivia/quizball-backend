@@ -108,6 +108,17 @@ describe('the list of footballers with two records', () => {
     expect([db.asked, again.mock.calls.length]).toEqual([2, 1]);
   });
 
+  it('never has more than three reads without an answer', async () => {
+    db.list = 'hangs';
+    await within(recordsOfOneMan('a', async () => undefined), SAME_MAN_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(12 * SAME_MAN_GIVE_UP_MS);
+    expect(db.asked).toBe(3);
+    db.list = 'ok';
+    db.hanging!(new Error('CONNECTION_CLOSED'));
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    expect([db.asked, await known()]).toEqual([4, true]);
+  });
+
   it('a load that ends well long after its deadline counts then, and nothing is started beside it', async () => {
     db.list = 'fails';
     let end!: () => void;
@@ -155,6 +166,22 @@ describe('a list that comes while a release still loads', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(db.reads).toBe(2);
     expect((await tenableDirectories.get('player', 'slow')).entity('voro')?.records).toEqual(['voro', 'twin']);
+  });
+
+  it('a second load that ends long after every deadline is still put in, and whoever keeps the release is told', async () => {
+    db.list = 'fails';
+    await within(tenableDirectories.get('player', 'late'), 1_000);
+    let open!: () => void;
+    db.gate = new Promise<void>((resolve) => { open = resolve; });
+    const before = timesLoadedAgain();
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(40 * SAME_MAN_AGAIN_MS);
+    expect([db.reads, timesLoadedAgain() - before]).toEqual([2, 0]);
+    expect((await tenableDirectories.get('player', 'late')).entity('voro')?.records).toBeUndefined();
+    open();
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    expect([db.reads, timesLoadedAgain() - before]).toEqual([2, 1]);
+    expect((await tenableDirectories.get('player', 'late')).entity('voro')?.records).toEqual(['voro', 'twin']);
   });
 });
 

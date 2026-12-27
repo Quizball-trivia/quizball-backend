@@ -154,12 +154,15 @@ async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
   return directory;
 }
 
-/** The directory held stays in use until the new one is there. Never beside a load still running: a release is large. */
+/**
+ * The directory held stays in use until the new one is there. Never beside a load still running: a release is large.
+ * Without a deadline here: who asks has one, and a load that ends after it still has to be put in.
+ */
 async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   const key = `${kind}:${releaseId}`;
   await held.get(key);
   if (!held.has(key)) return;
-  const directory = await loads.run(key, LOAD_DEADLINE_MS, () => load(kind, releaseId));
+  const directory = await load(kind, releaseId);
   if (!held.has(key)) return;
   held.set(key, Promise.resolve(directory));
   ready.set(key, directory);

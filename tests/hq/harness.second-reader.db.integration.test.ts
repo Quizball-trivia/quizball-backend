@@ -43,6 +43,16 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     await db.sql.end();
   });
 
+  it('keeps with a failed job what was read and since when it waits', async () => {
+    const id = await item('verified');
+    const read = { read: { ka: '' }, waiting_since: '2026-12-01T00:00:00.000Z' };
+    await job(id, read);
+    const token = '00000000-0000-4000-8000-000000000001';
+    const [j] = await db.sql<Array<{ id: string }>>`UPDATE harness.jobs SET status = 'running', lease_token = ${token}, lease_owner = 'w', lease_until = now() + interval '1 minute', attempts = 1, started_at = now() WHERE item_id = ${id} RETURNING id`;
+    await db.sql`SELECT harness.finish_job(${j!.id}, ${token}, 'retry', ${db.sql.json(read)}, 'no answer', NULL)`;
+    const [after] = await db.sql`SELECT status, result FROM harness.jobs WHERE id = ${j!.id}`;
+    expect(after).toEqual({ status: 'queued', result: read });
+  });
   it('counts only the questions that wait for the other maker, with the oldest', async () => {
     expect(await secondReaderRepo.waiting()).toEqual([]);
     await job(await item('localized'), { read: {}, waiting_since: '2026-12-25T10:00:00.000Z' });

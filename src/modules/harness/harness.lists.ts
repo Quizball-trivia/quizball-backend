@@ -1,7 +1,7 @@
 import { sql } from '../../db/index.js';
 import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
 import { TENABLE_MATCHER_VERSION, type EntityKind } from '../tenable/tenable.identify.js';
-import { noteSince, shortly, sinceWhen } from './harness.since.js';
+import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // Which list of names each game uses. A game's answers are read with a list of footballers (or clubs, managers,
 // countries), and a stored day keeps the list it was made with. A day made from now on takes the newest list that is
@@ -59,8 +59,11 @@ function isNamed(tx: Db, list: List, now: number): Promise<boolean> {
 }
 
 /** Notes which lists and names are there: how long they have been is known when a day is made, and the same on every server. */
-export async function noteLists(now: number = Date.now()): Promise<void> {
-  await shortly(async (tx) => noteSince(tx, 'lists', (await readLists(tx)).map(stateOf), new Date(now)));
+export async function noteLists(now?: Date): Promise<void> {
+  await shortly(async (tx) => {
+    const readAt = now ?? await databaseNow(tx);
+    return noteSince(tx, 'lists', (await readLists(tx)).map(stateOf), readAt);
+  });
 }
 /** Tests only: a server that has just started. */
 export function forgetLists(): void { counted.clear(); }

@@ -104,7 +104,8 @@ export function placesFilled(deal: readonly ClubSeason[], slots: readonly Slot[]
     if (best === most || count + squads.length - i <= best) return;
     const still = signed.filter((person) => later[i]!.has(person)).sort();
     const key = `${i}|${taken}|${still.join()}`;
-    if (been.has(key)) return;
+    // No real deal comes near this; the search must never hold up the server.
+    if (been.has(key) || been.size > 20_000) return;
     been.add(key);
     for (const { place, person } of squads[i]!) if (!(taken & place) && (person === null || !still.includes(person))) go(i + 1, taken | place, person === null ? still : [...still, person], count + 1);
     go(i + 1, taken, still, count);

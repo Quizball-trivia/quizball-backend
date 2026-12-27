@@ -714,4 +714,20 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     await dayReaders.round('draft', NOW);
     expect(await readOf('draft', far)).toMatchObject({ state: 'again', parts: [{ said: { why: expect.stringContaining('11 of 11 squads are those of the last day') } }] });
   });
+
+  it('Codenames: a day a person put back stays so when a language is added to it', async () => {
+    await storeBoards(OPEN, 1);
+    const weak = await untilMade('ka');
+    await answer();
+    expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
+    const [{ plan }] = await db.sql<[{ plan: string }]>`SELECT plan FROM harness.replaced_days`;
+    expect(await undoPlan('codenames', plan, true, NOW)).toMatchObject([{ done: true }]);
+    // As if it had been put back without French, and that came later.
+    await db.sql`UPDATE harness.replaced_days SET content = content - 'fr'`;
+    await db.sql`UPDATE codenames_word_days SET content_version = content_version + 1`;
+    const before = await boardsOn(OPEN);
+    expect(await rounds(weak, weak)).toEqual([]);
+    expect(await boardsOn(OPEN)).toEqual(before);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'a person put it back' });
+  });
 });

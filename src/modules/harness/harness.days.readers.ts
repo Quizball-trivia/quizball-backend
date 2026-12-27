@@ -305,9 +305,12 @@ export async function planBadDays(game: Exclude<ReadGame, 'codenames'>, { from, 
 }
 
 const PUT_BACK = 'a person put it back';
-/** Whether a person undid what took the place of this very version. */
+/** Whether a person undid what took the place of this very version, or of the same boards before a language was added to them. */
 const putBack = async (tx: Db, game: ReadGame, day: string, version: string): Promise<boolean> =>
-  (await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${game} AND day = ${day} AND content_version = ${version}::bigint AND undone_at IS NOT NULL AND starts_with(plan, ${PLAN_MARK}) LIMIT 1`).length > 0;
+  (await tx`
+    SELECT 1 FROM harness.replaced_days u WHERE u.game = ${game} AND u.day = ${day} AND u.undone_at IS NOT NULL AND starts_with(u.plan, ${PLAN_MARK})
+       AND (u.content_version = ${version}::bigint OR (u.game = 'codenames' AND EXISTS (
+         SELECT 1 FROM public.codenames_word_days d WHERE d.day = u.day AND d.content_version = ${version}::bigint AND d.boards @> u.content))) LIMIT 1`).length > 0;
 
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const save = (tx: Db, game: ReadGame, day: string, version: string, state: State, parts: readonly Part[], note = '') => tx`

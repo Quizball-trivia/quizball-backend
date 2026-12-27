@@ -209,14 +209,15 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (tooNear(d.day, now)) return say(d.day, 'too late: today and tomorrow stay as they are');
       if (live === String(d.after.contentVersion)) return say(d.day, 'in place already');
       if (live !== d.before.version) return say(d.day, 'changed since it was planned: plan it again');
-      const held = (await heldDays(tx, plan.game, [d.day])).get(d.day) ?? (await played(tx, plan.game, d.day));
+      const held = (await heldDays(tx, plan.game, [d.day])).get(d.day);
       if (held) return say(d.day, held);
       const [undone] = await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${plan.game} AND day = ${d.day} AND plan <> ${plan.id} AND undone_at > ${plan.madeAt}::timestamptz LIMIT 1`;
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
       if (plan.other && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'its list was changed or given to another day since: plan it again');
-      const stop = await hooks.guard?.(tx);
+      // The caller is asked first: one of them writes down for himself that a day was played.
+      const stop = (await hooks.guard?.(tx)) ?? (await played(tx, plan.game, d.day));
       if (stop) return say(d.day, stop);
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day));
       await put(tx, plan.game, d.after);
@@ -293,8 +294,8 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         const live = await liveVersion(tx, table, o.day);
         if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
         if (live !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
-        const held = (await heldDays(tx, game, [o.day])).get(o.day) ?? (await played(tx, game, o.day));
-        const stop = held ?? (await hooks.guard?.(tx));
+        const held = (await heldDays(tx, game, [o.day])).get(o.day);
+        const stop = held ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
         if (stop) return { day: o.day, done: false, why: stop };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day);

@@ -115,6 +115,10 @@ describe.skipIf(!url)('the database refuses two answers that read the same', () 
       ON CONFLICT (game, item_id) DO UPDATE SET payload = EXCLUDED.payload, enabled = EXCLUDED.enabled RETURNING enabled`)[0]!.enabled;
     await sql.begin(async (t) => { await t`SET LOCAL session_replication_role = replica`; await t`UPDATE room_pool SET payload = ${sql.json({ rounds: [{ options: bad.map((label) => ({ label })) }] } as never)} WHERE item_id = ${old.id}`; });
     expect(await load(bad)).toBe(true);
+    const day = (...rounds: object[][]) => sql.json({ rounds: rounds.map((options) => ({ options: options.map((label) => ({ label })) })) } as never);
+    await sql.begin(async (t) => { await t`SET LOCAL session_replication_role = replica`; await t`UPDATE room_pool SET payload = ${day(bad, good)}, enabled = true WHERE item_id = ${old.id}`; });
+    const [worse] = await sql`UPDATE room_pool SET payload = ${day(bad, bad)} WHERE item_id = ${old.id} RETURNING enabled`;
+    expect(worse!.enabled).toBe(false);
     expect(await load(bad.map((o) => ({ ...o, fr: 'Les Crabes' })))).toBe(false);
   });
 });

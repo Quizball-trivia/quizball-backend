@@ -5,7 +5,7 @@
 /** What stands before a name and says nothing. Words of one language, for "la" is an article in one and a note in another. */
 const ARTICLES: Readonly<Record<string, string>> = {
   en: 'the|an|a', es: 'el|la|los|las|una|un', pt: 'os|as|o|a|uma|um', fr: 'les|le|la|l|une|un|des', it: 'il|lo|la|gli|le|i|l|una|uno|un',
-  de: 'der|die|das|den|dem|eine|einen|ein', el: 'ο|η|το|οι|τα|τον|την|ενας|μια|ενα', tr: 'bir',
+  de: 'der|die|das|den|dem|eine|einen|ein', el: 'ο|η|το|οι|τα|τον|την|ενασ|μια|ενα', tr: 'bir',
 };
 const LEADING = new Map([...Object.entries(ARTICLES).map(([l, a]) => [l, new RegExp(`^(?:${a}) (?=\\S)`)] as const), ['ar', /^ال(?=\S{2})/] as const]);
 const MARKS = /[\u0300-\u036f\u0640\u064b-\u065f\u0670]/g;

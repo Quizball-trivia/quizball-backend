@@ -1,7 +1,7 @@
 /** [language, one option, another, read the same]. Invented clubs. */
 export const CASES: ReadonlyArray<readonly [string, string, string, boolean]> = [
   ['de', 'Die Krabben', 'die krabben ', true], ['de', 'Die Krabbenkurve', 'Krabbenkurve', true], ['es', 'Una pirueta', 'una  pirueta', true], ['fr', "L'Écume", 'L’ecume', true],
-  ['pt', 'Os Imbatíveis', 'Os imbativeis', true], ['el', 'Οι Κάβουρες', 'οι ΚΑΒΟΥΡΕΣ', true], ['ar', 'السرطان', 'سرطان', true], ['tr', 'İnciler', 'inciler', true],
+  ['pt', 'Os Imbatíveis', 'Os imbativeis', true], ['el', 'Οι Κάβουρες', 'οι ΚΑΒΟΥΡΕΣ', true], ['el', 'Ένας κάβουρας', 'Κάβουρας', true], ['ar', 'السرطان', 'سرطان', true], ['tr', 'İnciler', 'inciler', true],
   ['ka', '„კიბორჩხალა“', 'კიბორჩხალა', true], ['it', 'Real Brisa-Lunaro', 'Real Brisa Lunaro', true], ['en', 'A crab', 'The crab', true], ['es', '2-1', '2–1', true],
   // Figures, scores and years differ by their signs alone, and an article may be all there is.
   ['en', '1-0', '10', false], ['en', '2-1', '1-2', false], ['en', '1.5', '15', false], ['en', '-1', '1', false], ['en', '90+1', '901', false], ['en', '1990', '1991', false],

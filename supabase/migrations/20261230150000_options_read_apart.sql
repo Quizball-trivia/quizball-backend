@@ -16,7 +16,7 @@ DECLARE
   v text := replace(replace(lower(regexp_replace(normalize(p, NFKD), '[\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'ς', 'σ'), 'ı', 'i');
   articles text := CASE lang
     WHEN 'en' THEN 'the|an|a' WHEN 'es' THEN 'el|la|los|las|una|un' WHEN 'pt' THEN 'os|as|o|a|uma|um' WHEN 'fr' THEN 'les|le|la|l|une|un|des'
-    WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|ενας|μια|ενα' WHEN 'tr' THEN 'bir' END;
+    WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|ενασ|μια|ενα' WHEN 'tr' THEN 'bir' END;
 BEGIN
   v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
   v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
@@ -39,7 +39,7 @@ CREATE FUNCTION public.option_clashes(payload jsonb) RETURNS TABLE (key text, si
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT DISTINCT ON (c.key) c.key, c.size, c.said FROM (
+  SELECT c.key, sum(c.size)::bigint, min(c.said) FROM (
     SELECT s.lang || ':' || s.reads AS key, count(*) AS size,
            s.lang || ': ' || min(s.shown) || CASE WHEN s.lang = 'en' THEN '' ELSE coalesce(' (' || string_agg(s.en, ' / ' ORDER BY s.en) || ')', '') END AS said
       FROM jsonb_path_query(payload, 'strict $.**.options ? (@.type() == "array")') WITH ORDINALITY l(options, nr),
@@ -51,7 +51,7 @@ AS $$
            LATERAL (SELECT g.lang, w.shown, w.en, public.option_reads_as(w.shown, g.lang) AS reads) s
      WHERE s.reads <> ''
      GROUP BY l.nr, s.lang, s.reads
-    HAVING count(*) > 1) c ORDER BY c.key, c.size DESC, c.said
+    HAVING count(*) > 1) c GROUP BY c.key ORDER BY c.key
 $$;
 
 CREATE FUNCTION public.options_read_apart() RETURNS trigger

@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { tenableGap } from '../tenable/tenable.gaps.js';
@@ -233,17 +234,24 @@ export async function startTenableDailyReadinessCheck(): Promise<void> {
     const players = new Set(pairs.filter((p) => p.kind === 'player').map((p) => p.release));
     // A footballer release is ~75 MB per replica and served days keep theirs for good: more than two is a memory decision.
     if (players.size > MAX_PINNED_PLAYER_RELEASES) logger.warn({ releases: [...players] }, 'Tenable keeps more footballer releases loaded than budgeted');
-    await tenableDirectories.warm(pairs);
-    return { days: index.size, roomReleases: rooms.length };
+    const complete = await tenableDirectories.warm(pairs);
+    return { days: index.size, roomReleases: rooms.length, complete };
   };
   // One run at a time: a slow run finishing after a newer one would pin what was in use before it.
   const run = oneAtATime(keep);
-  const first = run()
-    ?.then(({ days, roomReleases }) => {
-      if (days === 0) logger.warn('No Tenable days loaded (tenable_days is empty)');
-      logger.info({ days, roomReleases }, 'Tenable content loaded');
-    })
-    .catch((error: unknown) => logger.warn({ err: error }, 'Tenable content could not be loaded at boot'));
+  const first = untilLoaded(async () => {
+    try {
+      const loaded = await run();
+      // The keeper below is at it already: ask again after it.
+      if (!loaded?.complete) return false;
+      if (loaded.days === 0) logger.warn('No Tenable days loaded (tenable_days is empty)');
+      logger.info({ days: loaded.days, roomReleases: loaded.roomReleases }, 'Tenable content loaded');
+      return true;
+    } catch (error) {
+      logger.warn({ err: error }, 'Tenable content could not be loaded at boot');
+      return false;
+    }
+  });
   setInterval(() => { void run()?.catch((error: unknown) => logger.warn({ err: error }, 'Tenable directory keeper failed')); }, KEEPER_MS).unref();
   return first;
 }

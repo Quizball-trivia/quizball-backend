@@ -46,6 +46,22 @@ describe('stopping the timer scheduler', () => {
     expect(handled.sort()).toEqual(['m0', 'm1', 'm2', 'm3']);
   });
 
+  it('tries a failed deadline again without replacing a newer one', async () => {
+    vi.useFakeTimers();
+    try {
+      let popped = false;
+      redis.eval.mockImplementation(async (script: string) => {
+        if (!script.includes('ZRANGEBYSCORE') || popped) return [];
+        popped = true;
+        return ['room_phase:m0'];
+      });
+      redis.get.mockResolvedValue(JSON.stringify({ kind: 'room_phase', matchId: 'm0', phaseToken: 1 }));
+      startRealtimeTimerScheduler({} as never, { room_phase: async () => { throw new Error('busy'); } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(redis.zAdd).toHaveBeenCalledWith('realtime:timers', [expect.objectContaining({ value: 'room_phase:m0' })], { NX: true });
+    } finally { await drainRealtimeTimerScheduler(); vi.useRealTimers(); }
+  });
+
   it('keeps trying to hand back while Redis is away for longer', async () => {
     vi.useFakeTimers();
     try {

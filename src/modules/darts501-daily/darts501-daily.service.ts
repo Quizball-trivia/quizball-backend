@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { dartsGap } from '../darts501/darts501.gaps.js';
@@ -389,17 +390,27 @@ export async function startDarts501ReadinessCheck(): Promise<void> {
     const used = [...[...index.values()].map((d) => ({ release: d.category.release, coverage: d.category.coverage })), ...rooms];
     const releases = [...new Set(used.map((u) => u.release))].map((release) => ({ kind: 'player' as const, release }));
     tenableDirectories.pin(releases, 'darts501');
-    await tenableDirectories.warm(releases);
-    await Promise.all([...new Set(used.map((u) => u.coverage))].map((id) => darts501Coverage.get(id).catch((error: unknown) => logger.error({ err: error, coverage: id }, 'Darts 501 coverage warm-up failed'))));
-    return { days: index.size, roomPairs: rooms.length };
+    const named = await tenableDirectories.warm(releases);
+    const covered = await Promise.all([...new Set(used.map((u) => u.coverage))].map((id) => darts501Coverage.get(id).then(() => true, (error: unknown) => {
+      logger.error({ err: error, coverage: id }, 'Darts 501 coverage warm-up failed');
+      return false;
+    })));
+    return { days: index.size, roomPairs: rooms.length, complete: named && !covered.includes(false) };
   };
   const run = oneAtATime(keep);
-  const first = run()
-    ?.then(({ days, roomPairs }) => {
-      if (days === 0) logger.warn('No Darts 501 days loaded (darts501_days is empty)');
-      logger.info({ days, roomPairs }, 'Darts 501 content loaded');
-    })
-    .catch((error: unknown) => logger.warn({ err: error }, 'Darts 501 content could not be loaded at boot'));
+  const first = untilLoaded(async () => {
+    try {
+      const loaded = await run();
+      // The keeper below is at it already: ask again after it.
+      if (!loaded?.complete) return false;
+      if (loaded.days === 0) logger.warn('No Darts 501 days loaded (darts501_days is empty)');
+      logger.info({ days: loaded.days, roomPairs: loaded.roomPairs }, 'Darts 501 content loaded');
+      return true;
+    } catch (error) {
+      logger.warn({ err: error }, 'Darts 501 content could not be loaded at boot');
+      return false;
+    }
+  });
   setInterval(() => { void run()?.catch((error: unknown) => logger.warn({ err: error }, 'Darts 501 keeper failed')); }, KEEPER_MS).unref();
   return first;
 }

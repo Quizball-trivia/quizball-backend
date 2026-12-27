@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { createActiveVersion, createVersionCache, overlayView, roomOverlayView } from './footballers.overlay.js';
+import { recordsOfOneMan, sharedNames } from './footballers.same-man.js';
 import { loadPlayerIndex, type ScopableIndex, type Universe, type UniversePlayer } from './footballers.universe.js';
 
 /**
@@ -34,7 +35,7 @@ async function load(version: string): Promise<ScopableIndex> {
   if (!meta) throw new Error('wordgame_el_version_missing');
   const rows = await loadRows(version);
   if (rows.length !== meta.players) throw new Error('wordgame_el_version_incomplete');
-  const index = await loadPlayerIndex(version, rows, 'greek');
+  const index = await loadPlayerIndex(version, sharedNames(rows, await recordsOfOneMan(`Greek names ${version}`, () => cache.loadAgain(version))), 'greek');
   logger.info({ version, players: rows.length, ms: Date.now() - started }, 'Word game Greek names loaded');
   return index;
 }

@@ -298,7 +298,6 @@ export const drawnDays = {
 
   /** The loop's round: every drawn game. One game failing does not stop the other. */
   async runDue(): Promise<void> {
-    await noteLists().catch((err: unknown) => logger.warn({ err }, 'The lists of footballers could not be looked at'));
     for (const game of Object.keys(DRAWN_GAMES) as DrawnGame[]) {
       try {
         const added = await build(game, SCHEDULE);
@@ -307,5 +306,7 @@ export const drawnDays = {
         logger.warn({ err, game }, 'Drawn days round skipped');
       }
     }
+    // Last: a day waits half an hour for a new list anyway, and no game waits for this note.
+    await noteLists().catch((err: unknown) => logger.warn({ err }, 'The lists of footballers could not be looked at'));
   },
 };

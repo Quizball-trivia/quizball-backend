@@ -4,15 +4,16 @@ import '../setup.js';
 
 /** Opt-in, real PostgreSQL with all migrations applied: AGENT_WORK_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_hqagents */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
-// The time limit itself is the database module's: here every read runs in the transaction that is thrown away.
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (fn: (tx: unknown) => Promise<unknown>) => fn(db.sql) }));
+// The time limit itself is the database module's: here every read runs in the transaction that is thrown away, and one that fails takes only itself back.
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (fn: (tx: unknown) => Promise<unknown>) => (db.sql as unknown as postgres.TransactionSql).savepoint(fn as never) }));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
 const { output } = await import('../../src/modules/harness/harness.output.js');
-const { noteSince } = await import('../../src/modules/harness/harness.since.js');
+const { noteSince, sinceWhen } = await import('../../src/modules/harness/harness.since.js');
+const { noteLists } = await import('../../src/modules/harness/harness.lists.js');
 
 const NOW = new Date('2099-03-10T12:00:00Z');
 const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, '') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
@@ -92,7 +93,7 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect(await at('2099-03-10T12:00:00Z')).toMatchObject({ state: 'ok', lastAt: '2099-02-01T00:00:00.000Z' });
     expect((await at('2099-03-12T11:00:00Z')).state).toBe('ok');
     expect(await at('2099-03-12T13:00:00Z')).toMatchObject({ state: 'stopped', since: '2099-03-10T12:00:00.000Z' });
-    await noteSince(db.sql as never, 'short', []);
+    await noteSince(db.sql as never, 'short', [], new Date('2099-03-12T13:00:00Z'));
     expect((await at('2099-03-12T13:00:00Z')).state).toBe('ok');
   });
 
@@ -107,6 +108,44 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect((await one('pistas')).board.queues).toEqual([]);
     await job('2099-03-10T06:00:00Z', '2099-03-10T12:10:00Z', 'waiting for an account: moon-1: limit');
     expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'all', waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+    // One that failed for another reason waits for its next try, not for an account.
+    await job('2099-03-01T00:00:00Z', '2099-03-10T12:10:00Z', 'the page did not open');
+    expect((await one('pistas')).board.queues).toMatchObject([{ waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+  });
+
+  it('a server that looked earlier and writes later changes nothing', async () => {
+    const at = (time: string) => new Date(`2099-03-10T${time}:00Z`);
+    const note = async (keys: string[], time: string) => Object.fromEntries([...await noteSince(db.sql as never, 'moons', keys, at(time))].map(([k, d]) => [k, d.toISOString().slice(11, 16)]));
+    expect(await note(['x', 'y'], '09:00')).toEqual({ x: '09:00', y: '09:00' });
+    expect(await note(['x', 'y'], '10:01')).toEqual({ x: '09:00', y: '09:00' });
+    expect(await note(['y'], '10:00')).toEqual({ x: '09:00', y: '09:00' });
+    expect(await note(['y', 'z'], '10:02')).toEqual({ y: '09:00', z: '10:02' });
+    expect(await note(['x', 'y'], '10:03')).toEqual({ x: '10:03', y: '09:00' });
+  });
+
+  it('opens also when a shortage cannot be noted, and a held note holds nobody up for long', { timeout: 30_000 }, async () => {
+    await db.sql`DELETE FROM sky_shot_questions`;
+    const other = postgres(url!, { max: 1 });
+    let free!: () => void;
+    const held = new Promise<void>((resolve) => { free = resolve; });
+    const holding = new Promise<void>((ready) => {
+      void other.begin(async (tx) => {
+        for (const key of ['since.short', 'since.lists']) await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key}, '{"at":"2099-01-01T00:00:00Z","of":{}}', '') ON CONFLICT (key) DO UPDATE SET note = ''`;
+        ready();
+        await held;
+        throw new Error('undo');
+      }).catch(() => undefined);
+    });
+    await holding;
+    const began = performance.now();
+    try {
+      const { line, board } = await one('sky-shot-questions');
+      expect(line.state).toBe('ok');
+      expect(board.outputs.length).toBeGreaterThan(5);
+      await expect(noteLists()).rejects.toThrow(/lock timeout/);
+      expect(performance.now() - began).toBeLessThan(15_000);
+    } finally { free(); await other.end(); }
+    expect((await sinceWhen(db.sql as never, 'short')).size).toBe(0);
   });
 
   it('counts only the goals that nobody but a person can take further', async () => {

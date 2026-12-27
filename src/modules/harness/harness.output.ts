@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { steadyCache, ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -14,7 +15,7 @@ import { makersService, type MakerView } from './harness.makers.js';
 import { seatIsAlarm, seatsDown, seatView, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
-import { noteSince } from './harness.since.js';
+import { noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
 // into it, how much is still wanted, how long the oldest work waits, and why nothing comes when nothing comes. A job
@@ -237,15 +238,17 @@ const readSeats = (tx: Db) => tx<SeatRow[]>`
    WHERE a.status = 'active' AND NOT a.reserved_for_people ORDER BY a.id`;
 
 /**
- * Work nobody waits for in a game: a report or an email may lie. A job planned for later counts from its time on; one
- * that was tried and put off (an empty account) has waited since it was made.
+ * Work nobody waits for in a game: a report or an email may lie. A job planned for later counts from its time on, also
+ * one that failed and is tried again then; one that an empty account put off has waited since it was made.
  */
 const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
+/** What the worker writes on a job that no account could take (it goes back to the queue). */
+const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
 const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | null }>>`
   SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, r.last
     FROM harness.agents a
-    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN error IS NULL THEN greatest(created_at, not_before) ELSE created_at END) AS oldest
-                 FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR error IS NOT NULL) GROUP BY 1) q ON q.agent_slug = a.slug
+    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest
+                 FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
    WHERE a.status <> 'archived'`;
 
@@ -317,6 +320,12 @@ const readSupply = async (today: string): Promise<Supply> => {
   return { types, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), at };
 };
 
+/** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
+const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise<Map<string, Date>> => shortly((tx) => noteSince(tx, name, keys, readAt)).catch(async (error: unknown) => {
+  logger.warn({ err: error, name }, 'Since when something is short could not be noted');
+  return shortly((tx) => sinceWhen(tx, name)).catch(() => new Map<string, Date>());
+});
+
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
   const [runway, days, lines, policies, stock, seatRows, agents, makers, settings] = await boundedAll([
@@ -358,7 +367,10 @@ async function look(now: Date): Promise<OutputBoard> {
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
   };
-  const short = await noteSince(sql, 'short', Object.keys(wants).filter((k) => wants[k]), now);
+  // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
+  const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal']);
+  const wanted = (isSlow: boolean) => Object.keys(wants).filter((k) => wants[k] && slow.has(k) === isSlow);
+  const short = new Map([...await noteShort('short.slow', wanted(true), new Date(stock.at)), ...await noteShort('short', wanted(false), now)]);
   const of = (key: string, l: LineRow | undefined, more: Omit<Evidence, keyof typeof base | 'key' | 'lastAt' | 'wantedSince'> & Partial<Evidence>): Evidence => ({
     ...base, key, lastAt: l?.last ?? null, waiting: l?.waiting ?? 0, waitingSince: l?.oldest ?? null, turnedDown: l?.down ?? 0,
     wantedSince: wants[key] ? (l?.begun ?? short.get(key) ?? now) : null, ...more,

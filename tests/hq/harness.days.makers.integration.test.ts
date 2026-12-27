@@ -89,7 +89,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const LANGS3 = ['ru', 'el', 'ar'] as const;
       let named: string[][] = [];
       /** Half an hour after the lists and names were seen as they are now. */
-      const settle = async () => { await noteLists(db.sql); vi.setSystemTime(Date.now() + 31 * 60_000); };
+      const settle = async () => { await noteLists(); vi.setSystemTime(Date.now() + 31 * 60_000); };
       beforeEach(async () => {
         forgetLists();
         await db.sql`DELETE FROM harness.policies WHERE key = 'since.lists'`;
@@ -167,13 +167,13 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: null });
         for (const l of LANGS3) await name(l);
         // No list before is no reason not to wait: a server that has not read the names yet would judge without them.
-        await noteLists(db.sql);
+        await noteLists();
         expect(await playersList(db.sql, null)).toBeNull();
         vi.setSystemTime(Date.now() + 29 * 60_000);
         expect(await playersList(db.sql, null)).toBeNull();
         // One that starts now knows since when: the time is in the database.
         forgetLists();
-        await noteLists(db.sql);
+        await noteLists();
         vi.setSystemTime(Date.now() + 2 * 60_000);
         expect(await playersList(db.sql, null)).toBe(NEWER);
         expect((await checkLists('2027-03-01')).lacks).toBeNull();

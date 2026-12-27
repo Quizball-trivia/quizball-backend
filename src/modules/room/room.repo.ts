@@ -157,10 +157,18 @@ export const roomRepo = {
       WITH ${careers ? sql`careers AS MATERIALIZED (
         SELECT item_id, first_value(item_id) OVER (PARTITION BY man ORDER BY difficulty = 'easy' DESC, item_id) AS dealt_id
         FROM (
-          SELECT p.item_id, p.difficulty, jsonb_array_length(jsonb_path_query_array(p.payload, '$.clubs[*]')) AS clubs,
-                 min(lower(btrim(p.payload->'display_answer'->>'en'))) OVER (PARTITION BY lower(jsonb_path_query_array(p.payload, '$.clubs[*].en')::text)) AS man
-          FROM ${pool} p
-        ) roads WHERE clubs BETWEEN ${CAREER_CLUBS.min} AND ${CAREER_CLUBS.max}
+          -- One man: the rows of one name, and the rows of one road.
+          SELECT item_id, difficulty, clubs, min(name_road) OVER (PARTITION BY road) AS man
+          FROM (
+            SELECT item_id, difficulty, clubs, road, min(road) OVER (PARTITION BY name) AS name_road
+            FROM (
+              SELECT p.item_id, p.difficulty, lower(en.clubs::text) AS road, jsonb_array_length(en.clubs) AS clubs,
+                     COALESCE(lower(btrim(p.payload->'display_answer'->>'en')), p.item_id) AS name
+              FROM ${pool} p CROSS JOIN LATERAL (SELECT jsonb_path_query_array(p.payload, '$.clubs[*].en') AS clubs) en
+            ) rows
+          ) names
+        ) roads
+        WHERE clubs BETWEEN ${CAREER_CLUBS.min} AND ${CAREER_CLUBS.max}
       ), ` : sql``}recent_matches AS (
         -- Each player's own last 40 matches (a group playing together shares them; a seat-row LIMIT would cover only
         -- 40 / group-size matches).

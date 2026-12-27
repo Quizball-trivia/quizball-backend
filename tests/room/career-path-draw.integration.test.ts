@@ -48,7 +48,7 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
     await db.sql`INSERT INTO categories VALUES (${category}, true, false)`;
     ({ roomRepo: repo } = await import('../../src/modules/room/room.repo.js'));
     ({ careerPathRoomEngine: engine } = await import('../../src/modules/room/games/career-path/career-path.room.js'));
-  });
+  }, 60_000);
   afterAll(async () => {
     await db.sql?.end();
     if (created) {
@@ -86,7 +86,8 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
   it('copies of a career are one footballer, however the club or the name is spelled, and the easy one is dealt', async () => {
     await add('medium', 'Bruno Invento', ['Alba', 'Brisa', 'Cometa']);
     const easy = await add('easy', 'Bruno Invento', ['Alba', 'FC Brisa', 'Cometa']);
-    await add('hard', 'Bruno Invento Jr', ['ALBA', 'Brisa', 'Cometa']);
+    await add('hard', 'B. Invento', ['ALBA', 'Brisa', 'Cometa']);
+    await add('hard', 'Bruno Invento Jr', ['Alba', 'FC Brisa', 'Cometa']);
     const other = await add('hard', 'Dario Nombrado', ['Alba', 'Brisa', 'Duna']);
     expect((await all()).map((r) => r.item_id).sort()).toEqual([easy, other].sort());
   });
@@ -125,6 +126,28 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
       const dealt = await deal(pair);
       expect(new Set(dealt?.names).size).toBe(10);
       await played(pair, dealt!.ids);
+    }
+  });
+
+  it('a match starts when a difficulty has nobody of its own left', async () => {
+    const [me, rival] = [randomUUID(), randomUUID()];
+    await bank({ easy: 12, hard: 4 });
+    for (let i = 0; i < 6; i += 1) await add('medium', `Invento easy ${letters(i)}`, road(`easy ${letters(i)}`));
+    for (let match = 0; match < 10; match += 1) {
+      const dealt = await deal([me, rival]);
+      expect(new Set(dealt?.names).size).toBe(10);
+      await played([me, rival], dealt!.ids);
+    }
+  });
+
+  it('a career without an English name or club list neither breaks the draw nor swallows the others', async () => {
+    const good = await add('easy', 'Bruno Invento', road('a'));
+    const nameless = [await add('easy', 'x', road('b')), await add('easy', 'x', road('c'))];
+    await db.sql`UPDATE question_payloads SET payload = payload || '{"display_answer": {"es": "Invento"}}' WHERE question_id = ANY(${nameless}::uuid[])`;
+    const odd = await add('easy', 'Dario Nombrado', road('d'));
+    for (const clubs of ['null', '"text"', '["a", "b", "c", "d"]', '{}']) {
+      await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{clubs}', ${clubs}::text::jsonb) WHERE question_id = ${odd}`;
+      expect((await all()).map((r) => r.item_id).sort()).toEqual([good, ...nameless].sort());
     }
   });
 

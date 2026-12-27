@@ -41,7 +41,10 @@ export const careerPathRoomEngine: RoomEngine<CareerPathContent, CareerPathState
     const met = new Set<string>();
     const careers: Career[] = [];
     for (const d of CP_ORDER) {
-      const at = left.findIndex((c) => c.difficulty === d && !met.has(textIn(c.answer, 'en').toLowerCase()));
+      const fresh = (c: Career) => !met.has(textIn(c.answer, 'en').toLowerCase());
+      const rated = left.findIndex((c) => c.difficulty === d && fresh(c));
+      // A difficulty that ran out must not keep a match from starting.
+      const at = rated >= 0 ? rated : left.findIndex(fresh);
       if (at < 0) return null;
       const [next] = left.splice(at, 1);
       met.add(textIn(next.answer, 'en').toLowerCase());

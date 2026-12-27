@@ -103,10 +103,11 @@ export function withBoards(
   deadlineMs = D501_READ_DEADLINE_MS,
   today: () => string = () => releaseDay(new Date()),
 ): () => Promise<ReadonlyMap<string, ServedDay>> {
-  let hydrated: { from: ReadonlyMap<string, IndexedDay>; index: ReadonlyMap<string, ServedDay> } | null = null;
+  let hydrated: { from: ReadonlyMap<string, IndexedDay>; replaced: number; index: ReadonlyMap<string, ServedDay> } | null = null;
   return async () => {
     const index = await days();
-    if (hydrated?.from === index) return hydrated.index;
+    const replaced = tenableDirectories.replaced();
+    if (hydrated?.from === index && hydrated.replaced === replaced) return hydrated.index;
     const served = await Promise.all([...index].map(async ([id, day]) => {
       const [directory, coverage] = await Promise.all([
         withDeadline(loadDirectory('player', day.category.release), deadlineMs, 'directory').catch(() => null),
@@ -116,7 +117,7 @@ export function withBoards(
     }));
     const out = new Map<string, ServedDay>(served.filter((entry) => entry !== null));
     if (out.size === index.size) {
-      hydrated = { from: index, index: out };
+      hydrated = { from: index, replaced, index: out };
       return out;
     }
     const day = today();

@@ -22,6 +22,8 @@ export interface VersionCache<Index = ScopableIndex> {
   held(version: string): Index | undefined;
   /** One version, loaded once per process (a failed load is not remembered); concurrent callers share the load. */
   get(version: string): Promise<Index>;
+  /** Loads a version this process holds once more; the one it holds stays in use until then. */
+  loadAgain(version: string): Promise<void>;
   forget(): void;
 }
 
@@ -56,6 +58,12 @@ export function createVersionCache<Index = ScopableIndex>(load: (version: string
       });
       loading.set(version, started);
       return started;
+    },
+    async loadAgain(version) {
+      if (!held.has(version) && !loading.has(version)) return;
+      await loading.get(version);
+      const index = await load(version);
+      if (held.has(version)) held.set(version, index);
     },
     forget() {
       held.clear();

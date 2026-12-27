@@ -5,8 +5,8 @@ const man = (id: string, tm: number, name: string, clubs: string[]) => ({ id, tm
 const rows = vi.hoisted(() => ({ players: [] as unknown[], puzzle: null as unknown }));
 const record = vi.hoisted(() => vi.fn());
 vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ dailyChallengesRepo: { listAllPassChainPlayers: async () => rows.players, getQuestionPayload: async () => rows.puzzle } }));
-const map = vi.hoisted(() => ({ records: [] as string[][], fail: false }));
-vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async () => { if (map.fail) throw new Error('db down'); return map.records; } }));
+const map = vi.hoisted(() => ({ records: [] as string[][], late: null as null | (() => unknown) }));
+vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async (_what: string, loadAgain: () => unknown) => { map.late = loadAgain; return map.records; } }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
 const { installFootballerNames } = await import('../../src/modules/footballers/footballers.names.js');
 const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
@@ -51,7 +51,7 @@ describe('a footballer the pool holds twice', () => {
   const { players } = rows;
   // The universe is held for ten minutes: each case starts after that.
   let now = Date.now();
-  beforeEach(() => { vi.useFakeTimers({ now: (now += 11 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; map.fail = false; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['y'])]; });
+  beforeEach(() => { vi.useFakeTimers({ now: (now += 11 * 60_000), toFake: ['Date'] }); map.records = [['a', 'a2'], ['b', 'b2']]; rows.players = [...players, man('a2', 5, 'Aro Bentil', ['x', 'y']), man('b2', 6, 'Cid Dornan', ['x']), man('e', 7, 'Ivo Marn', ['y'])]; });
   afterEach(() => { vi.useRealTimers(); rows.players = players; });
 
   it('is never linked to himself, also before the shared names have loaded', async () => {
@@ -108,10 +108,30 @@ describe('a footballer the pool holds twice', () => {
     expect(await judge('Aro Bentil', 'c', ['a', 'c'])).toMatchObject({ status: 'linked', player: { id: 'a' } });
   });
 
-  it('nobody is judged while it cannot be read who is held twice, and the next answer reads it again', async () => {
-    map.fail = true;
-    await expect(judge('Eli Farr')).rejects.toThrow('db down');
-    map.fail = false;
-    expect((await judge('Eli Farr')).status).toBe('linked');
+  it('is read as two footballers while it cannot be read who is held twice, and as one from the answer after that', async () => {
+    const { records } = map;
+    map.records = [];
+    expect(await judge('Aro Bentil')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
+    map.records = records;
+    map.late!();
+    expect(await judge('Aro Bentil')).toMatchObject({ status: 'noLink', player: { id: 'a' } });
+    // A chain that holds both of his ids from before reads on.
+    expect((await judge('Eli Farr', 'a', ['a', 'a2'])).status).toBe('linked');
+  });
+
+  it('is one answer to a surname, also while the shared names load', async () => {
+    map.records = [['k1', 'k2']];
+    rows.players = [...players, man('k1', 8, 'Jun Kim', ['x']), man('k2', 9, 'Jin Kim', ['y'])];
+    installFootballerNames({ holders: () => [], pending: () => true } as unknown as Parameters<typeof installFootballerNames>[0]);
+    try {
+      expect(await judge('Kim')).toMatchObject({ status: 'linked', player: { name: expect.stringContaining('Kim') } });
+      // Two men of that name stay two.
+      map.records = [];
+      rows.players = [...players, man('k1', 8, 'Jun Kim', ['x']), man('k2', 9, 'Jin Kim', ['x'])];
+      vi.setSystemTime(now += 11 * 60_000);
+      expect((await judge('Kim')).status).not.toBe('linked');
+    } finally {
+      installFootballerNames(null);
+    }
   });
 });

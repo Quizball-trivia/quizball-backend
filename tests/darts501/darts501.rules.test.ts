@@ -193,6 +193,12 @@ describe('content', () => {
     expect(d501CategorySchema.safeParse({ ...category(), entries: [...filler, filler[0]] }).success).toBe(false);
     expect(d501CategorySchema.safeParse({ ...category(), entries: filler.map((f) => ({ ...f, value: 181 + f.value })) }).success).toBe(false);
   });
+  it('categoryProblems: a footballer may not stand in a category under two ids', () => {
+    const [one, two] = category().entries.map(({ eid }) => eid);
+    const twice = { ...directory, entity: (eid: string) => { const man = directory.entity(eid); return man && (eid === one || eid === two) ? { ...man, records: [one, two] } : man; } };
+    expect(categoryProblems(category(), twice, coverage)).toEqual([[one, two].sort().join(' and ') + ' are one footballer']);
+  });
+
   it('categoryProblems: every entry must be in the release and covered', () => {
     expect(categoryProblems(category(), directory, coverage)).toEqual([]);
     const bad = { ...category(), entries: [...category().entries, { eid: 'ghost', value: 3 }, { eid: UNCOVERED, value: 4 }] };

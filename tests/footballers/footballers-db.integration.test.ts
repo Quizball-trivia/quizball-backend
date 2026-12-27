@@ -7,14 +7,14 @@ import postgres from 'postgres';
  *   WORDGAMES_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_wordgames
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (run: (tx: unknown) => Promise<unknown>) => run(db.sql) }));
 
 const url = process.env.WORDGAMES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { footballersService } = await import('../../src/modules/footballers/footballers.service.js');
 const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
-const { joined } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { forgetSameMan, joined, sameManKnown } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { activeSpellings } = await import('../../src/modules/footballers/footballers.spellings.js');
 
 // Invented footballers only: the repository is public.
@@ -119,15 +119,20 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
     }
   });
 
-  it('a release is not loaded while who stands in it twice cannot be read', async () => {
+  it('a release is loaded also while who stands in it twice cannot be read', async () => {
     await seed(RELEASE, MATCHER_VERSION, 1, ['Tarin Orlen']);
     await db.sql`ALTER TABLE footballer_same_man RENAME TO footballer_same_man_away`;
     try {
-      await expect(footballersService.universe(RELEASE)).rejects.toMatchObject({ code: '42P01' });
+      forgetSameMan();
+      expect((await footballersService.universe(RELEASE)).size).toBe(1);
+      expect(sameManKnown()).toBe(false);
     } finally {
       await db.sql`ALTER TABLE footballer_same_man_away RENAME TO footballer_same_man`;
+      forgetSameMan();
     }
+    footballersService.forget();
     expect((await footballersService.universe(RELEASE)).size).toBe(1);
+    expect(sameManKnown()).toBe(true);
   });
 
   it('no client role can read the tables', async () => {

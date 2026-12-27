@@ -51,23 +51,30 @@ export function levenshtein(a: string, b: string): number {
  */
 function fitting<Row extends PassChainNamed>(found: readonly Row[], step: PassChainStep<Row>, namesakes = true): Row | null {
   const unique = [...new Map(found.map((row) => [row.id, row])).values()];
-  if (unique.length <= 1) return unique[0] ?? null;
-  if (!step.links) return null;
-  const linking = unique.filter(step.links);
-  if (linking.length <= 1) return linking[0] ?? null;
-  if (!namesakes) {
-    const reaching = step.reaches ? linking.filter(step.reaches) : [];
-    return reaching.length === 1 ? reaching[0] : null;
-  }
+  const linking = step.links && unique.length > 1 ? unique.filter(step.links) : [];
+  if (linking.length === 0) return onlyMan(unique, step);
+  const one = onlyMan(linking, step);
+  if (one || !namesakes) return one ?? (step.reaches ? onlyMan(linking.filter(step.reaches), step) : null);
   const { used, reaches } = step;
   const unused = used ? linking.filter((row) => !used(row)) : linking;
   const open = unused.length > 0 ? unused : linking;
   const reaching = reaches ? open.filter(reaches) : [];
+  return heaviest(reaching.length > 0 ? reaching : open, step);
+}
+
+function heaviest<Row extends PassChainNamed>(rows: readonly Row[], step: PassChainStep<Row>): Row {
   const weight = step.weight ?? (() => 0);
-  return (reaching.length > 0 ? reaching : open).reduce((best, row) => {
+  return rows.reduce((best, row) => {
     const more = weight(row) - weight(best);
     return more > 0 || (more === 0 && row.id < best.id) ? row : best;
   });
+}
+
+/** The footballer these rows are, when they are one man (he may be held under several ids); null for nobody or several. */
+function onlyMan<Row extends PassChainNamed>(rows: readonly Row[], step: PassChainStep<Row>): Row | null {
+  if (rows.length === 0) return null;
+  const his = new Set([rows[0].id, ...step.records?.(rows[0].id) ?? []]);
+  return rows.every((row) => his.has(row.id)) ? heaviest(rows, step) : null;
 }
 
 /** Shorter texts are never read, so a shorter alias key can never be answered. */
@@ -173,5 +180,6 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   }
   // Two different names equally near is a guess, whatever the step: only a unique nearest counts.
   if (!best) return { row: null, why: null };
-  return new Set(best.rows.map((row) => row.id)).size === 1 ? { row: best.rows[0], why: null } : { row: null, why: 'which_one' };
+  const only = onlyMan(best.rows, step);
+  return { row: only, why: only ? null : 'which_one' };
 }

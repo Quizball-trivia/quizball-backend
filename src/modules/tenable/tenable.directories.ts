@@ -88,6 +88,85 @@ const aliasPins = new Map<string, Promise<string[]>>();
  */
 const boundedLookup = <T>(read: (db: typeof sql) => Promise<T>): Promise<T> => withStatementTimeout((tx) => read(tx as unknown as typeof sql));
 
+async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
+  const key = `${kind}:${releaseId}`;
+  const started = Date.now();
+  const own = await rows(kind, releaseId);
+  if (own.length === 0) throw new Error(`tenable_release_empty:${key}`);
+  let pins = aliasPins.get(key);
+  if (!pins) {
+    const asked = aliasPinsOf(sql, kind, releaseId);
+    aliasPins.set(key, (pins = asked));
+    asked.catch(() => { if (aliasPins.get(key) === asked) aliasPins.delete(key); });
+  }
+  // A footballer the release holds twice goes by the names of both records, in every script.
+  const twice = kind === 'player' ? await recordsOfOneMan(key, () => loadAgain(kind, releaseId)) : [];
+  const shared = (held: TenableEntity[]) => withSharedNames(held, twice, (row) => row.eid, (row) => [row.name, row.known]);
+  const entities = shared(await withAliases(sql, kind, own, await pins));
+  // Managers were footballers: another footballer's own name is not a misspelt manager.
+  const typoVeto = kind === 'manager' ? () => footballerTypoVeto(currentFootballerNames()) : undefined;
+  const fetched = Date.now();
+  // Elapsed times include yields to gameplay and, for players, the Darts tail index.
+  const buildTimes: Record<string, number> = {};
+  async function timed<T>(label: string, build: () => Promise<T>): Promise<T> {
+    const start = performance.now();
+    try { return await build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
+  }
+  const latin = await timed('latin', () => loadDirectoryIndex(kind, releaseId, entities, 'latin', typoVeto));
+  // The lookup itself is kept (two loads in flight share one answer); a failed one is not.
+  let lookup = russianPins.get(key);
+  if (!lookup) {
+    const asked = boundedLookup((db) => russianPinOf(db, kind, releaseId));
+    russianPins.set(key, (lookup = asked));
+    asked.catch(() => { if (russianPins.get(key) === asked) russianPins.delete(key); });
+  }
+  const pin = await lookup;
+  const russian = pin ? await russianRows(sql, kind, releaseId, entities, pin) : null;
+  const cyrillic = russian ? await timed('cyrillic', () => loadDirectoryIndex(kind, releaseId, shared(russian), 'cyrillic', typoVeto)) : null;
+  const base = cyrillic ? withRussian(latin, cyrillic) : latin;
+  let greekLookup = greekPins.get(key);
+  if (!greekLookup) {
+    const asked = boundedLookup((db) => greekPinOf(db, kind, releaseId));
+    greekPins.set(key, (greekLookup = asked));
+    asked.catch(() => { if (greekPins.get(key) === asked) greekPins.delete(key); });
+  }
+  const greekPin = await greekLookup;
+  const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
+  const greekDirectory = greek ? await timed('greek', () => loadDirectoryIndex(kind, releaseId, shared(greek), 'greek', typoVeto)) : null;
+  const withGr = greekDirectory ? withGreek(base, greekDirectory) : base;
+  let arabicLookup = arabicPins.get(key);
+  if (!arabicLookup) {
+    const asked = boundedLookup((db) => arabicPinOf(db, kind, releaseId));
+    arabicPins.set(key, (arabicLookup = asked));
+    asked.catch(() => { if (arabicPins.get(key) === asked) arabicPins.delete(key); });
+  }
+  const arabicPin = await arabicLookup;
+  const arabic = arabicPin ? await arabicRows(sql, kind, releaseId, entities, arabicPin) : null;
+  const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, shared(arabic), 'arabic', typoVeto)) : null;
+  let directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
+  if (kind === 'player' && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on') {
+    const names = await boundedLookup(careerSpellings).catch(() => []);
+    directory = withCareerNames(directory, names);
+  }
+  if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)));
+  const done = Date.now();
+  logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
+  return directory;
+}
+
+let timesLoadedAgain = 0;
+/** The directory held stays in use until the new one is there. Never beside a load still running: a release is large. */
+async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
+  const key = `${kind}:${releaseId}`;
+  await held.get(key);
+  if (!held.has(key)) return;
+  const directory = await loads.run(key, LOAD_DEADLINE_MS, () => load(kind, releaseId));
+  if (!held.has(key)) return;
+  held.set(key, Promise.resolve(directory));
+  ready.set(key, directory);
+  timesLoadedAgain += 1;
+}
+
 export const tenableDirectories = {
   /**
    * The directory of exactly this (kind, release), loaded once per process; never "the newest". A failed load (or one
@@ -105,70 +184,7 @@ export const tenableDirectories = {
     const failure = failed.get(key);
     if (failure && failure.until > Date.now()) return Promise.reject(failure.error);
     failed.delete(key);
-    const loading = loads.run(key, LOAD_DEADLINE_MS, async () => {
-      const started = Date.now();
-      const own = await rows(kind, releaseId);
-      if (own.length === 0) throw new Error(`tenable_release_empty:${key}`);
-      let pins = aliasPins.get(key);
-      if (!pins) {
-        const asked = aliasPinsOf(sql, kind, releaseId);
-        aliasPins.set(key, (pins = asked));
-        asked.catch(() => { if (aliasPins.get(key) === asked) aliasPins.delete(key); });
-      }
-      // A footballer the release holds twice goes by the names of both records, in every script.
-      const twice = kind === 'player' ? await recordsOfOneMan() : [];
-      const shared = (held: TenableEntity[]) => withSharedNames(held, twice, (row) => row.eid, (row) => [row.name, row.known]);
-      const entities = shared(await withAliases(sql, kind, own, await pins));
-      // Managers were footballers: another footballer's own name is not a misspelt manager.
-      const typoVeto = kind === 'manager' ? () => footballerTypoVeto(currentFootballerNames()) : undefined;
-      const fetched = Date.now();
-      // Elapsed times include yields to gameplay and, for players, the Darts tail index.
-      const buildTimes: Record<string, number> = {};
-      async function timed<T>(label: string, build: () => Promise<T>): Promise<T> {
-        const start = performance.now();
-        try { return await build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
-      }
-      const latin = await timed('latin', () => loadDirectoryIndex(kind, releaseId, entities, 'latin', typoVeto));
-      // The lookup itself is kept (two loads in flight share one answer); a failed one is not.
-      let lookup = russianPins.get(key);
-      if (!lookup) {
-        const asked = boundedLookup((db) => russianPinOf(db, kind, releaseId));
-        russianPins.set(key, (lookup = asked));
-        asked.catch(() => { if (russianPins.get(key) === asked) russianPins.delete(key); });
-      }
-      const pin = await lookup;
-      const russian = pin ? await russianRows(sql, kind, releaseId, entities, pin) : null;
-      const cyrillic = russian ? await timed('cyrillic', () => loadDirectoryIndex(kind, releaseId, shared(russian), 'cyrillic', typoVeto)) : null;
-      const base = cyrillic ? withRussian(latin, cyrillic) : latin;
-      let greekLookup = greekPins.get(key);
-      if (!greekLookup) {
-        const asked = boundedLookup((db) => greekPinOf(db, kind, releaseId));
-        greekPins.set(key, (greekLookup = asked));
-        asked.catch(() => { if (greekPins.get(key) === asked) greekPins.delete(key); });
-      }
-      const greekPin = await greekLookup;
-      const greek = greekPin ? await greekRows(sql, kind, releaseId, entities, greekPin) : null;
-      const greekDirectory = greek ? await timed('greek', () => loadDirectoryIndex(kind, releaseId, shared(greek), 'greek', typoVeto)) : null;
-      const withGr = greekDirectory ? withGreek(base, greekDirectory) : base;
-      let arabicLookup = arabicPins.get(key);
-      if (!arabicLookup) {
-        const asked = boundedLookup((db) => arabicPinOf(db, kind, releaseId));
-        arabicPins.set(key, (arabicLookup = asked));
-        asked.catch(() => { if (arabicPins.get(key) === asked) arabicPins.delete(key); });
-      }
-      const arabicPin = await arabicLookup;
-      const arabic = arabicPin ? await arabicRows(sql, kind, releaseId, entities, arabicPin) : null;
-      const arabicDirectory = arabic ? await timed('arabic', () => loadDirectoryIndex(kind, releaseId, shared(arabic), 'arabic', typoVeto)) : null;
-      let directory = arabicDirectory ? withArabic(withGr, arabicDirectory) : withGr;
-      if (kind === 'player' && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on') {
-        const names = await boundedLookup(careerSpellings).catch(() => []);
-        directory = withCareerNames(directory, names);
-      }
-      if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)));
-      const done = Date.now();
-      logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
-      return directory;
-    });
+    const loading = loads.run(key, LOAD_DEADLINE_MS, () => load(kind, releaseId));
     held.set(key, loading);
     loading.then((directory) => { if (held.get(key) === loading) ready.set(key, directory); }, () => undefined);
     loading.catch((error: unknown) => {
@@ -197,6 +213,9 @@ export const tenableDirectories = {
   ready(kind: EntityKind, releaseId: string): Directory | undefined {
     return ready.get(`${kind}:${releaseId}`);
   },
+
+  /** Grows when a directory in use was replaced: whoever keeps directories asks for them again. */
+  replaced: (): number => timesLoadedAgain,
 
   /** True when this (kind, release) is loaded in this process already. */
   loaded(kind: EntityKind, releaseId: string): boolean {

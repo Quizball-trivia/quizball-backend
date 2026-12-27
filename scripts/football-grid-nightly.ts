@@ -311,6 +311,14 @@ export async function clearLeftovers(sql: postgres.Sql, olderThanHours = 6): Pro
   }
 }
 
+/** Whether identity.jsonl names a second record the answers in use still hold as a footballer of his own. */
+export async function foldsAway(sql: postgres.Sql, versionId: string, dir: string): Promise<boolean> {
+  const seconds = readJsonl<{ stub_player_id: string }>(join(dir, 'identity.jsonl')).map((link) => link.stub_player_id);
+  if (seconds.length === 0) return false;
+  const [held] = await sql`SELECT 1 FROM football_grid_judge_players WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${seconds}::uuid[]) LIMIT 1`;
+  return held !== undefined;
+}
+
 async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> {
   const night = args.night!;
   // First, whatever this night's files hold: a bad file must not keep an earlier leftover alive.
@@ -345,8 +353,9 @@ async function apply(sql: postgres.Sql, dir: string, args: Args): Promise<void> 
     return;
   }
   // Nothing is ever deleted from a version, so a gap the active one has would stop the new one too: said before building
-  // it, unless the night brings names, which may be what fills the gap (then the new version is checked instead).
-  if (!existsSync(join(dir, 'names.jsonl'))) {
+  // it, unless the night brings names or folds a second record away, which may be what fills the gap (then the new
+  // version is checked instead).
+  if (!existsSync(join(dir, 'names.jsonl')) && !(await foldsAway(sql, active.id, dir))) {
     const gaps = stopReason(counts, null, await languageProblems(sql, active.label));
     if (gaps) {
       await save({ status: 'stopped', note: gaps, ...measured(now), version_label: active.label });

@@ -21,9 +21,17 @@ async function load(releaseId: string): Promise<Universe> {
   if (release.matcher_version !== MATCHER_VERSION) throw new FootballersError('wordgame_release_matcher');
   const players = await footballersRepo.players(releaseId);
   if (players.length !== release.players) throw new FootballersError('wordgame_release_incomplete');
-  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan()), 'latin');
+  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan(`release ${releaseId}`, () => loadAgain(releaseId))), 'latin');
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
+}
+
+/** The release held stays in use until the new one is there. Never beside a load still running: a release is large. */
+async function loadAgain(releaseId: string): Promise<void> {
+  await held.get(releaseId);
+  if (!held.has(releaseId)) return;
+  const universe = await load(releaseId);
+  if (held.has(releaseId)) held.set(releaseId, Promise.resolve(universe));
 }
 
 export const footballersService = {

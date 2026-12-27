@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { badTeammates, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason, withNote } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, foldsAway, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason, withNote } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -140,5 +140,16 @@ describe('a large batch of answers', () => {
     expect(append(target, names)).toBe(target);
     expect(target).toHaveLength(500_001);
     expect(target[500_000]).toEqual({ player_id: 'p499999', alias: 'Ivo Quill 499999' });
+  });
+
+  it('says whether a night folds a second record away, which may be what fills a missing name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'night-'));
+    const asked: unknown[][] = [];
+    const answers = (rows: unknown[]) => (async (_text: TemplateStringsArray, ...values: unknown[]) => { asked.push(values); return rows; }) as never;
+    expect(await foldsAway(answers([{ held: 1 }]), 'v', dir)).toBe(false);
+    writeFileSync(join(dir, 'identity.jsonl'), '{"stub_player_id":"s1","identified_player_id":"r1"}\n');
+    expect(await foldsAway(answers([{ held: 1 }]), 'v', dir)).toBe(true);
+    expect(await foldsAway(answers([]), 'v', dir)).toBe(false);
+    expect(asked).toEqual([['v', ['s1']], ['v', ['s1']]]);
   });
 });

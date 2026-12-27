@@ -33,7 +33,7 @@ router.get('/videos/:id/face/:person', validate({ params: faceSchema }), async (
   const p = req.validated.params as z.infer<typeof faceSchema>;
   res.json(await shortsService.face(p.id, p.person));
 });
-for (const what of ['comment', 'take-back', 'decide', 'posted'] as const) {
+for (const what of ['comment', 'take-back', 'decide', 'post', 'unpost', 'posted'] as const) {
   router.post(`/:id/${what}`, validate({ params: idSchema, body: shortsAskBodies[what] }), ask((p) => [p.id, what]));
 }
 router.get('/:id/file/:version', validate({ params: fileSchema, query: downloadSchema }), async (req, res) => {

@@ -163,6 +163,8 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
         const said = readDart(board, new Set(), D501.start, typed, null);
         if (!said.free) return plain(said.value !== null, nameOf(said.eid), said.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${said.value}.`);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
+        const alone = readDart({ ...board, solo: true }, new Set(), D501.start, typed, null);
+        if (!alone.free) return plain(false, nameOf(alone.eid), `Only the daily game reads this as him (worth ${alone.value}). A room does not know it; no dart is lost.`);
         return said.verdict === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'Several footballers have this name. The game asks for the full name.' } : plain(false, null, 'The game does not know this name. No dart is lost.');
       },
     };
@@ -467,6 +469,7 @@ const passChain: TrialGame = {
       ask: `Name well-known footballers who played for a club ${from.name} also played for (not necessarily at the same time), or under a coach he also had.`,
       async judge(typed) {
         const said = await passChainTrial.judge(id, typed);
+        if (said.why === 'which_one') return { verdict: 'unclear', means: null, note: 'The game asks which of several footballers is meant.' };
         return plain(said.status === 'linked', said.name, said.status === 'noLink' ? 'The game knows him, but finds no shared club or coach.' : said.status === 'unknown' ? 'The game does not know this name.' : `Through ${said.via}.`);
       },
     };

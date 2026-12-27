@@ -6,6 +6,8 @@ export interface TeamNames {
   holds(text: string): boolean;
   /** The teams called just that, or else with that name but for "FC" and the like, or else with such an alias. */
   of(text: string): readonly string[];
+  /** Every team that goes by it, whether as its name or as an alias. */
+  all(text: string): readonly string[];
   /** Only those with that own name. */
   named(text: string): readonly string[];
   /** Whoever says it means another team than `own`: it is that one's whole name, or what a better known one goes by. */
@@ -57,6 +59,12 @@ let current: readonly TeamNames[] = [];
 
 /** The clubs and the national teams loaded in this process; none before the first load. */
 export const currentTeamNames = (): readonly TeamNames[] => current;
+
+/** The text is a country, or a registered name or alias of a club or national team, however little known. Null while the clubs are not loaded: nobody can tell. */
+export function isTeamName(text: string): boolean | null {
+  if (countryKeys().has(compact(normalizeAnswer(text)))) return true;
+  return installed.has('club') ? current.some((teams) => teams.all(text).length > 0) : null;
+}
 
 export function installTeamNames(kind: string, names: TeamNames | null): void {
   if (names) installed.set(kind, names);

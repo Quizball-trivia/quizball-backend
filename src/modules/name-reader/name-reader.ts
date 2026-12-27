@@ -1,7 +1,7 @@
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
-import { aliasKey, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
+import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -58,7 +58,8 @@ export type Reading =
   | { kind: 'first_name' }
   /** Not a listed name as typed, and a slip cannot be judged until every footballer's name is loaded. */
   | { kind: 'loading' }
-  | { kind: 'unknown' };
+  /** `otherTeam`: the text is a team's own name, just not one of this list. */
+  | { kind: 'unknown'; otherTeam?: true };
 
 interface Form { key: string; words: string; letters: number; who: number[]; /** The letters it may start with, as heard in another script. */ sounds?: Map<Ear, Set<string>> }
 type Forms = Map<string, Form>;
@@ -430,6 +431,24 @@ function knownByFirstName(names: FootballerNames | null, word: string, entry: Na
 }
 
 /**
+ * The one answer of a question that is called by this word: it is on file as a name of his, or in the spelling list, and
+ * nobody else, in the question or better known outside it, is called so. Two in the question are nobody, whoever is better known.
+ */
+function onlyOneCalled(list: NameList, names: FootballerNames | null, word: string, called: readonly number[]): number | null {
+  if (!names?.firstNamed || !names.player || list.entries.length < 2) return null;
+  const onFile = [...names.holders(word), ...(names.spelled?.(word) ?? [])];
+  const everybody = [...onFile, ...names.firstNamed(word), ...(names.surnamed?.(word) ?? [])];
+  const people = list.entries.map((entry) => identity(names, word, entry));
+  // A listed man may be written without the word ("Zand" for Thorvik Zand) and is called so all the same.
+  const so = people.flatMap((meant, i) => (called.includes(i) || everybody.some((pid) => meant.has(pid)) ? [i] : []));
+  if (so.length !== 1) return null;
+  const meant = people[so[0]];
+  const fame = fameOf(names, meant);
+  const others = everybody.filter((pid) => !meant.has(pid));
+  return onFile.some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && fameOf(names, others) <= fame ? so[0] : null;
+}
+
+/**
  * The first of a listed person's two surnames ("Tomas Varnik" of "Tomas Varnik Orlen"): really a surname, nobody's first
  * name, not all of another footballer's name, and not what everybody calls somebody else.
  */
@@ -582,6 +601,7 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
 export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
+  if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown', otherTeam: true };
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
     const again = readAsTyped(list, text, names, turned);
@@ -621,6 +641,16 @@ function teamsOf(list: NameList, asked: readonly TeamNames[]): NonNullable<NameL
   // A national team among clubs, or a club among them, is not what a word of its name makes anybody think of.
   const stranger = (entry: NameEntry): boolean => asked.some((names) => names !== kind && held(entry, names) > held(entry, kind!));
   return (list.teams = { asked, kind, parts: kind ? list.entries.map((entry) => (stranger(entry) ? [] : partsOf(entry))) : [] });
+}
+
+/** The text is the name or alias of other teams only, listed or not, so no slip of this one: two real clubs can be a letter apart. */
+function otherTeam(list: NameList, at: number, given: string): boolean {
+  const { kind } = teamsOf(list, currentTeamNames());
+  const called = kind?.all(given) ?? [];
+  const entry = list.entries[at]!;
+  const own = new Set(called.length === 0 ? [] : entry.teams ?? [...entry.names, ...(entry.aliases ?? [])].flatMap((name) => kind!.of(name)));
+  // An entry the directory does not know may be that very team under another spelling.
+  return own.size > 0 && !called.some((eid) => own.has(eid));
 }
 
 /**
@@ -777,6 +807,8 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const called = index.first.get(typed);
     const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i])) ?? [];
     if (known.length === 1) return { kind: 'one', index: known[0], how: 'first_name' };
+    const only = called && known.length === 0 ? onlyOneCalled(list, names, typed, called) : null;
+    if (only !== null) return { kind: 'one', index: only, how: 'first_name' };
     // Another spelling of a one-word name, though it opens a longer one ("Marvinyo Gaspo" of "Marvinho").
     const alone = called?.filter((i) => list.entries[i].names.some((name) => !name.trim().includes(' ') && slipsFrom(key, normalizeAnswer(name))) && !anotherMan(names, text, list.entries[i], people, true)) ?? [];
     if (alone.length > 0 && !pending) return pick(alone, 'typo');

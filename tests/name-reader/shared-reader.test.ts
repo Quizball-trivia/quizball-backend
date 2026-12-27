@@ -123,6 +123,41 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     expect(right('Zandro', 'zandro')).toBe(false);
   });
 
+  const among = (text: string, pids: string[], names = NAMES): string | null => {
+    const read = readName(nameList(pids.map((pid) => ({ names: answer(pid) })), { people: true }), text, names);
+    return read.kind === 'one' ? pids[read.index] : null;
+  };
+  const alsoThorvik = (pid: string) => footballerNamesOf(UNIVERSE, GREEK, { spellings: spellingsOf('sp-6', [{ pid, spellings: ['thorvik'] }]) });
+
+  it('two answers of a question called by the same word are nobody, whoever is better known', () => {
+    expect(among('Thorvik', ['pelim', 'zand'])).toBeNull();
+    const both = footballerNamesOf(buildUniverse('both', MEN.map((p) => (p.pid === 'zand' ? { ...p, aliases: ['Thorvik'] } : p))));
+    expect(among('Thorvik', ['pelim', 'zand'], both)).toBeNull();
+    expect(among('Thorvik', ['pelim', 'lesser'], alsoThorvik('lesser'))).toBeNull();
+    // Written in the question without the word, he is still called so.
+    const read = (other: { names: string[]; pid: string }) => readName(nameList([{ names: ['Thorvik Pelim'], pid: 'pelim' }, other], { people: true }), 'Thorvik', NAMES).kind;
+    expect(read({ names: ['Zand'], pid: 'zand' })).not.toBe('one');
+    expect(read({ names: ['Moss'], pid: 'moss' })).toBe('one');
+  });
+
+  it('a better-known man who has the word only from the spelling list stands in the way too', () => {
+    expect(among('Thorvik', ['pelim', 'dule'], alsoThorvik('moss'))).toBeNull();
+    expect(among('Thorvik', ['pelim', 'dule'], alsoThorvik('lesser'))).toBe('pelim');
+  });
+
+  it('a word he is known by counts among the answers of a question, when only one of them is called so and nobody better known is', () => {
+    expect(among('Thorvik', ['pelim', 'moss'])).toBe('pelim');
+    // Not on file as a name of his, or two in the question are called so, or a better-known man is.
+    expect(among('Thorvik', ['zand', 'moss'])).toBeNull();
+    expect(among('Thorvik', ['pelim', 'zand'])).toBeNull();
+
+    expect(among('Zandro', ['zandro', 'moss'])).toBeNull();
+    // The spelling list may give the word too, and only in a question.
+    const said = footballerNamesOf(UNIVERSE, GREEK, { spellings: spellingsOf('sp-5', [{ pid: 'dorin', spellings: ['dorin'] }]) });
+    expect(among('Dorin', ['dorin', 'moss'], PLAIN)).toBeNull();
+    expect(among('Dorin', ['dorin', 'moss'], said)).toBe('dorin');
+  });
+
   it('his own name with other spaces in it than somebody else’s', () => {
     expect(right('Amari Lon', 'lon')).toBe(true);
   });

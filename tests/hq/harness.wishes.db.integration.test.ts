@@ -188,8 +188,8 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
       return w.id;
     };
     const [held, out] = [await wish(1, { reserved: 'run' }), await wish(2, {})];
-    expect(await askedFor(held)).toMatchObject({ status: 'writing', made: 1, ready: 0, days: [] });
-    expect(await askedFor(out)).toMatchObject({ status: 'done', ready: 1, days: [day(2)] });
+    expect(await askedFor(held)).toMatchObject({ status: 'writing', made: 1, ready: 0, held: 1, days: [] });
+    expect(await askedFor(out)).toMatchObject({ status: 'done', ready: 1, held: 0, days: [day(2)] });
     expect(await contentWishes.cancel(held, 'ann')).toMatchObject({ status: 'cancelled' });
     await expect(contentWishes.cancel(out, 'ann')).rejects.toThrow('already finished');
   });

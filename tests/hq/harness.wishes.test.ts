@@ -5,7 +5,7 @@ import { inventedPlaces, listsOf, text, universe } from './daily-makers.fixtures
 vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
 const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
 const { bestDay, codeOf, earlierDays, giveDays, PLACES } = await import('../../src/modules/harness/harness.wishes.days.js');
-const { offerFor, wishStatus } = await import('../../src/modules/harness/harness.wishes.js');
+const { offerFor, stillTakes, wishStatus } = await import('../../src/modules/harness/harness.wishes.js');
 const { wantOf } = await import('../../src/modules/harness/harness.days.js');
 const { forPlace, swapClash } = await import('../../src/modules/harness/harness.days.top10.js');
 const { pairClubs, pairOptions, pickPairs, swapClash: swapPairs } = await import('../../src/modules/harness/harness.days.pairs.js');
@@ -83,6 +83,12 @@ describe('Days the team asked for', () => {
 describe('What can be asked for', () => {
   const left = new Map([['tenable', new Map([['tr', 3], ['ar', 0]])], ['grid-daily', new Map([['ar', 23]])]]);
   const offer = (game: string, stored = true) => offerFor(game, left, () => stored);
+
+  it('counts a board held for a wish as taken once, not twice', () => {
+    expect(stillTakes({ wanted: 5, ready: 1, held: 2, status: 'writing' })).toBe(2);
+    expect(stillTakes({ wanted: 2, ready: 0, held: 2, status: 'writing' })).toBe(0);
+    expect(stillTakes({ wanted: 5, ready: 3, held: 0, status: 'done' })).toBe(0);
+  });
 
   it('offers questions, footballers or days, whichever the game has', () => {
     expect(offer('zone-match')).toMatchObject({ kind: 'questions', order: 'kick-off', words: true, markets: null });

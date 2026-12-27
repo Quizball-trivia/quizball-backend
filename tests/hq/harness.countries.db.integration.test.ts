@@ -8,11 +8,11 @@ const db = await vi.hoisted(async () => {
   const { default: connect } = await import('postgres');
   return { sql: connect(process.env.AGENT_WORK_TEST_DATABASE_URL ?? 'postgresql://localhost:1/unused', { max: 3 }) };
 });
-const { member, catalog, down } = vi.hoisted(() => ({ member: vi.fn(), down: { catalog: false, local: false, reads: 0 }, catalog: { value: { categories: [] as Array<{ id: string; name: Record<string, string>; questions: number }>, merged: null } } }));
+const { member, catalog, down } = vi.hoisted(() => ({ member: vi.fn(), down: { catalog: false, local: false, reads: 0, since: null as number | null }, catalog: { value: { categories: [] as Array<{ id: string; name: Record<string, string>; questions: number }>, merged: null } } }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: async (fn: (tx: unknown) => Promise<unknown>) => { down.reads += 1; if (down.local) throw new Error('connection lost'); return db.sql.begin(fn as never); } }));
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', async (original) => ({
-  ...(await original<object>()), zoneCategoryCatalog: { get: async () => { if (down.catalog) throw new Error('connection lost'); return catalog.value; } },
+  ...(await original<object>()), zoneCategoryCatalog: { get: async () => { if (down.catalog) throw new Error('connection lost'); return catalog.value; }, oldSince: () => down.since },
 }));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
@@ -115,6 +115,9 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     // Every quiz game by its own count: Free Kicks deals these.
     expect(view.local!.quiz['free-kicks']).toEqual([{ id: NEXT, name: 'Krill Clubs', questions: 15 }, { id: LEAGUE, name: 'Moon League', questions: 12 }]);
     expect(view.local).toMatchObject({ old: false, at: expect.any(String), countries: 1, teams: 0 });
+    // Kick Off's list is an old one: so is what is said here.
+    down.since = Date.parse('2026-01-01T00:00:00Z');
+    try { expect((await countries.view('moon', 28)).local).toMatchObject({ old: true, at: '2026-01-01T00:00:00.000Z' }); } finally { down.since = null; }
     expect((await countries.view('other', 28)).local).toBeNull();
     await expect(countries.view('venus', 28)).rejects.toMatchObject({ statusCode: 404 });
     await expect(countries.game('moon', 'chess', 28)).rejects.toMatchObject({ statusCode: 404 });

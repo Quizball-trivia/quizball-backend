@@ -90,13 +90,15 @@ async function left(): Promise<Map<string, Map<string, number>>> {
     ['grid-daily', count((p) => boards.get(p.boards ?? '') ?? 0)],
   ]);
 }
+/** Pure: how many more an open wish will still take from what is left. Those in the game and those held for it are taken already. */
+export const stillTakes = (w: Pick<Asked, 'wanted' | 'ready' | 'held' | 'status'>): number => (w.status === 'done' ? 0 : Math.max(0, w.wanted - w.ready - w.held));
 /** Without what open wishes have been promised already: another server may have taken those. */
 async function leftNow(): Promise<Map<string, Map<string, number>>> {
   const [all, wishes] = await Promise.all([leftCache.get('left', left), wishRows().then(async (rows) => wishesAsked(rows.filter((r) => r.state === 'open' && r.game !== 'pistas')))]);
   const out = new Map([...all].map(([game, by]) => [game, new Map(by)]));
   for (const w of wishes) {
     const by = out.get(w.game);
-    if (by && w.market && w.status !== 'done') by.set(w.market, Math.max(0, (by.get(w.market) ?? 0) - (w.wanted - w.ready)));
+    if (by && w.market) by.set(w.market, Math.max(0, (by.get(w.market) ?? 0) - stillTakes(w)));
   }
   return out;
 }
@@ -118,6 +120,8 @@ export function offerFor(game: string, leftOf: ReadonlyMap<string, ReadonlyMap<s
 export interface Asked {
   id: string; kind: WishKind; game: string; market: string | null; about: string; category: string | null; unit: [string, string];
   wanted: number; made: number; ready: number; out: number; days: string[];
+  /** Days a board is held for that is not in the game yet. */
+  held: number;
   /** How many of its days are like any other: too little about the country was left. */
   plain: number;
   status: CountryOrder['status']; by: string | null; at: string;
@@ -158,13 +162,13 @@ async function plansOf(rows: readonly WishRow[]): Promise<Array<{ wish: string; 
 async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
   if (rows.length === 0) return [];
   const given = await sql<Array<{ wish: string; game: string; day: string; plain: boolean }>>`SELECT wish_id AS wish, game, day::text AS day, plain FROM harness.day_wish_days WHERE wish_id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY day`;
-  const stored = new Set<string>();
+  const stored = new Set<string>(), held = new Set<string>();
   for (const game of new Set(given.map((g) => g.game))) {
     const def = DRAWN_GAMES[game as DrawnGame];
     if (!def) continue;
     // A board that is only held for a day is not in the game yet.
-    const inGame = game === 'grid-daily' ? ` AND NOT jsonb_exists(board, 'reserved')` : '';
-    for (const r of await sql.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day = ANY($1::date[])${inGame}`, [given.filter((g) => g.game === game).map((g) => g.day)])) stored.add(`${game}|${r.day}`);
+    const only = game === 'grid-daily' ? `jsonb_exists(board, 'reserved')` : 'false';
+    for (const r of await sql.unsafe<Array<{ day: string; held: boolean }>>(`SELECT day::text AS day, ${only} AS held FROM public.${def.table} WHERE day = ANY($1::date[])`, [given.filter((g) => g.game === game).map((g) => g.day)])) (r.held ? held : stored).add(`${game}|${r.day}`);
   }
   const people = await plansOf(rows.filter((r) => r.game === 'pistas'));
   return rows.map((w) => {
@@ -177,13 +181,13 @@ async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
     const over = p !== undefined && p.plans >= WISH_PLANS && !p.planning && ready + out >= made;
     return {
       id: w.id, kind: w.game === 'pistas' ? 'people' : 'days', game: w.game, market: w.market, about: w.about, category: null, unit: w.game === 'pistas' ? PEOPLE.unit : ['day', 'days'],
-      wanted: w.amount, made, ready, out, days, plain: mine.filter((g) => g.plain).length, status: wishStatus(w, made, ready, over), by: w.by, at: new Date(w.at).toISOString(),
+      wanted: w.amount, made, ready, out, days, held: mine.filter((g) => held.has(`${g.game}|${g.day}`)).length, plain: mine.filter((g) => g.plain).length, status: wishStatus(w, made, ready, over), by: w.by, at: new Date(w.at).toISOString(),
     };
   });
 }
 const orderAsked = (o: CountryOrder & { market: string | null }): Asked => ({
   id: o.id, kind: 'questions', game: o.game === 'kick-off' ? 'zone-match' : o.game, market: o.market, about: o.about, category: o.category, unit: ['question', 'questions'],
-  wanted: o.wanted, made: o.made, ready: o.live, out: o.out, days: [], plain: 0, status: o.status, by: o.by, at: o.at,
+  wanted: o.wanted, made: o.made, ready: o.live, out: o.out, days: [], held: 0, plain: 0, status: o.status, by: o.by, at: o.at,
 });
 
 /** What the `days.*` settings say: whether HQ stores a game's days, and how many it keeps ready. */

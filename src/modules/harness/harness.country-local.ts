@@ -156,7 +156,8 @@ export const countryLocal = {
     ]);
     const quiz = Object.fromEntries(QUIZ_LINES.map((g, i) => [g, lines[i]?.value ?? null])) as LocalParts['quiz'];
     // As old as its oldest part that could not be read again.
-    const stale = [...(old ? [at] : []), ...lines.flatMap((l) => (l?.old ? [l.at] : []))];
+    const kickOffOld = kickOff ? zoneCategoryCatalog.oldSince() : null;
+    const stale = [...(old ? [at] : []), ...(kickOffOld === null ? [] : [kickOffOld]), ...lines.flatMap((l) => (l?.old ? [l.at] : []))];
     return { at: new Date(stale.length ? Math.min(...stale) : at).toISOString(), old: stale.length > 0, ...localOf(market, value, { kickOff, takes, quiz }, today) };
   },
   clearCache(): void { rowsCache.clear(); for (const c of Object.values(quizCache)) c.clear(); },

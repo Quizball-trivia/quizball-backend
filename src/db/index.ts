@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { config } from '../core/config.js';
 import { logger } from '../core/logger.js';
 import { DRIVER_SAFETY } from './driver-safety.js';
+import { readOnlyPool } from './read-only.js';
 import {
   DbAdmissionController,
   DbOverloadedError,
@@ -34,7 +35,7 @@ export function usesTransactionPooler(url: string, env: NodeJS.ProcessEnv = proc
   }
 }
 
-const rawSql = postgres(config.DATABASE_URL ?? '', {
+const pool = postgres(config.DATABASE_URL ?? '', {
   max: DB_POOL_MAX,
   idle_timeout: 20,
   connect_timeout: config.DB_CONNECT_TIMEOUT_SECONDS ?? 10,
@@ -53,6 +54,7 @@ const rawSql = postgres(config.DATABASE_URL ?? '', {
   debug: false,
   ...DRIVER_SAFETY,
 });
+const rawSql = config.DB_READ_ONLY ? readOnlyPool(pool) : pool;
 
 async function runWithAdmission<T>(operation: () => PromiseLike<T> | T): Promise<T> {
   try {

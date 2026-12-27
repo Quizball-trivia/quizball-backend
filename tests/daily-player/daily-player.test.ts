@@ -1,0 +1,197 @@
+import { describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+const { Sheet, randomOf, pickSome } = await import('../../src/modules/daily-player/daily-player.sheet.js');
+const { checkTexts, compareScreens, inLettersOf, isSentence, LOCALES } = await import('../../src/modules/daily-player/daily-player.texts.js');
+const { oneLetterWrong, typeRight, typeWrong, withoutAccents, nameKey } = await import('../../src/modules/daily-player/daily-player.typing.js');
+const { contextFor, playAll } = await import('../../src/modules/daily-player/daily-player.run.js');
+const { report } = await import('../../src/modules/daily-player/daily-player.report.js');
+const { MemoryRuns } = await import('../../src/modules/daily-player/daily-player.runs.js');
+const { fillBoard } = await import('../../src/modules/daily-player/players/grid.js');
+const { dartsToZero } = await import('../../src/modules/daily-player/players/typed-daily.js');
+const { disagreements, clubKey } = await import('../../src/modules/daily-player/players/two-lists.js');
+const { playPageCards } = await import('../../src/modules/daily-player/players/play-page.js');
+
+type Fault = import('../../src/modules/daily-player/daily-player.sheet.js').Fault;
+type GamePlayer = import('../../src/modules/daily-player/daily-player.sheet.js').GamePlayer;
+const sheetOf = () => new Sheet('moon-ball', '2026-01-02', 'day');
+const kinds = (faults: readonly Fault[]) => faults.map((f) => `${f.kind}${f.locales ? ` ${f.locales.join(',')}` : ''}`);
+/** A sentence of the invented league in every language. */
+const inAll = (over: Record<string, string> = {}) => ({
+  en: 'Which club won the moon cup?', ka: 'რომელმა კლუბმა მოიგო მთვარის თასი?', es: '¿Qué club ganó la copa lunar?', tr: 'Ay kupasını hangi kulüp kazandı?', ru: 'Какой клуб выиграл лунный кубок?',
+  pt: 'Qual clube venceu a taça lunar?', de: 'Welcher Klub gewann den Mondpokal?', fr: 'Quel club a gagné la coupe lunaire ?', el: 'Ποιος σύλλογος κέρδισε το κύπελλο;', it: 'Quale club ha vinto la coppa lunare?',
+  id: 'Klub mana yang menjuarai piala bulan?', ar: 'أي نادٍ فاز بكأس القمر؟', ...over,
+});
+
+describe('texts in twelve languages', () => {
+  it('has nothing to say about a text written in all of them', () => {
+    const sheet = sheetOf();
+    checkTexts(sheet, 'question', { prompt: inAll() });
+    expect(sheet.faults).toEqual([]);
+    expect(sheet.played).toBe(1);
+  });
+
+  it('finds English in Georgian, an empty text, and something that is no text', () => {
+    const sheet = sheetOf();
+    checkTexts(sheet, 'question', { prompt: inAll({ ka: 'Which club won the moon cup?', de: '', fr: 'Quel club undefined ?' }) });
+    expect(kinds(sheet.faults).sort()).toEqual(['text_broken fr', 'text_english ka', 'text_missing de']);
+  });
+
+  it('lets a name stay as it is, but not an empty one', () => {
+    const sheet = sheetOf();
+    checkTexts(sheet, 'club', { label: { en: 'Real Vorda', ka: 'Real Vorda', es: 'Real Vorda' } });
+    expect(sheet.faults).toEqual([]);
+    checkTexts(sheet, 'club', { label: { en: 'Real Vorda', ka: ' ' } });
+    expect(kinds(sheet.faults)).toEqual(['text_missing ka']);
+    expect(isSentence('FC Norland 1909')).toBe(false);
+  });
+
+  it('compares screens and never takes an address or an id for a text', () => {
+    const sheet = sheetOf();
+    const screen = (title: string) => ({ id: 'apps_minus_goals', art: '/clubs/real-vorda.webp', keywords: 'games played', round: { title } });
+    compareScreens(sheet, 'screen', screen('Most games played'), screen('Most games played'), 'fr');
+    expect(kinds(sheet.faults)).toEqual(['text_english fr']);
+    expect(sheet.played).toBe(1);
+  });
+
+  it('knows the letters of a language', () => {
+    expect(inLettersOf('Who scored the last goal?', 'ka')).toBe(false);
+    expect(inLettersOf('ვინ გაიტანა ბოლო გოლი?', 'ka')).toBe(true);
+    expect(inLettersOf('Who scored the last goal?', 'fr')).toBe(true);
+  });
+});
+
+describe('typing answers', () => {
+  const judgeOf = (names: string[]) => (typed: string) => ({ verdict: names.some((n) => nameKey(n) === nameKey(typed)) ? 'accepted' : 'not on the list', means: null, note: '' });
+
+  it('leaves a letter out only of a long name', () => {
+    expect(oneLetterWrong('Bram Vandoorne')).toBe('Bram Vandorne');
+    expect(oneLetterWrong('Oro Tan')).toBeNull();
+    expect(withoutAccents('Søren Łęcki')).toBe('Soren Lecki');
+  });
+
+  it('says so when the full name is refused, and then types nothing else', async () => {
+    const sheet = sheetOf();
+    await typeRight(sheet, 'round 1', judgeOf(['Bram Vandoorne']), { en: 'Tolo Querandí' }, { people: false });
+    expect(sheet.faults.map((f) => f.piece)).toEqual(['round 1: Tolo Querandí, full name']);
+  });
+
+  it('types it in small letters, without accents and in the letters of a language', async () => {
+    const sheet = sheetOf();
+    await typeRight(sheet, 'round 1', judgeOf(['Tolo Querandí']), { en: 'Tolo Querandí', names: { ka: 'ტოლო კერანდი' } }, { people: false, exactOnly: true });
+    expect(sheet.played).toBe(4);
+    expect(sheet.faults.map((f) => f.piece)).toEqual(['round 1: Tolo Querandí, in ka']);
+  });
+
+  it('finds a wrong man who is accepted, and never blames one who is on the list', async () => {
+    const sheet = sheetOf();
+    await typeWrong(sheet, 'round 1', judgeOf(['Bram Vandoorne', 'Oro Tan']), [{ name: 'Oro Tan', why: 'famous' }, { name: 'Bram Vandoorne', why: 'famous' }, { name: 'Ivo Lund', why: 'famous' }], new Set([nameKey('Oro Tan')]));
+    expect(sheet.faults.map((f) => `${f.kind} ${f.piece}`)).toEqual(['wrong_accepted round 1: Bram Vandoorne']);
+  });
+});
+
+describe('can it be finished', () => {
+  it('fills nine squares with nine different footballers, or says it cannot', () => {
+    const cells = [['a'], ['a', 'b'], ['b', 'c'], ['d'], ['e'], ['f'], ['g'], ['h'], ['i']];
+    expect(fillBoard(cells)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
+    expect(fillBoard([['a'], ['a', 'b'], ['b'], ...cells.slice(3)])).toBeNull();
+    expect(fillBoard([[], ...cells.slice(1)])).toBeNull();
+  });
+
+  it('brings 501 down to zero, or says it cannot', () => {
+    const values = [180, 170, 160, 3, 2, 60, 41];
+    const way = dartsToZero(values)!;
+    const thrown = way.reduce((n, i) => n + values[i]!, 0);
+    expect(new Set(way).size).toBe(way.length);
+    expect(thrown).toBeGreaterThanOrEqual(501);
+    expect(thrown).toBeLessThanOrEqual(511);
+    expect(dartsToZero([1, 2, 3])).toBeNull();
+  });
+});
+
+describe('one footballer in two games', () => {
+  const clubs = new Map([['vorda', new Set(['p1', 'p2', 'p9'])], ['norland', new Set(['p1', 'p3', 'p9'])]]);
+  const known = new Set(['p1', 'p2', 'p3']);
+
+  it('says who stands on one list only, and leaves the little known out', () => {
+    expect(disagreements({ id: 'x', a: 'vorda', b: 'norland', accepted: ['p1', 'p8'] }, clubs, known)).toEqual([]);
+    expect(disagreements({ id: 'x', a: 'vorda', b: 'norland', accepted: ['p2'] }, clubs, known)).toEqual([{ pid: 'p2', pair: 'x', how: 'only here' }, { pid: 'p1', pair: 'x', how: 'only there' }]);
+    expect(disagreements({ id: 'x', a: 'vorda', b: 'nowhere', accepted: ['p2'] }, clubs, known)).toBeNull();
+    expect([clubKey('club:vorda'), clubKey('club-vorda'), clubKey('vorda')]).toEqual(['vorda', 'vorda', 'vorda']);
+  });
+});
+
+describe('a run', () => {
+  const ctx = contextFor(new Date('2026-01-02T12:00:00Z'), { days: 3 });
+  const game = (play: (sheet: InstanceType<typeof Sheet>) => Promise<void>, refresh = vi.fn()): GamePlayer => ({ id: 'moon-ball', name: 'Moon ball', covers: [], refresh, units: async () => [{ day: '2026-01-02', id: 'day', play }] });
+
+  it('believes a fault only when it is there twice, on content read again', async () => {
+    let n = 0;
+    const refresh = vi.fn();
+    const flaky = await playAll([game(async (sheet) => { n += 1; sheet.check(n > 1, 'missing', 'the day', 'not there'); }, refresh)], ctx);
+    expect([flaky.faults.length, flaky.once.length, refresh.mock.calls.length]).toEqual([0, 1, 1]);
+    const real = await playAll([game(async (sheet) => { sheet.check(false, 'missing', 'the day', 'not there'); })], ctx);
+    expect(real.faults).toHaveLength(1);
+  });
+
+  it('a game that falls over, or cannot even say what it has, is a fault and stops nothing', async () => {
+    const out = await playAll([
+      { id: 'a', name: 'A', covers: [], units: () => Promise.reject(new Error('no table')) },
+      game(async () => { throw new Error('it fell over'); }), { ...game(async (sheet) => sheet.ok()), id: 'c' },
+    ], ctx);
+    expect(out.faults.map((f) => `${f.game} ${f.kind}`)).toEqual(['a broken', 'moon-ball broken']);
+    expect(out.lines).toHaveLength(3);
+  });
+
+  it('a known case is quiet until its last day, and only with a reason', async () => {
+    const play = [game(async (sheet) => { sheet.check(false, 'refused', 'round 1: Oro Tan, surname', 'typed'); })];
+    const known = (over: object) => [{ game: 'moon-ball', piece: 'Oro Tan', reason: 'two men of that name', until: '2026-01-02', ...over }];
+    expect((await playAll(play, ctx, { known: known({}) })).faults).toHaveLength(0);
+    expect((await playAll(play, ctx, { known: known({ until: '2026-01-01' }) })).faults).toHaveLength(1);
+    expect((await playAll(play, ctx, { known: known({ reason: ' ' }) })).faults).toHaveLength(1);
+    expect((await playAll(play, ctx, { known: known({ piece: 'Ivo Lund' }) })).faults).toHaveLength(1);
+  });
+
+  it('the report has a line for every day, every fault, and what the online games can deal', async () => {
+    const out = await playAll([game(async (sheet) => {
+      sheet.stock = { items: 70, dealable: 51, onPurpose: 0, untried: 0, tries: 1000, failed: 147 };
+      sheet.check(false, 'missing', 'matches that cannot start', '147 of 1000');
+    })], ctx);
+    const { text, says } = report(out, new Date('2026-01-02T05:00:00Z'));
+    expect(text).toContain('| Moon ball | 2026-01-02 | 1 | 0 | 1 | 0 |');
+    expect(text).toContain('| day | 70 | 51 | 0 | 147 of 1000 |');
+    expect(text).toContain('matches that cannot start');
+    expect(says).toBe('1 fault in 1 game, 1 of them players can meet today: Moon ball 1.');
+  });
+
+  it('picks the same pieces for the same day', () => {
+    const pick = (seed: string) => pickSome([1, 2, 3, 4, 5, 6, 7, 8], 3, randomOf(seed));
+    expect(pick('2026-01-02|moon')).toEqual(pick('2026-01-02|moon'));
+    expect(LOCALES).toHaveLength(12);
+  });
+});
+
+describe('runs kept in memory', () => {
+  it('keeps a state as the database would, one run a player and day', async () => {
+    const runs = new MemoryRuns('2026-01-02', async () => 3, 'lives');
+    const repo = runs.repo as unknown as Record<string, (...args: unknown[]) => Promise<Record<string, unknown> | null>>;
+    const row = await repo.insertRun!(null, { id: 'r1', day: '2026-01-02', ranked: true, contentVersion: 3, state: { at: undefined, n: 1 } });
+    expect(row).toMatchObject({ state: { n: 1 }, state_version: 0, done: false, closed: false });
+    expect(await repo.insertRun!(null, { id: 'r2', day: '2026-01-02', ranked: true, contentVersion: 3, state: {} })).toBeNull();
+    await repo.saveState!(null, 'r1', { state: { n: 2 }, stateVersion: 1, contentVersion: 3, completion: { score: 7, lives: 2 } });
+    expect(await repo.getRun!(runs.member, '2026-01-02')).toMatchObject({ state: { n: 2 }, done: true, score: 7, lives: 2 });
+  });
+});
+
+describe('the cards of the Play page', () => {
+  const files = (daily: string) => async (url: string) => url.endsWith('season3Cards.ts') ? 'export const ONLINE_MODE_SLUG: Record<OnlineModeId, string> = {\n  ranked: "match",\n  grid: "moon-grid",\n};'
+    : url.endsWith('useSeason3Cards.ts') ? 'const pages: PageCardInput[] = ON ? [\n { slug: "moon-treble", title: t("x"), href: "/a" },\n ] : [];\n const x = { slug: "other" };' : daily;
+
+  it('reads them from the three files of the web', async () => {
+    expect(await playPageCards(files('export const DAILY_CHALLENGE_SLUGS = [\n  "moon-shot",\n  // "old-game",\n  "match",\n];\nconst B = [\n "no" ];'))).toEqual(['match', 'moon-grid', 'moon-treble', 'moon-shot']);
+  });
+
+  it('fails loudly when a file is written in another way', async () => {
+    await expect(playPageCards(files('export const DAILY = daily();'))).rejects.toThrow('No game cards found');
+  });
+});

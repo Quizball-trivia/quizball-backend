@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { hqService } from '../hq/hq.service.js';
 import { ADDS, answerAdds, type Change } from './harness.answer-adds.js';
 import { TRIAL_GAMES } from './harness.answer-trial.games.js';
@@ -10,8 +11,9 @@ import { trialToday, tryOn, type AnswerKind, type Trial, type TrialGame, type Tr
 // The Answer Tester: every day, in every game where players type, an agent answers a few questions without seeing our
 // answers, from memory and from the web (agent `answer-tester`, job `answer_hunt`; quizball-agents, src/harness/
 // answer-hunt.ts). This server tries each answer by the game's own rules. What a game refuses goes to a second agent on
-// another model, who is not told why it is asked. What both find right, with a page our code has read, is added where
-// the game keeps its answers (harness.answer-adds.ts), is tried again, and can be taken out in HQ.
+// another model, who is not told why it is asked. A new spelling of an answer the game has, which both find right, is
+// added where the game keeps its answers (harness.answer-adds.ts), is tried again, and can be taken out in HQ. A new
+// answer is a fact: with a page our code has read it waits in HQ, and a person adds it.
 
 type Db = typeof sql;
 export type Cause = 'spelling' | 'missing' | 'unknown_name' | 'no_data' | 'not_on_list' | 'other_answer';
@@ -20,10 +22,11 @@ interface Asked { id: string; day: string | null; title: string; kind: AnswerKin
 /** What the hunter hands in: `n` is the question's number in its job. */
 const foundSchema = z.array(z.object({ n: z.number().int(), answer: z.string().min(1).max(80), forms: z.array(z.string().min(1).max(80)).max(20).default([]), page: z.string().max(600).nullable().default(null) }));
 type Found = z.infer<typeof foundSchema>[number];
-export interface Refused { n: number; question: number; answer: string; forms: string[]; cause: Cause; means: string | null; page: string | null }
+export interface Refused { n: number; question: number; answer: string; forms: string[]; cause: Cause; means: string | null; page: string | null; /** How many conditions the question has, each to be proved. */ needs?: number }
 const checkedSchema = z.array(z.object({
   n: z.number().int(), fits: z.enum(['yes', 'no', 'unsure']), forms: z.array(z.string()).default([]), proved: z.boolean().default(false),
-  page: z.string().max(600).nullable().default(null), quote: z.string().max(600).nullable().default(null), why: z.string().max(400).default(''),
+  // An older worker does not say it: then nothing is proved.
+  conditions: z.number().int().default(0), page: z.string().max(600).nullable().default(null), quote: z.string().max(600).nullable().default(null), why: z.string().max(400).default(''),
 }));
 type Checked = z.infer<typeof checkedSchema>[number];
 interface Hunt { id: string; number: number; game: string; step: string; questions: Asked[]; answers: unknown; refused: Refused[] | null; checked: unknown; answered_by: string | null; checked_by: string | null }
@@ -63,15 +66,43 @@ export function causeOf(kind: AnswerKind, answer: Trial, forms: ReadonlyArray<{ 
   return { cause, forms: [], means: answer.means };
 }
 
-/** Pure: what follows from the checker's word. A spelling counts by itself; an answer needs a page our code has read. */
-export function verdictOf(r: Pick<Refused, 'forms'>, c: Checked | undefined): { verdict: 'right' | 'wrong' | 'unsure'; forms: string[] } {
+/** Pure: what follows from the checker's word. A spelling counts by itself; an answer needs a page our code has read, for each condition of its question. */
+export function verdictOf(r: Pick<Refused, 'forms' | 'needs'>, c: Checked | undefined): { verdict: 'right' | 'wrong' | 'unsure'; forms: string[] } {
   if (!c) return { verdict: 'unsure', forms: r.forms };
   if (c.fits === 'no') return { verdict: 'wrong', forms: r.forms };
   if (r.forms.length) {
     const good = r.forms.filter((f) => c.forms.includes(f));
-    return good.length ? { verdict: 'right', forms: good } : { verdict: c.fits === 'unsure' ? 'unsure' : 'wrong', forms: r.forms };
+    if (c.fits === 'unsure') return { verdict: 'unsure', forms: good.length ? good : r.forms };
+    return good.length ? { verdict: 'right', forms: good } : { verdict: 'wrong', forms: r.forms };
   }
-  return { verdict: c.fits === 'yes' && c.proved && c.page ? 'right' : 'unsure', forms: [] };
+  return { verdict: c.fits === 'yes' && c.proved && c.page && r.needs !== undefined && c.conditions >= r.needs ? 'right' : 'unsure', forms: [] };
+}
+
+const LOADING = 'The names were still loading: it is tried again.';
+const UNPROVED = 'The checker finds it right, but our program did not find the proof on its page: a person looks.';
+const UNSURE = 'The checker knows these spellings but is not sure of the answer: a person looks.';
+const NAMESAKE = 'One of these spellings is also the name of another footballer: a person looks.';
+const RUSSIAN = /\p{Script=Cyrillic}/u;
+const GREEK = /\p{Script=Greek}/u;
+/** Why an answer is not added by itself: a spelling says somebody else's name, or this server cannot tell yet. */
+export function heldBack(find: { answer: string; forms: readonly string[] }, means: string | null, people = false): string | null {
+  const names = currentFootballerNames();
+  const typed = find.forms.length ? find.forms : [find.answer];
+  if (!names || typed.some((t) => namesPending(names, t) || (RUSSIAN.test(t) && names.russian?.() === false) || (GREEK.test(t) && !names.greek))) return LOADING;
+  if (find.forms.length && !names.spelled) return LOADING;
+  // Whose name it is: by what the game calls him, and by his whole name; one word may be two brothers' name.
+  const who = [[means ?? find.answer], [find.answer, ...(means ? [means] : [])]];
+  const another = (f: string) => who.some((forms) => {
+    if (namesSomeoneElseThan(names, f, () => forms, { person: true, respace: true })) return true;
+    const listed = names.spelled?.(f) ?? [];
+    const surnamed = names.surnamed?.(f) ?? [];
+    if (listed.length + surnamed.length === 0) return false;
+    const his = identityOf(names, f, forms);
+    const notHis = (pids: readonly string[]) => pids.length > 0 && !pids.some((pid) => his.has(pid));
+    // A club or a country may be called like some footballer; a man we do not know may not.
+    return notHis(listed) || ((people || his.size > 0) && notHis(surnamed));
+  });
+  return find.forms.some(another) ? NAMESAKE : null;
 }
 
 /** Pure: the games in the order they are asked today; one that had its turn since midnight waits for tomorrow. */
@@ -85,6 +116,12 @@ const policy = async <T>(name: 'on' | 'add' | 'add_per_day', fallback: T): Promi
   (await sql<Array<{ value: T }>>`SELECT value FROM harness.policies WHERE key = ${`answer_tester.${name}`}`)[0]?.value ?? fallback;
 const say = (db: Db, message: string, level: 'info' | 'warn' = 'info') => db`INSERT INTO harness.events (type, level, message) VALUES ('answer_tester', ${level}, ${message.slice(0, 1000)})`;
 const gameOf = (id: string): TrialGame | undefined => TRIAL_GAMES.find((g) => g.id === id);
+
+/** The question that was asked. Null: it is gone, or its day changed places with another one and something else stands there now. */
+async function openAsked(game: TrialGame | undefined, id: string, title: string): Promise<TrialQuestion | null> {
+  const question = (await game?.open(id)) ?? null;
+  return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
+}
 
 /** The next questions of a game: the coming days first, then any it was not asked lately. */
 async function pick(game: TrialGame, now: Date): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
@@ -164,7 +201,7 @@ async function tryAll(hunt: Hunt, found: readonly Found[]): Promise<{ tried: num
   let taken = 0;
   for (const [i, asked] of hunt.questions.entries()) {
     const mine = found.filter((f) => f.n === i + 1);
-    const question = mine.length ? await game.open(asked.id) : null;
+    const question = mine.length ? await openAsked(game, asked.id, asked.title) : null;
     if (!question) continue;
     const seen = new Set<string>();
     for (const f of mine) {
@@ -204,14 +241,14 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
   const all = await tryAll(hunt, found.data);
   if (!all) return false;
   const game = gameOf(hunt.game)!;
-  const asks = new Map<number, string>();
+  const asks = new Map<number, Pick<TrialQuestion, 'ask' | 'conditions'>>();
   for (const i of new Set(all.refused.map((r) => r.question))) {
     // Never the title in its place: it may be the answer.
-    const ask = (await game.open(hunt.questions[i]!.id))?.ask;
-    if (ask) asks.set(i, ask);
+    const open = await openAsked(game, hunt.questions[i]!.id, hunt.questions[i]!.title);
+    if (open?.ask) asks.set(i, open);
   }
   const known = new Set((await sql<Array<{ key: string }>>`SELECT question_id || ' ' || lower(answer) AS key FROM harness.answer_finds WHERE game = ${hunt.game} AND question_id = ANY(${hunt.questions.map((q) => q.id)}::text[])`).map((r) => r.key));
-  const refused = all.refused.filter((r) => asks.has(r.question) && !known.has(`${hunt.questions[r.question]!.id} ${r.answer.toLowerCase()}`)).slice(0, MOST_CHECKED).map((r, i) => ({ ...r, n: i + 1 }));
+  const refused = all.refused.filter((r) => asks.has(r.question) && !known.has(`${hunt.questions[r.question]!.id} ${r.answer.toLowerCase()}`)).slice(0, MOST_CHECKED).map((r, i) => ({ ...r, n: i + 1, needs: asks.get(r.question)!.conditions?.length ?? 1 }));
   const result = { answers: all.tried, accepted: all.taken, refused: all.refused.length, right: 0, added: 0 };
   await sql.begin(async (t) => {
     const tx = t as unknown as Db;
@@ -224,13 +261,13 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
     // The checker is not told that the game refused them, nor whose words they are.
     await order(tx, CHECKER, {
       hunt: hunt.id, step: 'check', ...named(game), about: game.about, today: trialToday(now),
-      questions: [...asks].filter(([i]) => used.has(i)).map(([i, ask]) => ({ n: i + 1, ask })), claims: refused.map((r) => ({ n: r.n, question: r.question + 1, answer: r.answer, forms: r.forms })),
+      questions: [...asks].filter(([i]) => used.has(i)).map(([i, open]) => ({ n: i + 1, ask: open.ask, ...(open.conditions ? { conditions: open.conditions } : {}) })), claims: refused.map((r) => ({ n: r.n, question: r.question + 1, answer: r.answer, forms: r.forms })),
     });
   });
   return true;
 }
 
-interface Findable { id: string; game: string; question_id: string; answer: string; forms: string[]; source: string | null; state: FindState }
+interface Findable { id: string; game: string; question_id: string; question: string; answer: string; forms: string[]; source: string | null; state: FindState }
 const FULL = 'The most a day was reached: it is added tomorrow.';
 const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has begun, or Sky Shot holds a verdict on it already. That one is changed on the Sky Shot page.' : 'Not added: this game keeps no list for it, it is there already, or the day has begun.');
 
@@ -238,6 +275,7 @@ const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has
 async function takeOut(id: string, change: Change, to: FindState, by: string, note: string): Promise<boolean> {
   const out = await sql.begin(async (t) => {
     const tx = t as unknown as Db;
+    await addsLock(tx);
     const moved = await tx`UPDATE harness.answer_finds SET state = ${to}, state_by = ${by}, state_at = now(), note = ${note} WHERE id = ${id} AND state = 'added'`;
     if (moved.count === 0 || (await answerAdds.write(tx, change, 'remove')) === null) throw new NotOut();
     return true;
@@ -246,6 +284,8 @@ async function takeOut(id: string, change: Change, to: FindState, by: string, no
   return out;
 }
 class NotOut extends Error {}
+/** One at a time on every server, and never while two days change places (harness.wishes.days.ts). */
+const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`; };
 
 /**
  * Writes a right answer into its game and tries it there. The answer and our record of it are one transaction, so
@@ -254,13 +294,16 @@ class NotOut extends Error {}
 async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
   let change: Change | string;
   try {
+    const question = await openAsked(gameOf(find.game), find.question_id, find.question);
+    // A spelling belongs to an answer the game takes itself: after a correction of the question that may be somebody else.
+    const said = question && find.forms.length > 0 ? await tryOn(gameOf(find.game)!, question, find.answer) : null;
+    if (!question || (perDay !== undefined && question.title.slice(0, 300) !== find.question.slice(0, 300)) || (said && (said.verdict !== 'accepted' || said.means !== means))) return { added: false, note: 'This question is not in the game any more, or was changed since.' };
     const plan = await answerAdds.plan({ game: find.game, questionId: find.question_id, answer: find.answer, forms: find.forms, means, source: find.source, model });
     if (!plan) return { added: false, note: nowhere(find.game) };
     change = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
+      await addsLock(tx);
       if (perDay !== undefined) {
-        // Another server may be adding too.
-        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
         // Somebody may have switched it off since this round began.
         const [adding] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'answer_tester.add'`;
         if (!adding?.on) return 'Adding was switched off before its turn came.';
@@ -271,7 +314,7 @@ async function put(find: Findable, means: string | null, by: string, model: stri
       const added = await answerAdds.write(tx, plan, 'add');
       if (!added) return nowhere(find.game);
       const done: Change = { ...plan, added };
-      await tx`UPDATE harness.answer_finds SET state = 'added', change = ${tx.json(done as never)}, state_by = ${by}, state_at = now(), note = '' WHERE id = ${find.id}`;
+      await tx`UPDATE harness.answer_finds SET state = 'added', verdict = 'right', change = ${tx.json(done as never)}, state_by = ${by}, state_at = now(), note = '' WHERE id = ${find.id}`;
       return done;
     }) as Change | string;
   } catch (err) {
@@ -297,30 +340,37 @@ async function put(find: Findable, means: string | null, by: string, model: stri
 
 async function stillRefused(find: Findable, change: Change): Promise<boolean> {
   const game = gameOf(find.game)!;
-  const question = await game.open(find.question_id);
+  const question = await openAsked(game, find.question_id, find.question);
   if (!question) return true;
-  // Played for Both keeps the footballer's id, not the text.
-  for (const text of find.game === 'shared-player' ? [find.answer] : change.added) if ((await tryOn(game, question, text)).verdict !== 'accepted') return true;
+  // Played for Both keeps the footballer's id, not the text. The answer itself too: without it the question was changed meanwhile.
+  for (const text of find.game === 'shared-player' ? [find.answer] : [find.answer, ...change.added]) if ((await tryOn(game, question, text)).verdict !== 'accepted') return true;
   return false;
 }
 
 async function putByItself(find: Findable, means: string | null, model: string): Promise<boolean> {
-  const done = await put(find, means, 'Answer Tester', model, Number(await policy('add_per_day', 60)));
+  if (find.forms.length === 0) return false;
+  const held = heldBack(find, means, gameOf(find.game)?.people);
+  const done = held ? { added: false, note: held } : await put(find, means, 'Answer Tester', model, Number(await policy('add_per_day', 60)));
   if (!done.added) await sql`UPDATE harness.answer_finds SET note = ${done.note} WHERE id = ${find.id} AND state = 'waiting'`;
   return done.added;
 }
 
-/** What did not fit into an earlier day goes in now, the oldest first. */
+/** What did not fit into an earlier day, or came while the names were loading, goes in now, the oldest first. */
 async function addLeftOver(): Promise<void> {
   if (!(await policy('add', false))) return;
   const left = await sql<Array<Findable & { checked_by: string | null }>>`
-    SELECT f.id, f.game, f.question_id, f.answer, f.forms, f.source, f.state, h.checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
-     WHERE f.state = 'waiting' AND f.note = ${FULL} ORDER BY f.created_at, f.id LIMIT 100`;
+    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, h.checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
+     WHERE f.state = 'waiting' AND f.cause = 'spelling' AND (f.note = ${FULL} OR (f.note = ${LOADING} AND f.created_at > now() - interval '14 days')) ORDER BY f.note = ${LOADING}, f.created_at, f.id LIMIT 100`;
   if (left.length === 0 || (await addedSince(sql, midnightInTbilisi(new Date()))) >= Number(await policy('add_per_day', 60))) return;
   for (const { checked_by, ...find } of left) {
-    const question = await gameOf(find.game)?.open(find.question_id);
-    const means = question && find.forms.length ? (await question.judge(find.answer)).means : null;
-    await putByItself(find, means, checked_by ?? '');
+    try {
+      const question = await openAsked(gameOf(find.game), find.question_id, find.question);
+      if (!question) { await sql`UPDATE harness.answer_finds SET note = 'This question is not in the game any more.' WHERE id = ${find.id} AND state = 'waiting'`; continue; }
+      await putByItself(find, find.forms.length ? (await question.judge(find.answer)).means : null, checked_by ?? '');
+    } catch (err) {
+      // One that cannot be read must not keep the others waiting.
+      logger.warn({ err, find: find.id }, 'Answer Tester: an answer left over could not be added');
+    }
   }
 }
 
@@ -333,7 +383,8 @@ async function afterCheck(hunt: Hunt): Promise<void> {
     const c = by.get(r.n);
     const { verdict, forms } = verdictOf(r, c);
     const q = hunt.questions[r.question]!;
-    return { question_id: q.id, question: q.title, day: q.day, answer: r.answer, forms, cause: r.cause, verdict, proved: c?.proved ?? false, source: c?.page ?? r.page, quote: c?.quote ?? null, why: c?.why ?? '', state: verdict === 'right' ? 'waiting' : 'closed', means: r.means };
+    const doubt = verdict !== 'unsure' ? '' : c?.fits === 'yes' ? UNPROVED : c && r.forms.some((f) => c.forms.includes(f)) ? UNSURE : '';
+    return { question_id: q.id, question: q.title, day: q.day, answer: r.answer, forms, cause: r.cause, verdict, proved: c?.proved ?? false, source: c?.page ?? r.page, quote: c?.quote ?? null, why: c?.why ?? '', state: verdict === 'right' ? 'waiting' : doubt ? 'held' : 'closed', note: doubt, means: r.means };
   });
   type Saved = Findable & { verdict: string; cause: Cause };
   const saved = (await sql.begin(async (t) => {
@@ -342,20 +393,24 @@ async function afterCheck(hunt: Hunt): Promise<void> {
     const moved = await tx`UPDATE harness.answer_hunts SET step = 'done', finished_at = now(), result = result || ${tx.json({ right })} WHERE id = ${hunt.id} AND step = 'check'`;
     if (moved.count === 0) return [];
     return tx<Saved[]>`
-      INSERT INTO harness.answer_finds (hunt_id, game, question_id, question, day, answer, forms, cause, verdict, proved, source, quote, why, state)
-      SELECT ${hunt.id}, ${hunt.game}, r.question_id, r.question, r.day, r.answer, ARRAY(SELECT jsonb_array_elements_text(r.forms)), r.cause, r.verdict, r.proved, r.source, r.quote, r.why, r.state
-        FROM jsonb_to_recordset(${tx.json(rows as never)}) AS r(question_id text, question text, day date, answer text, forms jsonb, cause text, verdict text, proved boolean, source text, quote text, why text, state text)
-      ON CONFLICT (game, question_id, answer) DO NOTHING RETURNING id, game, question_id, answer, forms, source, state, verdict, cause`;
+      INSERT INTO harness.answer_finds (hunt_id, game, question_id, question, day, answer, forms, cause, verdict, proved, source, quote, why, state, note)
+      SELECT ${hunt.id}, ${hunt.game}, r.question_id, r.question, r.day, r.answer, ARRAY(SELECT jsonb_array_elements_text(r.forms)), r.cause, r.verdict, r.proved, r.source, r.quote, r.why, r.state, r.note
+        FROM jsonb_to_recordset(${tx.json(rows as never)}) AS r(question_id text, question text, day date, answer text, forms jsonb, cause text, verdict text, proved boolean, source text, quote text, why text, state text, note text)
+      ON CONFLICT (game, question_id, answer) DO NOTHING RETURNING id, game, question_id, question, answer, forms, source, state, verdict, cause`;
   })) as Saved[];
   if (saved.length === 0) return;
   let added = 0;
   const right = saved.filter((r) => r.verdict === 'right');
   if (await policy('add', false)) {
     for (const find of right) {
-      // Another answer to a question with one, or a name missing in a full list, says our question may be wrong: a person looks.
-      if (find.cause === 'other_answer' || find.cause === 'not_on_list') continue;
+      // A new answer is a fact, and one to a question with one answer or a full list says our question may be wrong: a person adds it.
+      if (find.cause !== 'spelling') continue;
       const means = rows.find((r) => r.question_id === find.question_id && r.answer === find.answer)?.means ?? null;
-      if (await putByItself(find, means, hunt.checked_by ?? '')) added += 1;
+      try {
+        if (await putByItself(find, means, hunt.checked_by ?? '')) added += 1;
+      } catch (err) {
+        logger.warn({ err, find: find.id }, 'Answer Tester: a spelling could not be added');
+      }
     }
   }
   await sql`UPDATE harness.answer_hunts SET result = result || ${sql.json({ added })} WHERE id = ${hunt.id}`;
@@ -457,11 +512,11 @@ export const answerTester = {
     const me = await hqService.actingMember(userId);
     if (me.kind !== 'human' || me.status !== 'active') throw new AuthorizationError('Only active team members can decide this.');
     const [find] = await sql<Array<Findable & { verdict: string; change: Change | null }>>`
-      SELECT id, game, question_id, answer, forms, source, state, verdict, change FROM harness.answer_finds WHERE id = ${id}`;
+      SELECT id, game, question_id, question, answer, forms, source, state, verdict, change FROM harness.answer_finds WHERE id = ${id}`;
     if (!find) throw new NotFoundError('Answer not found');
     if (action === 'add') {
-      if (find.verdict !== 'right' || find.state === 'added') throw new ConflictError(find.state === 'added' ? 'The game has it already.' : 'It was not found right, so it cannot be added.');
-      const question = await gameOf(find.game)?.open(find.question_id);
+      if (find.state === 'closed' || find.state === 'added') throw new ConflictError(find.state === 'added' ? 'The game has it already.' : 'It was not found right, so it cannot be added.');
+      const question = await openAsked(gameOf(find.game), find.question_id, find.question);
       if (!question) throw new ConflictError('This question is not in the game any more.');
       const means = find.forms.length ? (await question.judge(find.answer)).means : null;
       const { added, note } = await put(find, means, me.name, 'approved in HQ');

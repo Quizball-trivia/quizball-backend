@@ -24344,6 +24344,83 @@
         }
       }
     },
+    "/api/v1/lobbies/invite/{code}": {
+      "get": {
+        "summary": "Who made a friend room and which game it plays",
+        "tags": [
+          "Lobbies"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+$"
+            },
+            "required": true,
+            "name": "code",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The room; state \"unknown\" for a code without one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "roomState": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "in_progress",
+                        "ended",
+                        "unknown"
+                      ]
+                    },
+                    "gameMode": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "duelGame": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "roomGame": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "hostNickname": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "roomState",
+                    "gameMode",
+                    "duelGame",
+                    "roomGame",
+                    "hostNickname"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ranked/profile": {
       "get": {
         "summary": "Get ranked profile for authenticated user",

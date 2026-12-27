@@ -123,18 +123,7 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
     const value = board.entries.get(inside) ?? null;
     return { free: false, eid: inside, value, ...scoreDart(remaining, value, pro) };
   }
-  return saidBefore(board, used, text) ?? { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
-}
-
-/**
- * A name as typed (never a typo) that would miss, when one of the men it names was thrown already and nobody else in the
- * category has it: the player says the same man again and keeps the dart.
- */
-function saidBefore(board: Board, used: ReadonlySet<string>, text: string): Read | null {
-  if (isTypoReading(board.directory, text)) return null;
-  const holders = sharedReadings(board.directory, text).map((other) => heldRecord(board, other));
-  const eid = holders.find((other) => used.has(other));
-  return eid === undefined || holders.some((other) => board.entries.has(other) && !used.has(other)) ? null : { free: true, verdict: 'repeat', eid };
+  return { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
 }
 
 /**
@@ -386,8 +375,26 @@ function knownInCategory(board: Board, text: string): string | null {
   return eid && !maybeAnother(board, text, eid) ? eid : null;
 }
 
+/**
+ * One dart. A name that would miss, or ask "which one?", but on the board as it was before anybody scored means a man who
+ * scored since, is that man said again: it is free. Only a man in the category counts, never a miss thrown before, and
+ * only while nobody else in the category with that name is left: the free repeat then says no more than that. Never a
+ * typo. (A Georgian surname known by its sound does count: it gives away nothing but a man already found.)
+ */
 export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const used = everyRecord(thrown, board.directory.entity);
+  const read = readOnce(board, used, remaining, text, picked, pro);
+  if (picked && board.directory.entity(picked)) return read;
+  if (read.free ? read.verdict !== 'ambiguous' : read.value !== null) return read;
+  if (isTypoReading(board.directory, text)) return read;
+  const inCategory = (eid: string) => board.entries.has(heldRecord(board, eid));
+  const first = readOnce(board, new Set([...used].filter((eid) => !inCategory(eid))), remaining, text, null, pro);
+  if (first.free || !used.has(first.eid) || !board.entries.has(first.eid)) return read;
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid)).filter((eid) => board.entries.has(eid));
+  return holders.includes(first.eid) && holders.every((eid) => used.has(eid)) ? { free: true, verdict: 'repeat', eid: first.eid } : read;
+}
+
+function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro: boolean): Read {
   const byPick = Boolean(picked && board.directory.entity(picked));
   let identity: Identity = byPick ? { kind: 'entity', eid: picked! } : board.directory.identify(text);
   if (identity.kind === 'ambiguous' && !byPick) {
@@ -425,7 +432,6 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   if (!byPick && !board.entries.has(eid)) {
     const there = boardNamesake(board.directory, text, eid, (e) => board.entries.has(e)) ?? homographInCategory(board, used, text);
     if (there && !used.has(there)) eid = there;
-    else { const said = saidBefore(board, used, text); if (said) return said; }
   }
   const value = board.entries.get(eid) ?? null;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };

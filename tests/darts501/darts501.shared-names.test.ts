@@ -190,10 +190,12 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     expect(read(at([['gio', 30]]), 'რელინი')).toMatchObject({ free: false, verdict: 'score', eid: 'gio', value: 30 });
   });
 
-  it('none or both of them in the category, or the one thrown already or uncovered: ambiguous and free as before', () => {
+  it('none or both of them in the category, or the one uncovered: ambiguous and free as before; the one thrown already is said again', () => {
     expect(read(at([['kai', 9]]), 'რელინი')).toEqual(ambiguous);
     expect(read(at([['pav', 40], ['gio', 30]]), 'რელინი')).toEqual(ambiguous);
-    expect(read(at([['pav', 40]]), 'რელინი', ['pav'])).toEqual(ambiguous);
+    expect(read(at([['pav', 40]]), 'რელინი', ['pav'])).toEqual({ free: true, verdict: 'repeat', eid: 'pav' });
+    // A miss thrown before makes nothing free that was not.
+    expect(read(at([['kai', 9]]), 'რელინი', ['pav'])).toEqual(ambiguous);
     expect(read(at([['pav', 40]], new Set(['gio'])), 'რელინი')).toEqual(ambiguous);
   });
 
@@ -230,8 +232,11 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     expect(read(b([['rio', 14]]), 'სელე')).toMatchObject({ free: false, verdict: 'score', eid: 'rio', value: 14 });
     expect(read(b([['kai', 9]]), 'სელე')).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
     expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე')).toMatchObject({ verdict: 'score', eid: 'ugo' });
-    // Already thrown: the costly reading stands (no free probe).
-    expect(read(b([['rio', 14]]), 'სელე', ['rio'])).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
+    // Said again: free. Not while the other one is open, and his full name costs the dart.
+    expect(read(b([['rio', 14]]), 'სელე', ['rio'])).toEqual({ free: true, verdict: 'repeat', eid: 'rio' });
+    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე', ['rio'])).toMatchObject({ free: false, verdict: 'score', eid: 'ugo' });
+    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე', ['ugo', 'rio'])).toMatchObject({ free: true, verdict: 'repeat' });
+    expect(read(b([['rio', 14]]), 'უგო სელე', ['rio'])).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
   });
 
   it('Russian and Greek spellings follow the same rule', () => {
@@ -543,7 +548,7 @@ describe('Darts 501: names in Arabic letters follow the same rules as Russian an
     expect(read(at([['pav', 40]]), 'ريلين')).toMatchObject({ free: false, verdict: 'score', eid: 'pav', value: 40 });
     expect(read(at([['pav', 40], ['gio', 30]]), 'ريلين')).toEqual(ambiguous);
     expect(read(at([['kai', 9]]), 'ريلين')).toEqual(ambiguous);
-    expect(read(at([['gio', 30]]), 'ريلين', ['gio'])).toEqual(ambiguous);
+    expect(read(at([['gio', 30]]), 'ريلين', ['gio'])).toEqual({ free: true, verdict: 'repeat', eid: 'gio' });
     expect(read(at([['gio', 30]], ['pav']), 'ريلين')).toEqual(ambiguous);
     expect(read(at([['gio', 30]]), 'ريلين a').free).toBe(true);
   });

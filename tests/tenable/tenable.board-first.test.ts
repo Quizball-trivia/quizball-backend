@@ -122,6 +122,18 @@ describe('board namesakes: the board chooses only between holders of the very na
     expect(judge(dir, ['other', 'third'], new Set([0]), 'Alvo')).toEqual({ kind: 'wrong', eid: 'star' });
   });
 
+  it('a name spelt alike for two Latin surnames is said again too', () => {
+    const N = (eid: string, name: string, fame: number, aliases: string[]): TenableEntity => ({ eid, name, known: name.split(' ')[1], fame, aliases, qualifier: null });
+    const d = buildDirectory('player', 'rel', [N('ugo', 'Ugo Selle', 60, ['უგო სელე', 'სელე']), N('rio', 'Rio Sollé', 25, ['რიო სელე', 'სელე']), N('kai', 'Kai Morrow', 40, [])]);
+    const first = judge(d, ['rio', 'kai'], new Set(), 'სელე');
+    // Whatever scored him the first time is free the second time.
+    expect(judge(d, ['rio', 'kai'], new Set([0]), 'სელე')).toEqual(first.kind === 'right' ? { ...first, kind: 'repeat' } : first);
+    expect(judge(d, ['ugo', 'rio'], new Set([0, 1]), 'სელე')).toMatchObject({ kind: 'repeat' });
+    expect(judge(d, ['rio', 'kai'], new Set([0]), 'უგო სელე')).toEqual({ kind: 'wrong', eid: 'ugo' });
+    // A wrong given before is no slot of the list: it makes no other name free.
+    expect(judge(d, ['kai'], new Set(), 'სელე', null, new Set(['rio']))).toEqual({ kind: 'wrong', eid: 'ugo' });
+  });
+
   it('until a man of that name is found, every verdict but right is the same for any board (no oracle)', () => {
     const boards: Array<[string[], number[]]> = [[['other'], []], [['solo'], []], [['other', 'third'], []], [['other', 'third'], [0]], [['r-a'], []], [[], []]];
     for (const text of ['Alvo', 'Ronda', 'Alvoo', 'Nobody Here', 'Pim Quaid']) {

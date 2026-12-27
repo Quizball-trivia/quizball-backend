@@ -224,6 +224,15 @@ export const goalBoards = {
     return named;
   },
 
+  /**
+   * Whether only a person can take a waiting goal further (of `harness.goal_boards b`): the gate is off, it is his by rule or
+   * wish, its calls are used up, its clip cannot be copied, or the gate has said no. Not one that still waits for its look or for the copy of its clip.
+   */
+  forPersonNow: (db: typeof sql) => db`
+    b.state = 'waiting' AND coalesce(b.said -> 'no_copy' ->> 'next', 'infinity') = 'infinity'
+    AND (NOT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'goals.auto'), false) OR b.said ? 'hand' OR b.said ? 'spent' OR ${givenUp(db)} OR ${forPerson(db)}
+      OR (b.said -> 'gate' ->> 'ok' = 'false' AND NOT b.said -> 'gate' ? 'need'))`,
+
   /** Goals the maker could still take. */
   undrawnCount: async (db: typeof sql = sql): Promise<number> => (await db<Array<{ n: number }>>`SELECT count(*)::int AS n FROM goal_choreographies g WHERE ${undrawn(db)}`)[0]!.n,
 

@@ -5,7 +5,7 @@ import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { clubPages, mentions, type Spell } from './harness.days.careers.js';
 import { clubNames, countryOf } from './harness.days.places.js';
-import { playersList } from './harness.lists.js';
+import { listOf, playersList } from './harness.lists.js';
 import { NO_PLACE, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
 import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
@@ -271,9 +271,7 @@ async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; c
         UNION ALL SELECT unnest(ARRAY[p->'a', p->'b']) FROM harness.replaced_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player'
         UNION ALL SELECT unnest(ARRAY[payload->'a', payload->'b']) FROM room_pool WHERE game = 'shared_player') pairs
     ) all_clubs ORDER BY key, (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
-  // Not that of the last day: a day somebody asked for may have changed places with an older one.
-  const [last] = await tx<Array<{ release: string | null }>>`SELECT max(pairs->>'release') AS release FROM shared_player_days`;
-  return { shown, rooms: new Set(rooms.map((r) => clubPairKey(r.a, r.b))), clubs, release: last?.release ?? null };
+  return { shown, rooms: new Set(rooms.map((r) => clubPairKey(r.a, r.b))), clubs, release: await listOf(tx, 'shared-player') };
 }
 
 /** The footballers the reviewed lists of the stored pairs accept, club by club. Whatever release a pair was made with: a man keeps his id. */
@@ -316,8 +314,8 @@ export interface PairsRow { day: string; number: number; contentVersion: number;
 /** Every pair a day could ask today, with all that was read to know it. */
 export async function pairsNow(tx: Db, today: string) {
   const { shown, rooms, clubs: stored, release: before } = await used(tx);
-  const release = before && (await playersList(tx, before));
-  if (!release) throw new Error('The footballer release Played for Both plays on is not here');
+  const release = await playersList(tx, before);
+  if (!release) throw new Error('No footballer release with all its names is here for Played for Both');
   const version = await answerSet(tx);
   const people = await footballers(tx, version, release, KNOWN_FAME);
   const pidOf = new Map(people.map((p) => [p.id, p.pid]));

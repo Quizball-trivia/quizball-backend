@@ -92,6 +92,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const settle = async () => { await noteLists(db.sql); vi.setSystemTime(Date.now() + 31 * 60_000); };
       beforeEach(async () => {
         forgetLists();
+        await db.sql`DELETE FROM harness.policies WHERE key = 'since.lists'`;
         vi.useFakeTimers({ toFake: ['Date'] });
         named = await Promise.all(LANGS3.map(async (l) => (await db.sql<Array<{ version: string }>>`SELECT version FROM ${db.sql(`wordgame_${l}_versions`)} WHERE active`).map((r) => r.version)));
         for (const l of LANGS3) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = false WHERE active`;
@@ -137,6 +138,12 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         await settle();
         expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-01', '2027-03-03']);
         expect(await lists()).toEqual([['2027-03-01', NEWER], ['2027-03-02', RELEASE], ['2027-03-03', NEWER]]);
+        // A server that has just started, and another list came in a moment ago: it goes on with the one in use, not with the one whose name is higher.
+        forgetLists();
+        await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players, created_at) VALUES ('2025-02-01-invented', 'invented-third', 1, 5, now() + interval '2 minutes')`;
+        await switchTo('days.shared-player.ahead', 3);
+        try { expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-04']); } finally { await db.sql`DELETE FROM wordgame_releases WHERE id = '2025-02-01-invented'`; }
+        expect((await lists()).at(-1)).toEqual(['2027-03-04', NEWER]);
         const check = await checkLists('2027-03-01');
         expect(check.unfinished).toBeNull();
         expect(check.games.find((g) => g.key === 'shared-player')).toMatchObject({ newest: NEWER, days: 1, rooms: 10, wrong: false });
@@ -148,18 +155,37 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       it('never takes the newest list without its names, also with no list in use, and says it', async () => {
         const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
         await settle();
+        await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
         // In use: it stays on that one. In use by nobody: none, rather than one half of the answers cannot be typed for.
         expect(await newestRelease(db.sql)).toBe(RELEASE);
         expect(await playersList(db.sql, null)).toBeNull();
         expect(await playersList(db.sql, 'gone')).toBeNull();
-        expect((await checkLists('2027-03-01')).lacks).toEqual({ list: RELEASE });
+        expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: RELEASE, games: expect.arrayContaining(['Played for Both', 'the other word games']) });
         await db.sql`DELETE FROM shared_player_days`;
         await db.sql`DELETE FROM name_chain_days`;
         await expect(newestRelease(db.sql)).rejects.toThrow('No footballer release with all its names');
-        expect((await checkLists('2027-03-01')).lacks).toEqual({ list: null });
+        expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: null });
         for (const l of LANGS3) await name(l);
-        await settle();
+        // No list before is no reason not to wait: a server that has not read the names yet would judge without them.
+        await noteLists(db.sql);
+        expect(await playersList(db.sql, null)).toBeNull();
+        vi.setSystemTime(Date.now() + 29 * 60_000);
+        expect(await playersList(db.sql, null)).toBeNull();
+        // One that starts now knows since when: the time is in the database.
+        forgetLists();
+        await noteLists(db.sql);
+        vi.setSystemTime(Date.now() + 2 * 60_000);
+        expect(await playersList(db.sql, null)).toBe(NEWER);
         expect((await checkLists('2027-03-01')).lacks).toBeNull();
+        // Without a single stored day Played for Both starts with it too.
+        const { pairsNow } = await import('../../src/modules/harness/harness.days.pairs.js');
+        expect((await pairsNow(db.sql, '2027-03-01')).release).toBe(NEWER);
+        // An alphabet that has not as many names as it says: the games would not load it.
+        await db.sql`UPDATE wordgame_ru_versions SET players = players + 1 WHERE version = 'invented-names'`;
+        forgetLists();
+        expect(await playersList(db.sql, null)).toBeNull();
+        await db.sql`UPDATE wordgame_ru_versions SET players = players - 1 WHERE version = 'invented-names'`;
+        forgetLists();
         // The row says one man more than there are: it is still being loaded.
         await db.sql`UPDATE wordgame_releases SET players = players + 1 WHERE id = ${NEWER}`;
         await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${RELEASE}`;
@@ -183,6 +209,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         await settle();
         expect(before).toBeGreaterThan(0);
         for (const l of LANGS3) await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql([{ version: 'invented-names', pid: looked, [`name_${l}`]: 'Extra 3', [`game_name_${l}`]: 'Extra 3', fame: 5 }])}`;
+        for (const l of LANGS3) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET players = players + 1 WHERE version = 'invented-names'`;
         expect(await made()).toBe(before);
         expect((await lists()).at(-1)![1]).toBe(NEWER);
         // A round later the newest stored list is the new one already: what was looked at before still counts.

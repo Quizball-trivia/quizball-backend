@@ -1,6 +1,7 @@
 import { sql } from '../../db/index.js';
 import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
 import { TENABLE_MATCHER_VERSION, type EntityKind } from '../tenable/tenable.identify.js';
+import { noteSince, sinceWhen } from './harness.since.js';
 
 // Which list of names each game uses. A game's answers are read with a list of footballers (or clubs, managers,
 // countries), and a stored day keeps the list it was made with. A day made from now on takes the newest list that is
@@ -19,53 +20,73 @@ const SETTLED_MS = 30 * 60_000;
 /** One that is still being loaded is not counted again on every round. */
 const UNFINISHED_MS = 10 * 60_000;
 
+/** Older ones are not looked at: what nobody finished in all that time is not coming. */
+const NEWEST = 5;
+
 interface List { id: string; players: number; ru: string | null; el: string | null; ar: string | null }
-const readLists = (tx: Db) => tx<List[]>`
+/** The newest lists, and the one in use however old it is. */
+const readLists = (tx: Db, current: string | null = null) => tx<List[]>`
   SELECT id, players, (SELECT version FROM wordgame_ru_versions WHERE active) AS ru, (SELECT version FROM wordgame_el_versions WHERE active) AS el, (SELECT version FROM wordgame_ar_versions WHERE active) AS ar
-    FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION} ORDER BY created_at DESC, id DESC`;
+    FROM (SELECT id, players, row_number() OVER (ORDER BY created_at DESC, id DESC) AS place FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION}) r
+   WHERE place <= ${NEWEST} OR id = ${current}::text ORDER BY place`;
 /** The names of one version never change, and men who are added change the number: what was counted for this holds. */
 const stateOf = (l: List) => [l.id, l.players, l.ru, l.el, l.ar].join('|');
 const counted = new Map<string, { named: boolean; at: number }>();
-/** Since when this server has seen each list with the names that are on now. */
-const seen = new Map<string, number>();
+let counting: Promise<unknown> = Promise.resolve();
 
-function look(lists: readonly List[], now: number): void {
-  const here = new Set(lists.map(stateOf));
-  for (const key of seen.keys()) if (!here.has(key)) seen.delete(key);
-  for (const key of counted.keys()) if (!here.has(key)) counted.delete(key);
-  for (const key of here) if (!seen.has(key)) seen.set(key, now);
-}
-
-/** Whether all footballers of a list are there, each with his name in all three alphabets. Compared man by man: that takes a second or two. */
-async function isNamed(tx: Db, list: List, now: number): Promise<boolean> {
-  if (!list.ru || !list.el || !list.ar) return false;
+/**
+ * Whether all footballers of a list are there, each with his name in all three alphabets, and every alphabet has as many
+ * names as it says (the games refuse one that has not). Compared man by man: that takes a second or two, so one at a time.
+ */
+function isNamed(tx: Db, list: List, now: number): Promise<boolean> {
+  const { ru, el, ar } = list;
+  if (!ru || !el || !ar) return Promise.resolve(false);
   const key = stateOf(list);
-  const known = counted.get(key);
-  if (known && (known.named || now - known.at < UNFINISHED_MS)) return known.named;
-  const [row] = await tx.unsafe<Array<{ named: boolean }>>(`SELECT (SELECT count(*) FROM wordgame_players WHERE release_id = $1) = $2::int ${ALPHABETS.map((l, i) => `AND NOT EXISTS (SELECT 1 FROM wordgame_players p WHERE p.release_id = $1
-    AND NOT EXISTS (SELECT 1 FROM wordgame_${l}_names n WHERE n.version = $${i + 3} AND n.pid = p.pid))`).join(' ')} AS named`, [list.id, list.players, list.ru, list.el, list.ar]);
-  counted.set(key, { named: row!.named, at: now });
-  return row!.named;
+  const count = async (): Promise<boolean> => {
+    const known = counted.get(key);
+    if (known && (known.named || now - known.at < UNFINISHED_MS)) return known.named;
+    const [row] = await tx.unsafe<Array<{ named: boolean }>>(`SELECT (SELECT count(*) FROM wordgame_players WHERE release_id = $1) = $2::int ${ALPHABETS.map((l, i) => `
+      AND (SELECT count(*) FROM wordgame_${l}_names WHERE version = $${i + 3}) = (SELECT players FROM wordgame_${l}_versions WHERE version = $${i + 3})
+      AND NOT EXISTS (SELECT 1 FROM wordgame_players p WHERE p.release_id = $1 AND NOT EXISTS (SELECT 1 FROM wordgame_${l}_names n WHERE n.version = $${i + 3} AND n.pid = p.pid))`).join('')} AS named`, [list.id, list.players, ru, el, ar]);
+    // A few lists and their names at most: more are old ones.
+    if (counted.size >= 50) counted.clear();
+    counted.set(key, { named: row!.named, at: now });
+    return row!.named;
+  };
+  const mine = counting.then(count);
+  counting = mine.catch(() => undefined);
+  return mine;
 }
 
-/** Notes which lists and names are there, one small read: how long they have been is known when a day is made. */
-export async function noteLists(tx: Db = sql, now: number = Date.now()): Promise<void> { look(await readLists(tx), now); }
-/** Tests only. */
-export function forgetLists(): void { counted.clear(); seen.clear(); }
+/** Notes which lists and names are there: how long they have been is known when a day is made, and the same on every server. */
+export async function noteLists(tx: Db = sql, now: number = Date.now()): Promise<void> {
+  await noteSince(tx, 'lists', (await readLists(tx)).map(stateOf), new Date(now));
+}
+/** Tests only: a server that has just started. */
+export function forgetLists(): void { counted.clear(); }
 
 /**
  * The list of footballers a word game's new day is made with; `current`: the one it uses now. Null: none may be used.
  * Only a list that came after the one in use is looked at closely, so on most days this is one small read.
  */
 export async function playersList(tx: Db, current: string | null, now: number = Date.now()): Promise<string | null> {
-  const lists = await readLists(tx);
-  look(lists, now);
-  const has = lists.some((l) => l.id === current);
+  const lists = await readLists(tx, current);
+  if (current !== null && lists[0]?.id === current) return current;
+  const since = await sinceWhen(tx, 'lists');
   for (const l of lists) {
     if (l.id === current) return l.id;
-    if ((!has || now - seen.get(stateOf(l))! >= SETTLED_MS) && await isNamed(tx, l, now)) return l.id;
+    const at = since.get(stateOf(l));
+    if (at && now - at.getTime() >= SETTLED_MS && await isNamed(tx, l, now)) return l.id;
   }
   return null;
+}
+
+const DAYS_OF = { 'name-chain': ['name_chain_days', 'chain'], 'shared-player': ['shared_player_days', 'pairs'] } as const;
+/** The list a word game uses now: of those its days were made with the one that came last. Not that of its last day: a day somebody asked for may have changed places with an older one. */
+export async function listOf(tx: Db, game: keyof typeof DAYS_OF): Promise<string | null> {
+  const [table, column] = DAYS_OF[game];
+  const [row] = await tx.unsafe<Array<{ id: string }>>(`SELECT id FROM wordgame_releases WHERE matcher_version = $1 AND id IN (SELECT ${column} ->> 'release' FROM ${table}) ORDER BY created_at DESC, id DESC LIMIT 1`, [MATCHER_VERSION]);
+  return row?.id ?? null;
 }
 
 /** The list the newest stored word game day was made with: what the games that store none go by. */
@@ -153,9 +174,9 @@ const readSince = (tx: Db, id: string) => tx<Array<{ newest: string; at: Date; s
 
 /**
  * `unfinished`: the newest list of footballers when its names are not all there. No game takes it, and nobody would notice.
- * `lacks`: new days are made with this list although it has not all its names, because no other has; null in it: there is none at all.
+ * `lacks`: new days of these games are made with this list although it has not all its names, because no other has; null in it: there is none at all.
  */
-export interface ListCheck { games: ListUse[]; unfinished: { id: string; at: string } | null; lacks: { list: string | null } | null }
+export interface ListCheck { games: ListUse[]; unfinished: { id: string; at: string } | null; lacks: { list: string | null; games: string[] } | null }
 
 export async function checkLists(today: string, tx: Db = sql, now: number = Date.now()): Promise<ListCheck> {
   const made = await readMade(tx, today);
@@ -163,16 +184,20 @@ export async function checkLists(today: string, tx: Db = sql, now: number = Date
   let unfinished: ListCheck['unfinished'] = null;
   /** The list most of a game's coming days are on. */
   const uses = (key: string, kind: MadeWith['kind']) => made.filter((m) => m.key === key && m.kind === kind && m.list).sort((a, z) => Number(a.place === 'room') - Number(z.place === 'room') || z.last.getTime() - a.last.getTime())[0]?.list ?? null;
-  for (const key of ['name-chain', 'shared-player']) {
-    const id = await playersList(tx, uses(key, 'player'), now);
-    const [row] = id ? await readSince(tx, id) : [];
+  const lacking = new Map<string | null, string[]>();
+  // The other word games store no list: they go by the newest stored day of these two.
+  for (const [key, current] of [['name-chain', await listOf(tx, 'name-chain')], ['shared-player', await listOf(tx, 'shared-player')], ['others', await listInUse(tx)]] as const) {
+    const id = await playersList(tx, current, now);
+    const list = id ? (await readLists(tx, id)).find((l) => l.id === id) : undefined;
+    if (!list || !(await isNamed(tx, list, now))) lacking.set(id, [...(lacking.get(id) ?? []), NAMES[key] ?? 'the other word games']);
+    const [row] = id && key !== 'others' ? await readSince(tx, id) : [];
     if (!id || !row) continue;
     newest.push({ key, kind: 'player', id, since: row.since });
     if (row.newest !== id) unfinished = { id: row.newest, at: row.at.toISOString() };
   }
-  const id = await playersList(tx, await listInUse(tx), now);
-  const list = (await readLists(tx)).find((l) => l.id === id);
-  const lacks = list && await isNamed(tx, list, now) ? null : { list: id };
+  // No list at all is worse than one with holes.
+  const [worst] = [...lacking].sort(([a], [z]) => Number(a !== null) - Number(z !== null));
+  const lacks: ListCheck['lacks'] = worst ? { list: worst[0], games: worst[1] } : null;
   for (const [key, kind] of [['tenable', 'player'], ['tenable', 'club'], ['tenable', 'manager'], ['tenable', 'nation'], ['darts501', 'player']] as const) {
     const latest = await entityList(tx, kind, uses(key, kind));
     if (latest) newest.push({ key, kind, id: latest.id, since: latest.since });

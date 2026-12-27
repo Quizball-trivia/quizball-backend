@@ -45,6 +45,13 @@ describe('when nothing comes out although it is wanted', () => {
     expect(whyStopped(line({ says: 'No new question is ready' }), none)).toEqual({ text: 'No new question is ready', plain: 'HQ shows why' });
     expect(whyStopped(line({ jobsFailed: 3, jobsDone: 1 }), none).text).toBe('3 jobs failed');
     expect(whyStopped(line(), none).text).toBe('Nothing works on it');
+    expect(whyStopped(line({ waiting: 7 }), none).text).toBe('7 questions wait, and nothing works on them');
+  });
+
+  it('says that the writer is at work when he is, and what he says when he is not', () => {
+    expect(whyStopped(line({ atWork: true, waiting: 7 }), none).text).toBe('Its writer is at work: 7 questions on the way, none finished yet');
+    expect(whyStopped(line({ atWork: true }), none).text).toBe('Its writer is at work, but nothing is finished yet');
+    expect(whyStopped(line({ atWork: true, waiting: 7, says: 'It stopped with an error' }), none).text).toBe('It stopped with an error');
   });
 });
 
@@ -67,14 +74,15 @@ describe('when it is quiet for a good reason', () => {
   });
   it('a paused HQ hides what it stopped itself, and nothing else', () => {
     const own = outputOf(line(), none, now);
+    const forPerson = outputOf(line({ key: 'goals', name: 'Goals', unit: ['goal', 'goals'], forPerson: { n: 2, since: ago(80) } }), none, now);
     const outside = outputOf(line({ key: 'sky', name: 'Sky', byHq: false }), none, now);
     const empty = outputOf(line({ key: 'dawn', name: 'Dawn' }), none, now, { today: true, holes: [] });
     const login = seatView(seat({ state: 'auth', refused_at: ago(9) }), 0, now);
     const lists = { games: [], unfinished: { id: 'moon-3', at: ago(50).toISOString() }, lacks: null };
     const maker = { id: 'moon-lists', name: 'Moon lists', host: 'facts', isOn: true, live: false, state: 'failed', every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(90).toISOString(), switchedAt: null, runs: [], says: 'could not log in as Zorb' } as never;
     const queues = [{ agent: 'fact-checker', name: 'Fact Checker', waiting: 3, since: ago(40).toISOString(), why: '', plain: '' }];
-    const said = alarmsOf({ paused: true, outputs: [own, outside, empty], seats: [login], queues, lists }, [maker], now);
-    expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#')).sort()).toEqual(['list:unfinished', 'maker:moon-lists', 'output:sky', 'paused', 'seat:#', 'today:dawn']);
+    const said = alarmsOf({ paused: true, outputs: [own, outside, empty, forPerson], seats: [login], queues, lists }, [maker], now);
+    expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#')).sort()).toEqual(['list:unfinished', 'maker:moon-lists', 'output:sky', 'paused', 'person:goals', 'seat:#', 'today:dawn']);
     expect(said.find((a) => a.key === 'maker:moon-lists')).toMatchObject({ text: expect.stringContaining('Zorb'), plain: 'Moon lists: no good run since 6 Mar 22:00. HQ shows why' });
     expect(alarmsOf({ paused: false, outputs: [own], seats: [], queues, lists: NO_LISTS }, [], now).map((a) => a.key)).toEqual(['output:moon-quiz', 'queue:fact-checker']);
   });
@@ -201,9 +209,9 @@ describe('which list of names a game uses', () => {
   });
 
   it('is red at once when not one list has all its names', () => {
-    const say2 = (list: string | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-06T09:00:00Z' }, lacks: { list } } }, [], at('2027-03-06T10:00:00Z'));
-    expect(say2('moon-1')).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('New days stay on moon-1') }]);
-    expect(say2(null)).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('get no new days') }]);
+    const say2 = (list: string | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-06T09:00:00Z' }, lacks: { list, games: ['Name Chain'] } } }, [], at('2027-03-06T10:00:00Z'));
+    expect(say2('moon-1')).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('New days stay on moon-1 (Name Chain)') }]);
+    expect(say2(null)).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('no new days come (Name Chain)') }]);
   });
 
   it('Top 10 is moved by a person: an older list is told, not an alarm', () => {

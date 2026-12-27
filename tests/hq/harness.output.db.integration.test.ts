@@ -12,6 +12,7 @@ const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
 const { output } = await import('../../src/modules/harness/harness.output.js');
+const { noteSince } = await import('../../src/modules/harness/harness.since.js');
 
 const NOW = new Date('2099-03-10T12:00:00Z');
 const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, '') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
@@ -73,6 +74,60 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     const { board } = await one('name-chain');
     const mine = () => board.alarms.filter((a) => a.key.endsWith(':name-chain')).map((a) => [a.key, a.level]);
     expect(mine()).toEqual([['today:name-chain', 'red'], ['hole:name-chain', 'red']]);
+  });
+
+  it('a new day opens at 07:00 in Georgia, whatever was counted a minute before', async () => {
+    await db.sql`DELETE FROM name_chain_days WHERE day >= '2099-01-01'`;
+    await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2099-03-10', 9001, 1, '{"release":"moon","seed":1}')`;
+    output.clearCache();
+    const missing = async (at: string) => (await output.board(new Date(at))).alarms.some((a) => a.key === 'today:name-chain');
+    expect(await missing('2099-03-11T02:59:00Z')).toBe(false);
+    expect(await missing('2099-03-11T03:01:00Z')).toBe(true);
+  });
+
+  it('a shortage begins when it is first seen, and anew when it was over', async () => {
+    await db.sql`DELETE FROM sky_shot_questions`;
+    await db.sql`INSERT INTO sky_shot_questions (id, status, source, content, created_at) VALUES ('moon-a', 'ready', 'owner', '{"kind":"people","question":{"en":"Name a moon"},"answers":[]}', ${new Date('2099-02-01T00:00:00Z')})`;
+    const at = async (iso: string) => { output.clearCache(); return (await output.board(new Date(iso))).outputs.find((o) => o.key === 'sky-shot-questions')!; };
+    expect(await at('2099-03-10T12:00:00Z')).toMatchObject({ state: 'ok', lastAt: '2099-02-01T00:00:00.000Z' });
+    expect((await at('2099-03-12T11:00:00Z')).state).toBe('ok');
+    expect(await at('2099-03-12T13:00:00Z')).toMatchObject({ state: 'stopped', since: '2099-03-10T12:00:00.000Z' });
+    await noteSince(db.sql as never, 'short', []);
+    expect((await at('2099-03-12T13:00:00Z')).state).toBe('ok');
+  });
+
+  it('counts a planned job from its time on, and one that was put off since it was made', async () => {
+    const [agent] = await db.sql<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE status <> 'archived' LIMIT 1`;
+    await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = ${agent!.slug}`;
+    await db.sql`DELETE FROM harness.runs`;
+    const job = (made: string, from: string, error: string | null) => db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, not_before, error) VALUES ('refusal_read', ${agent!.slug}, 'queued', '{"items":[]}', ${new Date(made)}, ${new Date(from)}, ${error})`;
+    await job('2099-03-01T00:00:00Z', '2099-03-11T00:00:00Z', null);
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await job('2099-03-01T00:00:00Z', '2099-03-10T11:00:00Z', null);
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await job('2099-03-10T06:00:00Z', '2099-03-10T12:10:00Z', 'waiting for an account: moon-1: limit');
+    expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'all', waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+  });
+
+  it('counts only the goals that nobody but a person can take further', async () => {
+    await db.sql`DELETE FROM harness.goal_boards`;
+    await set('goals.on', true);
+    await set('goals.auto', true);
+    const goal = async (slug: string, said: object) => {
+      const [g] = await db.sql<Array<{ id: string }>>`INSERT INTO goal_choreographies ${db.sql({ slug, title: db.sql.json({ en: slug }), options: db.sql.json([]), players: db.sql.json([]), steps: db.sql.json([]), scorer: `Vexor ${slug}`, match_label: 'Moon v Sun', year: 1999 } as never)} RETURNING id`;
+      await db.sql`INSERT INTO harness.goal_boards (goal_id, clip, state, said, updated_at) VALUES (${g!.id}, 'https://moon.example/a.mp4', 'waiting', ${db.sql.json(said as never)}, ${new Date('2099-03-05T00:00:00Z')})`;
+    };
+    await goal('moon-fresh', {});
+    await goal('moon-look', { gate: { ok: false, need: 'look' } });
+    await goal('moon-copy', { gate: { ok: false }, no_copy: { next: '2099-03-11T00:00:00Z' } });
+    const now = async () => { const l = (await one('guess-the-goal')).line; return [l.state === 'person', l.state === 'person' ? l.why : '']; };
+    expect(await now()).toEqual([false, '']);
+    await goal('moon-no', { gate: { ok: false, reasons: ['Two drawings differ'] } });
+    await goal('moon-hand', { hand: 'Zorb' });
+    await goal('moon-spent', { spent: 9 });
+    expect(await now()).toEqual([true, '3 goals wait for a person']);
+    await set('goals.auto', false);
+    expect(await now()).toEqual([true, '5 goals wait for a person']);
   });
 
   it('an empty account is named with the jobs that wait for it', async () => {

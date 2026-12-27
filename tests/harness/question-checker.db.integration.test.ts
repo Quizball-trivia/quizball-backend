@@ -15,7 +15,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
-const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
+const { closedQuestion, copyVersion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${l} ${en}`]));
@@ -458,6 +458,25 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await questionChecker.status()).off.find((o) => o.id === ids[1])).toMatchObject({ repair: 'person' });
     });
 
+    it('leaves a copy that went off before its version was kept to a person, also when the question goes off once more', async () => {
+      const pool = await poolId(ids[0]!);
+      const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T('Which moon club won invented cup 0?'), options: OPTIONS.map(T), correctIndex: 1 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-before', ${db.sql.json(payload)}, ARRAY['mcq'])`;
+      await db.sql`DELETE FROM harness.question_repairs`;
+      const takeOff = () => db.sql.begin((tx) => takeOffDoubted(tx as never, ids[0]!, 'Wrong'));
+      await takeOff();
+      await db.sql`UPDATE harness.question_watch SET off_with = off_with - 'copies' WHERE question_id = ${ids[0]!}::uuid`;
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Corrected by hand?"'), updated_at = now() WHERE item_id = ${pool}`;
+      await db.sql`UPDATE questions SET status = 'published' WHERE id = ${ids[0]!}::uuid`;
+      await takeOff();
+      const [w] = await db.sql<Array<{ later: boolean }>>`SELECT w.off_at > k.updated_at AS later FROM harness.question_watch w, room_pool k WHERE w.question_id = ${ids[0]!}::uuid AND k.item_id = ${pool}`;
+      expect(w!.later).toBe(true);
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await db.sql`SELECT 1 FROM harness.question_repairs`).toHaveLength(0);
+      expect((await questionChecker.status()).off).toMatchObject([{ id: ids[0], repair: 'person' }]);
+      expect((await db.sql`SELECT payload->'prompt'->>'en' AS en, enabled FROM room_pool WHERE item_id = ${pool}`)[0]).toEqual({ en: 'Corrected by hand?', enabled: false });
+    });
+
     it('still repairs a copy whose only change since is how hard it is, which a program sets at night', async () => {
       const pool = await poolId(ids[0]!);
       const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T('Which moon club won invented cup 0?'), options: OPTIONS.map(T), correctIndex: 1 };
@@ -660,6 +679,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       for (const i of [0, 1]) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_with) VALUES (${ids[i]!}::uuid, now() - interval '9 days', now() - interval '9 days',
         ${db.sql.json({ pool: [pool[i]], partner: [], category: i ? other : CAT, text: { prompt: T(`Who lost moon final ${i}?`), options: OPTIONS.map(T), correctIndex: 1 } } as never)}) ON CONFLICT (question_id) DO UPDATE SET off_with = EXCLUDED.off_with`;
       await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ANY(${pool}::text[])`;
+      for (const i of [0, 1]) await db.sql`UPDATE harness.question_watch SET off_with = off_with || (SELECT jsonb_build_object('copies', jsonb_build_object(item_id, ${copyVersion()})) FROM room_pool WHERE item_id = ${pool[i]!}) WHERE question_id = ${ids[i]!}::uuid`;
       await correct(0, { ka: 'სწორი' });
       await repaired(2, (id, i) => fix(id, { question: { ...T(`Who lost moon final ${i}?`), ...(i ? {} : { ka: 'სწორი' }), fr: `Nouveau ${i}` }, answer: 'B' }));
       await answer(); await questionChecker.runDue(MIDNIGHT);

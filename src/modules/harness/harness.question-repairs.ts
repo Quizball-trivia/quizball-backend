@@ -68,9 +68,9 @@ export function proposal(before: Wording, r: Handed): Wording | string {
 
 /** What a Kick Off copy reads and when it was last written or switched. (Not its difficulty, which a nightly program sets.) */
 export const copyVersion = () => sql`md5(payload::text) || '/' || extract(epoch FROM updated_at)`;
-/** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was changed since: then a person has decided about it, or has to. One that went off before its version was kept is told by the time. */
+/** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was changed since: then a person has decided about it, or has to. One that went off before its version was kept is always theirs. */
 export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))
-  AND (enabled OR coalesce(${copyVersion()} <> (w.off_with->'copies'->>item_id), updated_at > w.off_at)))`;
+  AND (enabled OR ${copyVersion()} IS DISTINCT FROM (w.off_with->'copies'->>item_id)))`;
 
 interface Off { id: string; category_id: string; category: string | null; prompt: Text; options: BankOption[]; reason: string | null; failed: number }
 

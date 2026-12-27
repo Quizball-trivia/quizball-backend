@@ -4,6 +4,7 @@ import { sql } from '../../db/index.js';
 import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../partners/games/dailies/daily-rules.js';
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
+import { sameAnswersMessage } from '../questions/same-options.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
 import { KINDS, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
@@ -230,8 +231,9 @@ async function takeBack(tx: Db, row: Pick<Row, 'id' | 'question_id' | 'kind' | '
     SELECT q.prompt, q.status, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
   // Whatever a person has changed since is kept; the question leaves the game all the same.
   if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {})) {
-    await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
+    // Out of the game first: a published question may not get back two answers that read the same.
     await tx`UPDATE questions SET status = 'draft', prompt = ${json(tx, row.before.prompt)}, explanation = ${row.before.explanation == null ? null : json(tx, row.before.explanation)}, category_id = ${row.before.category_id} WHERE id = ${row.question_id}`;
+    await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
   } else if (now?.status === 'published') await tx`UPDATE questions SET status = 'draft' WHERE id = ${row.question_id}`;
   await tx`UPDATE harness.type_drafts SET state = 'undone', undone_by = ${by}, seen_at = now(), updated_at = now() WHERE id = ${row.id}`;
 }
@@ -322,7 +324,13 @@ export const dailyTypes = {
     const live: TypeKind[] = [];
     for (const { id } of ready) {
       // Two of them may ask the same, so they go in one after another, also with a second server at work.
-      const done = await alone((tx) => publishOne(tx, id)).catch((error: unknown) => { logger.warn({ err: error, id }, 'Daily questions: one could not be published'); return null; });
+      const done = await alone((tx) => publishOne(tx, id)).catch(async (error: unknown) => {
+        logger.warn({ err: error, id }, 'Daily questions: one could not be published');
+        // Refused for its answers: it would be refused every time, and keep its place in the row.
+        const alike = sameAnswersMessage(String((error as Error | null)?.message ?? ''));
+        if (alike) await sql`UPDATE harness.type_drafts SET state = 'dropped', said = said || '{"ended": "ready"}', reason = ${alike.slice(0, 500)}, updated_at = now() WHERE id = ${id} AND state = 'ready'`;
+        return null;
+      });
       if (done && !done.out) live.push(done.kind);
     }
     if (live.length) await event(sql, 'info', `Daily Challenges: ${live.length} new questions are live (${tally(live)})`);

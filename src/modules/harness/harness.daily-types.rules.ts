@@ -202,8 +202,8 @@ export function shapeFaults(d: TypeDraft): string[] {
     if (s.role === 'sentence' && (d.kind === 'clue_chain' ? NOW_IN_CLUE : RUNNING).test(t)) faults.push(`True only for now: “${cut(t, 80)}”`);
   }
   for (const group of new Set(texts.map((s) => s.group).filter(Boolean))) {
-    const mine = texts.filter((s) => s.group === group).map((s) => normalizeAnswer(s.text.en ?? ''));
-    if (new Set(mine).size < mine.length) faults.push(`Two of its ${what} are the same`);
+    const mine = texts.filter((s) => s.group === group).map((s) => s.text.en ?? '');
+    if ([normalizeAnswer, (t: string) => readsAs(t, 'en')].some((read) => new Set(mine.map(read)).size < mine.length)) faults.push(`Two of its ${what} are the same`);
   }
   if (d.kind === 'clue_chain') {
     const names = [en(p.display_answer), ...list(p.accepted_answers)];

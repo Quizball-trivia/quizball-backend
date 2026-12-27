@@ -54,10 +54,10 @@ export function meansAnother(teams: readonly TeamNames[], text: string, own: Rea
   return holders.length === 0 || holders.some((eid) => !own.has(eid));
 }
 
-const installed = new Map<string, TeamNames>();
+const installed = new Map<string, { names: TeamNames; release: string }>();
 let current: readonly TeamNames[] = [];
 
-/** The clubs and the national teams loaded in this process; none before the first load. */
+/** The clubs and the national teams of the newest release loaded in this process; none before the first load. */
 export const currentTeamNames = (): readonly TeamNames[] => current;
 
 /** The text is a country, or a registered name or alias of a club or national team, however little known. Null while the clubs are not loaded: nobody can tell. */
@@ -66,8 +66,10 @@ export function isTeamName(text: string): boolean | null {
   return installed.has('club') ? current.some((teams) => teams.all(text).length > 0) : null;
 }
 
-export function installTeamNames(kind: string, names: TeamNames | null): void {
-  if (names) installed.set(kind, names);
+/** An older release (its id begins with its date) loaded later changes nothing: servers read alike whatever came first. */
+export function installTeamNames(kind: string, names: TeamNames | null, release = ''): void {
+  if (names && release && release < (installed.get(kind)?.release ?? '')) return;
+  if (names) installed.set(kind, { names, release });
   else installed.delete(kind);
-  current = [...installed.values()];
+  current = [...installed].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, held]) => held.names);
 }

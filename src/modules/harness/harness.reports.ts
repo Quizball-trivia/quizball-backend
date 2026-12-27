@@ -429,6 +429,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.transfer-scout.js')).transferScout.runDue().catch((err: unknown) => logger.warn({ err }, 'Transfer Scout not started'));
     // The Quality Reader: a part of what every game asks, read by an editor.
     await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
+    // The Doubt Checker: what the Quality Reader found untrue, looked up by two AIs and settled.
+    await (await import('./harness.doubts.js')).doubtChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Doubt Checker not started'));
     // How often players get what they already had, once a morning.
     await (await import('./harness.seen-before.js')).seenBefore.runDue().catch((err: unknown) => logger.warn({ err }, 'Repeats not counted'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.

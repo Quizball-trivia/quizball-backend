@@ -243,6 +243,23 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   return 'off';
 }
 
+/** The locks a question goes off under, in the order every checker takes them. */
+export async function lockBank(tx: Db): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+}
+/** For the Doubt Checker (harness.doubts.ts), under `lockBank`: takes a question off as this checker does, so it is repaired and put back the same way. `kept`: a person said it is right as it reads. */
+export async function takeOffDoubted(tx: Db, id: string, reason: string): Promise<'off' | 'page' | 'gone' | 'kept'> {
+  const [row] = await tx<Row[]>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, ${changedAt()} AS updated_at, 0 AS doubts
+    FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid AND q.status = 'published' FOR NO KEY UPDATE OF q, qp`;
+  if (!row) return 'gone';
+  const q = closedQuestion(row);
+  const kept = q && (await tx`SELECT 1 FROM content_checks WHERE game = ${GAME} AND item_id = ${id} AND checker = 'person' AND verdict = 'ok' AND content_hash = ${contentHash(q)}`).length > 0;
+  if (kept) return 'kept';
+  await noteTurn(tx, id, row.updated_at, null);
+  return takeOff(tx, id, reason);
+}
+
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {
   await sql.begin(async (t) => {

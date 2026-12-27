@@ -1,3 +1,4 @@
+import { optionClashes } from '../questions/same-options.js';
 import { ROOM_LOCALES } from './room.types.js';
 
 /** The languages not written in Latin letters: there an English sentence left untranslated can be recognised. */
@@ -21,8 +22,8 @@ export function languageGaps({ sentences, options = [], optional = [] }: { sente
     return sentences.some((t) => hasWords(t.en) && !script.test(t[l] ?? '')) || (left.length > 0 && left.length < worded.length);
   });
   // Two options translated to the same words: a player of that language cannot tell them apart.
-  const same = options.length < 2 ? [] : ROOM_LOCALES.filter((l) => !missing.includes(l)
-    && new Set(options.map((o) => sameText(o[l] ?? '', l))).size < options.length);
+  const clashes = new Set(optionClashes(options).map((c) => c.slice(0, 2)));
+  const same = ROOM_LOCALES.filter((l) => !missing.includes(l) && clashes.has(l));
   return [
     ...(missing.length > 0 ? [`Missing in: ${missing.join(', ')}`] : []),
     ...(untranslated.length > 0 ? [`Not translated in: ${untranslated.join(', ')}`] : []),

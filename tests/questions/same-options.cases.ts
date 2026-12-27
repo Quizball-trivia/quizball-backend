@@ -1,0 +1,17 @@
+/** [language, one option, another, read the same]. Invented clubs. */
+export const CASES: ReadonlyArray<readonly [string, string, string, boolean]> = [
+  ['de', 'Die Krabben', 'die krabben ', true], ['de', 'Die Krabbenkurve', 'Krabbenkurve', true], ['es', 'Una pirueta', 'una  pirueta', true], ['fr', "L'Écume", 'L’ecume', true],
+  ['pt', 'Os Imbatíveis', 'Os imbativeis', true], ['el', 'Οι Κάβουρες', 'οι ΚΑΒΟΥΡΕΣ', true], ['ar', 'السرطان', 'سرطان', true], ['tr', 'İnciler', 'inciler', true],
+  ['ka', '„კიბორჩხალა“', 'კიბორჩხალა', true], ['it', 'Real Brisa-Lunaro', 'Real Brisa Lunaro', true], ['en', 'A crab', 'The crab', true], ['es', '2-1', '2–1', true],
+  // Figures, scores and years differ by their signs alone, and an article may be all there is.
+  ['en', '1-0', '10', false], ['en', '2-1', '1-2', false], ['en', '1.5', '15', false], ['en', '-1', '1', false], ['en', '90+1', '901', false], ['en', '1990', '1991', false],
+  ['ar', '٢-١', '٢١', false], ['ar', '٢', '٣', false], ['en', '1/2', '12', false], ['en', '50%', '50', false], ['en', 'A', 'The', false], ['en', 'A', 'B', false],
+  // The same family name, and an article inside a name.
+  ['en', 'Tom de Krab', 'Jan de Krab', false], ['de', 'Krabbe Nord', 'Krabbe Süd', false], ['es', 'Villa La Perla', 'Villa Perla', false], ['ru', 'Краб', 'Крабы', false], ['ar', 'الم', 'م', false],
+  // Letters and signs of one language, and spaces around a sign between figures.
+  ['tr', 'Yıldız', 'YILDIZ', true], ['ar', 'الاب', 'اب', true], ['fa', '۲', '2', true], ['en', '1 / 2', '12', false], ['en', '1, 2', '12', false], ['en', '1 / 2', '1/2', true],
+  // An initial is no article.
+  ['en', 'A. Moon', 'Moon', false], ['en', 'A. Moon', 'a Moon', false], ['pt', 'O. Krab', 'Krab', false], ['en', 'J. Moon', 'J Moon', true], ['it', 'L. Luna', 'L’Luna', false],
+  // Signs alone.
+  ['en', '—', ' — ', true], ['en', '—', '?', false],
+];

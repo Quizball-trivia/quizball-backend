@@ -1,4 +1,5 @@
 import { normalizeAnswer } from '../../realtime/possession-answer-matching.js';
+import { clashesOf, sameAnswers } from './same-options.js';
 
 /**
  * Deterministic content gate for anything that becomes (or mutates) a published
@@ -15,6 +16,10 @@ export interface QuestionContentIssue {
   path: string;
   severity: IssueSeverity;
   message: string;
+  /** What tells this fault from another of its kind on the same path. */
+  key?: string;
+  /** How many options it takes in. */
+  size?: number;
 }
 
 interface ValidateInput {
@@ -265,29 +270,16 @@ function validateOptions(payload: Record<string, unknown>, issues: QuestionConte
       message: 'No option is marked correct',
     });
   }
-  const byLocale = new Map<string, string[]>();
-  options.forEach((option, index) => {
-    const text = (option as { text?: unknown }).text;
-    requireLocales(text, `payload.options[${index}].text`, issues);
-    if (isI18nObject(text)) {
-      for (const [locale, value] of Object.entries(text)) {
-        if (typeof value === 'string' && value.trim()) {
-          const bucket = byLocale.get(locale) ?? [];
-          bucket.push(value);
-          byLocale.set(locale, bucket);
-        }
-      }
-    }
-  });
-  for (const [locale, texts] of byLocale) {
-    if (normalizedSet(texts).size < texts.length) {
-      issues.push({
-        code: 'duplicate-options',
-        path: `payload.options[*].text.${locale}`,
-        severity: 'block',
-        message: `Duplicate ${locale} option texts`,
-      });
-    }
+  options.forEach((option, index) => requireLocales((option as { text?: unknown }).text, `payload.options[${index}].text`, issues));
+  for (const clash of clashesOf(options.map((option) => { const { text } = option as { text?: unknown }; return isI18nObject(text) ? (text as Record<string, string>) : {}; }))) {
+    issues.push({
+      code: 'duplicate-options',
+      path: `payload.options[*].text.${clash.lang}`,
+      severity: 'block',
+      message: sameAnswers([clash.said]),
+      key: clash.key,
+      size: clash.size,
+    });
   }
 }
 

@@ -687,6 +687,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await db.sql`SELECT status FROM harness.content_rounds WHERE id = ${r!.id}`)[0]!.status).toBe('failed');
     });
 
+    it('does not bring back a text in which two answers read the same, and ends the round all the same', async () => {
+      await repaired(2, (id, i) => fix(id, i === 0 ? { options: OPTIONS.map((o, n) => ({ ...T(o), ...(n > 1 ? { de: n === 2 ? 'Der Mond' : 'Mond' } : {}) })) } : {}));
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'failed', [ids[1]!]: 'back' });
+      expect((await last()).status).toBe('done');
+    });
+
     it('closes a repair the database refuses', async () => {
       await repaired(1, (id) => fix(id));
       await db.sql.unsafe(`CREATE FUNCTION public.qc_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'published' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$; CREATE TRIGGER qc_refuse BEFORE UPDATE ON questions FOR EACH ROW EXECUTE FUNCTION public.qc_refuse()`);

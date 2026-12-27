@@ -3,6 +3,7 @@ import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenge
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
+import { readsAs } from '../questions/same-options.js';
 import { fuzzyMatchesAnswerV2 } from '../../realtime/possession-answer-matching.js';
 import { evidenceUrl } from '../room/content-checks.js';
 import { sameText } from '../room/room.languages.js';
@@ -690,7 +691,7 @@ export function languageFaults(d: TypeDraft): Array<{ key: string; lang: string;
     for (const group of new Set(slots.map((s) => s.group).filter(Boolean))) {
       const seen = new Map<string, string>();
       for (const s of slots.filter((x) => x.group === group && x.text[lang])) {
-        const same = sameText(s.text[lang]!, lang);
+        const same = readsAs(s.text[lang]!, lang);
         if (seen.has(same)) add(s.key, lang, `the same as ${seen.get(same)}`);
         else seen.set(same, s.key);
       }

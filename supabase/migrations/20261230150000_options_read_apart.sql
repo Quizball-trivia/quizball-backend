@@ -1,0 +1,106 @@
+-- No question goes to the players with two answers that read the same in one language ("The Crabs" and "The Lobsters"
+-- both became "Die Krabben": who knows the right one can still lose). Every maker, repair, load and person passes here:
+-- a question that is published, or a published one whose options change, is refused (publishing is looked at when the
+-- save is over: the CMS writes the status first and the corrected options after); a room game's item stays off, as
+-- with room_pool_zone_prompt_once, so that one item does not stop a load. Only a new clash counts: one that is live
+-- already can still be corrected step by step.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+
+-- readsAs() of src/modules/questions/same-options.ts, sign for sign.
+CREATE FUNCTION public.option_reads_as(p text, lang text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v text := replace(replace(lower(regexp_replace(normalize(p, NFKD), '[\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'ς', 'σ'), 'ı', 'i');
+  articles text := CASE lang
+    WHEN 'en' THEN 'the|an|a' WHEN 'es' THEN 'el|la|los|las|una|un' WHEN 'pt' THEN 'os|as|o|a|uma|um' WHEN 'fr' THEN 'les|le|la|l|une|un|des'
+    WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|ενας|μια|ενα' WHEN 'tr' THEN 'bir' END;
+BEGIN
+  v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
+  v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
+  v := regexp_replace(v, '(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])', '¬', 'g');
+  v := regexp_replace(v, '(?<=[0-9])\s*/\s*(?=[0-9])', '¦', 'g');
+  v := regexp_replace(v, '(^|\s)[-\u2212](?=[0-9])', '\1¬', 'g');
+  v := regexp_replace(v, '^(\S)\.\s*', '\1');
+  v := btrim(regexp_replace(v, '[\s!"''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
+  IF lang = 'ar' THEN v := regexp_replace(v, '^ال(?=\S{2})', '');
+  ELSIF articles IS NOT NULL THEN v := regexp_replace(v, '^(?:' || articles || ') (?=\S)', '');
+  END IF;
+  -- (Signs alone are read as they stand.)
+  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '\s', '', 'g'));
+END;
+$$;
+
+-- Every list of options anywhere in a payload (a room game's day holds several): what two of them read as, and the words
+-- with their English: "de: Die Krabben (The Crabs / The Lobsters)".
+CREATE FUNCTION public.option_clashes(payload jsonb) RETURNS TABLE (key text, size bigint, said text)
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT DISTINCT ON (c.key) c.key, c.size, c.said FROM (
+    SELECT s.lang || ':' || s.reads AS key, count(*) AS size,
+           s.lang || ': ' || min(s.shown) || CASE WHEN s.lang = 'en' THEN '' ELSE coalesce(' (' || string_agg(s.en, ' / ' ORDER BY s.en) || ')', '') END AS said
+      FROM jsonb_path_query(payload, 'strict $.**.options ? (@.type() == "array")') WITH ORDINALITY l(options, nr),
+           -- { text: { en: … } }, { label: { en: … } } or the texts themselves.
+           LATERAL (SELECT jsonb_agg(CASE WHEN jsonb_typeof(o -> 'text') = 'object' THEN o -> 'text' WHEN jsonb_typeof(o -> 'label') = 'object' THEN o -> 'label' WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ELSE '{}' END) AS list FROM jsonb_array_elements(l.options) o) t,
+           LATERAL (SELECT DISTINCT k AS lang FROM jsonb_array_elements(t.list) o, jsonb_object_keys(o) k) g,
+           -- What the games show: the English where a language is missing.
+           LATERAL (SELECT btrim(coalesce(CASE WHEN jsonb_typeof(o -> g.lang) = 'string' THEN nullif(btrim(o ->> g.lang), '') END, CASE WHEN jsonb_typeof(o -> 'en') = 'string' THEN o ->> 'en' END, '')) AS shown, nullif(btrim(o ->> 'en'), '') AS en FROM jsonb_array_elements(t.list) o) w,
+           LATERAL (SELECT g.lang, w.shown, w.en, public.option_reads_as(w.shown, g.lang) AS reads) s
+     WHERE s.reads <> ''
+     GROUP BY l.nr, s.lang, s.reads
+    HAVING count(*) > 1) c ORDER BY c.key, c.size DESC, c.said
+$$;
+
+CREATE FUNCTION public.options_read_apart() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  now_ jsonb;
+  before_ jsonb;
+  same text[];
+BEGIN
+  IF TG_TABLE_NAME = 'room_pool' THEN
+    now_ := NEW.payload;
+    IF TG_OP = 'UPDATE' THEN before_ := CASE WHEN OLD.enabled THEN OLD.payload END;
+    -- (An "insert or update" comes here as an insert first.)
+    ELSE SELECT r.payload INTO before_ FROM room_pool r WHERE r.game = NEW.game AND r.item_id = NEW.item_id AND r.enabled; END IF;
+  ELSIF TG_TABLE_NAME = 'questions' THEN
+    -- Waits for somebody who is writing the options at this moment and saw it unpublished: nobody checked those.
+    SELECT p.payload INTO now_ FROM question_payloads p JOIN questions q ON q.id = p.question_id WHERE q.id = NEW.id AND q.status = 'published' FOR SHARE OF p;
+    IF now_ IS NULL THEN RETURN NEW; END IF;
+  ELSE
+    IF NOT EXISTS (SELECT 1 FROM questions q WHERE q.id = NEW.question_id AND q.status = 'published') THEN RETURN NEW; END IF;
+    now_ := NEW.payload;
+    SELECT p.payload INTO before_ FROM question_payloads p WHERE p.question_id = NEW.question_id;
+  END IF;
+  same := ARRAY(SELECT c.said FROM option_clashes(now_) c WHERE NOT EXISTS (SELECT 1 FROM option_clashes(before_) b WHERE b.key = c.key AND b.size >= c.size) ORDER BY c.said);
+  IF same = '{}' THEN RETURN NEW; END IF;
+  IF TG_TABLE_NAME = 'room_pool' THEN
+    RAISE WARNING 'Two answers read the same, % % stays off: %', NEW.game, NEW.item_id, array_to_string(same, '; ');
+    NEW.enabled := false;
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'Two answers read the same: %', array_to_string(same, '; ')
+    USING ERRCODE = 'check_violation', DETAIL = 'question ' || coalesce(to_jsonb(NEW) ->> 'question_id', to_jsonb(NEW) ->> 'id');
+END;
+$$;
+REVOKE ALL ON FUNCTION public.options_read_apart(), public.option_clashes(jsonb), public.option_reads_as(text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.option_clashes(jsonb), public.option_reads_as(text, text) TO service_role;
+
+-- A database that lowers only a to z would read two texts apart that the code reads the same.
+DO $$ BEGIN
+  IF public.option_reads_as('ÉИΣıŞ', 'tr') <> 'eиσis' THEN RAISE EXCEPTION 'lower() of this database leaves letters outside a to z as they are'; END IF;
+END $$;
+
+CREATE TRIGGER question_payloads_options_read_apart BEFORE INSERT OR UPDATE OF payload ON public.question_payloads
+  FOR EACH ROW EXECUTE FUNCTION public.options_read_apart();
+CREATE CONSTRAINT TRIGGER questions_options_read_apart AFTER UPDATE OF status ON public.questions
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status = 'published' AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION public.options_read_apart();
+CREATE TRIGGER room_pool_options_read_apart_insert BEFORE INSERT ON public.room_pool
+  FOR EACH ROW WHEN (NEW.enabled) EXECUTE FUNCTION public.options_read_apart();
+CREATE TRIGGER room_pool_options_read_apart_update BEFORE UPDATE OF enabled, payload ON public.room_pool
+  FOR EACH ROW WHEN (NEW.enabled AND (NOT OLD.enabled OR OLD.payload IS DISTINCT FROM NEW.payload)) EXECUTE FUNCTION public.options_read_apart();

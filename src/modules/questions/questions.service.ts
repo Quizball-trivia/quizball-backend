@@ -49,9 +49,12 @@ export function assertPublishableContent(input: {
   prompt: unknown;
   explanation?: unknown;
   payload: unknown;
+  /** The payload that is live now: a fault it has already does not stop the save, so that it can be corrected step by step. */
+  live?: unknown;
 }): void {
   const issues = validateQuestionContent(input);
-  const blockers = blockingIssues(issues);
+  const known = input.live === undefined ? [] : validateQuestionContent({ ...input, payload: input.live }).filter((i) => i.code === 'duplicate-options');
+  const blockers = blockingIssues(issues).filter((i) => !(i.code === 'duplicate-options' && known.some((k) => k.key === i.key && k.size! >= i.size!)));
   const review = issues.filter((issue) => issue.severity === 'review');
   if (review.length > 0) {
     logger.info({ questionId: input.id, issues: review }, 'Question content review signals');
@@ -230,6 +233,7 @@ export const questionsService = {
         prompt: data.prompt ?? existing.prompt,
         explanation: data.explanation ?? existing.explanation,
         payload: normalizedPayload !== undefined ? normalizedPayload : existing.payload,
+        ...(existing.status === 'published' ? { live: existing.payload } : {}),
       });
     }
 

@@ -1,3 +1,8 @@
+-- First the check says yes to everything: that needs no lock, and it stays so if the tables are too busy for the rest
+-- (then run this file again).
+BEGIN;
+CREATE OR REPLACE FUNCTION public.options_read_apart() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$ BEGIN RETURN NEW; END $$;
+COMMIT;
 BEGIN;
 -- All three tables or none, as in the migration.
 DO $$ BEGIN

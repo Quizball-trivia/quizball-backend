@@ -52,7 +52,12 @@ function room(matchId: string, awayMs: number) {
   return {
     finish, markPresent, deadline: () => (row.phase_deadline_at as Date).getTime() - 1_000_000,
     /** The scheduler, a moment late as it always is. */
-    async wake() { now = Math.max(now, (row.phase_deadline_at as Date).getTime()) + 20; await roomService.expire(matchId, row.phase_token as number).catch(() => undefined); },
+    async wake() {
+      now = Math.max(now, (row.phase_deadline_at as Date).getTime()) + 20;
+      const expire = () => roomService.expire(matchId, row.phase_token as number).then(() => true, (error: { code?: string }) => error.code !== 'room_content_unavailable');
+      // Like the scheduler: again when the room's content was not there in time (a busy test machine).
+      while (!(await expire())) await new Promise((resolve) => { setTimeout(resolve, 100); });
+    },
     at(ms: number) { now = 1_000_000 + ms; },
   };
 }

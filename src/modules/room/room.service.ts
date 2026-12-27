@@ -142,6 +142,11 @@ async function warmOverlays(): Promise<void> {
   await Promise.all([warm(activeRussianVersion(), russianIndex), warm(activeGreekVersion(), greekIndex)]);
 }
 
+function isPrepared(matchId: string): boolean {
+  const cached = contentCache.get(matchId);
+  return Boolean(cached) && typeof cached === 'object' && hydratedContent.has(cached as object);
+}
+
 /**
  * Hydrates a live match's content before any transaction: a hydrate may read other tables (a footballer or Tenable
  * directory), and doing that under the match lock, with a transaction slot held, can starve the pool when many matches
@@ -149,24 +154,90 @@ async function warmOverlays(): Promise<void> {
  * call before its transaction with a retryable error (every caller retries: commands, the timer and recovery poll,
  * presence), never falling back to the cold load under the lock.
  */
-async function prepare(matchId: string): Promise<void> {
-  await warmOverlays();
-  const cached = contentCache.get(matchId);
-  if (cached && typeof cached === 'object' && hydratedContent.has(cached)) return;
+async function prepare(matchId: string, reading: <T>(read: () => Promise<T>) => Promise<T> = (read) => read()): Promise<void> {
   try {
-    const row = await roomRepo.getMatch(matchId);
-    if (!row) return;
-    const engine = roomEngineFor(row.game, row.engine_version);
-    if (!engine) return;
-    const parsed = await contentOf(undefined, row, engine);
+    const found = await reading(async () => {
+      await warmOverlays();
+      if (isPrepared(matchId)) return null;
+      const row = await roomRepo.getMatch(matchId);
+      const engine = row && roomEngineFor(row.game, row.engine_version);
+      if (!row || !engine) return null;
+      return { row, engine, parsed: await contentOf(undefined, row, engine) };
+    });
+    if (!found || found.parsed === null) return;
     // With the match's state: a match that froze Russian or Greek names loads them here, outside the lock. An ended match is
     // loaded too (a replayed command reads it under the lock) but not kept.
-    if (parsed !== null) markHydrated(row.id, await hydrated(engine, parsed, row.state));
+    markHydrated(found.row.id, await hydrated(found.engine, found.parsed, found.row.state));
   } catch (error) {
     if (error instanceof RoomError) throw error;
     logger.warn({ err: error, matchId }, 'Room content could not be prepared before the lock');
     throw new RoomError('room_content_unavailable', 503);
   }
+}
+
+/**
+ * A deadline waits this long for its content and is then tried again: after a restart a list takes up to minutes to
+ * load, and the few timer workers serve every game. While one room is known to be stuck, the others wait only briefly.
+ */
+const EXPIRE_WAIT_MS = 500;
+const EXPIRE_WAIT_CROWDED_MS = 50;
+/** A preparation that has not ended by now may be a read that hangs: the next try starts its own (twice as patient). */
+const PREPARE_AGAIN_MS = 3_000;
+/**
+ * Deadlines that read the database at once: as many as the timer workers and the recovery poll, which no longer wait for
+ * a slow read. Without a limit, all rooms due meanwhile would read together and fill the database's queue. A read that
+ * hangs gives up its place, but only so many do.
+ */
+const DEADLINE_READS = 5;
+const DEADLINE_READS_WITH_HUNG = 7;
+let deadlineReads = 0;
+let hungDeadlineReads = 0;
+async function deadlineRead<T>(read: () => Promise<T>): Promise<T> {
+  if (deadlineReads - hungDeadlineReads >= DEADLINE_READS || deadlineReads >= DEADLINE_READS_WITH_HUNG) throw new RoomError('room_content_unavailable', 503);
+  let hung = false;
+  deadlineReads += 1;
+  const timer = setTimeout(() => { hung = true; hungDeadlineReads += 1; }, PREPARE_AGAIN_MS);
+  try {
+    return await read();
+  } finally {
+    clearTimeout(timer);
+    deadlineReads -= 1;
+    if (hung) hungDeadlineReads -= 1;
+  }
+}
+
+/** A preparation that ended after its deadline stopped waiting is kept this long for the next try. */
+const PREPARED_KEPT_MS = 30_000;
+interface Preparing { work: Promise<void>; since: number; patience: number; late: boolean; done: boolean }
+const preparing = new Map<string, Preparing>();
+
+async function prepareSoon(matchId: string): Promise<void> {
+  const unavailable = () => new RoomError('room_content_unavailable', 503);
+  const before = preparing.get(matchId);
+  // What came too late for the last try is used now, not asked for again: each try could be as slow.
+  if (before?.late && (before.done || isPrepared(matchId))) {
+    preparing.delete(matchId);
+    return;
+  }
+  if (before?.late && Date.now() - before.since < before.patience) throw unavailable();
+  let mine = before;
+  if (!mine || mine.late) {
+    const started: Preparing = { work: prepare(matchId, deadlineRead), since: Date.now(), patience: before ? before.patience * 2 : PREPARE_AGAIN_MS, late: false, done: false };
+    const forget = () => { if (preparing.get(matchId) === started) preparing.delete(matchId); };
+    started.work.then(() => {
+      started.done = true;
+      if (started.late) setTimeout(forget, PREPARED_KEPT_MS).unref?.();
+      else forget();
+    }, forget);
+    preparing.set(matchId, started);
+    mine = started;
+  }
+  const crowded = [...preparing.values()].some((other) => other.late && !other.done);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { mine.late = true; reject(unavailable()); }, crowded ? EXPIRE_WAIT_CROWDED_MS : EXPIRE_WAIT_MS);
+  });
+  await Promise.race([mine.work, late]).finally(() => clearTimeout(timer));
 }
 
 const effectsOf = (row: RoomMatchRow, seats: RoomSeatRow[], status: RoomStatus, timer: RoomEffects['timer']): RoomEffects => ({
@@ -770,7 +841,7 @@ export const roomService = {
 
   /** The match deadline ran out (timer or recovery poll). An old phase token, or a deadline not yet due, changes nothing. */
   async expire(matchId: string, token: number | null): Promise<RoomEffects | null> {
-    await prepare(matchId);
+    await prepareSoon(matchId);
     return unlessUnsupported(roomRepo.withTx(async (tx) => {
       const l = await load(tx, matchId);
       if (!l || (l.row.status !== 'ready' && l.row.status !== 'active') || !l.row.phase_deadline_at) return null;

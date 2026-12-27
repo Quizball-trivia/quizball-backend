@@ -1,14 +1,32 @@
+import { logger } from './logger.js';
+
 /**
  * Deploy readiness: work a new replica should finish before it takes traffic (Railway switches a deploy over once its
  * health check passes; the previous replicas serve until then). Liveness (/health) never waits on any of this.
  * A gate that never settles cannot hold a deploy back: past READINESS_CAP_MS of uptime the replica is ready anyway.
+ * A normal boot needs 55 to 80 s, an overloaded machine took 145 s (2026-12-27). Must stay well below
+ * healthcheckTimeout in railway.json, which fails the deploy.
  */
-export const READINESS_CAP_MS = 90_000;
+export const READINESS_CAP_MS = 200_000;
+/** A list that could not be loaded at boot is asked for again this soon, while the replica still waits outside. Longer than FAILED_RETRY_MS of the lists. */
+export const BOOT_RETRY_MS = 6_000;
+
+let openedCold = false;
 
 const gates = new Map<string, () => boolean>();
 
 export function registerReadinessGate(name: string, isReady: () => boolean): void {
   gates.set(name, isReady);
+}
+
+const COLD_RETRY_MS = 60_000;
+
+/** Repeats a boot load until it reports that everything is loaded. Never settles before that: only the cap opens a replica without it. */
+export async function untilLoaded(load: () => Promise<boolean>): Promise<void> {
+  while (!(await load())) {
+    const wait = process.uptime() * 1000 < READINESS_CAP_MS ? BOOT_RETRY_MS : COLD_RETRY_MS;
+    await new Promise((resolve) => { setTimeout(resolve, wait).unref?.(); });
+  }
 }
 
 // Boot loaders log their own errors. A failed first attempt must not prevent
@@ -22,14 +40,21 @@ export function registerWarmup(name: string, first: Promise<void>): void {
 
 /** Gates must be cheap and synchronous; one that throws counts as pending (and the cap still applies). */
 export function readinessState(uptimeMs: number): { ready: boolean; waiting: string[] } {
-  if (uptimeMs >= READINESS_CAP_MS) return { ready: true, waiting: [] };
   const waiting = [...gates].filter(([, isReady]) => {
     try { return !isReady(); } catch { return true; }
   }).map(([name]) => name);
+  if (uptimeMs >= READINESS_CAP_MS) {
+    if (waiting.length > 0 && !openedCold) {
+      openedCold = true;
+      logger.error({ waiting, uptimeMs: Math.round(uptimeMs) }, 'Replica takes traffic before its content is loaded');
+    }
+    return { ready: true, waiting: [] };
+  }
   return { ready: waiting.length === 0, waiting };
 }
 
 /** Tests only. */
 export function resetReadinessGates(): void {
   gates.clear();
+  openedCold = false;
 }

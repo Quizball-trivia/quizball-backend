@@ -87,7 +87,7 @@ import {
 } from './realtime/socket-server.js';
 import { closeToPlayers, handOverPlayers, handoverPlan } from './realtime/server-handover.js';
 import { retireServer, startServingHeartbeat } from './realtime/serving-servers.js';
-import { closeRedisClients } from './realtime/redis.js';
+import { closeRedisClients, SUBSCRIBER_QUIT_MS } from './realtime/redis.js';
 import { shutdownAnalyticsEvents, shutdownPostHog } from './core/analytics.js';
 import { startAiFriendResponder, stopAiFriendResponder } from './modules/friends/ai-friend-responder.service.js';
 import {
@@ -104,6 +104,9 @@ import {
   stopRetentionEmailWorker,
 } from './modules/retention-email/retention-email.worker.js';
 
+// Until every gate below is registered: the socket server starts its loops before that.
+let booted = false;
+registerReadinessGate('boot', () => booted);
 const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);
@@ -227,6 +230,7 @@ registerWarmup('grid-roster', footballGridJudgeWarmer.check().then(warmGridRoste
 // Startup readiness: a new deployment takes traffic once that first warm-up settled (warm, nothing active or failed),
 // within the shared readiness cap, so players do not pay the load after a deploy (Railway checks it at deploy time only).
 registerReadinessGate('football-grid-judge', () => footballGridJudgeWarmer.isFirstCheckSettled());
+booted = true;
 
 const dbWatchdog = new DbWatchdog({
   probe: () => withDbWatchdogProbe(async (tx) => {
@@ -393,7 +397,7 @@ const shutdown = async (signal: string) => {
   await bounded('buffers', 5_000, allOf([
     stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
   ]));
-  await bounded('connections', 7_000, allOf([closeRedisClients(), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
+  await bounded('connections', 7_000, allOf([closeRedisClients(SUBSCRIBER_QUIT_MS * CLOSE_SCALE), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
   logger.info({ ...handover, botSeats, totalMs: Date.now() - startedAt }, 'Server closed');
   await bounded('logs', 2_000, shutdownLokiLogStream());
   process.exit(0);

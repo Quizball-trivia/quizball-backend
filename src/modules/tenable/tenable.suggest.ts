@@ -21,6 +21,20 @@ let allowed: { at: number; keys: Set<string> } | null = null;
 async function allowedPairs(key: string): Promise<Set<string>> {
   const age = allowed ? Date.now() - allowed.at : Infinity;
   if (allowed && (age < MISS_REFRESH_MS || (age < ALLOWED_REFRESH_MS && allowed.keys.has(key)))) return allowed.keys;
+  // Shared: callers stop waiting before a slow read ends, and each would leave another holding a database slot. One that
+  // may hang is not waited for by the next callers.
+  if (!refreshing || Date.now() - refreshing.at > REFRESH_AGAIN_MS) {
+    const started = { at: Date.now(), work: readAllowed() };
+    const settled = () => { if (refreshing === started) refreshing = null; };
+    started.work.then(settled, settled);
+    refreshing = started;
+  }
+  return refreshing.work;
+}
+
+const REFRESH_AGAIN_MS = 10_000;
+let refreshing: { at: number; work: Promise<Set<string>> } | null = null;
+async function readAllowed(): Promise<Set<string>> {
   const keys = new Set<string>();
   for (const day of (await tenableDailyContent.get()).values()) keys.add(`${day.list.kind}:${day.list.release}`);
   for (const row of await tenableRoomPairs()) keys.add(`${row.kind}:${row.release}`);
@@ -36,6 +50,10 @@ async function allowedPairs(key: string): Promise<Set<string>> {
   return keys;
 }
 
+/** The answer box gives up after 4 s: what is still loading then is a 503, not a request left hanging. */
+export const SUGGEST_WAIT_MS = 2_500;
+const unavailable = () => new AppError('Suggestions are unavailable right now', 503);
+
 /**
  * Names that start with what was typed, best known first, from the whole release of that kind: the same answer whatever
  * any list holds. Unknown pairs get an empty list (never an error that would say which releases exist); a release that
@@ -43,11 +61,17 @@ async function allowedPairs(key: string): Promise<Set<string>> {
  * nations with the names that language is shown (which names are found does not depend on it).
  */
 export async function suggest(kind: string, release: string, query: string, locale?: string): Promise<Suggestion[]> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(unavailable()), SUGGEST_WAIT_MS); });
+  return Promise.race([find(kind, release, query, locale), late]).finally(() => clearTimeout(timer));
+}
+
+async function find(kind: string, release: string, query: string, locale?: string): Promise<Suggestion[]> {
   if (!(ENTITY_KINDS as readonly string[]).includes(kind)) return [];
   const key = `${kind}:${release}`;
   if (!tenableDirectories.loaded(kind as EntityKind, release) && !(await allowedPairs(key)).has(key)) return [];
   const directory = await tenableDirectories.get(kind as EntityKind, release).catch(() => null);
-  if (!directory) throw new AppError('Suggestions are unavailable right now', 503);
+  if (!directory) throw unavailable();
   const items = directory.suggest(query, SUGGEST_LIMIT);
   // Russian and Greek queries are answered in their own alphabet already; people keep their names.
   if (!ALIAS_KINDS.has(kind as EntityKind) || isCyrillicText(query) || isGreekText(query) || isArabicText(query)) return items;

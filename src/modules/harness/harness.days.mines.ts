@@ -253,7 +253,9 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const dated = cards.flatMap((c) => (c.career?.born ? [{ id: c.id, year: Number(c.career.born.slice(0, 4)) }] : []));
     const off = (y: number) => Math.max(from - y, y - to, 0);
     const yes = dated.filter((c) => off(c.year) === 0).map((c) => c.id);
-    add('year', a.text, ['year'], [...yes, ...a.yes], [...a.no, ...dated.filter((c) => off(c.year) > 0).map((c) => c.id)], dated.filter((c) => off(c.year) > 0 && off(c.year) <= 3).map((c) => c.id));
+    const no = dated.filter((c) => off(c.year) > 0);
+    // The year as it is known now, also against the one a card was loaded with.
+    add('year', a.text, ['year'], [...yes, ...a.yes], [...a.no, ...no.map((c) => c.id)], no.filter((c) => off(c.year) <= 3).map((c) => c.id), no.map((c) => c.id));
   }
 
   const stars = lists.filter((c) => c.family === 'teammate');

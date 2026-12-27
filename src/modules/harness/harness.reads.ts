@@ -76,7 +76,8 @@ const EVERY: Readonly<Partial<Record<ShelfKey, string>>> = {
   // A number taken over from Kick Off was read there, when both still say the same.
   room: `(SELECT max(k.at) FROM room_pool p JOIN room_pool s ON s.game = 'zone_match' AND s.item_id = p.payload -> 'source' ->> 'item' JOIN unnest($3::text[], $4::timestamptz[]) AS k(id, at) ON k.id = s.item_id
            WHERE l.game = 'aproximado' AND p.game = 'aproximado' AND p.item_id = substr(l.id, strpos(l.id, ':') + 1)
-             AND p.payload -> 'prompt' = s.payload -> 'prompt' AND p.payload -> 'value' = s.payload -> 'value' AND p.payload -> 'unit' IS NOT DISTINCT FROM s.payload -> 'unit')`,
+             AND p.payload -> 'prompt' = s.payload -> 'prompt' AND p.payload -> 'value' = s.payload -> 'value' AND p.payload -> 'unit' IS NOT DISTINCT FROM s.payload -> 'unit'
+             AND coalesce(p.payload -> 'precision', '0') = coalesce(s.payload -> 'precision', '0'))`,
 };
 /** Where somebody reads the other languages. Elsewhere a share of 0 would look like work not done. */
 const reads = (p: ReadPlace): boolean => (p.shelf === 'duel' || p.shelf === 'days' ? ['pistas', 'minuto'].includes(p.group ?? p.game)
@@ -85,10 +86,11 @@ const reads = (p: ReadPlace): boolean => (p.shelf === 'duel' || p.shelf === 'day
 type Sum = { grp: string; live: number; english: number; every: number; oldest: Date | null; week: number };
 /** One list kept in a table, by its groups. */
 const countList = async (tx: Db, shelf: ShelfKey, game: string) => {
-  const kickOff = shelf === 'room' ? [...(await kickOffChecked(tx))] : null;
+  const every = shelf === 'room' && game !== 'aproximado' ? undefined : EVERY[shelf];
+  const kickOff = shelf === 'room' && every ? [...(await kickOffChecked(tx))] : null;
   return tx.unsafe<Sum[]>(`
   WITH said AS MATERIALIZED (
-    SELECT l.grp, l.born, r.read_at, ${EVERY[shelf] ?? 'NULL::timestamptz'} AS every FROM (${LIVE[shelf]!}) l
+    SELECT l.grp, l.born, r.read_at, ${every ?? 'NULL::timestamptz'} AS every FROM (${LIVE[shelf]!}) l
       LEFT JOIN harness.quality_readings r ON r.game = $1 AND r.shelf = $2 AND r.item_id = l.id AND r.read_at > now() - make_interval(days => ${AGAIN_DAYS})
      WHERE l.game = $1)
   SELECT grp, count(*)::int AS live, count(*) FILTER (WHERE coalesce(read_at, every) IS NOT NULL)::int AS english, count(every)::int AS every,

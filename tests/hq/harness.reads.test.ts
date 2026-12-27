@@ -99,8 +99,8 @@ describe.skipIf(!url)('on real Postgres', { timeout: 40_000 }, () => {
   });
 
   it('counts what was read in English and in all languages, and the oldest that was not', async () => {
-    const kickOff = async (id: string, asks: string) => {
-      const payload = { category: { id: 'c' }, prompt: { en: `How tall is ${asks}?` }, value: 12, unit: { en: 'm' } };
+    const kickOff = async (id: string, asks: string, precision = 0) => {
+      const payload = { category: { id: 'c' }, prompt: { en: `How tall is ${asks}?` }, value: 12, unit: { en: 'm' }, ...(precision && { precision }) };
       await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('zone_match', ${id}, 'easy', ${id}, ${db.sql.json(payload as never)})`;
       await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('zone_match', ${id}, 'claude', ${contentHash(payload)}, 'ok', 'known')`;
     };
@@ -108,13 +108,16 @@ describe.skipIf(!url)('on real Postgres', { timeout: 40_000 }, () => {
     await kickOff('moon-1', 'vexor');
     // Kick Off's own was corrected since, and read as it is now: the copy here still says the old thing.
     await kickOff('moon-2', 'ool in boots');
+    // The same words and number, but Kick Off's own counts to the decimal now.
+    await card('tam', '2026-10-05T00:00:00Z', 'moon-3');
+    await kickOff('moon-3', 'tam', 1);
     await card('pell', '2026-10-02T00:00:00Z');
     await card('dru', '2026-10-03T00:00:00Z');
     await card('ool', '2026-10-04T00:00:00Z', 'moon-2');
     await said('pell');
     // Read too long ago: it is due again.
     await said('dru', new Date(Date.now() - 200 * 86_400_000));
-    expect(await row('aproximado:room:')).toMatchObject({ live: 4, english: 2, languages: 1, oldest: '2026-10-03T00:00:00.000Z', bad: false });
+    expect(await row('aproximado:room:')).toMatchObject({ live: 5, english: 2, languages: 1, oldest: '2026-10-03T00:00:00.000Z', bad: false });
   });
 
   it('counts a question as read in all languages only when both checked the words it has now', async () => {

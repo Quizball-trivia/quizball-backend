@@ -208,6 +208,8 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       const stop = await hooks.guard?.(tx);
       if (stop) return say(d.day, stop);
+      // The last wait is over: from here on nothing holds it up past midnight.
+      if (tooNear(d.day, now)) return say(d.day, 'too late: today and tomorrow stay as they are');
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day));
       await put(tx, plan.game, d.after);
       await maker?.stored?.(tx, d.after);
@@ -285,6 +287,7 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         const held = (await heldDays(tx, game, [o.day])).get(o.day);
         const stop = held ?? (await hooks.guard?.(tx));
         if (stop) return { day: o.day, done: false, why: stop };
+        if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day);
         await put(tx, game, { day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content, ...(o.apart && { apart: o.apart }) });

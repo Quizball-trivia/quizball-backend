@@ -18,6 +18,7 @@ class FakeRedis {
   readonly sockets = new Set<net.Socket>();
   readonly store = new Map<string, string>();
   readonly channels = new Map<net.Socket, Set<string>>();
+  readonly commands: string[] = [];
   holdReplies = false;
   /** Send only this many bytes of the next GET/LRANGE reply, then drop the connection. */
   cutNextReadAt: number | null = null;
@@ -54,9 +55,11 @@ class FakeRedis {
       this.channels.delete(socket);
     });
     socket.on('data', (chunk) => {
-      input += chunk.toString();
+      // One character per byte, as the lengths count bytes.
+      input += chunk.toString('latin1');
       for (let args = take(); args; args = take()) {
         const command = args[0]!.toUpperCase();
+        this.commands.push(command);
         let reply = this.execute(socket, command, args.slice(1));
         if (command === 'MULTI') {
           multi = [];
@@ -82,16 +85,17 @@ class FakeRedis {
         const start = at + size[0].length;
         at = start + Number(size[1]) + 2;
         if (input.length < at) return null;
-        args.push(input.slice(start, at - 2));
+        args.push(Buffer.from(input.slice(start, at - 2), 'latin1').toString());
       }
       input = input.slice(at);
       return args;
     }
   }
 
-  private send(socket: net.Socket, command: string, reply: string): void {
+  private send(socket: net.Socket, command: string, text: string): void {
+    const reply = Buffer.from(text);
     if (this.cutNextReadAt !== null && (command === 'GET' || command === 'LRANGE')) {
-      socket.end(reply.slice(0, this.cutNextReadAt));
+      socket.end(reply.subarray(0, this.cutNextReadAt));
       this.cutNextReadAt = null;
     } else if (this.holdReplies) {
       this.held.push(() => socket.writable && socket.write(reply));
@@ -136,8 +140,8 @@ let redis: FakeRedis;
 let url: string;
 let clients: RedisClientType[];
 
-async function connectClient(): Promise<RedisClientType> {
-  const client: RedisClientType = createClient({ url, socket: { reconnectStrategy: () => 20 } });
+async function connectClient(options: { disableClientInfo?: boolean } = {}): Promise<RedisClientType> {
+  const client: RedisClientType = createClient({ ...options, url, socket: { reconnectStrategy: () => 20 } });
   client.on('error', () => {});
   clients.push(client);
   await client.connect();
@@ -258,6 +262,75 @@ describe('redis replies after a reconnect', () => {
     expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
   });
 
+  it('are read whole after a connection dropped inside a letter of several bytes', async () => {
+    // Without the library's own first message, whose reply would take the broken letter.
+    const client = await connectClient({ disableClientInfo: true });
+    await client.set('georgian', 'ა'.repeat(30));
+    // The header is 5 bytes and each letter 3: one byte into the sixth letter.
+    redis.cutNextReadAt = 21;
+    await expect(client.get('georgian')).rejects.toThrow();
+
+    expect(await client.get('georgian')).toBe('ა'.repeat(30));
+    expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
+  });
+
+  it('are not touched by a late error or drain of the replaced socket', async () => {
+    const opened: net.Socket[] = [];
+    const connect = net.connect;
+    const spy = vi.spyOn(net, 'connect').mockImplementation(((...args: Parameters<typeof net.connect>) => {
+      const socket = connect(...args);
+      opened.push(socket);
+      return socket;
+    }) as typeof net.connect);
+    try {
+      const client = await connectClient();
+      await client.set('kept', 'value');
+      await forceReconnect(client);
+      const errors = vi.fn();
+      client.on('error', errors);
+
+      // The new socket says it is full: nothing more is written until it drains itself.
+      const current = opened[1]!;
+      const write = current.write.bind(current) as (...args: unknown[]) => boolean;
+      const written = vi.spyOn(current, 'write').mockImplementation(((...args: unknown[]) => { write(...args); return false; }) as never);
+      const read = client.get('kept');
+      await vi.waitFor(() => expect(written).toHaveBeenCalled());
+      const waiting = client.get('kept');
+      const before = written.mock.calls.length;
+      opened[0]!.emit('drain');
+      opened[0]!.emit('error', new Error('late'));
+      expect(await read).toBe('value');
+      expect(written).toHaveBeenCalledTimes(before);
+      written.mockRestore();
+      current.emit('drain');
+
+      expect(await waiting).toBe('value');
+      expect(client.isReady).toBe(true);
+      expect(errors).not.toHaveBeenCalled();
+      expect(opened).toHaveLength(2);
+      expect(redis.sockets.size).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('come after a connection that was lost the moment it opened', async () => {
+    const client = await connectClient();
+    const connect = net.connect;
+    const spy = vi.spyOn(net, 'connect').mockImplementationOnce(((...args: Parameters<typeof net.connect>) => {
+      const socket = connect(...args);
+      socket.prependOnceListener('connect', () => socket.destroy(new Error('lost at once')));
+      return socket;
+    }) as typeof net.connect);
+    try {
+      await dropAndWaitForLibraryReconnect(client);
+      expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('stay with their commands when the connection drops inside a list reply', async () => {
     const client = await connectClient();
     await client.set('names', 'a,b,c');
@@ -269,11 +342,25 @@ describe('redis replies after a reconnect', () => {
     expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
   });
 
+  it('of a subscriber: every channel is back when the connection is, and none is left for a moment', async () => {
+    const pub = await connectClient();
+    const sub = await connectClient();
+    const received: string[] = [];
+    await __watchdogTestHooks.keepLostSubscriptions(sub).subscribe(['room', 'lobby'], (message) => received.push(message));
+    redis.commands.length = 0;
+    sub.once('ready', () => { void pub.publish('room', 'at once'); });
+
+    await forceReconnect(sub, 'sub');
+
+    await vi.waitFor(() => expect(received).toEqual(['at once']));
+    expect(redis.commands.filter((command) => command.endsWith('SUBSCRIBE'))).toEqual(['SUBSCRIBE']);
+  });
+
   it('keep the pub and sub clients working, with each message delivered once', async () => {
     const pub = await connectClient();
     const sub = await connectClient();
     const received: string[] = [];
-    const adapterSub = __watchdogTestHooks.trackSubClientSubscriptions(sub);
+    const adapterSub = __watchdogTestHooks.keepLostSubscriptions(sub);
     await adapterSub.subscribe(['room', 'lobby'], (message) => received.push(message));
 
     const reconnecting = Promise.all([sub, pub].map((client) => new Promise<void>((resolve) => {

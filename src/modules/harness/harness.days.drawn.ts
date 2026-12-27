@@ -295,10 +295,13 @@ const CODENAMES_DAYS_PER_ROUND = 10;
 
 /** A language whose word list arrived later joins the days nobody can have opened yet (from the day after tomorrow). */
 async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
+  const from = addDays(releaseDay(now), 2);
+  // Left out before the limit: days that never get the language would take the turn of those that do.
+  const gone = [...(await playedDays(tx, 'codenames', from))];
   // Only days that lack a language are read: a day's boards are about 70 KB and this runs every round.
   const rows = await tx<Array<{ day: string; version: string; boards: unknown }>>`
     SELECT day::text AS day, content_version::text AS version, boards FROM codenames_word_days
-    WHERE day > ${addDays(releaseDay(now), 1)}::date AND NOT boards ?& ARRAY(
+    WHERE day >= ${from}::date AND day <> ALL(${tx.array(gone)}::date[]) AND NOT boards ?& ARRAY(
       SELECT substr(t, 6) FROM room_pool, unnest(tags) AS t WHERE game = 'codenames' AND enabled AND t LIKE 'word-%'
       GROUP BY 1 HAVING count(*) >= ${WORDS_BOARD.size})
     ORDER BY day LIMIT ${CODENAMES_DAYS_PER_ROUND}`;
@@ -316,7 +319,10 @@ async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
     const [held] = await tx`SELECT 1 FROM codenames_word_days WHERE day = ${row.day} AND content_version = ${row.version}::bigint FOR UPDATE`;
     if (!held || (await played(tx, 'codenames', row.day))) { recent.unshift(boards.data); continue; }
     recent.unshift(next);
-    await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${boardsVersion(next)} WHERE day = ${row.day}`;
+    const version = boardsVersion(next);
+    await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${version} WHERE day = ${row.day}`;
+    // Its other boards are as old as before, so it stays behind days.readers.stored (harness.days.readers.ts).
+    await tx`UPDATE harness.day_reads SET stored_as = ${version} WHERE game = 'codenames' AND day = ${row.day} AND stored_as = ${row.version}::bigint`;
   }
 }
 

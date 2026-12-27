@@ -30,8 +30,8 @@ import { besidesOf, firstOpenDay, georgiaDay, heldDays, loadDays, type Plan, typ
 // (`made`). Two new boards that were not good either, and a person is asked, unless both readers only named a word of the
 // other side that tempts: that is a note.
 //
-// What is known of each day is in harness.day_reads. `stored_as` there: the version a day had before this began. As long as it
-// has that one it is looked at, and changed, only with days.readers.stored.
+// What is known of each day is in harness.day_reads. `stored_as` there: the version a day had before this began (a language
+// added later moves it along). As long as it has that one it is looked at, and changed, only with days.readers.stored.
 
 type Db = typeof sql;
 export type ReadGame = 'football-race' | 'codenames' | 'draft';
@@ -326,10 +326,12 @@ async function settle(tx: Db, game: ReadGame, day: string, version: string, part
   const left = [...at('read'), ...at('second')];
   if (left.length) {
     const which = left.map((p) => p.part).join(', ');
-    const spent = left.some((p) => (p.calls ?? 0) >= CALLS_A_BOARD);
-    if (!spent) return put('unread', `${which} could not be read, after ${MOST_SILENT} tries`);
-    await event(tx, 'warn', `${DRAWN_GAMES[game].label}: the day of ${day} could not be read (${which}). A person should look at it`);
-    return put('person', `${which} could not be read, after ${CALLS_A_BOARD} calls`);
+    if (left.some((p) => (p.calls ?? 0) < CALLS_A_BOARD)) return put('unread', `${which} could not be read, after ${MOST_SILENT} tries`);
+    // A bad board of the day can still be made again without these.
+    if (at('make').length + at('check').length + at('ready').length === 0) {
+      await event(tx, 'warn', `${DRAWN_GAMES[game].label}: the day of ${day} could not be read (${which}). A person should look at it`);
+      return put('person', `${which} could not be read, after ${CALLS_A_BOARD} calls`);
+    }
   }
   const bad = all.filter((x) => x.stage !== 'fine');
   if (bad.length === 0) return put('good');

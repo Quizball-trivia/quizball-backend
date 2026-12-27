@@ -629,4 +629,55 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     await drawnDays.build('codenames', 'test', NOW);
     expect(await db.sql`SELECT day::text AS day, boards ? 'fr' AS fr FROM codenames_word_days ORDER BY day`).toEqual([{ day: TODAY, fr: false }, { day: OPEN, fr: false }, { day: NEXT, fr: true }]);
   });
+
+  it('Codenames: a language that comes later leaves an old stored day behind its switch, and is added past days already played', async () => {
+    await set('days.codenames.ahead', 0);
+    const days = Array.from({ length: 11 }, (_, i) => new Date(Date.parse(`${OPEN}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10));
+    await storeBoards(TODAY, 1);
+    for (const [i, day] of days.entries()) await storeBoards(day, 3 + i);
+    await db.sql`UPDATE codenames_word_days SET boards = boards - 'fr'`;
+    for (const day of days.slice(0, 10)) await db.sql`INSERT INTO codenames_runs (id, guest_id, day, ranked, content_version, state, state_version, closes_at) VALUES (${randomUUID()}, ${randomUUID()}, ${day}, false, 1, '{}', 0, (${day}::date + 1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires')`;
+    await db.sql`INSERT INTO harness.day_reads (game, day, content_version, state, stored_as) SELECT 'codenames', day, content_version, 'old', content_version FROM codenames_word_days`;
+    await drawnDays.build('codenames', 'test', NOW);
+    const last = days[10]!;
+    expect(await db.sql`SELECT d.day::text AS day, r.content_version = d.content_version AS same, r.stored_as = d.content_version AS old FROM codenames_word_days d JOIN harness.day_reads r ON r.game = 'codenames' AND r.day = d.day WHERE d.boards ? 'fr'`).toEqual([{ day: last, same: false, old: true }]);
+    // Changing days is on, reading the old ones is not: nothing of it is asked or changed.
+    const before = await boardsOn(last);
+    expect(await dayReaders.round('codenames', NOW)).toEqual([]);
+    expect([await openOf(), await boardsOn(last), await stateOf(last)]).toEqual([undefined, before, 'old']);
+    await set('days.readers.stored', true);
+    await dayReaders.round('codenames', NOW);
+    expect((await openOf())!.made[0]!.day).toBe(last);
+  });
+
+  const calls = (part: string, more: object) => db.sql`
+    UPDATE harness.day_reads SET parts = (SELECT jsonb_agg(CASE WHEN p->>'part' = ${part} THEN p || ${db.sql.json(more as never)} ELSE p END ORDER BY n) FROM jsonb_array_elements(parts) WITH ORDINALITY AS x(p, n)) WHERE game = 'codenames' AND day = ${OPEN}`;
+  const partOf = async (part: string) => ((await readOf('codenames', OPEN))!.parts as Array<{ part: string; silent?: number }>).find((p) => p.part === part)!;
+
+  it('Codenames: a board with no calls left does not end the turns of another one', async () => {
+    await storeBoards(OPEN, 1);
+    for (let i = 0; i < 12; i += 1) {
+      await dayReaders.round('codenames', NOW);
+      if ((await partOf('ar')).silent === 2) await calls('ar', { calls: 5 });
+      if (!(await answer({}, { out: ['ar', 'tr'] }))) break;
+    }
+    expect(await stateOf(OPEN)).toBe('unread');
+    await db.sql`UPDATE harness.day_reads SET updated_at = now() - interval '25 hours'`;
+    await dayReaders.round('codenames', NOW);
+    expect(await answer()).toEqual(['tr']);
+    await dayReaders.round('codenames', NOW);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'ar could not be read, after 6 calls' });
+  });
+
+  it('Codenames: a bad board is made again although another one has no calls left', async () => {
+    await storeBoards(OPEN, 1);
+    const weak = await forbidden(OPEN, 'ka');
+    await dayReaders.round('codenames', NOW);
+    await calls('ar', { silent: 3, calls: 6 });
+    await answer(weak, { out: ['ar'] });
+    await untilMade('ka');
+    expect(await answer()).toEqual(['ka']);
+    expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'ar could not be read, after 6 calls' });
+  });
 });

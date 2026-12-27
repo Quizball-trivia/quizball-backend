@@ -19,7 +19,7 @@ const { gameReportsService } = await import('../../src/modules/game-reports/game
 const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
-const { playerReports, takeOld, groupReports, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
+const { playerReports, takeOld, takeStrange, groupReports, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
 const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
 type Body = Parameters<typeof gameReportsService.file>[0];
 
@@ -425,6 +425,39 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`UPDATE harness.question_watch SET asked_at = now(), doubts = 2, off_at = now(), off_reason = 'Codex: wrong' WHERE question_id = ${id}`;
     await playerReports.runDue(NIGHT);
     expect((await items())[0]).toMatchObject({ state: 'out', said: 'Codex: wrong' });
+  });
+
+  it('sends a Kick Off question to the checkers when players’ answers say it is wrong, once, and never over a person', async () => {
+    const add = async (n: string, picks: number[], enabled = true) => {
+      const id = `rep-df-strange-${n}`;
+      const payload = { prompt: text(`Which club wears violet ${n}`), options: ['North Field', 'Mossford', 'Grana', 'Velmar'].map(text), correctIndex: 1, category: { id: 'c', name: text('Clubs') } };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${id}, 'easy', ${id}, ${db.sql.json(payload)}, ARRAY['mcq'], ${enabled})`;
+      await db.sql`INSERT INTO room_item_crowd (game, item_id, picks) VALUES ('zone_match', ${id}, ${picks})`;
+      return id;
+    };
+    try {
+      const nobody = await add('nobody', [14, 2, 14, 10]);
+      const same = await add('same', [21, 15, 2, 2]);
+      await add('hard', [14, 12, 10, 4]); await add('few', [20, 0, 5, 4]); await add('off', [40, 0, 0, 0], false);
+      const person = await add('person', [40, 0, 0, 0]);
+      await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at, state, decided_at, decided_by) VALUES ('zone-match', 'kickoff', ${person}, ARRAY['question_wrong'], 1, now(), now(), 'fine', now(), 'Milo')`;
+      expect(await takeStrange(db.sql)).toBe(2);
+      expect((await items()).filter((i) => i.kinds.includes('strange'))).toMatchObject([{ item_id: nobody, state: 'waiting', players: 0 }, { item_id: same, state: 'waiting' }]);
+      expect((await playerReports.list({ page: 0, state: 'waiting' })).items.find((i) => i.itemId === same)).toMatchObject({ picked: { right: 15, wrong: 21, all: 40 } });
+      // Called right: it is only hard, and is not asked again.
+      await db.sql`UPDATE harness.report_items SET state = 'fine', decided_at = now() WHERE item_id = ${nobody}`;
+      expect(await takeStrange(db.sql)).toBe(0);
+      expect((await items()).find((i) => i.item_id === nobody)!.state).toBe('fine');
+      // One a player had reported and the checkers called fine is opened again.
+      await db.sql`UPDATE harness.report_items SET kinds = ARRAY['question_wrong'] WHERE item_id = ${nobody}`;
+      expect(await takeStrange(db.sql)).toBe(1);
+      expect((await items()).find((i) => i.item_id === nobody)).toMatchObject({ state: 'waiting', kinds: ['question_wrong', 'strange'] });
+      // By night the reader hands them on by itself: these are no copies of a bank question, so they are asked in a round.
+      await playerReports.runDue(NIGHT);
+      expect((await items()).filter((i) => i.state === 'asked').map((i) => i.item_id)).toEqual([nobody, same]);
+    } finally {
+      await db.sql`DELETE FROM room_item_crowd WHERE item_id LIKE 'rep-df-strange-%'`;
+    }
   });
 
   it('leaves a bank question waiting while the Question Checker is off', async () => {

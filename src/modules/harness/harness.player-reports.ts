@@ -19,6 +19,8 @@ import { changedAt, nightOf, twoWay } from './harness.question-checker.js';
 // "My answer was right" waits for the refused-answer check, which fetches it. The rest is put together per item:
 //  - a question of the bank (or its Kick Off copy) goes first in the Question Checker's next round, which takes it off and
 //    has it repaired when both of its checkers call it wrong;
+//  - a question of Kick Off that nearly everybody gets wrong, or where most pick the same wrong option, goes the same way
+//    without a report (takeStrange);
 //  - anything else is asked in a round of its own, and one both checkers call wrong gets the "Bad" mark a person would give.
 // Players never take anything out by themselves: two accounts are easily made. How many they are decides who is asked
 // about first, and an agent never sees what they wrote.
@@ -30,6 +32,8 @@ const GAME = 'player_reports';
 const LETTERS = 'ABCD';
 /** Older reports taken in a night, from the tables nobody read. */
 export const OLD_PER_NIGHT = 400;
+/** What players' answers say without a word: nearly nobody is right, or over half pick the same wrong option. */
+const STRANGE = { answers: 30, right: 0.1, wrong: 0.5, perNight: 10 };
 /** Bank questions put first in the Question Checker's rounds a night; it asks about four doubted ones a round. */
 const TO_CHECKER_PER_NIGHT = 20;
 const PER_ROUND = 8;
@@ -61,8 +65,10 @@ const ROUNDS_KEPT_DAYS = 90;
 /** After this long a new report opens an item again that was called fine or left to a person, and one that was taken out. */
 const AGAIN_DAYS = { fine: 30, person: 30, out: 2, gone: 2, byPerson: 30 } as const;
 
+/** `strange`: no player said so, their answers did. */
+type ItemKind = ReportKind | 'strange';
 export type ItemState = 'waiting' | 'asked' | 'out' | 'fine' | 'person' | 'gone';
-interface ItemRow { game: string; shelf: ShelfKey; item_id: string; state: ItemState; kinds: ReportKind[]; players: number; tries: number; asked_at: Date | null }
+interface ItemRow { game: string; shelf: ShelfKey; item_id: string; state: ItemState; kinds: ItemKind[]; players: number; tries: number; asked_at: Date | null }
 /** `cents`: what it was expected to cost, both checkers together. */
 type Given = Asked & { game: string; shelf: ShelfKey; cents?: number };
 interface Round { id: string; number: number; asked: Given[]; old: boolean }
@@ -153,24 +159,43 @@ export async function groupReports(tx: Db, limit = BATCH): Promise<number> {
            array_agg(DISTINCT r.kind), greatest(count(DISTINCT coalesce(r.user_id, r.guest_id)), 1)::int, min(r.created_at), max(r.created_at)
       FROM game_reports r JOIN jsonb_to_recordset(${tx.json(items as never)}) AS k(game text, shelf text, item_id text) ON k.game = r.game AND k.item_id = r.about AND k.shelf = coalesce(r.shelf, ${NO_ITEM})
      WHERE r.kind <> 'answer_right' GROUP BY 1, 2, 3
-    ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds, players = greatest(i.players, excluded.players), last_at = excluded.last_at, title = coalesce(nullif(i.title, ''), excluded.title),
+    ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds || CASE WHEN 'strange' = ANY(i.kinds) THEN ARRAY['strange'] ELSE '{}'::text[] END, players = greatest(i.players, excluded.players), last_at = excluded.last_at, title = coalesce(nullif(i.title, ''), excluded.title),
       state = CASE WHEN ${again} THEN 'waiting' ELSE i.state END, tries = CASE WHEN ${again} THEN 0 ELSE i.tries END,
       decided_at = CASE WHEN ${again} THEN NULL ELSE i.decided_at END, decided_by = CASE WHEN ${again} THEN NULL ELSE i.decided_by END`;
   return fresh.length;
 }
 
-const CAN_BE_WRONG: readonly ReportKind[] = ['question_wrong', 'translation_wrong', 'picture_or_name_wrong'];
+/**
+ * Kick Off questions whose answers look wrong, the strangest first. Each is taken once: when the checkers call it right it
+ * is only hard, and one that is changed is asked again by the checkers anyway. What a person said of it stands.
+ */
+export async function takeStrange(tx: Db): Promise<number> {
+  return (await tx`
+    WITH strange AS (
+      SELECT p.item_id FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id
+       CROSS JOIN LATERAL (SELECT (p.payload->>'correctIndex')::int + 1 AS at) k
+       CROSS JOIN LATERAL (SELECT sum(n)::float8 AS n, sum(n) FILTER (WHERE i = k.at) AS good, max(n) FILTER (WHERE i <> k.at) AS bad FROM unnest(c.picks) WITH ORDINALITY u(n, i)) a
+       WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['mcq'] AND a.n >= ${STRANGE.answers} AND (a.good < a.n * ${STRANGE.right}::float8 OR a.bad > a.n * ${STRANGE.wrong}::float8)
+         AND NOT EXISTS (SELECT 1 FROM harness.report_items i WHERE i.game = 'zone-match' AND i.shelf = 'kickoff' AND i.item_id = p.item_id AND ('strange' = ANY(i.kinds) OR i.decided_by IS NOT NULL))
+       ORDER BY a.good / a.n, p.item_id LIMIT ${STRANGE.perNight})
+    INSERT INTO harness.report_items AS i (game, shelf, item_id, kinds, players, first_at, last_at)
+    SELECT 'zone-match', 'kickoff', item_id, ARRAY['strange'], 0, now(), now() FROM strange
+    ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = i.kinds || excluded.kinds, last_at = now(),
+      state = CASE WHEN i.state = 'fine' THEN 'waiting' ELSE i.state END, tries = CASE WHEN i.state = 'fine' THEN 0 ELSE i.tries END, decided_at = CASE WHEN i.state = 'fine' THEN NULL ELSE i.decided_at END`).count;
+}
+
+const CAN_BE_WRONG: readonly ItemKind[] = ['strange', 'question_wrong', 'translation_wrong', 'picture_or_name_wrong'];
 /** Pure: whether the checkers can say something about it, or why it is for a person. `bank`: they see every language of it. */
-export function forPerson(kinds: readonly ReportKind[], shelf: string, bank: boolean): string | null {
+export function forPerson(kinds: readonly ItemKind[], shelf: string, bank: boolean): string | null {
   if (shelf === NO_ITEM) return 'We only know where it was played: read what the player wrote, or look at that day or match';
   if (shelf === 'boards') return 'Two clues of a Tic Tac Toe board: look at them, and at the names it takes';
   if (!kinds.some((k) => CAN_BE_WRONG.includes(k))) return 'Players say something else is wrong with it';
   if (shelf === 'packs') return 'A footballer in a pack: look at his club, his name and his picture';
-  if (!bank && !kinds.some((k) => k === 'question_wrong' || k === 'picture_or_name_wrong')) return 'Players say a translation is wrong. The checkers are shown its English only';
+  if (!bank && !kinds.some((k) => k !== 'translation_wrong' && CAN_BE_WRONG.includes(k))) return 'Players say a translation is wrong. The checkers are shown its English only';
   return null;
 }
 /** Pure: what stays open when both checkers call the words right. */
-export function leftOver(kinds: readonly ReportKind[], bank: boolean): string | null {
+export function leftOver(kinds: readonly ItemKind[], bank: boolean): string | null {
   if (kinds.includes('picture_or_name_wrong')) return 'Both checkers call the words right. Look at the picture and the names';
   return kinds.includes('translation_wrong') && !bank ? 'Both checkers call the English right. Look at the translations' : null;
 }
@@ -334,7 +359,7 @@ const itemIdOf = (a: Pick<Given, 'id' | 'game' | 'shelf'>) => a.id.slice(a.game.
 const homeOf = (game: string, shelf: string, itemId: string): string => (shelf === 'duel' && itemId.includes(':') ? itemId.slice(0, itemId.indexOf(':')) : SAME_AS[game] ?? game);
 
 /** The mark a person gives with the "Bad" button, in the reader's name. What follows from it is each game's own. */
-async function markBad(tx: Db, game: string, shelf: ShelfKey, item: ShelfItem, kinds: readonly ReportKind[], why: string): Promise<void> {
+async function markBad(tx: Db, game: string, shelf: ShelfKey, item: ShelfItem, kinds: readonly ItemKind[], why: string): Promise<void> {
   const reasons = kinds.includes('translation_wrong') && !kinds.includes('question_wrong') ? ['language', 'wrong'] : ['wrong'];
   await tx`
     INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
@@ -344,7 +369,7 @@ async function markBad(tx: Db, game: string, shelf: ShelfKey, item: ShelfItem, k
 }
 
 /** Pure: what a round says of one item. Out only when two makers' checkers both name a fault, each with evidence. */
-export function wordOf(judged: ReadonlyArray<{ checker: string; model: string | null } & Judged>, standing: boolean, kinds: readonly ReportKind[]): { state: ItemState; said: string } {
+export function wordOf(judged: ReadonlyArray<{ checker: string; model: string | null } & Judged>, standing: boolean, kinds: readonly ItemKind[]): { state: ItemState; said: string } {
   const objects = judged.filter((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
   if (objects.length >= CHECKERS.length && !standing) return { state: 'out', said: reasonOf(judged) };
   if (objects.length > 0) return { state: 'person', said: reasonOf(judged) };
@@ -391,7 +416,7 @@ async function settleRound(round: Round): Promise<void> {
       // Changed while it was asked about, or left out by a checker: the answers do not count.
       if (hashOf(statement(item, placeOf(a.game, a.shelf, item)?.about ?? '')) !== a.hash || by.some((b) => !b.of.has(a.id))) { await again(r, 'It changed, or a checker left it out'); continue; }
       const { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, r.kinds);
-      if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}. ${said}`);
+      if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
       await settleItem(tx, r, state, said);
       count[state] = (count[state] ?? 0) + 1;
     }
@@ -447,9 +472,11 @@ export const playerReports = {
   async list({ page, state }: ReportsQuery) {
     const where = state ? sql`WHERE state = ${state}` : sql``;
     const [{ total }] = await sql<[{ total: number }]>`SELECT count(*)::int AS total FROM harness.report_items ${where}`;
-    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ReportKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: string[] }>>`
+    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ItemKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: string[]; picked: { right: number; wrong: number; all: number } | null }>>`
       SELECT game, shelf, item_id AS "itemId", kinds, players, state, title, said, last_at AS "lastAt",
-             ARRAY(SELECT r.comment FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, ${NO_ITEM}) = i.shelf AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) AS comments
+             ARRAY(SELECT r.comment FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, ${NO_ITEM}) = i.shelf AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) AS comments,
+             CASE WHEN 'strange' = ANY(kinds) THEN (SELECT jsonb_build_object('right', max(n) FILTER (WHERE o = (p.payload->>'correctIndex')::int + 1), 'wrong', max(n) FILTER (WHERE o <> (p.payload->>'correctIndex')::int + 1), 'all', sum(n))
+               FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
        ORDER BY CASE state WHEN 'person' THEN 0 WHEN 'out' THEN 1 WHEN 'asked' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
     return {
@@ -508,6 +535,7 @@ export const playerReports = {
         const [first] = await tx<Array<{ yes: boolean }>>`SELECT NOT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${REPORT_READER} AND last_ok_at >= ${since}) AS yes`;
         const old = first!.yes ? await takeOld(tx) : 0;
         const read = await groupReports(tx);
+        const strange = first!.yes ? await takeStrange(tx) : 0;
         await settleHanded(tx);
         const all = await waiting(tx, 200);
         const banks = await bankIds(tx, all);
@@ -522,7 +550,7 @@ export const playerReports = {
         const asked = await startRound(tx, ask, now, since);
         await nameItems(tx);
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;
-        if (first!.yes || read + handed + asked > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports. Asked the checkers about ${handed + asked} items.` }, now, tx);
+        if (first!.yes || read + handed + asked > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items.` }, now, tx);
       });
     } catch (error) {
       await reportMaker(REPORT_READER, { event: 'end', result: 'failed', says: 'It stopped on an error. Nothing was changed.' }, now);

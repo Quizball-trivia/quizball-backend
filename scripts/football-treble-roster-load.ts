@@ -19,14 +19,15 @@ if (!url) throw new Error('DATABASE_URL is required');
 
 const { leagues, players } = rosterSchema.parse(JSON.parse(await readFile(args.file, 'utf8')));
 const roster = { leagues, players };
-if (!rosterFits(roster)) throw new Error('A league square has no footballers, a footballer has no league, or an id repeats');
+if (!rosterFits(roster)) throw new Error('A league square has no footballers, a footballer has no league, or an id repeats (footballer or league)');
 const missing = leagues.flatMap((l) => ROOM_LOCALES.filter((lang) => !l.name[lang]?.trim()).map((lang) => `${l.id}:${lang}`));
 if (missing.length > 0) throw new Error(`League names missing: ${missing.join(', ')}`);
 
 const itemId = `roster-${args.release}`;
 const sql = postgres(url, { max: 1, prepare: false, onnotice: () => undefined });
 try {
-  await sql.begin(async (tx) => {
+  await sql.begin(async (transaction) => {
+    const tx = transaction as unknown as typeof sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
     // Two loads at once would each leave their own list on.
     await tx`SELECT pg_advisory_xact_lock(hashtext('football_treble:roster'))`;
@@ -40,7 +41,7 @@ try {
     }
     for (const [id, was] of before) console.log(`${id}: ${was} -> gone`);
     console.log(`${players.length} footballers, ${leagues.length} leagues; on now: ${live.map((r) => r.item_id).join(', ') || 'none'}`);
-    if (!args.apply) return console.log('Checked only. Add --apply to load it.');
+    if (!args.apply) { console.log('Checked only. Add --apply to load it.'); return; }
     await tx`UPDATE room_pool SET enabled = false, updated_at = now() WHERE game = 'football_treble' AND enabled AND tags @> ${[ROSTER_TAG]}::text[]`;
     const fingerprint = createHash('sha256').update(`${itemId}:${JSON.stringify(roster)}`).digest('hex').slice(0, 40);
     await tx`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('football_treble', ${itemId}, 'easy', ${fingerprint}, ${tx.json(roster)}, ${[ROSTER_TAG]})`;

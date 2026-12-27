@@ -79,7 +79,7 @@ const contentSchema = z.object({
 export function rosterFits(roster: z.infer<typeof rosterSchema>): boolean {
   const ids = new Set(roster.leagues.map((l) => l.id));
   const needed = [...new Set(BOARD.flatMap((s) => (s.league ? [s.league] : [])))];
-  return needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
+  return ids.size === roster.leagues.length && needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
     && new Set(roster.players.map((p) => p.id)).size === roster.players.length;
 }
 

@@ -54,15 +54,17 @@ describe.skipIf(!url)('questions of the bank for a friend room', { timeout: 60_0
     const league = (n: number, payload: Record<string, unknown>, source: string | null) => db.sql`
       INSERT INTO wl_questions (tournament_id, game_index, reserve_ordinal, kind, payload, evaluation, source_question_id)
       VALUES (${tournament.id}, 91, ${n}, 'mcq', ${db.sql.json({ it: SLUG, ...payload } as never)}, '{}'::jsonb, ${source})`;
+    if (!tournament) throw new Error('The clone needs one Weekend League tournament');
     await db.sql`ALTER TABLE wl_questions DISABLE TRIGGER USER`;
-    await league(1, { prompt: { en: 'Other words' } }, ids.leagueId);
-    // Nested, in one language only, other spacing: still the same question.
-    await league(2, { rounds: [{ prompt: { ka: ' გამოგონილი კითხვა   ერთი? ' } }] }, null);
-    // Shapes without a prompt per language raise nothing.
-    // Longer than an index entry may be, and not compressible.
-    await league(4, { prompt: { en: Array.from({ length: 200 }, () => randomUUID()).join('') } }, null);
-    await league(3, { prompt: 'plain text', rounds: [1, null, { prompt: null }] }, null);
-    await db.sql`ALTER TABLE wl_questions ENABLE TRIGGER USER`;
+    try {
+      await league(1, { prompt: { en: 'Other words' } }, ids.leagueId);
+      // Nested, in one language only, other spacing: still the same question.
+      await league(2, { rounds: [{ prompt: { ka: ' გამოგონილი კითხვა   ერთი? ' } }] }, null);
+      // Shapes without a prompt per language raise nothing.
+      // Longer than an index entry may be, and not compressible.
+      await league(4, { prompt: { en: Array.from({ length: 200 }, () => randomUUID()).join('') } }, null);
+      await league(3, { prompt: 'plain text', rounds: [1, null, { prompt: null }] }, null);
+    } finally { await db.sql`ALTER TABLE wl_questions ENABLE TRIGGER USER`; }
   });
   afterAll(async () => {
     await db.sql`DELETE FROM wl_questions WHERE payload->>'it' = ${SLUG}`;

@@ -113,14 +113,17 @@ export function rankedBankSql(showDrafts: boolean) {
   };
 }
 
-/** Questions looked at beyond the wanted ones, per difficulty: replaces those with a picture or held by a show or the league. */
-const BANK_SPARE = 40;
+/**
+ * Questions looked at beyond the wanted ones, per difficulty: replaces those with a picture or held by a show or the
+ * league. A difficulty still short is drawn again with the next number; null reads all of it.
+ */
+const BANK_SPARES = [40, 400, null] as const;
 
 /**
  * The published single-answer questions a room game may ask (Football Treble's cards), with the bank's prompt added to
  * the payload: those rankedBankSql allows, and none of the dailies', campaign, market-only and featured categories.
  * Unseen first, as pickPool. Reading every question's payload and wording takes 10 s and more, so the draw is by id and
- * only the drawn ones are read and checked; a difficulty that comes up short is then drawn from all of its questions.
+ * only the drawn ones are read and checked; a difficulty that comes up short is drawn again, wider.
  */
 async function pickBank(game: RoomGameId, userIds: string[], wanted: Record<string, number>): Promise<RoomPoolItem[]> {
   const packs = showPacksSql(await hasShowDrafts());
@@ -159,11 +162,16 @@ async function pickBank(game: RoomGameId, userIds: string[], wanted: Record<stri
     )
     SELECT f.id::text AS item_id, f.difficulty, f.seen_at, f.payload || jsonb_build_object('prompt', f.prompt) AS payload
     FROM fit f WHERE f.place <= f.n ORDER BY f.difficulty, f.place`;
-  const rows = await draw(wanted, BANK_SPARE);
-  const short = Object.entries(wanted).filter(([difficulty, n]) => rows.filter((r) => r.difficulty === difficulty).length < n);
-  if (short.length === 0) return rows;
-  const again = await draw(Object.fromEntries(short), null);
-  return [...rows.filter((r) => !short.some(([difficulty]) => difficulty === r.difficulty)), ...again];
+  const done: RoomPoolItem[] = [];
+  let left = wanted;
+  for (const spare of BANK_SPARES) {
+    const rows = await draw(left, spare);
+    const short = Object.fromEntries(Object.entries(left).filter(([difficulty, n]) => rows.filter((r) => r.difficulty === difficulty).length < n));
+    done.push(...rows.filter((r) => spare === null || !(r.difficulty in short)));
+    left = short;
+    if (Object.keys(left).length === 0) break;
+  }
+  return done;
 }
 
 /** CTEs `recent_matches, recent`: when these players last met each item, over each player's own last 40 matches of the game. */

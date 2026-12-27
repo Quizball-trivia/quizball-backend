@@ -47,3 +47,18 @@ export function streakWindow(now: Date, dayEnd: Date, timeZone: string): 'ahead'
   if (now < at) return 'ahead';
   return now.getTime() < at.getTime() + REMINDER_WINDOW_MS ? 'open' : 'over';
 }
+
+export interface QuietHours { from: number; to: number }
+export const isQuiet = (hour: number | null, quiet: QuietHours) => hour !== null && (hour < quiet.to || hour >= quiet.from);
+/** How long until `quiet` begins in `timeZone`: a phone that was off must not show the message after that. */
+export function msUntilQuiet(now: Date, timeZone: string, quiet: QuietHours): number {
+  const step = 15 * MINUTE;
+  // The boundary itself is on a quarter of an hour, so look there and not at quarter hours from now.
+  let at = Math.ceil(now.getTime() / step) * step;
+  for (let i = 0; i < 96 && !isQuiet(localHour(new Date(at), timeZone), quiet); i += 1) at += step;
+  return at - now.getTime();
+}
+
+/** The show's message goes out this long before it is on air, and is worthless after. */
+export const SHOW_LEAD_MS = 15 * MINUTE;
+export const showSoon = (now: Date, onAir: Date) => now.getTime() >= onAir.getTime() - SHOW_LEAD_MS && now < onAir;

@@ -16,6 +16,7 @@ export const unregisterPushDeviceSchema = z.object({ expoPushToken: pushTokenSch
 export const pushPreferencesSchema = z.object({
   matchInvitesEnabled: z.boolean(), dailyRemindersEnabled: z.boolean(), newGamesEnabled: z.boolean(),
   streakRemindersEnabled: z.boolean(), friendRequestsEnabled: z.boolean(),
+  friendPassedEnabled: z.boolean(), showRemindersEnabled: z.boolean(),
   dailyReminderHour: z.number().int().min(0).max(23), timezone: pushTimezoneSchema,
 });
 export const updatePushPreferencesSchema = pushPreferencesSchema.partial().strict().refine(v => Object.keys(v).length > 0);

@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8001",
+      "url": "http://localhost:8000",
       "description": "Local development"
     }
   ],
@@ -45443,6 +45443,12 @@
                     "friendRequestsEnabled": {
                       "type": "boolean"
                     },
+                    "friendPassedEnabled": {
+                      "type": "boolean"
+                    },
+                    "showRemindersEnabled": {
+                      "type": "boolean"
+                    },
                     "dailyReminderHour": {
                       "type": "integer",
                       "minimum": 0,
@@ -45459,6 +45465,8 @@
                     "newGamesEnabled",
                     "streakRemindersEnabled",
                     "friendRequestsEnabled",
+                    "friendPassedEnabled",
+                    "showRemindersEnabled",
                     "dailyReminderHour",
                     "timezone"
                   ]
@@ -45550,6 +45558,12 @@
                   "friendRequestsEnabled": {
                     "type": "boolean"
                   },
+                  "friendPassedEnabled": {
+                    "type": "boolean"
+                  },
+                  "showRemindersEnabled": {
+                    "type": "boolean"
+                  },
                   "dailyReminderHour": {
                     "type": "integer",
                     "minimum": 0,
@@ -45588,6 +45602,12 @@
                     "friendRequestsEnabled": {
                       "type": "boolean"
                     },
+                    "friendPassedEnabled": {
+                      "type": "boolean"
+                    },
+                    "showRemindersEnabled": {
+                      "type": "boolean"
+                    },
                     "dailyReminderHour": {
                       "type": "integer",
                       "minimum": 0,
@@ -45604,6 +45624,8 @@
                     "newGamesEnabled",
                     "streakRemindersEnabled",
                     "friendRequestsEnabled",
+                    "friendPassedEnabled",
+                    "showRemindersEnabled",
                     "dailyReminderHour",
                     "timezone"
                   ]

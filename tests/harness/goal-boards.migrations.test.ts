@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 // Point 4 of the third review: the tables these migrations change are in use, so no lock is held while a table is read through.
 const dir = new URL('../../supabase/migrations/', import.meta.url);
-const files = readdirSync(dir).filter((f) => /^20261228(14|20)\d+_harness_goal/.test(f)).sort().map((name) => ({ name, sql: readFileSync(new URL(name, dir), 'utf8').replace(/--.*$/gm, '') }));
+const files = readdirSync(dir).filter((f) => /^2026122(8(14|20)|913)\d+_harness_goal/.test(f)).sort().map((name) => ({ name, sql: readFileSync(new URL(name, dir), 'utf8').replace(/--.*$/gm, '') }));
 
 describe('the migrations of the Goal maker', () => {
   it('build and drop an index of a table in use only without a lock, alone in their file', () => {

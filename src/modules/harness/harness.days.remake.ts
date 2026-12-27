@@ -74,7 +74,7 @@ async function heldDays(tx: Db, game: RemadeGame, days: readonly string[]): Prom
     UNION ALL SELECT left(item_id, 10), 'marked by the team' FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}
     UNION ALL SELECT left(question_id, 10), 'answers were added to it' FROM harness.answer_finds WHERE game = ${game} AND state IN ('waiting', 'added') AND left(question_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}`;
   // The open days start after tomorrow, so nobody has played one: asked all the same, because a run holds its day's version.
-  const played = game === 'football-race' ? [] : await tx.unsafe<Array<{ day: string }>>(`SELECT DISTINCT day::text AS day FROM public.${game.replaceAll('-', '_')}_runs WHERE day = ANY($1::date[])`, [[...days]] as never[]);
+  const played = await tx.unsafe<Array<{ day: string }>>(`SELECT DISTINCT day::text AS day FROM public.${game.replaceAll('-', '_')}_runs WHERE day = ANY($1::date[])`, [[...days]] as never[]);
   return new Map([...rows.map((r) => [r.day, r.why] as const), ...played.map((r) => [r.day, 'somebody played it'] as const)]);
 }
 

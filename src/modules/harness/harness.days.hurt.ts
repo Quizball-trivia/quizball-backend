@@ -3,6 +3,8 @@ import { logger } from '../../core/logger.js';
 import { ConflictError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { makerOf } from './harness.days.drawn.js';
+import type { DayMaker } from './harness.days.facts.js';
+import { FOOTBALL_RACE, raceWrongNow } from './harness.days.race.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 
 // Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
@@ -14,11 +16,15 @@ import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type
 // day: what began before midnight must not change what is tomorrow by then.
 
 type Db = typeof sql;
-const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso'];
+const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race'];
 /** Top 10 is looked at too, but its lists are not made here: a person gives the day another one. */
 const GAMES: readonly string[] = [...REMAKES, 'tenable'];
 /** Daily games on the Play page whose stored days nothing here can hold against facts. */
-const WITHOUT = ['Who Am I?', 'What Minute?', 'Football Race', 'Darts 501'];
+const WITHOUT = ['Who Am I?', 'What Minute?', 'Darts 501'];
+type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow'>;
+/** Its days are cut out of stored numbers, so it has no maker like the others, and no judge reads them. */
+const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow };
+const checkOf = (game: string): Checked | undefined => (game === 'football-race' ? RACE : makerOf(game));
 const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 
 /** The quiet hours, Georgia time; one game a round, so no round is heavy. */
@@ -58,13 +64,13 @@ const noteLook = (db: Db, game: string, look: Looked) => db`
 
 /** What a stored day says, texts and all: a version can stay the same when only words were corrected. */
 async function hashOf(db: Db, game: string, day: string): Promise<string | undefined> {
-  const { table, column, apart } = makerOf(game)!;
+  const { table, column, apart } = checkOf(game)!;
   return (await db.unsafe<Array<{ hash: string }>>(`SELECT md5(${column}::text${apart ? ` || ${apart}::text` : ''}) AS hash FROM public.${table} WHERE day = $1::date`, [day]))[0]?.hash;
 }
 
 /** Holds the stored days of a game against today's facts and writes down what is wrong. Null: another server is at it. */
 export async function look(game: string, now?: Date): Promise<{ days: number; wrong: number } | null> {
-  const maker = makerOf(game);
+  const maker = checkOf(game);
   if (!maker?.wrongNow) throw new Error(`${game} has no such check`);
   // One transaction, under one lock: an older look can never be written over a newer one.
   return await sql.begin(async (t) => {
@@ -98,7 +104,7 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
   const person = (note: string): Change => ({ state: 'person', plan: null, note });
   const again = (note: string): Change => (r.tries + 1 >= TRIES ? person(`${note}, ${TRIES} times`) : { plan: null, tries: r.tries + 1, note: `${note}: it is made once more` });
   const wrongNow = async (row: { content: object; apart?: Record<string, object> | null }) =>
-    (await makerOf(r.game)!.wrongNow!(sql, [{ day: r.day, content: row.content, ...(row.apart && { apart: row.apart }) }], releaseDay(now ?? new Date()))).has(r.day);
+    (await checkOf(r.game)!.wrongNow!(sql, [{ day: r.day, content: row.content, ...(row.apart && { apart: row.apart }) }], releaseDay(now ?? new Date()))).has(r.day);
   /** The facts move on while the judge reads: the old day has to be wrong still, and the new one right. */
   const facts = async (d: Stored): Promise<Change | null> =>
     !(await wrongNow(d.before)) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow(d.after)) ? again('The new one holds a mistake too') : null;
@@ -180,7 +186,7 @@ export const hurtDays = {
       // On their own, so that a long list of mistakes never hides an undo.
       const done = await tx<Row[]>`SELECT ${fields} FROM harness.hurt_days WHERE state = 'done' AND changed_at > now() - make_interval(days => ${DONE_SHOWN_DAYS}) ORDER BY hurt_days.day, game LIMIT ${MOST_SHOWN}`;
       const seen = await looks(tx);
-      const label = (game: string) => makerOf(game)?.label ?? game;
+      const label = (game: string) => checkOf(game)?.label ?? game;
       return {
         auto: (await setting(tx, 'hurt.auto')) === true,
         without: WITHOUT,

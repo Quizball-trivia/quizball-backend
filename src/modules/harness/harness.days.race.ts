@@ -3,7 +3,8 @@ import type { sql } from '../../db/index.js';
 import { SOLO_TARGET } from '../football-race/football-race.constants.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
-import { compare, dealRace, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
+import { compare, dealRace, displayed, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
+import { loadRaceTournament } from '../room/games/football-race/football-race.releases.js';
 import { daysApart, pacer } from './harness.days.facts.js';
 
 // Football Race days, drawn by HQ. A day is four nations of one tournament and every stat that splits them, cut
@@ -114,11 +115,14 @@ function rowOf(day: string, content: DayRace): RaceRow {
   return { day, number: footballRaceCalendar.dayNumber(day), contentVersion: raceVersion(content), content };
 }
 
+const newestRace = async (tx: typeof sql): Promise<string | undefined> =>
+  (await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`)[0]?.release;
+
 /** The newest release's tournaments and what ran on every stored day; null while there is no release. */
 export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTournamentData[]; raced: Array<{ day: string; racers: string[] }> } | null> {
-  const [release] = await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`;
+  const release = await newestRace(tx);
   if (!release) return null;
-  const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release.release} ORDER BY tournament`;
+  const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release} ORDER BY tournament`;
   const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
   if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
   const raced = await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(race->'racers')) AS racers FROM football_race_days ORDER BY day`;
@@ -140,4 +144,58 @@ export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: 
     rows.push(row);
   }
   return rows;
+}
+
+/** The stat that says how many matches a nation played in an era: when it is the same in two releases, nothing new was played between them. */
+const MATCHES = 'matches';
+
+/**
+ * Pure: the numbers of a race that the newest numbers contradict. A release that goes further holds later matches too, and what
+ * those changed was no mistake: `was`, the stats of the release the race was cut from, tells the two apart.
+ */
+export function raceMistakes({ racers, data }: DayRace, was: RaceTournamentData['stats'], now: RaceTournamentData): string[] {
+  const played = (from: RaceTournamentData['stats'], scope: string, nation: string) => from.find((s) => s.scope === scope && s.metric === MATCHES)?.values[nation];
+  const same = (scope: string, nation: string): boolean => {
+    if (now.cutoff === data.cutoff) return true;
+    const before = played(was, scope, nation);
+    return before !== undefined && before === played(now.stats, scope, nation);
+  };
+  const statOf = new Map(now.stats.map((s) => [s.id, s]));
+  const nameOf = new Map([...data.nations, ...data.scopes, ...data.metrics].map((x) => [x.id, 'name' in x ? x.name.en : x.label.en]));
+  const decimals = new Map(data.metrics.map((m) => [m.id, m.decimals]));
+  return data.stats.flatMap((s) => {
+    const today = statOf.get(s.id);
+    // Asked no more: that says nothing about its numbers.
+    if (!today) return [];
+    return racers.flatMap((r) => {
+      const [here, there] = [s.values[r]!, today.values[r]].map((v) => (v === undefined ? undefined : displayed(v, decimals.get(s.metric)!)));
+      return here === there || !same(s.scope, r) ? [] : [`${data.tournament.label.en}, ${nameOf.get(s.scope)}: ${nameOf.get(r)} has ${here} for “${nameOf.get(s.metric)}”, but the newest numbers say ${there ?? 'it is not known'}`];
+    });
+  });
+}
+
+/** Races whose numbers were corrected since. */
+export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
+  const release = await newestRace(tx);
+  if (!release) throw new Error('Football Race has no numbers to compare with');
+  // Read past the cache the matches live on: an old release would push out one they need.
+  const before = new Map<string, Promise<RaceTournamentData['stats']>>();
+  const matchesIn = (from: string, tournament: string) => {
+    const key = `${from}/${tournament}`;
+    if (!before.has(key)) {
+      before.set(key, tx<Array<{ stat: RaceTournamentData['stats'][number] }>>`
+        SELECT s AS stat FROM football_race_tournaments t, jsonb_array_elements(t.payload->'stats') s
+        WHERE t.release = ${from} AND t.tournament = ${tournament} AND s->>'metric' = ${MATCHES}`.then((r) => r.map((x) => x.stat)));
+    }
+    return before.get(key)!;
+  };
+  const out = new Map<string, string[]>();
+  for (const { day, content } of rows) {
+    const race = dayRaceSchema.parse(content);
+    const id = race.data.tournament.id;
+    const now = await loadRaceTournament(release, id, tx as never);
+    const wrong = raceMistakes(race, now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id), now);
+    if (wrong.length) out.set(day, wrong);
+  }
+  return out;
 }

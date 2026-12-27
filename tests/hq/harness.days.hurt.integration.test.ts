@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
+import { tournament } from './race.fixtures.js';
 import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
 
 /** Opt-in, like harness.days.remake.integration.test.ts: DAILY_MAKERS_TEST_DATABASE_URL, every migration applied. Never at the same time as the others. */
@@ -11,6 +12,8 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { raceRows } = await import('../../src/modules/harness/harness.days.race.js');
+const { clearRaceTournamentCache } = await import('../../src/modules/room/games/football-race/football-race.releases.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
@@ -190,9 +193,51 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     expect(await everything()).toBe(before);
   });
 
+  it('finds a race with a corrected number and makes it again from the newest ones, with no judge', async () => {
+    const cup = tournament('INV');
+    const metrics = [...cup.metrics, { ...cup.metrics[0]!, id: 'matches', dir: 'high' }];
+    /** Every nation has played as many, so no race asks it: only the release knows. */
+    const played = (n: number) => ['all', 'late'].map((scope) => ({ id: `${scope}.matches`, scope, metric: 'matches', values: Object.fromEntries(cup.nations.map((x) => [x.id, n])) }));
+    const release = async (id: string, stats: readonly object[], at: string, cutoff = '2026-01-01') => {
+      await db.sql`INSERT INTO football_race_releases (release, cutoff, created_at) VALUES (${id}, ${cutoff}, ${at})`;
+      await db.sql`INSERT INTO football_race_tournaments (release, tournament, payload, checksum) VALUES (${id}, 'INV', ${db.sql.json({ ...cup, metrics, stats, cutoff, release: id } as never)}, ${'0'.repeat(64)})`;
+    };
+    const race = async () => (await db.sql<Array<{ all: string }>>`SELECT (to_jsonb(d) - 'updated_at')::text AS all FROM football_race_days d WHERE day = '2027-03-04'`)[0]!.all;
+    const clear = async () => { for (const t of ['football_race_runs', 'football_race_days', 'football_race_tournaments', 'football_race_releases']) await db.sql.unsafe(`DELETE FROM ${t} WHERE ${t.endsWith('runs') || t.endsWith('days') ? "day >= '2027-03-01'" : "release LIKE 'invented-%'"}`); };
+    await clear();
+    try {
+      await release('invented-1', [...cup.stats, ...played(20)], '2027-01-01T00:00:00Z');
+      const [made] = await raceRows(db.sql as never, ['2027-03-04'], () => 42);
+      await db.sql`INSERT INTO football_race_days (day, number, content_version, race) VALUES (${made!.day}, ${made!.number}, ${made!.contentVersion}, ${db.sql.json(made!.content as never)})`;
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 0 });
+      const [stat, nation] = [made!.content.data.stats[0]!, made!.content.racers[0]!];
+      const corrected = cup.stats.map((x) => (x.id === stat.id ? { ...x, values: { ...x.values, [nation]: x.values[nation]! + 500 } } : x));
+      await release('invented-2', [...corrected, ...played(21)], '2027-02-01T00:00:00Z', '2026-06-01');
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 0 });
+      await release('invented-3', [...corrected, ...played(20)], '2027-02-02T00:00:00Z', '2026-07-01');
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      expect(await only()).toMatchObject({ game: 'football-race', canRemake: true, what: [expect.stringContaining('but the newest numbers say')] });
+      const before = await race();
+
+      await db.sql`INSERT INTO football_race_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', '2027-03-05T12:00:00Z')`;
+      await hurtDays.ask(await only(), 'Test', NOW);
+      await work(NOW);
+      expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody played it' });
+      await db.sql`DELETE FROM football_race_runs`;
+
+      await hurtDays.ask(await only(), 'Test', NOW);
+      await work(NOW);
+      expect(await only()).toMatchObject({ state: 'done', canUndo: true });
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 0 });
+      expect(await race()).toContain('invented-3');
+      await hurtDays.undo(await seen(), 'Test', NOW);
+      expect(await race()).toBe(before);
+    } finally { await clear(); clearRaceTournamentCache(); }
+  });
+
   it('looks once a night, one game a round; a look that failed is never "nothing found"', async () => {
     const said = async () => (await hurtDays.board(NOW)).games.find((g) => g.game === GAME)!;
-    const others = ['shared-player', 'buscaminas', 'dato-falso', 'tenable'];
+    const others = ['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable'];
     for (const g of others) await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json({ [g]: { at: NIGHT.toISOString(), days: 1, failed: '' } })}, 'test') ON CONFLICT (key) DO UPDATE SET value = p.value || excluded.value`;
     await correct('2027-03-04');
     await hurtDays.runDue(NOW);
@@ -220,7 +265,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   it('asks by itself only when it is switched on, and not again for a day a person put back', async () => {
     await switchTo('hurt.auto', true);
     await correct('2027-03-05');
-    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'tenable'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
     // Three asked for within a day are enough.
     for (const day of ['2027-04-01', '2027-04-02', '2027-04-03']) await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES ('dato-falso', ${day}, 1, '{x}', 'person', 'HQ', now())`;
     await hurtDays.runDue(NIGHT);

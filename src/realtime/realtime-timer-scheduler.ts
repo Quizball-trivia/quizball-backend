@@ -304,7 +304,8 @@ async function processDueMember(member: string): Promise<void> {
 async function rescheduleRedisMember(member: string, dueAtMs: number): Promise<void> {
   const redis = getRedisClient();
   if (!redis || !redis.isOpen) return;
-  await redis.zAdd(TIMER_ZSET_KEY, [{ score: dueAtMs, value: member }]).catch((err) => {
+  // Never over a deadline set meanwhile (another server may have moved the game on).
+  await redis.zAdd(TIMER_ZSET_KEY, [{ score: dueAtMs, value: member }], { NX: true }).catch((err) => {
     logger.warn({ err, member }, 'Failed to reschedule realtime timer');
   });
 }
@@ -392,6 +393,11 @@ async function processDueMembers(members: string[]): Promise<void> {
           && error.message.startsWith('Party transition lock unavailable for ')
         ) {
           logger.debug({ member }, 'Realtime timer transition contention; retry scheduled');
+          return;
+        }
+        // Its content is still loading (a real failure is logged where it happens); tried again in a second.
+        if ((error as { code?: unknown } | null)?.code === 'room_content_unavailable') {
+          logger.debug({ member }, 'Room content is not ready; timer retry scheduled');
           return;
         }
         // Pino's Error serializer is attached to the conventional `err` key.

@@ -340,7 +340,8 @@ export const roomRealtimeService = {
               const effects = await roomService.expire(due.id, due.phase_token);
               void deliver(io, effects).catch((error) => logger.warn({ error, matchId: due.id }, 'Room recovery delivery failed'));
             } catch (error) {
-              logger.warn({ error, matchId: due.id }, 'Room recovery expiry failed');
+              const loading = (error as { code?: unknown } | null)?.code === 'room_content_unavailable';
+              logger[loading ? 'debug' : 'warn']({ error, matchId: due.id }, 'Room recovery expiry failed');
             }
           }
         } catch (error) {

@@ -357,6 +357,30 @@ describe.skipIf(!url)('room runtime on real Postgres', () => {
     expect((await matchRow(r.matchId)).state_version).toBe(before.state_version);
   });
 
+  it('a deadline whose content read hangs still moves the match on, at the next tries', async () => {
+    const r = await started(2);
+    vi.resetModules();
+    const { roomService: restarted } = await import('../../src/modules/room/room.service.js');
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
+    const read = vi.spyOn(roomRepo, 'getMatch').mockReturnValueOnce(new Promise(() => undefined));
+    await db.sql`UPDATE room_matches SET phase_deadline_at = clock_timestamp() - interval '10 milliseconds',
+      state = jsonb_set(state, '{deadline}', to_jsonb((extract(epoch FROM clock_timestamp()) * 1000)::bigint - 10)) WHERE id = ${r.matchId}`;
+    const before = await matchRow(r.matchId);
+    let effects: Awaited<ReturnType<typeof restarted.expire>> = null;
+    for (let tries = 0; tries < 8 && !effects; tries += 1) {
+      effects = await restarted.expire(r.matchId, before.phase_token).catch((error: { code?: string }) => {
+        expect(error.code).toBe('room_content_unavailable');
+        return null;
+      });
+      if (!effects) await new Promise((resolve) => { setTimeout(resolve, 500); });
+    }
+    const after = await matchRow(r.matchId);
+    expect(after.phase_token).toBeGreaterThan(before.phase_token);
+    expect(effects?.timer).toMatchObject({ token: after.phase_token });
+    expect(after.phase_deadline_at.getTime()).toBeGreaterThan(before.phase_deadline_at.getTime());
+    read.mockRestore();
+  }, 15_000);
+
   it('a long stall (outage) gives the open question a fresh window instead of charging everyone', async () => {
     const r = await started(2);
     await db.sql`UPDATE room_matches SET phase_deadline_at = clock_timestamp() - interval '1 minute',

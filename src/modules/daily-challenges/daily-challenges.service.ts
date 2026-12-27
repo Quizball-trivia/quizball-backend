@@ -2286,8 +2286,8 @@ export const dailyChallengesService = {
 
 /** HQ tries a name on one step of the chain, by the rules judgePassChainLink plays by. Nothing is noted down. */
 export const passChainTrial = {
-  async players(): Promise<Array<{ id: string; name: string }>> {
-    return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en') }));
+  async players(): Promise<Array<{ id: string; name: string; clubs: string[] }>> {
+    return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en'), clubs: passChainClubs(row).map((c) => c.en).filter(Boolean) }));
   },
   async linked(fromId: string): Promise<string[]> {
     const universe = await loadPassChainUniverse();

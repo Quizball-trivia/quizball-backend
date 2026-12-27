@@ -6,6 +6,8 @@
 -- already can still be corrected step by step.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
+-- In the order in which the CMS writes them, so that a save going on now is waited for.
+LOCK TABLE public.questions, public.question_payloads, public.room_pool IN SHARE ROW EXCLUSIVE MODE;
 
 -- readsAs() of src/modules/questions/same-options.ts, sign for sign.
 CREATE FUNCTION public.option_reads_as(p text, lang text) RETURNS text
@@ -13,7 +15,7 @@ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v text := regexp_replace(regexp_replace(p, '([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])', '\1 ', 'g'), '([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])', '\1¶', 'g');
+  v text := regexp_replace(regexp_replace(translate(p, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9\ff10\ff11\ff12\ff13\ff14\ff15\ff16\ff17\ff18\ff19', '012345678901234567890123456789'), '([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])', '\1 ', 'g'), '([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])', '\1¶', 'g');
   exact boolean;
   signs constant text := '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+';
   articles text := CASE lang
@@ -23,14 +25,13 @@ BEGIN
   v := replace(normalize(v, NFKD), U&'\feff', ' ');
   v := translate(lower(regexp_replace(v, '[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
   v := replace(replace(replace(replace(v, 'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th');
-  v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
   v := regexp_replace(v, '^\s+|\s+$', '', 'g');
   exact := v ~ '[0-9]' OR length(regexp_replace(v, signs, '', 'g')) <= 2;
   IF exact THEN
     v := regexp_replace(regexp_replace(v, '[\u200b-\u200f\u2060]', '', 'g'), '[\u2010-\u2015\u2212]', '-', 'g');
     v := replace(v, U&'\2044', '/');
     v := regexp_replace(v, '(?<=[0-9])(?:\s+[-:]\s+|[-:]\s*)(?=[0-9])', '-', 'g');
-    v := regexp_replace(v, '[,\u066b\u066c](?=[0-9])', '.', 'g');
+    v := regexp_replace(v, '[,\u066b](?=[0-9])', '.', 'g');
     v := regexp_replace(v, '(?<![0-9])["''`!?\u00a1\u00ab\u00bb\u00bf\u2018-\u201f](?![0-9])', '', 'g');
     v := regexp_replace(v, '(?<=[0-9])\s+(?=-?[.]?[0-9])', '¸', 'g');
     v := regexp_replace(v, '\s+', ' ', 'g');

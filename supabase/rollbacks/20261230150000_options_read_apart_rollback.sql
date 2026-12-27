@@ -1,4 +1,5 @@
 BEGIN;
+LOCK TABLE public.questions, public.question_payloads, public.room_pool IN ACCESS EXCLUSIVE MODE;
 DROP TRIGGER IF EXISTS question_payloads_options_read_apart ON public.question_payloads;
 DROP TRIGGER IF EXISTS questions_options_read_apart ON public.questions;
 DROP TRIGGER IF EXISTS room_pool_options_read_apart_insert ON public.room_pool;

@@ -19,13 +19,13 @@ const SIGNS = /[\s!"&'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf
  * sign stays, and only the ways to write the same one are one. In doubt two texts read apart.
  */
 export function readsAs(text: string, lang: string): string {
-  const plain = text.replace(/([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])/g, '$1 ').replace(/([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])/g, '$1¶')
+  const plain = text.replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, (d) => String(d.charCodeAt(0) & 15)).replace(/([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])/g, '$1 ').replace(/([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])/g, '$1¶')
     .normalize('NFKD').replace(MARKS, '').toLowerCase();
-  const said = foldLatin(plain).replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15)).trim();
+  const said = foldLatin(plain).trim();
   const exact = /[0-9]/.test(said) || [...said.replace(SIGNS, '')].length <= 2;
   const words = exact
     ? said.replace(/[\u200b-\u200f\u2060]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\u2044/g, '/')
-      .replace(/(?<=[0-9])(?:\s+[-:]\s+|[-:]\s*)(?=[0-9])/g, '-').replace(/[,\u066b\u066c](?=[0-9])/g, '.')
+      .replace(/(?<=[0-9])(?:\s+[-:]\s+|[-:]\s*)(?=[0-9])/g, '-').replace(/[,\u066b](?=[0-9])/g, '.')
       .replace(/(?<![0-9])["'`!?\u00a1\u00ab\u00bb\u00bf\u2018-\u201f](?![0-9])/g, '').replace(/(?<=[0-9])\s+(?=-?[.]?[0-9])/g, '¸').replace(/\s+/g, ' ').trim()
     : said.replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim();
   // (Signs alone, "—", are read as they stand.)

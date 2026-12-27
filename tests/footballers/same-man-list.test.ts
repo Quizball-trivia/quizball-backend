@@ -34,7 +34,7 @@ vi.mock('../../src/modules/tenable/tenable.greek.js', () => ({ greekPinOf: async
 vi.mock('../../src/modules/tenable/tenable.arabic.js', () => ({ arabicPinOf: async () => null, arabicRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.aliases.js', () => ({ ALIAS_KINDS: new Set(), aliasPinsOf: async () => [], withAliases: async (_db: unknown, _kind: unknown, entities: unknown[]) => { await db.gate; return [...entities]; } }));
 
-const { forgetSameMan, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_GIVE_UP_MS, SAME_MAN_WAIT_MS, timesLoadedAgain } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { forgetSameMan, LOAD_AGAIN_REST_MS, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_GIVE_UP_MS, SAME_MAN_WAIT_MS, timesLoadedAgain } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { logger } = await import('../../src/core/logger.js');
 const { LOAD_DEADLINE_MS, MAX_EXTRA, tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
 const { withBoards } = await import('../../src/modules/darts501-daily/darts501-daily.service.js');
@@ -145,9 +145,14 @@ describe('the list of footballers with two records', () => {
     expect(calls()).toEqual([1, 1, 1]);
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
     expect(calls()).toEqual([1, 2, 2]);
-    // One that never works is left as it is, after five tries.
+    // One that fails five times rests, and is never given up: the database comes back.
     await vi.advanceTimersByTimeAsync(20 * SAME_MAN_AGAIN_MS);
     expect(calls()).toEqual([1, 2, 5]);
+    never.mockResolvedValue(undefined as never);
+    await vi.advanceTimersByTimeAsync(LOAD_AGAIN_REST_MS);
+    expect(calls()).toEqual([1, 2, 6]);
+    await vi.advanceTimersByTimeAsync(2 * LOAD_AGAIN_REST_MS);
+    expect(calls()).toEqual([1, 2, 6]);
   });
 });
 

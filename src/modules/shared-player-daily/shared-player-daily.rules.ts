@@ -183,7 +183,8 @@ export function publicState(
   const resultView = (r: PairResult, index: number): PublicPairResult => {
     const pair = pairs?.[index] ?? null;
     const accepted = pair && universe ? eachOnce(pair.accepted, universe.player) : pair?.accepted ?? [];
-    const examples = pair && extra.disclose ? accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES)).map(nameOf).filter((name): name is string => name !== null) : null;
+    const reviewed = pair?.accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES)) ?? [];
+    const examples = pair && extra.disclose ? (universe ? eachOnce(reviewed, universe.player) : reviewed).map(nameOf).filter((name): name is string => name !== null) : null;
     // `r` is a settled pair (res only ever holds those), so its answers may be shown to this run.
     const others = pair && universe ? othersOf(pair, r.pid, universe).map(nameOf).filter((name): name is string => name !== null) : null;
     return { clubs: pair ? [clubView(pair.a), clubView(pair.b)] : null, found: nameOf(r.pid), total: pair ? accepted.length : null, examples, others };

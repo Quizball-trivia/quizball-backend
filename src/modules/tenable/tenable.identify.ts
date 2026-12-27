@@ -216,7 +216,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const keepTop = (map: Map<string, number[]>, prefix: string, i: number) => {
     const top = map.get(prefix);
     if (!top) map.set(prefix, [i]);
-    else if (top.length < SUGGEST_LIMIT) top.push(i);
+    // His other record takes no second place.
+    else if (top.length < SUGGEST_LIMIT && !(all[i].records && top.some((j) => all[i].records!.includes(all[j].eid)))) top.push(i);
   };
   // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
   // (A wrong answer costs a life or a dart: only Georgian is read by ear here.)
@@ -529,12 +530,12 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
     return [...first, ...rest].slice(0, max);
   };
-  const shortTop = (q: string) => [...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])].slice(0, SUGGEST_LIMIT);
+  const shortTop = (q: string) => once([...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])]);
   const suggest = (query: string, limit = SUGGEST_LIMIT): Suggestion[] => {
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];
     const max = Math.max(0, Math.min(limit, SUGGEST_LIMIT));
-    const top = q.length <= SHORT_PREFIX ? once(shortTop(q)).slice(0, max) : rank(q, max);
+    const top = q.length <= SHORT_PREFIX ? shortTop(q).slice(0, max) : rank(q, max);
     return top.map((i) => ({ eid: all[i].eid, label: all[i].name, qualifier: all[i].qualifier }));
   };
 

@@ -54,8 +54,11 @@ export const completion = (s: RunState): { score: number; stat: number } | null 
  * The text already cost a life as a namesake's. A footballer who stands in the release twice is as well known as his
  * better-known record, so a name may mean him now that meant the other man when a saved run paid for it.
  */
-const paidByName = (s: RunState, directory: Directory, text: string, eid: string): boolean =>
-  directory.entity(eid)?.records !== undefined && sharedReadings(directory, text).some((other) => s.w.includes(other));
+const paidByName = (s: RunState, directory: Directory, text: string, eid: string): boolean => {
+  if (directory.entity(eid)?.records === undefined) return false;
+  const paid = everyRecord(s.w, directory.entity);
+  return sharedReadings(directory, text).some((other) => paid.has(other));
+};
 
 export function say(s: RunState, list: TenableList, directory: Directory, text: string, pick: string | null): RunState {
   // A finished run is never saved again (that would rewrite its completion time, the board's tiebreak).

@@ -14,14 +14,16 @@ export const SAME_MAN_GIVE_UP_MS = 600_000;
 const MOST_UNANSWERED = 3;
 /** A whole release loads in about a minute at worst. */
 const LOAD_AGAIN_DEADLINE_MS = 180_000;
+/** After this many failures in a row it rests between tries: the database is in trouble, but it comes back. */
 const LOAD_AGAIN_TRIES = 5;
+export const LOAD_AGAIN_REST_MS = 900_000;
 
 let list: string[][] | null = null;
 let asked: { at: number; done: Promise<void> } | null = null;
 let timer: NodeJS.Timeout | null = null;
 const unanswered = new Set<Promise<unknown>>();
 /** What was loaded without the list: loaded once more when it is there. */
-const without = new Map<string, { load: () => Promise<unknown>; notYet: () => boolean; tries: number }>();
+const without = new Map<string, { load: () => Promise<unknown>; notYet: () => boolean; tries: number; from: number }>();
 const loads = createDeadlineGuard((what) => new Error(`same_man_load_again_timeout:${what}`));
 let loadedAgain = 0;
 
@@ -65,7 +67,7 @@ async function ask(): Promise<void> {
 async function catchUp(): Promise<void> {
   for (const [what, entry] of [...without]) {
     // One that passed the deadline may still end well: it counts then, and until then nothing starts beside it.
-    if (loads.stuck(what) || entry.notYet()) continue;
+    if (loads.stuck(what) || entry.notYet() || Date.now() < entry.from) continue;
     try {
       await loads.run(what, LOAD_AGAIN_DEADLINE_MS, async () => {
         await entry.load();
@@ -75,7 +77,7 @@ async function catchUp(): Promise<void> {
       });
     } catch (error) {
       entry.tries += 1;
-      if (entry.tries >= LOAD_AGAIN_TRIES) without.delete(what);
+      if (entry.tries >= LOAD_AGAIN_TRIES) entry.from = Date.now() + LOAD_AGAIN_REST_MS;
       logger.warn({ err: error, what, tries: entry.tries }, 'Could not be loaded again with the footballers who have two records');
     }
   }
@@ -101,7 +103,7 @@ export async function recordsOfOneMan(what: string, loadAgain: () => Promise<unk
     if (left > 0) await Promise.race([done, pause(left)]);
   }
   if (list) return list;
-  without.set(what, { load: loadAgain, notYet, tries: 0 });
+  without.set(what, { load: loadAgain, notYet, tries: 0, from: 0 });
   return [];
 }
 

@@ -305,7 +305,7 @@ export function viewOf(s: SharedPlayerState, content: SharedPlayerContent, seat:
   const resultView = (r: Round, round: number) => {
     const pair = pairOf(round);
     const accepted = eachOnce(pair.accepted, universe.player);
-    const shown = accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES));
+    const shown = eachOnce(pair.accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES)), universe.player);
     // An accepted answer outside the examples is shown too, so nobody wonders why it counted.
     const given = r.answers.filter((pid): pid is string => pid !== null && !shown.includes(pid));
     return {

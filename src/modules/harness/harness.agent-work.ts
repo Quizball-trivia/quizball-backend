@@ -111,7 +111,7 @@ async function work(now: Date): Promise<AgentsWork> {
 const SHOWN = 10;
 const JOBS = 12;
 /** What these did is told by what they were given, which is long and read only for the jobs that are shown. */
-const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt', 'types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read', 'goal_draw', 'goal_check', 'goal_facts', 'goal_read'];
+const TOLD_BY_INPUT = ['content_check', 'show_check', 'day_judge', 'quality_read', 'answer_hunt', 'types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read', 'goal_draw', 'goal_check', 'goal_facts', 'goal_read', 'goal_look'];
 
 async function doneJobs(agent: string): Promise<DoneJob[]> {
   const rows = await sql<Array<Omit<DoneJob, 'input'>>>`

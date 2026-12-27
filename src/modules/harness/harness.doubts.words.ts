@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { OFF_PLAY } from './harness.quality-rules.js';
 
 // What HQ shows of the Doubt Checker (harness.doubts.ts) wherever a doubt is counted or shown. It loads none of the rest.
 
@@ -23,8 +24,13 @@ const TODAY = `to_char(now() AT TIME ZONE 'Asia/Tbilisi', 'YYYY-MM-DD')`;
  * nothing of the Doubt Checker is read: a doubt is what the Quality Reader wrote, as before. `open`: only for a doubt that stands.
  */
 export const lastCheck = (on: boolean, open = false) => !on ? sql`CROSS JOIN (SELECT NULL::uuid AS id, NULL::text AS state) c` : sql`LEFT JOIN LATERAL (SELECT c.* FROM harness.doubt_checks c WHERE ${open ? sql`r.doubt <> '' AND` : sql``} c.game = r.game AND c.shelf = r.shelf AND c.item_id = r.item_id AND c.read_at = r.read_at ORDER BY c.created_at DESC LIMIT 1) c ON true`;
+const off = (key: 'lists' | 'duels' | 'types') => Object.values(OFF_PLAY).flatMap((g) => g[key] ?? []);
+/** Of `r`: it is asked only in games that are not on the Play page. What kind of question one is, only the question itself says. */
+const offPlay = () => sql`CASE WHEN r.doubt = '' THEN false WHEN r.shelf = 'duel' THEN split_part(r.item_id, ':', 1) = ANY(${off('duels')}::text[])
+  WHEN r.shelf = 'types' AND r.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN EXISTS (SELECT 1 FROM questions q WHERE q.id = r.item_id::uuid AND q.type = ANY(${off('types')}::text[]))
+  ELSE r.game || ':' || r.shelf = ANY(${off('lists')}::text[]) END`;
 /** Of `r` with its `lastCheck`: a doubt somebody still has to settle. On a day that began nothing can be changed any more. */
-export const isOpen = (on: boolean) => !on ? sql`(r.doubt <> '')` : sql`(r.doubt <> '' AND NOT r.gone AND NOT (r.shelf IN ('days', 'show') AND left(r.item_id, 10) <= ${sql.unsafe(TODAY)}) AND coalesce(c.state NOT IN ('late', 'fixed', 'fine'), true))`;
+export const isOpen = (on: boolean) => !on ? sql`(r.doubt <> '' AND NOT ${offPlay()})` : sql`(r.doubt <> '' AND NOT ${offPlay()} AND NOT r.gone AND NOT (r.shelf IN ('days', 'show') AND left(r.item_id, 10) <= ${sql.unsafe(TODAY)}) AND coalesce(c.state NOT IN ('late', 'fixed', 'fine'), true))`;
 
 export interface CheckRow { id: string; state: DoubtState; round: number; doubt: string; note: string; opinions: Opinion[]; decided_by: string | null; updated_at: Date | string; canOut?: boolean; /** Its day is too near to be changed back. */ near?: boolean }
 /** Of `r` with its `lastCheck`: that check beside the item. One that came to nothing is not shown. */

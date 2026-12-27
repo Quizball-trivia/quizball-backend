@@ -73,18 +73,6 @@ export function skyWhole(content: unknown): Whole {
   };
 }
 
-/** How the lists of Squad Spin are made (squad-spin.constants.ts). */
-const SPIN_RULES = [
-  'A footballer is right when he fits every reel at some time of his career; the times need not overlap.',
-  'Club: a league match for its first team. Country: senior caps for it, or his main nationality, or a second nationality when he was born there or played for its youth teams.',
-  'Position: his main one, or one he started in at least half of his known matches. League, coach and trophy may each come from another club of his.',
-  CLOSED,
-];
-const POSITION: Readonly<Record<string, string>> = { GK: 'goalkeeper', DEF: 'defender', MID: 'midfielder', FWD: 'forward' };
-/** Pure: a spin with all its answers. */
-export const spinWhole = (r: { criteria: string[]; position: string; answers: string[] }): Whole =>
-  ({ title: [...r.criteria, POSITION[r.position] ?? r.position].join(' + '), lines: [`${r.answers.length} right answers: ${r.answers.join(', ')}`], rules: SPIN_RULES, sources: [] });
-
 /** Pure: one question of a show. */
 export function showWhole(pack: unknown, round: number, index: number): Whole | null {
   const r = obj(arr(obj(pack).rounds)[round]);
@@ -158,7 +146,7 @@ const [ID, DAY] = [/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, /^\d{4}-\d\d-\
 /** The item as the game has it now; null when it is not there any more or cannot be read whole. */
 export async function readWhole(db: Db, game: string, shelf: string, itemId: string): Promise<Whole | null> {
   // An id of another kind is of nothing that is stored here.
-  if (shelf === 'days' || shelf === 'show' ? !DAY.test(itemId) : (FROM_BANK.includes(shelf) || shelf === 'spins') && !ID.test(itemId)) return null;
+  if (shelf === 'days' || shelf === 'show' ? !DAY.test(itemId) : FROM_BANK.includes(shelf) && !ID.test(itemId)) return null;
   if (FROM_BANK.includes(shelf)) {
     const [r] = await db<BankRow[]>`
       SELECT q.type, q.prompt, q.explanation, p.payload, c.name ->> 'en' AS category,
@@ -169,13 +157,6 @@ export async function readWhole(db: Db, game: string, shelf: string, itemId: str
   if (shelf === 'sky') {
     const [r] = await db<Array<{ content: unknown }>>`SELECT content FROM sky_shot_questions WHERE id = ${itemId}`;
     return r ? skyWhole(r.content) : null;
-  }
-  if (shelf === 'spins') {
-    const [r] = await db<Array<{ position: string; criteria: string[]; answers: string[] }>>`
-      SELECT c.position_group AS position, ARRAY(SELECT k.label_en FROM unnest(ARRAY[c.club_id, c.nation_id] || c.extra_ids) WITH ORDINALITY u(id, o) JOIN squad_spin_criteria k ON k.id = u.id ORDER BY u.o) AS criteria,
-             ARRAY(SELECT p.name_en FROM squad_spin_players p WHERE p.id = ANY(c.answer_ids) ORDER BY p.peak_value_eur DESC NULLS LAST, p.id) AS answers
-        FROM squad_spin_combos c WHERE c.id = ${itemId}::uuid`;
-    return r ? spinWhole(r) : null;
   }
   if (shelf === 'show') {
     const [day, round, index] = itemId.split(':');
@@ -196,7 +177,6 @@ export async function readWhole(db: Db, game: string, shelf: string, itemId: str
     const [pool, id] = [itemId.slice(0, at), itemId.slice(at + 1)];
     const [r] = shelf === 'room' ? await db<Array<{ payload: unknown }>>`SELECT payload FROM room_pool WHERE game = ${pool} AND item_id = ${id}` : await db<Array<{ payload: unknown }>>`SELECT payload FROM duel_pool WHERE game = ${pool} AND item_id = ${id}`;
     if (!r) return null;
-    if (pool === 'ultimo') { const p = obj(r.payload); const all = answersOf(p.answers); return { title: en(p.title), lines: [en(p.hint), `${all.length} right answers: ${all.join(', ')}`].filter(Boolean), rules: [CLOSED], sources: [] }; }
     const reading = readingOf({ game: pool, payload: r.payload });
     const key = pool.replaceAll('_', '-');
     if (reading) return dayWhole(key, reading.payload, reading.extra, 0, await namesOf(reading.payload, idsIn(key, reading.payload, 0)));

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { decideDoubt, placeOf, sameDoubt, sameFault, sameValue } = await import('../../src/modules/harness/harness.doubts.js');
+const { decideDoubt, placeOf, sameDoubt, sameFault, sameValue, smallNumber } = await import('../../src/modules/harness/harness.doubts.js');
 const { agreed, dayTrouble, whyPerson } = await import('../../src/modules/harness/harness.doubts.fix.js');
-const { bankWhole, dayOfItem, dayWhole, hasBegun, showWhole, skyWhole, spinWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
+const { bankWhole, dayOfItem, dayWhole, hasBegun, showWhole, skyWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
 const { wordOf } = await import('../../src/modules/harness/harness.doubts.words.js');
 const { GAME_SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
@@ -55,9 +55,13 @@ describe('what follows from two opinions', () => {
     expect(decideDoubt([codex('wrong', closed), claude('wrong')], 2)).toMatchObject({ to: 'person', note: expect.stringContaining('open a page') });
     expect(to(codex('fine', closed), claude('fine', closed))).toBe('fine');
   });
+  it('knows a number no page can prove', () => {
+    for (const v of ['3', '3 goals', '2–1', '+1200', '2031 final 2-1', '-3']) expect(smallNumber(v), v).toBe(true);
+    for (const v of ['1903', '36,412', '14 May 2031', 'May 14, 2031', 'Vantorre', '']) expect(smallNumber(v), v).toBe(false);
+  });
   it('compares names and numbers', () => {
     for (const [a, b] of [['Vantorre', 'Emil Vantorre'], ['Ødegur', 'Odegur'], ['36,000', '36 000'], ['14 May 2031', 'may 14, 2031'], ['2–1', '2-1']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(true);
-    for (const [a, b] of [['Emil Vantorre', 'Jon Vantorre'], ['1903', '1904'], ['2-1', '2'], ['', ''], ['1903', 'nineteen'], ['—', 'Pell'], ['2–1', '1–2'], ['Vantorre 2031', 'Oolman 2031'], ['10 goals', '10 assists']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(false);
+    for (const [a, b] of [['Emil Vantorre', 'Jon Vantorre'], ['1903', '1904'], ['2-1', '2'], ['', ''], ['1903', 'nineteen'], ['—', 'Pell'], ['2–1', '1–2'], ['Vantorre 2031', 'Oolman 2031'], ['10 goals', '10 assists'], ['2022 winner', '2022 winner runner-up'], ['2031 123', '2031123']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(false);
   });
 });
 
@@ -94,7 +98,7 @@ describe('what a program may change', () => {
     // 22:00 in London is already the next day in Tbilisi.
     expect(hasBegun('2030-03-11', new Date('2030-03-10T21:00:00Z'))).toBe(true);
     expect(dayOfItem('days', '2030-03-11:2')).toBe('2030-03-11');
-    expect(dayOfItem('spins', '2030-03-11')).toBe('');
+    expect(dayOfItem('sky', '2030-03-11')).toBe('');
   });
   it('takes only names both gave in the round that counts', () => {
     const o = (round: number, out: string[]) => ({ round, out, add: [] }) as never;
@@ -108,7 +112,6 @@ describe('the whole item', () => {
     const text = wholeText(bankWhole({ type: 'countdown_list', prompt: { en: 'Name a moon player' }, payload: { answer_groups: Array.from({ length: 300 }, (_, i) => ({ display: { en: `Vexor ${i}` } })) } }));
     expect(text).toContain('Vexor 299');
     expect(text).toContain('The list is closed');
-    expect(wholeText(spinWhole({ criteria: ['Moon Rovers', 'Atlantis'], position: 'GK', answers: ['Pell', 'Dru'] }))).toMatch(/^Moon Rovers \+ Atlantis \+ goalkeeper\n {3}2 right answers: Pell, Dru\nHow the game takes it:/);
   });
   it('says of a list whether it is complete', () => {
     const q = { question: { en: 'Name a crater' }, rule: 'Any crater', answers: [{ name: { en: 'Pell' } }] };

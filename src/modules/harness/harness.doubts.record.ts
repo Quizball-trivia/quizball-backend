@@ -15,7 +15,6 @@ const TABLES = {
   'harness.type_drafts': { key: [['id', 'uuid']], write: ['state', 'undone_by'] },
   room_pool: { key: [['game', 'text'], ['item_id', 'text']], write: ['enabled', 'payload'] },
   duel_pool: { key: [['game', 'text'], ['item_id', 'text']], write: ['enabled'] },
-  squad_spin_combos: { key: [['id', 'uuid']], write: ['active'] },
   shared_player_days: { key: [['day', 'date']], write: ['pairs', 'content_version'] },
   conexiones_days: { key: [['day', 'date']], write: [] },
   buscaminas_days: { key: [['day', 'date']], write: [] },

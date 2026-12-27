@@ -59,7 +59,7 @@ export function whyPerson(game: string, shelf: string, type: string | null = nul
       'dato-falso': 'No program makes one day of this game again yet. The day has to be corrected by hand.',
     } as Record<string, string>)[game] ?? 'No program makes a day of this game again yet. The day has to be corrected by hand.';
   }
-  return [...BANK, 'room', 'duel', 'spins', 'days'].includes(shelf) ? null : 'No program changes this list. It has to be corrected by hand.';
+  return [...BANK, 'room', 'duel', 'days'].includes(shelf) ? null : 'No program changes this list. It has to be corrected by hand.';
 }
 
 /** Pure: whether the program that makes a board corrects it: its numbers are counted outside HQ, from the football database. */
@@ -103,7 +103,6 @@ async function dayStop(tx: Db, game: string, day: string, now: Date | undefined)
 async function holdItem(tx: Db, { shelf, item_id: id }: Check): Promise<void> {
   const cut = id.indexOf(':');
   if (shelf === 'room' || shelf === 'duel') await tx.unsafe(`SELECT 1 FROM ${shelf}_pool WHERE game = $1 AND item_id = $2 FOR UPDATE`, [id.slice(0, cut), id.slice(cut + 1)]);
-  else if (shelf === 'spins' && ID.test(id)) await tx`SELECT 1 FROM squad_spin_combos WHERE id = ${id}::uuid FOR UPDATE`;
   else if (BANK.includes(shelf) && ID.test(id)) await tx`SELECT 1 FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, p`;
 }
 
@@ -185,7 +184,7 @@ async function question(tx: Db, c: Check): Promise<Work> {
   if (few) return { o: few };
   const copies = closed ? await copiesOf(tx, c.item_id) : [];
   const [kickOff] = copies.length === 0 ? [] : await tx<Array<{ n: number }>>`
-    SELECT (SELECT count(*)::int FROM room_pool o WHERE o.game = 'zone_match' AND o.enabled AND o.payload->'category'->>'id' = p.payload->'category'->>'id') AS n
+    SELECT (SELECT count(*)::int FROM room_pool o WHERE o.game = 'zone_match' AND o.enabled AND o.payload->'category'->>'id' = p.payload->'category'->>'id' AND (o.tags @> '{stat}') = (p.tags @> '{stat}')) AS n
       FROM room_pool p WHERE p.game = 'zone_match' AND p.item_id = ANY(${copies}::text[]) AND p.enabled ORDER BY 1 LIMIT 1`;
   const fewCopies = kickOff && tooFew(kickOff.n, 'questions of its Kick Off category');
   if (fewCopies) return { o: fewCopies };
@@ -221,18 +220,20 @@ async function question(tx: Db, c: Check): Promise<Work> {
 }
 
 /** One row of a pool, switched off when its pools stay big enough without it. */
-async function switchOff(tx: Db, row: RowKey & { table: 'squad_spin_combos' | 'room_pool' | 'duel_pool' }): Promise<Work> {
-  const [spin, room] = [row.table === 'squad_spin_combos', row.table === 'room_pool'];
-  const where = spin ? 'id = $1::uuid' : 'game = $1 AND item_id = $2';
-  const on = spin ? 'active' : 'enabled';
-  const [live] = await tx.unsafe(`SELECT 1 FROM ${row.table} WHERE ${where} AND ${on} FOR UPDATE`, row.key);
+async function switchOff(tx: Db, row: RowKey & { table: 'room_pool' | 'duel_pool' }): Promise<Work> {
+  const where = 'game = $1 AND item_id = $2';
+  const [live] = await tx.unsafe(`SELECT 1 FROM ${row.table} WHERE ${where} AND enabled FOR UPDATE`, row.key);
   if (!live) return { o: CHANGED };
-  const left = spin ? await count(tx, 'SELECT count(*)::int AS n FROM squad_spin_combos WHERE active AND reels = (SELECT reels FROM squad_spin_combos WHERE id = $1::uuid)', row.key)
-    // A player picks how hard it is, and in some games the league: each needs enough of its own.
-    : await count(tx, `SELECT least((SELECT count(*) FROM ${row.table} o WHERE o.game = me.game AND o.difficulty IS NOT DISTINCT FROM me.difficulty AND o.enabled)${room ? ', (SELECT min((SELECT count(*) FROM room_pool o WHERE o.game = me.game AND o.enabled AND o.tags @> ARRAY[t])) FROM unnest(me.tags) t)' : ''})::int AS n FROM ${row.table} me WHERE game = $1 AND item_id = $2`, row.key);
-  const few = tooFew(left, spin ? 'spins of this size' : 'rounds of its kind');
+  const room = row.table === 'room_pool';
+  const past = (tags: string) => `EXISTS (SELECT 1 FROM unnest(${tags}) d WHERE d LIKE 'day:%')`;
+  // Players of a room pick how hard it is and, in some games, the league, both at once; rounds of past days are not dealt in every room.
+  const few = tooFew(await count(tx, room ? `
+    WITH me AS (SELECT * FROM room_pool WHERE ${where}),
+         pool AS MATERIALIZED (SELECT o.tags FROM me JOIN room_pool o ON o.game = me.game AND o.enabled AND o.difficulty = me.difficulty WHERE ${past('me.tags')} OR NOT ${past('o.tags')})
+    SELECT least((SELECT count(*) FROM pool), (SELECT min((SELECT count(*) FROM pool WHERE pool.tags @> ARRAY[t])) FROM me, unnest(me.tags) t WHERE t NOT LIKE 'day:%'))::int AS n`
+    : `SELECT count(*)::int AS n FROM duel_pool me JOIN duel_pool o ON o.game = me.game AND o.enabled AND o.difficulty IS NOT DISTINCT FROM me.difficulty WHERE me.game = $1 AND me.item_id = $2`, row.key), 'rounds of its kind');
   if (few) return { o: few };
-  const done = await changing(tx, [row], async () => (await tx.unsafe(`UPDATE ${row.table} SET ${on} = false${room ? ', updated_at = now()' : ''} WHERE ${where} RETURNING 1`, row.key)).length || null);
+  const done = await changing(tx, [row], async () => (await tx.unsafe(`UPDATE ${row.table} SET enabled = false${room ? ', updated_at = now()' : ''} WHERE ${where} RETURNING 1`, row.key)).length || null);
   return { o: { state: 'fixed', note: 'Taken out of the game. Correct it by hand if you want it back.' }, way: 'rows', rows: done!.rows };
 }
 
@@ -338,7 +339,6 @@ export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Pro
     if (stop === 'not now') return null;
     let did: Work | null = stop ? { o: stop } : null;
     if (!did && bank) did = await question(tx, c);
-    if (!did && c.shelf === 'spins') did = ID.test(c.item_id) ? await switchOff(tx, { table: 'squad_spin_combos', key: [c.item_id] }) : { o: CHANGED };
     if (!did && c.game === 'shared-player' && !c.decided_by) did = await pairList(tx, c, day);
     if (!did && day) return 'the day';
     const cut = c.item_id.indexOf(':');

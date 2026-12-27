@@ -95,7 +95,6 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await s()`DELETE FROM questions WHERE category_id = ${CAT}`;
     await s()`DELETE FROM duel_pool WHERE item_id LIKE 'doubt-%'`;
     await s()`DELETE FROM room_pool WHERE item_id LIKE 'doubt-%'`;
-    await s()`DELETE FROM squad_spin_combos WHERE content_version = 77`;
     await s()`DELETE FROM wordgame_players WHERE release_id = 'doubt-release'`;
     await s()`DELETE FROM wordgame_releases WHERE id = 'doubt-release'`;
     await s()`DELETE FROM users WHERE nickname = 'doubt test'`;
@@ -120,6 +119,24 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect((await qualityReader.byGame()).get('daily-challenges')).toMatchObject({ doubts: 1, checking: 0, person: 0 });
     await set('doubts.on', true);
     expect((await qualityReader.byGame()).get('daily-challenges')).toMatchObject({ doubts: 1, checking: 1, person: 0 });
+  });
+
+  it('leaves out what only games off the Play page ask, and the same question stays for a partner', async () => {
+    const [off, asked] = await list(2);
+    await s()`UPDATE questions SET type = 'true_false' WHERE id = ${off!}`;
+    await read('daily-challenges', 'types', off!);
+    await read('partner-games', 'partner', off!);
+    await read('daily-challenges', 'types', asked!);
+    await read('squad-spin', 'spins', '7f7f7f7f-7777-4777-8777-7777777d7d7d');
+    await read('duels', 'duel', 'ultimo:doubt-1');
+    for (const on of [false, true]) {
+      await set('doubts.on', on);
+      const by = await qualityReader.byGame();
+      expect(['daily-challenges', 'partner-games', 'squad-spin', 'duels'].map((g) => by.get(g)!.doubts)).toEqual([1, 1, 0, 0]);
+    }
+    await run();
+    expect((await checks()).map((c) => [c.shelf, c.item_id]).sort()).toEqual([['partner', off], ['types', asked]]);
+    expect(await doubtChecker.status()).toMatchObject({ counts: { waiting: 0, checking: 2 }, leftOut: expect.arrayContaining(['Squad Spin', 'True or False']) });
   });
 
   it('asks one after the other with the whole item, the second about the doubt alone, and closes the doubt when both call it fine, with their reasons kept', async () => {
@@ -208,6 +225,19 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect(w!.off_reason).toContain('He was the clerk.');
     await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
     expect(await live(q!.id)).toBe('published');
+  });
+
+  it('keeps enough number questions in a category of Kick Off, whatever it has of the others', async () => {
+    const [q] = await choices(31);
+    const put = (id: string, tag: string) => s()`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, tags, payload) VALUES ('zone_match', ${id}, 'easy', ${id}, ${[tag]}::text[], ${s().json({ category: { id: CAT }, prompt: L(`Kick Off ${id}`) } as never)})`;
+    for (let i = 0; i < 40; i += 1) await put(`doubt-${i}`, 'mcq');
+    const [{ copy }] = await s()<[{ copy: string }]>`SELECT 'zs-' || left(encode(sha256(convert_to('bank:' || ${q!.id}::text, 'UTF8')), 'hex'), 16) AS copy`;
+    await put(copy, 'stat');
+    await read('ranked', 'bank', q!.id);
+    await run(); await both(WRONG, WRONG); await run();
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 1 questions of its Kick Off category/) });
+    expect(await live(q!.id)).toBe('published');
+    await s()`DELETE FROM room_pool WHERE item_id = ${copy}`;
   });
 
   it('asks once more, strictly, when they disagree, and then a person, who can say fine or out', async () => {
@@ -517,8 +547,8 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
   });
 
   it('switches a round of the friend duels off, and on again', async () => {
-    for (let i = 0; i < 31; i += 1) await s()`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('ultimo', ${`doubt-${i}`}, 'easy', ${`doubt-${i}`}, ${s().json({ id: `doubt-${i}`, title: L('Mayors of Mossford'), hint: L('All of them'), answers: ['Ollo Brindle', 'Pim Dovarel'].map((x, k) => ({ id: `a${k}`, display: L(x), aliases: [] })) } as never)})`;
-    await read('duels', 'duel', 'ultimo:doubt-0');
+    for (let i = 0; i < 31; i += 1) await s()`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('pistas', ${`doubt-${i}`}, 'easy', ${`doubt-${i}`}, ${s().json({ id: `doubt-${i}`, answer: 'Pim Dovarel', name: 'Pim Dovarel', clues: ['He was mayor.', 'He lived in Mossford.'].map((x) => L(x)) } as never)})`;
+    await read('duels', 'duel', 'pistas:doubt-0');
     await run(); await both(WRONG, WRONG); await run();
     const on = async () => (await s()<J[]>`SELECT enabled FROM duel_pool WHERE item_id = 'doubt-0'`)[0]!.enabled;
     expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'rows', rows: [{ table: 'duel_pool' }] } });
@@ -526,7 +556,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
     expect(await on()).toBe(true);
     // Its doubt is settled too, or the round would leave again.
-    expect(await doubtOf('ultimo:doubt-0')).toBe('');
+    expect(await doubtOf('pistas:doubt-0')).toBe('');
   });
 
   describe('the record of a change', () => {
@@ -571,11 +601,11 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run();
       expect((await only()).note).toContain('Pim Dovarel');
       expect(await accepted()).toEqual(['p0', 'p2', 'p3']);
-      // Read meanwhile, without the name: that is somebody else's work and stays.
+      // Read meanwhile, without the name: that word is about a list that is gone after the undo.
       await read('shared-player', 'room', 'shared_player:doubt-pair', { doubt: '' });
       await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
       expect(await accepted()).toEqual(['p0', 'p1', 'p2', 'p3']);
-      expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(1);
+      expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(0);
     });
   });
 
@@ -664,6 +694,22 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run();
       expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 0 questions of this kind/) });
       await (before ? s()`UPDATE daily_challenge_configs SET settings = ${s().json(before.settings)} WHERE challenge_type = 'countdown'` : s()`DELETE FROM daily_challenge_configs WHERE challenge_type = 'countdown'`);
+    });
+
+    it('counts the rounds of friends as a player picks them: how hard and which league together, without those of past days', async () => {
+      const put = (from: number, n: number, difficulty: string, tags: string[]) => s()`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, tags, payload) SELECT 'conexiones', 'doubt-' || g, ${difficulty}, 'doubt-' || g, ${tags}::text[], ${s().json({ groups: [{ label: L('Mayors'), players: ['Ollo', 'Pim'] }] } as never)} FROM generate_series(${from}::int, ${from + n - 1}::int) g`;
+      await put(1, 12, 'easy', ['moon']);
+      await put(101, 40, 'medium', ['moon']);
+      await put(201, 40, 'easy', ['sun']);
+      await put(301, 40, 'easy', ['moon', 'day:2031-01-01']);
+      const whole = (await readWhole(s() as never, 'conexiones', 'room', 'conexiones:doubt-1'))!;
+      await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state) VALUES ('conexiones', 'room', 'conexiones:doubt-1', 't', 'd', now(), 'w', ${wholeText(whole)}, 'wrong')`;
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 12 rounds/) });
+      await put(401, 30, 'easy', ['moon']);
+      await s()`UPDATE harness.doubt_checks SET state = 'wrong'`;
+      await run();
+      expect(await only()).toMatchObject({ state: 'fixed' });
     });
 
     it('counts true and false statements apart, and leaves kinds whose puzzles of the day it cannot see to a person', async () => {

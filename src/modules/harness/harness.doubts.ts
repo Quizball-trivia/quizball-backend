@@ -10,7 +10,7 @@ import { carryOut, dayTrouble, FIXED_PER_DAY, tooLateForMaker, undoFix, whyPerso
 import { dayOfItem, hasBegun, readWhole, wholeText } from './harness.doubts.items.js';
 import { checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
-import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
+import { OFF_PLAY, READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
 // The Doubt Checker: what the Quality Reader found untrue is looked up on the web by two AIs of different makers, each
 // with the whole item and without the other's word (agents `doubt-checker-claude` and `doubt-checker-codex`, job
@@ -39,15 +39,22 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0
 export const sameDoubt = (a: string, b: string): boolean => oneSpace(a) === oneSpace(b);
 const oneSpace = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 
-const wordsOf = (s: string) => normalizeAnswer(s.replace(/(\d)[.,\u00a0\u202f ](?=\d{3}(?!\d))/g, '$1')).split(' ').filter(Boolean);
-const numbersOf = (s = '') => wordsOf(s).filter((w) => /\d/.test(w)).join(' ');
-/** Pure: whether two texts name one thing: the same numbers in the same order, and words of which one text holds all of the other's ("Vantorre" and "Emil Vantorre"). What cannot be compared is not the same. */
+/** "36,412" and "36 412" as one number; a year beside another number stays two. */
+const wordsOf = (s: string) => normalizeAnswer(s.replace(/(?<!\d)\d{1,3}(?:[.,\u00a0\u202f ]\d{3})+(?!\d)/g, (n) => n.replace(/\D/g, ''))).split(' ').filter(Boolean);
+const FULL_DATE = /^(\d{1,2} \p{L}+|\p{L}+ \d{1,2}) \d{4}$/u;
+/** Pure: whether two texts name one thing: a name that holds the other ("Vantorre" and "Emil Vantorre"), or with a number in it the same words and numbers. What cannot be compared is not the same. */
 export function sameValue(a: string, b: string): boolean {
-  const [x, y] = [a, b].map((s) => wordsOf(s).filter((w) => !/\d/.test(w))) as [string[], string[]];
-  const numbers = numbersOf(a);
-  if (numbers !== numbersOf(b) || (!numbers && (x.length === 0 || y.length === 0))) return false;
+  const [x, y] = [wordsOf(a), wordsOf(b)];
+  if (x.length === 0 || y.length === 0) return false;
+  // Only a date may turn its words round.
+  if (/\d/.test(a + b)) return x.join(' ') === y.join(' ') || ([x, y].every((w) => FULL_DATE.test(w.join(' '))) && [...x].sort().join(' ') === [...y].sort().join(' '));
   const within = (one: string[], other: string[]) => one.every((w) => other.includes(w));
   return within(x, y) || within(y, x);
+}
+/** Pure: a number under a thousand, one with a sign, or a score stands on every page, so no page proves it. The day of a full date is no such number. The worker has the same rule (doubt-check.ts, `provable`). */
+export function smallNumber(value = ''): boolean {
+  const words = wordsOf(value).join(' ');
+  return /(^|\s)[+\-−–]\d/.test(value) || (/(^| )\d{1,3}( |$)/.test(words) && !FULL_DATE.test(words));
 }
 type Said = Pick<Opinion, 'agent' | 'model' | 'verdict'> & Partial<Pick<Opinion, 'fault' | 'was' | 'now' | 'out' | 'add' | 'links'>>;
 /** Pure: whether two who say "wrong" mean one mistake: they give one name that is missing or does not belong, or one right value in place of what stands there. */
@@ -56,11 +63,10 @@ export function sameFault(a: Said, b: Said): boolean {
   const common = (x: string[] = [], y: string[] = []) => x.some((n) => y.some((m) => sameValue(n, m)));
   if (common(a.out, b.out) || common(a.add, b.add)) return true;
   if (a.fault === 'missing' || b.fault === 'missing' || (a.out?.length && b.out?.length)) return false;
-  const [was, other] = [numbersOf(a.was), numbersOf(b.was)];
+  const numbers = (s = '') => wordsOf(s).filter((w) => /\d/.test(w)).join(' ');
+  const [was, other] = [numbers(a.was), numbers(b.was)];
   return sameValue(a.now ?? '', b.now ?? '') && !(was && other && was !== other);
 }
-/** Pure: a small number, a score or a part of one stands on every page, so no program can say that a page proves it. */
-const smallNumber = (s = ''): boolean => numbersOf(s) !== '' && !/\d{4}/.test(numbersOf(s));
 /** Pure: whether a program opened a page of his and found there what he says is right. */
 export const proven = (o: Said): boolean => (o.links ?? []).some((l) => l.proves);
 
@@ -100,9 +106,10 @@ const whereOf = (r: { game: string; shelf: string; item_id: string }) => { const
 const noteBegin = (tx: Db, id: string) => tx`
   UPDATE harness.doubt_checks c SET asked_at = (SELECT min(j.started_at) FROM harness.jobs j WHERE j.id = ANY(c.jobs)) WHERE c.id = ${id} AND c.asked_at IS NULL`;
 const cancelJobs = async (tx: Db, c: { id: string; jobs: string[] }, why: string): Promise<void> => {
-  await noteBegin(tx, c.id);
   await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
      WHERE id = ANY(${c.jobs}::uuid[]) AND status IN ('queued', 'running')`;
+  // After it: a worker may have taken one a moment before.
+  await noteBegin(tx, c.id);
 };
 const setState = (tx: Db, id: string, state: string, note: string) => tx`UPDATE harness.doubt_checks SET state = ${state}, note = ${note.slice(0, 1000)}, updated_at = now() WHERE id = ${id}`;
 
@@ -263,11 +270,11 @@ export const doubtChecker = {
   },
 
   /** For HQ: whether it works, what waits for a person, and what it did, the newest first. */
-  async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[] }> {
+  async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[]; leftOut: string[] }> {
     const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string; type: string | null }>>`
       SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf} FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
     // A person's list holds what is still so: an item corrected or taken out since has left it.
-    const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND r.doubt <> '' AND NOT r.gone)`;
+    const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND ${isOpen(false)} AND NOT r.gone)`;
     const [on, [run], [open], person, maker, fixed, closed] = await Promise.all([
       checksOn(),
       sql<[{ perDay: number; agents: number; fine: number; fixed: number; late: number }]>`
@@ -280,6 +287,7 @@ export const doubtChecker = {
     return {
       on, perDay: run.perDay, agents: run.agents, counts: { waiting: open.all - open.checking - open.person - open.maker, checking: open.checking, person: open.person, maker: open.maker, fine: run.fine, fixed: run.fixed, late: run.late },
       person: person.map(rowOf), maker: maker.map(rowOf), done: [...fixed, ...closed].map(rowOf).sort((a, b) => b.at.localeCompare(a.at)),
+      leftOut: Object.keys(OFF_PLAY),
     };
   },
 
@@ -292,6 +300,8 @@ export const doubtChecker = {
       await undoFix(c, by, now, async (tx) => {
         await tx`UPDATE harness.doubt_checks SET state = 'fine', decided_by = ${by}, note = ${note}, updated_at = now() WHERE id = ${id}`;
         await closeDoubt(tx, c);
+        // What was read meanwhile is about the list without the name, and that one is gone.
+        if (c.fix?.way === 'answers') await tx`DELETE FROM harness.quality_readings WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND read_at <> ${c.read_at}::text::timestamptz`;
         await say(tx, `Doubt Checker: ${by} put something in ${whereOf(c)} back as it was`);
       });
       return { state: 'fine', note };

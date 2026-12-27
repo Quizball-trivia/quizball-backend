@@ -179,7 +179,9 @@ describe('a goal that a second reader has read', () => {
     expect(R.goalMoved(at(), goal(), nothing, [KNOWN])).toMatchObject({ state: 'waiting', said: { gate: { ok: false, look: [], reasons: expect.arrayContaining(['The second reader could not follow the move at normal speed: Only the crowd']) } } });
   });
   it('is not let in by a reader of the same make, with another board in the game, or without the steps before', () => {
-    expect(word({}, { draw: { model: 'gpt-y', file: FILE } }).ok).toBe(false);
+    const same = word({}, {}, { ...read(), model: 'claude-y' });
+    expect(same.ok).toBe(false);
+    expect(same.reasons).toContain('The second reader is of the same make as the one who drew it');
     const other = { ...DRAWN, steps: [{ ...DRAWN.steps[0], to: [38, 80] }, ...DRAWN.steps.slice(1)] };
     expect(R.gated({ ...at({ ...before(goal(), MEASURED, other as J), read: read(), look: look({ of: R.stampOf('look', { clip: CLIP, animation: other }) }) }), game: other as J }, goal(), [KNOWN]).reasons).toEqual(['The board of the game is not the one that was compared']);
     expect(word({}, { doubt: 'No page was found' }).reasons).toEqual(['No page was found']);

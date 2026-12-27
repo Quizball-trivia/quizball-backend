@@ -19,6 +19,8 @@ export const HOME_COUNTRY = 'GE';
 
 export const FRAME_MIN_DAYS = 5;
 export const REGULAR_MIN_DAYS = 20;
+/** Old Guard counts accounts made after 1 July 2026, Georgia time (owner 2026-12-22): earlier ones include team accounts. */
+export const OLD_GUARD_FROM = '2026-07-01T20:00:00.000Z';
 export const INVINCIBLE_MIN_MATCHES = 200;
 export const LIGHTNING_MIN_MATCHES = 200;
 /** An ambassador's country needs a No. 1 who finished at least this tier (7 = Key Player). */
@@ -365,7 +367,7 @@ export function computeSeason(input: SeasonInput): SeasonResult {
   if (mostGames > 0) for (const m of active) if (Object.keys(m.games).length === mostGames) give(m.userId, 'explorer', { games: mostGames });
 
   // Old Guard: the oldest account among the season's regulars.
-  const old = [...active].filter((m) => m.days.length >= REGULAR_MIN_DAYS).sort((x, y) => x.createdAt.localeCompare(y.createdAt) || (x.userId < y.userId ? -1 : 1))[0];
+  const old = [...active].filter((m) => m.days.length >= REGULAR_MIN_DAYS && m.createdAt >= OLD_GUARD_FROM).sort((x, y) => x.createdAt.localeCompare(y.createdAt) || (x.userId < y.userId ? -1 : 1))[0];
   if (old) give(old.userId, 'old_guard', { since: old.createdAt.slice(0, 7) });
 
   // Cups and the per-game standings (the team picks from them).

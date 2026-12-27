@@ -11,6 +11,7 @@
  * --exclude: a file of member ids (one per line, # comments) left out of every individual award and the team — the
  * owner's list (team accounts, a duplicate account). Kept outside the repository. Reads DATABASE_URL (never a :6543
  * transaction pooler). Run off-peak: preview and freeze read the whole season.
+ * Give it every SEASON3_* setting of the environment: without SEASON3_UNLOCKS_ENABLED the grants announce old rewards.
  */
 import { readFileSync } from 'node:fs';
 import { sql } from '../src/db/index.js';

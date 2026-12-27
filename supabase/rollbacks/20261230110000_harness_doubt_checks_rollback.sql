@@ -10,6 +10,7 @@ BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
 DROP FUNCTION IF EXISTS harness.doubt_check_done(uuid, uuid, uuid, jsonb);
+DROP FUNCTION IF EXISTS harness.doubt_answer_ok(jsonb);
 DROP TABLE IF EXISTS harness.doubt_checks;
 DO $$
 DECLARE

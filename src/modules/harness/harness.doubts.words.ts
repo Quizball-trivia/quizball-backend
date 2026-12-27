@@ -6,25 +6,33 @@ export type DoubtState = 'checking' | 'wrong' | 'fine' | 'fixed' | 'late' | 'per
 export type DoubtVerdict = 'fine' | 'wrong' | 'unsure';
 export interface Opinion {
   round: number; agent: string; model: string; at: string;
-  verdict: DoubtVerdict; fault: string; why: string; right: string; out: string[]; add: string[]; links: Array<{ url: string; says: string }>;
+  verdict: DoubtVerdict; fault: string; why: string; right: string;
+  /** What stands there, and the name or number that should. */
+  was: string; now: string;
+  out: string[]; add: string[];
+  /** `opened`: a program could open it. `proves`: and found the right name or number there. */
+  links: Array<{ url: string; says: string; opened: boolean; proves: boolean }>;
 }
 /** A check as HQ shows it beside its item. */
-export interface DoubtWord { id: string; state: DoubtState; round: number; doubt: string; note: string; opinions: Array<Pick<Opinion, 'round' | 'model' | 'verdict' | 'why' | 'right' | 'links'>>; /** The person who had the last word. */ by: string | null; canOut: boolean; canUndo: boolean; at: string }
+export interface DoubtWord { id: string; state: DoubtState; round: number; doubt: string; note: string; opinions: Array<Pick<Opinion, 'round' | 'model' | 'verdict' | 'why' | 'right'> & { links: Array<{ url: string; says: string }> }>; /** The person who had the last word. */ by: string | null; canOut: boolean; canUndo: boolean; at: string }
 
 /** Today in Georgia, as text. */
 const TODAY = `to_char(now() AT TIME ZONE 'Asia/Tbilisi', 'YYYY-MM-DD')`;
-/** The newest check of a reading `r`: about the same reading, not about an older text of the item. */
-export const lastCheck = () => sql`LEFT JOIN LATERAL (SELECT c.* FROM harness.doubt_checks c WHERE c.game = r.game AND c.shelf = r.shelf AND c.item_id = r.item_id AND c.read_at = r.read_at ORDER BY c.created_at DESC LIMIT 1) c ON true`;
+/**
+ * The newest check of a reading `r`: about the same reading, not about an older text of the item. While the switch is off
+ * nothing of the Doubt Checker is read: a doubt is what the Quality Reader wrote, as before. `open`: only for a doubt that stands.
+ */
+export const lastCheck = (on: boolean, open = false) => !on ? sql`CROSS JOIN (SELECT NULL::uuid AS id, NULL::text AS state) c` : sql`LEFT JOIN LATERAL (SELECT c.* FROM harness.doubt_checks c WHERE ${open ? sql`r.doubt <> '' AND` : sql``} c.game = r.game AND c.shelf = r.shelf AND c.item_id = r.item_id AND c.read_at = r.read_at ORDER BY c.created_at DESC LIMIT 1) c ON true`;
 /** Of `r` with its `lastCheck`: a doubt somebody still has to settle. On a day that began nothing can be changed any more. */
-export const isOpen = () => sql`(r.doubt <> '' AND NOT r.gone AND NOT (r.shelf IN ('days', 'show') AND left(r.item_id, 10) <= ${sql.unsafe(TODAY)}) AND coalesce(c.state NOT IN ('late', 'fixed', 'fine'), true))`;
+export const isOpen = (on: boolean) => !on ? sql`(r.doubt <> '')` : sql`(r.doubt <> '' AND NOT r.gone AND NOT (r.shelf IN ('days', 'show') AND left(r.item_id, 10) <= ${sql.unsafe(TODAY)}) AND coalesce(c.state NOT IN ('late', 'fixed', 'fine'), true))`;
 
 export interface CheckRow { id: string; state: DoubtState; round: number; doubt: string; note: string; opinions: Opinion[]; decided_by: string | null; updated_at: Date | string; canOut?: boolean }
 /** Of `r` with its `lastCheck`: that check beside the item. One that came to nothing is not shown. */
-export const checkedOf = () => sql`CASE WHEN c.id IS NOT NULL AND c.state <> 'dropped' THEN jsonb_build_object('id', c.id, 'state', c.state, 'round', c.round, 'doubt', c.doubt, 'note', c.note, 'opinions', c.opinions, 'decided_by', c.decided_by, 'updated_at', c.updated_at) END`;
+export const checkedOf = (on: boolean) => !on ? sql`NULL::jsonb` : sql`CASE WHEN c.id IS NOT NULL AND c.state <> 'dropped' THEN jsonb_build_object('id', c.id, 'state', c.state, 'round', c.round, 'doubt', c.doubt, 'note', c.note, 'opinions', c.opinions, 'decided_by', c.decided_by, 'updated_at', c.updated_at) END`;
 /** Pure. */
 export const wordOf = (c: CheckRow): DoubtWord => ({
   id: c.id, state: c.state, round: c.round, doubt: c.doubt, note: c.note, by: c.decided_by, canOut: c.state === 'person' && c.canOut === true, canUndo: c.state === 'fixed', at: new Date(c.updated_at).toISOString(),
-  opinions: c.opinions.map(({ round, model, verdict, why, right, links }) => ({ round, model, verdict, why, right, links: (links ?? []).filter((l) => /^https?:\/\//.test(l.url)) })),
+  opinions: c.opinions.map(({ round, model, verdict, why, right, links }) => ({ round, model, verdict, why, right, links: links.filter((l) => /^https?:\/\//.test(l.url)).map(({ url, says }) => ({ url, says })) })),
 });
 
 /** Whether the AI check is on: told with every count, so HQ never says a doubt is being checked when nobody does. */

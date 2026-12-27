@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { decideDoubt, placeOf, sameDoubt, sameFault } = await import('../../src/modules/harness/harness.doubts.js');
+const { decideDoubt, placeOf, sameDoubt, sameFault, sameValue } = await import('../../src/modules/harness/harness.doubts.js');
 const { agreed, dayTrouble, whyPerson } = await import('../../src/modules/harness/harness.doubts.fix.js');
 const { bankWhole, dayOfItem, dayWhole, hasBegun, showWhole, skyWhole, spinWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
 const { wordOf } = await import('../../src/modules/harness/harness.doubts.words.js');
@@ -9,7 +9,7 @@ const { GAME_SHELVES } = await import('../../src/modules/harness/harness.game-sh
 const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 
 type Verdict = 'fine' | 'wrong' | 'unsure';
-const codex = (verdict: Verdict, over: object = {}) => ({ agent: 'doubt-checker-codex', model: 'gpt-6.3-astra', verdict, fault: verdict === 'wrong' ? 'answer' : 'none', out: [], add: [], ...over });
+const codex = (verdict: Verdict, over: object = {}) => ({ agent: 'doubt-checker-codex', model: 'gpt-6.3-astra', verdict, fault: verdict === 'wrong' ? 'answer' : 'none', was: '', now: verdict === 'wrong' ? '1903' : '', out: [], add: [], links: [{ url: 'https://moon.example', says: '', opened: true, proves: verdict === 'wrong' }], ...over });
 const claude = (verdict: Verdict, over: object = {}) => ({ ...codex(verdict, over), agent: 'doubt-checker-claude', model: 'claude-opus-5-6' });
 const to = (a: ReturnType<typeof codex>, b: ReturnType<typeof codex>, round = 1) => decideDoubt([a, b], round).to;
 
@@ -30,28 +30,38 @@ describe('what follows from two opinions', () => {
     expect(to(codex('fine', { model: 'claude-sonnet-5-6' }), claude('fine'))).toBe('fine');
     expect(to(codex('wrong', { model: 'claude-sonnet-5-6' }), claude('wrong'))).toBe('retry');
   });
-  it('two who call it wrong for different reasons have not agreed', () => {
-    const missing = (add: string[]) => ({ fault: 'missing', add });
+  it('two who call it wrong have agreed only when they name one mistake', () => {
+    const missing = (add: string[]) => ({ fault: 'missing', now: '', add });
     expect(to(codex('wrong', missing(['Pell Vexor'])), claude('wrong', missing(['Dru Ool'])))).toBe('again');
     expect(to(codex('wrong', missing(['Pell Vexor'])), claude('wrong', missing(['Dru Ool'])), 2)).toBe('person');
     expect(to(codex('wrong', missing(['Pell Vexor', 'Zib'])), claude('wrong', missing(['Dru Ool', 'Véxor'])))).toBe('wrong');
     expect(to(codex('wrong', { out: ['Pell'] }), claude('wrong', { out: ['Dru'] }))).toBe('again');
-    expect(sameFault(codex('wrong', { out: ['Pell'] }), claude('wrong'))).toBe(true);
-    expect(sameFault(codex('wrong', { fault: 'text' }), claude('wrong', { fault: 'answer' }))).toBe(false);
-    expect(sameFault(codex('wrong', { fault: 'text', out: ['Pell'] }), claude('wrong', { fault: 'answer', out: ['pell'] }))).toBe(true);
-    expect(sameFault(codex('wrong', { add: ['—'] , fault: 'missing' }), claude('wrong', { add: ['Pell'], fault: 'missing' }))).toBe(false);
+    expect(sameFault(codex('wrong', { add: ['—'], fault: 'missing' }), claude('wrong', { add: ['Pell'], fault: 'missing' }))).toBe(false);
+    // The same kind of mistake is not the same mistake: the right value has to be one, and one that cannot be compared is not.
+    expect(to(codex('wrong', { now: '1904' }), claude('wrong'))).toBe('again');
+    expect(to(codex('wrong', { now: '' }), claude('wrong'))).toBe('again');
+    expect(to(codex('wrong', { now: '' }), claude('wrong', { now: '' }), 2)).toBe('person');
+    expect(sameFault(codex('wrong', { fault: 'text' }), claude('wrong', { fault: 'answer' }))).toBe(true);
+    expect(sameFault(codex('wrong', { was: '1901' }), claude('wrong', { was: '1899' }))).toBe(false);
+    expect(sameFault(codex('wrong', { was: 'in 1901' }), claude('wrong', { was: '1901' }))).toBe(true);
+  });
+  it('takes nothing out while one of them has no page that a program could open and that says so', () => {
+    const closed = { links: [{ url: 'https://moon.example', says: '', opened: false, proves: false }] };
+    expect(to(codex('wrong', closed), claude('wrong'))).toBe('again');
+    expect(decideDoubt([codex('wrong', closed), claude('wrong')], 2)).toMatchObject({ to: 'person', note: expect.stringContaining('open a page') });
+    expect(to(codex('fine', closed), claude('fine', closed))).toBe('fine');
+  });
+  it('compares names and numbers', () => {
+    for (const [a, b] of [['Vantorre', 'Emil Vantorre'], ['Ødegur', 'Odegur'], ['36,000', '36 000'], ['14 May 2031', 'may 14, 2031'], ['2–1', '2-1']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(true);
+    for (const [a, b] of [['Emil Vantorre', 'Jon Vantorre'], ['1903', '1904'], ['2-1', '2'], ['', ''], ['1903', 'nineteen'], ['—', 'Pell']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(false);
   });
 });
 
 describe('one doubt or another', () => {
-  it('knows the same doubt in other words', () => {
-    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'Moon Rovers were founded in 1903, not 1901')).toBe(true);
-    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'Founded in 1901? Moon Rovers were founded in 1903')).toBe(true);
-    expect(sameDoubt('Pell Vexor is missing from the list', 'The list lacks Pell Vexor')).toBe(true);
-  });
-  it('and tells two doubts about one item apart', () => {
+  it('knows only the same words', () => {
+    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'moon rovers were founded in 1903 – not 1901.')).toBe(true);
+    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'Founded in 1901? Moon Rovers were founded in 1903')).toBe(false);
     expect(sameDoubt('Pell Vexor is missing from the list', 'Dru Oolman is missing from the list')).toBe(false);
-    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'Pell Vexor never played for Moon Rovers')).toBe(false);
   });
 });
 
@@ -69,6 +79,7 @@ describe('what a program may change', () => {
     expect(free).toEqual(['buscaminas', 'conexiones', 'shared-player', 'tenable']);
     expect(whyPerson('orshabatoba', 'show')).toMatch(/approved by a person/);
     expect(whyPerson('moon', 'moons')).toMatch(/by hand/);
+    expect([whyPerson('sky-shot', 'sky'), whyPerson('ranked', 'goals')].every(Boolean)).toBe(true);
   });
   it('never a day that was played, is played, or is asked tomorrow', () => {
     expect(dayTrouble('2030-03-09', now)?.state).toBe('late');
@@ -121,7 +132,7 @@ describe('the whole item', () => {
 
 it('shows HQ only links that open a page', () => {
   const link = (url: string) => ({ url, says: '' });
-  const w = wordOf({ id: 'x', state: 'person', round: 1, doubt: 'd', note: '', decided_by: null, updated_at: '2030-01-01T00:00:00Z', canOut: true, opinions: [{ ...claude('fine'), round: 1, at: '', why: '', right: '', links: [link('https://moon.example/a'), link('javascript:alert(1)')] }] });
+  const w = wordOf({ id: 'x', state: 'person', round: 1, doubt: 'd', note: '', decided_by: null, updated_at: '2030-01-01T00:00:00Z', canOut: true, opinions: [{ ...claude('fine'), round: 1, at: '', why: '', right: '', was: '', now: '', links: [link('https://moon.example/a'), link('javascript:alert(1)')].map((l) => ({ ...l, opened: true, proves: true })) }] });
   expect(w.opinions[0]!.links).toEqual([link('https://moon.example/a')]);
   expect([w.canOut, w.canUndo]).toEqual([true, false]);
 });

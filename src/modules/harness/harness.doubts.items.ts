@@ -146,36 +146,40 @@ export const dayOfItem = (shelf: string, itemId: string): string => (shelf === '
 export const hasBegun = (day: string, now: Date): boolean => day <= [releaseDay(now), new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10)].sort()[1]!;
 
 type Db = typeof sql;
-async function namesOf(payload: unknown, ids: readonly string[]): Promise<Map<string, string>> {
+/** The names of ids in the directory of an item, however many. */
+export async function namesOf(payload: unknown, ids: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 1000) for (const [id, name] of await entityNames(directoryOf(obj(payload)), ids.slice(i, i + 1000))) out.set(id, name);
   return out;
 }
 
 const FROM_BANK: readonly string[] = ['bank', 'types', 'partner'];
+const [ID, DAY] = [/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, /^\d{4}-\d\d-\d\d/];
 /** The item as the game has it now; null when it is not there any more or cannot be read whole. */
 export async function readWhole(db: Db, game: string, shelf: string, itemId: string): Promise<Whole | null> {
+  // An id of another kind is of nothing that is stored here.
+  if (shelf === 'days' || shelf === 'show' ? !DAY.test(itemId) : (FROM_BANK.includes(shelf) || shelf === 'spins') && !ID.test(itemId)) return null;
   if (FROM_BANK.includes(shelf)) {
     const [r] = await db<BankRow[]>`
       SELECT q.type, q.prompt, q.explanation, p.payload, c.name ->> 'en' AS category,
              coalesce((SELECT d.said -> 'sources' FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published' LIMIT 1), (SELECT i.sources FROM harness.items i WHERE i.question_id = q.id LIMIT 1)) AS sources
-        FROM questions q JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id WHERE q.id::text = ${itemId}`;
+        FROM questions q JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id WHERE q.id = ${itemId}::uuid`;
     return r ? bankWhole(r) : null;
   }
   if (shelf === 'sky') {
-    const [r] = await db<Array<{ content: unknown }>>`SELECT content FROM sky_shot_questions WHERE id::text = ${itemId}`;
+    const [r] = await db<Array<{ content: unknown }>>`SELECT content FROM sky_shot_questions WHERE id = ${itemId}`;
     return r ? skyWhole(r.content) : null;
   }
   if (shelf === 'spins') {
     const [r] = await db<Array<{ position: string; criteria: string[]; answers: string[] }>>`
       SELECT c.position_group AS position, ARRAY(SELECT k.label_en FROM unnest(ARRAY[c.club_id, c.nation_id] || c.extra_ids) WITH ORDINALITY u(id, o) JOIN squad_spin_criteria k ON k.id = u.id ORDER BY u.o) AS criteria,
              ARRAY(SELECT p.name_en FROM squad_spin_players p WHERE p.id = ANY(c.answer_ids) ORDER BY p.peak_value_eur DESC NULLS LAST, p.id) AS answers
-        FROM squad_spin_combos c WHERE c.id::text = ${itemId}`;
+        FROM squad_spin_combos c WHERE c.id = ${itemId}::uuid`;
     return r ? spinWhole(r) : null;
   }
   if (shelf === 'show') {
     const [day, round, index] = itemId.split(':');
-    const [r] = await db<Array<{ pack: unknown }>>`SELECT pack FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date::text = ${day!}`;
+    const [r] = await db<Array<{ pack: unknown }>>`SELECT pack FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${day!}::date`;
     return r ? showWhole(r.pack, Number(round), Number(index)) : null;
   }
   if (shelf === 'days') {
@@ -183,7 +187,7 @@ export async function readWhole(db: Db, game: string, shelf: string, itemId: str
     const reader = DAY_READERS[game];
     if (!daily || !reader) return null;
     const [r] = await db.unsafe<Array<{ payload: unknown; extra: unknown }>>(
-      `SELECT ${reader.column} AS payload, ${game === 'buscaminas' ? `jsonb_build_object('answers', answers)` : 'NULL::jsonb'} AS extra FROM public.${daily.table} WHERE day::text = $1`, [itemId.slice(0, 10)]);
+      `SELECT ${reader.column} AS payload, ${game === 'buscaminas' ? `jsonb_build_object('answers', answers)` : 'NULL::jsonb'} AS extra FROM public.${daily.table} WHERE day = $1::date`, [itemId.slice(0, 10)]);
     const index = Number(itemId.slice(11)) || 0;
     return r ? dayWhole(game, r.payload, r.extra, index, await namesOf(r.payload, idsIn(game, r.payload, index))) : null;
   }

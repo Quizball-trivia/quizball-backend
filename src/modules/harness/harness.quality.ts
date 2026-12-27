@@ -145,9 +145,10 @@ async function unreadLive(place: ReadPlace): Promise<ShelfItem[]> {
 export const qualityReader = {
   /** Per game (games that ask the same questions share theirs): what was said of what was read. */
   async byGame(): Promise<Map<string, GameQuality>> {
-    const [rows, on] = await Promise.all([sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; person: number; maker: number; n: number; last: Date }>>`
-      SELECT r.game, r.verdict, r.reasons, count(*) FILTER (WHERE ${isOpen()})::int AS doubts, count(*) FILTER (WHERE ${isOpen()} AND c.state = 'person')::int AS person, count(*) FILTER (WHERE ${isOpen()} AND c.state = 'maker')::int AS maker, count(*)::int AS n, max(r.read_at) AS last
-        FROM harness.quality_readings r ${lastCheck()} WHERE NOT r.gone GROUP BY 1, 2, 3`, checksOn()]);
+    const on = await checksOn();
+    const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; person: number; maker: number; n: number; last: Date }>>`
+      SELECT r.game, r.verdict, r.reasons, count(*) FILTER (WHERE ${isOpen(on)})::int AS doubts, count(*) FILTER (WHERE ${isOpen(on)} AND c.state = 'person')::int AS person, count(*) FILTER (WHERE ${isOpen(on)} AND c.state = 'maker')::int AS maker, count(*)::int AS n, max(r.read_at) AS last
+        FROM harness.quality_readings r ${lastCheck(on, true)} WHERE NOT r.gone GROUP BY 1, 2, 3`;
     return qualityOf(rows, on);
   },
 
@@ -224,8 +225,9 @@ export const qualityReader = {
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P): Promise<P> {
     if (page.items.length === 0 || shelf === 'judged') return page;
     try {
+      const on = await checksOn();
       const rows = await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines']; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; checked: CheckRow | null }>>`
-        SELECT r.item_id, r.title, r.lines, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf()} AS checked FROM harness.quality_readings r ${lastCheck()}
+        SELECT r.item_id, r.title, r.lines, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf(on)} AS checked FROM harness.quality_readings r ${lastCheck(on)}
          WHERE r.game = ANY(${[...new Set([homeOf(game), ...(shelf === 'duel' ? ['duels'] : [])])]}::text[]) AND r.shelf = ${shelf} AND r.item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
       const by = new Map(rows.map((r) => [r.item_id, r]));
       const whole = READ_PLACES.some((p) => p.whole && p.game === homeOf(game) && p.shelf === shelf);

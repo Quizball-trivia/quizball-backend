@@ -7,14 +7,18 @@ import '../setup.js';
  * and carried out where the item is played. Invented people and clubs only.
  *   DOUBTS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_doubts   (a database with every migration)
  */
-const h = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres>, remake: { planDays: vi.fn(), judgeDays: vi.fn(), loadDays: vi.fn(), undoPlan: vi.fn() } }));
+const h = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres>, remake: { planDays: vi.fn(), judgeDays: vi.fn() }, guest: vi.fn(async (_type: string): Promise<string[]> => []) }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return h.sql; } }));
-// How a day is made again has tests of its own (tests/hq/harness.days.remake*).
+// How a day is drawn and judged has tests of its own (tests/hq/harness.days.remake*). What puts it in its place and back is the real one.
 vi.mock('../../src/modules/harness/harness.days.remake.js', async (real) => ({ ...(await real<object>()), ...h.remake }));
+vi.mock('../../src/modules/daily-challenges/daily-challenges.service.js', () => ({ dailyChallengesService: { listPublicGuestSetQuestionIds: h.guest, isGuestPuzzleToday: async () => false } }));
 const url = process.env.DOUBTS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
-h.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 5, onnotice: () => undefined });
-const { doubtChecker, FIXED_PER_DAY } = await import('../../src/modules/harness/harness.doubts.js');
+h.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 8, onnotice: () => undefined });
+const { doubtChecker } = await import('../../src/modules/harness/harness.doubts.js');
+const { FIXED_PER_DAY } = await import('../../src/modules/harness/harness.doubts.fix.js');
+const { readWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
+const { topDay } = await import('../../src/modules/harness/harness.days.top10.js');
 const { qualityReader } = await import('../../src/modules/harness/harness.quality.js');
 const { outputsOf, NOTHING } = await import('../../src/modules/harness/harness.agent-outputs.js');
 
@@ -24,8 +28,8 @@ const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? e
 const CAT = '7d7d7d7d-7777-4777-8777-7777777d7d7d';
 const NOW = new Date();
 const inDays = (n: number) => new Date(NOW.getTime() + 4 * 3_600_000 + n * 86_400_000).toISOString().slice(0, 10);
-const FINE = { verdict: 'fine', fault: 'none', why: 'He was mayor.', right: '', out: [], add: [], links: [{ url: 'https://mossford.example/mayors', says: 'the list' }] };
-const WRONG = { ...FINE, verdict: 'wrong', fault: 'answer', why: 'He was the clerk.', right: 'Only the others', out: ['Pim Dovarel'] };
+const FINE = { verdict: 'fine', fault: 'none', why: 'He was mayor.', right: '', was: '', now: '', out: [], add: [], links: [{ url: 'https://mossford.example/mayors', says: 'the list', opened: true, proves: false }] };
+const WRONG = { ...FINE, verdict: 'wrong', fault: 'answer', why: 'He was the clerk.', right: 'Only the others', out: ['Pim Dovarel'], links: [{ ...FINE.links[0], proves: true }] };
 const UNSURE = { ...FINE, verdict: 'unsure', links: [] };
 
 describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
@@ -73,6 +77,15 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     }
     return ids;
   }
+  async function choices(n: number): Promise<J[]> {
+    const out: J[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const [q] = await s()<J[]>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${CAT}, 'mcq_single', 'easy', 'published', ${s().json(L(`Who was mayor ${i}?`) as never)}) RETURNING id`;
+      await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${s().json({ type: 'mcq_single', options: ['Ollo', 'Pim', 'Tarin', 'Zed'].map((o, k) => ({ id: `o${k}`, text: L(o), is_correct: k === 1 })) } as never)})`;
+      out.push(q!);
+    }
+    return out;
+  }
   const clear = async () => {
     await s()`DELETE FROM harness.jobs WHERE kind = 'doubt_check'`;
     await s()`DELETE FROM harness.doubt_checks`;
@@ -81,10 +94,16 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await s()`DELETE FROM harness.content_marks WHERE member = 'doubt test'`;
     await s()`DELETE FROM questions WHERE category_id = ${CAT}`;
     await s()`DELETE FROM duel_pool WHERE item_id LIKE 'doubt-%'`;
-    await s()`DELETE FROM shared_player_days WHERE day > current_date + 100`;
+    await s()`DELETE FROM room_pool WHERE item_id LIKE 'doubt-%'`;
+    await s()`DELETE FROM squad_spin_combos WHERE content_version = 77`;
+    await s()`DELETE FROM wordgame_players WHERE release_id = 'doubt-release'`;
+    await s()`DELETE FROM wordgame_releases WHERE id = 'doubt-release'`;
+    await s()`DELETE FROM users WHERE nickname = 'doubt test'`;
+    for (const t of ['tenable_days', 'tenable_runs', 'tenable_content_ledger', 'harness.top_lists', 'harness.replaced_days']) await s()`DELETE FROM ${s()(t)}`;
   };
   beforeEach(async () => {
     for (const f of Object.values(h.remake)) f.mockReset();
+    h.guest.mockReset().mockResolvedValue([]);
     await clear();
     await s()`INSERT INTO categories (id, slug, name) VALUES (${CAT}, 'doubt-test', ${s().json(L('Doubt test') as never)}) ON CONFLICT (id) DO NOTHING`;
     await set('doubts.on', true);
@@ -137,7 +156,8 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     const [id] = await list();
     await read('daily-challenges', 'types', id!);
     await run(); await both(FINE, FINE); await run();
-    await read('daily-challenges', 'types', id!, { doubt: 'Pim Dovarel never was mayor of it' });
+    // The same words again, but for a comma: nobody is asked, and it does not count towards the day.
+    await read('daily-challenges', 'types', id!, { doubt: 'Pim Dovarel, was never mayor' });
     await run();
     expect(await doubtOf(id!)).toBe('');
     expect(await checks()).toHaveLength(1);
@@ -145,25 +165,32 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await run();
     expect(await checks()).toHaveLength(2);
     await both(FINE, FINE); await run();
-    await read('daily-challenges', 'types', id!, { title: 'Name a clerk of Mossford' });
+    // A doubt that only sounds like one before is a new one.
+    await read('daily-challenges', 'types', id!, { doubt: 'Pim Dovarel never was mayor of it' });
     await run();
     expect(await checks()).toHaveLength(3);
+    await both(FINE, FINE); await run();
+    await s()`UPDATE questions SET prompt = ${s().json(L('Name a clerk of Mossford') as never)} WHERE id = ${id!}`;
+    await read('daily-challenges', 'types', id!);
+    await run();
+    expect(await checks()).toHaveLength(4);
   });
 
   it('takes out what both call wrong, keeps all it takes to undo, and undoes it', async () => {
     const ids = await list(31);
     const id = ids[0]!;
-    await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source, active) SELECT partner_slug, game_id, ${id}, source, true FROM (VALUES ('doubt', 'countdown', 'bank_copy')) v(partner_slug, game_id, source) ON CONFLICT DO NOTHING`.catch(() => undefined);
+    await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source, active) SELECT 'doubt', 'countdown', id, 'bank_copy', true FROM questions WHERE category_id = ${CAT}`;
     await read('daily-challenges', 'types', id);
     await run(); await both(WRONG, WRONG); await run();
-    expect(await only()).toMatchObject({ state: 'fixed', busy_until: null, fix: { way: 'question', question: id } });
+    expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'rows', rows: [{ table: 'questions', row: { status: 'published' } }, { table: 'question_payloads' }, { table: 'partner_content_pool', row: { active: true } }] } });
     expect(await live(id)).toBe('archived');
     expect((await qualityReader.byGame()).get('daily-challenges')).toMatchObject({ doubts: 0 });
     const [row] = (await doubtChecker.status()).done;
     expect(row).toMatchObject({ canUndo: true, canOut: false });
     await doubtChecker.decide(row!.id, { action: 'undo' }, 'Tova');
     expect(await live(id)).toBe('published');
-    expect(await only()).toMatchObject({ state: 'fine', decided_by: 'Tova' });
+    expect(await s()`SELECT 1 FROM partner_content_pool WHERE question_id = ${id} AND active`).toHaveLength(1);
+    expect(await only()).toMatchObject({ state: 'fine', decided_by: 'Tova', repaired_at: expect.any(Date) });
     await expect(doubtChecker.decide(row!.id, { action: 'undo' }, 'Tova')).rejects.toThrow(/undone/);
     const events = await s()<J[]>`SELECT message FROM harness.events WHERE type = 'doubt_check' ORDER BY id DESC LIMIT 2`;
     expect(events).toHaveLength(2);
@@ -171,8 +198,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
   });
 
   it('gives a question of the bank to the Question Repairer', async () => {
-    const [q] = await s()<J[]>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${CAT}, 'mcq_single', 'easy', 'published', ${s().json(L('Who was mayor?') as never)}) RETURNING id`;
-    await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${s().json({ type: 'mcq_single', options: ['Ollo', 'Pim', 'Tarin', 'Zed'].map((o, i) => ({ id: `o${i}`, text: L(o), is_correct: i === 1 })) } as never)})`;
+    const [q] = await choices(31);
     await read('ranked', 'bank', q!.id);
     await run(); await both(WRONG, WRONG); await run();
     expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'bank' } });
@@ -262,7 +288,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await s()`UPDATE harness.doubt_checks SET state = 'wrong'`;
     await run();
     expect(await live(id!)).toBe('published');
-    expect(await only()).toMatchObject({ state: 'wrong', busy_until: null });
+    expect(await only()).toMatchObject({ state: 'wrong' });
     await set('doubts.on', true);
     await run();
     expect(await live(id!)).toBe('archived');
@@ -310,10 +336,10 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect((await checks()).map((c) => c.state)).toEqual(['person', 'person', 'person']);
     expect((await only()).note).toMatch(/Only 30/);
     expect(await jobs()).toHaveLength(0);
-    // Twenty went today already.
+    // Twenty went today already, and somebody put them all back.
     const [more] = await list(3);
     await s()`DELETE FROM harness.doubt_checks`;
-    await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state) SELECT 'x', 'bank', g::text, 't', 'd', now(), 'w', '', 'fixed' FROM generate_series(1, ${FIXED_PER_DAY}::int) g`;
+    await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, decided_by, repaired_at) SELECT 'x', 'bank', g::text, 't', 'd', now(), 'w', '', 'fine', 'Tova', now() FROM generate_series(1, ${FIXED_PER_DAY}::int) g`;
     await set('doubts.per_day', 100);
     await read('daily-challenges', 'types', more!);
     await s()`DELETE FROM harness.quality_readings WHERE item_id <> ${more!}`;
@@ -327,7 +353,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'daily-challenges', 'types', ${id!}, 'good', 'doubt test', 'm1'`;
     await read('daily-challenges', 'types', id!);
     await run(); await both(WRONG, WRONG); await run();
-    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('marked it as good') });
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('good as it reads') });
     expect(await live(id!)).toBe('published');
   });
 
@@ -359,16 +385,6 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await expect(doubtChecker.decide((await only()).id, { action: 'out' }, 'Tova')).rejects.toThrow(/by hand/);
     });
 
-    it('gives a Top 10 day another list that waits', async () => {
-      const day = inDays(9);
-      await wrongDay('tenable', day);
-      const plan = { id: 'plan-2', game: 'tenable', other: true, madeAt: '', rooms: '', left: [], days: [{ day, state: 'good' }] };
-      await s()`UPDATE harness.doubt_checks SET fix = ${s().json({ way: 'making', plan, tries: 0, since: NOW.toISOString() } as never)}`;
-      h.remake.loadDays.mockResolvedValueOnce([{ day, done: true, why: 'made again' }]);
-      await run(NOW);
-      expect(await only()).toMatchObject({ state: 'fixed', note: expect.stringContaining('another list'), fix: { way: 'day', game: 'tenable', plan: 'plan-2' } });
-    });
-
     it('a person’s day that began has nothing to decide any more', async () => {
       await wrongDay('darts501', inDays(0));
       await s()`UPDATE harness.doubt_checks SET state = 'person', note = 'Look.'`;
@@ -376,25 +392,86 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       expect(await only()).toMatchObject({ state: 'late' });
     });
 
-    it('goes on making a day again from where it stood, and undoes it by its plan', async () => {
+    /** A stored Top 10 day, a list that waits, and a check both called wrong that has its plan already. */
+    const men = (from: number) => Array.from({ length: 10 }, (_, i) => ({ eid: `doubt-man-${from + i}`, figure: { value: 40 - i, unit: 'goals' as const } }));
+    const LIST = (from: number) => ({ kind: 'player' as const, tier: 'medium' as const, title: L(`Invented ten ${from}`) as never, note: null, asOf: null, slots: men(from) });
+    async function topTen(day: string, from: number, key: string): Promise<void> {
+      const old = topDay(day, 'doubt-release', { key: `old-${from}`, list: LIST(from) });
+      const after = topDay(day, 'doubt-release', { key, list: LIST(500) });
+      await s()`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day}, ${old.number}, ${old.contentVersion}, ${s().json(old.content as never)})`;
+      await s()`INSERT INTO harness.top_lists (topic_key, family, about, list) VALUES (${key}, 'doubt', '{}', ${s().json(LIST(500) as never)}) ON CONFLICT DO NOTHING`;
+      const plan = { id: `plan-${day}`, game: 'tenable', other: true, madeAt: '', rooms: '', left: [], days: [{ day, state: 'good', before: { number: old.number, version: String(old.contentVersion), content: old.content, apart: null }, after, items: { before: [], after: [] } }] };
+      const item = wholeText((await readWhole(s() as never, 'tenable', 'days', `${day}:0`))!);
+      await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, fix) VALUES ('tenable', 'days', ${`${day}:0`}, 't', 'd', now(), 'w', ${item}, 'wrong', ${s().json({ way: 'making', plan, tries: 0, since: NOW.toISOString() } as never)})`;
+    }
+    const listOf = async (day: string) => (await s()<J[]>`SELECT list->>'topicKey' AS key FROM tenable_days WHERE day = ${day}`)[0]!.key;
+    /** Somebody has a run of that day, however that came about. */
+    const play = (day: string) => s()`WITH u AS (INSERT INTO users (nickname) VALUES ('doubt test') RETURNING id) INSERT INTO tenable_runs (user_id, day, content_version, state, closes_at) SELECT id, ${day}::date, 1, '{}', now() + interval '99 days' FROM u`;
+    const stateOf = async (day: string) => (await checks()).find((c) => c.item_id.startsWith(day))!;
+
+    it('gives a Top 10 day another list, with its record in the same change, and puts the old one back exactly', async () => {
+      const day = inDays(9);
+      await topTen(day, 1, 'new-1');
+      // The writing down fails: the day stays as it was.
+      const stop = await s()`CREATE FUNCTION harness.doubt_test_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state IN ('fixed', 'fine') THEN RAISE EXCEPTION 'stopped by the test'; END IF; RETURN NEW; END $$`;
+      expect(stop).toBeDefined();
+      const failing = async (work: () => Promise<unknown>) => { await s()`CREATE TRIGGER doubt_test_stop BEFORE UPDATE ON harness.doubt_checks FOR EACH ROW EXECUTE FUNCTION harness.doubt_test_stop()`; try { await work(); } finally { await s()`DROP TRIGGER doubt_test_stop ON harness.doubt_checks`; } };
+      try {
+        await failing(() => run(NOW));
+        expect(await listOf(day)).toBe('old-1');
+        expect(await only()).toMatchObject({ state: 'wrong' });
+        await run(NOW);
+        expect(await only()).toMatchObject({ state: 'fixed', note: expect.stringContaining('another list'), fix: { way: 'day', game: 'tenable', rows: [{ table: 'tenable_days', row: { list: { topicKey: 'old-1' } } }] } });
+        expect(await listOf(day)).toBe('new-1');
+        const c = await only();
+        await failing(() => expect(doubtChecker.decide(c.id, { action: 'undo' }, 'Tova', NOW)).rejects.toThrow(/stopped/));
+        expect(await listOf(day)).toBe('new-1');
+      } finally { await s()`DROP FUNCTION harness.doubt_test_stop() CASCADE`; }
+      const c = await only();
+      // On the day before, and once somebody has a run, it stays as it is.
+      await expect(doubtChecker.decide(c.id, { action: 'undo' }, 'Tova', new Date(NOW.getTime() + 8 * 86_400_000))).rejects.toThrow(/too late|tomorrow/);
+      await play(day);
+      await expect(doubtChecker.decide(c.id, { action: 'undo' }, 'Tova', NOW)).rejects.toThrow(/played its day/);
+      await s()`DELETE FROM tenable_runs`;
+      expect(await doubtChecker.decide(c.id, { action: 'undo' }, 'Tova', NOW)).toMatchObject({ state: 'fine' });
+      expect(await listOf(day)).toBe('old-1');
+    });
+
+    it('changes no day that has a run, and puts nothing over what a person changed since', async () => {
+      const [a, b] = [inDays(9), inDays(10)];
+      await topTen(a, 1, 'new-1');
+      await play(a);
+      await run(NOW);
+      expect(await stateOf(a)).toMatchObject({ state: 'late', note: expect.stringContaining('played') });
+      expect(await listOf(a)).toBe('old-1');
+      await topTen(b, 30, 'new-1');
+      await run(NOW);
+      expect(await stateOf(b)).toMatchObject({ state: 'fixed' });
+      await s()`UPDATE tenable_days SET list = jsonb_set(list, '{title,en}', '"A person put it right"') WHERE day = ${b}`;
+      await expect(doubtChecker.decide((await stateOf(b)).id, { action: 'undo' }, 'Tova', NOW)).rejects.toThrow(/changed it|changed since/);
+      expect(await listOf(b)).toBe('new-1');
+      expect(await stateOf(b)).toMatchObject({ state: 'fixed' });
+    });
+
+    it('two servers never give one list to two days', async () => {
+      const [a, b] = [inDays(9), inDays(10)];
+      await topTen(a, 1, 'new-1');
+      await topTen(b, 30, 'new-1');
+      h.remake.planDays.mockResolvedValue({ plan: { days: [] }, skipped: new Map() });
+      await Promise.all([run(NOW), run(NOW), run(NOW)]);
+      expect([await listOf(a), await listOf(b)].filter((k) => k === 'new-1')).toHaveLength(1);
+      expect((await checks()).map((c) => c.state).sort()).toEqual(['fixed', 'wrong']);
+      expect(await s()`SELECT 1 FROM tenable_content_ledger WHERE topic_key = 'new-1'`).toHaveLength(1);
+    }, 20_000);
+
+    it('goes on making a day again from where it stood', async () => {
       const day = inDays(9);
       await wrongDay('conexiones', day);
       const plan = (state: string) => ({ id: 'plan-1', game: 'conexiones', madeAt: '', rooms: '', left: [], days: [{ day, state }] });
-      // The item itself is not in this database: a check that has its plan already asks the plan.
       await s()`UPDATE harness.doubt_checks SET fix = ${s().json({ way: 'making', plan: plan('new'), tries: 0, since: NOW.toISOString() } as never)}`;
       h.remake.judgeDays.mockImplementationOnce(async (p: J) => { p.days[0].state = 'reading'; return ''; });
       await run(NOW);
-      expect(await only()).toMatchObject({ state: 'wrong', fix: { way: 'making', plan: { days: [{ state: 'reading' }] } }, busy_until: null });
-      expect(h.remake.loadDays).not.toHaveBeenCalled();
-      h.remake.judgeDays.mockImplementationOnce(async (p: J) => { p.days[0].state = 'good'; return ''; });
-      h.remake.loadDays.mockResolvedValueOnce([{ day, done: true, why: 'made again' }]);
-      await run(NOW);
-      expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'day', game: 'conexiones', day, plan: 'plan-1' } });
-      h.remake.undoPlan.mockResolvedValueOnce([{ day, done: false, why: 'changed again since' }]);
-      await expect(doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova')).rejects.toThrow(/changed again since/);
-      expect(await only()).toMatchObject({ state: 'fixed', busy_until: null });
-      h.remake.undoPlan.mockResolvedValueOnce([{ day, done: true, why: '' }]);
-      expect(await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova')).toMatchObject({ state: 'fine' });
+      expect(await only()).toMatchObject({ state: 'wrong', fix: { way: 'making', plan: { days: [{ state: 'reading' }] } } });
     });
 
     it('gives a day to a person after three makings the judge sent back', async () => {
@@ -411,11 +488,158 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await read('duels', 'duel', 'ultimo:doubt-0');
     await run(); await both(WRONG, WRONG); await run();
     const on = async () => (await s()<J[]>`SELECT enabled FROM duel_pool WHERE item_id = 'doubt-0'`)[0]!.enabled;
-    expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'pool', table: 'duel_pool' } });
+    expect(await only()).toMatchObject({ state: 'fixed', fix: { way: 'rows', rows: [{ table: 'duel_pool' }] } });
     expect(await on()).toBe(false);
     await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
     expect(await on()).toBe(true);
     // Its doubt is settled too, or the round would leave again.
     expect(await doubtOf('ultimo:doubt-0')).toBe('');
+  });
+
+  describe('the record of a change', () => {
+    it('puts nothing back when a person changed the item since, not even a part', async () => {
+      const [id] = await list(31);
+      await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source, active) SELECT 'doubt', 'countdown', id, 'bank_copy', true FROM questions WHERE category_id = ${CAT}`;
+      await read('daily-challenges', 'types', id!);
+      await run(); await both(WRONG, WRONG); await run();
+      expect(await only()).toMatchObject({ state: 'fixed' });
+      await s()`UPDATE question_payloads SET payload = jsonb_set(payload, '{answer_groups,1,display,en}', '"Zib Oolman"') WHERE question_id = ${id!}`;
+      await expect(doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova')).rejects.toThrow(/changed since/);
+      expect(await live(id!)).toBe('archived');
+      expect(await s()`SELECT 1 FROM partner_content_pool WHERE question_id = ${id!} AND active`).toHaveLength(0);
+      expect(await only()).toMatchObject({ state: 'fixed', decided_by: null });
+    });
+
+    it('waits for a person who is writing it at that moment, and then leaves his word', async () => {
+      const [id] = await list(31);
+      await read('daily-challenges', 'types', id!);
+      await run(); await both(WRONG, WRONG); await run();
+      const other = postgres(url!, { max: 1 });
+      let undo: Promise<unknown> = Promise.resolve();
+      await other.begin(async (tx) => {
+        await tx`UPDATE questions SET prompt = ${tx.json(L('Name a clerk of Mossford') as never)} WHERE id = ${id!}`;
+        undo = doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova').then(() => 'back', (e: Error) => e.message);
+        await new Promise((r) => { setTimeout(r, 300); });
+      });
+      expect(await undo).toMatch(/changed since/);
+      expect(await live(id!)).toBe('archived');
+      await other.end();
+    });
+
+    it('takes a wrong name off a pair, and puts the list back in its old order', async () => {
+      await s()`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES ('doubt-release', 'doubt-test', 1, 4)`;
+      const names = ['Ollo Brindle', 'Pim Dovarel', 'Tarin Vexor', 'Zib Oolman'];
+      for (const [i, n] of names.entries()) await s()`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame) VALUES ('doubt-release', ${`p${i}`}, ${n}, ${n}, 50)`;
+      const club = (key: string, n: string) => ({ key, label: L(n), crest: 'none' });
+      await s()`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', 'doubt-pair', 'easy', 'doubt-pair', ${s().json({ id: 'doubt-pair', release: 'doubt-release', a: club('c1', 'Moon Rovers'), b: club('c2', 'Atlantis'), accepted: ['p0', 'p1', 'p2', 'p3'], examples: 2 } as never)})`;
+      const accepted = async () => (await s()<J[]>`SELECT payload->'accepted' AS a FROM room_pool WHERE item_id = 'doubt-pair'`)[0]!.a;
+      const item = wholeText((await readWhole(s() as never, 'shared-player', 'room', 'shared_player:doubt-pair'))!);
+      await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, opinions) VALUES ('shared-player', 'room', 'shared_player:doubt-pair', 't', 'd', now(), 'w', ${item}, 'wrong', ${s().json([{ ...WRONG, round: 1, agent: 'a', model: 'm' }, { ...WRONG, round: 1, agent: 'b', model: 'n' }] as never)})`;
+      await run();
+      expect((await only()).note).toContain('Pim Dovarel');
+      expect(await accepted()).toEqual(['p0', 'p2', 'p3']);
+      await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
+      expect(await accepted()).toEqual(['p0', 'p1', 'p2', 'p3']);
+    });
+  });
+
+  describe('one repair at a time', () => {
+    /** Items both call wrong, waiting to be taken out. */
+    const agreedOn = async (ids: readonly string[]) => { for (const id of ids) {
+      const item = wholeText((await readWhole(s() as never, 'daily-challenges', 'types', id))!);
+      await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state) VALUES ('daily-challenges', 'types', ${id}, 't', 'd', now(), 'w', ${item}, 'wrong')`;
+    } };
+    const states = async () => (await checks()).map((c) => c.state).sort();
+
+    it('keeps the smallest pool and the limit of a day with several servers at once', async () => {
+      const ids = await list(31);
+      await agreedOn(ids.slice(0, 4));
+      await Promise.all([run(), run(), run(), run()]);
+      expect(await states()).toEqual(['fixed', 'person', 'person', 'person']);
+      await s()`DELETE FROM harness.doubt_checks`;
+      const more = await list(10);
+      await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, repaired_at) SELECT 'x', 'bank', g::text, 't', 'd', now(), 'w', '', 'fine', now() FROM generate_series(1, ${FIXED_PER_DAY - 1}::int) g`;
+      await agreedOn(more.slice(0, 4));
+      await Promise.all([run(), run(), run(), run()]);
+      expect((await states()).filter((x) => x !== 'fine')).toEqual(['fixed', 'wrong', 'wrong', 'wrong']);
+    }, 30_000);
+
+    it('stops when it is switched off, or marked as good, while it waits for its turn', async () => {
+      const ids = await list(33);
+      const other = postgres(url!, { max: 1 });
+      const meanwhile = async (work: (tx: postgres.TransactionSql) => Promise<unknown>) => {
+        let running: Promise<void> = Promise.resolve();
+        await other.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('harness_doubt_repairs'))`;
+          running = run();
+          await new Promise((r) => { setTimeout(r, 400); });
+          await work(tx);
+        });
+        await running;
+      };
+      await agreedOn(ids.slice(0, 1));
+      await meanwhile((tx) => tx`UPDATE harness.policies SET value = 'false' WHERE key = 'doubts.on'`);
+      expect(await states()).toEqual(['wrong']);
+      await set('doubts.on', true);
+      await meanwhile((tx) => tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'daily-challenges', 'types', ${ids[0]!}, 'good', 'doubt test', 'm1'`);
+      expect(await states()).toEqual(['person']);
+      expect(await live(ids[0]!)).toBe('published');
+      await other.end();
+    }, 20_000);
+
+    it('leaves a puzzle somebody has today until the day is over', async () => {
+      const [id] = await list(31);
+      await agreedOn([id!]);
+      h.guest.mockResolvedValue([id!]);
+      await run();
+      expect(await only()).toMatchObject({ state: 'wrong', note: expect.stringContaining('daily puzzles') });
+      h.guest.mockResolvedValue([]);
+      const [u] = await s()<J[]>`INSERT INTO users (nickname) VALUES ('doubt test') RETURNING id`;
+      await s()`INSERT INTO daily_challenge_served_questions (user_id, question_id, answer_keys) VALUES (${u!.id}, ${id!}, '{}')`;
+      await run();
+      expect(await live(id!)).toBe('published');
+      await s()`UPDATE harness.doubt_checks SET round_at = now() - interval '8 days'`;
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('every day') });
+      await s()`UPDATE harness.doubt_checks SET state = 'wrong', round_at = now()`;
+      await s()`UPDATE daily_challenge_served_questions SET served_at = date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 second' WHERE user_id = ${u!.id}`;
+      await run();
+      expect(await live(id!)).toBe('archived');
+      await s()`DELETE FROM users WHERE id = ${u!.id}`;
+    });
+
+    it('counts what players get: in each partner game, and in each language', async () => {
+      const ids = await list(40);
+      await s()`INSERT INTO partner_content_pool (partner_slug, game_id, question_id, source, active) SELECT 'doubt', 'countdown', id, 'bank_copy', true FROM questions WHERE category_id = ${CAT} LIMIT 30`;
+      const [{ id }] = await s()<[{ id: string }]>`SELECT question_id AS id FROM partner_content_pool WHERE partner_slug = 'doubt' LIMIT 1`;
+      await agreedOn([id]);
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 30 questions of this partner game/) });
+      await s()`DELETE FROM partner_content_pool WHERE partner_slug = 'doubt'`;
+      await s()`UPDATE questions SET prompt = prompt - 'ka' WHERE id = ANY(${ids.filter((x) => x !== id).slice(0, 12)}::uuid[])`;
+      await s()`UPDATE harness.doubt_checks SET state = 'wrong'`;
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 28 questions of this kind/) });
+    });
+  });
+
+  it('takes nothing out when no page that says so could be opened, and asks a person', async () => {
+    const [id] = await list(31);
+    const unread = { ...WRONG, links: FINE.links };
+    await read('daily-challenges', 'types', id!);
+    await run(); await both(WRONG, unread); await run();
+    expect(await only()).toMatchObject({ state: 'checking', round: 2 });
+    await reply(WRONG, unread); await run();
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('open a page') });
+    expect(await live(id!)).toBe('published');
+  });
+
+  it('takes no answer that is not whole', async () => {
+    const [id] = await list();
+    await read('daily-challenges', 'types', id!);
+    await run();
+    const [job] = await jobs();
+    for (const bad of [{ ...WRONG, fault: 'none' }, { ...WRONG, out: 'Pim' }, { ...WRONG, links: ['https://mossford.example'] }, { verdict: 'fine' }, { ...FINE, more: 1 }, { ...WRONG, fault: 'missing' }]) expect(await answer(job!, bad)).toBe(false);
+    expect(await answer(job!, WRONG)).toBe(true);
   });
 });

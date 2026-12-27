@@ -1,6 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { checkedOf, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord } from './harness.doubts.words.js';
+import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord } from './harness.doubts.words.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -781,21 +781,23 @@ const SAID: ReadonlyArray<[string, string, string]> = [
   ['doubt', 'Looks untrue', 'The reader can be wrong. The Doubt Checker looks it up, and what it cannot settle waits for a person'], ['bad', 'Weak', ''], ['medium', 'So-so', ''], ['good', 'Good', ''],
 ];
 const homeOf = (game: string) => SAME_AS[game] ?? game;
-const saidWhere = (group?: string) => (group === 'doubt' ? sql`AND ${isOpen()}` : group ? sql`AND r.verdict = ${group}` : sql``);
+const saidWhere = (on: boolean, group?: string) => (group === 'doubt' ? sql`AND ${isOpen(on)}` : group ? sql`AND r.verdict = ${group}` : sql``);
 const judged: ShelfDef = {
   title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
   groups: async (game) => {
     // Without this list the game's page still opens.
+    const on = await checksOn();
     const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
       SELECT k.key, count(*)::int AS n, max(r.read_at) AS last
-        FROM harness.quality_readings r ${lastCheck()} CROSS JOIN LATERAL (SELECT r.verdict AS key UNION ALL SELECT 'doubt' WHERE ${isOpen()}) k WHERE r.game = ${homeOf(game)} AND NOT r.gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
+        FROM harness.quality_readings r ${lastCheck(on, true)} CROSS JOIN LATERAL (SELECT r.verdict AS key UNION ALL SELECT 'doubt' WHERE ${isOpen(on)}) k WHERE r.game = ${homeOf(game)} AND NOT r.gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
     const by = new Map(rows.map((r) => [r.key, r]));
     return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
   },
   items: async (game, { group, q, page }) => {
+    const on = await checksOn();
     const rows = await sql<Array<{ shelf: string; item_id: string; item_group: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; checked: CheckRow | null; total: number }>>`
-      SELECT r.shelf, r.item_id, r.item_group, r.title, r.lines, r.tags, r.made_by, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf()} AS checked, count(*) OVER ()::int AS total FROM harness.quality_readings r ${lastCheck()}
-       WHERE r.game = ${homeOf(game)} AND NOT r.gone ${saidWhere(group)} ${q ? sql`AND r.title ILIKE ${like(q)}` : sql``}
+      SELECT r.shelf, r.item_id, r.item_group, r.title, r.lines, r.tags, r.made_by, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf(on)} AS checked, count(*) OVER ()::int AS total FROM harness.quality_readings r ${lastCheck(on)}
+       WHERE r.game = ${homeOf(game)} AND NOT r.gone ${saidWhere(on, group)} ${q ? sql`AND r.title ILIKE ${like(q)}` : sql``}
        ORDER BY ${group === 'doubt' ? sql`(c.state = 'person') DESC NULLS LAST,` : sql``} r.read_at DESC, r.shelf, r.item_id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
     return {
       total: rows[0]?.total ?? 0,

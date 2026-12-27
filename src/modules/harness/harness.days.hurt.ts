@@ -4,8 +4,8 @@ import { ConflictError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { makerOf } from './harness.days.drawn.js';
 import type { DayMaker } from './harness.days.facts.js';
-import { minutoUnlisted, minutoWrongNow } from './harness.days.minuto.check.js';
-import { FOOTBALL_RACE, raceWrongNow } from './harness.days.race.js';
+import { minutoUnseen, minutoWrongNow } from './harness.days.minuto.check.js';
+import { FOOTBALL_RACE, raceUnseen, raceWrongNow } from './harness.days.race.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 
 // Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
@@ -27,8 +27,8 @@ type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow
   unseen?(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<number>;
 };
 /** Its days are cut out of stored numbers, so it has no maker like the others, and no judge reads them. */
-const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow };
-const MINUTO: Checked = { label: 'What Minute?', table: 'minuto_days', column: 'goals', wrongNow: minutoWrongNow, unseen: minutoUnlisted };
+const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow, unseen: raceUnseen };
+const MINUTO: Checked = { label: 'What Minute?', table: 'minuto_days', column: 'goals', wrongNow: minutoWrongNow, unseen: minutoUnseen };
 const checkOf = (game: string): Checked | undefined => (game === 'football-race' ? RACE : game === 'minuto' ? MINUTO : makerOf(game));
 const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 

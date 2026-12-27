@@ -223,6 +223,13 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       await db.sql`DELETE FROM football_race_releases WHERE release = 'invented-4'`;
       expect(await only()).toMatchObject({ game: 'football-race', canRemake: true, what: [expect.stringContaining('but the newest numbers say')] });
       const before = await race();
+      // Nobody has numbers of its tournament any more: that is said, and it is no mistake.
+      await db.sql`UPDATE football_race_days SET race = jsonb_set(race, '{data,tournament,id}', '"GONE"') WHERE day = '2027-03-04'`;
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 0 });
+      expect((await hurtDays.board(NOW)).games.find((g) => g.game === 'football-race')).toMatchObject({ unseen: 1 });
+      await db.sql`UPDATE football_race_days SET race = jsonb_set(race, '{data,tournament,id}', '"INV"') WHERE day = '2027-03-04'`;
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      expect(await race()).toBe(before);
 
       await db.sql`INSERT INTO football_race_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', '2027-03-05T12:00:00Z')`;
       await hurtDays.ask(await only(), 'Test', NOW);
@@ -245,13 +252,13 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     const clear = async () => { await db.sql`DELETE FROM minuto_days WHERE day = '2027-03-04'`; await db.sql`DELETE FROM harness.minuto_candidates WHERE key = ANY(${goals.map(keyOf)}::text[])`; };
     await clear();
     try {
-      await db.sql`INSERT INTO minuto_days (day, number, content_version, goals) VALUES ('2027-03-04', 157, 7, ${db.sql.json(goals as never)})`;
+      await db.sql`INSERT INTO minuto_days (day, number, content_version, goals) VALUES ('2027-03-04', 157, 7, ${db.sql.json([...goals, { id: 'unreadable' }] as never)})`;
       for (const g of goals.slice(0, 2)) {
         const { official } = candidateItem(g) as { official: object };
         await db.sql`INSERT INTO harness.minuto_candidates (key, goal, goal_id, fingerprint, tier, official) VALUES (${keyOf(g)}, ${db.sql.json(g as never)}, ${g.id}, ${g.fingerprint}, ${g.tier}, ${db.sql.json(official as never)})`;
       }
       expect(await look('minuto', NOW)).toEqual({ days: 1, wrong: 0 });
-      expect((await hurtDays.board(NOW)).games.find((g) => g.game === 'minuto')).toMatchObject({ label: 'What Minute?', remake: false, days: 1, unseen: 1 });
+      expect((await hurtDays.board(NOW)).games.find((g) => g.game === 'minuto')).toMatchObject({ label: 'What Minute?', remake: false, days: 1, unseen: 2 });
 
       const right = { base: goals[0]!.minute.base === 67 ? 68 : 67, added: 0 };
       await db.sql`UPDATE harness.minuto_candidates SET goal = goal || ${db.sql.json({ minute: right } as never)}, official = official || ${db.sql.json({ minute: right } as never)} WHERE key = ${keyOf(goals[0]!)}`;

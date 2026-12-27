@@ -174,12 +174,21 @@ export function raceMistakes({ racers, data }: DayRace, was: RaceTournamentData[
   });
 }
 
+/** The newest release of each tournament: one that a newer release leaves out must not stop the look at the others. */
+const newestOf = async (tx: typeof sql): Promise<Map<string, string>> => new Map((await tx<Array<{ tournament: string; release: string }>>`
+  SELECT DISTINCT ON (t.tournament) t.tournament, t.release FROM football_race_tournaments t JOIN football_race_releases r USING (release)
+   ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
+const tournamentOf = (content: object) => (content as Partial<DayRace>).data?.tournament?.id ?? '';
+
+/** Races of a tournament nobody has numbers of. */
+export async function raceUnseen(tx: typeof sql, rows: ReadonlyArray<{ content: object }>): Promise<number> {
+  const newest = await newestOf(tx);
+  return rows.filter((r) => !newest.has(tournamentOf(r.content))).length;
+}
+
 /** Races whose numbers were corrected since. */
 export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
-  // Per tournament: one that a newer release leaves out must not stop the look at the others.
-  const newest = new Map((await tx<Array<{ tournament: string; release: string }>>`
-    SELECT DISTINCT ON (t.tournament) t.tournament, t.release FROM football_race_tournaments t JOIN football_race_releases r USING (release)
-     ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
+  const newest = await newestOf(tx);
   // Read past the cache the matches live on: an old release would push out one they need.
   const before = new Map<string, Promise<RaceTournamentData['stats']>>();
   const matchesIn = (from: string, tournament: string) => {
@@ -193,10 +202,10 @@ export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: st
   };
   const out = new Map<string, string[]>();
   for (const { day, content } of rows) {
-    const race = dayRaceSchema.parse(content);
-    const id = race.data.tournament.id;
+    const id = tournamentOf(content);
     const release = newest.get(id);
-    if (!release) throw new Error(`Football Race has no numbers of ${id} to compare with`);
+    if (!release) continue;
+    const race = dayRaceSchema.parse(content);
     const now = await loadRaceTournament(release, id, tx as never);
     const wrong = raceMistakes(race, now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id), now);
     if (wrong.length) out.set(day, wrong);

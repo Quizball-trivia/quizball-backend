@@ -2,7 +2,7 @@ import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
-import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
+import { isArabicText, isCyrillicText, isGreekText, normalizeName, normalizeNameArabic, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
  * Football Darts 501, pure: everyone starts on 501, a dart is one named footballer of the category and his number in it
@@ -67,7 +67,7 @@ export interface Board {
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 5;
+export const DARTS_JUDGE_REVISION = 6;
 
 export type Read =
   | { free: true; verdict: FreeVerdict; eid: string | null }
@@ -169,9 +169,10 @@ function famousNamesake(board: Board, used: ReadonlySet<string>, text: string, r
 
 /** The directory and normaliser a text is read with: the same script priority as the composite directory. */
 function scriptOf(directory: Directory, text: string): [Directory, (raw: string) => string] {
-  const greek = isGreekText(text) ? directory.greek : undefined;
-  const russian = !greek && isCyrillicText(text) ? directory.russian : undefined;
-  return greek ? [greek, normalizeNameGreek] : russian ? [russian, normalizeNameCyrillic] : [directory, normalizeName];
+  if (directory.arabic && isArabicText(text)) return [directory.arabic, normalizeNameArabic];
+  if (directory.greek && isGreekText(text)) return [directory.greek, normalizeNameGreek];
+  if (directory.russian && isCyrillicText(text)) return [directory.russian, normalizeNameCyrillic];
+  return [directory, normalizeName];
 }
 
 /** True when a name ends with the key as whole words, spaced or written together. */

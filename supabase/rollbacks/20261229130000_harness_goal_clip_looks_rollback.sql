@@ -3,11 +3,13 @@
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
+SELECT pg_advisory_xact_lock(hashtext('harness_goal_boards'));
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM harness.goal_clip_looks l JOIN public.goal_choreographies g ON g.id = l.goal_id AND g.mirrored_url = l.clip WHERE l.cut AND g.status <> 'published') THEN
     RAISE EXCEPTION 'Some goals still have a clip we put together. Take those back first.';
   END IF;
 END $$;
+CREATE OR REPLACE FUNCTION harness.goal_gate_version() RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = harness, pg_temp AS $$ SELECT 2 $$;
 DELETE FROM harness.policies WHERE key = 'goals.most_waiting';
 DROP TABLE harness.goal_clip_looks;
 DO $$ BEGIN

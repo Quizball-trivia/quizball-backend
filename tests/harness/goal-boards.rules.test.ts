@@ -106,10 +106,10 @@ describe('a goal that a second reader has read', () => {
   it('never lets in by itself a board that begins after its move, or does not say so clearly, though everybody agrees with what is drawn', () => {
     const drawn = (over: J) => { const b = { ...(MEASURED as J), ...over }; return R.gated(at({ ...before(goal(), b), read: read(), look: look() }, { board: b }), goal(), [KNOWN]); };
     expect(drawn({ begins: 'move', missing: '' })).toMatchObject({ ok: true, reasons: [] });
-    for (const odd of [{ begins: 'late', missing: 'the first dribble' }, { begins: 'late', missing: '' }, { begins: null, missing: '' }, { begins: 'MOVE' }, { begins: ['move'] }, { begins: 'move', missing: 'the first dribble' }]) {
+    for (const odd of [{ begins: 'late', missing: 'the first dribble' }, { begins: 'late', missing: '' }, { begins: undefined, missing: undefined }, { missing: undefined }, { begins: null, missing: '' }, { begins: 'MOVE' }, { begins: ['move'] }, { missing: 'the first dribble' }, { missing: ['the first dribble'] }, { missing: {} }, { missing: null }]) {
       const w = drawn(odd);
       expect(w.ok, JSON.stringify(odd)).toBe(false);
-      expect(w.reasons.join(), JSON.stringify(odd)).toContain('may begin after the move did');
+      expect(w.reasons.join(), JSON.stringify(odd)).toMatch(/begins after the move did|not said clearly/);
     }
     expect(drawn({ begins: 'late', missing: 'the first dribble' }).reasons.join()).toContain('Not drawn: the first dribble');
   });

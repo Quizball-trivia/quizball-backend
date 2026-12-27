@@ -77,7 +77,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
   const line = async (id: string) => (await s()<J[]>`SELECT * FROM harness.goal_boards WHERE goal_id = ${id} ORDER BY created_at DESC LIMIT 1`)[0]!;
   /** As the worker says it: the sha256 of the clip it got. */
   const fileOf = (input: J) => /([0-9a-f]{64})\.mp4$/.exec(input.clip as string)?.[1] ?? FILE;
-  const right = (step: string, input: J): J => step === 'read' ? { ...READ, file: fileOf(input) } : step === 'look' ? { ...LOOK, of: input.of, file: fileOf(input) } : step === 'draw' ? { board: { measured: true }, game: { ...DRAWN, steps: NEW_STEPS }, faults: [], why: 'Seen from the main camera', close: 8, file: fileOf(input) } : step === 'check' ? { pass: true, fixes: [], footage_problems: '', why: 'The same', close: 9, file: fileOf(input) }
+  const right = (step: string, input: J): J => step === 'read' ? { ...READ, file: fileOf(input) } : step === 'look' ? { ...LOOK, of: input.of, file: fileOf(input) } : step === 'draw' ? { board: { measured: true, begins: 'move', missing: '' }, game: { ...DRAWN, steps: NEW_STEPS }, faults: [], why: 'Seen from the main camera', close: 8, file: fileOf(input) } : step === 'check' ? { pass: true, fixes: [], footage_problems: '', why: 'The same', close: 9, file: fileOf(input) }
     : { items: [{ id: input.board, claims: input.items[0].claims.map((_: unknown, i: number) => ({ c: i + 1, verdict: 'true', is: '', url: 'https://records.moonleague.org/cup', seen: true })) }] };
   /** Every waiting job is done as the worker does it; `say` changes an answer, or leaves it out with null. */
   async function work(say: Say = () => undefined): Promise<string[]> {
@@ -152,30 +152,12 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
   it('stops at the number that may wait, as HQ sets it', async () => {
     for (let i = 1; i <= 3; i += 1) await add({ mirrored_url: own(String(i)) });
     await set('goals.most_waiting', 2);
-    expect(await goalBoards.takeDay(perDay + 1000, late())).toBe(2);
-    expect(await goalBoards.takeDay(perDay + 1001, late())).toBe(0);
+    await set('goals.per_day', 10);
+    expect((await goalBoards.runDue(late()))?.taken).toBe(2);
+    expect((await goalBoards.runDue(late()))?.taken).toBe(0);
+    // A higher number counts the same day.
     await set('goals.most_waiting', 3);
-    // Another number a day: a server that took some looks once.
-    expect(await goalBoards.takeDay(perDay + 1002, late())).toBe(1);
-  });
-
-  it('leaves whatever is drawn from a clip we put together, or from one that begins late, to a person: no blind reader, no gate, also after it was sent back', async () => {
-    const [ours, theirs, begun] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') }), await add({ mirrored_url: own('3') })];
-    await looked(ours, own('1'), 'whole', true); await looked(begun, own('3'), 'late'); await looked(theirs, own('2'), 'whole');
-    for (const id of [ours, theirs, begun]) await s()`INSERT INTO harness.goal_facts (goal_id, facts) VALUES (${id}, ${s().json([KNOWN] as never)}) ON CONFLICT (goal_id) DO UPDATE SET facts = excluded.facts`;
-    await set('goals.auto', true);
-    const asked: string[] = [];
-    const say = (step: string, input: J) => { if (step === 'read' || step === 'look') asked.push(input.clip as string); return undefined; };
-    await through(say);
-    expect(new Set(asked)).toEqual(new Set([own('2')]));
-    for (const id of [ours, begun]) { expect((await line(id)).state).toBe('waiting'); expect((await goalNow(id)).status).toBe('draft'); }
-    await decide((await line(ours)).id, { action: 'again', note: 'The other foot' }, 'Moon editor');
-    // Even if the mark got lost.
-    await through(say);
-    await s()`UPDATE harness.goal_boards SET said = said - 'hand' WHERE goal_id = ${ours}`;
-    await goalBoards.letIn(() => late());
-    expect((await line(ours)).state).toBe('waiting');
-    expect((await goalNow(ours)).status).toBe('draft');
+    expect((await goalBoards.runDue(late()))?.taken).toBe(1);
   });
 
   it('can be rolled back whole and brought again, but not under a clip we put together', async () => {
@@ -188,9 +170,11 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s().begin(async (tx) => {
       await tx.unsafe(file(back));
       expect(await there(tx)).toEqual({ t: false, p: false });
+      expect((await tx<J[]>`SELECT harness.goal_gate_version() AS v`)[0]!.v).toBe(2);
       await tx.unsafe(file('migrations/20261229130000_harness_goal_clip_looks'));
     });
     expect(await there(s())).toEqual({ t: true, p: true });
+    expect((await s()<J[]>`SELECT harness.goal_gate_version() AS v`)[0]!.v).toBe(3);
   });
 
   it('does nothing while its switch is off', async () => {
@@ -361,7 +345,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const befores: unknown[] = [];
     const say: Say = (step, input) => { if (step === 'draw') befores.push(input.before); return undefined; };
     await through(say);
-    expect(await line(id)).toMatchObject({ clip: expect.stringContaining('c'.repeat(64)) }); expect(befores).toEqual([{ measured: true }]);
+    expect(await line(id)).toMatchObject({ clip: expect.stringContaining('c'.repeat(64)) }); expect(befores).toMatchObject([{ measured: true }]);
     store.loose = 'd'.repeat(64);
     await expect(decide(row, { action: 'publish' }, 'Moon editor')).rejects.toThrow('another video at the address');
     expect(await goalNow(id)).toEqual(was);
@@ -374,7 +358,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await decide(row, { action: 'again', note: 'From the new video' }, 'Moon editor');
     await through(say);
     expect(await line(id)).toMatchObject({ state: 'waiting', clip: expect.stringContaining('d'.repeat(64)), said: { from: LOOSE, draw: { file: 'd'.repeat(64) } } });
-    expect(befores).toEqual([{ measured: true }, undefined]);
+    expect(befores).toMatchObject([{ measured: true }, undefined]);
     expect((await cardOf(row))!.notes).toContainEqual(expect.stringContaining('Another video lies at the address'));
     expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
     expect((await goalNow(id)).mirrored_url).toContain('d'.repeat(64));
@@ -596,7 +580,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await s()`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = said - '{person,silent,ended,twice,gate,read}'::text[], rounds = 0, job_id = NULL, answer = NULL, decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
     await through();
     await s()`UPDATE goal_choreographies SET status = 'published' WHERE id = ${id}`;
-    await s()`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 2}', before = '{"status": "draft"}', decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
+    await s()`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 3}', before = '{"status": "draft"}', decided_by = 'Moon editor', decided_at = now(), updated_at = now() WHERE id = ${row}`;
     expect(await goalBoards.tidy()).toBe(0);
     expect((await goalNow(id)).status).toBe('published');
     // A new mark still does.
@@ -681,6 +665,84 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(await decide(row.id, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
     });
 
+    it('never lets in by itself what is drawn from a clip we put together or one that begins late, whenever that was said and under whatever name the clip goes', async () => {
+      // All of them are the same good drawing with the same proof; only the first may go in.
+      const [control, cut, begun, loose, later] = [await add(), await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') }), await add({ mirrored_url: LOOSE }), await add({ mirrored_url: own('4') })];
+      const theirs = [cut, begun, loose, later];
+      for (const id of [control, ...theirs]) await knows(id);
+      await set('goals.auto_per_day', 5); await set('goals.per_day', 9);
+      await looked(control, CLIP, 'whole'); await looked(cut, own('1'), 'whole', true); await looked(begun, own('2'), 'late'); await looked(loose, LOOSE, 'late');
+      const asked: string[] = [];
+      const steps = await through((step, input) => {
+        if (step === 'read' || step === 'look') asked.push(input.clip as string);
+        return measured(step, input);
+      });
+      expect(steps).toContain('look');
+      expect((await line(control)).state).toBe('live');
+      // Nobody had looked at this clip: it went in as on main.
+      expect((await line(later)).state).toBe('live');
+      for (const id of [cut, begun, loose]) {
+        const row = await line(id);
+        expect(row).toMatchObject({ state: 'waiting', said: { hand: 'clip' } });
+        expect((await goalNow(id)).status).toBe('draft');
+        expect(asked).not.toContain(row.clip);
+        expect((await cardOf(row.id))?.notes.join()).toContain('put together by us or does not show the whole move');
+      }
+      expect((await line(loose)).clip).not.toBe(LOOSE);
+      // A person may.
+      expect(await decide((await line(cut)).id, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
+    });
+
+    it('takes a goal back to a person when its clip is looked at while the gate has it', async () => {
+      const before = await add({ mirrored_url: own('1') }); await knows(before);
+      await set('goals.auto_per_day', 0);
+      await through(measured);
+      // All proofs hold; it only waits for a number above 0.
+      expect(await line(before)).toMatchObject({ state: 'waiting', said: { gate: { ok: true } } });
+      await looked(before, own('1'), 'late');
+      await set('goals.auto_per_day', 5);
+      // The gate alone, and then a whole round.
+      expect(await goalBoards.letIn(() => late())).toBe(0);
+      await through(measured);
+      expect(await line(before)).toMatchObject({ state: 'waiting', said: { hand: 'clip' } });
+      // Said to be whole after all: without the mark it goes in, so it was this that held it.
+      await s()`UPDATE harness.goal_clip_looks SET shows = 'whole'`; await s()`UPDATE harness.goal_boards SET said = said - 'hand'`;
+      expect(await goalBoards.letIn(() => late())).toBe(1);
+
+      const reading = await add({ mirrored_url: own('2') }); await knows(reading);
+      await through(async (step, input) => { if (step === 'read') await looked(reading, own('2'), 'late'); return measured(step, input); }, late(1));
+      expect(await line(reading)).toMatchObject({ state: 'waiting', said: { hand: 'clip' } });
+      // Given a whole clip, it is a goal like any other.
+      await s()`UPDATE goal_choreographies SET mirrored_url = ${own('3')} WHERE id = ${reading}`;
+      await through(measured, late(2));
+      expect((await line(reading)).state).toBe('live');
+    });
+
+    it('never lets in by itself a board that begins late or says nothing of it, and counts what only a person may decide', async () => {
+      const [says, silent] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') })];
+      for (const id of [says, silent]) await knows(id);
+      await set('goals.auto_per_day', 5);
+      await through((step, input) => {
+        const as = measured(step, input);
+        return step === 'draw' ? { ...as, board: { ...MEASURED, ...(input.clip === own('1') ? { begins: 'late', missing: 'the first dribble' } : { begins: undefined, missing: undefined }) } } : as;
+      });
+      const [a, b] = [await line(says), await line(silent)];
+      expect([a.state, b.state]).toEqual(['waiting', 'waiting']);
+      expect(a.said.gate.reasons.join()).toContain('Not drawn: the first dribble');
+      expect((await cardOf(a.id))?.notes[0]).toBe('The board begins after the move did. Not drawn: the first dribble');
+      expect(b.said.gate.reasons.join()).toContain('not said clearly');
+      // Two the gate has seen hold up nobody; one that it may never see does.
+      const [third, fourth] = [await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') })];
+      await looked(third, own('3'), 'whole', true);
+      await set('goals.most_waiting', 1);
+      await through(measured, late(1));
+      expect((await line(third)).state).toBe('waiting');
+      expect(await line(fourth)).toBeUndefined();
+      await set('goals.most_waiting', 2);
+      await goalBoards.runDue(late(1));
+      expect((await line(fourth)).state).toBe('draw');
+    });
+
     it('puts in the title and the answers it wrote itself, and nothing of those the goal had (review 8, B2 to B4)', async () => {
       const id = await add({ options: (invented().options as J[]).map((o) => (o.is_correct ? { ...o, text: { ...o.text, es: `${o.text.es}, tres a cero` } } : o)) }); await knows(id);
       const was = await goalNow(id);
@@ -755,13 +817,13 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
         const old = (by: string, more: J = {}) => s()`UPDATE harness.goal_boards SET state = 'live', said = said || ${s().json(more as never)}, before = '{}', decided_by = ${by}, decided_at = now(), updated_at = now() WHERE id = ${row}`;
         // By hand too: it compares no bytes and does not show every note (fifth review).
         for (const by of ['Goal gate', 'Moon editor']) await expect(old(by), by).rejects.toThrow('this server is older than the database');
-        for (const v of [1, '2 ', null]) await expect(old('Goal gate', { gate_version: v }), String(v)).rejects.toThrow('goal gate');
+        for (const v of [1, 2, '3 ', null]) await expect(old('Goal gate', { gate_version: v }), String(v)).rejects.toThrow('goal gate');
         expect((await line(id)).state).toBe('waiting');
-        await s().begin(async (tx) => { await tx`UPDATE harness.goal_boards SET clip = ${LOOSE} WHERE id = ${row}`; await expect(tx.savepoint((sp) => sp`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 2}', decided_by = 'Goal gate' WHERE id = ${row}`)).rejects.toThrow('goal gate'); throw new Error('back'); }).catch((e: Error) => { if (e.message !== 'back') throw e; });
+        await s().begin(async (tx) => { await tx`UPDATE harness.goal_boards SET clip = ${LOOSE} WHERE id = ${row}`; await expect(tx.savepoint((sp) => sp`UPDATE harness.goal_boards SET state = 'live', said = said || '{"gate_version": 3}', decided_by = 'Goal gate' WHERE id = ${row}`)).rejects.toThrow('goal gate'); throw new Error('back'); }).catch((e: Error) => { if (e.message !== 'back') throw e; });
         expect(await decide(row, { action: 'publish' }, 'Moon editor')).toEqual({ state: 'live' });
         // The word for this server does not stay for the next one, also when that one takes the goal out and has it drawn again (sixth review, 1).
         const next = async (state: string, by: string) => s()`UPDATE harness.goal_boards SET state = ${state}, decided_by = ${by}, updated_at = now() WHERE id = ${row}`;
-        expect((await line(id)).said).toMatchObject({ gate_version: 2 });
+        expect((await line(id)).said).toMatchObject({ gate_version: 3 });
         await next('undone', 'Moon editor'); await next('draw', 'Moon editor'); await next('waiting', 'Moon editor');
         await expect(old('Moon editor')).rejects.toThrow('this server is older than the database');
         // Here as well, and when somebody took it out some other way.

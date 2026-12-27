@@ -176,8 +176,10 @@ export function raceMistakes({ racers, data }: DayRace, was: RaceTournamentData[
 
 /** Races whose numbers were corrected since. */
 export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
-  const release = await newestRace(tx);
-  if (!release) throw new Error('Football Race has no numbers to compare with');
+  // Per tournament: one that a newer release leaves out must not stop the look at the others.
+  const newest = new Map((await tx<Array<{ tournament: string; release: string }>>`
+    SELECT DISTINCT ON (t.tournament) t.tournament, t.release FROM football_race_tournaments t JOIN football_race_releases r USING (release)
+     ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
   // Read past the cache the matches live on: an old release would push out one they need.
   const before = new Map<string, Promise<RaceTournamentData['stats']>>();
   const matchesIn = (from: string, tournament: string) => {
@@ -193,6 +195,8 @@ export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: st
   for (const { day, content } of rows) {
     const race = dayRaceSchema.parse(content);
     const id = race.data.tournament.id;
+    const release = newest.get(id);
+    if (!release) throw new Error(`Football Race has no numbers of ${id} to compare with`);
     const now = await loadRaceTournament(release, id, tx as never);
     const wrong = raceMistakes(race, now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id), now);
     if (wrong.length) out.set(day, wrong);

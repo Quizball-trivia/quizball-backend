@@ -216,6 +216,10 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 0 });
       await release('invented-3', [...corrected, ...played(20)], '2027-02-02T00:00:00Z', '2026-07-01');
       expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      // A release without this tournament changes nothing about its days.
+      await db.sql`INSERT INTO football_race_releases (release, cutoff, created_at) VALUES ('invented-4', '2026-08-01', '2027-02-03T00:00:00Z')`;
+      expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      await db.sql`DELETE FROM football_race_releases WHERE release = 'invented-4'`;
       expect(await only()).toMatchObject({ game: 'football-race', canRemake: true, what: [expect.stringContaining('but the newest numbers say')] });
       const before = await race();
 

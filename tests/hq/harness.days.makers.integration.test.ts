@@ -562,8 +562,18 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await loadDays(plan, 1, NOW)).toEqual([{ day: '2027-03-04', done: true, why: 'made again' }]);
       expect([...await versions()].filter(([day, v]) => before.get(day) !== v).map(([day]) => day)).toEqual(['2027-03-04']);
       expect(await db.sql`SELECT 1 FROM dato_falso_ledger WHERE side = 'daily' AND day = '2027-03-04'`).toHaveLength(10);
-      expect(await undoPlan('dato-falso', plan.id, true, NOW)).toMatchObject([{ done: true }]);
-      expect(await everything()).toBe(start);
+      // The last row it writes comes after midnight: nothing of it stays, and the day is as it was.
+      const [remade, late] = [await everything(), { done: async () => { vi.setSystemTime(new Date('2027-03-03T15:00:00Z')); } }];
+      vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+      try {
+        expect(await undoPlan('dato-falso', plan.id, true, undefined, late)).toMatchObject([{ done: false, why: expect.stringContaining('too late') }]);
+        expect(await everything()).toBe(remade);
+        vi.setSystemTime(NOW);
+        expect(await undoPlan('dato-falso', plan.id, true)).toMatchObject([{ done: true }]);
+        expect(await everything()).toBe(start);
+        expect(await loadDays(plan, 1, undefined, late)).toMatchObject([{ done: false, why: expect.stringContaining('too late') }]);
+        expect(await everything()).toBe(start);
+      } finally { vi.useRealTimers(); }
       await db.sql`DELETE FROM harness.replaced_days WHERE game = 'dato-falso'`;
     });
 

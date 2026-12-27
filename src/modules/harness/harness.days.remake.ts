@@ -150,6 +150,11 @@ export async function judgeDays(plan: Plan, now: Date = new Date()): Promise<str
 
 /** Asked again once a transaction holds its locks: a wait can run past midnight. */
 const tooNear = (day: string, now?: Date): boolean => day < firstOpenDay(now ?? new Date());
+const TOO_LATE = 'too late: today and tomorrow stay as they are';
+class TooLate extends Error {}
+/** The last thing before the commit: any row written before may have been waited for past midnight, and then all of it is taken back. */
+const stillFar = (day: string, now?: Date): void => { if (tooNear(day, now)) throw new TooLate(); };
+const orTooLate = <T>(late: () => T) => (error: unknown): T => { if (error instanceof TooLate) return late(); throw error; };
 
 export type Outcome = { day: string; done: boolean; why: string };
 const event = (tx: Db, message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${message.slice(0, 1000)})`;
@@ -200,7 +205,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
     if (d.state !== 'good') { say(d.day, d.state === 'back' ? 'sent back by the judge: plan it again' : 'not read by the judge yet'); continue; }
     await locked(plan.game, async (tx) => {
       const live = await liveVersion(tx, table, d.day);
-      if (tooNear(d.day, now)) return say(d.day, 'too late: today and tomorrow stay as they are');
+      if (tooNear(d.day, now)) return say(d.day, TOO_LATE);
       if (live === String(d.after.contentVersion)) return say(d.day, 'in place already');
       if (live !== d.before.version) return say(d.day, 'changed since it was planned: plan it again');
       const held = (await heldDays(tx, plan.game, [d.day])).get(d.day);
@@ -208,14 +213,13 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       const stop = await hooks.guard?.(tx);
       if (stop) return say(d.day, stop);
-      // The last wait is over: from here on nothing holds it up past midnight.
-      if (tooNear(d.day, now)) return say(d.day, 'too late: today and tomorrow stay as they are');
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day));
       await put(tx, plan.game, d.after);
       await maker?.stored?.(tx, d.after);
       await hooks.done?.(tx);
-      say(d.day, 'made again', true);
-    }, hooks.first);
+      stillFar(d.day, now);
+      return true;
+    }, hooks.first).then((done) => { if (done === true) say(d.day, 'made again', true); }, orTooLate(() => say(d.day, TOO_LATE)));
   }
   const done = out.filter((o) => o.done);
   if (done.length) await event(sql, `${label}: ${done.length} stored day${done.length === 1 ? '' : 's'} made again (${done[0]!.day} to ${done.at(-1)!.day}), plan ${plan.id}`);
@@ -282,20 +286,20 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
     for (const o of old) {
       out.push(await locked(game, async (tx): Promise<Outcome> => {
         const live = await liveVersion(tx, table, o.day);
-        if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
+        if (tooNear(o.day, now)) return { day: o.day, done: false, why: TOO_LATE };
         if (live !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
         const held = (await heldDays(tx, game, [o.day])).get(o.day);
         const stop = held ?? (await hooks.guard?.(tx));
         if (stop) return { day: o.day, done: false, why: stop };
-        if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day);
         await put(tx, game, { day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content, ...(o.apart && { apart: o.apart }) });
         for (const { table: other } of besides(game)) await tx.unsafe(`INSERT INTO ${other} SELECT x.* FROM harness.replaced_days r, jsonb_populate_recordset(NULL::${other}, r.kept->'${other}') AS x WHERE r.id = $1`, [o.id]);
         await tx`UPDATE harness.replaced_days SET undone_at = now() WHERE id = ${o.id}`;
         await hooks.done?.(tx);
+        stillFar(o.day, now);
         return { day: o.day, done: true, why: 'its old self is back' };
-      }, hooks.first));
+      }, hooks.first).catch(orTooLate((): Outcome => ({ day: o.day, done: false, why: TOO_LATE }))));
     }
   }
   const done = out.filter((o) => o.done);

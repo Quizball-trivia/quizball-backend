@@ -371,7 +371,9 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
     const onPage = kind === 'clubs' ? mentions(career, t.names) : kind === 'leagues' ? !played || played.has(t.key) : career.honours.length === 0 || career.honours.some((h) => TROPHIES[t.key]!.page.test(h));
     const surely = kind === 'clubs' ? mentions(career, t.names, true) : kind === 'leagues' ? !!played?.has(t.key) : wonThere(career, TROPHIES[t.key]!.page, TROPHIES[t.key]!.country);
     if (t.players.has(id)) return surely ? true : null;
-    return !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
+    // A club of that country he may have been at, by a clue nobody ruled out: then the league is not sure either.
+    const unsure = kind === 'leagues' && t.refs.some((r) => !LEAGUES.has(r) && career.asked.has(r) && !career.never.has(r));
+    return career.whole && !unsure && !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
   };
   return new Map(days.flatMap(({ day, cards }) => {
     const wrong = cards.flatMap((c) => {

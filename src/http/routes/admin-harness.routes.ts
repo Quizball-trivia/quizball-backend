@@ -47,6 +47,7 @@ import {
   createRequestBodySchema,
   contentDayParamSchema,
   hurtDayBodySchema,
+  undoHurtDayBodySchema,
   countryDaysQuerySchema,
   countryGameParamSchema,
   countryOrderParamSchema,
@@ -140,7 +141,7 @@ router.put('/agents/:slug/on', validate({ params: agentSlugParamSchema, body: sw
 router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
 router.get('/hurt-days', harnessController.hurtDays);
 router.post('/hurt-days/:game/:day/remake', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.remakeHurtDay);
-router.post('/hurt-days/:game/:day/undo', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.undoHurtDay);
+router.post('/hurt-days/:game/:day/undo', validate({ params: contentDayParamSchema, body: undoHurtDayBodySchema }), harnessController.undoHurtDay);
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);

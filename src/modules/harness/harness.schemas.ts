@@ -336,6 +336,7 @@ export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string()
 
 /** A stored day as the person saw it: one that was changed since is left alone. */
 export const hurtDayBodySchema = z.object({ version: z.string().regex(/^\d{1,12}$/) });
+export const undoHurtDayBodySchema = hurtDayBodySchema.extend({ plan: z.string().min(1).max(100) });
 
 /** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
 export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });

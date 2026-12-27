@@ -177,12 +177,12 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
            EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
       FROM harness.top_lists l WHERE topic_key = ANY(${tx.array(made.map((m) => m.list.topicKey))}::text[])`).map((r) => [r.key, r]));
   /** The ten and their numbers, in their order: a better wording is no mistake. */
-  const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, [...(s.also ?? [])].sort()]));
+  const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, s.figure.unit, [...(s.also ?? [])].sort()]));
   return new Map(made.flatMap(({ day, list }) => {
     const r = now.get(list.topicKey);
     if (!r) return [];
     const p = listRow.safeParse(r);
-    const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(p.success && ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
+    const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(!p.success ? ['Its list in HQ can no longer be read'] : ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
     return wrong.length ? [[day, wrong] as const] : [];
   }));
 }

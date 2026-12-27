@@ -347,7 +347,7 @@ export const harnessController = {
     res.status(202).json(await harnessService.remakeHurtDay(hurtDayOf(req), userId(req)));
   },
   async undoHurtDay(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.undoHurtDay(hurtDayOf(req), userId(req)));
+    res.json(await harnessService.undoHurtDay({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
   },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {

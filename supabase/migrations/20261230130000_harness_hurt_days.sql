@@ -18,8 +18,11 @@ CREATE TABLE harness.hurt_days (
   found_at   timestamptz NOT NULL DEFAULT now(),
   asked_at   timestamptz,
   asked_by   text,
-  -- a server works on it until then
+  -- a server works on it until then, under this number: one that wakes up later finds another number and changes nothing
   busy_until timestamptz,
+  claim      uuid,
+  -- what the day said when its plan was made, and once it is made again what the new one says: a version can stay when words change
+  hash       text,
   changed_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (game, day, version)
 );

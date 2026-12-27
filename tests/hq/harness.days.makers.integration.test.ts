@@ -253,6 +253,8 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     });
 
     it('sees a name shown for a club he never played for, once that was corrected', async () => {
+      await storeUniverse(db.sql, u);
+      await storeCareers(db.sql, u, []);
       const rows = await SHARED_PLAYER.rows(db.sql as never, ['2027-03-04', '2027-03-05'], '2027-03-01');
       expect(await wrongIn(SHARED_PLAYER, rows)).toEqual([]);
       const pair = sharedPlayerPackSchema.parse(rows[1]!.content).pairs[4]!;
@@ -553,8 +555,11 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const [start, before] = [await everything(), await versions()];
       for (const day of ['2027-03-01', '2027-03-02']) await expect(planDays('dato-falso', { from: day, to: day, again: true, now: NOW })).rejects.toThrow('today and tomorrow stay');
       const { plan } = await planDays('dato-falso', { from: '2027-03-04', to: '2027-03-04', again: true, now: NOW });
-      await judgeDays(plan, NOW);
-      expect(await loadDays(plan, 1, NOW)).toMatchObject([{ day: '2027-03-04', done: true }]);
+      expect(await judgeDays(plan, NOW)).toContain('got 1 days to read');
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: '2027-03-04', done: false, why: 'not read by the judge yet' }]);
+      expect(await everything()).toBe(start);
+      plan.days[0]!.state = 'good';
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: '2027-03-04', done: true, why: 'made again' }]);
       expect([...await versions()].filter(([day, v]) => before.get(day) !== v).map(([day]) => day)).toEqual(['2027-03-04']);
       expect(await db.sql`SELECT 1 FROM dato_falso_ledger WHERE side = 'daily' AND day = '2027-03-04'`).toHaveLength(10);
       expect(await undoPlan('dato-falso', plan.id, true, NOW)).toMatchObject([{ done: true }]);

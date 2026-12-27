@@ -3,7 +3,7 @@ import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
-import { clubPages, mentions, type Spell } from './harness.days.careers.js';
+import { careers, clubPages, mentions, rulesOut, withoutNamesakes, type Spell } from './harness.days.careers.js';
 import { clubNames, countryOf } from './harness.days.places.js';
 import { listOf, playersList } from './harness.lists.js';
 import { NO_PLACE, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
@@ -413,17 +413,17 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   const version = await answerSet(tx);
   const people = await footballers(tx, version, release, KNOWN_FAME);
   const manOf = new Map(people.map((p) => [p.pid, p]));
-  const clubs = new Map(pairClubs(await clues(tx, version, ['club'], people), stored).map((c) => [c.key, c]));
+  const lists = await clues(tx, version, ['club'], people);
+  const clubs = new Map(pairClubs(lists, stored).map((c) => [c.key, c]));
   const shown = packs.flatMap(({ day, pairs }) => pairs.flatMap((x) => shownNames(x).flatMap((pid) => {
     const man = manOf.get(pid);
     return man ? [x.a.key, x.b.key].flatMap((key) => { const club = clubs.get(key); return club && !club.players.has(man.id) ? [{ day, man, club }] : []; }) : [];
   })));
-  const never = await ruledOutLinks(tx, shown.flatMap(({ man, club }) => club.refs.map((ref) => ({ id: man.id, ref }))));
-  const pages = await clubPages(tx, [...new Set(shown.map((x) => x.man.id))]);
+  const careerOf = withoutNamesakes(await careers(tx, version, [...new Set(shown.map((x) => x.man.id))]), people, lists);
   const out = new Map<string, string[]>();
   for (const { day, man, club } of shown) {
-    const spells = pages.get(man.id);
-    if (!spells || mentions({ spells }, club.names) || !club.refs.some((ref) => never.has(`${man.id}|${ref}`))) continue;
+    const career = careerOf.get(man.id);
+    if (!career?.whole || mentions(career, club.names) || !rulesOut(career, club.refs)) continue;
     out.set(day, [...(out.get(day) ?? []), `${man.name} is shown for ${club.label.en}, which the career page rules out`]);
   }
   return out;

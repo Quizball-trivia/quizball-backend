@@ -44,6 +44,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await neverPlayedFor(db.sql, tile.player, w.clubs.find((c) => c.ref === group.key || c.key === group.key.slice(5))!);
     return tile.name.en;
   };
+  const seen = async () => { const d = await only(); return { ...d, plan: d.plan! }; };
   const only = async () => { const { days } = await hurtDays.board(NOW); expect(days).toHaveLength(1); return days[0]!; };
 
   beforeAll(async () => {
@@ -81,7 +82,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     expect(found.what.join()).toContain(name);
     expect(await work(NOW)).toBe(0);
 
-    await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, reasons, model) VALUES (${GAME}, 'days', '2027-03-04:0', 'Invented', '{}', '{}', 'good', '{}', 'invented')`;
+    await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, reasons, model) VALUES (${GAME}, 'days', '2027-03-04:0', 'Invented', '[]', '{}', 'good', '{}', 'invented')`;
     const [before, all] = [await versions(), await everything()];
     await hurtDays.ask(found, 'Test', NOW);
     await expect(hurtDays.ask(found, 'Test', NOW)).rejects.toThrow('changed meanwhile');
@@ -96,10 +97,18 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 0 });
 
     expect(await everything()).not.toBe(all);
-    await hurtDays.undo(await only(), 'Test', NOW);
+    // Another remake than the one that stands now: an old page.
+    await expect(hurtDays.undo({ ...(await only()), plan: 'cx-invented' }, 'Test', NOW)).rejects.toThrow('nothing to undo');
+    // The new day is tomorrow by now.
+    await expect(hurtDays.undo(await seen(), 'Test', new Date('2027-03-03T15:00:00Z'))).rejects.toThrow('stays as it is');
+    const [kept] = await db.sql<Array<{ board: { invented?: number } }>>`SELECT board FROM conexiones_days WHERE day = '2027-03-04'`;
+    await db.sql`UPDATE conexiones_days SET board = board || '{"invented": 1}' WHERE day = '2027-03-04'`;
+    await expect(hurtDays.undo(await seen(), 'Test', NOW)).rejects.toThrow('changed again since');
+    await db.sql`UPDATE conexiones_days SET board = ${db.sql.json(kept!.board as never)} WHERE day = '2027-03-04'`;
+    await hurtDays.undo(await seen(), 'Test', NOW);
     expect(await everything()).toBe(all);
     expect(await only()).toMatchObject({ state: 'found', note: 'Put back as it was by Test', canRemake: true });
-    await expect(hurtDays.undo(await only(), 'Test', NOW)).rejects.toThrow('nothing to undo');
+    await expect(hurtDays.undo({ ...(await only()), plan: '' }, 'Test', NOW)).rejects.toThrow('nothing to undo');
   });
 
   it('gives a day to a person when the judge likes none of three, and leaves a day alone that is held, too near or changed', async () => {
@@ -115,7 +124,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await work(NOW);
     expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: given to a wish' });
     await db.sql`DELETE FROM harness.day_wish_days`;
-    await db.sql`INSERT INTO conexiones_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', now())`;
+    await db.sql`INSERT INTO conexiones_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', '2027-03-05T12:00:00Z')`;
     await hurtDays.ask(await only(), 'Test', NOW);
     await work(NOW);
     expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody played it' });
@@ -131,6 +140,54 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await db.sql`UPDATE conexiones_days SET content_version = 7 WHERE day = '2027-03-04'`;
     await work(NOW);
     expect((await db.sql`SELECT state FROM harness.hurt_days WHERE version <> 7`)[0]!.state).toBe('gone');
+  });
+
+  it('changes nothing when the facts, the words or the server moved on while the judge read', async () => {
+    const put = (state: object) => db.sql`UPDATE harness.hurt_days SET ${db.sql({ busy_until: null, ...state } as never)}`;
+    await correct('2027-03-04');
+    await look(GAME, NOW);
+    const before = await everything();
+    const planned = async () => {
+      await db.sql`DELETE FROM harness.day_readings`;
+      await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+      await hurtDays.ask(await only(), 'Test', NOW);
+      await work(NOW);
+      await answer('good');
+    };
+    // Only words were corrected: the version is the same, and the day must not lose them.
+    await planned();
+    const [row] = await db.sql<Array<{ board: unknown }>>`SELECT board FROM conexiones_days WHERE day = '2027-03-04'`;
+    await db.sql`UPDATE conexiones_days SET board = board || '{"invented": 1}' WHERE day = '2027-03-04'`;
+    const corrected = await everything();
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('changed since it was planned') });
+    expect(await everything()).toBe(corrected);
+    await db.sql`UPDATE conexiones_days SET board = ${db.sql.json(row!.board as never)} WHERE day = '2027-03-04'`;
+    await put({ state: 'found' });
+
+    // Another server took it over in the middle of the step: this one writes nothing, not even its note.
+    await planned();
+    let calls = 0;
+    const own = CONEXIONES.wrongNow!;
+    const taken = vi.spyOn(CONEXIONES as Required<typeof CONEXIONES>, 'wrongNow').mockImplementation(async (...a) => {
+      calls += 1;
+      await db.sql`UPDATE harness.hurt_days SET claim = gen_random_uuid(), note = 'mine'`;
+      return own.apply(CONEXIONES, a);
+    });
+    await work(NOW);
+    taken.mockRestore();
+    expect(calls).toBeGreaterThan(0);
+    expect(await only()).toMatchObject({ state: 'asked', note: 'mine' });
+    expect(await everything()).toBe(before);
+    await put({ state: 'found', claim: null });
+
+    // The fact came back.
+    await planned();
+    await storeUniverse(db.sql, w, more);
+    await storeCareers(db.sql, w, more);
+    await work(NOW);
+    expect((await hurtDays.board(NOW)).days).toEqual([]);
+    expect(await everything()).toBe(before);
   });
 
   it('looks once a night, one game a round; a look that failed is never "nothing found"', async () => {
@@ -164,12 +221,18 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await switchTo('hurt.auto', true);
     await correct('2027-03-05');
     await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'tenable'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
+    // Three asked for within a day are enough.
+    for (const day of ['2027-04-01', '2027-04-02', '2027-04-03']) await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES ('dato-falso', ${day}, 1, '{x}', 'person', 'HQ', now())`;
+    await hurtDays.runDue(NIGHT);
+    expect((await hurtDays.board(NIGHT)).days.find((d) => d.game === GAME)).toMatchObject({ day: '2027-03-05', state: 'found' });
+    await db.sql`DELETE FROM harness.hurt_days WHERE game = 'dato-falso'`;
+    await db.sql`UPDATE harness.policies SET value = value - ${GAME}::text WHERE key = 'hurt.looks'`;
     await hurtDays.runDue(NIGHT);
     expect(await only()).toMatchObject({ day: '2027-03-05', state: 'asked' });
     await work(NIGHT);
     await answer('good');
     await work(NIGHT);
-    await hurtDays.undo(await only(), 'Test', NIGHT);
+    await hurtDays.undo(await seen(), 'Test', NIGHT);
     await db.sql`UPDATE harness.policies SET value = value - ${GAME}::text WHERE key = 'hurt.looks'`;
     await hurtDays.runDue(NIGHT);
     expect(await only()).toMatchObject({ state: 'found' });

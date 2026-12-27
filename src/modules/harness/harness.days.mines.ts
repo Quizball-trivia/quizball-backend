@@ -43,7 +43,7 @@ export interface Claim {
   yes: ReadonlySet<string>;
   no: ReadonlySet<string>;
   near: ReadonlySet<string>;
-  /** Said to be true of them and to be false: never dealt. */
+  /** Loaded as true of them, though their career rules it out: never dealt. */
   against?: ReadonlySet<string>;
 }
 export interface ShownRound { day: string; key: string; cards: readonly string[] }
@@ -143,19 +143,25 @@ export function isOver(text: string, made: string): boolean {
   return made >= `${Number(year) + 1}-${season ? '07' : '01'}-01`;
 }
 
-/** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. */
-export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[]): Promise<Claim[]> {
+/** Pure: the years a claim about a year of birth is true of. */
+function yearsOf(en: string): [number, number] | null {
+  const [, before, later, decade] = /^Born (?:before (\d{4})|in (\d{4}) or later|in the (\d{4})s)$/.exec(en) ?? [];
+  return before ? [0, Number(before) - 1] : later ? [Number(later), 9999] : decade ? [Number(decade), Number(decade) + 9] : null;
+}
+
+/** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. `every`: also those with too few cards for a round. */
+export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[], every = false): Promise<Claim[]> {
   const turn = pacer();
   const byPid = new Map(cards.flatMap((c) => (c.pid ? [[c.pid, c] as const] : [])));
   const byId = new Map(cards.map((c) => [c.id, c]));
   const fame = new Map([...byPid].map(([pid, c]) => [pid, c.fame]));
   const out: Claim[] = [];
-  const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = []) => {
+  const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = [], denied: Iterable<string> = []) => {
     const all = new Set(yes);
-    const against = new Set([...no].filter((id) => all.has(id)));
+    const against = new Set([...denied].filter((id) => all.has(id)));
     const right = new Set([...all].filter((id) => !against.has(id)));
     const wrong = new Set([...no].filter((id) => !all.has(id)));
-    if (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against });
+    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against });
   };
   const cellsOf = (link: Link) => {
     const at: Record<string, string[]> = { yes: [], no: [], open: [], maybe: [] };
@@ -181,7 +187,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const land = country ? listed(cards, (c) => c.countries.has(country)) : [];
     const name = foldText(text.en.replace(/^Played for /, ''));
     clubAt.set(name, { names, yes: [...new Set([...yes, ...known])], never: [...no, ...open], land });
-    add('club', text, [name], [...known, ...yes], no, land);
+    add('club', text, [name], [...known, ...yes], no, land, no);
   };
   for (const a of of('club')) {
     await turn();
@@ -203,7 +209,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const others = listed(cards, (c) => club.yes.includes(c.id) && !!c.career?.whole && mentions(c.career, club.names)
       && !c.career.spells.some((s) => inSeason(s, year) && mentions({ spells: [s] }, club.names)));
     const near = kind === 'final' ? others : [...others, ...club.land.filter((id) => club.never.includes(id))];
-    add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], near.filter((id) => grown(byId.get(id)!, year)));
+    add(kind, a.text, about, a.yes, [...a.no, ...club.never, ...others], near.filter((id) => grown(byId.get(id)!, year)), club.never);
   };
   for (const a of of('season')) {
     await turn();
@@ -243,8 +249,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     if (elsewhere.length >= BORN_ELSEWHERE) add('born', a.text, [foldText(country)], a.yes, a.no, elsewhere);
   }
   for (const a of of('year')) {
-    const [, before, later, decade] = /^Born (?:before (\d{4})|in (\d{4}) or later|in the (\d{4})s)$/.exec(a.text.en)!;
-    const [from, to] = before ? [0, Number(before) - 1] : later ? [Number(later), 9999] : [Number(decade), Number(decade) + 9];
+    const [from, to] = yearsOf(a.text.en)!;
     const dated = cards.flatMap((c) => (c.career?.born ? [{ id: c.id, year: Number(c.career.born.slice(0, 4)) }] : []));
     const off = (y: number) => Math.max(from - y, y - to, 0);
     const yes = dated.filter((c) => off(c.year) === 0).map((c) => c.id);
@@ -266,7 +271,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const others = cards.filter((c) => c.id !== star.id && c.career);
     const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!) && (careerOver(c.career!, made) || (fixed && !mayMove(c.career!, made, day, null))));
     add('mates', a.text, [star.id], [...a.yes, ...others.filter((c) => list.players.has(c.pid!) && played(c.career!)).map((c) => c.id)].filter((id) => id !== star.id), no.map((c) => c.id),
-      no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id));
+      no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id), no.map((c) => c.id));
   }
 
   const leagueOf = new Map([...LEAGUES].map(([ref, code]) => [ref.replace('league:', ''), code]));
@@ -586,9 +591,12 @@ const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?
 async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Map<string, string[]>> {
   const { asked, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
   // As if they were played today: what a transfer may still change does not matter here.
-  const claims = new Map((await claimsOf(today, today, cards, asked, lists, links)).map((c) => [c.key, c]));
+  const claims = new Map((await claimsOf(today, today, cards, asked, lists, links, true)).map((c) => [c.key, c]));
+  const born = new Map(cards.flatMap((c) => (c.career?.born ? [[c.id, Number(c.career.born.slice(0, 4))] as const] : [])));
   return new Map(rows.flatMap((r) => {
     const wrong = roundsOf(r).flatMap((round) => {
+      const years = yearsOf(round.prompt.en);
+      if (years) return round.cards.flatMap((c) => { const year = born.get(c.id); return year !== undefined && (year >= years[0] && year <= years[1]) !== c.ok ? [`${c.name} ${c.ok ? 'counts as right' : 'is a mine'} for “${round.prompt.en}”, but was born in ${year}`] : []; });
       const claim = claims.get(round.prompt.en);
       if (!claim) return [];
       return round.cards.flatMap((c) => (c.ok

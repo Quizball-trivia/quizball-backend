@@ -561,7 +561,7 @@ export const harnessService = {
   async remakeHurtDay(day: HurtDay, userId: string | null | undefined) {
     return hurtDays.ask(day, who(await hqService.actingMember(userId)));
   },
-  async undoHurtDay(day: HurtDay, userId: string | null | undefined) {
+  async undoHurtDay(day: HurtDay & { plan: string }, userId: string | null | undefined) {
     return hurtDays.undo(day, who(await hqService.actingMember(userId)));
   },
   /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */

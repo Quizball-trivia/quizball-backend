@@ -20,14 +20,18 @@ export async function gptSample(db: Db, game: string): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
-export interface GptGap { instead: number; again: number; objected: number }
-/** The last seven days: what a second Claude read in GPT's place, how much of the sample GPT read since, and what it objected to. */
+/** `checks`, `oneMaker`: the checks of the last 24 hours, and those that had no second maker. */
+export interface GptGap { instead: number; again: number; objected: number; checks: number; oneMaker: number }
+/** The last seven days: what a second Claude read in GPT's place, how much of the sample GPT read since, and what it objected to. Every agent set to GPT checks what a Claude wrote or read. */
 export async function gptGap(db: Db): Promise<GptGap> {
   const [row] = await db<GptGap[]>`
+    SELECT d.checks, d.one AS "oneMaker", s.* FROM (
     SELECT (SELECT count(*)::int FROM content_checks WHERE checker = 'codex' AND model LIKE 'claude-%' AND checked_at > now() - interval '7 days') AS instead,
            count(DISTINCT c.item_id)::int AS again, (count(DISTINCT c.item_id) FILTER (WHERE c.verdict NOT IN ('ok', 'unsure')))::int AS objected
       FROM harness.content_rounds r CROSS JOIN LATERAL jsonb_array_elements(r.asked) a
       JOIN content_checks c ON c.game = r.game AND c.item_id = a->>'id' AND c.checker = 'codex' AND c.model NOT LIKE 'claude-%' AND c.checked_at >= r.created_at
-     WHERE r.status = 'done' AND r.created_at > now() - interval '7 days' AND a ? 'again'`;
+     WHERE r.status = 'done' AND r.created_at > now() - interval '7 days' AND a ? 'again') s, (
+    SELECT count(*)::int AS checks, (count(*) FILTER (WHERE u.provider = 'claude'))::int AS one FROM harness.runs u JOIN harness.agents g ON g.slug = u.agent_slug
+     WHERE g.provider = 'codex' AND u.status = 'succeeded' AND u.started_at > now() - interval '24 hours') d`;
   return row!;
 }

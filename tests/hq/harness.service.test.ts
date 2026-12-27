@@ -37,7 +37,7 @@ const repo = vi.hoisted(() => ({
   createEvent: vi.fn(),
   claimAsk: vi.fn(),
   recordAskApplied: vi.fn(),
-  gptGap: vi.fn(async () => ({ instead: 0, again: 0, objected: 0 })),
+  gptGap: vi.fn(async () => ({ instead: 0, again: 0, objected: 0, checks: 0, oneMaker: 0 })),
   categoryMarkets: vi.fn(async () => [{ category_id: 'c1', market: 'uk', market_only: false }]),
   createProposal: vi.fn(async () => ({ id: 'p1', categoryId: 'c9', slug: 'dinamo-tbilisi' })),
   note: vi.fn(async () => undefined),

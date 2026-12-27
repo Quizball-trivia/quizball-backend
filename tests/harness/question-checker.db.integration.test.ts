@@ -137,7 +137,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
         return { id: q.id, answer: 'ABCD'[said?.wrong ? (right + 1) % a.order.length : right], value: null, verdict: said?.verdict ?? 'ok', how: 'web', note: said?.note ?? null, url: 'https://stats.moonleague.org/proof', translations: [] };
       });
       const model = job.input.checker === 'codex' ? codexModel : 'claude-opus-5-5';
-      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, ${model.startsWith('claude-') ? 'claude' : 'codex'}, ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
       const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_check_done(${job.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job.id}::uuid), ${run!.id}::uuid, ${db.sql.json(items)}) AS ok`;
       expect(ok).toBe(true);
       await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${job.id}::uuid`;
@@ -177,8 +177,9 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     const answers = async () => { await questionChecker.runDue(MIDNIGHT); await answer(); await questionChecker.runDue(MIDNIGHT); };
     codexModel = 'claude-sonnet-5-5';
     try { await answers(); } finally { codexModel = 'gpt-6.3-astra'; }
-    const read = (await gptGap(db.sql)).instead;
-    expect(read).toBeGreaterThanOrEqual(13);
+    const before = await gptGap(db.sql);
+    expect(before.instead).toBeGreaterThanOrEqual(13);
+    expect(before.oneMaker).toBeGreaterThanOrEqual(1);
     const week = (over: object) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [], ...over } })} WHERE provider = 'codex'`;
     for (const no of [{ waits: ['stored'] }, { waits: undefined }, { seen_at: new Date(Date.now() - 7.2e6).toISOString() }]) {
       await week(no);
@@ -193,6 +194,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true });
     await answer((_checker, q) => (q.id === id ? { wrong: true } : undefined));
     await questionChecker.runDue(MIDNIGHT);
+    // GPT's own round counts as a check, not as one without a second maker.
+    expect(await gptGap(db.sql)).toMatchObject({ checks: before.checks + 1, oneMaker: before.oneMaker });
     expect(await gptGap(db.sql)).toMatchObject({ again: 1 + (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again' AND a->>'id' <> ${id}`).length, objected: 1 });
     expect(await gptSample(db.sql, 'bank')).not.toContain(id);
     await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;

@@ -13,15 +13,23 @@ const LEADING = new Map([...Object.entries(ARTICLES).map(([l, a]) => [l, new Reg
 const MARKS = /[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670]/g;
 const SIGNS = /[\s!"&'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+/g;
 
-/** A text without case, accents, spaces, signs and a leading article. Between and before figures a sign counts: 1-0 is not 10. An initial is no article: "A. Moon". */
+/**
+ * A text without case, accents, spaces, signs and a leading article. An initial is no article: "A. Moon". Beside figures,
+ * and in an answer of a letter or two, a sign can be the whole difference (1-0 and 10, -2 and 2, A- and A): there every
+ * sign stays, and only the ways to write the same one are one. In doubt two texts read apart.
+ */
 export function readsAs(text: string, lang: string): string {
-  const said = foldLatin(text.normalize('NFKD').replace(MARKS, '').toLowerCase())
-    .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15))
-    .replace(/(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])/g, '¤').replace(/(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])/g, '¬').replace(/(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])/g, '¦')
-    .replace(/(^|[^0-9])[.,](?=[0-9])/g, '$1°').replace(/(^|\s)[-\u2010-\u2015\u2212]\s*(?=[0-9°])/g, '$1¬')
-    .trim().replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim().replace(/(?<=[0-9]) (?=[0-9])/g, '¸');
+  const plain = text.replace(/([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])/g, '$1 ').replace(/([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])/g, '$1¶')
+    .normalize('NFKD').replace(MARKS, '').toLowerCase();
+  const said = foldLatin(plain).replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15)).trim();
+  const exact = /[0-9]/.test(said) || [...said.replace(SIGNS, '')].length <= 2;
+  const words = exact
+    ? said.replace(/[\u200b-\u200f\u2060]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\u2044/g, '/')
+      .replace(/(?<=[0-9])(?:\s+[-:]\s+|[-:]\s*)(?=[0-9])/g, '-').replace(/[,\u066b\u066c](?=[0-9])/g, '.')
+      .replace(/(?<![0-9])["'`!?\u00a1\u00ab\u00bb\u00bf\u2018-\u201f](?![0-9])/g, '').replace(/(?<=[0-9])\s+(?=-?[.]?[0-9])/g, '¸').replace(/\s+/g, ' ').trim()
+    : said.replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim();
   // (Signs alone, "—", are read as they stand.)
-  return said.replace(LEADING.get(lang) ?? /^$/, '').replace(/ /g, '') || text.normalize('NFKD').replace(/\s/g, '');
+  return (exact && /^\S /.test(words) ? words : words.replace(LEADING.get(lang) ?? /^$/, '')).replace(/\s/g, '') || text.normalize('NFKD').replace(/\s/g, '');
 }
 
 type Text = Partial<Record<string, string>>;

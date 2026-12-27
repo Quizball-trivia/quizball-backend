@@ -13,26 +13,37 @@ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v text := translate(lower(regexp_replace(replace(normalize(p, NFKD), U&'\feff', ' '), '[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
+  v text := regexp_replace(regexp_replace(p, '([0-9])(?=[\u00bc-\u00be\u2150-\u215e\u2189])', '\1 ', 'g'), '([0-9])(?=[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089])', '\1¶', 'g');
+  exact boolean;
+  signs constant text := '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+';
   articles text := CASE lang
     WHEN 'en' THEN 'the|an|a' WHEN 'es' THEN 'el|la|los|las|una|un' WHEN 'pt' THEN 'os|as|o|a|uma|um' WHEN 'fr' THEN 'les|le|la|l|une|un|des'
     WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|τη|τουσ|τισ|ενασ|εναν|μια|ενα' WHEN 'tr' THEN 'bir' END;
 BEGIN
+  v := replace(normalize(v, NFKD), U&'\feff', ' ');
+  v := translate(lower(regexp_replace(v, '[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
   v := replace(replace(replace(replace(v, 'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th');
   v := translate(v, U&'\0660\0661\0662\0663\0664\0665\0666\0667\0668\0669\06f0\06f1\06f2\06f3\06f4\06f5\06f6\06f7\06f8\06f9', '01234567890123456789');
-  v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
-  v := regexp_replace(v, '(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])', '¬', 'g');
-  v := regexp_replace(v, '(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])', '¦', 'g');
-  v := regexp_replace(v, '(^|[^0-9])[.,](?=[0-9])', '\1°', 'g');
-  v := regexp_replace(v, '(^|\s)[-\u2010-\u2015\u2212]\s*(?=[0-9°])', '\1¬', 'g');
-  v := regexp_replace(regexp_replace(v, '^\s+', ''), '^(\S)\.\s*', '\1');
-  v := btrim(regexp_replace(v, '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
-  v := regexp_replace(v, '(?<=[0-9]) (?=[0-9])', '¸', 'g');
-  IF lang = 'ar' THEN v := regexp_replace(v, '^ال(?=\S{2})', '');
+  v := regexp_replace(v, '^\s+|\s+$', '', 'g');
+  exact := v ~ '[0-9]' OR length(regexp_replace(v, signs, '', 'g')) <= 2;
+  IF exact THEN
+    v := regexp_replace(regexp_replace(v, '[\u200b-\u200f\u2060]', '', 'g'), '[\u2010-\u2015\u2212]', '-', 'g');
+    v := replace(v, U&'\2044', '/');
+    v := regexp_replace(v, '(?<=[0-9])(?:\s+[-:]\s+|[-:]\s*)(?=[0-9])', '-', 'g');
+    v := regexp_replace(v, '[,\u066b\u066c](?=[0-9])', '.', 'g');
+    v := regexp_replace(v, '(?<![0-9])["''`!?\u00a1\u00ab\u00bb\u00bf\u2018-\u201f](?![0-9])', '', 'g');
+    v := regexp_replace(v, '(?<=[0-9])\s+(?=-?[.]?[0-9])', '¸', 'g');
+    v := regexp_replace(v, '\s+', ' ', 'g');
+  ELSE
+    v := regexp_replace(regexp_replace(v, '^(\S)\.\s*', '\1'), signs, ' ', 'g');
+  END IF;
+  v := regexp_replace(v, '^\s+|\s+$', '', 'g');
+  IF exact AND v ~ '^\S ' THEN NULL;
+  ELSIF lang = 'ar' THEN v := regexp_replace(v, '^ال(?=\S{2})', '');
   ELSIF articles IS NOT NULL THEN v := regexp_replace(v, '^(?:' || articles || ') (?=\S)', '');
   END IF;
   -- (Signs alone are read as they stand.)
-  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '[\s\ufeff]', '', 'g'));
+  RETURN coalesce(nullif(regexp_replace(v, '\s', '', 'g'), ''), regexp_replace(normalize(p, NFKD), '[\s\ufeff]', '', 'g'));
 END;
 $$;
 

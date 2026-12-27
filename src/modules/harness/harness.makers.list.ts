@@ -54,7 +54,7 @@ export const OUTSIDE_MAKERS: readonly MakerInfo[] = [
   // ── the HQ server, beside the agents ──
   {
     id: 'sky-shot-builder', name: 'Sky Shot builder', host: 'server', on: 'longshot', games: 'Sky Shot', when: 'Always on; looks every 10 minutes', every: 90, live: false, control: 'switch', canRun: false,
-    what: 'Thinks up questions, lists every right answer, has two reviewers read them, and loads the approved ones.', why: 'The game needs 7 new questions a day.',
+    what: 'Thinks up questions, lists every right answer, has Opus check the facts and GPT read them as the players will, and loads the ones both approve. When GPT has no room they wait.', why: 'The game needs 7 new questions a day.',
     writes: 'Finished questions. Another job checks them once more and copies them to the live game twice a day.', ai: 'The biggest AI user here, on subscriptions we already pay for.', offFor: 'Until the ready questions run out.',
   },
   {

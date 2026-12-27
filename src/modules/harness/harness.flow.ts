@@ -116,7 +116,7 @@ export const MAKERS: readonly MakerDef[] = [
     key: 'show', name: 'Monday show pack', run: 'agents', store: 'show', what: 'HQ picks the questions, the Show Checker checks every one, and a person approves the pack.',
     steps: [{ kinds: ['show_check'], name: 'Check the pack', agent: 'show-checker' }],
   },
-  { key: 'longshot', name: 'Sky Shot builder', run: 'outside', outside: 'sky-shot-builder', store: 'calendar', what: 'Its own builder on the HQ server: invents a question, lists every answer from the web, and reviews both.', steps: [] },
+  { key: 'longshot', name: 'Sky Shot builder', run: 'outside', outside: 'sky-shot-builder', store: 'calendar', what: 'Its own builder on the HQ server: invents a question, lists every answer from the web, and has Opus and GPT review both.', steps: [] },
   {
     key: 'days', name: 'Day Builder', run: 'agents', store: 'calendar', what: 'Makes the next days of a daily game before its calendar runs out.',
     steps: [

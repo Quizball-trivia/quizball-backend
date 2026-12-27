@@ -70,33 +70,6 @@ describe('redis watchdog tick', () => {
     expect(__watchdogTestHooks.getStalledRounds()).toBe(1);
   });
 
-  it('re-subscribes the adapter channels after reconnecting the sub client', async () => {
-    const client = {
-      isOpen: true,
-      disconnect: vi.fn(async () => {
-        client.isOpen = false;
-      }),
-      connect: vi.fn(async () => {
-        client.isOpen = true;
-        return client;
-      }),
-      subscribe: vi.fn(async () => {}),
-      unsubscribe: vi.fn(async () => {}),
-      pSubscribe: vi.fn(async () => {}),
-      pUnsubscribe: vi.fn(async () => {}),
-    };
-    const listener = vi.fn();
-    const adapterClient = __watchdogTestHooks.trackSubClientSubscriptions(client as never);
-
-    await adapterClient.subscribe(['socket.io-request#/#', 'socket.io-response#/#'], listener, true);
-    await __watchdogTestHooks.forceReconnect({ name: 'sub', client: client as never });
-
-    expect(client.subscribe.mock.calls.slice(1)).toEqual([
-      ['socket.io-request#/#', listener, true],
-      ['socket.io-response#/#', listener, true],
-    ]);
-  });
-
   it.each([['OK'], ['{"id":"another-user"}'], [0], [null]])(
     'treats a PING answered with %j as broken',
     async (reply) => {
@@ -159,33 +132,28 @@ describe('redis watchdog tick', () => {
     const onFatal = vi.fn();
     const options = { pingTimeoutMs: 8000, maxStalledRounds: 2, onFatal };
     function subscriber() {
-      const state = { answers: true };
-      const sub = makeClient('sub', () => (state.answers ? { reply: 'pong' } : 'reject'));
+      const sub = makeClient('sub', () => ({ reply: 'pong' }));
       const heard = new Set<unknown>();
       const subscribe = vi.fn(async (channels: string | string[]) => { for (const channel of [channels].flat()) heard.add(channel); });
       const unsubscribe = vi.fn(async (channels: string | string[]) => { for (const channel of [channels].flat()) heard.delete(channel); });
       Object.assign(sub.client, { subscribe, unsubscribe });
-      return { state, sub, heard, subscribe, unsubscribe, adapter: __watchdogTestHooks.trackSubClientSubscriptions(sub.client) };
+      return { sub, heard, subscribe, unsubscribe, adapter: __watchdogTestHooks.keepLostSubscriptions(sub.client) };
     }
     afterEach(() => { expect(onFatal).not.toHaveBeenCalled(); });
 
-    it('lost by a reconnect come back although PING is answered, and the process goes on', async () => {
-      const { state, sub, heard, subscribe, adapter } = subscriber();
+    it('that failed come back although PING is answered, and the process goes on', async () => {
+      const { sub, heard, subscribe, adapter } = subscriber();
+      subscribe.mockRejectedValueOnce(new Error('dropped'));
       await adapter.subscribe('room', () => undefined);
-      state.answers = false;
-      subscribe.mockRejectedValueOnce(new Error('dropped again'));
-      await runWatchdogTick([sub], options);
-      expect(heard.size).toBe(0);
-
-      state.answers = true;
       subscribe.mockRejectedValueOnce(new Error('and again'));
       await runWatchdogTick([sub], options);
+      expect(heard.size).toBe(0);
       await runWatchdogTick([sub], options);
       expect([...heard]).toEqual(['room']);
-      expect(sub.calls.connect).toBe(1);
       const asked = subscribe.mock.calls.length;
       await runWatchdogTick([sub], options);
       expect(subscribe).toHaveBeenCalledTimes(asked);
+      expect(sub.calls.connect).toBe(0);
     });
 
     it('the adapter could not make are made by the watchdog, with no unhandled rejection', async () => {
@@ -196,24 +164,13 @@ describe('redis watchdog tick', () => {
       expect([...heard]).toEqual(['room']);
     });
 
-    it('removed while they are restored stay removed, and the next one is not skipped', async () => {
-      const { state, sub, heard, unsubscribe, adapter } = subscriber();
+    it('given up before or while they are asked for again stay given up', async () => {
+      const { sub, heard, subscribe, adapter } = subscriber();
       const listener = () => undefined;
-      for (const room of ['a', 'b', 'c']) await adapter.subscribe(room, listener);
-      state.answers = false;
-      unsubscribe.mockImplementationOnce(async (channel) => { heard.delete(channel); await adapter.unsubscribe('a', listener); });
-      heard.clear();
-      await runWatchdogTick([sub], options);
-      expect([...heard].sort()).toEqual(['b', 'c']);
-    });
-
-    it('removed one by one from a list subscribed at once stay removed too', async () => {
-      const { state, sub, heard, unsubscribe, adapter } = subscriber();
-      const listener = () => undefined;
-      await adapter.subscribe(['a', 'b', 'c'], listener);
-      state.answers = false;
-      unsubscribe.mockImplementationOnce(async (channel) => { heard.delete(channel); await adapter.unsubscribe('a', listener); });
-      heard.clear();
+      subscribe.mockRejectedValueOnce(new Error('dropped'));
+      await adapter.subscribe(['a', 'b', 'c', 'd'], listener);
+      await adapter.unsubscribe('d', listener);
+      subscribe.mockImplementationOnce(async (channels) => { heard.add(channels); await adapter.unsubscribe('a', listener); heard.add(channels); });
       await runWatchdogTick([sub], options);
       expect([...heard].sort()).toEqual(['b', 'c']);
     });
@@ -231,19 +188,19 @@ describe('redis watchdog tick', () => {
       refuse(['bad']);
       for (let tick = 0; tick < 3; tick += 1) await runWatchdogTick([sub], options);
       expect([...heard].sort()).toEqual(['healthy', 'later']);
-      expect(unsubscribe.mock.calls.flatMap(([channel]) => channel)).toEqual(['bad', 'later', 'bad', 'bad']);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      expect(subscribe.mock.calls.filter(([channel]) => channel === 'healthy')).toHaveLength(1);
       expect(sub.calls.disconnect).toBe(0);
     });
 
     it('that hang do not stop the watchdog', async () => {
-      const { state, sub, heard, subscribe, adapter } = subscriber();
+      const { sub, heard, subscribe, adapter } = subscriber();
+      subscribe.mockRejectedValueOnce(new Error('dropped'));
       await adapter.subscribe('room', () => undefined);
-      state.answers = false;
       subscribe.mockImplementationOnce(() => new Promise(() => undefined));
       const tick = runWatchdogTick([sub], options);
       await vi.advanceTimersByTimeAsync(8_000);
       await tick;
-      state.answers = true;
       await runWatchdogTick([sub], options);
       expect([...heard]).toEqual(['room']);
     });

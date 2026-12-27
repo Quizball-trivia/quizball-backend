@@ -18,6 +18,7 @@ class FakeRedis {
   readonly sockets = new Set<net.Socket>();
   readonly store = new Map<string, string>();
   readonly channels = new Map<net.Socket, Set<string>>();
+  readonly commands: string[] = [];
   holdReplies = false;
   /** Send only this many bytes of the next GET/LRANGE reply, then drop the connection. */
   cutNextReadAt: number | null = null;
@@ -58,6 +59,7 @@ class FakeRedis {
       input += chunk.toString('latin1');
       for (let args = take(); args; args = take()) {
         const command = args[0]!.toUpperCase();
+        this.commands.push(command);
         let reply = this.execute(socket, command, args.slice(1));
         if (command === 'MULTI') {
           multi = [];
@@ -340,11 +342,25 @@ describe('redis replies after a reconnect', () => {
     expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
   });
 
+  it('of a subscriber: every channel is back when the connection is, and none is left for a moment', async () => {
+    const pub = await connectClient();
+    const sub = await connectClient();
+    const received: string[] = [];
+    await __watchdogTestHooks.keepLostSubscriptions(sub).subscribe(['room', 'lobby'], (message) => received.push(message));
+    redis.commands.length = 0;
+    sub.once('ready', () => { void pub.publish('room', 'at once'); });
+
+    await forceReconnect(sub, 'sub');
+
+    await vi.waitFor(() => expect(received).toEqual(['at once']));
+    expect(redis.commands.filter((command) => command.endsWith('SUBSCRIBE'))).toEqual(['SUBSCRIBE']);
+  });
+
   it('keep the pub and sub clients working, with each message delivered once', async () => {
     const pub = await connectClient();
     const sub = await connectClient();
     const received: string[] = [];
-    const adapterSub = __watchdogTestHooks.trackSubClientSubscriptions(sub);
+    const adapterSub = __watchdogTestHooks.keepLostSubscriptions(sub);
     await adapterSub.subscribe(['room', 'lobby'], (message) => received.push(message));
 
     const reconnecting = Promise.all([sub, pub].map((client) => new Promise<void>((resolve) => {

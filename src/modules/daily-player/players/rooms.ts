@@ -116,7 +116,14 @@ export const ROOM_PLAYERS: readonly GamePlayer[] = rooms.map((room) => ({
 const zone = zoneMatchRoomEngine as unknown as AnyRoomEngine;
 type Driver = Parameters<typeof zoneBotInternals.decide>[2];
 
-function kickOffMatch(n: number): Unit {
+/** The computer players throw dice with Math.random: seeded, a second try is the same match. Only for code that awaits nothing. */
+function sameDice<T>(rand: () => number, play: () => T): T {
+  const real = Math.random;
+  Math.random = rand;
+  try { return play(); } finally { Math.random = real; }
+}
+
+function kickOffMatch(n: number, rand: () => () => number): Unit {
   let dealt: ReturnType<AnyRoomEngine['deal']> | null = null;
   return {
     day: null, id: `match ${n + 1}`,
@@ -128,34 +135,36 @@ function kickOffMatch(n: number): Unit {
       if (!sheet.check(content !== null, 'broken', 'the match', 'the game cannot read what it dealt itself')) return;
       const wrong = packFaults(content!, content!.draft ? 'draft' : 'random');
       sheet.check(wrong.length === 0, 'bad_numbers', 'the dealt questions', wrong.join('; '));
-      let state = zone.start(2, content as never, START) as RoomEngineState;
-      const drivers = [0, 1].map(() => ({ planned: new Map<string, number>() }) as unknown as Driver);
-      let now = START;
-      let refused = 0;
-      let steps = 0;
-      for (; steps < MOST_STEPS && zone.terminal(state as never) === null; steps += 1) {
-        for (const seat of [0, 1]) {
-          const view = zone.view(state as never, content as never, seat, 'en') as ZoneMatchView;
-          const command = zoneBotInternals.decide(view, content!, drivers[seat]!, now);
-          if (!command) continue;
-          const said = zone.apply(state as never, content as never, seat, command as never, now);
-          state = said.state as RoomEngineState;
-          if (said.error && command.type !== 'card') refused += 1;
+      sameDice(rand(), () => {
+        let state = zone.start(2, content as never, START) as RoomEngineState;
+        const drivers = [0, 1].map(() => ({ planned: new Map<string, number>() }) as unknown as Driver);
+        let now = START;
+        let refused = 0;
+        let steps = 0;
+        for (; steps < MOST_STEPS && zone.terminal(state as never) === null; steps += 1) {
+          for (const seat of [0, 1]) {
+            const view = zone.view(state as never, content as never, seat, 'en') as ZoneMatchView;
+            const command = zoneBotInternals.decide(view, content!, drivers[seat]!, now);
+            if (!command) continue;
+            const said = zone.apply(state as never, content as never, seat, command as never, now);
+            state = said.state as RoomEngineState;
+            if (said.error && command.type !== 'card') refused += 1;
+          }
+          const planned = drivers.flatMap((d) => [...(d as unknown as { planned: Map<string, number> }).planned.values()]).filter((at) => at > now);
+          now = Math.max(now + 20, Math.min(now + 500, ...planned, Number.isFinite(state.deadline) ? state.deadline : Infinity));
+          state = zone.tick(state as never, content as never, now) as RoomEngineState;
+          if (steps % 400 === 0) checkScreens(sheet, 'on the screen', zone, state, content);
         }
-        const planned = drivers.flatMap((d) => [...(d as unknown as { planned: Map<string, number> }).planned.values()]).filter((at) => at > now);
-        now = Math.max(now + 20, Math.min(now + 500, ...planned, Number.isFinite(state.deadline) ? state.deadline : Infinity));
-        state = zone.tick(state as never, content as never, now) as RoomEngineState;
-        if (steps % 400 === 0) checkScreens(sheet, 'on the screen', zone, state, content);
-      }
-      sheet.check(zone.terminal(state as never) === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps, ${Math.round((now - START) / 60_000)} minutes of play`);
-      sheet.check(refused === 0, 'refused', 'moves', `${refused} allowed moves were refused`);
-      const played = zone.participation?.(state as never) ?? [];
-      sheet.check(played.some((p) => p.scored), 'refused', 'the match', 'nobody got a question right');
+        sheet.check(zone.terminal(state as never) === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps, ${Math.round((now - START) / 60_000)} minutes of play`);
+        sheet.check(refused === 0, 'refused', 'moves', `${refused} allowed moves were refused`);
+        const played = zone.participation?.(state as never) ?? [];
+        sheet.check(played.some((p) => p.scored), 'refused', 'the match', 'nobody got a question right');
+      });
     },
   };
 }
 
 export const kickOff: GamePlayer = {
   id: 'kick-off', name: 'Kick Off', covers: ['match', 'friendly', 'zone-match', 'ranked'],
-  units: async () => Array.from({ length: MATCHES }, (_, n) => kickOffMatch(n)),
+  units: async (ctx) => Array.from({ length: MATCHES }, (_, n) => kickOffMatch(n, () => ctx.rand(`kick-off ${n}`))),
 };

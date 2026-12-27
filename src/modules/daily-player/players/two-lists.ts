@@ -49,13 +49,19 @@ async function readLists(release: string): Promise<Lists> {
 export function twoLists(): GamePlayer {
   const lists = new Map<string, Promise<Lists>>();
   const listsOf = (release: string) => { let found = lists.get(release); if (!found) lists.set(release, found = readLists(release)); return found; };
-  const compare = async (sheet: Sheet, pair: SharedPlayerItem) => {
+  const compare = async (sheet: Sheet, pair: SharedPlayerItem): Promise<boolean> => {
     const { clubs, names, fame } = await listsOf(pair.release);
     const found = disagreements({ id: pair.id, a: pair.a.key, b: pair.b.key, accepted: pair.accepted }, clubs, fame);
-    if (!found) { sheet.note('pairs with a club Tic Tac Toe does not have'); return; }
+    if (!found) { sheet.note('pairs with a club Tic Tac Toe does not have'); return false; }
     sheet.ok();
     const title = `${pair.a.label.en} and ${pair.b.label.en}`;
     for (const d of found) sheet.check(false, 'lists_disagree', `${title}: ${names.get(d.pid)}`, d.how === 'only here' ? 'right in Played for Both, not on both club lists of Tic Tac Toe' : 'on both club lists of Tic Tac Toe, refused in Played for Both');
+    return true;
+  };
+  const compareAll = async (sheet: Sheet, pairs: readonly SharedPlayerItem[]) => {
+    let compared = 0;
+    for (const pair of pairs) if (await compare(sheet, pair)) compared += 1;
+    sheet.check(compared > 0, 'missing', 'the two lists', `none of ${pairs.length} pairs could be compared`);
   };
   return {
     id: 'two-lists', name: 'Played for Both against Tic Tac Toe', covers: [],
@@ -64,8 +70,8 @@ export function twoLists(): GamePlayer {
       const days = await sql<Array<{ day: string; pairs: SharedPlayerItem[] | { pairs: SharedPlayerItem[] } }>>`SELECT day::text AS day, pairs FROM shared_player_days WHERE day BETWEEN ${ctx.today} AND ${ctx.until} ORDER BY day`;
       const stock = await sql<Array<{ payload: SharedPlayerItem }>>`SELECT payload FROM room_pool WHERE game = 'shared_player' AND enabled ORDER BY md5(item_id || ${ctx.today}) LIMIT ${ctx.sample * 5}`;
       return [
-        ...days.map((d): Unit => ({ day: d.day, id: 'pairs', async play(sheet) { for (const pair of Array.isArray(d.pairs) ? d.pairs : d.pairs.pairs) await compare(sheet, pair); } })),
-        { day: null, id: 'friends and online', async play(sheet) { for (const { payload } of stock) await compare(sheet, payload); } },
+        ...days.map((d): Unit => ({ day: d.day, id: 'pairs', play: (sheet) => compareAll(sheet, Array.isArray(d.pairs) ? d.pairs : d.pairs.pairs) })),
+        { day: null, id: 'friends and online', play: (sheet) => compareAll(sheet, stock.map((s) => s.payload)) },
       ];
     },
   };

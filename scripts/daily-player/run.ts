@@ -42,6 +42,9 @@ if (arg('merge')) {
 }
 
 Object.assign(process.env, { DB_READ_ONLY: 'on', DB_POOL_MAX: process.env.DB_POOL_MAX ?? '2', DB_ACQUIRE_TIMEOUT_MS: '10000', DB_QUEUE_LIMIT: '500' });
+// A .env file next to the code may bring these back: nothing of a daily run goes to the live Redis or the live logs.
+const { config } = await import('../../src/core/config.js');
+Object.assign(config, { REDIS_URL: undefined, GRAFANA_LOKI_URL: undefined });
 delete process.env.REDIS_URL;
 // Until the last line below nothing here is a result: a run that is stopped half way says so.
 for (const name of ['says', 'lines.jsonl', 'faults.jsonl', 'known.jsonl', 'once.jsonl']) writeFileSync(join(out, name), '');

@@ -11,6 +11,7 @@ const { fillBoard } = await import('../../src/modules/daily-player/players/grid.
 const { dartsToZero } = await import('../../src/modules/daily-player/players/typed-daily.js');
 const { daysToPlay } = await import('../../src/modules/daily-player/players/daily-kit.js');
 const { disagreements, clubKey } = await import('../../src/modules/daily-player/players/two-lists.js');
+const { showQuestionFault } = await import('../../src/modules/daily-player/players/solo-and-live.js');
 const { playPageCards } = await import('../../src/modules/daily-player/players/play-page.js');
 
 type Fault = import('../../src/modules/daily-player/daily-player.sheet.js').Fault;
@@ -156,6 +157,25 @@ describe('one footballer in two games', () => {
   });
 });
 
+describe('a question of the Monday show that nobody types', () => {
+  const two = (text: string) => ({ en: text, ka: 'მთვარის თასი' });
+  const options = [{ id: 'a', text: two('Norland') }, { id: 'b', text: two('Vorda') }];
+  const items = [{ id: 'x', label: two('First moon cup') }, { id: 'y', label: two('Second moon cup') }];
+  it('is right as the show stores it', () => {
+    expect(showQuestionFault('mcq', { prompt: two('Who won?'), options }, { correct_id: 'b' })).toBeNull();
+    expect(showQuestionFault('true_false', { prompt: two('Norland won.') }, { correct_id: 'false' })).toBeNull();
+    expect(showQuestionFault('put_in_order', { prompt: two('Order them'), items }, { order: ['y', 'x'] })).toBeNull();
+    expect(showQuestionFault('higher_lower', { stat_label: two('Goals'), left_name: two('Oro'), right_name: two('Ivo') }, { left_value: 3, right_value: 0 })).toBeNull();
+  });
+  it('says what is wrong with it', () => {
+    expect(showQuestionFault('mcq', { prompt: two('Who won?'), options }, { correct_id: 'c' })).toMatch(/none of the options/);
+    expect(showQuestionFault('money_drop', { prompt: { en: 'Who won?' }, options }, { correct_id: 'a' })).toMatch(/Georgian/);
+    expect(showQuestionFault('true_false', { prompt: two('Norland won.') }, { correct_id: null })).toMatch(/neither/);
+    expect(showQuestionFault('put_in_order', { prompt: two('Order them'), items }, { order: ['x', 'x'] })).toMatch(/order/);
+    expect(showQuestionFault('moon_round', { prompt: two('Jump') }, {})).toMatch(/does not know/);
+  });
+});
+
 describe('the days a player will meet', () => {
   const window = { today: '2026-01-02', until: '2026-01-05' };
   it('sees a hole on every day of the window, the last one too', () => {
@@ -177,6 +197,29 @@ describe('a run', () => {
     expect([flaky.faults.length, flaky.once.length, refresh.mock.calls.length]).toEqual([0, 1, 1]);
     const real = await playAll([game(async (sheet) => { sheet.check(false, 'missing', 'the day', 'not there'); })], ctx);
     expect(real.faults).toHaveLength(1);
+  });
+
+  it('a try that falls over takes no fault away: a third one decides', async () => {
+    const tries = (...each: Array<'fault' | 'right' | 'crash'>) => { let n = 0; return playAll([game(async (sheet) => {
+      const what = each[n]!; n += 1;
+      if (what === 'crash') throw new Error('timeout');
+      sheet.check(what === 'right', 'refused', 'round 1', 'typed');
+    })], ctx); };
+    const real = await tries('crash', 'fault', 'fault');
+    expect([kinds(real.faults), kinds(real.once), real.lines[0]!.played]).toEqual([['refused'], ['broken'], 1]);
+    expect(kinds((await tries('fault', 'crash', 'fault')).faults)).toEqual(['refused']);
+    expect(kinds((await tries('crash', 'right', 'right')).faults)).toEqual([]);
+    const twice = await tries('fault', 'crash', 'crash');
+    expect([kinds(twice.faults), kinds(twice.once)]).toEqual([['broken'], ['refused']]);
+  });
+
+  it('counts the day that opens next, says what went wrong once, and knows the day although its first part does not', async () => {
+    const out = await playAll([game(async (sheet) => { sheet.check(false, 'missing', 'the day', 'not there'); })], ctx);
+    const on = (day: string) => ({ ...out.faults[0]!, day });
+    const says = report({ ...out, faults: [on('2026-01-02'), on('2026-01-03'), on('2026-01-04')], once: [on('2026-01-05')] }).says;
+    expect(says).toBe('3 faults in 1 game, 2 of them players can meet today or tomorrow: Moon ball 3. 1 went wrong in one try only.');
+    const none = { games: [], done: false, outcome: { today: '', until: '', lines: [], faults: [], known: [], once: [] } };
+    expect(together([none, { games: [], done: true, outcome: out }]).outcome.today).toBe('2026-01-02');
   });
 
   it('a game that falls over, or cannot even say what it has, is a fault and stops nothing', async () => {
@@ -206,7 +249,7 @@ describe('a run', () => {
     expect(text).toContain('| Moon ball | 2026-01-02 | 1 | 0 | 1 | 0 |');
     expect(text).toContain('| day | 70 | 51 | 0 | 147 of 1000 |');
     expect(text).toContain('matches that cannot start');
-    expect(says).toBe('1 fault in 1 game, 1 of them players can meet today: Moon ball 1.');
+    expect(says).toBe('1 fault in 1 game, 1 of them players can meet today or tomorrow: Moon ball 1.');
   });
 
   it('a part that was stopped is named with its games, and never counts as without faults', async () => {

@@ -3,7 +3,6 @@ Description=Quizball: the daily player, 06:45 Georgia time, before the new day o
 
 [Timer]
 OnCalendar=*-*-* 02:45:00 UTC
-Persistent=true
 
 [Install]
 WantedBy=timers.target

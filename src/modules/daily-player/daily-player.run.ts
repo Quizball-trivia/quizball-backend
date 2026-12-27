@@ -8,7 +8,7 @@ const fits = (k: Known, f: Fault): boolean =>
 export const isKnown = (known: readonly Known[], fault: Fault, today: string): boolean => known.some((k) => k.until >= today && k.reason.trim() !== '' && fits(k, fault));
 
 export interface Line { game: string; name: string; day: string | null; unit: string; played: number; right: number; faults: number; known: number; notes: Record<string, number>; stock?: StockLine; ms: number }
-export interface Outcome { today: string; until: string; lines: Line[]; faults: Fault[]; known: Fault[]; /** Faults of the first try the second one did not meet. */ once: Fault[] }
+export interface Outcome { today: string; until: string; lines: Line[]; faults: Fault[]; known: Fault[]; /** Met in one try only. */ once: Fault[] }
 
 export function contextFor(now: Date, options: { days?: number; sample?: number; seed?: string } = {}): PlayContext {
   const today = releaseDay(now);
@@ -27,6 +27,8 @@ async function playOnce(player: GamePlayer, unit: Unit): Promise<Sheet> {
   return sheet;
 }
 
+const fellOver = (sheet: Sheet): boolean => sheet.faults.some((f) => f.kind === 'broken' && f.piece === 'the game');
+
 /** Plays every unit of every game, one after another. What goes wrong is played again, on content read again: only what goes wrong twice is a fault. */
 export async function playAll(players: readonly GamePlayer[], ctx: PlayContext, options: { known?: readonly Known[]; onLine?: (line: Line, faults: readonly Fault[]) => void } = {}): Promise<Outcome> {
   const out: Outcome = { today: ctx.today, until: ctx.until, lines: [], faults: [], known: [], once: [] };
@@ -40,14 +42,18 @@ export async function playAll(players: readonly GamePlayer[], ctx: PlayContext, 
     let readAgain = false;
     for (const unit of units) {
       const started = Date.now();
-      const first = await playOnce(player, unit);
-      let faults = first.faults;
-      if (faults.length) {
+      const tries = [await playOnce(player, unit)];
+      if (tries[0]!.faults.length) {
         if (!readAgain) { player.refresh?.(); readAgain = true; }
-        const again = new Set((await playOnce(player, unit)).faults.map(faultKey));
-        out.once.push(...faults.filter((f) => !again.has(faultKey(f))));
-        faults = faults.filter((f) => again.has(faultKey(f)));
+        tries.push(await playOnce(player, unit));
+        // One of the two fell over and saw only half: a third says which of the other's faults are real.
+        if (fellOver(tries[0]!) !== fellOver(tries[1]!)) tries.push(await playOnce(player, unit));
       }
+      const met = new Map<string, Fault[]>();
+      for (const fault of tries.flatMap((t) => t.faults)) met.set(faultKey(fault), [...(met.get(faultKey(fault)) ?? []), fault]);
+      const faults = [...met.values()].filter((f) => f.length > 1).map((f) => f[0]!);
+      out.once.push(...[...met.values()].filter((f) => f.length === 1).map((f) => f[0]!));
+      const first = tries.find((t) => !fellOver(t)) ?? tries[0]!;
       const accepted = faults.filter((f) => isKnown(options.known ?? [], f, ctx.today));
       const real = faults.filter((f) => !accepted.includes(f));
       const line: Line = {

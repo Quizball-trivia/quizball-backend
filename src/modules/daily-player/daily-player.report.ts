@@ -1,3 +1,4 @@
+import { addDays } from '../daily/daily.calendar.js';
 import { FAULT_KINDS, type Fault, type FaultKind } from './daily-player.sheet.js';
 import type { Outcome } from './daily-player.run.js';
 
@@ -15,7 +16,9 @@ export function together(parts: readonly Part[]): { outcome: Outcome; missing: s
     const reached = p.games.findIndex((g) => g.id === p.outcome.lines.at(-1)?.game);
     return p.games.slice(Math.max(reached, 0)).map((g) => g.name);
   });
-  return { outcome: { today: parts[0]!.outcome.today, until: parts[0]!.outcome.until, lines: all('lines'), faults: all('faults'), known: all('known'), once: all('once') }, missing };
+  // A part stopped before its first game knows no day.
+  const { today, until } = (parts.find((p) => p.outcome.today) ?? parts[0]!).outcome;
+  return { outcome: { today, until, lines: all('lines'), faults: all('faults'), known: all('known'), once: all('once') }, missing };
 }
 
 /** What people read: one line per game and day, then every fault. `says`: the one line HQ shows. */
@@ -23,12 +26,15 @@ export function report(outcome: Outcome, now = new Date(), missing: readonly str
   const { lines, faults, known, once, today } = outcome;
   const games = [...new Set(lines.map((l) => l.game))];
   const played = lines.reduce((n, l) => n + l.played, 0);
-  const soon = faults.filter((f) => f.day === null || f.day <= today).length;
+  // The run is shortly before the next day opens: that one counts too.
+  const next = today && addDays(today, 1);
+  const soon = faults.filter((f) => f.day === null || f.day <= next).length;
   const worst = games.map((g) => ({ name: lines.find((l) => l.game === g)!.name, n: faults.filter((f) => f.game === g).length })).filter((g) => g.n).sort((a, b) => b.n - a.n);
   const unplayed = missing.length ? `Not finished: ${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''} not played to the end. ` : '';
   const says = unplayed + (faults.length === 0
     ? `Played ${count(games.length, 'game')} (${count(played, 'answer and text', 'answers and texts')}). Nothing${missing.length ? ' else' : ''} wrong.`
-    : `${count(faults.length, 'fault')} in ${count(worst.length, 'game')}, ${soon} of them players can meet today: ${worst.slice(0, 5).map((w) => `${w.name} ${w.n}`).join(', ')}.`);
+    : `${count(faults.length, 'fault')} in ${count(worst.length, 'game')}, ${soon} of them players can meet today or tomorrow: ${worst.slice(0, 5).map((w) => `${w.name} ${w.n}`).join(', ')}.`)
+    + (once.length ? ` ${once.length} went wrong in one try only.` : '');
   const byKind = Object.keys(FAULT_KINDS).map((k) => [k, faults.filter((f) => f.kind === k)] as [FaultKind, Fault[]]).filter(([, f]) => f.length);
   const stock = lines.filter((l) => l.stock);
   const text = [
@@ -38,7 +44,7 @@ export function report(outcome: Outcome, now = new Date(), missing: readonly str
     ...(stock.length ? ['## What the online games can deal', '', '| Game | In stock | Really dealt | Left out by its rules | Matches that could not start |', '|---|---:|---:|---:|---:|',
       ...stock.map((l) => `| ${l.unit} | ${l.stock!.items} | ${l.stock!.dealable}${l.stock!.untried ? ` (${l.stock!.untried} not tried)` : ''} | ${l.stock!.onPurpose} | ${l.stock!.failed} of ${l.stock!.tries} |`), ''] : []),
     ...byKind.flatMap(([kind, list]) => [`## ${FAULT_KINDS[kind]} (${list.length})`, '', ...list.map((f) => `- **${lines.find((l) => l.game === f.game)?.name ?? f.game}${f.day ? `, ${f.day}` : ''}**${f.unit === 'day' ? '' : ` (${f.unit})`}: ${f.piece}${f.locales ? ` [${f.locales.join(', ')}]` : ''}. ${f.detail}`), '']),
-    ...(known.length ? [`Known and accepted for now: ${known.length}.`] : []), ...(once.length ? [`Went wrong once and right the second time: ${once.length}.`] : []), '',
+    ...(known.length ? [`Known and accepted for now: ${known.length}.`] : []), ...(once.length ? [`Went wrong in one try only, not counted: ${once.length}.`] : []), '',
   ].join('\n');
   return { text, says };
 }

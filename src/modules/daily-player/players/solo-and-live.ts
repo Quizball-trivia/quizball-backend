@@ -9,6 +9,7 @@ import { buildTimings } from '../../guess-the-goal/guess-the-goal.timing.js';
 import type { GoalChoreographyRow } from '../../guess-the-goal/guess-the-goal.types.js';
 import { hostedGoalClip } from '../../guess-the-goal/guess-the-goal.video.js';
 import { TRIAL_GAMES } from '../../harness/harness.answer-trial.games.js';
+import { payloadFullyBilingual } from '../../weekend-league/wl-seeder.js';
 import { famousFootballers } from '../daily-player.names.js';
 import { pickSome, type GamePlayer, type Unit } from '../daily-player.sheet.js';
 import { checkTexts } from '../daily-player.texts.js';
@@ -102,16 +103,47 @@ export const guessTheGoal: GamePlayer = {
 
 // ── Monday show ──
 
+type ShowPart = Record<string, unknown>;
+const listOf = (value: unknown): Array<{ id?: unknown }> => (Array.isArray(value) ? value : []);
+/** A question of the show that is not typed: what is wrong with it as it is stored for the players, or null. */
+export function showQuestionFault(kind: string, payload: ShowPart, evaluation: ShowPart): string | null {
+  if (!payloadFullyBilingual(payload.prompt ?? payload.stat_label, payload)) return 'a text is missing in English or Georgian';
+  const right = evaluation.correct_id;
+  if (kind === 'mcq' || kind === 'money_drop') {
+    const ids = listOf(payload.options).map((o) => o.id);
+    if (ids.length < 2 || new Set(ids).size !== ids.length) return `${ids.length} options, or two with one id`;
+    return ids.includes(right) ? null : 'none of the options is the right one';
+  }
+  if (kind === 'true_false') return right === 'true' || right === 'false' ? null : 'neither true nor false is right';
+  if (kind === 'put_in_order') {
+    const order = Array.isArray(evaluation.order) ? evaluation.order : [];
+    const ids = listOf(payload.items).map((i) => i.id);
+    return ids.length > 1 && new Set(order).size === ids.length && order.length === ids.length && ids.every((id) => order.includes(id)) ? null : 'the right order is not an order of its items';
+  }
+  if (kind === 'higher_lower') return [evaluation.left_value, evaluation.right_value].every((v) => v !== null && v !== '' && Number.isFinite(Number(v))) ? null : 'a side has no number';
+  return `the daily player does not know a question of the kind "${kind}"`;
+}
+
 export const mondayShow: GamePlayer = {
   id: 'monday-show', name: 'Monday show', covers: ['orshabatoba', 'weekend-league', 'monday-show'],
   async units(ctx) {
-    const shows = await sql<Array<{ day: string; typed: number; questions: number }>>`
-      SELECT (t.qualifier_starts_at AT TIME ZONE 'Asia/Tbilisi')::date::text AS day, count(q.question_id)::int AS questions, count(q.question_id) FILTER (WHERE q.kind IN ('career_path', 'who_am_i', 'sky_shot'))::int AS typed
+    const shows = await sql<Array<{ id: string; day: string; typed: number; questions: number }>>`
+      SELECT t.id, (t.qualifier_starts_at AT TIME ZONE 'Asia/Tbilisi')::date::text AS day, count(q.question_id)::int AS questions, count(q.question_id) FILTER (WHERE q.kind IN ('career_path', 'who_am_i', 'sky_shot'))::int AS typed
         FROM wl_tournaments t LEFT JOIN wl_questions q ON q.tournament_id = t.id
        WHERE NOT t.is_test AND t.status NOT IN ('cancelled', 'voided', 'completed') AND t.qualifier_starts_at BETWEEN now() - interval '6 hours' AND now() + interval '3 days' GROUP BY t.id ORDER BY 1`;
     const game = TRIAL_GAMES.find((g) => g.id === 'monday-show')!;
     const coming = (await game.list({ from: ctx.today, limit: 300 })).filter((t) => shows.some((s) => s.day === t.day));
-    const units: Unit[] = shows.map((s) => ({ day: s.day, id: 'show', play: async (sheet) => { sheet.check(s.questions > 0, 'missing', 'the show', 'it starts within three days and has no questions'); } }));
+    const units: Unit[] = shows.map((s) => ({ day: s.day, id: 'show', play: async (sheet) => {
+      if (!sheet.check(s.questions > 0, 'missing', 'the show', 'it starts within three days and has no questions')) return;
+      const typed = coming.filter((c) => c.day === s.day).length;
+      sheet.check(typed === s.typed, 'missing', 'the typed questions', `${s.typed} stored, ${typed} found to play`);
+      const others = await sql<Array<{ id: string; kind: string; payload: ShowPart; evaluation: ShowPart }>>`
+        SELECT question_id AS id, kind, payload, evaluation FROM wl_questions WHERE tournament_id = ${s.id} AND kind NOT IN ('career_path', 'who_am_i', 'sky_shot')`;
+      for (const q of others) {
+        const wrong = showQuestionFault(q.kind, q.payload, q.evaluation);
+        sheet.check(wrong === null, 'bad_numbers', `${q.kind} ${q.id.slice(0, 8)}`, wrong ?? '');
+      }
+    } }));
     for (const item of coming) units.push({ day: item.day, id: `question ${item.id.slice(0, 8)}`, async play(sheet) {
       const { judge, answers } = await questionOf('monday-show', item.id);
       const rand = ctx.rand(item.id);

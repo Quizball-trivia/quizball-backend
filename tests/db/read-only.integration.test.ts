@@ -32,6 +32,15 @@ describe.skipIf(!url)('a database that cannot be written to', () => {
     await expect(db.begin('read write', (tx) => tx`DELETE FROM read_only_probe`)).rejects.toThrow(no);
     expect(() => db.unsafe('COMMIT; DELETE FROM read_only_probe')).toThrow(/ends its transaction/);
     expect(() => db.unsafe('SELECT 1; SET default_transaction_read_only = off')).toThrow(/ends its transaction/);
+    expect(() => db.unsafe('/* a word */ COMMIT; DELETE FROM read_only_probe')).toThrow(/ends its transaction/);
+    expect(() => db.unsafe("SELECT '--'; COMMIT; DELETE FROM read_only_probe")).toThrow(/ends its transaction/);
+    await expect(db`COMMIT`).rejects.toThrow(/ends its transaction/);
+    await expect(db.begin((tx) => tx.unsafe('COMMIT; DELETE FROM read_only_probe'))).rejects.toThrow(/ends its transaction/);
+    await expect(db.begin((tx) => tx.savepoint((inner) => inner.unsafe('COMMIT; DELETE FROM read_only_probe')))).rejects.toThrow(/ends its transaction/);
+    expect(() => db`SELECT pg_advisory_lock(1)`).toThrow(/reaches past/);
+    expect(() => db`SELECT pg_notify('moon', 'ball')`).toThrow(/reaches past/);
+    await expect(db.begin((tx) => tx`SELECT set_config('statement_timeout', '9', false)`)).rejects.toThrow(/reaches past/);
+    expect((await db.begin((tx) => tx`SELECT set_config('statement_timeout', ${'9s'}, true) AS now, pg_try_advisory_xact_lock(1) AS held`))[0]).toEqual({ now: '9s', held: true });
     expect(() => db.reserve()).toThrow(/not available/);
     expect((await pool`SELECT sum(n)::int AS n FROM read_only_probe`)[0]!.n).toBe(3);
   });

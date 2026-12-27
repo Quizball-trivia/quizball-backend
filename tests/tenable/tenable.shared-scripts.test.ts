@@ -18,6 +18,12 @@ const georgian: Record<string, string> = { gio: 'ჯო რელინი', pav
 const latin = buildDirectory('player', 'rel', MEN.map((m) => row(m[0], m[2], m[1], georgian[m[0]] ? [georgian[m[0]]] : [])));
 const side = (at: 3 | 4 | 5, script: 'cyrillic' | 'greek' | 'arabic') => buildDirectory('player', 'rel', MEN.map((m) => row(m[0], m[at], m[1])), script);
 const dir = withArabic(withGreek(withRussian(latin, side(3, 'cyrillic')), side(4, 'greek')), side(5, 'arabic'));
+type Man = [eid: string, fame: number, latin: string, russian: string, greek: string, arabic: string, byFirstName?: true];
+const scripts = (men: Man[]) => {
+  const build = (at: 2 | 3 | 4 | 5, script: 'latin' | 'cyrillic' | 'greek' | 'arabic') => buildDirectory('player', 'rel',
+    men.map((m) => ({ ...row(m[0], m[at], m[1]), known: m[at].split(' ')[m[6] ? 0 : m[at].split(' ').length - 1] })), script);
+  return withArabic(withGreek(withRussian(build(2, 'latin'), build(3, 'cyrillic')), build(4, 'greek')), build(5, 'arabic'));
+};
 const whole = (eid: string, at: number) => String(MEN.find((m) => m[0] === eid)![at]);
 const short = (eid: string, at: number) => whole(eid, at).split(' ')[1];
 const say = (list: string[], text: string, found: number[] = [], paid?: string[]) => judge(dir, list, new Set(found), text, null, paid && new Set(paid));
@@ -54,6 +60,37 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
       const others = MEN.map((m) => m[0]).filter((other) => other !== eid);
       expect(say(others, whole(eid, at))).toEqual({ kind: 'wrong', eid });
     }
+  });
+
+  it('a first or known name two men share is not a shared surname', () => {
+    // Listed: a star. Off the list: a hardly known man one letter away. Both go by their first name.
+    const both = scripts([['sva', 90, 'Bruvo Silmar', 'Бруво Силмар', 'Μπρούβο Σίλμαρ', 'بروفو سيلمار', true], ['sve', 1, 'Bruvo Silmer', 'Бруво Силмер', 'Μπρούβο Σίλμερ', 'بروفو سيلمير', true]]);
+    const typed = { 3: 'Силмер', 4: 'Σίλμερ', 5: 'سيلمير' }[at];
+    expect(judge(both, ['sva'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
+    // One spelling for two surnames, the far better known man off the list.
+    const alike = scripts([['big', 90, 'Bruvo Dorveck', 'Бруво Дорвек', 'Μπρούβο Ντόρβεκ', 'بروفو دورفيك', true], ['own', 10, 'Bruvo Dorvek', 'Бруво Дорвек', 'Μπρούβο Ντόρβεκ', 'بروفو دورفيك', true]]);
+    expect(judge(alike, ['own'], new Set(), { 3: 'Дорвек', 4: 'Ντόρβεκ', 5: 'دورفيك' }[at])).toEqual({ kind: 'ambiguous' });
+    // By the known name itself the listed one is meant, as in Latin.
+    expect(judge(alike, ['own'], new Set(), 'Bruvo')).toEqual({ kind: 'right', slot: 0, eid: 'own' });
+    expect(judge(alike, ['own'], new Set(), { 3: 'Бруво', 4: 'Μπρούβο', 5: 'بروفو' }[at])).toEqual({ kind: 'right', slot: 0, eid: 'own' });
+  });
+
+  it('men of one word are read by it', () => {
+    const one = scripts([['zam', 90, 'Zambru', 'Замбру', 'Ζαμπρού', 'زامبرو'], ['zab', 5, 'Ari Zambru', 'Ари Замбрю', 'Άρι Ζαμπρό', 'آري زامبري']]);
+    expect(judge(one, ['zam'], new Set(), { 3: 'Замбрю', 4: 'Ζαμπρό', 5: 'زامبري' }[at])).toEqual({ kind: 'right', slot: 0, eid: 'zam' });
+  });
+
+  it('a whole name two men share is the one on the list, also typed surname first', () => {
+    const twins = scripts([['old', 90, 'Alo Vestrin', 'Ало Вестрин', 'Άλο Βέστριν', 'ألو فسترين'], ['new', 10, 'Alo Vestrin', 'Ало Вестрин', 'Άλο Βέστριν', 'ألو فسترين']]);
+    const name = { 3: 'Ало Вестрин', 4: 'Άλο Βέστριν', 5: 'ألو فسترين' }[at];
+    for (const typed of [name, name.split(' ').reverse().join(' '), name.replace(' ', '')]) expect(judge(twins, ['new'], new Set(), typed), typed).toEqual({ kind: 'right', slot: 0, eid: 'new' });
+  });
+
+  it('a first name on the list does not hold back the only man with that surname', () => {
+    const first = scripts([['gio', 42, 'Gio Rellyn', 'Джо Реллин', 'Τζο Ρέλιν', 'جيو ريلين'], ['pav', 30, 'Pavo Rellin', 'Паво Реллин', 'Πάβο Ρέλιν', 'بافو ريلين'], ['cos', 40, 'Rellin Costan', 'Реллин Костан', 'Ρέλιν Κόσταν', 'ريلين كوستان']]);
+    const typed = { 3: 'Реллин', 4: 'Ρέλιν', 5: 'ريلين' }[at];
+    expect(judge(first, ['cos', 'gio'], new Set(), typed)).toEqual({ kind: 'right', slot: 1, eid: 'gio' });
+    expect(judge(first, ['gio', 'pav', 'cos'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
   });
 
   it('gives nothing for free once the man is found or the wrong is paid for', () => {

@@ -688,6 +688,8 @@ export function directoryOf(directory: Directory, text: string): [Directory, (ra
   return [directory, normalizeLatin];
 }
 
+const lastWord = (name: string): string => name.slice(name.lastIndexOf(' ') + 1);
+
 /**
  * A name typed in Russian, Greek or Arabic letters that the release would refuse or leave open, read against the list as
  * the Latin name is. Transliterations write several Latin surnames alike, so a holder off the list never blocks the one
@@ -703,21 +705,33 @@ function readInScript(directory: Directory, slots: readonly string[], own: (eid:
   if (holders.length === 0) return null;
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   const forms = (eid: string) => { const e = script.entity(eid); return e ? [e.name, e.known, ...e.aliases].map(normalize).filter(Boolean) : []; };
-  const kin = (a: string, b: string) => { const names = latinSurnames(directory, b); return [...latinSurnames(directory, a)].some((surname) => names.has(surname)); };
+  // The Latin words the typed text stands for in a man's names: a shared first or known name he was not called by is no kinship.
+  const standsFor = (eid: string, is: (form: string) => boolean): string[] => {
+    const [e, latin] = [script.entity(eid), directory.entity(eid)];
+    if (!e || !latin) return [];
+    const matches = (name: string) => { const form = normalize(name); return is(form) || is(lastWord(form)); };
+    const known = matches(e.known) ? [latin.known] : [];
+    // (Typed surname first or without spaces it matches neither: the surname of the full name then.)
+    const full = matches(e.name) || e.aliases.some(matches) || known.length === 0 ? [latin.name] : [];
+    return [...full, ...known].map(surnameOfLatin).filter(Boolean);
+  };
+  const exact = (form: string) => form === key;
+  const near = (form: string) => form.length >= TYPO_MIN_WORD && withinOneEdit(key, form);
+  const kin = (holder: string, man: string, as: (form: string) => boolean) => { const his = standsFor(man, as); return standsFor(holder, exact).some((word) => his.includes(word)); };
   const there = [...new Set(holders.map(own))].filter((eid) => slots.includes(eid));
   if (there.length > 0) {
     if (!there.some(isOpen)) return null;
-    if (there.length > 1 || slots.some((eid) => eid !== there[0] && forms(eid).some((name) => ` ${name} `.includes(` ${key} `)))) return 'ask';
+    if (there.length > 1 || slots.some((eid) => eid !== there[0] && forms(eid).some((name) => ` ${name}`.endsWith(` ${key}`)))) return 'ask';
     const his = holders.filter((eid) => own(eid) === there[0]);
     const best = Math.max(...his.map(fame));
-    const another = holders.some((eid) => !his.includes(eid) && fame(eid) >= DOMINANT_MIN_FAME && best <= fame(eid) * DOMINANT_RATIO && !his.some((mine) => kin(mine, eid)));
+    const another = holders.some((eid) => !his.includes(eid) && fame(eid) >= DOMINANT_MIN_FAME && best <= fame(eid) * DOMINANT_RATIO && !his.some((mine) => kin(eid, mine, exact)));
     return another ? 'ask' : there[0];
   }
   if (key.includes(' ') || key.length < TYPO_MIN_WORD) return null;
   const stars = slots.filter((eid) => fame(eid) >= DOMINANT_MIN_FAME && holders.every((holder) => fame(holder) <= fame(eid) * DOMINANT_RATIO && fame(holder) < MISSPELT_MIN_FAME)
-    && forms(eid).flatMap((name) => [name, name.slice(name.lastIndexOf(' ') + 1)]).some((form) => form.length >= TYPO_MIN_WORD && withinOneEdit(key, form)));
+    && forms(eid).some((name) => near(name) || near(lastWord(name))));
   if (!stars.some(isOpen)) return null;
-  return stars.length === 1 && holders.every((holder) => kin(holder, stars[0])) ? stars[0] : 'ask';
+  return stars.length === 1 && holders.every((holder) => kin(holder, stars[0], near)) ? stars[0] : 'ask';
 }
 
 /** Every ending of a name's words as written, with and without a last "Junior": "de Valen", "Valen". */
@@ -983,11 +997,10 @@ function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], fou
   // namesake already found keeps the costly reading, so no rescue ever turns into a free verdict.
   if (!byPick && isOpen(eid)) eid = own(ownNameFirst(directory, text, identity.eid, isOpen));
   if (!byPick && !slots.includes(eid) && !paid?.has(eid)) {
-    const there = boardNamesake(directory, text, eid, (e) => slots.includes(own(e))) ?? misspeltStar(directory, text, slots);
-    if (there && !found.has(slots.indexOf(own(there)))) return verdictOn(slots, found, own(there));
     const read = readInScript(directory, slots, own, isOpen, text);
     if (read === 'ask') return { kind: 'ambiguous' };
-    if (read) eid = read;
+    const there = read ?? boardNamesake(directory, text, eid, (e) => slots.includes(own(e))) ?? misspeltStar(directory, text, slots);
+    if (there && !found.has(slots.indexOf(own(there)))) eid = own(there);
   }
   return verdictOn(slots, found, eid);
 }

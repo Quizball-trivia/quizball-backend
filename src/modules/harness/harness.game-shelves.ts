@@ -8,7 +8,7 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
-import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { daysWithWeak, judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { GOAL_MAKER } from './harness.goal-boards.rules.js';
@@ -501,7 +501,10 @@ const days: ShelfDef = {
     const rows = await sql.unsafe<Array<{ day: string; number: number; added: Date | null }>>(
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
     const fresh = Date.now() - 14 * 86_400_000;
-    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: r.day === today ? 'Today' : r.day < today ? 'Played' : '' }));
+    // The calendar matters more than this note.
+    const weak = await daysWithWeak(game, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return new Set<string>(); });
+    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak.has(day) ? ['One weak puzzle'] : [])].join(' · '));
+    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));

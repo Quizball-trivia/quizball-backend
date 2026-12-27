@@ -16,7 +16,7 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
-import { playersList } from './harness.lists.js';
+import { noteLists, playersList } from './harness.lists.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
@@ -302,6 +302,7 @@ export const drawnDays = {
 
   /** The loop's round: every drawn game. One game failing does not stop the other. */
   async runDue(): Promise<void> {
+    await noteLists().catch((err: unknown) => logger.warn({ err }, 'The lists of footballers could not be looked at'));
     for (const game of Object.keys(DRAWN_GAMES) as DrawnGame[]) {
       try {
         const added = await build(game, SCHEDULE);

@@ -1,5 +1,5 @@
 import type { sql } from '../../db/index.js';
-import { playersList } from './harness.lists.js';
+import { listInUse, playersList } from './harness.lists.js';
 import type { Leans, Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
@@ -159,8 +159,8 @@ export async function answerSet(tx: Db): Promise<string> {
 
 /** The newest finished footballer release: how famous everyone is today. */
 export async function newestRelease(tx: Db): Promise<string> {
-  const id = await playersList(tx, null);
-  if (!id) throw new Error('No footballer release is here, so nobody knows who is famous');
+  const id = await playersList(tx, await listInUse(tx));
+  if (!id) throw new Error('No footballer release with all its names is here, so nobody knows who is famous');
   return id;
 }
 

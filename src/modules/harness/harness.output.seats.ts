@@ -86,9 +86,10 @@ export function seatsDown(agents: readonly SeatAgent[], rows: readonly SeatRow[]
 /** A limit of a few hours is an ordinary day: it is said when it lasts longer than this, or will. */
 const LONG_MS = 6 * HOUR;
 export const seatIsAlarm = (v: SeatView, now: Date): boolean => {
-  if (v.state === 'ok') return false;
-  // A login that no longer works and has no good run to count from: nobody knows since when, so it is said now.
-  if (!v.since) return v.state === 'refused';
+  // An empty account fills again by itself: without work that waits for it there is nothing to do. A refused one needs a login.
+  if (v.state === 'ok' || (v.state === 'empty' && v.waiting === 0)) return false;
+  // With no good run to count from nobody knows since when, so it is said now.
+  if (!v.since) return true;
   const until = v.backAt ? Date.parse(v.backAt) : now.getTime();
   return v.state === 'refused' ? now.getTime() - Date.parse(v.since) > HOUR : Math.max(until, now.getTime()) - Date.parse(v.since) > LONG_MS;
 };

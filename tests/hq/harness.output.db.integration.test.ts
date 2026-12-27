@@ -4,7 +4,8 @@ import '../setup.js';
 
 /** Opt-in, real PostgreSQL with all migrations applied: AGENT_WORK_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_hqagents */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+// The time limit itself is the database module's: here every read runs in the transaction that is thrown away.
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (fn: (tx: unknown) => Promise<unknown>) => fn(db.sql) }));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const root = url ? postgres(url, { max: 1 }) : null!;
@@ -38,8 +39,9 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
 
   it('reads every line without an error and names each once', async () => {
     const { board } = await one('pistas');
+    expect(Date.parse(board.countedAt)).toBeGreaterThan(Date.now() - 60_000);
     expect(new Set(board.outputs.map((o) => o.key)).size).toBe(board.outputs.length);
-    expect(board.outputs.map((o) => o.key)).toEqual(expect.arrayContaining(['pistas', 'kick-off', 'daily-challenges', 'guess-the-goal', 'sky-shot-questions', 'football-grid', 'duels']));
+    expect(board.outputs.map((o) => o.key)).toEqual(expect.arrayContaining(['pistas', 'kick-off', 'daily-challenges', 'guess-the-goal', 'sky-shot-questions', 'football-grid', 'duels', 'auction', 'closest-wins', 'monday-show']));
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
   });
 
@@ -47,6 +49,7 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     await set('days.pistas.ahead', 30);
     await set('days.pistas.store', true);
     await db.sql`UPDATE pistas_days SET created_at = ${new Date('2099-03-01T00:00:00Z')}`;
+    await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds, created_at) VALUES ('2099-03-10', 9001, 1, '[]', ${new Date('2099-03-01T00:00:00Z')})`;
     await db.sql`INSERT INTO harness.day_rounds (game, status, difficulty, subject, subject_key, updated_at) VALUES ('pistas', 'dropped', 'easy', 'Ollo Brindle', 'outputtest1', ${new Date('2099-03-05T00:00:00Z')})`;
     const { line, board } = await one('pistas');
     expect(line).toMatchObject({ state: 'stopped', want: 30, have: 0, why: '1 was made and turned down, none passed' });
@@ -56,15 +59,32 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect((await one('pistas')).line.why).toBe('1 job ended well, but nothing came out');
   });
 
+  it('counts the Tic Tac Toe answers that wait, since the night they began to', async () => {
+    await db.sql`DELETE FROM football_grid_answer_nights`;
+    for (const [night, status, added, waiting] of [['2099-03-01', 'updated', 5, 0], ['2099-03-02', 'nothing_new', 0, 7], ['2099-03-09', 'nothing_new', 0, 9]] as const) {
+      await db.sql`INSERT INTO football_grid_answer_nights (night, ran_at, status, facts_added, waiting) VALUES (${night}, ${new Date(`${night}T04:00:00Z`)}, ${status}, ${added}, ${waiting})`;
+    }
+    expect((await one('football-grid')).line).toMatchObject({ state: 'stopped', waiting: 9, waitingSince: '2099-03-02T04:00:00.000Z', since: '2099-03-02T04:00:00.000Z' });
+  });
+
+  it('a missing today is red although a later day came in a moment ago', async () => {
+    await db.sql`DELETE FROM name_chain_days WHERE day >= '2099-01-01'`;
+    await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2099-03-12', 9001, 1, '{"release":"moon","seed":1}')`;
+    const { board } = await one('name-chain');
+    const mine = () => board.alarms.filter((a) => a.key.endsWith(':name-chain')).map((a) => [a.key, a.level]);
+    expect(mine()).toEqual([['today:name-chain', 'red'], ['hole:name-chain', 'red']]);
+  });
+
   it('an empty account is named with the jobs that wait for it', async () => {
     await db.sql`UPDATE harness.accounts SET state = 'ok', blocked_until = NULL, windows = '{}'`;
     const [agent] = await db.sql<Array<{ slug: string; account: string }>>`SELECT slug, primary_account AS account FROM harness.agents WHERE provider = 'codex' LIMIT 1`;
     await db.sql`UPDATE harness.agents SET status = 'active', alt_provider = NULL, alt_model = NULL, fallback_accounts = '{}' WHERE slug = ${agent!.slug}`;
     await db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, provider = 'codex', state = 'limit', last_error = 'or try again at Mar 12th, 2099 10:02 PM.' WHERE id = ${agent!.account}`;
-    await db.sql`INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker, status, started_at) VALUES (${agent!.slug}, ${agent!.account}, 'codex', 'gpt-x', 'v1', 'test', 'failed', ${new Date('2099-03-09T12:00:00Z')})`;
+    await db.sql`INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker, status, error, started_at) VALUES (${agent!.slug}, ${agent!.account}, 'codex', 'gpt-x', 'v1', 'test', 'failed', 'You’ve hit your usage limit', ${new Date('2099-03-09T12:00:00Z')}),
+      (${agent!.slug}, ${agent!.account}, 'codex', 'gpt-x', 'v1', 'test', 'failed', 'the page did not open', ${new Date('2099-03-08T12:00:00Z')})`;
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at) VALUES ('refusal_read', ${agent!.slug}, 'queued', '{"items":[]}', ${new Date('2099-03-09T10:00:00Z')})`;
     const { board } = await one('pistas');
     expect(board.seats.find((s) => s.id === agent!.account)).toMatchObject({ state: 'empty', since: '2099-03-09T12:00:00.000Z', backAt: '2099-03-12T22:02:00.000Z', waiting: 1 });
-    expect(board.alarms.find((a) => a.key === `seat:${agent!.account}`)?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
+    expect(board.alarms.find((a) => a.key.startsWith('seat:') && a.text.includes('Back 13 Mar 02:02'))?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
   });
 });

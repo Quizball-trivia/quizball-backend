@@ -7,7 +7,6 @@ import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type Te
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
-import { entityList } from './harness.lists.js';
 import { PLACES, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
 import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
@@ -141,15 +140,13 @@ export function topDay(day: string, release: string, o: Pick<TopList, 'key' | 'l
 
 const listRow = z.object({ key: z.string(), family: z.string(), about: z.array(z.string()), list: topListSchema });
 
-/** The release each kind of list is judged by from now on: the newest finished one. */
+/** The release each kind of list is judged by: the one the newest stored list of its kind uses, so a server never holds two for this. */
 export async function releasesInUse(tx: Db): Promise<Map<EntityKind, string>> {
   const rows = await tx<Array<{ kind: EntityKind; release: string }>>`
     SELECT DISTINCT ON (list->>'kind') list->>'kind' AS kind, list->>'release' AS release FROM (
       SELECT list, updated_at AS at FROM tenable_days UNION ALL SELECT payload, updated_at FROM room_pool WHERE game = 'tenable' AND enabled) l
      ORDER BY list->>'kind', list->>'release' DESC, at DESC`;
-  const out = new Map(rows.map((r) => [r.kind, r.release]));
-  for (const [kind, current] of out) out.set(kind, (await entityList(tx, kind, current))?.id ?? current);
-  return out;
+  return new Map(rows.map((r) => [r.kind, r.release]));
 }
 
 /** Whether all ten can be typed or picked in every alphabet the game reads. */

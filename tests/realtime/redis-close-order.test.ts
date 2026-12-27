@@ -80,6 +80,17 @@ describe('closing Redis', () => {
     expect([...fake.closed].sort()).toEqual(['command', 'publisher dropped', 'subscriber dropped']);
   });
 
+  it('does not close twice what the watchdog closed meanwhile', async () => {
+    const { pubClient } = await initRedisClients();
+    vi.mocked(logger.error).mockClear();
+    let dropped: Promise<unknown> | undefined;
+    fake.state.onSubscriberQuit = () => { dropped = pubClient.disconnect(); };
+    await closeRedisClients();
+    await dropped;
+    expect([...fake.closed].sort()).toEqual(['command', 'publisher dropped', 'subscriber']);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it('a publish the adapter does not look at never becomes an unhandled rejection', async () => {
     const { pubClient } = await initRedisClients();
     await closeRedisClients();

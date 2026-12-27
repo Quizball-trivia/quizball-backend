@@ -35,7 +35,7 @@ DECLARE n integer;
 BEGIN
   UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'a person decides on this goal' FROM harness.goal_boards b
    WHERE j.id = b.job_id AND j.status = 'queued' AND NOT b.said ? 'hand' AND (b.state IN ('read', 'look') OR (b.state IN ('draw', 'check') AND b.said ? 'gate_work')) AND harness.goal_for_person(b);
-  UPDATE harness.goal_boards b SET said = (b.said - 'gate_work') || '{"hand": "clip"}'::jsonb || CASE WHEN g.gate AND b.state IN ('draw', 'check') THEN jsonb_build_object('held', b.state) ELSE '{}'::jsonb END,
+  UPDATE harness.goal_boards b SET said = (b.said - CASE WHEN b.said ? 'gate_work' THEN '{gate_work,stood}' ELSE '{}' END::text[]) || '{"hand": "clip"}'::jsonb || CASE WHEN g.gate AND b.state IN ('draw', 'check') THEN jsonb_build_object('held', b.state) ELSE '{}'::jsonb END,
          state = CASE WHEN g.gate THEN 'waiting' ELSE b.state END, job_id = CASE WHEN g.gate THEN NULL ELSE b.job_id END, answer = CASE WHEN g.gate THEN NULL ELSE b.answer END, updated_at = now()
     FROM (SELECT o.id, o.state IN ('read', 'look') OR (o.state IN ('draw', 'check') AND o.said ? 'gate_work') AS gate FROM harness.goal_boards o) g
    WHERE g.id = b.id AND b.state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT b.said ? 'hand' AND harness.goal_for_person(b)

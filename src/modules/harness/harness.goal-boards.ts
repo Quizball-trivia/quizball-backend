@@ -237,10 +237,11 @@ export const goalBoards = {
       if (left <= 0) return n!.today >= perDay ? 0 : null;
       const goals = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE ${undrawn(tx)} ORDER BY (g.status = 'draft') DESC, array_position(ARRAY['whole', 'unseen', 'late'], coalesce(${clipShows(tx)}, 'unseen')), (${auto} AND EXISTS (SELECT 1 FROM harness.goal_facts f WHERE f.goal_id = g.id)) DESC, (g.source = 'seed') DESC, g.featured_rank NULLS LAST, g.created_at, g.id`;
       const mine = goals.filter(ready).slice(0, left);
-      // Whoever sent it back or took it out saw something the gate did not, whatever clip it has now. What its clip shows is another matter: `give` looks at that each time.
+      // Whoever sent it back or took it out saw something the gate did not, whatever clip it has now. What its clip shows is another matter: harness.goal_boards_to_person, here and in every round.
       for (const g of mine) await tx`
         INSERT INTO harness.goal_boards (goal_id, clip, said) SELECT ${g.id}, ${g.mirrored_url}, '{"seen": []}'::jsonb
                || CASE WHEN EXISTS (SELECT 1 FROM harness.goal_boards o WHERE o.goal_id = ${g.id} AND ((o.said ? 'hand' AND o.said ->> 'hand' <> ${BY_CLIP}) OR o.said ? 'person' OR o.state = 'undone')) THEN '{"hand": true}'::jsonb ELSE '{}'::jsonb END`;
+      await tx`SELECT harness.goal_boards_to_person()`;
       if (mine.length) await event(tx, `Guess the Goal: ${mine.length} goals are drawn from their clips today`);
       return mine.length;
     });

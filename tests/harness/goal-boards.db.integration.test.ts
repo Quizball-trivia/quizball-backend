@@ -128,6 +128,8 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const drawn: string[] = [];
     for (let i = 1; i <= 5; i += 1) { await goalBoards.takeDay(i, late()); drawn.push(...(await s()<J[]>`SELECT goal_id FROM harness.goal_boards WHERE goal_id <> ALL(${drawn})`).map((r) => r.goal_id)); }
     expect(drawn).toEqual([whole, unseen, late1]);
+    // Marked in the same moment, so that nothing said of the clip later takes it off.
+    expect([(await line(whole)).said.hand, (await line(late1)).said.hand]).toEqual([undefined, 'clip']);
     expect((await goalBoards.view()).stock).toMatchObject({ next: 0, noClip: 2 });
     // With another clip nobody has looked at, it is one like any other.
     await s()`UPDATE goal_choreographies SET mirrored_url = ${own('6')} WHERE id = ${none}`;
@@ -168,12 +170,12 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     await expect(s().begin((tx) => tx.unsafe(file(back)))).rejects.toThrow('Take those back first');
     await s()`UPDATE goal_choreographies SET mirrored_url = ${own('2')} WHERE id = ${id}`;
     // What waits because of its clip or its beginning is a person's for the gate before, too.
-    const [clip, begins, clean] = [await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') }), await add({ mirrored_url: own('5') })];
+    const [clip, begins, clean, silent, drawing] = [await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') }), await add({ mirrored_url: own('5') }), await add({ mirrored_url: own('6') }), await add({ mirrored_url: own('7') })];
     await looked(clip, own('3'), 'late');
-    for (const [goal, at, board] of [[clip, own('3'), MEASURED], [begins, own('4'), { ...MEASURED, begins: 'late', missing: 'a pass' }], [clean, own('5'), MEASURED]] as const) await s()`INSERT INTO harness.goal_boards (goal_id, clip, state, board) VALUES (${goal}, ${at}, 'waiting', ${s().json(board as never)})`;
+    for (const [goal, at, board] of [[clip, own('3'), MEASURED], [begins, own('4'), { ...MEASURED, begins: 'late', missing: 'a pass' }], [clean, own('5'), MEASURED], [silent, own('6'), { steps: [] }], [drawing, own('7'), MEASURED]] as const) await s()`INSERT INTO harness.goal_boards (goal_id, clip, state, board) VALUES (${goal}, ${at}, ${goal === drawing ? 'draw' : 'waiting'}, ${s().json(board as never)})`;
     await s().begin(async (tx) => {
       await tx.unsafe(file(back));
-      for (const [goal, hand] of [[clip, 'clip'], [begins, 'clip'], [clean, undefined]] as const) expect((await tx<J[]>`SELECT said FROM harness.goal_boards WHERE goal_id = ${goal}`)[0]!.said.hand).toBe(hand);
+      for (const [goal, hand] of [[clip, 'clip'], [begins, 'clip'], [clean, undefined], [silent, 'clip'], [drawing, 'clip']] as const) expect((await tx<J[]>`SELECT said FROM harness.goal_boards WHERE goal_id = ${goal}`)[0]!.said.hand).toBe(hand);
       expect(await there(tx)).toEqual({ t: false, p: false });
       expect((await tx<J[]>`SELECT harness.goal_gate_version() AS v`)[0]!.v).toBe(2);
       await tx.unsafe(file('migrations/20261229130000_harness_goal_clip_looks'));
@@ -745,6 +747,7 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       const row = await line(repair);
       expect(row).toMatchObject({ state: 'waiting', said: { hand: 'clip', held: 'draw' } });
       expect(row.said).not.toHaveProperty('gate_work');
+      expect(row.said).not.toHaveProperty('stood');
       expect((await cardOf(row.id))?.notes.join()).toContain('Its repair stopped because a person decides on this goal');
       await set('goals.auto', true);
       expect(await through(measured, late())).toEqual([]);

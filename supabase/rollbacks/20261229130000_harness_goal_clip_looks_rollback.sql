@@ -9,10 +9,10 @@ DO $$ BEGIN
     RAISE EXCEPTION 'Some goals still have a clip we put together. Take those back first.';
   END IF;
 END $$;
--- The gate before this one knows neither of these clips nor of a board that begins late: what waits or is on its way stays with a person. (One in the game that is taken out later is a person's by that alone.)
+-- The gate before this one knows neither of these clips nor of a board that begins late: whatever is still being drawn, or does not say plainly that the whole move is there, stays with a person. (One in the game that is taken out later is a person's by that alone.)
 SELECT harness.goal_boards_to_person();
 UPDATE harness.goal_boards SET said = said || '{"hand": "clip"}'::jsonb
- WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand' AND board ? 'begins' AND NOT (board -> 'begins' = '"move"'::jsonb AND coalesce(board -> 'missing', 'null'::jsonb) = '""'::jsonb);
+ WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') AND NOT said ? 'hand' AND (state = 'draw' OR (board -> 'begins' = '"move"'::jsonb AND board -> 'missing' = '""'::jsonb) IS NOT TRUE);
 DROP FUNCTION harness.goal_boards_to_person();
 DROP FUNCTION harness.goal_for_person(harness.goal_boards);
 CREATE OR REPLACE FUNCTION harness.goal_gate_version() RETURNS integer LANGUAGE sql IMMUTABLE SET search_path = harness, pg_temp AS $$ SELECT 2 $$;

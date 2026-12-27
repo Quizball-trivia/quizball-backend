@@ -59,6 +59,13 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     await db.sql`UPDATE harness.day_rounds SET status = 'planned' WHERE subject_key = 'outputtest1'`;
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, day_round_id, finished_at) SELECT 'round_write', 'day-builder', 'done', id, ${new Date('2099-03-06T00:00:00Z')} FROM harness.day_rounds WHERE subject_key = 'outputtest1'`;
     expect((await one('pistas')).line.why).toBe('1 job ended well, but nothing came out');
+    // More days wanted, or the game switched on, a moment ago: it gets its time first.
+    for (const key of ['days.pistas.ahead', 'days.pistas.store']) {
+      await db.sql`UPDATE harness.policies SET updated_at = ${new Date('2099-03-10T11:00:00Z')} WHERE key = ${key}`;
+      expect((await one('pistas')).line.state).toBe('ok');
+      await db.sql`UPDATE harness.policies SET updated_at = '2099-01-01' WHERE key = ${key}`;
+    }
+    expect((await one('pistas')).line.state).toBe('stopped');
   });
 
   it('counts the Tic Tac Toe answers that wait, since the night they began to', async () => {

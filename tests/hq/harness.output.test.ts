@@ -135,6 +135,10 @@ describe('days ahead', () => {
     expect(shortSince(30, 30, '2099-03-10')).toBeNull();
     expect(shortSince(29, 30, '2099-03-10')?.toISOString()).toBe('2099-03-10T03:00:00.000Z');
     expect(shortSince(27, 30, '2099-03-10')?.toISOString()).toBe('2099-03-08T03:00:00.000Z');
+    // More days wanted since this morning: before that none was missing.
+    expect(shortSince(1, 30, '2099-03-10', ago(2))).toEqual(ago(2));
+    expect(shortSince(29, 30, '2099-03-10', ago(500))?.toISOString()).toBe('2099-03-10T03:00:00.000Z');
+    expect(shortSince(30, 30, '2099-03-10', ago(2))).toBeNull();
   });
 });
 
@@ -173,7 +177,7 @@ describe('AI accounts', () => {
 });
 
 describe('makers outside HQ', () => {
-  const maker = { id: 'moon-lists', host: 'facts' as const, isOn: true, state: 'failed' as const, every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(20).toISOString(), switchedAt: null, runs: [] };
+  const maker = { id: 'moon-lists', host: 'facts' as const, isOn: true, state: 'failed' as const, every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(20).toISOString(), firstRunAt: ago(900).toISOString(), switchedAt: null, runs: [] };
   it('one bad night is not an alarm, two are', () => {
     expect(makerStands(maker, now)).toBeNull();
     expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString() }, now)).toEqual(ago(50));
@@ -182,6 +186,17 @@ describe('makers outside HQ', () => {
     expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), runs: [{ at: ago(4).toISOString(), result: 'nothing', says: '' }] }, now)).toBeNull();
     expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), isOn: false }, now)).toBeNull();
     expect(makerStands({ ...maker, id: 'squad-spin-lists-prod', lastOkAt: ago(50).toISOString() }, now)).toBeNull();
+  });
+  it('a new one that never went well gets the same time, from its first bad run', () => {
+    // It tries every half hour: the last 26 runs do not reach back to the first.
+    const bad = (first: number, every = 1_440) => ({ ...maker, every, lastOkAt: null, firstRunAt: ago(first).toISOString(), runs: Array.from({ length: 26 }, (_, i) => ({ at: ago(Math.min(first, i / 2)).toISOString(), result: 'failed' as const, says: '' })) });
+    expect(makerStands(bad(0.2), now)).toBeNull();
+    expect(makerStands(bad(47), now)).toBeNull();
+    expect(makerStands(bad(49), now)).toEqual(ago(49));
+    // Once a month: two of its rounds are longer than its runs are kept.
+    expect(makerStands(bad(44 * 24, 31 * 1_440), now)).toBeNull();
+    expect(makerStands(bad(46 * 24, 31 * 1_440), now)).toEqual(ago(46 * 24));
+    expect(makerStands({ ...maker, lastOkAt: null, firstRunAt: null }, now)).toBeNull();
   });
 });
 
@@ -214,8 +229,8 @@ describe('which list of names a game uses', () => {
     expect(say2(null)).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('no new days come (Name Chain)') }]);
   });
 
-  it('Top 10 is moved by a person: an older list is told, not an alarm', () => {
-    const rows = [{ ...made('moon-1', '2027-03-05T03:00:00Z'), key: 'tenable' }];
-    expect(listUse(rows, [{ ...newest[0]!, key: 'tenable' }])).toMatchObject([{ wrong: false, byHand: true }]);
+  it.each(['tenable', 'darts501'])('%s is moved by a person: an older list is told, not an alarm', (key) => {
+    const rows = [{ ...made('moon-1', '2027-03-05T03:00:00Z'), key }];
+    expect(listUse(rows, [{ ...newest[0]!, key }])).toMatchObject([{ wrong: false, byHand: true }]);
   });
 });

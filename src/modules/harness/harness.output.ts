@@ -163,9 +163,12 @@ export function wantedDays(game: string, row: Pick<RunwayRow, 'calendarEnds'>, p
   return row.calendarEnds ? Math.min(ahead, Math.max(0, Math.round((Date.parse(row.calendarEnds) - Date.parse(today)) / DAY))) : ahead;
 }
 
-/** Pure: the moment the days that are left became too few. A day opens at 07:00 in Georgia, 03:00 UTC. */
-export const shortSince = (daysLeft: number, want: number, today: string): Date | null =>
-  daysLeft >= want ? null : new Date(Date.parse(`${today}T03:00:00Z`) - (want - daysLeft - 1) * DAY);
+/**
+ * Pure: the moment the days that are left became too few. A day opens at 07:00 in Georgia, 03:00 UTC. `setAt`: when a
+ * person last set how many there should be, or switched the game on: nobody was short by that number before.
+ */
+export const shortSince = (daysLeft: number, want: number, today: string, setAt: Date | null = null): Date | null =>
+  daysLeft >= want ? null : latest(new Date(Date.parse(`${today}T03:00:00Z`) - (want - daysLeft - 1) * DAY), setAt);
 
 interface LineRow { key: string; last: Date | null; waiting: number; oldest: Date | null; begun: Date | null; down: number }
 
@@ -263,12 +266,17 @@ const IDLE_MS = 2 * HOUR;
 /** Its line in the list above says it already, or it has no players: Squad Spin is off the Play page. */
 const MAKER_LEFT_OUT = /^squad-spin|-staging$/;
 
+/** Runs are kept for 60 days: one that never went well is told before its first is forgotten. */
+const NEVER_WELL_MS = 45 * DAY;
 /** Pure: a maker outside HQ that has not had a good run for two of its rounds, and at least a day and a half. */
-export function makerStands(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' | 'every' | 'startedAt' | 'finishedAt' | 'lastOkAt' | 'runs' | 'switchedAt'>, now: Date): Date | null {
+export function makerStands(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' | 'every' | 'startedAt' | 'finishedAt' | 'lastOkAt' | 'firstRunAt' | 'runs' | 'switchedAt'>, now: Date): Date | null {
   if (m.host === 'hand' || !m.isOn || MAKER_LEFT_OUT.test(m.id) || (m.state !== 'failed' && m.state !== 'late')) return null;
   const good = [m.lastOkAt, m.switchedAt, ...m.runs.filter((r) => r.result !== 'failed').map((r) => r.at)].filter((t): t is string => t !== null).sort().at(-1);
-  if (!good) return m.runs.length > 1 ? new Date(m.runs.at(-1)!.at) : null;
-  return now.getTime() - Date.parse(good) > Math.max(2 * (m.every ?? 1_440) * 60_000, m.every !== null && m.every < 1_440 ? 0 : 36 * HOUR) ? new Date(good) : null;
+  // Never a good one: counted from its first bad one.
+  const since = good ?? m.firstRunAt;
+  if (!since) return null;
+  const room = Math.max(2 * (m.every ?? 1_440) * 60_000, m.every !== null && m.every < 1_440 ? 0 : 36 * HOUR);
+  return now.getTime() - Date.parse(since) > (good ? room : Math.min(room, NEVER_WELL_MS)) ? new Date(since) : null;
 }
 
 /** The two makers of our accounts, as people call them. */
@@ -332,7 +340,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
-    () => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key ~ '^(days|classic\\.kick_off|types|goals|duels|refusals|content_write)\\.'`,
+    () => sql<Array<{ key: string; value: unknown; updated_at: Date }>>`SELECT key, value, updated_at FROM harness.policies WHERE key ~ '^(days|classic\\.kick_off|types|goals|duels|refusals|content_write)\\.'`,
     () => supply.get(today, () => readSupply(today)),
     () => bounded(readSeats),
     () => bounded((tx) => readAgents(tx, now)),
@@ -340,6 +348,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
+  const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));
   const on = (key: string) => policy.get(key) === true;
   const line = new Map(lines.map((l) => [l.key, l]));
   const maker = new Map(makers.makers.map((m) => [m.id, m]));
@@ -351,7 +360,7 @@ async function look(now: Date): Promise<OutputBoard> {
     const d = days.get(g.key);
     const want = wantedDays(g.key, row, policy.get(`days.${g.key}.ahead`), today);
     return {
-      ...base, key: g.key, name: NAMES[g.key] ?? g.label, unit: ['day', 'days'], quietHours: 36, lastAt: d?.last ?? null, have: row.daysLeft, want, wantedSince: shortSince(row.daysLeft, want, today),
+      ...base, key: g.key, name: NAMES[g.key] ?? g.label, unit: ['day', 'days'], quietHours: 36, lastAt: d?.last ?? null, have: row.daysLeft, want, wantedSince: shortSince(row.daysLeft, want, today, latest(setAt.get(`days.${g.key}.ahead`) ?? null, setAt.get(`days.${g.key}.store`) ?? null)),
       waiting: d?.open ?? 0, waitingSince: d?.oldest ?? null, turnedDown: d?.down ?? 0, agents: DAY_AGENTS[g.key] ?? [], byHq: !(g.key in MAKER_OF), maker: MAKER_OF[g.key], says: words(MAKER_OF[g.key]),
       on: policy.get(`days.${g.key}.store`) !== false,
     };

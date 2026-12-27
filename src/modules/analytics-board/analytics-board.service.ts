@@ -18,6 +18,7 @@ import { matchesTiles } from './tiles/matches.js';
 import { monitoringTiles } from './tiles/monitoring.js';
 import { playersTiles } from './tiles/players.js';
 import { seoTiles } from './tiles/seo.js';
+import { shortsTiles } from './tiles/shorts.js';
 import { tableDerbyTiles } from './tiles/table-derby.js';
 
 // Pinned dashboards' tile sets come first so the background warmer heats them first after midnight or deploy.
@@ -32,6 +33,7 @@ const TILES = new Map<string, TileDef>([
   ...monitoringTiles,
   ...eventsMiscTiles,
   ...extraDbTiles,
+  ...shortsTiles,
 ].map((t) => [t.id, t]));
 
 const seoIds = new Set(seoTiles.map((tile) => tile.id));

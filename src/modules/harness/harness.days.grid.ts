@@ -27,6 +27,26 @@ const MAX_PASSES = 3;
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
+/** Reserving, publishing and cancelling a wish follow one another: each sees what the one before it did. */
+async function lockGrid(tx: Db, wait: '5s' | '10s' | '30s'): Promise<void> {
+  await tx`SELECT set_config('lock_timeout', ${wait}, true)`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
+}
+
+/**
+ * Lets go of the boards held for a wish, in the transaction that cancels it. Returns how many of its days are in the
+ * game: those stay. Waits for a run that is reserving or publishing now.
+ */
+export async function releaseGridWish(tx: Db, wishId: string): Promise<number> {
+  await lockGrid(tx, '10s');
+  await tx`
+    DELETE FROM grid_daily_days g USING harness.day_wish_days d
+     WHERE d.wish_id = ${wishId} AND d.game = 'grid-daily' AND g.day = d.day AND jsonb_exists(g.board, 'reserved')`;
+  const [row] = await tx<[{ n: number }]>`
+    SELECT count(*)::int AS n FROM grid_daily_days g JOIN harness.day_wish_days d ON d.day = g.day WHERE d.wish_id = ${wishId} AND d.game = 'grid-daily'`;
+  return row.n;
+}
+
 /** Pure: the days from today to `ahead` days after it with no row, then any other day asked for that has none. */
 export function gridDaysToFill(today: string, ahead: number, stored: ReadonlySet<string>, also: readonly string[], lastAllowed: string): string[] {
   const out: string[] = [];
@@ -61,9 +81,8 @@ async function policy(db: Db, key: string, lock: boolean): Promise<unknown> {
 async function reserve(token: string, also: readonly string[], now: Date): Promise<{ reserved: number; short: number }> {
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
-    await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '30s'`;
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
+    await lockGrid(tx, '5s');
     // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is reserved after it.
     if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { reserved: 0, short: 0 };
     const ahead = gridAhead(await policy(tx, 'days.grid-daily.ahead', true));
@@ -160,16 +179,21 @@ async function earlierTransactionsEnded(since: string): Promise<boolean> {
 async function settle(token: string, now: Date): Promise<{ published: string[]; dropped: string[]; waiting: boolean }> {
   // Days another run left reserved become this run's: from here only this token can change them, and the wait
   // below starts after the takeover, so whatever is published was checked under it.
-  const taken = await sql<Array<{ day: string }>>`
-    UPDATE grid_daily_days SET board = jsonb_set(board, '{reserved}', to_jsonb(${token}::text))
-     WHERE jsonb_exists(board, 'reserved')
-    RETURNING day::text AS day`;
+  const taken = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await lockGrid(tx, '30s');
+    return tx<Array<{ day: string }>>`
+      UPDATE grid_daily_days SET board = jsonb_set(board, '{reserved}', to_jsonb(${token}::text))
+       WHERE jsonb_exists(board, 'reserved')
+      RETURNING day::text AS day`;
+  }) as Array<{ day: string }>;
   if (taken.length === 0) return { published: [], dropped: [], waiting: false };
   const [clock] = await sql<Array<{ since: string }>>`SELECT clock_timestamp()::text AS since`;
   // Still open after the wait: the days stay reserved (not playable, their boards out of online play) for the next run.
   if (!(await earlierTransactionsEnded(clock!.since))) return { published: [], dropped: [], waiting: true };
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
+    await lockGrid(tx, '30s');
     await tx`SET LOCAL lock_timeout = '5s'`;
     // The switch again, under a lock held to the end: turned off during the wait, the picked days stay reserved
     // (not playable) and nothing is published after an owner read "off".

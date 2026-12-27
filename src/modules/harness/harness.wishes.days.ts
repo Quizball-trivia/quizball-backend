@@ -5,8 +5,10 @@ import type { sql } from '../../db/index.js';
 
 type Db = typeof sql;
 
+/** Pure: a country, or a group of them, as it stands in a sentence. */
+export const inSentence = (country: string): string => (/^(Rest of|Arab|United|USA|Netherlands|Nordic)\b/.test(country) ? `the ${country.replace(/^Rest/, 'rest')}` : country);
 /** Pure: what the writers read for questions meant for one country: they see the topic of what is asked, not its market. */
-export const forPlayersIn = (country: string, about: string): string => `For players in ${country}: ${about}`;
+export const forPlayersIn = (country: string, about: string): string => `For players in ${inSentence(country)}: ${about}`;
 
 /** What a country is in each game's own words. */
 export interface Place {

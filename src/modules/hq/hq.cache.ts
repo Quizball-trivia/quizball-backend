@@ -36,6 +36,42 @@ export function ttlCache<K, V>(ttlMs: number, now: () => number = Date.now, keep
   };
 }
 
+/**
+ * One value read again when it is `freshMs` old. A read that fails is not tried again for `restMs`, and meanwhile the
+ * last good answer is given, marked `old`; without one the error is thrown.
+ */
+export function steadyCache<V>(freshMs: number, restMs: number, now: () => number = Date.now) {
+  let kept: { at: number; value: V } | null = null;
+  let failed: { at: number; error: unknown } | null = null;
+  let inflight: Promise<{ at: number; value: V; old: boolean }> | null = null;
+  let generation = 0;
+  const instead = (error: unknown) => { if (kept) return { ...kept, old: true }; throw error; };
+  return {
+    async get(compute: () => Promise<V>): Promise<{ at: number; value: V; old: boolean }> {
+      if (kept && now() - kept.at < freshMs) return { ...kept, old: false };
+      if (inflight) return inflight;
+      if (failed && now() - failed.at < restMs) return instead(failed.error);
+      const gen = generation;
+      const p = compute().then((value) => {
+        const read = { at: now(), value };
+        if (gen === generation) { kept = read; failed = null; }
+        return { ...read, old: false };
+      }, (error: unknown) => {
+        if (gen === generation) failed = { at: now(), error };
+        return instead(error);
+      }).finally(() => { if (inflight === p) inflight = null; });
+      inflight = p;
+      return p;
+    },
+    clear(): void {
+      generation++;
+      kept = null;
+      failed = null;
+      inflight = null;
+    },
+  };
+}
+
 const RETRY_AFTER_MS = 30_000;
 
 /** Where a snapshot survives a restart. Both may fail: the page is then computed as if nothing was kept. */

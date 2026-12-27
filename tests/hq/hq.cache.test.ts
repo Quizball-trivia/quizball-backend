@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ttlCache } from '../../src/modules/hq/hq.cache.js';
+import { steadyCache, ttlCache } from '../../src/modules/hq/hq.cache.js';
 
 describe('ttlCache', () => {
   it('shares one computation between concurrent callers and reuses it until the TTL', async () => {
@@ -44,5 +44,34 @@ describe('ttlCache', () => {
     expect(await cache.get('k', compute)).toBe('ok');
     expect(await cache.get('k', compute)).toBe('ok');
     expect(compute).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('steadyCache', () => {
+  const down = async () => { throw new Error('db down'); };
+  it('does not repeat a failed read for a while, and gives the last good answer marked old', async () => {
+    let t = 0;
+    const cache = steadyCache<number>(1000, 60, () => t);
+    const read = vi.fn(async () => 1);
+    expect(await cache.get(read)).toEqual({ at: 0, value: 1, old: false });
+    t = 1000;
+    const bad = vi.fn(down);
+    expect(await Promise.all([cache.get(bad), cache.get(bad)])).toEqual([{ at: 0, value: 1, old: true }, { at: 0, value: 1, old: true }]);
+    t = 1059;
+    expect(await cache.get(bad)).toMatchObject({ value: 1, old: true });
+    expect(bad).toHaveBeenCalledTimes(1);
+    t = 1060;
+    expect(await cache.get(async () => 2)).toEqual({ at: 1060, value: 2, old: false });
+  });
+
+  it('without a good answer it throws, and does not ask again at once either', async () => {
+    let t = 0;
+    const cache = steadyCache<number>(1000, 60, () => t);
+    const bad = vi.fn(down);
+    await expect(cache.get(bad)).rejects.toThrow('db down');
+    await expect(cache.get(bad)).rejects.toThrow('db down');
+    expect(bad).toHaveBeenCalledTimes(1);
+    t = 60;
+    expect(await cache.get(async () => 3)).toMatchObject({ value: 3, old: false });
   });
 });

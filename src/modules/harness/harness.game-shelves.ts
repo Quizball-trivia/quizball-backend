@@ -6,6 +6,7 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
+import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
@@ -534,15 +535,33 @@ const rounds: ShelfDef = {
   },
 };
 
+const PLAYS: ReadonlyMap<string, string> = new Map([['GK', 'Goalkeeper'], ['DF', 'Defender'], ['MF', 'Midfielder'], ['FW', 'Forward']]);
+/**
+ * Pure: the clues of a Who Am I? round in the order players open them: the three short ones storedRound (harness.days.ts)
+ * picks, dealt out between the written ones by the game's own rule. Empty while they are not written, and for the other games.
+ */
+export function roundClues(draft: Record<string, unknown>): string[] {
+  const written = arr(draft.facts).map((f) => str(f) || str(obj(f).text)).filter(Boolean);
+  if (!written.length || !str(draft.confed)) return [];
+  const born = typeof draft.born === 'number' ? draft.born : 0;
+  const foot = draft.foot === 'left' || draft.foot === 'right' ? { kind: 'foot' as const, text: `Plays with the ${draft.foot} foot` } : null;
+  const decade = Number.isInteger(born) && born > 0 ? { kind: 'decade' as const, text: `Born in the ${Math.floor(born / 10) * 10}s` } : null;
+  const third = foot && (born >= 1990 || !decade) ? foot : decade;
+  const short = [{ kind: 'confed' as const, text: `From a ${str(draft.confed)} country` }, { kind: 'position' as const, text: PLAYS.get(str(draft.position)) ?? str(draft.position) }, ...(third ? [third] : [])];
+  return orderClues([...short.filter((c) => c.text), ...written.map((text) => ({ kind: 'fact' as const, text }))]).map((c) => c.text);
+}
+
 /** Pure: a round the agents wrote for a day, as far as it got. */
 export function roundItem(r: { id: string; status: string; difficulty: string; subject: string; hint: string | null; note: string | null; draft: unknown; checked: unknown; used_on: string | null; created_at: Date }): ShelfItem {
   const draft = Object.keys(obj(r.checked)).length ? obj(r.checked) : obj(r.draft);
   const facts = arr(draft.facts).map(obj);
+  const clues = roundClues(draft);
   const answers = arr(draft.answers).map((a) => str(a) || str(obj(a).display) || str(obj(a).name)).filter(Boolean);
   return {
     id: r.id, title: r.subject, madeBy: 'Day Builder', madeAt: iso(r.created_at), live: r.status === 'used', missing: [],
     tags: [r.difficulty, r.used_on ? `in the game of ${dayText(r.used_on)}` : ''].filter(Boolean),
-    lines: [...(r.hint ? [plain(r.hint)] : []), ...facts.map((f) => plain(str(f.text))), ...(answers.length ? [right(many(answers))] : [])].filter((l) => l.text).slice(0, 40),
+    // In Who Am I? the `hint` is the planner's note to the writer, no clue: it is shown only until there are clues.
+    lines: [...(clues.length ? clues.map((c, i) => plain(`${i + 1}. ${c}`)) : [...(r.hint ? [plain(r.hint)] : []), ...facts.map((f) => plain(str(f.text)))]), ...(answers.length ? [right(many(answers))] : [])].filter((l) => l.text).slice(0, 40),
     sources: [...new Set([...sourceLinks(facts), ...sourceLinks(draft.sources), ...sourceLinks(draft.answers)])].slice(0, 8), note: whyFailed(r.note),
   };
 }

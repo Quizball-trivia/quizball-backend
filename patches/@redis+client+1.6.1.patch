@@ -29,7 +29,7 @@ index 0f62fc8..066a05e 100644
      write(chunk) {
          while (this.cursor < chunk.length) {
 diff --git a/node_modules/@redis/client/dist/lib/client/socket.js b/node_modules/@redis/client/dist/lib/client/socket.js
-index 3baa08b..6f3a38e 100644
+index 3baa08b..ee3f77b 100644
 --- a/node_modules/@redis/client/dist/lib/client/socket.js
 +++ b/node_modules/@redis/client/dist/lib/client/socket.js
 @@ -40,6 +40,9 @@ class RedisSocket extends events_1.EventEmitter {
@@ -94,7 +94,26 @@ index 3baa08b..6f3a38e 100644
              this.emit('reconnecting');
          }
      } while (__classPrivateFieldGet(this, _RedisSocket_isOpen, "f") && !__classPrivateFieldGet(this, _RedisSocket_isReady, "f"));
-@@ -198,7 +219,11 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+@@ -188,17 +209,29 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+                 // https://github.com/nodejs/node/issues/31663
+                 .setKeepAlive(__classPrivateFieldGet(this, _RedisSocket_options, "f").keepAlive !== false, __classPrivateFieldGet(this, _RedisSocket_options, "f").keepAlive || 0)
+                 .off('error', reject)
+-                .once('error', (err) => __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_onSocketError).call(this, err))
++                .once('error', (err) => {
++                // A replaced socket's late error must not touch the new one (nor go unheard, which would end the process).
++                if (__classPrivateFieldGet(this, _RedisSocket_socket, "f") === socket) {
++                    __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_onSocketError).call(this, err);
++                }
++            })
+                 .once('close', hadError => {
+                 if (!hadError && __classPrivateFieldGet(this, _RedisSocket_isOpen, "f") && __classPrivateFieldGet(this, _RedisSocket_socket, "f") === socket) {
+                     __classPrivateFieldGet(this, _RedisSocket_instances, "m", _RedisSocket_onSocketError).call(this, new errors_1.SocketClosedUnexpectedlyError());
+                 }
+             })
+                 .on('drain', () => {
++                if (__classPrivateFieldGet(this, _RedisSocket_socket, "f") !== socket) {
++                    return;
++                }
                  __classPrivateFieldSet(this, _RedisSocket_writableNeedDrain, false, "f");
                  this.emit('drain');
              })
@@ -107,7 +126,7 @@ index 3baa08b..6f3a38e 100644
              resolve(socket);
          });
      });
-@@ -223,6 +248,7 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
+@@ -223,6 +256,7 @@ _a = RedisSocket, _RedisSocket_initiator = new WeakMap(), _RedisSocket_options =
          // the error was already emitted, silently ignore it
      });
  }, _RedisSocket_disconnect = function _RedisSocket_disconnect() {

@@ -4,10 +4,12 @@ const fake = vi.hoisted(() => {
   const closed: string[] = [];
   let made = 0;
   /** What the server still delivers while the subscriber says goodbye. */
-  const state = { onSubscriberQuit: null as null | (() => void), subscriberHangs: false };
+  const state = { onSubscriberQuit: null as null | (() => void), subscriberHangs: false, reconnecting: [] as string[] };
   function client(name: string): Record<string, unknown> {
     const self = {
       isOpen: false,
+      get isReady() { return self.isOpen && !state.reconnecting.includes(name); },
+      disconnect: async () => { self.isOpen = false; closed.push(`${name} dropped`); },
       connect: async () => { self.isOpen = true; },
       on: () => self,
       removeListener: () => self,
@@ -40,6 +42,7 @@ beforeEach(() => {
   fake.closed.length = 0;
   fake.state.onSubscriberQuit = null;
   fake.state.subscriberHangs = false;
+  fake.state.reconnecting = [];
   vi.mocked(logger.warn).mockClear();
 });
 
@@ -68,6 +71,13 @@ describe('closing Redis', () => {
       await closing;
       expect([...fake.closed].sort()).toEqual(['command', 'publisher']);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('drops the connections that are reconnecting: a QUIT would wait for ever', async () => {
+    await initRedisClients();
+    fake.state.reconnecting = ['subscriber', 'publisher'];
+    await closeRedisClients();
+    expect([...fake.closed].sort()).toEqual(['command', 'publisher dropped', 'subscriber dropped']);
   });
 
   it('a publish the adapter does not look at never becomes an unhandled rejection', async () => {

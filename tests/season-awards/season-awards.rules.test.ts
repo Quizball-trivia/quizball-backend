@@ -55,6 +55,15 @@ describe('season awards rules', () => {
     expect(r.awards.filter((a) => a.userId === id(4)).map((a) => a.award).sort()).toEqual(['frame', 'member', 'regular']);
   });
 
+  it('Old Guard is the oldest regular whose account was made after 1 July 2026, Georgia time', () => {
+    const r = computeSeason(input({ members: [
+      member(1, 30), member(2, 30, { createdAt: '2026-07-01T19:59:59.000Z' }), member(3, 30, { createdAt: '2026-07-03T00:00:00.000Z' }),
+      member(4, REGULAR_MIN_DAYS, { createdAt: '2026-07-01T20:00:01.000Z' }), member(5, REGULAR_MIN_DAYS - 1, { createdAt: '2026-07-01T20:00:00.000Z' }),
+    ] }));
+    expect(awardsOf(r, 'old_guard').map((a) => a.userId)).toEqual([id(4)]);
+    expect(awardsOf(computeSeason(input({ members: [member(1, 30)] })), 'old_guard')).toEqual([]);
+  });
+
   it('spread awards skip the podium and earlier spread winners', () => {
     const r = computeSeason(input({
       members: [member(1, 30), member(2, 30), member(3, 30), member(4, 30), member(5, 30)],

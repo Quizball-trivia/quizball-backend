@@ -49,6 +49,11 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     SELECT a.user_id, a.mode, a.at, ((a.at AT TIME ZONE 'Asia/Tbilisi')::date - ${first}::date) AS day_ix
       FROM audience.activity(${w.from}, ${w.to}) a JOIN users u ON u.id = a.user_id
      WHERE a.ident LIKE 'u:%' AND ${member} AND NOT (a.mode = ANY(${COIN_GAMES}::text[]))`;
+  // A temp table has no statistics of its own: without them the per-member joins below run as nested loops for minutes.
+  await q`ANALYZE season_activity`;
+  // The grouped steps below have no statistics either: planned as nested loops they compare every member with every member.
+  await q`SET LOCAL enable_nestloop = off`;
+  await q`SET LOCAL work_mem = '64MB'`;
 
   const activity = await q<Array<{ user_id: string; created_at: Date; country: string | null; days: number[]; plays: number; games: Record<string, number>; big_day: number; big_plays: number }>>`
     WITH a AS (
@@ -61,6 +66,8 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     per_game AS (SELECT user_id, jsonb_object_agg(game, n) AS games FROM (SELECT user_id, game, count(*)::int AS n FROM a GROUP BY 1, 2) g GROUP BY 1)
     SELECT u.id AS user_id, u.created_at, u.country, pu.days, pu.plays, pg.games, b.day_ix AS big_day, b.plays AS big_plays
       FROM per_user pu JOIN users u ON u.id = pu.user_id JOIN big b ON b.user_id = pu.user_id JOIN per_game pg ON pg.user_id = pu.user_id`;
+
+  await q`SET LOCAL enable_nestloop TO DEFAULT`;
 
   const members: MemberActivity[] = activity.map((r) => ({
     userId: r.user_id, createdAt: new Date(r.created_at).toISOString(), country: r.country, days: (r.days ?? []).map(Number), plays: Number(r.plays),
@@ -82,6 +89,7 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
     CREATE TEMP TABLE season_matches ON COMMIT DROP AS
     SELECT m.id, m.game_variant::text AS variant, m.winner_user_id, m.started_at, m.ended_at
       FROM matches m WHERE m.started_at >= ${w.from} AND m.started_at < ${w.to} AND NOT m.is_dev AND m.status = 'completed'`;
+  await q`ANALYZE season_matches`;
   const qmRows = await q<Array<Record<string, number | string | null>>>`
     WITH p AS (
       SELECT mp.user_id, m.id, m.variant, m.winner_user_id, m.started_at, m.ended_at, coalesce(mp.goals, 0) AS goals, coalesce(mp.correct_answers, 0) AS correct,

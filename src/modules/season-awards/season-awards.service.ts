@@ -53,7 +53,7 @@ async function migrated(): Promise<void> {
 /** Reads and decides, in one snapshot. `excluded`: member ids left out of every individual award (owner's list). */
 async function compute(tx: TransactionSql, w: SeasonWindowRow, excluded: string[]): Promise<SeasonResult> {
   const q = db(tx);
-  await q`SET LOCAL statement_timeout = '15min'`;
+  await q`SET LOCAL statement_timeout = '4min'`;
   await q`SET LOCAL idle_in_transaction_session_timeout = '15min'`;
   const input = await readSeason(tx, { season: w.season, from: w.from, to: w.to }, w.resetBatchId);
   return computeSeason({ ...input, excluded });
@@ -89,12 +89,23 @@ export async function freezeSeason(season: number, excluded: string[] = []): Pro
     if (existing) throw new SeasonAwardsRefused('frozen', `Season ${season} is already frozen (digest ${existing.digest})`);
     const result = await compute(tx, w, excluded);
     const digest = digestOf(result);
+    // The rows below hold a key-share lock on every member until commit: store fast or not at all.
+    await q`SET LOCAL lock_timeout = '2s'`;
+    const storeUntil = Date.now() + 15_000;
+    /** No statement may run past the end of the 15 seconds. */
+    const inTime = async () => {
+      const left = storeUntil - Date.now();
+      if (left <= 0) throw new Error('Storing the season took over 15 s: rolled back, nothing saved');
+      await q`SELECT set_config('statement_timeout', ${String(left)}, true)`;
+    };
+    await inTime();
     await q`
       INSERT INTO season_award_runs (season, rules_version, season_from, season_to, reset_batch_id, totals, result, digest)
       VALUES (${season}, ${SEASON_AWARDS_RULES_VERSION}, ${w.from}, ${w.to}, ${w.resetBatchId},
               ${q.json({ ...result.totals, seasonDays: result.seasonDays, excluded: excluded.length } as unknown as Json)},
               ${q.json(result as unknown as Json)}, ${digest})`;
     for (const part of chunks(result.recaps)) {
+      await inTime();
       await q`
         INSERT INTO season_recaps (season, user_id, days, plays, tier, rp, story)
         SELECT ${season}, x.user_id, x.days, x.plays, x.tier, x.rp, x.story
@@ -102,6 +113,7 @@ export async function freezeSeason(season: number, excluded: string[] = []): Pro
             AS x(user_id uuid, days int, plays int, tier text, rp int, story jsonb)`;
     }
     for (const part of chunks(result.awards)) {
+      await inTime();
       await q`
         INSERT INTO season_awards (season, user_id, award_key, scope, exclusive, params)
         SELECT ${season}, x.user_id, x.award_key, x.scope, x.exclusive, x.params
@@ -109,6 +121,7 @@ export async function freezeSeason(season: number, excluded: string[] = []): Pro
             AS x(user_id uuid, award_key text, scope text, exclusive boolean, params jsonb)`;
     }
     if (result.tots.length) {
+      await inTime();
       await q`
         INSERT INTO season_tots (season, slot, user_id, game_key, game_rank, params)
         SELECT ${season}, x.slot, x.user_id, x.game_key, x.game_rank, x.params

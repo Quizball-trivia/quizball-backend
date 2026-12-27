@@ -91,12 +91,10 @@ describe('redis watchdog tick', () => {
     await adapterClient.subscribe(['socket.io-request#/#', 'socket.io-response#/#'], listener, true);
     await __watchdogTestHooks.forceReconnect({ name: 'sub', client: client as never });
 
-    expect(client.subscribe).toHaveBeenNthCalledWith(
-      2,
-      ['socket.io-request#/#', 'socket.io-response#/#'],
-      listener,
-      true
-    );
+    expect(client.subscribe.mock.calls.slice(1)).toEqual([
+      ['socket.io-request#/#', listener, true],
+      ['socket.io-response#/#', listener, true],
+    ]);
   });
 
   it.each([['OK'], ['{"id":"another-user"}'], [0], [null]])(
@@ -164,8 +162,8 @@ describe('redis watchdog tick', () => {
       const state = { answers: true };
       const sub = makeClient('sub', () => (state.answers ? { reply: 'pong' } : 'reject'));
       const heard = new Set<unknown>();
-      const subscribe = vi.fn(async (channel: string) => { heard.add(channel); });
-      const unsubscribe = vi.fn(async (channel: string) => { heard.delete(channel); });
+      const subscribe = vi.fn(async (channels: string | string[]) => { for (const channel of [channels].flat()) heard.add(channel); });
+      const unsubscribe = vi.fn(async (channels: string | string[]) => { for (const channel of [channels].flat()) heard.delete(channel); });
       Object.assign(sub.client, { subscribe, unsubscribe });
       return { state, sub, heard, subscribe, unsubscribe, adapter: __watchdogTestHooks.trackSubClientSubscriptions(sub.client) };
     }
@@ -207,6 +205,34 @@ describe('redis watchdog tick', () => {
       heard.clear();
       await runWatchdogTick([sub], options);
       expect([...heard].sort()).toEqual(['b', 'c']);
+    });
+
+    it('removed one by one from a list subscribed at once stay removed too', async () => {
+      const { state, sub, heard, unsubscribe, adapter } = subscriber();
+      const listener = () => undefined;
+      await adapter.subscribe(['a', 'b', 'c'], listener);
+      state.answers = false;
+      unsubscribe.mockImplementationOnce(async (channel) => { heard.delete(channel); await adapter.unsubscribe('a', listener); });
+      heard.clear();
+      await runWatchdogTick([sub], options);
+      expect([...heard].sort()).toEqual(['b', 'c']);
+    });
+
+    it('that keep failing leave the healthy ones alone and do not hold back the others', async () => {
+      const { sub, heard, subscribe, unsubscribe, adapter } = subscriber();
+      const refuse = (refused: string[]) => subscribe.mockImplementation(async (channels) => {
+        if ([channels].flat().some((channel) => refused.includes(channel))) throw new Error('refused');
+        for (const channel of [channels].flat()) heard.add(channel);
+      });
+      await adapter.subscribe('healthy', () => undefined);
+      refuse(['bad', 'later']);
+      await adapter.subscribe('bad', () => undefined);
+      await adapter.subscribe('later', () => undefined);
+      refuse(['bad']);
+      for (let tick = 0; tick < 3; tick += 1) await runWatchdogTick([sub], options);
+      expect([...heard].sort()).toEqual(['healthy', 'later']);
+      expect(unsubscribe.mock.calls.flatMap(([channel]) => channel)).toEqual(['bad', 'later', 'bad', 'bad']);
+      expect(sub.calls.disconnect).toBe(0);
     });
 
     it('that hang do not stop the watchdog', async () => {

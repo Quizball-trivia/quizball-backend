@@ -109,8 +109,8 @@ END;
 $$;
 REVOKE ALL ON FUNCTION harness.doubt_check_done(uuid, uuid, uuid, jsonb) FROM PUBLIC;
 
-INSERT INTO harness.agents (slug, name, team, description, provider, model, effort, alt_model, primary_account, fallback_accounts, max_turns, timeout_ms)
-SELECT v.slug, v.name, a.team, v.description, a.provider, a.model, v.effort, a.alt_model, a.primary_account, a.fallback_accounts, 60, 540000
+INSERT INTO harness.agents (slug, name, team, description, provider, model, effort, alt_provider, alt_model, alt_effort, primary_account, fallback_accounts, max_turns, timeout_ms)
+SELECT v.slug, v.name, a.team, v.description, a.provider, a.model, v.effort, a.alt_provider, a.alt_model, a.alt_effort, a.primary_account, a.fallback_accounts, 60, 540000
   FROM (VALUES
     -- Medium costs half of high, and in the trial on real doubts no plain mistake was lost by it.
     ('doubt-checker-codex', 'Doubt Checker (Codex)', 'answer-checker-codex', 'medium',

@@ -25,7 +25,9 @@ const MOST = { rounds: 3, lost: 3 };
 /** So often a drawing goes back to the one who drew it because others saw the clip differently. How many goals a day begin with it is in the database (harness.goal_calls_most). */
 export const REPAIRS = 3;
 /** Which gate this is. The database takes a goal from no other one (harness.goal_gate_version), by itself or by hand: an older server cannot put one in. */
-export const GATE_VERSION = 2;
+export const GATE_VERSION = 3;
+/** `said.hand` when it is only for what the clip shows that a person decides; true when a person had it in hand before. */
+export const BY_CLIP = 'clip';
 /** Whose name stands beside a goal that no person put in. */
 export const GATE = 'Goal gate';
 
@@ -204,6 +206,12 @@ const ready = (said: J): boolean => said.claims !== undefined;
 const repairs = (said: J): number => (typeof said.repairs === 'number' ? said.repairs : 0);
 const leaveSchema = z.array(z.object({ about: z.enum(['fun_fact', 'bonus']), why: z.string() }));
 const DIFFERS = 'The finished animation differs from the clip:';
+/** What whoever drew it says is missing before its first second. Only a plain yes to the whole move is one: an older worker says nothing of it, and an odd answer may hide something. */
+const beginsLate = (board: unknown): string[] => {
+  const { begins, missing } = obj(board);
+  if (begins === 'move' && missing === '') return [];
+  return [`${begins === 'late' ? 'The board begins after the move did' : 'It is not said clearly that the board shows the whole move'}${missing ? `. Not drawn: ${(str(missing) || JSON.stringify(missing)).slice(0, 300)}` : ''}`];
+};
 /** Pure: what the gate says of a goal that has been read. */
 export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal, facts: unknown): GateWord {
   const word = gate(goal, row.board, row.said.read, facts);
@@ -214,6 +222,7 @@ export function gated(row: Pick<GoalRow, 'board' | 'game' | 'said'>, goal: Goal,
   const other = (['draw', 'check', 'read', ...(look.need || obj(row.said.look).silent === true ? [] : ['look' as const])] as const).filter((step) => row.said[step] && !sawClip(step, row.said, goal.mirrored_url));
   const more = [
     ...(!drew || !read ? ['It is not known which AI drew it or which one read the clip, so they could be the same'] : drew === read ? ['The second reader is of the same make as the one who drew it'] : []),
+    ...beginsLate(row.board),
     ...(passed ? [] : ['It is not known that the drawing was compared with the clip and nothing was found']),
     ...(fault ? [`Whoever compared it says of the clip: ${fault}`] : []),
     ...(fixes.length ? [`Whoever compared it wants something changed: ${fixes.join(' ')}`] : []),
@@ -338,7 +347,7 @@ export function otherGoal(goal: Goal, game: unknown, was: Partial<AskedOf> | und
 
 /** A row with its goal, as the page reads it. */
 export interface GoalCardRow {
-  id: string; goal_id: string; state: GoalState; clip: string; game: unknown; said: unknown; rounds: number; reason: string; decided_by: string | null; updated_at: Date; job: string | null;
+  id: string; goal_id: string; state: GoalState; clip: string; board?: unknown; game: unknown; said: unknown; rounds: number; reason: string; decided_by: string | null; updated_at: Date; job: string | null;
   scorer: string; match_label: string; year: number; difficulty: string; goal_status: string; title: unknown; options: unknown; fun_fact: unknown; bonus: unknown; goal_ordinal: number; mirrored_url: string | null; clip_start_s: number | null; clip_end_s: number | null;
 }
 export interface GoalCard {
@@ -372,6 +381,7 @@ export const notCopied = (c: NoCopy): string => `Could not copy the video, ${c.t
 const NEW_FILE = 'Another video lies at the address of its clip than when it was drawn before, so it is drawn afresh from the new one.';
 /** Whoever took it out saw something the gate did not. */
 const HAND = 'A person sent it back before, so only a person puts it in the game.';
+const HAND_CLIP = 'Its clip was put together by us or does not show the whole move, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
 /** Pure: the gate's word on a goal that waits for a person, whether the gate is on or not: that all proofs hold, or what is missing. */
 export function gateNotes(said: unknown, now: GateWord): string[] {
@@ -387,9 +397,11 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
   const bonus = obj(r.bonus);
   const copy = noCopy(said);
   const open = r.state === 'waiting' || r.state === 'live';
+  // First of all: what is missing cannot be seen on the board itself.
+  const start = r.state === 'waiting' && 'begins' in obj(r.board) ? beginsLate(r.board) : [];
   const alone = r.state === 'waiting' ? [
     ...(copy ? [copy.next === 'infinity' ? notCopied(copy) : 'Its video could not be copied yet. It is tried again by itself.'] : []),
-    ...(said.held ? [`Its repair stopped because the gate is switched off. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
+    ...(said.held ? [`Its repair stopped because ${said.hand === BY_CLIP ? 'a person decides on this goal' : 'the gate is switched off'}. To be put right: ${list(said.fixes).join(' ') || 'nothing more was said'}`] : []),
     ...(typeof said.spent === 'number' ? [usedUp(r as unknown as Goal, said, said.spent)] : []),
     ...(clipSha(r.clip) ? [] : [NO_SHA]),
     ...(said.draw && !said.check ? ['Nobody has compared this drawing with the clip yet.'] : []),
@@ -398,7 +410,7 @@ export function goalCard(r: GoalCardRow, now?: GateWord): GoalCard {
     // For who looks at the page the second read and the second look are more comparisons with the clip.
     id: r.id, goalId: r.goal_id, state: r.state === 'read' || r.state === 'look' ? 'check' : r.state, busy: r.job === 'running', title: en(r.title), scorer: r.scorer, match: r.match_label, year: r.year, difficulty: r.difficulty, clip: r.clip,
     board: board.success ? board.data : null, close: { drawn: score(draw.close), checked: score(check.close) },
-    notes: [...alone, ...(now ? gateNotes(said, now) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [HAND] : []), ...(said.new_file ? [NEW_FILE] : []), ...(open ? [playedPart(r, r.game)] : []), str(said.doubt), ...list(draw.unsure, 6),
+    notes: [...start, ...alone, ...(now ? gateNotes(said, now).filter((n) => !start.some((l) => n.endsWith(l))) : obj(said.gate).ok === true ? [`The gate: all proofs held. It is this goal: ${list(obj(said.gate).proof).join(', ')}.`] : []), ...(repairs(said) ? [`Repaired ${repairs(said)} of at most ${REPAIRS} times after others saw the clip differently.`] : []), ...(said.hand ? [said.hand === BY_CLIP ? HAND_CLIP : HAND] : []), ...(said.new_file ? [NEW_FILE] : []), ...(open ? [playedPart(r, r.game)] : []), str(said.doubt), ...list(draw.unsure, 6),
       ...(str(check.why) ? [str(check.why)] : []), ...fixesOf(check, 'notes').map((n) => `A small thing, says whoever compared it: ${n}`)].filter(Boolean),
     options: arr(r.options).map(obj).map((o) => ({ text: en(o.text), right: o.is_correct === true })), funFact: en(r.fun_fact), bonus: r.bonus ? `${en(bonus.question)} ${rightOption(bonus.options)}` : '',
     leftOut: arr(said.leave).map(obj).map((l) => ({ about: str(l.about), why: str(l.why) })), sources: arr(said.sources).map(str).filter((u) => /^https?:/.test(u)),

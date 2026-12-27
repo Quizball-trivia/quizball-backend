@@ -1,3 +1,6 @@
+/** Runs our own processor work with the deadline stopped; it starts afresh once the work is done. */
+export type OffTheClock = <R>(work: () => Promise<R>) => Promise<R>;
+
 /**
  * Work that may never settle (a query on a connection that stopped answering), bounded by a deadline without letting
  * abandoned work pile up. A run that passes its deadline is rejected with `timeout(key)` but keeps running; until it
@@ -8,18 +11,40 @@
  * per retry until the process's whole admission budget was gone and unrelated queries were refused. With this guard no
  * run starts for a key while any of its abandoned runs is still pending: runs that overlapped (two callers at once) are
  * all tracked, and the key is released only when every one of them has settled.
+ *
+ * Only waiting can hang. A run that also computes for long does that inside `offTheClock`, so a slow machine is never
+ * taken for a stuck query. `late` gets the result of a run that finished after it was given up.
  */
 export function createDeadlineGuard(timeout: (key: string) => Error) {
   const abandoned = new Map<string, Set<Promise<unknown>>>();
   return {
-    run<T>(key: string, ms: number, start: () => Promise<T>): Promise<T> {
+    run<T>(key: string, ms: number, start: (offTheClock: OffTheClock) => Promise<T>, late?: (value: T) => void): Promise<T> {
       if (abandoned.has(key)) return Promise.reject(timeout(key));
-      const work = start();
+      let timer: NodeJS.Timeout | undefined;
+      let computing = 0;
+      let over = false;
+      let expire: () => void = () => undefined;
+      const arm = () => {
+        clearTimeout(timer);
+        if (over || computing > 0) return;
+        timer = setTimeout(expire, ms);
+        timer.unref?.();
+      };
+      const work = start(async (compute) => {
+        computing += 1;
+        clearTimeout(timer);
+        try {
+          return await compute();
+        } finally {
+          computing -= 1;
+          arm();
+        }
+      });
       // A late rejection of abandoned work must not surface as an unhandled rejection.
       work.catch(() => undefined);
-      let timer: NodeJS.Timeout | undefined;
       const deadline = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
+        expire = () => {
+          over = true;
           const pending = abandoned.get(key) ?? new Set<Promise<unknown>>();
           pending.add(work);
           abandoned.set(key, pending);
@@ -27,12 +52,12 @@ export function createDeadlineGuard(timeout: (key: string) => Error) {
             pending.delete(work);
             if (pending.size === 0 && abandoned.get(key) === pending) abandoned.delete(key);
           };
-          work.then(settle, settle);
+          work.then((value) => { settle(); late?.(value); }, settle);
           reject(timeout(key));
-        }, ms);
-        timer.unref?.();
+        };
+        arm();
       });
-      return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+      return Promise.race([work, deadline]).finally(() => { over = true; clearTimeout(timer); });
     },
     /** An abandoned run for `key` has not settled yet. */
     stuck: (key: string): boolean => abandoned.has(key),

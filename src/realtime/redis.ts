@@ -104,17 +104,64 @@ export async function initRedisClients(): Promise<{
 
   startWatchdog();
 
-  return { pubClient, subClient: adapterSubClient ?? subClient };
+  return { pubClient: neverRejectingPublish(pubClient), subClient: adapterSubClient ?? subClient };
+}
+
+let ignoredFailures = 0;
+let ignoredFailuresLoggedAt = 0;
+const IGNORED_FAILURE_LOG_MS = 5_000;
+
+function logIgnoredFailure(err: unknown, command: 'publish' | 'unsubscribe'): void {
+  ignoredFailures += 1;
+  if (Date.now() - ignoredFailuresLoggedAt < IGNORED_FAILURE_LOG_MS) return;
+  ignoredFailuresLoggedAt = Date.now();
+  logger.warn({ err, command, failures: ignoredFailures }, 'Realtime messages between servers failed');
+  ignoredFailures = 0;
+}
+
+/**
+ * The Socket.IO adapter publishes without looking at the result, so each publish that fails is an unhandled rejection,
+ * and three of those in a minute end the process (bootstrap.ts): a short Redis drop would throw every player of this
+ * server out of their game. Such a publish is lost either way; the watchdog decides about the connection.
+ */
+function neverRejectingPublish(client: RedisClientType): RedisClientType {
+  return new Proxy(client, {
+    get(target, property) {
+      if (property === 'publish') {
+        return async (channel: string, message: string) => {
+          try {
+            return await target.publish(channel, message);
+          } catch (error) {
+            logIgnoredFailure(error, 'publish');
+            return 0;
+          }
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as RedisClientType;
 }
 
 export function getRedisClient(): RedisClientType | null {
   return commandClient;
 }
 
-export async function closeRedisClients(): Promise<void> {
+/** Less than the time the shutdown gives this whole step (main.ts), so the other two clients still get to close. */
+export const SUBSCRIBER_QUIT_MS = 2_000;
+
+async function quitWithin(client: RedisClientType, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('redis quit timed out')), ms); });
+  const quit = client.quit();
+  quit.catch(() => undefined);
+  await Promise.race([quit, late]).finally(() => clearTimeout(timer));
+}
+
+export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Promise<void> {
   stopWatchdog();
 
-  const clients = [commandClient, pubClient, subClient].filter(
+  const clients = [subClient, commandClient, pubClient].filter(
     (client): client is RedisClientType => !!client && client.isOpen
   );
 
@@ -127,7 +174,13 @@ export async function closeRedisClients(): Promise<void> {
     return;
   }
 
-  const results = await Promise.allSettled(clients.map((client) => client.quit()));
+  // The subscriber first: a request from another server that still comes in is answered through the publisher.
+  const results: PromiseSettledResult<unknown>[] = [];
+  if (subClient?.isOpen) {
+    results.push(...await Promise.allSettled([quitWithin(subClient, subscriberMs)]));
+    await new Promise((resolve) => { setImmediate(resolve); });
+  }
+  results.push(...await Promise.allSettled(clients.filter((client) => client !== subClient).map((client) => client.quit())));
 
   // Log any quit failures but continue with cleanup
   results.forEach((result, index) => {
@@ -240,7 +293,8 @@ function trackSubClientSubscriptions(client: RedisClientType): RedisClientType {
           listener?: TrackedSubscription['listener'],
           bufferMode?: boolean
         ) => {
-          await unsubscribe(channels, listener as never, bufferMode as never);
+          // The adapter does not look at the result when it closes (see neverRejectingPublish).
+          try { await unsubscribe(channels, listener as never, bufferMode as never); } catch (error) { logIgnoredFailure(error, 'unsubscribe'); }
           removeTrackedSubClientSubscriptions(method, channels, listener, bufferMode);
         };
       }

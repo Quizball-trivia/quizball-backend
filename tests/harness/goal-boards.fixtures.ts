@@ -37,7 +37,7 @@ export const goal = (over: Partial<Goal> = {}): Goal => ({
 });
 
 /** The same drawing as it was measured, in seconds of the clip; what a second reader says who sees it the same way; and what our football database has on it. */
-export const MEASURED = { build_start_s: 2, goal_s: 4.5, orientation: { attack_on_screen: 'right' }, players: PLAYERS, steps: STEPS.map((s) => ({ ...s, duration: s.duration / 1.6 })) };
+export const MEASURED = { begins: 'move', missing: '', build_start_s: 2, goal_s: 4.5, orientation: { attack_on_screen: 'right' }, players: PLAYERS, steps: STEPS.map((s) => ({ ...s, duration: s.duration / 1.6 })) };
 export const READ = {
   followed: true, problem: '', attack_on_screen: 'right', start: 'open_play', goal_s: 4.6, finish: { with: 'left_foot', side: 'middle' },
   ball: [{ s: 2.1, do: 'pass', man: 'A', from: [22, 61], to: [31, 79] }, { s: 3, do: 'carry', man: 'B', from: [31, 79], to: [34, 91] }, { s: 4.1, do: 'shot', man: 'B', from: [34, 91], to: [35, 105] }],

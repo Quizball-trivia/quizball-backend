@@ -3,7 +3,7 @@ import { recordsOfOneMan, withSharedNames } from '../footballers/footballers.sam
 import { config } from '../../core/config.js';
 import { withCareerNames } from './tenable.career.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
-import { createDeadlineGuard } from '../../core/deadline-guard.js';
+import { createDeadlineGuard, type OffTheClock } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
 import { installTeamNames } from '../name-reader/name-teams.js';
 import { loadDirectoryIndex, footballerTypoVeto, loadTeamNames, withArabic, withGreek, withRussian, type Directory, type EntityKind, type TenableEntity } from './tenable.identify.js';
@@ -63,13 +63,16 @@ function evict(): void {
 export const FAILED_RETRY_MS = 5_000;
 const failed = new Map<string, { until: number; error: unknown }>();
 /**
- * A load (every page of a release, its aliases, Russian and Greek names) that has not settled by now is given up: its error
- * clears the cached promise like any failed load, so a pinned release is asked again instead of every caller waiting on
- * a query that stopped answering forever. Generous: a full player release loads in seconds.
+ * A load whose database reads (every page of a release, its aliases, Russian and Greek names) have not answered by now
+ * is given up: its error clears the cached promise like any failed load, so a pinned release is asked again instead of
+ * every caller waiting on a query that stopped answering forever. Building the index is not counted: it takes 40 to
+ * 70 s of a booting server, and took 113 s on an overloaded machine (2026-12-27), when a list that was nearly ready was
+ * thrown away and loaded again in front of players.
  */
 export const LOAD_DEADLINE_MS = 90_000;
 // While a given-up load still runs (it holds a database admission slot), the release is refused at once, not loaded again.
-const loads = createDeadlineGuard((key) => new Error(`tenable_directory_load_timeout:${key}`));
+const timedOut = (key: string) => new Error(`tenable_directory_load_timeout:${key}`);
+const loads = createDeadlineGuard(timedOut);
 /**
  * Whether each release this process has loaded had Russian names, kept for the life of the process (it outlives
  * eviction): a release evicted and loaded again keeps the first answer, so every day and match on this replica reads a
@@ -88,7 +91,8 @@ const aliasPins = new Map<string, Promise<string[]>>();
  */
 const boundedLookup = <T>(read: (db: typeof sql) => Promise<T>): Promise<T> => withStatementTimeout((tx) => read(tx as unknown as typeof sql));
 
-async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
+/** `offTheClock`: where the index is built, so that building does not count as waiting for the database. */
+async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheClock = (build) => build()): Promise<Directory> {
   const key = `${kind}:${releaseId}`;
   const started = Date.now();
   const own = await rows(kind, releaseId);
@@ -110,7 +114,7 @@ async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
   const buildTimes: Record<string, number> = {};
   async function timed<T>(label: string, build: () => Promise<T>): Promise<T> {
     const start = performance.now();
-    try { return await build(); } finally { buildTimes[label] = Math.round(performance.now() - start); }
+    try { return await offTheClock(build); } finally { buildTimes[label] = Math.round(performance.now() - start); }
   }
   const latin = await timed('latin', () => loadDirectoryIndex(kind, releaseId, entities, 'latin', typoVeto));
   // The lookup itself is kept (two loads in flight share one answer); a failed one is not.
@@ -161,6 +165,8 @@ async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
 async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   const key = `${kind}:${releaseId}`;
   await held.get(key);
+  // Given up, but it still runs and puts its list there when it ends: tried again after that.
+  if (loads.stuck(key)) throw timedOut(key);
   if (!held.has(key)) return;
   const directory = await load(kind, releaseId);
   if (!held.has(key)) return;
@@ -184,8 +190,17 @@ export const tenableDirectories = {
     }
     const failure = failed.get(key);
     if (failure && failure.until > Date.now()) return Promise.reject(failure.error);
+    // Not held either: the load still running puts its list there when it ends after all.
+    if (loads.stuck(key)) return Promise.reject(timedOut(key));
     failed.delete(key);
-    const loading = loads.run(key, LOAD_DEADLINE_MS, () => load(kind, releaseId));
+    const loading = loads.run(key, LOAD_DEADLINE_MS, (offTheClock) => load(kind, releaseId, offTheClock), (directory) => {
+      // Loaded or asked for again since: that one stays.
+      if (held.has(key)) return;
+      failed.delete(key);
+      held.set(key, Promise.resolve(directory));
+      ready.set(key, directory);
+      evict();
+    });
     held.set(key, loading);
     loading.then((directory) => { if (held.get(key) === loading) ready.set(key, directory); }, () => undefined);
     loading.catch((error: unknown) => {
@@ -204,10 +219,14 @@ export const tenableDirectories = {
     evict();
   },
 
-  /** Loads what served days and live matches pin, before they need it (boot, enable): gameplay never waits on a cold load. */
-  async warm(pins: ReadonlyArray<{ kind: EntityKind; release: string }>): Promise<void> {
+  /** Loads what served days and live matches pin, before they need it (boot, enable): gameplay never waits on a cold load. False when one could not be loaded. */
+  async warm(pins: ReadonlyArray<{ kind: EntityKind; release: string }>): Promise<boolean> {
     const unique = [...new Map(pins.map((p) => [`${p.kind}:${p.release}`, p])).values()];
-    await Promise.all(unique.map((p) => tenableDirectories.get(p.kind, p.release).catch((error: unknown) => logger.error({ err: error, ...p }, 'Tenable directory warm-up failed'))));
+    const loaded = await Promise.all(unique.map((p) => tenableDirectories.get(p.kind, p.release).then(() => true, (error: unknown) => {
+      logger.error({ err: error, ...p }, 'Tenable directory warm-up failed');
+      return false;
+    })));
+    return !loaded.includes(false);
   },
 
   /** The directory when its load has finished in this process (never a load still running). */

@@ -305,6 +305,7 @@ export const questionsService = {
         prompt: existing.prompt,
         explanation: existing.explanation,
         payload: existing.payload,
+        ...(existing.status === 'published' ? { live: existing.payload } : {}),
       });
     }
 

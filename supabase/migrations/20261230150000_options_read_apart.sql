@@ -23,8 +23,8 @@ BEGIN
   v := regexp_replace(v, '(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])', '¤', 'g');
   v := regexp_replace(v, '(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])', '¬', 'g');
   v := regexp_replace(v, '(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])', '¦', 'g');
-  v := regexp_replace(v, '^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])', '¬');
-  v := regexp_replace(v, '(\s)[-\u2212](?=[0-9])', '\1¬', 'g');
+  v := regexp_replace(v, '(^|\s)[-\u2010-\u2015\u2212]\s*(?=[0-9])', '\1¬', 'g');
+  v := regexp_replace(v, '(^|\s)[.,](?=[0-9])', '\1°', 'g');
   v := regexp_replace(regexp_replace(v, '^\s+', ''), '^(\S)\.\s*', '\1');
   v := btrim(regexp_replace(v, '[\s!"&''()*,./:;?@\[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+', ' ', 'g'));
   v := regexp_replace(v, '(?<=[0-9]) (?=[0-9])', '¸', 'g');

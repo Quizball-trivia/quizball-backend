@@ -18,7 +18,7 @@ export function readsAs(text: string, lang: string): string {
   const said = foldLatin(text.normalize('NFKD').replace(MARKS, '').toLowerCase())
     .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) & 15))
     .replace(/(?<=[0-9])\s*[-\u2010-\u2015\u2212:]\s*(?=[0-9])/g, '¤').replace(/(?<=[0-9])\s*[.,\u066b\u066c]\s*(?=[0-9])/g, '¬').replace(/(?<=[0-9])\s*[/\u2044]\s*(?=[0-9])/g, '¦')
-    .replace(/^\s*[-\u2010-\u2015\u2212]\s*(?=[0-9])/, '¬').replace(/(\s)[-\u2212](?=[0-9])/g, '$1¬')
+    .replace(/(^|\s)[-\u2010-\u2015\u2212]\s*(?=[0-9])/g, '$1¬').replace(/(^|\s)[.,](?=[0-9])/g, '$1°')
     .trim().replace(/^(\S)\.\s*/, '$1').replace(SIGNS, ' ').trim().replace(/(?<=[0-9]) (?=[0-9])/g, '¸');
   // (Signs alone, "—", are read as they stand.)
   return said.replace(LEADING.get(lang) ?? /^$/, '').replace(/ /g, '') || text.normalize('NFKD').replace(/\s/g, '');

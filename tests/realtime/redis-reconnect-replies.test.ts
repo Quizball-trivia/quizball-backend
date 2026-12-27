@@ -54,7 +54,8 @@ class FakeRedis {
       this.channels.delete(socket);
     });
     socket.on('data', (chunk) => {
-      input += chunk.toString();
+      // One character per byte, as the lengths count bytes.
+      input += chunk.toString('latin1');
       for (let args = take(); args; args = take()) {
         const command = args[0]!.toUpperCase();
         let reply = this.execute(socket, command, args.slice(1));
@@ -82,16 +83,17 @@ class FakeRedis {
         const start = at + size[0].length;
         at = start + Number(size[1]) + 2;
         if (input.length < at) return null;
-        args.push(input.slice(start, at - 2));
+        args.push(Buffer.from(input.slice(start, at - 2), 'latin1').toString());
       }
       input = input.slice(at);
       return args;
     }
   }
 
-  private send(socket: net.Socket, command: string, reply: string): void {
+  private send(socket: net.Socket, command: string, text: string): void {
+    const reply = Buffer.from(text);
     if (this.cutNextReadAt !== null && (command === 'GET' || command === 'LRANGE')) {
-      socket.end(reply.slice(0, this.cutNextReadAt));
+      socket.end(reply.subarray(0, this.cutNextReadAt));
       this.cutNextReadAt = null;
     } else if (this.holdReplies) {
       this.held.push(() => socket.writable && socket.write(reply));
@@ -256,6 +258,47 @@ describe('redis replies after a reconnect', () => {
     await expect(client.get('long')).rejects.toThrow();
 
     expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
+  });
+
+  it('are read whole after a connection dropped inside a letter of several bytes', async () => {
+    const client = await connectClient();
+    await client.set('georgian', 'ა'.repeat(30));
+    redis.cutNextReadAt = 20;
+    await expect(client.get('georgian')).rejects.toThrow();
+
+    expect(await client.get('georgian')).toBe('ა'.repeat(30));
+    expect(await readEveryUser(client)).toEqual(everyUsersOwnData);
+  });
+
+  it('are not touched by a late error or drain of the replaced socket', async () => {
+    const opened: net.Socket[] = [];
+    const connect = net.connect;
+    const spy = vi.spyOn(net, 'connect').mockImplementation(((...args: Parameters<typeof net.connect>) => {
+      const socket = connect(...args);
+      opened.push(socket);
+      return socket;
+    }) as typeof net.connect);
+    try {
+      const client = await connectClient();
+      await client.set('kept', 'value');
+      await forceReconnect(client);
+      const errors = vi.fn();
+      const drains = vi.fn();
+      client.on('error', errors);
+      client.on('drain', drains);
+
+      const read = client.get('kept');
+      opened[0]!.emit('drain');
+      opened[0]!.emit('error', new Error('late'));
+
+      expect(await read).toBe('value');
+      expect(client.isReady).toBe(true);
+      expect(errors).not.toHaveBeenCalled();
+      expect(opened).toHaveLength(2);
+      expect(redis.sockets.size).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('stay with their commands when the connection drops inside a list reply', async () => {

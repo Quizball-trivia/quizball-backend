@@ -1,5 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { footballersRepo } from './footballers.repo.js';
+import { recordsOfOneMan, sharedNames } from './footballers.same-man.js';
 import { loadPlayerIndex, MATCHER_VERSION, type Universe } from './footballers.universe.js';
 
 export class FootballersError extends Error {
@@ -11,6 +12,8 @@ export class FootballersError extends Error {
 /** A deploy window can need the old release and the new one at once; nothing needs a third. */
 const MAX_HELD = 2;
 const held = new Map<string, Promise<Universe>>();
+/** Loads on their way to replace a release held: whoever asks for that release after it was let go shares them. */
+const rebuilding = new Map<string, Promise<Universe>>();
 
 async function load(releaseId: string): Promise<Universe> {
   const started = Date.now();
@@ -20,9 +23,23 @@ async function load(releaseId: string): Promise<Universe> {
   if (release.matcher_version !== MATCHER_VERSION) throw new FootballersError('wordgame_release_matcher');
   const players = await footballersRepo.players(releaseId);
   if (players.length !== release.players) throw new FootballersError('wordgame_release_incomplete');
-  const universe = await loadPlayerIndex(releaseId, players, 'latin');
+  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan(`release ${releaseId}`, () => loadAgain(releaseId))), 'latin');
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
+}
+
+/** The release held stays in use until the new one is there. Never beside a load still running: a release is large. */
+async function loadAgain(releaseId: string): Promise<void> {
+  await held.get(releaseId);
+  if (!held.has(releaseId)) return;
+  const universe = load(releaseId);
+  rebuilding.set(releaseId, universe);
+  try {
+    await universe;
+    if (held.has(releaseId)) held.set(releaseId, universe);
+  } finally {
+    rebuilding.delete(releaseId);
+  }
 }
 
 export const footballersService = {
@@ -38,7 +55,7 @@ export const footballersService = {
       held.set(releaseId, cached);
       return cached;
     }
-    const loading = load(releaseId).catch((error) => {
+    const loading = (rebuilding.get(releaseId) ?? load(releaseId)).catch((error) => {
       held.delete(releaseId);
       throw error;
     });

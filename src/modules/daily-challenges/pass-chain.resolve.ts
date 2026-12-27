@@ -19,6 +19,8 @@ export interface PassChainStep<Row> {
   used?: (row: Row) => boolean;
   /** Orders namesakes that all link: the highest is taken. */
   weight?: (row: Row) => number;
+  /** Every record of the footballer with this id: the pool's own map, the same on every server. */
+  records?: (id: string) => readonly string[];
 }
 
 // Stored keys predate the folding of ø, ł, ı …: folded once per row, so both sides compare the same way.
@@ -49,23 +51,30 @@ export function levenshtein(a: string, b: string): number {
  */
 function fitting<Row extends PassChainNamed>(found: readonly Row[], step: PassChainStep<Row>, namesakes = true): Row | null {
   const unique = [...new Map(found.map((row) => [row.id, row])).values()];
-  if (unique.length <= 1) return unique[0] ?? null;
-  if (!step.links) return null;
-  const linking = unique.filter(step.links);
-  if (linking.length <= 1) return linking[0] ?? null;
-  if (!namesakes) {
-    const reaching = step.reaches ? linking.filter(step.reaches) : [];
-    return reaching.length === 1 ? reaching[0] : null;
-  }
+  const linking = step.links && unique.length > 1 ? unique.filter(step.links) : [];
+  if (linking.length === 0) return onlyMan(unique, step);
+  const one = onlyMan(linking, step);
+  if (one || !namesakes) return one ?? (step.reaches ? onlyMan(linking.filter(step.reaches), step) : null);
   const { used, reaches } = step;
   const unused = used ? linking.filter((row) => !used(row)) : linking;
   const open = unused.length > 0 ? unused : linking;
   const reaching = reaches ? open.filter(reaches) : [];
+  return heaviest(reaching.length > 0 ? reaching : open, step);
+}
+
+function heaviest<Row extends PassChainNamed>(rows: readonly Row[], step: PassChainStep<Row>): Row {
   const weight = step.weight ?? (() => 0);
-  return (reaching.length > 0 ? reaching : open).reduce((best, row) => {
+  return rows.reduce((best, row) => {
     const more = weight(row) - weight(best);
     return more > 0 || (more === 0 && row.id < best.id) ? row : best;
   });
+}
+
+/** The footballer these rows are, when they are one man (he may be held under several ids); null for nobody or several. */
+function onlyMan<Row extends PassChainNamed>(rows: readonly Row[], step: PassChainStep<Row>): Row | null {
+  if (rows.length === 0) return null;
+  const his = new Set([rows[0].id, ...step.records?.(rows[0].id) ?? []]);
+  return rows.every((row) => his.has(row.id)) ? heaviest(rows, step) : null;
 }
 
 /** Shorter texts are never read, so a shorter alias key can never be answered. */
@@ -89,8 +98,19 @@ export function resolvePassChainPlayer<Row extends PassChainNamed>(
   step: PassChainStep<Row> = {},
   names: FootballerNames | null = currentFootballerNames(),
 ): PassChainRead<Row> {
-  const read = resolveByOwnRules(players, text, step, names);
-  return read.row || !names ? read : fitsStep(players, text, step, names) ?? read;
+  const his = names && step.records ? withRecords(names, step.records) : names;
+  const own = resolveByOwnRules(players, text, step, his);
+  return own.row || !his ? own : fitsStep(players, text, step, his) ?? own;
+}
+
+const views = new WeakMap<NonNullable<PassChainStep<never>['records']>, { names: FootballerNames; view: FootballerNames }>();
+/** The shared names with the pool's own map of who is held twice, whichever release this server has. */
+function withRecords(names: FootballerNames, records: (id: string) => readonly string[]): FootballerNames {
+  const known = views.get(records);
+  if (known?.names === names) return known.view;
+  const view = Object.create(names, { player: { value: (id: string) => { const man = names.player?.(id); return man && { ...man, records: records(id) }; } } }) as FootballerNames;
+  views.set(records, { names, view });
+  return view;
 }
 
 /**
@@ -127,11 +147,11 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   // outsider may mean the outsider.
   const own = names?.holders(text) ?? [];
   const holders = names && own.length === 0 ? holdersOfText(names, text) : own;
-  const ids = new Set(holders);
-  if (own.length > 0) {
-    const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return oneOf(named);
-  }
+  const recordsOf = step.records ?? ((id: string): readonly string[] => names?.player?.(id)?.records ?? [id]);
+  const ids = new Set(holders.flatMap(recordsOf));
+  const inPool = new Set(players.filter((p) => ids.has(p.id)).map((p) => p.id));
+  const onlyPool = holders.every((id) => recordsOf(id).some((record) => inPool.has(record)));
+  if (own.length > 0 && onlyPool) return oneOf(players.filter((p) => ids.has(p.id)));
   // A text that is, as typed, somebody's own name never stands for several words inside a longer name; nor for a typo,
   // also when its spaces placed anew name somebody who is not in the pool.
   const someone = own.length > 0 || (holders.length > 0 && !players.some((p) => ids.has(p.id)));
@@ -143,10 +163,7 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   const respaced = own.length > 0 ? [] : players.filter((p) => keys(p).some((key) => key.replace(/ /g, '') === spaceless));
   if (respaced.length > 0) return oneOf(respaced);
   // With its spaces placed anew it names only players of the pool: it is them, never a typo of another one.
-  if (own.length === 0 && holders.length > 0) {
-    const named = players.filter((p) => ids.has(p.id));
-    if (named.length === ids.size) return oneOf(named);
-  }
+  if (own.length === 0 && holders.length > 0 && onlyPool) return oneOf(players.filter((p) => ids.has(p.id)));
   // While the names are loading no typo is forgiven: it cannot be told from somebody else's name yet.
   if (input.length < 4 || someone || namesPending(names, text)) return { row: null, why: null };
   const allowed = (target: string) => (target.length < 5 ? 0 : target.length > 6 ? 2 : 1);
@@ -163,5 +180,6 @@ function resolveByOwnRules<Row extends PassChainNamed>(
   }
   // Two different names equally near is a guess, whatever the step: only a unique nearest counts.
   if (!best) return { row: null, why: null };
-  return new Set(best.rows.map((row) => row.id)).size === 1 ? { row: best.rows[0], why: null } : { row: null, why: 'which_one' };
+  const only = onlyMan(best.rows, step);
+  return { row: only, why: only ? null : 'which_one' };
 }

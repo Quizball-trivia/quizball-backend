@@ -55,20 +55,23 @@ describe('when nothing comes out although it is wanted', () => {
   });
 });
 
-describe('new questions that wait for GPT', () => {
+describe('new questions while GPT is away', () => {
   type Waits = Parameters<typeof gptWait>[0];
   const gpt = (s: Partial<Waits['seats'][number]> = {}) => ({ id: 'moon-1', label: 'Moon', status: 'active', reserved_for_people: false, state: 'ok', read_at: ago(0.2).toISOString(), ...s });
-  const waits = (seats: Waits['seats'], over: Partial<Waits> = {}) => gptWait({ waiting: 14, oldest: ago(7), seats, ...over }, now);
+  const waits = (seats: Waits['seats'], over: Partial<Waits> = {}) => gptWait({ alone: 14, waiting: 0, oldest: ago(7), seats, ...over }, now);
   const login = gpt({ state: 'auth' });
   const say = (seats: Waits['seats'], board: Partial<Parameters<typeof alarmsOf>[0]> = {}, over: Partial<Waits> = {}) =>
     alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, ...board }, [], now, waits(seats, over));
 
   it('are one alarm in plain words: how many, since when, and what to do', () => {
     expect(say([login])).toEqual([{ key: 'gpt-gone', name: 'New questions', level: 'red',
-      text: "GPT's account Moon has lost its login, so 14 new questions wait for the fact check, the oldest since 10 Mar 09:00. Somebody must log in again on the HQ server",
-      plain: "GPT's account has lost its login, so 14 new questions wait for the fact check, the oldest since 10 Mar 09:00. Somebody must log in again on the HQ server" }]);
+      text: "GPT's account Moon has lost its login: 14 new questions were checked by Claude alone since 10 Mar 09:00. Somebody must log in again on the HQ server",
+      plain: "GPT's account has lost its login: 14 new questions were checked by Claude alone since 10 Mar 09:00. Somebody must log in again on the HQ server" }]);
     const text = (seats: Waits['seats'], over?: Partial<Waits>) => say(seats, {}, over)[0]?.plain;
-    expect(text([gpt({ status: 'disabled' })], { waiting: 1 })).toBe("GPT's account is switched off, so 1 new question waits for the fact check, the oldest since 10 Mar 09:00. Switch it on again");
+    expect(text([gpt({ status: 'disabled' })], { alone: 1 })).toBe("GPT's account is switched off: 1 new question was checked by Claude alone since 10 Mar 09:00. Switch it on again");
+    // Claude has no room either.
+    expect(text([login], { waiting: 2 })).toContain(': 14 new questions were checked by Claude alone and 2 new questions wait for the fact check since 10 Mar 09:00.');
+    expect(text([login], { alone: 0, waiting: 1 })).toContain(': 1 new question waits for the fact check since');
     expect(text([gpt({ reserved_for_people: true })])).toContain('is switched off');
     for (const read_at of [null, ago(3).toISOString()]) expect(text([gpt({ read_at })])).toContain('does not say how much of it is used');
     expect(text([])).toContain('is missing');
@@ -79,7 +82,7 @@ describe('new questions that wait for GPT', () => {
     expect(waits([gpt({ state: 'limit' })])).toBeNull();
     expect(waits([login, gpt({ id: 'moon-2' })])).toBeNull();
     expect(waits([login], { oldest: ago(5.9) })).toBeNull();
-    expect(waits([login], { waiting: 0, oldest: null })).toBeNull();
+    expect(waits([login], { alone: 0, oldest: null })).toBeNull();
   });
   it('take the place of what the account and the agent would say, and of nothing else', () => {
     const refused = seatView(seat({ state: 'auth', refused_at: ago(9) }), 3, now);

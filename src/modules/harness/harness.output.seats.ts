@@ -83,17 +83,17 @@ export function seatsDown(agents: readonly SeatAgent[], rows: readonly SeatRow[]
   }));
 }
 
-/** The Fact Checker's GPT accounts, also one that is switched off, and the new questions that no account could take. */
-export interface QuestionsWait { waiting: number; oldest: Date | null; seats: Array<Pick<SeatRow, 'id' | 'label' | 'status' | 'reserved_for_people' | 'state'> & { read_at: string | null }> }
-export interface GptWait { waiting: number; since: string; what: string; todo: string; seats: string[]; names: string[] }
+/** The Fact Checker's GPT accounts, also one that is switched off, the new questions Claude checked alone since GPT's last check, and those that no account could take. */
+export interface QuestionsWait { alone: number; waiting: number; oldest: Date | null; seats: Array<Pick<SeatRow, 'id' | 'label' | 'status' | 'reserved_for_people' | 'state'> & { read_at: string | null }> }
+export interface GptWait { alone: number; waiting: number; since: string; what: string; todo: string; seats: string[]; names: string[] }
 /** The worker reads GPT's use every ten minutes. */
 const READ_LATE_MS = 2 * HOUR;
 /**
- * Pure: a new question written by Claude is checked by GPT alone, so it waits for as long as GPT is away. Said when that
- * takes long and does not end by itself. Null too while one account works: one that is only used up fills again.
+ * Pure: while GPT is away a second Claude checks what Claude wrote, and GPT has to read those questions again. Said when
+ * that takes long and does not end by itself. Null too while one account works: one that is only used up fills again.
  */
-export function gptWait({ waiting, oldest, seats }: QuestionsWait, now: Date): GptWait | null {
-  if (!waiting || !oldest || now.getTime() - oldest.getTime() <= LONG_MS) return null;
+export function gptWait({ alone, waiting, oldest, seats }: QuestionsWait, now: Date): GptWait | null {
+  if (!(alone + waiting) || !oldest || now.getTime() - oldest.getTime() <= LONG_MS) return null;
   const why = seats.map((s) =>
     s.status !== 'active' || s.reserved_for_people ? { what: 'is switched off', todo: 'Switch it on again' }
       : s.state === 'auth' ? { what: 'has lost its login', todo: 'Somebody must log in again on the HQ server' }
@@ -102,7 +102,7 @@ export function gptWait({ waiting, oldest, seats }: QuestionsWait, now: Date): G
   if (why.includes(null)) return null;
   // Of several the one that needs the least: a login or a launcher before one that somebody switched off on purpose.
   const first = why.find((w) => w!.what !== 'is switched off') ?? why[0] ?? { what: 'is missing', todo: 'Give the Fact Checker one' };
-  return { waiting, since: oldest.toISOString(), ...first, seats: seats.map((s) => s.id), names: seats.map((s) => s.label) };
+  return { alone, waiting, since: oldest.toISOString(), ...first, seats: seats.map((s) => s.id), names: seats.map((s) => s.label) };
 }
 
 /** A limit of a few hours is an ordinary day: it is said when it lasts longer than this, or will. */

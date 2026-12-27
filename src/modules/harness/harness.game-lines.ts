@@ -87,7 +87,8 @@ const FULL_DAYS = 60;
 // ── what is waiting and why ──
 
 export interface Waiting { kind: string; game: string | null; n: number; error: string | null }
-export interface Seat { id: string; provider: string; blocked: boolean; says: string | null }
+/** `lost`: its login no longer works, so nothing comes back by itself. */
+export interface Seat { id: string; provider: string; blocked: boolean; lost: boolean; says: string | null }
 
 /** Pure: when a seat is free again, as its own message says it; empty when the message names no time. */
 export function seatFreeAt(message: string | null): string {
@@ -106,7 +107,8 @@ export function stuckBecause(waiting: readonly Waiting[], seats: ReadonlyMap<str
   const maker = full.some((s) => s.provider === 'codex') ? 'GPT' : full.length ? 'AI' : '';
   const work = n === 1 ? '1 piece of work waits' : `${n} pieces of work wait`;
   if (!maker) return `${work} for a free AI account`;
-  const other = /writer.s own model/i.test(text) ? ' The other AI may not take over, because it wrote this itself.' : '';
+  const other = /writer.s own (?:model|make)/i.test(text) ? ' The other AI may not take over, because it wrote this itself.' : '';
+  if (full.every((s) => s.lost)) return `${work}: the ${maker} account has lost its login. Somebody must log in again on the HQ server.${other}`;
   return `${work}: the ${maker} account has used up its limit${free ? ` until ${free}` : ''}.${other}`;
 }
 
@@ -234,7 +236,7 @@ const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
   SELECT j.kind, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.error) AS error
     FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id WHERE j.status = 'queued' GROUP BY 1, 2, (j.error ILIKE '%waiting for an account%')`;
 const readSeats = async (): Promise<Map<string, Seat>> => new Map((await sql<Seat[]>`
-  SELECT id, provider, (state = 'limit' OR blocked_until > now()) AS blocked, last_error AS says FROM harness.accounts WHERE status = 'active'`).map((s) => [s.id, s]));
+  SELECT id, provider, (state IN ('limit', 'auth') OR blocked_until > now()) AS blocked, state = 'auth' AS lost, last_error AS says FROM harness.accounts WHERE status = 'active'`).map((s) => [s.id, s]));
 
 /** Pure: the last 14 days in Georgia, oldest first, with a zero where nothing was made. */
 export function lastDays(byDay: ReadonlyMap<string, number>, now: Date): Array<{ day: string; n: number }> {

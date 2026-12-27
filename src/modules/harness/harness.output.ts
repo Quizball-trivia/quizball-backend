@@ -256,12 +256,17 @@ const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | nu
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
    WHERE a.status <> 'archived'`;
 
-/** The new questions of Kick Off that no account could take, and the GPT accounts they may wait for. */
-const readQuestionsWait = async (tx: Db): Promise<QuestionsWait> => (await tx<[QuestionsWait]>`
-  SELECT q.n AS waiting, q.oldest, coalesce((
+/** The new questions of Kick Off that Claude checked alone since GPT's last check, those that no account could take, and the GPT accounts they are for. */
+const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (await tx<[QuestionsWait]>`
+  SELECT q.alone, q.waiting, q.oldest, coalesce((
            SELECT jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'status', a.status, 'reserved_for_people', a.reserved_for_people, 'state', a.state, 'read_at', a.windows -> 'seven_day' ->> 'seen_at') ORDER BY a.id)
              FROM harness.accounts a JOIN harness.agents f ON f.slug = ${CHECKER} AND (a.id = f.primary_account OR a.id = ANY (f.fallback_accounts)) WHERE a.provider = 'codex'), '[]') AS seats
-    FROM (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.jobs WHERE status = 'queued' AND kind = 'fact_check' AND ${PUT_OFF(tx)}) q`)[0];
+    FROM (SELECT count(*) FILTER (WHERE alone)::int AS alone, count(*) FILTER (WHERE NOT alone)::int AS waiting, min(at) AS oldest FROM (
+            SELECT false AS alone, created_at AS at FROM harness.jobs WHERE status = 'queued' AND kind = 'fact_check' AND ${PUT_OFF(tx)}
+            UNION ALL
+            SELECT true, finished_at FROM harness.jobs WHERE agent_slug = ${CHECKER} AND kind = 'fact_check' AND status = 'done' AND result ? 'one_maker'
+               AND finished_at > coalesce((SELECT started_at FROM harness.runs WHERE agent_slug = ${CHECKER} AND status = 'succeeded' AND model LIKE 'gpt-%' ORDER BY started_at DESC LIMIT 1), '-infinity')
+               AND finished_at > ${now}::timestamptz - interval '14 days') w) q`)[0];
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
@@ -306,7 +311,13 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
   });
   const gone = b.paused ? null : gpt;
   // Said once, with what it means: not again as an account and as an agent.
-  const askGpt = (account: string) => `${account} ${gone!.what}, so ${many(gone!.waiting, ['new question waits', 'new questions wait'])} for the fact check, the oldest since ${ge(gone!.since)}. ${gone!.todo}`;
+  const askGpt = (account: string) => {
+    const said = [
+      ...(gone!.alone ? [`${many(gone!.alone, ['new question was', 'new questions were'])} checked by Claude alone`] : []),
+      ...(gone!.waiting ? [`${many(gone!.waiting, ['new question waits', 'new questions wait'])} for the fact check`] : []),
+    ];
+    return `${account} ${gone!.what}: ${said.join(' and ')} since ${ge(gone!.since)}. ${gone!.todo}`;
+  };
   const questions: Alarm[] = gone ? [{ key: 'gpt-gone', name: 'New questions', level: 'red', text: askGpt(`GPT's account${gone.names.map((n) => ` ${n}`).join(',')}`), plain: askGpt("GPT's account") }] : [];
   const seats = b.seats.filter((s) => seatIsAlarm(s, now) && !gone?.seats.includes(s.id)).map((s): Alarm => {
     const rest = `${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'}${s.since ? ` since ${ge(s.since)}` : ''}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`;
@@ -358,7 +369,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => bounded((tx) => readAgents(tx, now)),
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
-    () => bounded(readQuestionsWait),
+    () => bounded((tx) => readQuestionsWait(tx, now)),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
   const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));

@@ -1,5 +1,5 @@
 import { normalizeAnswer } from '../../realtime/possession-answer-matching.js';
-import { clashesOf, sameAnswers } from './same-options.js';
+import { clashesOf, readsAs, sameAnswers } from './same-options.js';
 
 /**
  * Deterministic content gate for anything that becomes (or mutates) a published
@@ -271,7 +271,18 @@ function validateOptions(payload: Record<string, unknown>, issues: QuestionConte
     });
   }
   options.forEach((option, index) => requireLocales((option as { text?: unknown }).text, `payload.options[${index}].text`, issues));
-  for (const clash of clashesOf(options.map((option) => { const { text } = option as { text?: unknown }; return isI18nObject(text) ? (text as Record<string, string>) : {}; }))) {
+  const texts = options.map((option) => { const { text } = option as { text?: unknown }; return isI18nObject(text) ? (text as Record<string, string>) : {}; });
+  const clashes = clashesOf(texts);
+  // Letters and figures alone, as this gate always compared them: "4-4-2" and "4 4 2", "A. Moon" and "A Moon".
+  for (const lang of new Set(texts.flatMap((t) => Object.keys(t)))) {
+    const words = texts.flatMap((t) => (typeof t[lang] === 'string' && normalizeAnswer(t[lang]!) ? [{ text: t[lang]!, plain: normalizeAnswer(t[lang]!) }] : []));
+    for (const plain of new Set(words.map((w) => w.plain))) {
+      const same = words.filter((w) => w.plain === plain);
+      // (Those that read the same as well are in the list already.)
+      if (new Set(same.map((w) => readsAs(w.text, lang))).size > 1) clashes.push({ lang, key: `${lang}=${plain}`, size: same.length, said: `${lang}: ${same.map((w) => w.text.trim()).join(' / ')}` });
+    }
+  }
+  for (const clash of clashes) {
     issues.push({
       code: 'duplicate-options',
       path: `payload.options[*].text.${clash.lang}`,

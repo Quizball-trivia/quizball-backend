@@ -35,6 +35,10 @@ describe('two answers that read the same', () => {
     expect(save(both, payload('Die Krabben', 'Les Homards'))).toThrow('French');
     const four = (...de: string[]) => ({ type: 'mcq_single', options: de.map((x, i) => ({ text: { en: `Club ${i}`, ka: `კლუბი ${i}`, de: x }, is_correct: i === 0 })) });
     expect(save(four('Krabbe', 'Krabbe', 'Hummer', 'Hummer'), four('Krabbe', 'Krabbe', 'Hummer', 'Muschel'))).toThrow('German: Hummer (Club 2 / Club 3)');
+    // What this gate refused before the rule, it still refuses.
+    for (const [a, b] of [['4-4-2', '4 4 2'], ['A. Mond', 'A Mond']]) expect(save(four(a!, b!, 'Hummer', 'Muschel'))).toThrow(`German: ${a}`);
+    expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Auster'))).not.toThrow();
+    expect(save(four('4-4-2', '4 4 2', 'Hummer', 'Muschel'), four('4-4-2', '4 4 2', 'Hummer', 'Hummer'))).not.toThrow();
     // One more of the same is worse, one less is better.
     const [two, three] = [four('Krabbe', 'Krabbe', 'Hummer', 'Muschel'), four('Krabbe', 'Krabbe', 'Krabbe', 'Muschel')];
     expect(save(three, two)).toThrow('Club 0 / Club 1 / Club 2');

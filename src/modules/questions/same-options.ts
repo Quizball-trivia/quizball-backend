@@ -10,7 +10,7 @@ const ARTICLES: Readonly<Record<string, string>> = {
   de: 'der|die|das|den|dem|eine|einen|ein', el: 'ο|η|το|οι|τα|τον|την|τη|τουσ|τισ|ενασ|εναν|μια|ενα', tr: 'bir',
 };
 const LEADING = new Map([...Object.entries(ARTICLES).map(([l, a]) => [l, new RegExp(`^(?:${a}) (?=\\S)`)] as const), ['ar', /^ال(?=\S{2})/] as const]);
-const MARKS = /[\u0300-\u036f\u0640\u064b-\u065f\u0670]/g;
+const MARKS = /[\u00ad\ufeff\u0300-\u036f\u0640\u064b-\u065f\u0670]/g;
 const SIGNS = /[\s!"&'()*,./:;?@[\\\]^_`{|}~\u00a1\u00a7\u00ab\u00b7\u00bb\u00bf\u060c\u061b\u061f\u066b\u066c\u2000-\u206f\u3000-\u303f-]+/g;
 
 /** A text without case, accents, spaces, signs and a leading article. Between and before figures a sign counts: 1-0 is not 10. An initial is no article: "A. Moon". */

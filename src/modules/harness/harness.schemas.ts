@@ -75,6 +75,9 @@ export const EDITABLE_POLICIES = {
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),
+  // The Doubt Checker (harness.doubts.ts): whether two AIs settle what the reader found untrue, and how many a day.
+  'doubts.on': z.boolean(),
+  'doubts.per_day': z.number().int().min(0).max(100),
   // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
   'closest_wins.kick_off': z.boolean(),
   // Friend duels take the good rounds of days played long ago (harness.duel-days.ts).

@@ -5,19 +5,25 @@ import { SAME_AS } from './harness.games.js';
 import { kickoffItem, LINES, SHELF_PAGE, SHELVES, TYPE_NAMES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
+import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow } from './harness.doubts.words.js';
 
 // The Quality Reader: an AI editor reads a part of what every game asks, every day, and says whether a fan would enjoy
 // it, why not, and what looks untrue (agent `quality-reader`, job `quality_read`; quizball-agents, src/harness/
-// quality-reader.ts). HQ shows it at the question and counts it per game. It decides nothing: a question leaves a game
-// only by a person or by the checkers of facts.
+// quality-reader.ts). HQ shows it at the question and counts it per game. It decides nothing: what looks untrue goes
+// to the Doubt Checker (harness.doubts.ts), and a question leaves a game only by a person or by the checkers of facts.
 
 export interface GameQuality {
   read: number;
   good: number;
   medium: number;
   bad: number;
-  /** Something in it looks untrue. */
+  /** Something in it looks untrue, and nobody has settled it. */
   doubts: number;
+  /** Of them: two AIs look them up (none while that is switched off), and only a person can decide. */
+  checking: number;
+  person: number;
+  /** A program outside HQ corrects them. */
+  maker: number;
   lastAt: string;
   /** Why the weak ones are weak, the most common first. */
   why: Array<{ reason: string; n: number }>;
@@ -62,13 +68,16 @@ export function corrected(shelf: ShelfKey, was: Pick<ShelfItem, 'title' | 'lines
 const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
-export function qualityOf(rows: ReadonlyArray<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>): Map<string, GameQuality> {
+export function qualityOf(rows: ReadonlyArray<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; person?: number; maker?: number; n: number; last: Date }>, checked = false): Map<string, GameQuality> {
   const out = new Map<string, GameQuality & { count: Map<string, number> }>();
   for (const r of rows) {
-    const q = out.get(r.game) ?? { read: 0, good: 0, medium: 0, bad: 0, doubts: 0, lastAt: r.last.toISOString(), why: [], count: new Map<string, number>() };
+    const q = out.get(r.game) ?? { read: 0, good: 0, medium: 0, bad: 0, doubts: 0, checking: 0, person: 0, maker: 0, lastAt: r.last.toISOString(), why: [], count: new Map<string, number>() };
     q.read += r.n;
     q[r.verdict] += r.n;
     q.doubts += r.doubts;
+    q.person += r.person ?? 0;
+    q.maker += r.maker ?? 0;
+    q.checking = checked ? q.doubts - q.person - q.maker : 0;
     if (r.last.toISOString() > q.lastAt) q.lastAt = r.last.toISOString();
     if (r.verdict === 'bad') for (const reason of r.reasons) q.count.set(reason, (q.count.get(reason) ?? 0) + r.n);
     out.set(r.game, q);
@@ -136,9 +145,11 @@ async function unreadLive(place: ReadPlace): Promise<ShelfItem[]> {
 export const qualityReader = {
   /** Per game (games that ask the same questions share theirs): what was said of what was read. */
   async byGame(): Promise<Map<string, GameQuality>> {
-    const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; n: number; last: Date }>>`
-      SELECT game, verdict, reasons, count(*) FILTER (WHERE doubt <> '')::int AS doubts, count(*)::int AS n, max(read_at) AS last FROM harness.quality_readings WHERE NOT gone GROUP BY 1, 2, 3`;
-    return qualityOf(rows);
+    const on = await checksOn();
+    const rows = await sql<Array<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; person: number; maker: number; n: number; last: Date }>>`
+      SELECT r.game, r.verdict, r.reasons, count(*) FILTER (WHERE ${isOpen(on)})::int AS doubts, count(*) FILTER (WHERE ${isOpen(on)} AND c.state = 'person')::int AS person, count(*) FILTER (WHERE ${isOpen(on)} AND c.state = 'maker')::int AS maker, count(*)::int AS n, max(r.read_at) AS last
+        FROM harness.quality_readings r ${lastCheck(on, true)} WHERE NOT r.gone GROUP BY 1, 2, 3`;
+    return qualityOf(rows, on);
   },
 
   /** Kick Off has a judge of its own, before a question gets in (content_quality). His word is kept with the others', so every page of HQ shows it the same way. */
@@ -214,16 +225,17 @@ export const qualityReader = {
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P): Promise<P> {
     if (page.items.length === 0 || shelf === 'judged') return page;
     try {
-      const rows = await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines']; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date }>>`
-        SELECT item_id, title, lines, verdict, reasons, right_share, doubt, why, read_at FROM harness.quality_readings
-         WHERE game = ANY(${[...new Set([homeOf(game), ...(shelf === 'duel' ? ['duels'] : [])])]}::text[]) AND shelf = ${shelf} AND item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
+      const on = await checksOn();
+      const rows = await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines']; verdict: ReadVerdict; reasons: string[]; right_share: number | null; doubt: string; why: string; read_at: Date; checked: CheckRow | null }>>`
+        SELECT r.item_id, r.title, r.lines, r.verdict, r.reasons, r.right_share, r.doubt, r.why, r.read_at, ${checkedOf(on)} AS checked FROM harness.quality_readings r ${lastCheck(on)}
+         WHERE r.game = ANY(${[...new Set([homeOf(game), ...(shelf === 'duel' ? ['duels'] : [])])]}::text[]) AND r.shelf = ${shelf} AND r.item_id = ANY(${page.items.map((i) => i.id)}::text[])`;
       const by = new Map(rows.map((r) => [r.item_id, r]));
       const whole = READ_PLACES.some((p) => p.whole && p.game === homeOf(game) && p.shelf === shelf);
       return { ...page, items: page.items.map((i) => {
         const r = by.get(i.id);
         // Where a day is one puzzle, all its parts were read as one.
         const now = r && whole ? asOne(page.items.filter((x) => dayOf(x.id) === dayOf(i.id)))[0]! : i;
-        return r && readWords(r) === readWords(now) ? { ...i, quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString() } satisfies QualityWord } : i;
+        return r && readWords(r) === readWords(now) ? { ...i, quality: { verdict: r.verdict, reasons: r.reasons, right: r.right_share, doubt: r.doubt, why: r.why, at: r.read_at.toISOString(), ...(r.checked && { check: wordOf(r.checked) }) } satisfies QualityWord } : i;
       }) };
     } catch (error) {
       logger.warn({ err: error, game, shelf }, 'Quality readings unavailable');

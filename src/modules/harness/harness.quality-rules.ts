@@ -93,3 +93,20 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
   'football-grid:boards': 'Boards are scored from how players do on them',
 };
+
+/**
+ * Games the Play page does not show (owner, 27 December 2026): nobody works on them and no AI is paid for them. Under each the
+ * questions only it asks: `lists` as game:shelf, `duels` of the friend duels, `types` of the Daily Challenges. The partner's
+ * games are not meant. To bring a game back, take its line out.
+ */
+export const OFF_PLAY: Readonly<Record<string, { lists?: string[]; duels?: string[]; types?: string[] }>> = {
+  'Squad Spin': { lists: ['squad-spin:spins'] },
+  'Free Kicks': {},
+  'True or False': { types: ['true_false'] },
+  'Road to Goal': {},
+  'Trivia Mines': {},
+  'Higher or Lower': { types: ['high_low'] },
+  Imposter: { types: ['imposter_multi_select'] },
+  'Football Logic': { types: ['football_logic'] },
+  'Last Answer Standing': { duels: ['ultimo'] },
+};

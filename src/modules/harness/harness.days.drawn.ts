@@ -130,13 +130,14 @@ export const played = async (tx: Db, game: DrawnGame, day: string): Promise<stri
 
 /** The lock of the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave. */
 export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft');
+/** How long one statement under that lock may take: the checks of these three games wait for it too (harness.days.readers.ts). */
+export const longestOf = (game: DrawnGame): string => (['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s');
 
 /** The switches and the missing days with the country some lean towards, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
 async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {
   const def = DRAWN_GAMES[game];
   await tx`SET LOCAL lock_timeout = '5s'`;
-  // The checks of these three wait for the same lock (harness.days.readers.ts).
-  await tx`SELECT set_config('statement_timeout', ${['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s'}, true)`;
+  await tx`SELECT set_config('statement_timeout', ${longestOf(game)}, true)`;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
   // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;

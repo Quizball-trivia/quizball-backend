@@ -36,7 +36,7 @@ vi.mock('../../src/modules/tenable/tenable.aliases.js', () => ({ ALIAS_KINDS: ne
 
 const { forgetSameMan, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_GIVE_UP_MS, SAME_MAN_WAIT_MS, timesLoadedAgain } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { logger } = await import('../../src/core/logger.js');
-const { tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
+const { LOAD_DEADLINE_MS, MAX_EXTRA, tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
 const { withBoards } = await import('../../src/modules/darts501-daily/darts501-daily.service.js');
 const { withUniverses } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
 const wordDays = new Map([['d', { release: 'words' }]]);
@@ -166,6 +166,40 @@ describe('a list that comes while a release still loads', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(db.reads).toBe(2);
     expect((await tenableDirectories.get('player', 'slow')).entity('voro')?.records).toEqual(['voro', 'twin']);
+  });
+
+  it('a first load that was given up and ends hours later has the names too in the end', async () => {
+    db.list = 'fails';
+    let open!: () => void;
+    db.gate = new Promise<void>((resolve) => { open = resolve; });
+    const refused = expect(tenableDirectories.get('player', 'stuck')).rejects.toThrow('tenable_directory_load_timeout');
+    await vi.advanceTimersByTimeAsync(LOAD_DEADLINE_MS);
+    await refused;
+    db.list = 'ok';
+    // Longer than five tries take.
+    await vi.advanceTimersByTimeAsync(40 * SAME_MAN_AGAIN_MS);
+    expect(db.reads).toBe(1);
+    open();
+    await vi.advanceTimersByTimeAsync(2 * SAME_MAN_AGAIN_MS);
+    expect(db.reads).toBe(2);
+    expect((await tenableDirectories.get('player', 'stuck')).entity('voro')?.records).toEqual(['voro', 'twin']);
+  });
+
+  it('a second load leaves alone what was dropped and asked for anew meanwhile', async () => {
+    db.list = 'fails';
+    await within(tenableDirectories.get('player', 'dropped'), 1_000);
+    let open!: () => void;
+    db.gate = new Promise<void>((resolve) => { open = resolve; });
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    db.gate = null;
+    for (let i = 0; i <= MAX_EXTRA; i += 1) await tenableDirectories.get('player', `other-${i}`);
+    expect(tenableDirectories.loaded('player', 'dropped')).toBe(false);
+    const newer = await tenableDirectories.get('player', 'dropped');
+    open();
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    expect(newer.entity('voro')?.records).toEqual(['voro', 'twin']);
+    expect(await tenableDirectories.get('player', 'dropped')).toBe(newer);
   });
 
   it('a second load that ends long after every deadline is still put in, and whoever keeps the release is told', async () => {

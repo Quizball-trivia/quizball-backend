@@ -73,6 +73,8 @@ export const LOAD_DEADLINE_MS = 90_000;
 // While a given-up load still runs (it holds a database admission slot), the release is refused at once, not loaded again.
 const timedOut = (key: string) => new Error(`tenable_directory_load_timeout:${key}`);
 const loads = createDeadlineGuard(timedOut);
+/** How often a list to be loaded again looks whether the one given up before it has ended. */
+const STUCK_LOOK_MS = 5_000;
 /**
  * Whether each release this process has loaded had Russian names, kept for the life of the process (it outlives
  * eviction): a release evicted and loaded again keeps the first answer, so every day and match on this replica reads a
@@ -164,12 +166,14 @@ async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheCloc
  */
 async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   const key = `${kind}:${releaseId}`;
-  await held.get(key);
-  // Given up, but it still runs and puts its list there when it ends: tried again after that.
-  if (loads.stuck(key)) throw timedOut(key);
-  if (!held.has(key)) return;
+  // One given up still runs, and puts its list there when it ends: that is the one to build anew.
+  while (loads.stuck(key)) await new Promise<void>((resolve) => { setTimeout(resolve, STUCK_LOOK_MS).unref(); });
+  const before = held.get(key);
+  if (!before) return;
+  await before;
   const directory = await load(kind, releaseId);
-  if (!held.has(key)) return;
+  // Dropped or asked for anew since: that one has the names already.
+  if (held.get(key) !== before) return;
   held.set(key, Promise.resolve(directory));
   ready.set(key, directory);
 }

@@ -2,6 +2,7 @@ import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { sendAgain } from './harness.try-again.js';
+import { isSetAside } from './harness.second-reader.js';
 
 type Db = typeof sql;
 
@@ -347,14 +348,14 @@ export const harnessRepo = {
    * transition the agents use: a stale screen can never move an item twice.
    * Returns null when the item moved since it was read.
    */
-  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again'; note: string; by: string }) {
+  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again' | 'use'; note: string; by: string }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null; last_issues: unknown }>>`
         SELECT stage, version, question_id, last_issues FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
       if (!it) return { ok: false as const, reason: 'not_found' };
-      const from = a.action === 'flag' ? 'live' : 'escalated';
-      if (it.stage !== from || it.version !== a.version) return { ok: false as const, reason: 'moved' };
+      const from = a.action === 'flag' ? 'live' : a.action === 'use' ? 'rejected' : 'escalated';
+      if (it.stage !== from || it.version !== a.version || (a.action === 'use' && !isSetAside(it.stage, it.last_issues))) return { ok: false as const, reason: 'moved' };
       if (a.action === 'again') {
         const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by);
         return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'cannot_repeat' };
@@ -373,8 +374,8 @@ export const harnessRepo = {
         untranslated = (row?.missing ?? 0) > 0;
       }
       const to =
-        a.action === 'flag' ? 'retired' : a.action === 'approve' ? (untranslated ? 'verified' : 'approved') : a.action === 'reject' ? 'rejected' : 'draft';
-      const patch = a.action === 'send_back' ? { last_issues: issue, revise_count: 0 } : a.action === 'approve' ? { last_issues: [] } : { last_issues: issue };
+        a.action === 'flag' ? 'retired' : a.action === 'use' ? 'approved' : a.action === 'approve' ? (untranslated ? 'verified' : 'approved') : a.action === 'reject' ? 'rejected' : 'draft';
+      const patch = a.action === 'send_back' ? { last_issues: issue, revise_count: 0 } : a.action === 'approve' || a.action === 'use' ? { last_issues: [] } : { last_issues: issue };
       const jobs =
         a.action === 'send_back'
           ? [{ kind: 'make', agent_slug: 'question-maker', priority: 1, input: { revise: true, issues: issue } }]

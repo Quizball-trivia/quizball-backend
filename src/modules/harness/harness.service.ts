@@ -19,6 +19,7 @@ import { outreach, type DecideReplyBody, type OutreachSettings, type SetInvestor
 import { dayBuilder } from './harness.days.js';
 import { showPacks } from './harness.show.js';
 import { showEmail } from './harness.show-email.js';
+import { secondReaderRepo, waitingState } from './harness.second-reader.js';
 import { brokenStep } from './harness.try-again.js';
 import { cardOfSeat, seatNow, seatOpen } from '../open-answers/open-answers.seat.js';
 import {
@@ -140,13 +141,16 @@ export const harnessService = {
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
-    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null]);
+    const [markets, ideaRows, scouting, liveChecks, readersWait, setAside] = await Promise.all([
+      harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, secondReaderRepo.waiting(), secondReaderRepo.setAside(),
+    ]);
+    const reader = waitingState(readersWait, health, cap, Date.now());
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
     const rate = new Map(live7d.map((r) => [r.category_id, num(r.n)]));
     const ids = new Set<string>(health.map((h) => h.category_id));
-    for (const r of [...needsYou, ...recentLive, ...requests, ...events]) if (r.category_id) ids.add(r.category_id);
+    for (const r of [...needsYou, ...recentLive, ...requests, ...events, ...setAside, ...readersWait]) if (r.category_id) ids.add(r.category_id);
     for (const e of contentEvents) for (const c of e.category_ids) ids.add(c);
     // Ask HQ proposals can name a hidden category (a new one still filling): look those up too.
     for (const a of asks)
@@ -260,6 +264,27 @@ export const harnessService = {
         tries: i.tries,
         updatedAt: iso(i.updated_at),
       })),
+      /** Corrected translations: how many wait for an account of the other AI maker, and the questions it refused twice. */
+      secondReader: {
+        on: policies.find((p) => p.key === 'classic.second_reader.on')?.value === true,
+        waiting: reader.waiting,
+        since: iso(reader.since),
+        red: reader.red,
+        /** The oldest has waited two days. */
+        late: reader.late,
+        /** Categories of waiting questions with less than 30 days of questions left. */
+        short: reader.short.map((c) => catName(c) ?? 'Unknown category'),
+        setAsideTotal: setAside[0]?.total ?? 0,
+        setAside: setAside.map((i) => ({
+          id: i.id,
+          version: i.version,
+          category: catName(i.category_id),
+          difficulty: i.difficulty,
+          question: questionView(i.payload),
+          issues: issuesView(i.last_issues),
+          updatedAt: iso(i.updated_at),
+        })),
+      },
       recentLive: recentLive.map((i) => ({
         id: i.id,
         version: i.version,

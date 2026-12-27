@@ -18,6 +18,8 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // Whether an agent of the other maker reads a translation the Locale Checker wrote again itself, before it goes live.
+  'classic.second_reader.on': z.boolean(),
   // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
   // bank categories that should get in (harness.classic_health reads these).
   'classic.kick_off.on': z.boolean(),
@@ -184,7 +186,7 @@ export type ItemParam = z.infer<typeof itemParamSchema>;
 
 export const itemActionBodySchema = z
   .object({
-    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again']),
+    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again', 'use']),
     version: z.number().int().min(0),
     note: z.string().trim().max(500).default(''),
   })

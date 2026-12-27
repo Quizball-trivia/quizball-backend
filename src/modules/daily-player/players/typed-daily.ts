@@ -145,8 +145,16 @@ export const playedForBoth = dailyPlayer({
   id: 'shared-player', name: 'Played for Both', covers: ['shared-player'], days: pairDays, refresh: () => sharedPlayerDailyContent.invalidate(), stat: 'speed',
   async play(day, sheet, { runs, ctx }) {
     const rand = ctx.rand(`shared ${day.day}`);
-    const best = (accepted: readonly string[]) => [...accepted].sort((a, b) => (day.universe.player(b)?.fame ?? 0) - (day.universe.player(a)?.fame ?? 0));
+    const best = (accepted: readonly string[]) => accepted.filter((pid) => day.universe.player(pid)).sort((a, b) => (day.universe.player(b)?.fame ?? 0) - (day.universe.player(a)?.fame ?? 0));
     checkTexts(sheet, 'pairs', day.pairs.map((p) => ({ a: p.a.label, b: p.b.label })));
+    let open = false;
+    for (const pair of day.pairs) {
+      const [title, unknown] = [`${pair.a.label.en} and ${pair.b.label.en}`, pair.accepted.filter((pid) => !day.universe.player(pid))];
+      sheet.check(!unknown.length, 'broken', `${title}: a footballer on the list the game does not know`, unknown.slice(0, 3).join(', '));
+      sheet.check(best(pair.accepted).length > 0, 'unfillable', title, 'nobody on the list can be typed');
+      open ||= best(pair.accepted).length === 0;
+    }
+    if (open) return;
     for (const locale of localesFor(day.day, ctx)) {
       const memory = runs();
       const game = createSharedPlayerDailyService({ ...kitDeps(memory), content: pairDays, reports } as never);

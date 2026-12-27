@@ -9,7 +9,8 @@ interface Versioned { contentVersion: number }
 
 /** Every day a player will meet: today and tomorrow always, then on to the last stored one. A day left out between them is a hole. */
 export function daysToPlay(stored: Iterable<string>, ctx: Pick<PlayContext, 'today' | 'until'>, first = ctx.today): string[] {
-  const last = [...stored].filter((d) => d >= ctx.today && d <= ctx.until).sort().at(-1) ?? ctx.today;
+  const end = [...stored].sort().at(-1) ?? ctx.today;
+  const last = end > ctx.until ? ctx.until : end;
   const from = first > ctx.today ? first : ctx.today;
   const until = last > addDays(from, 1) ? last : addDays(from, 1);
   const out: string[] = [];

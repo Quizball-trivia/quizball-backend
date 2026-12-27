@@ -5,10 +5,11 @@ const { Sheet, randomOf, pickSome } = await import('../../src/modules/daily-play
 const { checkTexts, compareScreens, inLettersOf, isSentence, LOCALES } = await import('../../src/modules/daily-player/daily-player.texts.js');
 const { oneLetterWrong, typeRight, typeWrong, withoutAccents, nameKey } = await import('../../src/modules/daily-player/daily-player.typing.js');
 const { contextFor, playAll } = await import('../../src/modules/daily-player/daily-player.run.js');
-const { report } = await import('../../src/modules/daily-player/daily-player.report.js');
+const { report, together } = await import('../../src/modules/daily-player/daily-player.report.js');
 const { MemoryRuns } = await import('../../src/modules/daily-player/daily-player.runs.js');
 const { fillBoard } = await import('../../src/modules/daily-player/players/grid.js');
 const { dartsToZero } = await import('../../src/modules/daily-player/players/typed-daily.js');
+const { daysToPlay } = await import('../../src/modules/daily-player/players/daily-kit.js');
 const { disagreements, clubKey } = await import('../../src/modules/daily-player/players/two-lists.js');
 const { playPageCards } = await import('../../src/modules/daily-player/players/play-page.js');
 
@@ -44,6 +45,17 @@ describe('texts in twelve languages', () => {
     checkTexts(sheet, 'club', { label: { en: 'Real Vorda', ka: ' ' } });
     expect(kinds(sheet.faults)).toEqual(['text_missing ka']);
     expect(isSentence('FC Norland 1909')).toBe(false);
+  });
+
+  it('finds a short text left in English by looking at the other languages', () => {
+    const short = { en: 'Goalkeeper', ka: 'Goalkeeper', es: 'Portero', tr: 'Kaleci', ru: 'Вратарь', pt: 'Goleiro', de: 'Torwart', fr: 'Gardien', el: 'Τερματοφύλακας', it: 'Portiere', id: 'Kiper', ar: 'حارس مرمى' };
+    const sheet = sheetOf();
+    checkTexts(sheet, 'clue', { text: short });
+    expect(kinds(sheet.faults)).toEqual(['text_english ka']);
+    const club = sheetOf();
+    checkTexts(club, 'pair', { a: { crest: 'club:Goalkeeper', label: short } });
+    checkTexts(club, 'club', { label: { en: 'Norland', ka: 'Norland', es: 'Norland', tr: 'Norland', ru: 'Норланд', pt: 'Norland', de: 'Nordland', fr: 'Norland', el: 'Νόρλαντ', it: 'Norland', id: 'Norland', ar: 'نورلاند' } });
+    expect(club.faults).toEqual([]);
   });
 
   it('compares screens and never takes an address or an id for a text', () => {
@@ -83,6 +95,12 @@ describe('typing answers', () => {
     expect(sheet.faults.map((f) => f.piece)).toEqual(['round 1: Tolo Querandí, in ka']);
   });
 
+  it('does not mind a slip that makes another man', async () => {
+    const says = (means: string | null) => (typed: string) => ({ verdict: typed.length < 'Vicente Pierna'.length ? 'refused' : 'accepted', means, note: '' });
+    const of = async (means: string | null) => { const sheet = sheetOf(); await typeRight(sheet, 'board', says(means), { en: 'Vicente Pierna' }, { people: false }); return sheet.faults.length; };
+    expect([await of('Vicente Pirna'), await of('Vicente Pierna'), await of(null)]).toEqual([0, 1, 1]);
+  });
+
   it('finds a wrong man who is accepted, and never blames one who is on the list', async () => {
     const sheet = sheetOf();
     await typeWrong(sheet, 'round 1', judgeOf(['Bram Vandoorne', 'Oro Tan']), [{ name: 'Oro Tan', why: 'famous' }, { name: 'Bram Vandoorne', why: 'famous' }, { name: 'Ivo Lund', why: 'famous' }], new Set([nameKey('Oro Tan')]));
@@ -111,13 +129,29 @@ describe('can it be finished', () => {
 
 describe('one footballer in two games', () => {
   const clubs = new Map([['vorda', new Set(['p1', 'p2', 'p9'])], ['norland', new Set(['p1', 'p3', 'p9'])]]);
-  const known = new Set(['p1', 'p2', 'p3']);
+  const fame = new Map([['p1', 60], ['p2', 60], ['p3', 20], ['p4', 90], ['p9', 5]]);
+  const of = (accepted: string[], b = 'norland') => disagreements({ id: 'x', a: 'vorda', b, accepted }, clubs, fame);
 
-  it('says who stands on one list only, and leaves the little known out', () => {
-    expect(disagreements({ id: 'x', a: 'vorda', b: 'norland', accepted: ['p1', 'p8'] }, clubs, known)).toEqual([]);
-    expect(disagreements({ id: 'x', a: 'vorda', b: 'norland', accepted: ['p2'] }, clubs, known)).toEqual([{ pid: 'p2', pair: 'x', how: 'only here' }, { pid: 'p1', pair: 'x', how: 'only there' }]);
-    expect(disagreements({ id: 'x', a: 'vorda', b: 'nowhere', accepted: ['p2'] }, clubs, known)).toBeNull();
+  it('says who stands on one list only', () => {
+    expect(of(['p1'])).toEqual([]);
+    expect(of(['p2'])).toEqual([{ pid: 'p2', pair: 'x', how: 'only here' }, { pid: 'p1', pair: 'x', how: 'only there' }]);
+    expect(of(['p2'], 'nowhere')).toBeNull();
     expect([clubKey('club:vorda'), clubKey('club-vorda'), clubKey('vorda')]).toEqual(['vorda', 'vorda', 'vorda']);
+  });
+
+  it('leaves out who is little known, and who has another record in the other game', () => {
+    expect(of(['p1', 'p3'])).toEqual([]);
+    expect(of(['p1', 'p4'])).toEqual([]);
+  });
+});
+
+describe('the days a player will meet', () => {
+  const window = { today: '2026-01-02', until: '2026-01-05' };
+  it('sees a hole on every day of the window, the last one too', () => {
+    expect(daysToPlay(['2026-01-02', '2026-01-04', '2026-02-01'], window)).toEqual(['2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05']);
+    expect(daysToPlay(['2026-01-02', '2026-01-03', '2026-01-04'], window)).toEqual(['2026-01-02', '2026-01-03', '2026-01-04']);
+    expect(daysToPlay([], window)).toEqual(['2026-01-02', '2026-01-03']);
+    expect(daysToPlay(['2026-01-04'], window, '2026-01-04')).toEqual(['2026-01-04', '2026-01-05']);
   });
 });
 
@@ -162,6 +196,18 @@ describe('a run', () => {
     expect(text).toContain('| day | 70 | 51 | 0 | 147 of 1000 |');
     expect(text).toContain('matches that cannot start');
     expect(says).toBe('1 fault in 1 game, 1 of them players can meet today: Moon ball 1.');
+  });
+
+  it('a part that was stopped is named with its games, and never counts as without faults', async () => {
+    const right = (id: string, name: string): GamePlayer => ({ id, name, covers: [], units: async () => [{ day: '2026-01-02', id: 'day', play: async (sheet) => sheet.ok() }] });
+    const [a, b, c, d] = ['A', 'B', 'C', 'D'].map((n) => right(n.toLowerCase(), n)) as [GamePlayer, GamePlayer, GamePlayer, GamePlayer];
+    const whole = { games: [a], done: true, outcome: await playAll([a], ctx) };
+    const all = together([whole, { games: [b], done: true, outcome: await playAll([b], ctx) }]);
+    expect([all.missing, report(all.outcome, undefined, all.missing).says]).toEqual([[], 'Played 2 games (2 answers and texts). Nothing wrong.']);
+    const half = together([whole, { games: [b, c, d], done: false, outcome: await playAll([b, c], ctx) }]);
+    expect(half.missing).toEqual(['C', 'D']);
+    expect(report(half.outcome, undefined, half.missing).says).toBe('Not finished: C, D not played to the end. Played 3 games (3 answers and texts). Nothing else wrong.');
+    expect(together([whole, { games: [c, d], done: false, outcome: { ...whole.outcome, lines: [] } }]).missing).toEqual(['C', 'D']);
   });
 
   it('picks the same pieces for the same day', () => {

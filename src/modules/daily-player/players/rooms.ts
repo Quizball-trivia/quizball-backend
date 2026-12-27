@@ -69,7 +69,7 @@ function matchUnit(room: Room, n: number, only?: Locale): Unit {
       const content = engine.hydrate ? await engine.hydrate(first as never, state as never) : first;
       const screens = (piece: string) => { if (!only) checkScreens(sheet, piece, engine, state, content); };
       if (only) for (const card of cardsOf(content)) sheet.check(inLettersOf(card.prompt.en, only), 'text_english', `question "${card.prompt.en}"`, `on a table in ${only}`);
-      screens('the first screen');
+      screens('on the screen');
       let steps = 0;
       const looks = new Set<string>();
       for (; steps < MOST_STEPS && engine.terminal(state as never) === null; steps += 1) {
@@ -78,14 +78,14 @@ function matchUnit(room: Room, n: number, only?: Locale): Unit {
         if (next === state) break;
         state = next;
         // Not every step: a new question is about every tenth, and the texts of one screen are the same till then.
-        if (steps % 10 === 0 && looks.size < 40) { const look = JSON.stringify(engine.view(state as never, content as never, 0, 'en')).slice(0, 4_000); if (!looks.has(look)) { looks.add(look); screens('a screen of the match'); } }
+        if (steps % 10 === 0 && looks.size < 40) { const look = JSON.stringify(engine.view(state as never, content as never, 0, 'en')).slice(0, 4_000); if (!looks.has(look)) { looks.add(look); screens('on the screen'); } }
       }
       const end = engine.terminal(state as never);
       sheet.check(end === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps (${end ?? 'still running'})`);
       const played = engine.participation?.(state as never);
       // Strong and ordinary computer players answer from the stored answers: nobody ever right means the answers are not read.
       if (end === 'completed' && played) sheet.check(played.some((p) => p.scored), 'refused', 'the match', 'computer players who know the answers got nothing right in the whole match');
-      screens('the last screen');
+      screens('on the screen');
     },
   };
 }
@@ -145,7 +145,7 @@ function kickOffMatch(n: number): Unit {
         const planned = drivers.flatMap((d) => [...(d as unknown as { planned: Map<string, number> }).planned.values()]).filter((at) => at > now);
         now = Math.max(now + 20, Math.min(now + 500, ...planned, Number.isFinite(state.deadline) ? state.deadline : Infinity));
         state = zone.tick(state as never, content as never, now) as RoomEngineState;
-        if (steps % 400 === 0) checkScreens(sheet, 'a screen of the match', zone, state, content);
+        if (steps % 400 === 0) checkScreens(sheet, 'on the screen', zone, state, content);
       }
       sheet.check(zone.terminal(state as never) === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps, ${Math.round((now - START) / 60_000)} minutes of play`);
       sheet.check(refused === 0, 'refused', 'moves', `${refused} allowed moves were refused`);

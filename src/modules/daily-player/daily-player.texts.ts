@@ -18,6 +18,22 @@ export function isSentence(en: string): boolean {
 /** Small words inside names in the languages of football. */
 const CONNECTORS = new Set(['del', 'der', 'den', 'des', 'las', 'los', 'van', 'von', 'and', 'the', 'dos', 'das', 'sur', 'ter', 'ten', 'bin']);
 
+/**
+ * A short text ("Defender", "I am a goalkeeper") looks like a name. The other languages tell: when all of them that have
+ * letters of their own use them, and most of the rest differ from the English, this one was forgotten.
+ */
+function leftInEnglish(value: Record<string, unknown> & { en: string }, locale: Locale): boolean {
+  const text = value[locale];
+  if (!LETTERS[locale] || typeof text !== 'string' || !/\p{Script=Latin}{3}/u.test(text) || LETTERS[locale]!.test(text)) return false;
+  const others = LOCALES.filter((l) => l !== 'en' && l !== locale && typeof value[l] === 'string');
+  const own = others.filter((l) => LETTERS[l]);
+  const latin = others.filter((l) => !LETTERS[l]);
+  return own.length >= 2 && own.every((l) => LETTERS[l]!.test(value[l] as string)) && latin.length >= 5 && latin.filter((l) => value[l] !== value.en).length >= 5;
+}
+
+/** Club names stay in Latin letters in Georgian: Quizball writes them so everywhere. */
+const isClub = (v: object): boolean => (v as { kind?: unknown }).kind === 'club' || String((v as { crest?: unknown }).crest ?? '').startsWith('club');
+
 type Localized = Record<string, unknown> & { en: string };
 const isLocalized = (v: unknown): v is Localized => typeof v === 'object' && v !== null && !Array.isArray(v) && typeof (v as { en?: unknown }).en === 'string';
 
@@ -44,14 +60,14 @@ export interface TextOptions {
 
 /** Every text inside a piece of content, in every language. `piece` says where it is ("question 3"). */
 export function checkTexts(sheet: Sheet, piece: string, value: unknown, options: TextOptions = {}): void {
-  const walk = (v: unknown, path: string, key: string): void => {
+  const walk = (v: unknown, path: string, key: string, club = false): void => {
     if (isLocalized(v)) {
       // A plain number has no unit: empty in every language on purpose.
       if (key === 'unit' && Object.values(v).every((x) => x === '')) { sheet.ok(); return; }
       const sentence = isSentence(v.en) && !options.names?.has(key);
       let bad = false;
       for (const locale of options.locales ?? LOCALES) {
-        const trouble = textTrouble(v.en, v[locale], locale);
+        const trouble = textTrouble(v.en, v[locale], locale) ?? (!club && leftInEnglish(v, locale) ? 'text_english' : null);
         // A name without a translation is shown as it is; an empty or broken string is a hole on the screen.
         if (!trouble || (!sentence && trouble === 'text_missing' && (v[locale] === undefined || v[locale] === null))) continue;
         bad = true;
@@ -62,7 +78,7 @@ export function checkTexts(sheet: Sheet, piece: string, value: unknown, options:
       return;
     }
     if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}, ${key || 'part'} ${i + 1}`, key));
-    else if (typeof v === 'object' && v !== null) for (const [k, x] of Object.entries(v)) walk(x, typeof x === 'object' && !Array.isArray(x) ? `${path}, ${k}` : path, k);
+    else if (typeof v === 'object' && v !== null) for (const [k, x] of Object.entries(v)) walk(x, typeof x === 'object' && !Array.isArray(x) ? `${path}, ${k}` : path, k, isClub(v));
   };
   walk(value, '', '');
 }

@@ -37,10 +37,11 @@ export interface TypingOptions {
 /** Types one right answer every way people type it. Stops at the first way when even the full name is refused. */
 export async function typeRight(sheet: Sheet, piece: string, judge: Judge, right: Right, options: TypingOptions): Promise<void> {
   const names = options.people ? currentFootballerNames() : null;
-  const say = async (how: string, text: string, softly = false): Promise<boolean> => {
+  const say = async (how: string, text: string, softly = false, slipped = false): Promise<boolean> => {
     const said = await judge(text);
     if (said.verdict === 'accepted') { sheet.ok(); return true; }
-    if (softly) { sheet.ok(); sheet.note(`${how}: ${said.verdict}`); return false; }
+    // With one letter less it is another man's name: that one was judged, and rightly.
+    if (softly || (slipped && said.means && !same(said.means, right.en))) { sheet.ok(); sheet.note(`${how}: ${said.verdict}`); return false; }
     sheet.check(false, 'refused', `${piece}: ${right.en}, ${how}`, `typed "${text}": ${said.verdict}${said.means ? `, read as ${said.means}` : ''}. ${said.note}`);
     return false;
   };
@@ -59,7 +60,7 @@ export async function typeRight(sheet: Sheet, piece: string, judge: Judge, right
   const slip = options.exactOnly ? null : oneLetterWrong(plain);
   if (slip) {
     const somebodyElse = names ? names.holders(slip).length > 0 || (names.rivals?.(slip, 1).length ?? 0) > 1 : false;
-    await say('one letter missing', slip, somebodyElse);
+    await say('one letter missing', slip, somebodyElse, true);
   }
   for (const [locale, name] of Object.entries(right.names ?? {})) {
     if (name && !same(name, right.en)) await say(`in ${locale}`, name);

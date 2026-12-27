@@ -119,6 +119,25 @@ const moneyDrop = classic({
   question(sheet, row) {
     checkMcq(sheet, 'question', localized(row.prompt), list(row.payload.options) as unknown as McqOption[]);
   },
+  // Two answers translated with the same words cannot be told apart, and only one of them is right. A sample misses it, so
+  // every question is looked at: in the database, a sixteenth of them at a time.
+  more: async () => [{
+    day: null, id: 'every question',
+    async play(sheet) {
+      for (const page of '0123456789abcdef') {
+        const rows = await sql<Array<{ id: string; locale: Locale; text: string; answers: string[] }>>`
+          SELECT q.id, l.key AS locale, btrim(l.value #>> '{}') AS text, array_agg(o->'text'->>'en' ORDER BY o->'text'->>'en') AS answers
+            FROM questions q JOIN question_payloads p ON p.question_id = q.id
+            CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(p.payload->'options') WHEN 'array' THEN p.payload->'options' ELSE '[]'::jsonb END) o
+            CROSS JOIN LATERAL jsonb_each(CASE jsonb_typeof(o->'text') WHEN 'object' THEN o->'text' ELSE '{}'::jsonb END) l
+           WHERE q.type = 'mcq_single' AND q.status = 'published' AND q.id >= ${`${page}0000000-0000-0000-0000-000000000000`}::uuid AND q.id <= ${`${page}fffffff-ffff-ffff-ffff-ffffffffffff`}::uuid
+             AND btrim(l.value #>> '{}') <> ''
+           GROUP BY q.id, l.key, btrim(l.value #>> '{}') HAVING count(*) > 1 ORDER BY q.id, l.key`;
+        sheet.ok();
+        for (const r of rows) sheet.check(false, 'bad_numbers', `question ${r.id.slice(0, 8)}: "${r.answers.join('" and "')}" read the same`, `"${r.text}" in ${r.locale}`);
+      }
+    },
+  }],
 });
 
 export interface McqOption { text: Localized; is_correct: boolean }

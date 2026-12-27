@@ -10,7 +10,7 @@ import { twoLists } from './players/two-lists.js';
 import { TYPED_DAILIES } from './players/typed-daily.js';
 
 /** Every game this program plays. A new Play page game needs a player here, or a reason in NOT_PLAYED (a test asks). */
-export const DAILY_PLAYERS: readonly GamePlayer[] = [playPage((names) => notCovered(names)), dailyGrid, gridBoards, ...TYPED_DAILIES, ...CHOICE_DAILIES, ...CLASSIC_DAILIES, kickOff, ...ROOM_PLAYERS, ...SOLO_AND_LIVE, roomStock, twoLists()];
+export const DAILY_PLAYERS: readonly GamePlayer[] = [playPage((names) => notCovered(names)), dailyGrid, ...TYPED_DAILIES, ...CHOICE_DAILIES, ...CLASSIC_DAILIES, kickOff, ...ROOM_PLAYERS, ...SOLO_AND_LIVE, roomStock, twoLists(), gridBoards];
 
 const OFF_THE_PAGE = 'Not on the Play page (owner, 27 December 2026: no work for games that are not)';
 /** Play page cards, HQ games and daily calendars nobody plays here, each with why. */

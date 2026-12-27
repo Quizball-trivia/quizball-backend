@@ -15,5 +15,7 @@ ExecStopPost=-%h/bin/maker after daily-player
 MemoryMax=2500M
 MemorySwapMax=0
 OOMScoreAdjust=900
+# A part that is stopped is named in the report; the others are still played.
+OOMPolicy=continue
 Nice=15
 TimeoutStartSec=45min

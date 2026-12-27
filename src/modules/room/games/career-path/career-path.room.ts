@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
 import type { RoomEngine } from '../../room.engine.js';
+import { CAREER_CLUBS } from '../../room.types.js';
 import { acceptedOf, claimSeatsChanged, textIn, textsSchema } from '../claim-duel/claim-duel.js';
 import {
   afterOutage, applyCommand, careerPathCommandSchema, careerPathPackSchema, standings, startMatch, tick, viewOf,
@@ -11,8 +12,6 @@ import {
 export const CP_ORDER = ['easy', 'easy', 'medium', 'easy', 'medium', 'hard', 'medium', 'easy', 'medium', 'hard'] as const;
 /** Drawn per career played: spares for careers the screen cannot show and footballers asked twice. */
 const SPARE = 3;
-/** One club says nothing; past ten the road is too crowded to read. */
-const CLUBS = { min: 3, max: 10 };
 
 /** A published `career_path` question, as the daily Career Path plays it. */
 const questionSchema = z.object({ clubs: z.array(textsSchema).min(1), display_answer: textsSchema, accepted_answers: z.array(z.string()) }).passthrough();
@@ -20,7 +19,7 @@ const questionSchema = z.object({ clubs: z.array(textsSchema).min(1), display_an
 export function careerOf(item: { item_id: string; difficulty: string; payload: unknown }): Career | null {
   const q = questionSchema.safeParse(item.payload);
   const difficulty = CP_ORDER.find((d) => d === item.difficulty);
-  if (!q.success || !difficulty || q.data.clubs.length < CLUBS.min || q.data.clubs.length > CLUBS.max) return null;
+  if (!q.success || !difficulty || q.data.clubs.length < CAREER_CLUBS.min || q.data.clubs.length > CAREER_CLUBS.max) return null;
   return { id: item.item_id, difficulty, clubs: q.data.clubs, answer: q.data.display_answer, accepted: acceptedOf(q.data.accepted_answers, q.data.display_answer) };
 }
 

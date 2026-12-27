@@ -17,6 +17,8 @@ export const isOnlineOnlyRoomGame = (game: unknown): boolean => ONLINE_ONLY_ROOM
  * careers): no pool of their own to seed, and a question edited or unpublished in the CMS follows at once.
  */
 export const QUESTION_ROOM_GAMES: Readonly<Partial<Record<RoomGameId, string>>> = { countdown: 'countdown_list', career_path: 'career_path' };
+/** Career Path: one club says nothing; past ten the road is too crowded to read. */
+export const CAREER_CLUBS = { min: 3, max: 10 } as const;
 /** The games a friend room can be of. */
 export const LOBBY_ROOM_GAMES = ROOM_GAMES.filter((g) => !ONLINE_ONLY_ROOM_GAMES.includes(g)) as unknown as readonly [RoomGameId, ...RoomGameId[]];
 /** Seats a room of this game may hold: its own cap (six by default), never more than `ceiling`. */

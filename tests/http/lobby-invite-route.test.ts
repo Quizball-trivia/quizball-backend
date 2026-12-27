@@ -11,6 +11,7 @@ vi.mock('../../src/realtime/redis.js', async (importOriginal) => ({
 
 import { lobbiesRoutes } from '../../src/http/routes/lobbies.routes.js';
 import { errorHandler } from '../../src/http/middleware/error-handler.js';
+import { loggedPath } from '../../src/http/logged-path.js';
 import { logger } from '../../src/core/logger.js';
 
 const app = express().use('/lobbies', lobbiesRoutes).use(errorHandler);
@@ -58,5 +59,11 @@ describe('GET /lobbies/invite/:code', () => {
     expect(warn).toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls.map(([fields]) => (fields as { path?: string }).path))).not.toContain('AB1234');
     expect(JSON.stringify(warn.mock.calls.map(([fields]) => (fields as { path?: string }).path))).toContain('/lobbies/invite/***');
+  });
+
+  it('masks the code in the whole address and in the part a mounted router leaves', () => {
+    expect(loggedPath('/api/v1/lobbies/invite/AB1234?x=1')).toBe('/api/v1/lobbies/invite/***?x=1');
+    expect(loggedPath('/invite/AB1234')).toBe('/invite/***');
+    expect(loggedPath('/api/v1/lobbies/public')).toBe('/api/v1/lobbies/public');
   });
 });

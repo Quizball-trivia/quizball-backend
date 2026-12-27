@@ -92,6 +92,8 @@ DECLARE
   j harness.jobs;
   p_model text;
 BEGIN
+  -- The check before its job, as the backend locks them.
+  PERFORM 1 FROM harness.doubt_checks c JOIN harness.jobs o ON c.id = (o.input ->> 'check')::uuid WHERE o.id = p_job AND o.kind = 'doubt_check' FOR UPDATE OF c;
   SELECT * INTO j FROM harness.jobs WHERE id = p_job AND kind = 'doubt_check' FOR UPDATE;
   IF NOT FOUND OR j.status <> 'running' OR j.lease_token IS DISTINCT FROM p_token OR j.lease_until <= clock_timestamp() THEN RETURN false; END IF;
   SELECT r.model INTO p_model FROM harness.runs r

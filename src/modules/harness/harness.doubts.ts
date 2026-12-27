@@ -6,7 +6,7 @@ import { sql } from '../../db/index.js';
 import { z } from 'zod';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { pairTrouble, standsIn } from './harness.content-care.js';
-import { carryOut, FIXED_PER_DAY, tooLateForMaker, undoFix, whyPerson, type Check, type Outcome } from './harness.doubts.fix.js';
+import { carryOut, dayTrouble, FIXED_PER_DAY, tooLateForMaker, undoFix, whyPerson, type Check, type Outcome } from './harness.doubts.fix.js';
 import { dayOfItem, hasBegun, readWhole, wholeText } from './harness.doubts.items.js';
 import { checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
@@ -31,29 +31,33 @@ const REST_HOURS = 20;
 const DROPS = 3;
 const KEEP_DAYS = 400;
 const SHOWN = 100;
+/** What was changed stays in sight longer: it can be undone there. */
+const KEPT_IN_SIGHT = 500;
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 /** Pure: whether a doubt was put before in the same words. Another one, however near, is looked up again. */
-export const sameDoubt = (a: string, b: string): boolean => normalizeAnswer(a) === normalizeAnswer(b);
+export const sameDoubt = (a: string, b: string): boolean => oneSpace(a) === oneSpace(b);
+const oneSpace = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** Pure: whether two texts name one thing: the same numbers, or a name that holds the other ("Vantorre" and "Emil Vantorre"). What cannot be compared is not the same. */
+const wordsOf = (s: string) => normalizeAnswer(s.replace(/(\d)[.,\u00a0\u202f ](?=\d{3}(?!\d))/g, '$1')).split(' ').filter(Boolean);
+const numbersOf = (s = '') => wordsOf(s).filter((w) => /\d/.test(w)).join(' ');
+/** Pure: whether two texts name one thing: the same numbers in the same order, and words of which one text holds all of the other's ("Vantorre" and "Emil Vantorre"). What cannot be compared is not the same. */
 export function sameValue(a: string, b: string): boolean {
-  const words = (s: string) => normalizeAnswer(s.replace(/(\d)[.,\u00a0\u202f ](?=\d{3}(?!\d))/g, '$1')).split(' ').filter(Boolean);
-  const [x, y] = [words(a), words(b)];
-  if (x.length === 0 || y.length === 0) return false;
-  const numbers = (w: string[]) => w.filter((v) => /\d/.test(v)).sort().join(' ');
-  if (numbers(x) || numbers(y)) return numbers(x) === numbers(y);
+  const [x, y] = [a, b].map((s) => wordsOf(s).filter((w) => !/\d/.test(w))) as [string[], string[]];
+  const numbers = numbersOf(a);
+  if (numbers !== numbersOf(b) || (!numbers && (x.length === 0 || y.length === 0))) return false;
   const within = (one: string[], other: string[]) => one.every((w) => other.includes(w));
   return within(x, y) || within(y, x);
 }
 type Said = Pick<Opinion, 'agent' | 'model' | 'verdict'> & Partial<Pick<Opinion, 'fault' | 'was' | 'now' | 'out' | 'add' | 'links'>>;
 /** Pure: whether two who say "wrong" mean one mistake: they give one name that is missing or does not belong, or one right value in place of what stands there. */
 export function sameFault(a: Said, b: Said): boolean {
+  if (a.now && b.now && !sameValue(a.now, b.now)) return false;
   const common = (x: string[] = [], y: string[] = []) => x.some((n) => y.some((m) => sameValue(n, m)));
   if (common(a.out, b.out) || common(a.add, b.add)) return true;
   if (a.fault === 'missing' || b.fault === 'missing' || (a.out?.length && b.out?.length)) return false;
-  const number = (s = '') => /\d/.test(s);
-  return sameValue(a.now ?? '', b.now ?? '') && !(number(a.was) && number(b.was) && !sameValue(a.was!, b.was!));
+  const [was, other] = [numbersOf(a.was), numbersOf(b.was)];
+  return sameValue(a.now ?? '', b.now ?? '') && !(was && other && was !== other);
 }
 /** Pure: whether a program opened a page of his and found there what he says is right. */
 export const proven = (o: Said): boolean => (o.links ?? []).some((l) => l.proves);
@@ -89,9 +93,12 @@ const nameOf = (r: { game: string; shelf: string; item_id: string }) => placeOf(
 /** The day, or nothing: what HQ's log says of an item never tells an answer. */
 const whereOf = (r: { game: string; shelf: string; item_id: string }) => { const day = dayOfItem(r.shelf, r.item_id); return `${nameOf(r)}${day ? `, ${day}` : ''}`; };
 
-const cancelJobs = (tx: Db, c: { jobs: string[] }, why: string) => tx`
-  UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
-   WHERE id = ANY(${c.jobs}::uuid[]) AND status IN ('queued', 'running')`;
+/** A check whose jobs no worker ever took cost nothing: it does not count for the day. */
+const cancelJobs = async (tx: Db, c: { id: string; jobs: string[] }, why: string): Promise<void> => {
+  await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
+     WHERE id = ANY(${c.jobs}::uuid[]) AND status IN ('queued', 'running')`;
+  await tx`UPDATE harness.doubt_checks SET asked_at = NULL WHERE id = ${c.id} AND NOT EXISTS (SELECT 1 FROM harness.jobs WHERE id = ANY(${c.jobs}::uuid[]) AND attempts > 0)`;
+};
 const setState = (tx: Db, id: string, state: string, note: string) => tx`UPDATE harness.doubt_checks SET state = ${state}, note = ${note.slice(0, 1000)}, updated_at = now() WHERE id = ${id}`;
 
 interface Row extends Check { doubt: string; title: string; read_at: string; tags: string[]; old: boolean; jobs: string[] }
@@ -211,7 +218,8 @@ const each = async (rows: ReadonlyArray<{ id: string }>, work: (id: string) => P
 export const decideDoubtBodySchema = z.object({ action: z.enum(['fine', 'out', 'undo']) }).strict();
 export const doubtParamSchema = z.object({ id: z.string().uuid() });
 export type DecideDoubt = z.infer<typeof decideDoubtBodySchema>;
-const rowOf = (r: CheckRow & { game: string; shelf: string; item_id: string; title: string }) => ({ ...wordOf({ ...r, canOut: whyPerson(r.game, r.shelf) === null }), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
+const rowOf = (r: CheckRow & { game: string; shelf: string; item_id: string; title: string }) => ({ ...wordOf({ ...r, canOut: whyPerson(r.game, r.shelf) === null, near: tooNear(r) }), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
+const tooNear = (r: { shelf: string; item_id: string }) => { const day = dayOfItem(r.shelf, r.item_id); return day !== '' && dayTrouble(day, new Date()) !== null; };
 export type DoubtRow = ReturnType<typeof rowOf>;
 
 export const doubtChecker = {
@@ -223,7 +231,7 @@ export const doubtChecker = {
       const open = await sql<Array<{ id: string }>>`SELECT id FROM harness.doubt_checks WHERE state = 'checking'`;
       await each(open, (id) => sql.begin(async (t): Promise<void> => {
         const tx = t as unknown as Db;
-        const [mine] = await tx<Array<{ jobs: string[] }>>`SELECT jobs FROM harness.doubt_checks WHERE id = ${id} AND state = 'checking' FOR UPDATE`;
+        const [mine] = await tx<Array<{ id: string; jobs: string[] }>>`SELECT id, jobs FROM harness.doubt_checks WHERE id = ${id} AND state = 'checking' FOR UPDATE`;
         if (!mine) return;
         await cancelJobs(tx, mine, 'the Doubt Checker was switched off');
         // As if it had never been asked: with the switch on again it is, at once.
@@ -248,22 +256,22 @@ export const doubtChecker = {
 
   /** For HQ: whether it works, what waits for a person, and what it did, the newest first. */
   async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[] }> {
-    const list = (where: postgres.PendingQuery<postgres.Row[]>) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string }>>`
-      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${SHOWN}`;
+    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string }>>`
+      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
     // A person's list holds what is still so: an item corrected or taken out since has left it.
     const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND r.doubt <> '' AND NOT r.gone)`;
-    const [on, [run], [open], person, maker, done] = await Promise.all([
+    const [on, [run], [open], person, maker, fixed, closed] = await Promise.all([
       checksOn(),
       sql<[{ perDay: number; agents: number; fine: number; fixed: number; late: number }]>`
         SELECT coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'doubts.per_day'), 0) AS "perDay", (SELECT count(*)::int FROM harness.agents WHERE slug = ANY(${AGENTS.map((a) => a.slug)}::text[]) AND status = 'active') AS agents,
                count(*) FILTER (WHERE state = 'fine')::int AS fine, count(*) FILTER (WHERE state = 'fixed')::int AS fixed, count(*) FILTER (WHERE state = 'late')::int AS late FROM harness.doubt_checks`,
       sql<[{ all: number; checking: number; person: number; maker: number }]>`
         SELECT count(*)::int AS all, count(*) FILTER (WHERE c.state IN ('checking', 'wrong'))::int AS checking, count(*) FILTER (WHERE c.state = 'person')::int AS person, count(*) FILTER (WHERE c.state = 'maker')::int AS maker FROM harness.quality_readings r ${lastCheck(true, true)} WHERE ${isOpen(true)}`,
-      list(sql`c.state = 'person' AND ${stillSo}`), list(sql`c.state = 'maker' AND ${stillSo}`), list(sql`c.state IN ('fine', 'fixed', 'late')`),
+      list(sql`c.state = 'person' AND ${stillSo}`), list(sql`c.state = 'maker' AND ${stillSo}`), list(sql`c.state = 'fixed'`, KEPT_IN_SIGHT), list(sql`c.state IN ('fine', 'late')`),
     ]);
     return {
       on, perDay: run.perDay, agents: run.agents, counts: { waiting: open.all - open.checking - open.person - open.maker, checking: open.checking, person: open.person, maker: open.maker, fine: run.fine, fixed: run.fixed, late: run.late },
-      person: person.map(rowOf), maker: maker.map(rowOf), done: done.map(rowOf),
+      person: person.map(rowOf), maker: maker.map(rowOf), done: [...fixed, ...closed].map(rowOf).sort((a, b) => b.at.localeCompare(a.at)),
     };
   },
 
@@ -276,6 +284,8 @@ export const doubtChecker = {
       await undoFix(c, by, now, async (tx) => {
         await tx`UPDATE harness.doubt_checks SET state = 'fine', decided_by = ${by}, note = ${note}, updated_at = now() WHERE id = ${id}`;
         await closeDoubt(tx, c);
+        // Its text is the old one again, so what was read of the other one meanwhile is not about it.
+        if (c.fix?.way === 'answers') await tx`DELETE FROM harness.quality_readings WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id}`;
         await say(tx, `Doubt Checker: ${by} put something in ${whereOf(c)} back as it was`);
       });
       return { state: 'fine', note };

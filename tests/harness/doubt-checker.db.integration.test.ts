@@ -157,7 +157,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await read('daily-challenges', 'types', id!);
     await run(); await both(FINE, FINE); await run();
     // The same words again, but for a comma: nobody is asked, and it does not count towards the day.
-    await read('daily-challenges', 'types', id!, { doubt: 'Pim Dovarel, was never mayor' });
+    await read('daily-challenges', 'types', id!, { doubt: 'Pim Dovarel was  never MAYOR.' });
     await run();
     expect(await doubtOf(id!)).toBe('');
     expect(await checks()).toHaveLength(1);
@@ -310,6 +310,33 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await finish((await jobs())[0]!, 'failed');
     await run();
     expect(await only()).toMatchObject({ state: 'dropped' });
+  });
+
+  it('an answer that is saved while its check is given up blocks nobody', async () => {
+    const [id] = await list();
+    await read('daily-challenges', 'types', id!);
+    await run();
+    const [job] = await jobs();
+    const other = postgres(url!, { max: 1 });
+    let saved: Promise<unknown> = Promise.resolve();
+    await other.begin(async (tx) => {
+      await tx`SELECT 1 FROM harness.doubt_checks FOR UPDATE`;
+      saved = answer(job!, FINE).catch((e: Error) => e.message);
+      await new Promise((r) => { setTimeout(r, 300); });
+      await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${job!.id}`;
+      await tx`UPDATE harness.doubt_checks SET state = 'dropped'`;
+    });
+    expect(await saved).toBe(false);
+    await other.end();
+  });
+
+  it('counts for the day only what an AI began', async () => {
+    for (const id of await list(2)) await read('daily-challenges', 'types', id);
+    await run();
+    await s()`UPDATE harness.jobs SET attempts = 1 WHERE id = ${(await jobs())[0]!.id}`;
+    await set('doubts.on', false);
+    await run();
+    expect((await checks()).map((c) => [c.state, c.asked_at !== null]).sort()).toEqual([['dropped', false], ['dropped', true]]);
   });
 
   it('two servers at once start, settle and carry out everything once', async () => {
@@ -538,8 +565,11 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run();
       expect((await only()).note).toContain('Pim Dovarel');
       expect(await accepted()).toEqual(['p0', 'p2', 'p3']);
+      // Read meanwhile, without the name.
+      await read('shared-player', 'room', 'shared_player:doubt-pair', { doubt: '' });
       await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
       expect(await accepted()).toEqual(['p0', 'p1', 'p2', 'p3']);
+      expect(await s()`SELECT 1 FROM harness.quality_readings`).toHaveLength(0);
     });
   });
 
@@ -620,6 +650,34 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await s()`UPDATE harness.doubt_checks SET state = 'wrong'`;
       await run();
       expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 28 questions of this kind/) });
+      // The daily game asks one category only, and this one is not of it.
+      await s()`UPDATE questions SET prompt = prompt || '{"ka": "k"}' WHERE category_id = ${CAT}`;
+      const [before] = await s()<J[]>`SELECT settings FROM daily_challenge_configs WHERE challenge_type = 'countdown'`;
+      await s()`INSERT INTO daily_challenge_configs (challenge_type, sort_order, settings) VALUES ('countdown', 1, ${s().json({ categoryIds: ['7e7e7e7e-7777-4777-8777-7777777d7d7d'] })}) ON CONFLICT (challenge_type) DO UPDATE SET settings = EXCLUDED.settings`;
+      await s()`UPDATE harness.doubt_checks SET state = 'wrong'`;
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 0 questions of this kind/) });
+      await (before ? s()`UPDATE daily_challenge_configs SET settings = ${s().json(before.settings)} WHERE challenge_type = 'countdown'` : s()`DELETE FROM daily_challenge_configs WHERE challenge_type = 'countdown'`);
+    });
+
+    it('counts true and false statements apart, and leaves kinds whose puzzles of the day it cannot see to a person', async () => {
+      const ids = await list(45);
+      const as = (type: string, some: readonly string[], payload: J) => s().begin(async (tx) => {
+        await tx`UPDATE questions SET type = ${type} WHERE id = ANY(${some as string[]}::uuid[])`;
+        await tx`UPDATE question_payloads SET payload = ${tx.json(payload as never)} WHERE question_id = ANY(${some as string[]}::uuid[])`;
+      });
+      const says = (yes: boolean) => ({ type: 'true_false', options: [{ id: 'a', text: L('True'), is_correct: yes }, { id: 'b', text: L('False'), is_correct: !yes }] });
+      await as('true_false', ids, says(true));
+      await as('true_false', ids.slice(0, 12), says(false));
+      await agreedOn([ids[0]!]);
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringMatching(/Only 12 questions of this kind/) });
+      await s()`DELETE FROM harness.doubt_checks`;
+      await as('missing_xi', ids, { type: 'missing_xi' });
+      await agreedOn([ids[0]!]);
+      await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('whose puzzle it is today') });
+      expect(await live(ids[0]!)).toBe('published');
     });
   });
 

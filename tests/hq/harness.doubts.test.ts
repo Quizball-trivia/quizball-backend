@@ -37,6 +37,8 @@ describe('what follows from two opinions', () => {
     expect(to(codex('wrong', missing(['Pell Vexor', 'Zib'])), claude('wrong', missing(['Dru Ool', 'Véxor'])))).toBe('wrong');
     expect(to(codex('wrong', { out: ['Pell'] }), claude('wrong', { out: ['Dru'] }))).toBe('again');
     expect(sameFault(codex('wrong', { add: ['—'], fault: 'missing' }), claude('wrong', { add: ['Pell'], fault: 'missing' }))).toBe(false);
+    // Both take one name off, and would put another in its place.
+    expect(to(codex('wrong', { out: ['Pell'], now: 'Dru' }), claude('wrong', { out: ['Pell'], now: 'Zib' }))).toBe('again');
     // The same kind of mistake is not the same mistake: the right value has to be one, and one that cannot be compared is not.
     expect(to(codex('wrong', { now: '1904' }), claude('wrong'))).toBe('again');
     expect(to(codex('wrong', { now: '' }), claude('wrong'))).toBe('again');
@@ -53,13 +55,14 @@ describe('what follows from two opinions', () => {
   });
   it('compares names and numbers', () => {
     for (const [a, b] of [['Vantorre', 'Emil Vantorre'], ['Ødegur', 'Odegur'], ['36,000', '36 000'], ['14 May 2031', 'may 14, 2031'], ['2–1', '2-1']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(true);
-    for (const [a, b] of [['Emil Vantorre', 'Jon Vantorre'], ['1903', '1904'], ['2-1', '2'], ['', ''], ['1903', 'nineteen'], ['—', 'Pell']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(false);
+    for (const [a, b] of [['Emil Vantorre', 'Jon Vantorre'], ['1903', '1904'], ['2-1', '2'], ['', ''], ['1903', 'nineteen'], ['—', 'Pell'], ['2–1', '1–2'], ['Vantorre 2031', 'Oolman 2031'], ['10 goals', '10 assists']] as const) expect(sameValue(a, b), `${a} / ${b}`).toBe(false);
   });
 });
 
 describe('one doubt or another', () => {
   it('knows only the same words', () => {
-    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'moon rovers were founded in 1903 – not 1901.')).toBe(true);
+    expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'moon rovers  were founded in 1903, not 1901 ')).toBe(true);
+    expect(sameDoubt('The change was -3 goals', 'The change was +3 goals')).toBe(false);
     expect(sameDoubt('Moon Rovers were founded in 1903, not 1901', 'Founded in 1901? Moon Rovers were founded in 1903')).toBe(false);
     expect(sameDoubt('Pell Vexor is missing from the list', 'Dru Oolman is missing from the list')).toBe(false);
   });

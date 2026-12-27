@@ -127,11 +127,13 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
 const tooFew = (left: number, what: string): Outcome | null => (left <= LEAST ? { state: 'person', note: `Only ${left} ${what} are in the game, so no program takes one out.` } : null);
 const count = async (tx: Db, text: string, args: string[]): Promise<number> => (await tx.unsafe<Array<{ n: number }>>(text, args))[0]?.n ?? 0;
 
-/** Pure: which kinds of question a daily game asks. Only these have a set for guests that is fixed for the day. */
+/** Pure: which daily game asks a kind of question. Its set for guests is fixed for the day. */
 const DAILY_OF: Readonly<Record<string, DailyChallengeType>> = {
   countdown_list: 'countdown', clue_chain: 'clues', career_path: 'careerPath', high_low: 'highLow', football_logic: 'footballLogic', put_in_order: 'putInOrder',
-  imposter_multi_select: 'imposter', missing_xi: 'missingXi', stat_sniper: 'statSniper', true_false: 'trueFalse', mcq_single: 'moneyDrop',
+  imposter_multi_select: 'imposter', true_false: 'trueFalse', mcq_single: 'moneyDrop', pass_chain: 'passChain',
 };
+/** Their puzzles of the day are kept where a program cannot look them up, and not every published one is asked. */
+const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
 /** Somebody has it among the puzzles of his day (daily challenges turn at midnight UTC). */
 async function onADayNow(tx: Db, id: string, type: string): Promise<boolean> {
   const [served] = await tx`SELECT 1 FROM daily_challenge_served_questions WHERE question_id = ${id}::uuid AND served_at >= date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' LIMIT 1`;
@@ -144,13 +146,16 @@ async function onADayNow(tx: Db, id: string, type: string): Promise<boolean> {
 /** Too few left where this question is played: of its kind in the daily games, of its category in the matches, in each of its languages, and in each partner game. */
 async function fewLeft(tx: Db, id: string, type: string): Promise<Outcome | null> {
   const match = type === 'mcq_single';
+  const daily = DAILY_OF[type] ?? '';
   const bank = await count(tx, `
     WITH me AS (SELECT q.type, q.prompt, q.category_id, c.market_only FROM questions q JOIN categories c ON c.id = q.category_id WHERE q.id = $1::uuid),
          pool AS MATERIALIZED (SELECT q.prompt FROM me JOIN questions q ON q.type = me.type JOIN categories c ON c.id = q.category_id
                    WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible AND c.is_active AND c.market_only = me.market_only
                      AND (NOT ${match ? 'true' : 'me.market_only'} OR q.category_id = me.category_id)
-                     AND (${match ? 'true' : 'false'} OR me.market_only OR NOT EXISTS (SELECT 1 FROM featured_categories f WHERE f.category_id = q.category_id)))
-    SELECT coalesce(min(n), 0)::int AS n FROM (SELECT (SELECT count(*) FROM pool WHERE pool.prompt ->> l.key <> '') AS n FROM me, jsonb_each_text(me.prompt) AS l WHERE l.value <> '') x`, [id]);
+                     AND (${match ? 'true' : 'false'} OR me.market_only OR (NOT EXISTS (SELECT 1 FROM featured_categories f WHERE f.category_id = q.category_id)
+                       AND NOT EXISTS (SELECT 1 FROM daily_challenge_configs d WHERE d.challenge_type = $2 AND jsonb_array_length(d.settings -> 'categoryIds') > 0 AND NOT d.settings -> 'categoryIds' ? q.category_id::text)))
+                     ${type === 'true_false' ? `AND EXISTS (SELECT 1 FROM question_payloads a, question_payloads b WHERE a.question_id = q.id AND b.question_id = $1::uuid AND a.payload #> '{options,0,is_correct}' = b.payload #> '{options,0,is_correct}')` : ''})
+    SELECT coalesce(min(n), 0)::int AS n FROM (SELECT (SELECT count(*) FROM pool WHERE pool.prompt ->> l.key <> '') AS n FROM me, jsonb_each_text(me.prompt) AS l WHERE l.value <> '') x`, [id, daily]);
   const few = tooFew(bank, match ? 'questions of its category' : 'questions of this kind');
   if (few) return few;
   const [partner] = await tx<Array<{ n: number }>>`
@@ -165,6 +170,7 @@ async function question(tx: Db, c: Check): Promise<Work> {
   if (!ID.test(c.item_id)) return { o: CHANGED };
   const [q] = await tx<Array<{ type: string; status: string }>>`SELECT q.type, q.status FROM questions q WHERE q.id = ${c.item_id}::uuid`;
   if (q?.status !== 'published') return { o: CHANGED };
+  if (BY_HAND.includes(q.type)) return { o: { state: 'person', note: 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.' } };
   const closed = q.type === 'mcq_single' || q.type === 'true_false';
   const few = await fewLeft(tx, c.item_id, q.type);
   if (few) return { o: few };

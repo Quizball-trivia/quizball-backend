@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
+import { candidateItem, inventedGoal, keyOf } from './minuto-hq.fixtures.js';
 import { tournament } from './race.fixtures.js';
 import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
 
@@ -239,9 +240,31 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     } finally { await clear(); clearRaceTournamentCache(); }
   });
 
+  it('finds a What Minute? goal that was corrected on the list, counts the goals the list does not have, and leaves the day to a person', async () => {
+    const goals = [inventedGoal(1, 'easy'), inventedGoal(2, 'medium'), inventedGoal(3, 'hard')];
+    const clear = async () => { await db.sql`DELETE FROM minuto_days WHERE day = '2027-03-04'`; await db.sql`DELETE FROM harness.minuto_candidates WHERE key = ANY(${goals.map(keyOf)}::text[])`; };
+    await clear();
+    try {
+      await db.sql`INSERT INTO minuto_days (day, number, content_version, goals) VALUES ('2027-03-04', 157, 7, ${db.sql.json(goals as never)})`;
+      for (const g of goals.slice(0, 2)) {
+        const { official } = candidateItem(g) as { official: object };
+        await db.sql`INSERT INTO harness.minuto_candidates (key, goal, goal_id, fingerprint, tier, official) VALUES (${keyOf(g)}, ${db.sql.json(g as never)}, ${g.id}, ${g.fingerprint}, ${g.tier}, ${db.sql.json(official as never)})`;
+      }
+      expect(await look('minuto', NOW)).toEqual({ days: 1, wrong: 0 });
+      expect((await hurtDays.board(NOW)).games.find((g) => g.game === 'minuto')).toMatchObject({ label: 'What Minute?', remake: false, days: 1, unseen: 1 });
+
+      const right = { base: goals[0]!.minute.base === 67 ? 68 : 67, added: 0 };
+      await db.sql`UPDATE harness.minuto_candidates SET goal = goal || ${db.sql.json({ minute: right } as never)}, official = official || ${db.sql.json({ minute: right } as never)} WHERE key = ${keyOf(goals[0]!)}`;
+      expect(await look('minuto', NOW)).toEqual({ days: 1, wrong: 1 });
+      const found = await only();
+      expect(found).toMatchObject({ game: 'minuto', canRemake: false, what: [expect.stringContaining(`as the minute, but the list of goals says ${right.base}'`)] });
+      await expect(hurtDays.ask(found, 'Test', NOW)).rejects.toThrow('not made again by HQ');
+    } finally { await clear(); }
+  });
+
   it('looks once a night, one game a round; a look that failed is never "nothing found"', async () => {
     const said = async () => (await hurtDays.board(NOW)).games.find((g) => g.game === GAME)!;
-    const others = ['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable'];
+    const others = ['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable', 'minuto'];
     for (const g of others) await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json({ [g]: { at: NIGHT.toISOString(), days: 1, failed: '' } })}, 'test') ON CONFLICT (key) DO UPDATE SET value = p.value || excluded.value`;
     await correct('2027-03-04');
     await hurtDays.runDue(NOW);
@@ -269,7 +292,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   it('asks by itself only when it is switched on, and not again for a day a person put back', async () => {
     await switchTo('hurt.auto', true);
     await correct('2027-03-05');
-    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable', 'minuto'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
     // Three asked for within a day are enough.
     for (const day of ['2027-04-01', '2027-04-02', '2027-04-03']) await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES ('dato-falso', ${day}, 1, '{x}', 'person', 'HQ', now())`;
     await hurtDays.runDue(NIGHT);

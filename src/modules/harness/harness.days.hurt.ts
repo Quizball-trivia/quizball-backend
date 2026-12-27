@@ -4,6 +4,7 @@ import { ConflictError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { makerOf } from './harness.days.drawn.js';
 import type { DayMaker } from './harness.days.facts.js';
+import { minutoUnlisted, minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceWrongNow } from './harness.days.race.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 
@@ -17,14 +18,18 @@ import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type
 
 type Db = typeof sql;
 const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race'];
-/** Top 10 is looked at too, but its lists are not made here: a person gives the day another one. */
-const GAMES: readonly string[] = [...REMAKES, 'tenable'];
+/** Looked at too, but not made here: a person gives a Top 10 day another list, and What Minute? days come out of the Day Builder. */
+const GAMES: readonly string[] = [...REMAKES, 'tenable', 'minuto'];
 /** Daily games on the Play page whose stored days nothing here can hold against facts. */
-const WITHOUT = ['Who Am I?', 'What Minute?', 'Darts 501'];
-type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow'>;
+const WITHOUT = ['Who Am I?', 'Darts 501'];
+type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow'> & {
+  /** How many puzzles of these days there is nothing to hold against: said in HQ, so that no mistake found is not read as all right. */
+  unseen?(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<number>;
+};
 /** Its days are cut out of stored numbers, so it has no maker like the others, and no judge reads them. */
 const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow };
-const checkOf = (game: string): Checked | undefined => (game === 'football-race' ? RACE : makerOf(game));
+const MINUTO: Checked = { label: 'What Minute?', table: 'minuto_days', column: 'goals', wrongNow: minutoWrongNow, unseen: minutoUnlisted };
+const checkOf = (game: string): Checked | undefined => (game === 'football-race' ? RACE : game === 'minuto' ? MINUTO : makerOf(game));
 const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 
 /** The quiet hours, Georgia time; one game a round, so no round is heavy. */
@@ -44,13 +49,13 @@ const MOST_LINES = 12;
 
 const LOOKS = 'hurt.looks';
 /** `at`, `days`: the last look that worked. `failed`: since then one did not. */
-interface Looked { at?: string; days?: number; failed?: string }
+interface Looked { at?: string; days?: number; unseen?: number; failed?: string }
 export type HurtState = 'found' | 'asked' | 'done' | 'person' | 'gone';
 interface Hurt { game: string; day: string; version: string; claim: string; hash: string | null; tries: number; note: string; plan: Plan | null; late: boolean }
 export interface HurtBoard {
   auto: boolean;
   without: string[];
-  games: Array<{ game: string; label: string; remake: boolean; lookedAt: string | null; days: number; failed: boolean }>;
+  games: Array<{ game: string; label: string; remake: boolean; lookedAt: string | null; days: number; unseen: number; failed: boolean }>;
   /** How many more days with a mistake there are than are shown. */
   more: number;
   days: Array<{ game: string; label: string; day: string; version: string; plan: string | null; what: string[]; state: HurtState; note: string; foundAt: string; canRemake: boolean; canUndo: boolean }>;
@@ -91,7 +96,7 @@ export async function look(game: string, now?: Date): Promise<{ days: number; wr
     await tx`
       UPDATE harness.hurt_days SET state = 'gone', changed_at = now() WHERE game = ${game} AND state IN ('found', 'person') AND (${rows.length < MOST_DAYS} OR day <= ${rows.at(-1)?.day ?? null}::date)
          AND NOT (day::text || ' ' || version::text = ANY(${tx.array(hurt.map((h) => `${h.day} ${h.version}`))}::text[]))`;
-    await noteLook(tx, game, { at: (now ?? new Date()).toISOString(), days: rows.length, failed: '' });
+    await noteLook(tx, game, { at: (now ?? new Date()).toISOString(), days: rows.length, unseen: rows.length && maker.unseen ? await maker.unseen(tx, rows) : 0, failed: '' });
     return { days: rows.length, wrong: hurt.length };
   }) as { days: number; wrong: number } | null;
 }
@@ -190,7 +195,7 @@ export const hurtDays = {
       return {
         auto: (await setting(tx, 'hurt.auto')) === true,
         without: WITHOUT,
-        games: GAMES.map((game) => ({ game, label: label(game), remake: canRemake(game), lookedAt: seen[game]?.at ?? null, days: seen[game]?.days ?? 0, failed: !!seen[game]?.failed })),
+        games: GAMES.map((game) => ({ game, label: label(game), remake: canRemake(game), lookedAt: seen[game]?.at ?? null, days: seen[game]?.days ?? 0, unseen: seen[game]?.unseen ?? 0, failed: !!seen[game]?.failed })),
         more: (wrong[0]?.all ?? 0) - wrong.length,
         days: [...wrong, ...done].map(({ found_at, all: _, ...r }) => ({
           ...r, label: label(r.game), foundAt: found_at.toISOString(),

@@ -12,8 +12,9 @@ import { isPeople } from '../../sky-shot/sky-shot.rules.js';
 import { createSkyShotService, skyShotContent } from '../../sky-shot/sky-shot.service.js';
 import { createTenableDailyService, tenableDailyContent, withDirectories } from '../../tenable-daily/tenable-daily.service.js';
 import { tenableDirectories } from '../../tenable/tenable.directories.js';
-import type { Directory } from '../../tenable/tenable.identify.js';
+import { SUGGEST_MAX, type Directory } from '../../tenable/tenable.identify.js';
 import { shownName } from '../../tenable/tenable.names.js';
+import { suggest } from '../../tenable/tenable.suggest.js';
 import { famousFootballers, rightOf } from '../daily-player.names.js';
 import type { MemoryRuns } from '../daily-player.runs.js';
 import { pickSome, type GamePlayer } from '../daily-player.sheet.js';
@@ -35,6 +36,9 @@ const entityRight = (directory: Directory, eid: string): Right => ({
   en: directory.entity(eid)?.name ?? eid,
   names: Object.fromEntries(LOCALES.map((l) => [l, l === 'en' ? null : l === 'ka' ? directory.entity(eid)?.aliases.find((a) => /\p{Script=Georgian}/u.test(a) && (directory.kind !== 'player' || a.includes(' '))) ?? null : shownName(directory, eid, l)])),
 });
+/** Several men under one name: the player picks from the suggestions under the box, if the right one is there. */
+const offers = (kind: string, release: string, eid: string, locale?: Locale) => async (typed: string): Promise<boolean> =>
+  (await suggest(kind, release, typed.slice(0, SUGGEST_MAX), locale)).some((s) => s.eid === eid);
 /** Best known and random ones: the famous name everybody types, and one nobody checked. */
 export const someOf = <T>(best: readonly T[], n: number, rand: () => number): T[] => [...best.slice(0, n), ...pickSome(best.slice(n), n, rand)];
 
@@ -57,6 +61,8 @@ export const tenable = dailyPlayer({
         if (run.state.done) break;
         const typed = right.names?.[locale] ?? right.en;
         run = await game.say(memory.member, run.run.id, run.run.version, typed, null);
+        const { eid } = list.slots[i]!;
+        if (run.state.last?.kind === 'ambiguous' && await offers(list.kind, list.release, eid, locale)(typed)) { sheet.note('picked from the suggestions'); run = await game.say(memory.member, run.run.id, run.run.version, typed, eid); }
         sheet.check(run.state.last?.kind === 'right', 'refused', `number ${i + 1}: ${right.en}, playing in ${locale}`, () => `typed "${typed}": ${run.state.last?.kind}`);
       }
       sheet.check(run.state.done && run.state.end === 'complete', 'cannot_finish', 'the whole list', () => `every right answer typed in ${locale}, and the list is not complete: ${run.state.slots.filter((s) => !s.name).map((s) => s.rank).join(', ')} still open`);
@@ -67,7 +73,7 @@ export const tenable = dailyPlayer({
     sheet.check(falling || rising, 'bad_numbers', 'order of the ten', () => `the numbers behind the list go up and down: ${values.join(', ')}`);
 
     const { judge } = await questionOf('tenable', `${day.day}:0`);
-    for (const right of rights) await typeRight(sheet, 'list', judge, right, { people });
+    for (const [i, right] of rights.entries()) await typeRight(sheet, 'list', judge, right, { people, offered: offers(list.kind, list.release, list.slots[i]!.eid) });
     const taken = new Set(rights.map((r) => nameKey(r.en)));
     const wrong = people ? wrongFootballers(rights, famousFootballers(), rand)
       : pickSome((directory.entities?.() ?? []).slice(0, 60).filter((e) => !taken.has(nameKey(e.name)) && !list.slots.some((s) => s.eid === e.eid || s.also?.includes(e.eid))), 4, rand).map((e) => ({ name: e.name, why: 'well known, and not on the list' }));
@@ -121,15 +127,14 @@ export const darts = dailyPlayer({
         const name = shownName(directory, entry.eid, locale) ?? directory.entity(entry.eid)!.name;
         run = await game.say(memory.member, run.run.id, run.run.version, name, null);
         const last = run.state.last;
-        // Two men of one name: the player picks from the list the game offers.
-        if (last?.verdict === 'ambiguous') { sheet.note('full name asked back'); run = await game.say(memory.member, run.run.id, run.run.version, name, entry.eid); }
+        if (last?.verdict === 'ambiguous' && await offers('player', category.release, entry.eid, locale)(name)) { sheet.note('picked from the suggestions'); run = await game.say(memory.member, run.run.id, run.run.version, name, entry.eid); }
         sheet.check(run.state.last?.value === entry.value, 'refused', `${directory.entity(entry.eid)!.name}, playing in ${locale}`, () => `typed "${name}": ${run.state.last?.verdict} ${run.state.last?.value ?? ''}, expected ${entry.value}`);
       }
       sheet.check(run.state.end === 'checkout', 'cannot_finish', 'checkout', () => `thrown ${run.state.darts.length} darts in ${locale}, still ${run.state.remaining} left`);
     }
     const { judge } = await questionOf('darts', `${day.day}:0`);
     const known = [...category.entries].sort((a, b) => (directory.entity(b.eid)?.fame ?? 0) - (directory.entity(a.eid)?.fame ?? 0)).map((e) => e.eid);
-    for (const eid of someOf(known, 5, rand)) await typeRight(sheet, 'category', judge, entityRight(directory, eid), { people: true });
+    for (const eid of someOf(known, 5, rand)) await typeRight(sheet, 'category', judge, entityRight(directory, eid), { people: true, offered: offers('player', category.release, eid) });
     const rights = new Set(category.entries.map((e) => nameKey(directory.entity(e.eid)?.name ?? '')));
     await typeWrong(sheet, 'category', judge, wrongFootballers(known.slice(0, 30).map((eid) => entityRight(directory, eid)), famousFootballers().filter((f) => !rights.has(nameKey(f))), rand).filter((w) => !rights.has(nameKey(w.name))), rights);
   },

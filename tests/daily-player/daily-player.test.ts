@@ -95,6 +95,13 @@ describe('typing answers', () => {
     expect(sheet.faults.map((f) => f.piece)).toEqual(['round 1: Tolo Querandí, in ka']);
   });
 
+  it('picks a man from the suggestions when two share his name, and says so when he is not among them', async () => {
+    const asks = (typed: string) => ({ verdict: /Tan/.test(typed) ? 'accepted' : 'unclear', means: null, note: '' });
+    const of = async (there: boolean) => { const sheet = sheetOf(); await typeRight(sheet, 'board', asks, { en: 'Oro Tan', names: { ru: 'Оро Тан' } }, { people: false, exactOnly: true, offered: async () => there }); return sheet.faults.map((f) => f.piece); };
+    expect(await of(true)).toEqual([]);
+    expect(await of(false)).toEqual(['board: Oro Tan, small letters', 'board: Oro Tan, in ru']);
+  });
+
   it('does not mind a slip that makes another man', async () => {
     const says = (means: string | null) => (typed: string) => ({ verdict: typed.length < 'Vicente Pierna'.length ? 'refused' : 'accepted', means, note: '' });
     const of = async (means: string | null) => { const sheet = sheetOf(); await typeRight(sheet, 'board', says(means), { en: 'Vicente Pierna' }, { people: false }); return sheet.faults.length; };

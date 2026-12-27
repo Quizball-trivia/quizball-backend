@@ -32,6 +32,8 @@ export interface TypingOptions {
   people: boolean;
   /** A slip is not forgiven by this game's own rule. */
   exactOnly?: boolean;
+  /** Whether the game's own suggestions show him for this text: a name two men share is settled by picking one. */
+  offered?: (typed: string) => Promise<boolean>;
 }
 
 /** Types one right answer every way people type it. Stops at the first way when even the full name is refused. */
@@ -40,8 +42,13 @@ export async function typeRight(sheet: Sheet, piece: string, judge: Judge, right
   const say = async (how: string, text: string, softly = false, slipped = false): Promise<boolean> => {
     const said = await judge(text);
     if (said.verdict === 'accepted') { sheet.ok(); return true; }
-    // With one letter less it is another man's name: that one was judged, and rightly.
-    if (softly || (slipped && said.means && !same(said.means, right.en))) { sheet.ok(); sheet.note(`${how}: ${said.verdict}`); return false; }
+    // With one letter less it is another man's name, or the game asks who is meant: no dart is lost, he types it again.
+    if (softly || (slipped && (said.verdict === 'unclear' || (said.means && !same(said.means, right.en))))) { sheet.ok(); sheet.note(`${how}: ${said.verdict}`); return false; }
+    if (said.verdict === 'unclear' && options.offered) {
+      if (await options.offered(text)) { sheet.ok(); sheet.note('picked from the suggestions'); return true; }
+      sheet.check(false, 'refused', `${piece}: ${right.en}, ${how}`, `typed "${text}": the game asks who is meant, and its suggestions do not show him`);
+      return false;
+    }
     sheet.check(false, 'refused', `${piece}: ${right.en}, ${how}`, `typed "${text}": ${said.verdict}${said.means ? `, read as ${said.means}` : ''}. ${said.note}`);
     return false;
   };

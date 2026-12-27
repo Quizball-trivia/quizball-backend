@@ -269,8 +269,9 @@ function meansAnotherEntry(board: Board, text: string, holder: string): boolean 
   const latin = isLatinText(text);
   const near = (typed: string, word: string) => typed === word || withinEdits(typed, word, typoBudget(typed.length))
     || (Math.min(typed.length, word.length) >= 3 && (word.startsWith(typed) || typed.startsWith(word)));
+  const his = new Set(board.directory.entity(holder)?.records ?? [holder]);
   for (const eid of board.entries.keys()) {
-    const entity = eid === holder ? undefined : directory.entity(eid);
+    const entity = his.has(eid) ? undefined : directory.entity(eid);
     if (!entity) continue;
     const all = [entity.name, entity.known, ...entity.aliases].map(normalize).filter(Boolean);
     if (writtenTogether(all, key)) return true;

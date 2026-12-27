@@ -718,14 +718,19 @@ function readInScript(directory: Directory, slots: readonly string[], own: (eid:
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   const forms = (eid: string) => { const e = script.entity(eid); return e ? [e.name, e.known, ...e.aliases].map(normalize).filter(Boolean) : []; };
   // The Latin words the typed text stands for in a man's names: a shared first or known name he was not called by is no kinship.
+  // Of two records of one man, the one that is written so says which Latin word it is.
   const standsFor = (eid: string, is: (form: string) => boolean): string[] => {
-    const [e, latin] = [script.entity(eid), directory.entity(eid)];
-    if (!e || !latin) return [];
     const matches = (name: string) => { const form = normalize(name); return is(form) || is(lastWord(form)); };
-    const known = matches(e.known) ? [latin.known] : [];
-    // (Typed surname first or without spaces it matches neither: the surname of the full name then.)
-    const full = matches(e.name) || e.aliases.some(matches) || known.length === 0 ? [latin.name] : [];
-    return [...full, ...known].map(surnameOfLatin).filter(Boolean);
+    const records = directory.entity(eid)?.records ?? [eid];
+    const words = records.flatMap((record) => {
+      const [e, latin] = [script.entity(record), directory.entity(record)];
+      if (!e || !latin) return [];
+      const others = new Set(records.flatMap((id) => { const other = id === record ? undefined : script.entity(id); return other ? [other.name, other.known].map(normalize) : []; }));
+      const full = matches(e.name) || e.aliases.some((alias) => matches(alias) && !others.has(normalize(alias)));
+      return [...(full ? [latin.name] : []), ...(matches(e.known) ? [latin.known] : [])];
+    });
+    // (Typed surname first or without spaces it matches nothing: the surname of the full name then.)
+    return (words.length > 0 ? words : [directory.entity(eid)?.name ?? '']).map(surnameOfLatin).filter(Boolean);
   };
   const exact = (form: string) => form === key;
   const near = (form: string) => form.length >= TYPO_MIN_WORD && withinOneEdit(key, form);

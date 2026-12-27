@@ -79,6 +79,18 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
     expect(judge(twice, ['one', 'two'], new Set(), typed)).toEqual({ kind: 'right', slot: 0, eid: 'one' });
   });
 
+  it('of two records with two surnames, the one written so counts', () => {
+    const [selmar, selmare, selmur, vargo] = { 3: ['Селмар', 'Селмаре', 'Селмур', 'Варго'], 4: ['Σέλμαρ', 'Σέλμαρε', 'Σέλμουρ', 'Βάργκο'], 5: ['سيلمار', 'سيلماري', 'سيلمور', 'فارغو'] }[at] as string[];
+    const man = (eid: string, fame: number, first: string, surname: string, written: string): Man => [eid, fame, `${first} ${surname}`, `Ули ${written}`, `Ούλι ${written}`, `أولي ${written}`];
+    // One letter away, and it is the hardly known record that is written so: his surname there is not the outsider's.
+    const near = (outsider: string) => scripts([man('one', 90, 'Uli', 'Selmar', selmur), man('two', 4, 'Uli', 'Selmare', selmar), man('out', 1, 'Chi', outsider, selmare)], [['one', 'two']]);
+    expect(judge(near('Selmar'), ['one', 'two'], new Set(), selmare)).toEqual({ kind: 'ambiguous' });
+    expect(judge(near('Selmare'), ['one', 'two'], new Set(), selmare)).toMatchObject({ kind: 'right' });
+    // Written the same, and the better known man off the list has the surname of that very record.
+    const exact = scripts([man('one', 15, 'Uli', 'Vargo', vargo), man('two', 4, 'Uli', 'Selmare', selmar), man('out', 90, 'Chi', 'Selmare', selmar)], [['one', 'two']]);
+    for (const listed of ['one', 'two']) expect(judge(exact, [listed], new Set(), selmar)).toEqual({ kind: 'right', slot: 0, eid: listed });
+  });
+
   it('a first or known name two men share is not a shared surname', () => {
     // Listed: a star. Off the list: a hardly known man one letter away. Both go by their first name.
     const both = scripts([['sva', 90, 'Bruvo Silmar', 'Бруво Силмар', 'Μπρούβο Σίλμαρ', 'بروفو سيلمار', true], ['sve', 1, 'Bruvo Silmer', 'Бруво Силмер', 'Μπρούβο Σίλμερ', 'بروفو سيلمير', true]]);

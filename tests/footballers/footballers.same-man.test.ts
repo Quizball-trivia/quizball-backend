@@ -10,7 +10,7 @@ import { examplesOn, judge as nameChain, letterExhausted, pickStart, startBucket
 import { applyCommand, INTRO_MS, startMatch, tick } from '../../src/modules/room/games/tenable/tenable.engine.js';
 import * as top10 from '../../src/modules/tenable-daily/tenable-daily.rules.js';
 import type { TenableList } from '../../src/modules/tenable/tenable.content.js';
-import { allNamed, buildDirectory, judge, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { allNamed, buildDirectory, judge, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public. Voro Tamsel stands in the release twice.
 const P = (pid: string, name: string, game: string, fame: number, aliases: string[] = []): UniversePlayer => ({ pid, name, game, fame, aliases });
@@ -50,6 +50,13 @@ describe('a footballer held twice in the games that read names', () => {
   const board = (directory: typeof after, eids: string[], covered = eids): Board =>
     ({ directory, coverage: new Set(covered), entries: entriesOf({ entries: eids.map((eid) => ({ eid, value: 40 })) }) });
   const dart = (b: Board, text: string, used: string[] = []) => readDart(b, new Set(used), 501, text, null);
+
+  it('Darts scores a spelling two Latin surnames share when the category has both of his records', () => {
+    const rows = [['one', 'Uli Vargo', 'Ули Варго', 40], ['two', 'Uli Selmare', 'Ули Селмар', 4], ['out', 'Chi Selmar', 'Чи Селмар', 45]] as const;
+    const build = (at: 1 | 2, script?: 'cyrillic') => buildDirectory('player', 'rel', withSharedNames(rows.map((r): TenableEntity => ({ eid: r[0], name: r[at], known: r[at].split(' ')[1], fame: r[3], aliases: [], qualifier: null })), [['one', 'two']], (row) => row.eid, (row) => [row.name, row.known]), script);
+    const both = withRussian(build(1), build(2, 'cyrillic'));
+    for (const listed of [['one'], ['two'], ['one', 'two']]) expect(dart(board(both, listed, ['one', 'two', 'out']), 'Селмар'), listed.join()).toMatchObject({ free: false, verdict: 'score', value: 40 });
+  });
 
   it('Darts scores him by any of his names, whichever record the board has', () => {
     expect(dart(board(before, ['voro'], ['voro', 'twin']), 'ვორო ტამსელი')).toMatchObject({ verdict: 'miss', eid: 'twin' });

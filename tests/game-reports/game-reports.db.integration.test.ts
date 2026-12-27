@@ -455,7 +455,19 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       // By night the reader hands them on by itself: these are no copies of a bank question, so they are asked in a round.
       await playerReports.runDue(NIGHT);
       expect((await items()).filter((i) => i.state === 'asked').map((i) => i.item_id)).toEqual([nobody, same]);
+      // It takes new ones only when somebody has switched that on.
+      const late = await add('late', [30, 2, 2, 2]);
+      const nextNight = () => db.sql`UPDATE harness.makers SET last_ok_at = NULL WHERE id = 'report-reader'`;
+      const taken = async () => (await items()).some((i) => i.item_id === late);
+      await nextNight();
+      await playerReports.runDue(NIGHT);
+      expect(await taken()).toBe(false);
+      await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('reports.strange', 'true', 'test')`;
+      await nextNight();
+      await playerReports.runDue(NIGHT);
+      expect(await taken()).toBe(true);
     } finally {
+      await db.sql`DELETE FROM harness.policies WHERE key = 'reports.strange'`;
       await db.sql`DELETE FROM room_item_crowd WHERE item_id LIKE 'rep-df-strange-%'`;
     }
   });

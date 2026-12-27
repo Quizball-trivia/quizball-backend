@@ -187,6 +187,13 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   }));
 }
 
+/** Days whose list HQ does not have, such as those from the first files: nothing was compared. */
+export const topUnseen = async (tx: Db, rows: ReadonlyArray<{ content: object }>): Promise<number> => {
+  const keys = rows.map((r) => (r.content as { topicKey?: string }).topicKey ?? '');
+  const known = new Set((await tx<Array<{ key: string }>>`SELECT topic_key AS key FROM harness.top_lists WHERE topic_key = ANY(${tx.array(keys)}::text[])`).map((r) => r.key));
+  return keys.filter((k) => !known.has(k)).length;
+};
+
 /** The stored lists from a month before one day to a month after another. */
 export async function listsAround(tx: Db, first: string, last: string): Promise<NearList[]> {
   const rows = await tx<Array<NearList & { topic: string }>>`

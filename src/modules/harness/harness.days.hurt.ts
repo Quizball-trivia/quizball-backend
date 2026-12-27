@@ -6,6 +6,7 @@ import { makerOf } from './harness.days.drawn.js';
 import type { DayMaker } from './harness.days.facts.js';
 import { minutoUnseen, minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceUnseen, raceWrongNow } from './harness.days.race.js';
+import { topUnseen } from './harness.days.top10.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 
 // Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
@@ -29,7 +30,12 @@ type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow
 /** Its days are cut out of stored numbers, so it has no maker like the others, and no judge reads them. */
 const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow, unseen: raceUnseen };
 const MINUTO: Checked = { label: 'What Minute?', table: 'minuto_days', column: 'goals', wrongNow: minutoWrongNow, unseen: minutoUnseen };
-const checkOf = (game: string): Checked | undefined => (game === 'football-race' ? RACE : game === 'minuto' ? MINUTO : makerOf(game));
+const checkOf = (game: string): Checked | undefined => {
+  if (game === 'football-race') return RACE;
+  if (game === 'minuto') return MINUTO;
+  const maker = makerOf(game);
+  return maker && game === 'tenable' ? { ...maker, unseen: topUnseen } : maker;
+};
 const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 
 /** The quiet hours, Georgia time; one game a round, so no round is heavy. */

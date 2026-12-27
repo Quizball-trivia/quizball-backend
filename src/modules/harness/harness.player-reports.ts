@@ -535,7 +535,9 @@ export const playerReports = {
         const [first] = await tx<Array<{ yes: boolean }>>`SELECT NOT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${REPORT_READER} AND last_ok_at >= ${since}) AS yes`;
         const old = first!.yes ? await takeOld(tx) : 0;
         const read = await groupReports(tx);
-        const strange = first!.yes ? await takeStrange(tx) : 0;
+        // Off unless somebody switches it on: the first fourteen it would have taken were all right, only hard.
+        const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
+        const strange = first!.yes && wanted!.on ? await takeStrange(tx) : 0;
         await settleHanded(tx);
         const all = await waiting(tx, 200);
         const banks = await bankIds(tx, all);

@@ -3,7 +3,7 @@ import postgres from 'postgres';
 import '../setup.js';
 import { candidateItem, inventedGoal, keyOf } from './minuto-hq.fixtures.js';
 import { tournament } from './race.fixtures.js';
-import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
+import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /** Opt-in, like harness.days.remake.integration.test.ts: DAILY_MAKERS_TEST_DATABASE_URL, every migration applied. Never at the same time as the others. */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
@@ -245,6 +245,20 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       await hurtDays.undo(await seen(), 'Test', NOW);
       expect(await race()).toBe(before);
     } finally { await clear(); clearRaceTournamentCache(); }
+  });
+
+  it('says how many Top 10 days it could compare with nothing', async () => {
+    const day = async () => { await look('tenable', NOW); return (await hurtDays.board(NOW)).games.find((g) => g.game === 'tenable'); };
+    const clear = async () => { await db.sql`DELETE FROM tenable_days WHERE day = '2027-03-04'`; await db.sql`DELETE FROM harness.top_lists WHERE topic_key = 'invented-hurt'`; };
+    await clear();
+    try {
+      const slots = Array.from({ length: 10 }, (_, i) => ({ eid: `invented-${i}`, figure: { value: 40 - i, unit: 'goals' } }));
+      const ten = { kind: 'player', tier: 'medium', title: text('Invented ten'), note: null, asOf: null, slots };
+      await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES ('2027-03-04', 157, 7, ${db.sql.json({ ...ten, id: 'invented-hurt', topicKey: 'invented-hurt', release: 'invented', matcher: 1 } as never)})`;
+      expect(await day()).toMatchObject({ days: 1, unseen: 1 });
+      await db.sql`INSERT INTO harness.top_lists (topic_key, family, list) VALUES ('invented-hurt', 'invented', ${db.sql.json(ten as never)})`;
+      expect(await day()).toMatchObject({ days: 1, unseen: 0 });
+    } finally { await clear(); }
   });
 
   it('finds a What Minute? goal that was corrected on the list, counts the goals the list does not have, and leaves the day to a person', async () => {

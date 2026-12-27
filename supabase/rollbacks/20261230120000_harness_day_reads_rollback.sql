@@ -4,9 +4,10 @@ BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
 DELETE FROM harness.policies WHERE key IN ('days.football-race.judge', 'days.codenames.judge', 'days.draft.judge', 'days.readers.stored', 'days.readers.replace', 'days.readers.per_day', 'days.readers.tries');
+-- The readings before their jobs, as harness.day_judge_done locks them.
+UPDATE harness.day_readings SET status = 'failed', error = 'Codenames is not read any more', finished_at = now() WHERE game IN ('codenames', 'codenames/second') AND status = 'reading';
 UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = 'Codenames is not read any more', lease_owner = NULL, lease_token = NULL, lease_until = NULL
  WHERE kind = 'day_judge' AND input->>'game' = 'codenames' AND status IN ('queued', 'running');
-UPDATE harness.day_readings SET status = 'failed', error = 'Codenames is not read any more', finished_at = now() WHERE game IN ('codenames', 'codenames/second') AND status = 'reading';
 UPDATE harness.agents SET status = 'paused' WHERE slug = 'day-judge-second';
 DROP TABLE IF EXISTS harness.day_reads;
 DROP TABLE IF EXISTS harness.worker_skills;

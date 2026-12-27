@@ -114,6 +114,20 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 
 const SCHEDULE = 'schedule';
 
+const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
+  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
+  codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'],
+};
+/** The days from `from` on that somebody has played. */
+export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
+  const tables = RUNS[game] ?? [];
+  if (tables.length === 0) return new Set();
+  return new Set((await tx.unsafe<Array<{ day: string }>>(tables.map((t) => `SELECT day::text AS day FROM public.${t} WHERE day BETWEEN $1::date AND $2::date`).join(' UNION '), [from, to])).map((r) => r.day));
+}
+/** Asked while the day's row is held FOR UPDATE: a start takes that row FOR SHARE before it writes its run (daily.service.ts), so none slips in between. */
+export const PLAYED = 'somebody has played it already';
+export const played = async (tx: Db, game: DrawnGame, day: string): Promise<string | undefined> => ((await playedDays(tx, game, day, day)).size ? PLAYED : undefined);
+
 /** The lock of the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave. */
 export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft');
 
@@ -121,7 +135,8 @@ export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game 
 async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {
   const def = DRAWN_GAMES[game];
   await tx`SET LOCAL lock_timeout = '5s'`;
-  await tx`SET LOCAL statement_timeout = '30s'`;
+  // The checks of these three wait for the same lock (harness.days.readers.ts).
+  await tx`SELECT set_config('statement_timeout', ${['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s'}, true)`;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
   // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;
@@ -281,8 +296,8 @@ const CODENAMES_DAYS_PER_ROUND = 10;
 /** A language whose word list arrived later joins the days nobody can have opened yet (from the day after tomorrow). */
 async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
   // Only days that lack a language are read: a day's boards are about 70 KB and this runs every round.
-  const rows = await tx<Array<{ day: string; boards: unknown }>>`
-    SELECT day::text AS day, boards FROM codenames_word_days
+  const rows = await tx<Array<{ day: string; version: string; boards: unknown }>>`
+    SELECT day::text AS day, content_version::text AS version, boards FROM codenames_word_days
     WHERE day > ${addDays(releaseDay(now), 1)}::date AND NOT boards ?& ARRAY(
       SELECT substr(t, 6) FROM room_pool, unnest(tags) AS t WHERE game = 'codenames' AND enabled AND t LIKE 'word-%'
       GROUP BY 1 HAVING count(*) >= ${WORDS_BOARD.size})
@@ -296,8 +311,12 @@ async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
     const boards = wordBoardsSchema.safeParse(row.boards);
     if (!boards.success) continue;
     const next = await addLanguages(boards.data, decks, recent);
+    if (next === boards.data) { recent.unshift(next); continue; }
+    // Dealing takes a while: what is true of the day is asked again once its row is held.
+    const [held] = await tx`SELECT 1 FROM codenames_word_days WHERE day = ${row.day} AND content_version = ${row.version}::bigint FOR UPDATE`;
+    if (!held || (await played(tx, 'codenames', row.day))) { recent.unshift(boards.data); continue; }
     recent.unshift(next);
-    if (next !== boards.data) await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${boardsVersion(next)} WHERE day = ${row.day}`;
+    await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${boardsVersion(next)} WHERE day = ${row.day}`;
   }
 }
 

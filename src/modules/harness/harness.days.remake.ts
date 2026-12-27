@@ -1,8 +1,8 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
-import { DRAWN_GAMES, lockOf, makerOf, policy } from './harness.days.drawn.js';
+import { DRAWN_GAMES, lockOf, makerOf, played, policy } from './harness.days.drawn.js';
 import { DAYS_PER_ROUND, type JudgedItem, type MadeDay } from './harness.days.facts.js';
 import { answerOn, handToJudge, hasRoom, itemId, openReadingId, roomsNow, seenNow, toMake, type Said } from './harness.days.judge.js';
 import { raceRows } from './harness.days.race.js';
@@ -27,8 +27,8 @@ export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones
 
 interface Stored { number: number; version: string; content: object; apart: Record<string, object> | null }
 type Item = JudgedItem & { said?: Said };
-/** `from`: the day whose list comes here (Top 10 only). `state`: the judge's word on the day; one that needs none is good. */
-export interface PlannedDay { day: string; before: Stored; after: MadeDay; from?: string; items: { before: JudgedItem[]; after: Item[] }; state: 'new' | 'reading' | 'good' | 'back'; reading?: string }
+/** `beside`: the other stored days it was made to stand among (besidesOf). `from`: the day whose list comes here (Top 10 only). `state`: the judge's word on the day; one that needs none is good. */
+export interface PlannedDay { day: string; before: Stored; after: MadeDay; beside?: string; from?: string; items: { before: JudgedItem[]; after: Item[] }; state: 'new' | 'reading' | 'good' | 'back'; reading?: string }
 /** `rooms`: what the rooms asked when it was made: the new days repeat nothing of that. */
 export interface Plan { id: string; game: RemadeGame; madeAt: string; rooms: string; days: PlannedDay[]; left: string[] }
 
@@ -54,7 +54,7 @@ export interface Hooks { guard?: (tx: Db) => Promise<string | null>; done?: (tx:
 const locked = <T>(game: RemadeGame, work: (tx: Db) => Promise<T>): Promise<T> => sql.begin(async (t) => {
   const tx = t as unknown as Db;
   await tx`SET LOCAL lock_timeout = '5s'`;
-  await tx`SET LOCAL statement_timeout = '30s'`;
+  await tx`SET LOCAL statement_timeout = '10s'`;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${formOf(game).lock}))`;
   await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
   return work(tx);
@@ -77,13 +77,10 @@ export async function heldDays(tx: Db, game: RemadeGame, days: readonly string[]
   return new Map(rows.map((r) => [r.day, r.why]));
 }
 
-const RUNS: Record<RemadeGame, readonly string[]> = {
-  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
-  codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'],
-};
-/** Asked while the day's row is held FOR UPDATE: a start takes that row FOR SHARE before it writes its run (daily.service.ts), so none slips in between. */
-const played = async (tx: Db, game: RemadeGame, day: string): Promise<string | undefined> =>
-  (await tx.unsafe(RUNS[game].map((t) => `(SELECT 1 FROM public.${t} WHERE day = $1::date LIMIT 1)`).join(' UNION ALL '), [day])).length ? 'somebody has played it already' : undefined;
+/** The stored days of a game by version, to tell whether any but this one changed: a race or a draft day is only good beside the others. */
+export const versionsOf = async (tx: Db, game: RemadeGame): Promise<Map<string, string>> =>
+  new Map((await tx.unsafe<Array<{ day: string; version: string }>>(`SELECT day::text AS day, content_version::text AS version FROM public.${formOf(game).table} ORDER BY day`)).map((r) => [r.day, r.version]));
+export const besidesOf = (versions: ReadonlyMap<string, string>, day: string): string => createHash('md5').update([...versions].filter(([d]) => d !== day).sort(([a], [b]) => (a < b ? -1 : 1)).join()).digest('hex');
 
 /** Pure: a race as one line, for the examples. */
 const raceItems = (rows: ReadonlyArray<{ content: object }>): JudgedItem[][] => rows.map((r) => {
@@ -214,6 +211,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       const [undone] = await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${plan.game} AND day = ${d.day} AND plan <> ${plan.id} AND undone_at > ${plan.madeAt}::timestamptz LIMIT 1`;
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
+      if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
       const stop = await hooks.guard?.(tx);
       if (stop) return say(d.day, stop);
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day));

@@ -24,14 +24,15 @@ const CONNECTORS = new Set(['del', 'der', 'den', 'des', 'las', 'los', 'van', 'vo
  */
 function leftInEnglish(value: Record<string, unknown> & { en: string }, locale: Locale): boolean {
   const text = value[locale];
-  if (!LETTERS[locale] || typeof text !== 'string' || !/\p{Script=Latin}{3}/u.test(text) || LETTERS[locale]!.test(text)) return false;
+  if (!LETTERS[locale] || typeof text !== 'string' || !/\p{L}{3}/u.test(text) || text.trim().toLowerCase() !== value.en.trim().toLowerCase()) return false;
   const others = LOCALES.filter((l) => l !== 'en' && l !== locale && typeof value[l] === 'string');
   const own = others.filter((l) => LETTERS[l]);
   const latin = others.filter((l) => !LETTERS[l]);
   return own.length >= 2 && own.every((l) => LETTERS[l]!.test(value[l] as string)) && latin.length >= 5 && latin.filter((l) => value[l] !== value.en).length >= 5;
 }
 
-/** Club names stay in Latin letters in Georgian: Quizball writes them so everywhere. */
+/** Club names stay in Latin letters in Georgian: Quizball writes them so everywhere. A match says who plays at home and away. */
+const SIDES = new Set(['home', 'away']);
 const isClub = (v: object): boolean => (v as { kind?: unknown }).kind === 'club' || String((v as { crest?: unknown }).crest ?? '').startsWith('club');
 
 type Localized = Record<string, unknown> & { en: string };
@@ -56,6 +57,8 @@ export interface TextOptions {
   locales?: readonly Locale[];
   /** Keys of the content whose texts are names: only an empty or broken one counts. */
   names?: ReadonlySet<string>;
+  /** Where the value was found, when it is not the whole piece. */
+  key?: string;
 }
 
 /** Every text inside a piece of content, in every language. `piece` says where it is ("question 3"). */
@@ -67,7 +70,7 @@ export function checkTexts(sheet: Sheet, piece: string, value: unknown, options:
       const sentence = isSentence(v.en) && !options.names?.has(key);
       let bad = false;
       for (const locale of options.locales ?? LOCALES) {
-        const trouble = textTrouble(v.en, v[locale], locale) ?? (!club && leftInEnglish(v, locale) ? 'text_english' : null);
+        const trouble = textTrouble(v.en, v[locale], locale) ?? (!club && !SIDES.has(key) && leftInEnglish(v, locale) ? 'text_english' : null);
         // A name without a translation is shown as it is; an empty or broken string is a hole on the screen.
         if (!trouble || (!sentence && trouble === 'text_missing' && (v[locale] === undefined || v[locale] === null))) continue;
         bad = true;
@@ -78,26 +81,26 @@ export function checkTexts(sheet: Sheet, piece: string, value: unknown, options:
       return;
     }
     if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}, ${key || 'part'} ${i + 1}`, key));
-    else if (typeof v === 'object' && v !== null) for (const [k, x] of Object.entries(v)) walk(x, typeof x === 'object' && !Array.isArray(x) ? `${path}, ${k}` : path, k, isClub(v));
+    else if (typeof v === 'object' && v !== null) for (const [k, x] of Object.entries(v)) walk(x, typeof x === 'object' && !Array.isArray(x) ? `${path}, ${k}` : path, k, isClub(v) || SIDES.has(key));
   };
-  walk(value, '', '');
+  walk(value, '', options.key ?? '');
 }
 
 /** The same screen drawn in two languages: a sentence that stayed English, or fell out. */
 export function compareScreens(sheet: Sheet, piece: string, english: unknown, screen: unknown, locale: Locale): void {
-  const walk = (en: unknown, own: unknown, path: string): void => {
+  const walk = (en: unknown, own: unknown, path: string, side = ''): void => {
     if (typeof en === 'string') {
-      // An address or an id has no spaces, and search words are never shown.
-      if (path === 'keywords' || !/\s/.test(en.trim()) || !isSentence(en)) return;
+      // An address or an id has no spaces, search words are never shown, and a photo's credit stays as its owner wrote it.
+      if (path === 'keywords' || path === 'credit' || !/\s/.test(en.trim()) || !isSentence(en)) return;
       const trouble = textTrouble(en, own, locale);
       sheet.played += 1;
       if (trouble) sheet.fault(trouble, `${piece}: "${en}"`, `on the screen as "${String(own ?? '')}"${path ? ` (${path})` : ''}`, locale);
       else sheet.right += 1;
       return;
     }
-    if (isLocalized(en)) { checkTexts(sheet, piece, own, { locales: [locale] }); return; }
-    if (Array.isArray(en)) en.forEach((x, i) => walk(x, Array.isArray(own) ? own[i] : undefined, path));
-    else if (typeof en === 'object' && en !== null) for (const [k, x] of Object.entries(en)) walk(x, (own as Record<string, unknown> | null | undefined)?.[k], k);
+    if (isLocalized(en)) { checkTexts(sheet, piece, own, { locales: [locale], key: side || path }); return; }
+    if (Array.isArray(en)) en.forEach((x, i) => walk(x, Array.isArray(own) ? own[i] : undefined, path, side));
+    else if (typeof en === 'object' && en !== null) for (const [k, x] of Object.entries(en)) walk(x, (own as Record<string, unknown> | null | undefined)?.[k], k, SIDES.has(k) ? k : side);
   };
   walk(english, screen, '');
 }

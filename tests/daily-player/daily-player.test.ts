@@ -54,7 +54,11 @@ describe('texts in twelve languages', () => {
     expect(kinds(sheet.faults)).toEqual(['text_english ka']);
     const club = sheetOf();
     checkTexts(club, 'pair', { a: { crest: 'club:Goalkeeper', label: short } });
+    checkTexts(club, 'goal', { home: short, away: { crest: null, name: short } });
+    checkTexts(club, 'cup', { text: { ...short, ka: 'Torhüter Cup' } });
     checkTexts(club, 'club', { label: { en: 'Norland', ka: 'Norland', es: 'Norland', tr: 'Norland', ru: 'Норланд', pt: 'Norland', de: 'Nordland', fr: 'Norland', el: 'Νόρλαντ', it: 'Norland', id: 'Norland', ar: 'نورلاند' } });
+    const goal = { credit: 'Photo by the harbour of Norland', goals: [{ home: { name: short } }] };
+    compareScreens(club, 'screen', goal, goal, 'ka');
     expect(club.faults).toEqual([]);
   });
 

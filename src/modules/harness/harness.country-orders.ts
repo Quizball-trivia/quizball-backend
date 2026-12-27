@@ -70,13 +70,14 @@ export function categoryFor(all: readonly OrderCategory[], market: { code: strin
   return own ?? { sorry: `${market.name} has no category of its own in ${SAID[game]}. ${which}`, choices };
 }
 
-/** Whether questions written for a category reach Kick Off: it is in the game, or waits to be. */
-async function kickOffFits(): Promise<(c: { id: string; slug: string }) => boolean> {
+/** Whether questions written for a category reach Kick Off: it is in the game, or waits to be. `fresh`: throws rather than answer from an old catalog. */
+async function kickOffFits(fresh = false): Promise<(c: { id: string; slug: string }) => boolean> {
   const [catalog, next] = await Promise.all([
-    zoneCategoryCatalog.get(),
+    zoneCategoryCatalog.read(),
     sql<Array<{ slug: string }>>`SELECT jsonb_array_elements_text(value) AS slug FROM harness.policies WHERE key = 'classic.kick_off.next' AND jsonb_typeof(value) = 'array'`,
   ]);
-  const live = new Set(catalog.categories.map((c) => c.id));
+  if (fresh && catalog.oldSince !== null) throw new Error('The Kick Off catalog could not be read again');
+  const live = new Set(catalog.value.categories.map((c) => c.id));
   const waiting = new Set(next.map((r) => r.slug));
   return (c) => live.has(c.id) || waiting.has(c.slug);
 }
@@ -114,7 +115,7 @@ export const countryOrders = {
    */
   async takes(market: string): Promise<Record<OrderGame, ReadonlySet<string>>> {
     const { value, old } = await takesCache.get(async () => {
-      const [rows, fits] = await Promise.all([sql<Array<{ id: string; slug: string; home: string | null; only: boolean }>>`SELECT id, slug, market AS home, market_only AS only FROM public.categories WHERE is_active`, kickOffFits()]);
+      const [rows, fits] = await Promise.all([sql<Array<{ id: string; slug: string; home: string | null; only: boolean }>>`SELECT id, slug, market AS home, market_only AS only FROM public.categories WHERE is_active`, kickOffFits(true)]);
       return rows.map((r) => ({ id: r.id, home: r.home, only: r.only, kickOff: fits(r) }));
     });
     if (old) throw new Error('Where orders can go could not be read again');

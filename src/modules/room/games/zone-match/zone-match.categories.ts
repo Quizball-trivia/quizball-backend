@@ -46,14 +46,16 @@ export interface ZoneCategoryCatalog {
   merged?: MergedTopic | null;
 }
 
+/** `oldSince`: when the catalog given was read, if it could not be read again since. */
+interface CatalogRead { value: ZoneCategoryCatalog; oldSince: number | null }
+
 let cached: { at: number; value: ZoneCategoryCatalog } | null = null;
 /** The last catalog read (up to an hour old), kept through forget(): a failed read serves it, so random deals still fill twelve categories. */
 let lastGood: { at: number; value: ZoneCategoryCatalog } | null = null;
-let failing = false;
 const LAST_GOOD_MS = 60 * 60_000;
 /** Bumped by forget(): a read begun before a change is not kept as the catalog after it. */
 let generation = 0;
-let inflight: Promise<ZoneCategoryCatalog> | null = null;
+let inflight: Promise<CatalogRead> | null = null;
 
 async function load(): Promise<ZoneCategoryCatalog> {
   // The same shape checks the dealer's schema makes on the fields that matter (4 options, an index in range, English
@@ -139,31 +141,28 @@ export const zoneCategoryCatalog = {
     inflight = null;
     generation += 1;
   },
-  /** When the catalog that is given now was read, if it could not be read again since. */
-  oldSince(): number | null {
-    return failing && lastGood ? lastGood.at : null;
-  },
   async get(): Promise<ZoneCategoryCatalog> {
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
+    return (await zoneCategoryCatalog.read()).value;
+  },
+  async read(): Promise<CatalogRead> {
+    if (cached && Date.now() - cached.at < CACHE_MS) return { value: cached.value, oldSince: null };
     if (inflight) return inflight;
     const started = generation;
     // A replica with no catalog yet tries a failed read once more before dealing without one.
     const read = load().catch((error: unknown) => (lastGood ? Promise.reject(error) : load()));
-    const current: Promise<ZoneCategoryCatalog> = read
+    const current: Promise<CatalogRead> = read
       .then((value) => {
         if (started === generation) {
           cached = { at: Date.now(), value };
           lastGood = { at: Date.now(), value };
-          failing = false;
         }
-        return value;
+        return { value, oldSince: null };
       })
       .catch((error: unknown) => {
         if (!lastGood || Date.now() - lastGood.at > LAST_GOOD_MS) throw error;
         // Not cached: the next call reads again.
-        failing = true;
         logger.warn({ err: error }, 'Zone match catalog read failed: serving the last one read');
-        return lastGood.value;
+        return { value: lastGood.value, oldSince: lastGood.at };
       })
       .finally(() => {
         if (inflight === current) inflight = null;

@@ -150,15 +150,15 @@ const quizCache = Object.fromEntries(QUIZ_LINES.map((g) => [g, steadyCache<Steer
 export const countryLocal = {
   async of(market: { code: string; countries: readonly string[] }): Promise<CountryLocal> {
     const today = releaseDay();
-    const [{ at, old, value }, kickOff, takes, ...lines] = await Promise.all([
-      readRows(today), orNull('Kick Off', zoneCategoryCatalog.get()), orNull('orders', countryOrders.takes(market.code)),
+    const [{ at, old, value }, catalog, takes, ...lines] = await Promise.all([
+      readRows(today), orNull('Kick Off', zoneCategoryCatalog.read()), orNull('orders', countryOrders.takes(market.code)),
       ...QUIZ_LINES.map((g) => orNull(g, quizCache[g].get(QUIZ_READS[g]))),
     ]);
     const quiz = Object.fromEntries(QUIZ_LINES.map((g, i) => [g, lines[i]?.value ?? null])) as LocalParts['quiz'];
     // As old as its oldest part that could not be read again.
-    const kickOffOld = kickOff ? zoneCategoryCatalog.oldSince() : null;
+    const kickOffOld = catalog?.oldSince ?? null;
     const stale = [...(old ? [at] : []), ...(kickOffOld === null ? [] : [kickOffOld]), ...lines.flatMap((l) => (l?.old ? [l.at] : []))];
-    return { at: new Date(stale.length ? Math.min(...stale) : at).toISOString(), old: stale.length > 0, ...localOf(market, value, { kickOff, takes, quiz }, today) };
+    return { at: new Date(stale.length ? Math.min(...stale) : at).toISOString(), old: stale.length > 0, ...localOf(market, value, { kickOff: catalog?.value ?? null, takes, quiz }, today) };
   },
   clearCache(): void { rowsCache.clear(); for (const c of Object.values(quizCache)) c.clear(); },
 };

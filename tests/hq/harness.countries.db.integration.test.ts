@@ -12,7 +12,7 @@ const { member, catalog, down } = vi.hoisted(() => ({ member: vi.fn(), down: { c
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: async (fn: (tx: unknown) => Promise<unknown>) => { down.reads += 1; if (down.local) throw new Error('connection lost'); return db.sql.begin(fn as never); } }));
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', async (original) => ({
-  ...(await original<object>()), zoneCategoryCatalog: { get: async () => { if (down.catalog) throw new Error('connection lost'); return catalog.value; }, oldSince: () => down.since },
+  ...(await original<object>()), zoneCategoryCatalog: { get: async () => { if (down.catalog) throw new Error('connection lost'); return catalog.value; }, read: async () => { if (down.catalog) throw new Error('connection lost'); return { value: catalog.value, oldSince: down.since }; } },
 }));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');

@@ -32,7 +32,7 @@ describe('Kick Off category catalog', () => {
 
   it('serves the last catalog read when a read fails, and reads again next time', async () => {
     expect((await zoneCategoryCatalog.get()).dealable).toHaveLength(12);
-    expect(zoneCategoryCatalog.oldSince()).toBeNull();
+    expect((await zoneCategoryCatalog.read()).oldSince).toBeNull();
     zoneCategoryCatalog.forget();
     db.fail = true;
     const stale = await zoneCategoryCatalog.get();
@@ -40,10 +40,12 @@ describe('Kick Off category catalog', () => {
     const before = db.reads;
     await zoneCategoryCatalog.get();
     expect(db.reads).toBeGreaterThan(before);
-    expect(zoneCategoryCatalog.oldSince()).toBeLessThanOrEqual(Date.now());
+    const old = await zoneCategoryCatalog.read();
+    expect(old.oldSince).toBeLessThanOrEqual(Date.now());
     db.fail = false;
-    await zoneCategoryCatalog.get();
-    expect(zoneCategoryCatalog.oldSince()).toBeNull();
+    expect((await zoneCategoryCatalog.read()).oldSince).toBeNull();
+    // Somebody else's good read since says nothing about the one held.
+    expect(old.oldSince).not.toBeNull();
   });
 
   it('reads once more when a replica with no catalog yet fails its first read', async () => {

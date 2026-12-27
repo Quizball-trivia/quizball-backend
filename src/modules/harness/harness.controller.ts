@@ -148,6 +148,10 @@ export const harnessController = {
   async desk(_req: Request, res: Response): Promise<void> {
     res.json(await contentWishes.desk());
   },
+  /** What was asked for one country. */
+  async countryAsked(req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.askedFor((req.validated.params as CountryParam).market));
+  },
   /** The categories new questions can go to. */
   async wishCategories(req: Request, res: Response): Promise<void> {
     res.json({ categories: await countryOrders.categories((req.validated.query as { order: OrderGame }).order) });

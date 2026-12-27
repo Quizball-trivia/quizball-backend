@@ -180,6 +180,85 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(new Set(rows.map((r) => r.id)).size).toBe(7);
   });
 
+  it('does not call a board that is only held for its day done, and lets the wish be cancelled', async () => {
+    const wish = async (n: number, more: object) => {
+      const [w] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('grid-daily', 'ar', 1, 'Ann') RETURNING id`;
+      await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('grid-daily', ${day(n)}, ${w.id})`;
+      await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(n)}, ${20 + n}, ${n + 1}, ${db.sql.json({ boardId: randomUUID(), checksum: `held-${n}`, ...more })})`;
+      return w.id;
+    };
+    const [held, out] = [await wish(1, { reserved: 'run' }), await wish(2, {})];
+    expect(await askedFor(held)).toMatchObject({ status: 'writing', made: 1, ready: 0, held: 1, days: [] });
+    expect(await askedFor(out)).toMatchObject({ status: 'done', ready: 1, held: 0, days: [day(2)] });
+    expect(await contentWishes.cancel(held, 'ann')).toMatchObject({ status: 'cancelled' });
+    await expect(contentWishes.cancel(out, 'ann')).rejects.toThrow('already finished');
+  });
+
+  describe('cancelling while a board is held for its day', () => {
+    const held = async () => {
+      await set('days.grid-daily.ahead', 0);
+      const [w] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('grid-daily', 'ar', 1, 'Ann') RETURNING id`;
+      await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('grid-daily', ${day(2)}, ${w.id})`;
+      await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${TODAY}, 20, 1, ${db.sql.json({ boardId: randomUUID(), checksum: 'plain' })}), (${day(2)}, 22, 2, ${db.sql.json({ boardId: randomUUID(), checksum: 'held', reserved: 'run' })})`;
+      return w.id;
+    };
+    const left = async () => ({
+      boards: (await db.sql`SELECT board->>'checksum' AS sum FROM grid_daily_days ORDER BY day`).map((r) => r.sum as string),
+      days: (await db.sql`SELECT day::text AS day FROM harness.day_wish_days`).map((r) => r.day as string),
+      states: (await db.sql`SELECT state FROM harness.day_wishes`).map((r) => r.state as string),
+    });
+    const waiting = async () => (await db.sql<[{ n: number }]>`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`)[0].n;
+
+    it('cancelled first: the board and the day are free again, and no run puts it into the game', async () => {
+      const id = await held();
+      expect(await contentWishes.cancel(id, 'ann')).toMatchObject({ status: 'cancelled', made: 0, ready: 0, days: [] });
+      expect(await left()).toEqual({ boards: ['plain'], days: [], states: ['cancelled'] });
+      expect(await drawnDays.build('grid-daily', 'test')).toEqual([]);
+      expect((await left()).boards).toEqual(['plain']);
+    });
+
+    it('cancelled while a run that took it over waits to publish: that run finds nothing of it', async () => {
+      const id = await held();
+      const other = await db.sql.reserve();
+      let run: Promise<string[]> | undefined;
+      try {
+        // A run publishes only when older transactions have ended.
+        await other`BEGIN`;
+        await other`SELECT 1`;
+        run = drawnDays.build('grid-daily', 'test');
+        await until(async () => (await db.sql`SELECT 1 FROM grid_daily_days WHERE jsonb_exists(board, 'reserved') AND board->>'reserved' <> 'run'`).length === 1);
+        expect(await contentWishes.cancel(id, 'ann')).toMatchObject({ status: 'cancelled' });
+      } finally {
+        await other`ROLLBACK`;
+        other.release();
+      }
+      expect(await run).toEqual([]);
+      expect(await left()).toEqual({ boards: ['plain'], days: [], states: ['cancelled'] });
+    });
+
+    it('published first: the cancel waits for the run, says so and changes nothing', async () => {
+      const id = await held();
+      const other = await db.sql.reserve();
+      let run: Promise<string[]> | undefined;
+      let cancel: Promise<unknown> | undefined;
+      try {
+        // Stops the run after it published the board and before that is final. Outside a transaction, or the run would wait for it earlier.
+        await other`SELECT pg_advisory_lock(hashtext('harness_answer_adds'))`;
+        run = drawnDays.build('grid-daily', 'test');
+        await until(async () => (await waiting()) === 1);
+        cancel = contentWishes.cancel(id, 'ann').then(() => 'cancelled', (err: Error) => err.message);
+        await until(async () => (await waiting()) === 2);
+      } finally {
+        await other`SELECT pg_advisory_unlock(hashtext('harness_answer_adds'))`;
+        other.release();
+      }
+      expect(await cancel).toBe('It has just gone into the game, so it cannot be cancelled any more.');
+      expect(await run).toEqual([day(2)]);
+      expect(await left()).toEqual({ boards: ['plain', 'held'], days: [day(2)], states: ['open'] });
+      expect(await askedFor(id)).toMatchObject({ status: 'done', ready: 1, days: [day(2)] });
+    });
+  });
+
   it('asks the planner for footballers who fit, one plan at a time, again for the rest, and gives up in the end', async () => {
     await expect(contentWishes.create({ game: 'pistas', market: 'tr', amount: 10, difficulty: 'mixed' }, 'ann')).rejects.toThrow('Say in a few words');
     const { id } = await contentWishes.create({ game: 'pistas', market: 'tr', amount: 10, about: 'Goalkeepers of the moon', difficulty: 'mixed' }, 'ann');

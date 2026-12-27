@@ -833,7 +833,9 @@ export const footballGridRealtimeService = {
         }),
         capabilities: {
           // Anyone met in a match can be added: a button that showed only for people would say who was a computer player.
-          canAddFriend: true,
+          // Except a guest: there is no account to add.
+          canAddFriend: opponentUser?.is_guest !== true,
+          guestsChecked: true,
           canChallenge: !opponent.isBot,
         },
         serverNow: new Date().toISOString(),
@@ -1219,7 +1221,7 @@ export const footballGridRealtimeService = {
           viewerIsGuest: socket.data.user.is_guest === true,
           rp,
         }),
-        capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
+        capabilities: { canAddFriend: opponentUser?.is_guest !== true, guestsChecked: true, canChallenge: !opponent.isBot },
       });
     }
     // Looked up before the board is sent, so the check follows it at once and no move can slip in between.

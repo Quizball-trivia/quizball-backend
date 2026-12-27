@@ -107,7 +107,7 @@ function assertInvariants(state: Auction2MatchState): void {
 }
 
 describe('auction 2.0 engine', () => {
-  it('offers friends only on the finished queue podium, including when bots have user IDs', () => {
+  it('offers friends on the finished podium of a queue match or a friend room, including when bots have user IDs', () => {
     const state = newMatch(context(), 2);
     const seats = state.seats.map((s) => s.isBot ? { ...s, userId: 'roster-' + s.seatId } : s);
     const result = toPublicAuction2MatchState({ ...state, seats, phase: 'finished' });
@@ -116,9 +116,12 @@ describe('auction 2.0 engine', () => {
     );
     for (const seat of result.seats) expect(seat).not.toHaveProperty('isBot');
     expect(toPublicAuction2MatchState(state).seats.some((s) => s.canAddFriend)).toBe(false);
-    for (const origin of ['lobby', 'practice'] as const) {
-      expect(toPublicAuction2MatchState({ ...state, seats, phase: 'finished', origin }).seats.some((s) => s.canAddFriend)).toBe(false);
-    }
+    const finished = (origin: 'lobby' | 'practice', at = seats) =>
+      toPublicAuction2MatchState({ ...state, seats: at, phase: 'finished', origin }).seats.map((s) => s.canAddFriend === true);
+    expect(finished('practice')).not.toContain(true);
+    expect(finished('lobby')).toEqual(seats.map(() => true));
+    // A room guest has no account to add.
+    expect(finished('lobby', seats.map((s, i) => (i === 1 ? { ...s, isGuest: true } : s)))).toEqual(seats.map((_, i) => i !== 1));
   });
 
   it('seats four managers on a 4-3-3 with the starting budget, filling with bots', () => {

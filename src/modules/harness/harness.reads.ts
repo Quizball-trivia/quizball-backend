@@ -41,7 +41,7 @@ export interface ReadRow {
   languages: number | null;
   /** The oldest that nobody has read: since when it is in the game, or its day. */
   oldest: string | null;
-  /** When that one is read, as things go now. */
+  /** When the Quality Reader next reads in this game, as things go now. The oldest are part of every such reading. */
   turn: string | null;
   /** When all of it is read, at the pace of the last week. */
   doneBy: string | null;
@@ -49,13 +49,21 @@ export interface ReadRow {
   why: string;
   bad: boolean;
 }
-export interface ReadsBoard { at: string; on: boolean; rows: ReadRow[] }
+/** `old`: the last count failed, and this is the one before. */
+export interface ReadsBoard { at: string; on: boolean; old: boolean; rows: ReadRow[] }
 
-/** When an item (`l`) was read in all its languages, on each list where somebody does that. */
+// When an item (`l`) was read in all its languages, on each list where somebody does that. Only what is stored now counts:
+// a check of older words, or of words nobody can match with today's, is no check.
+
+/** Both checkers, of the same words. A turn that brought no answer moves `seen_at` and `asked_at` but leaves the old checks, so they have to be of that turn or of after the last change. */
 const CHECKED = `
   (SELECT max(c.checked_at) FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id JOIN content_checks c ON c.game = 'bank' AND c.item_id = l.id
-    WHERE w.question_id = l.id::uuid AND w.seen_at >= date_trunc('milliseconds', greatest(q.updated_at, qp.updated_at)) HAVING count(DISTINCT c.checker) >= 2)`;
-const DRAFTED = `(SELECT max(d.published_at) FROM harness.type_drafts d WHERE d.question_id = l.id::uuid AND d.state = 'published' AND d.said ? 'read')`;
+    WHERE w.question_id = l.id::uuid AND w.seen_at >= date_trunc('milliseconds', greatest(q.updated_at, qp.updated_at))
+   HAVING count(DISTINCT c.checker) FILTER (WHERE c.checker IN ('codex', 'claude')) = 2 AND count(DISTINCT c.content_hash) = 1
+      AND min(c.checked_at) FILTER (WHERE c.checker IN ('codex', 'claude')) >= min(least(w.asked_at, greatest(q.updated_at, qp.updated_at))))`;
+const DRAFTED = `
+  (SELECT max(d.published_at) FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id JOIN question_payloads qp ON qp.question_id = q.id
+    WHERE d.question_id = l.id::uuid AND d.state = 'published' AND d.said ? 'read' AND d.after -> 'prompt' = q.prompt AND d.after -> 'payload' = qp.payload)`;
 /** The rounds of a day were all read in their languages. */
 const roundsRead = (game: string, day: string) => `
   (SELECT max(j.finished_at) FROM harness.day_rounds r LEFT JOIN harness.jobs j ON j.day_round_id = r.id AND j.kind = 'round_locale_check' AND j.status = 'done'
@@ -65,9 +73,11 @@ const EVERY: Readonly<Partial<Record<ShelfKey, string>>> = {
   types: `greatest(${CHECKED}, ${DRAFTED})`,
   partner: `greatest(${CHECKED}, ${DRAFTED})`,
   duel: `(SELECT ${roundsRead('p.game', `split_part(p.day_part, ':', 1)`)} FROM duel_pool p WHERE p.game = split_part(l.id, ':', 1) AND p.item_id = substr(l.id, strpos(l.id, ':') + 1))`,
-  // A number taken over from Kick Off was read there.
-  room: `(SELECT max(c.checked_at) FROM room_pool p JOIN content_checks c ON c.game = 'zone_match' AND c.checker IN ('codex', 'claude') AND c.item_id = p.payload -> 'source' ->> 'item'
-           WHERE l.game = 'aproximado' AND p.game = 'aproximado' AND p.item_id = substr(l.id, strpos(l.id, ':') + 1))`,
+  // A number taken over from Kick Off was read there, when both still say the same.
+  room: `(SELECT max(k.at) FROM room_pool p JOIN room_pool s ON s.game = 'zone_match' AND s.item_id = p.payload -> 'source' ->> 'item' JOIN unnest($3::text[], $4::timestamptz[]) AS k(id, at) ON k.id = s.item_id
+           WHERE l.game = 'aproximado' AND p.game = 'aproximado' AND p.item_id = substr(l.id, strpos(l.id, ':') + 1)
+             AND p.payload -> 'prompt' = s.payload -> 'prompt' AND p.payload -> 'value' = s.payload -> 'value' AND p.payload -> 'unit' IS NOT DISTINCT FROM s.payload -> 'unit'
+             AND coalesce(p.payload -> 'precision', '0') = coalesce(s.payload -> 'precision', '0'))`,
 };
 /** Where somebody reads the other languages. Elsewhere a share of 0 would look like work not done. */
 const reads = (p: ReadPlace): boolean => (p.shelf === 'duel' || p.shelf === 'days' ? ['pistas', 'minuto'].includes(p.group ?? p.game)
@@ -75,14 +85,18 @@ const reads = (p: ReadPlace): boolean => (p.shelf === 'duel' || p.shelf === 'day
 
 type Sum = { grp: string; live: number; english: number; every: number; oldest: Date | null; week: number };
 /** One list kept in a table, by its groups. */
-const countList = (tx: Db, shelf: ShelfKey, game: string) => tx.unsafe<Sum[]>(`
+const countList = async (tx: Db, shelf: ShelfKey, game: string) => {
+  const every = shelf === 'room' && game !== 'aproximado' ? undefined : EVERY[shelf];
+  const kickOff = shelf === 'room' && every ? [...(await kickOffChecked(tx))] : null;
+  return tx.unsafe<Sum[]>(`
   WITH said AS MATERIALIZED (
-    SELECT l.grp, l.born, r.read_at, ${EVERY[shelf] ?? 'NULL::timestamptz'} AS every FROM (${LIVE[shelf]!}) l
+    SELECT l.grp, l.born, r.read_at, ${every ?? 'NULL::timestamptz'} AS every FROM (${LIVE[shelf]!}) l
       LEFT JOIN harness.quality_readings r ON r.game = $1 AND r.shelf = $2 AND r.item_id = l.id AND r.read_at > now() - make_interval(days => ${AGAIN_DAYS})
      WHERE l.game = $1)
   SELECT grp, count(*)::int AS live, count(*) FILTER (WHERE coalesce(read_at, every) IS NOT NULL)::int AS english, count(every)::int AS every,
          min(born) FILTER (WHERE coalesce(read_at, every) IS NULL) AS oldest, count(*) FILTER (WHERE greatest(read_at, every) > now() - interval '7 days')::int AS week
-    FROM said GROUP BY 1`, [game, shelf]);
+    FROM said GROUP BY 1`, [game, shelf, ...(kickOff ? [kickOff.map(([id]) => id), kickOff.map(([, at]) => at.toISOString())] : [])] as never[]);
+};
 
 const shelfCount = (rows: readonly Sum[], p: ReadPlace): Counted => {
   const mine = p.group ? rows.filter((r) => r.grp === p.group) : rows;
@@ -124,7 +138,7 @@ async function countShows(now: Date): Promise<Counted> {
   const today = releaseDay(now);
   const shows = (await SHELVES.show.groups('orshabatoba')).filter((g) => g.key >= today);
   const said = new Map((await bounded((tx) => tx<Array<{ day: string; n: number; at: Date }>>`
-    SELECT left(item_id, 10) AS day, count(*)::int AS n, max(read_at) AS at FROM harness.quality_readings WHERE game = 'orshabatoba' AND shelf = 'show' AND item_id >= ${today} GROUP BY 1`)).map((r) => [r.day, r]));
+    SELECT left(item_id, 10) AS day, count(*)::int AS n, max(read_at) AS at FROM harness.quality_readings WHERE game = 'orshabatoba' AND shelf = 'show' AND item_id >= ${today} AND read_at > now() - make_interval(days => ${AGAIN_DAYS}) GROUP BY 1`)).map((r) => [r.day, r]));
   // Each show has its own number of questions.
   return dayCount(shows.map((g) => { const s = said.get(g.key); const all = !!s && s.n >= g.live; return { day: g.key, parts: all ? 1 : 0, read: all ? s.at : null, judged: null, every: null }; }), 1, false, now);
 }
@@ -133,7 +147,7 @@ async function countKickOff(): Promise<Counted> {
   return bounded(async (tx) => {
     const checked = await kickOffChecked(tx);
     const rows = await tx.unsafe<Array<{ id: string; born: Date; read_at: Date | null }>>(`
-      SELECT l.id, l.born, r.read_at FROM (${LIVE.kickoff!}) l LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = l.id`);
+      SELECT l.id, l.born, r.read_at FROM (${LIVE.kickoff!}) l LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = l.id AND r.read_at > now() - make_interval(days => ${AGAIN_DAYS})`);
     const week = Date.now() - 7 * DAY;
     const open = rows.filter((r) => !r.read_at && !checked.has(r.id)).map((r) => r.born.getTime());
     return {
@@ -145,7 +159,7 @@ async function countKickOff(): Promise<Counted> {
 
 export interface Pace { on: boolean; perDay: number; asked: ReadonlyMap<string, Date>; cannot: ReadonlyMap<string, Date>; judge: ReadonlyMap<string, { failed: Date | null; full: boolean }>; lastFailed: Date | null }
 
-/** Pure: when each part of a game is read next: the one that has waited longest first, so many a day, and never twice within its rest. */
+/** Pure: about when each part of a game is read next: the one that has waited longest first, so many a day, and never twice within its rest. */
 export function turns(places: readonly ReadPlace[], pace: Pick<Pace, 'on' | 'perDay' | 'asked'>, now: Date): Map<string, Date> {
   if (!pace.on || pace.perDay < 1) return new Map();
   const at = (p: ReadPlace) => pace.asked.get(placeKey(p))?.getTime() ?? 0;
@@ -169,7 +183,7 @@ export function readRow(p: ReadPlace, n: Counted | null, pace: Pace, turn: Date 
     : ownChecker ? ['', false]
     : !pace.on ? ['The Quality Reader is switched off', true]
     : pace.lastFailed ? ['The Quality Reader’s last reading came to nothing', true] : ['', false];
-  // The first days and the longest unread are in every reading, so their turn is the turn of their game. Not while something keeps it from being read.
+  // Not while something keeps it from being read.
   const comes = left > 0 && !since && !ownChecker ? turn : undefined;
   const weeks = n && n.week > 0 ? left / n.week : null;
   // More than ten years says only that nobody reads it.
@@ -193,7 +207,7 @@ async function readPace(): Promise<Pace> {
 
 const KICK_OFF: ReadPlace = { game: 'zone-match', shelf: 'kickoff', name: 'Kick Off', about: '' };
 
-async function look(now: Date): Promise<ReadsBoard> {
+async function look(now: Date): Promise<Omit<ReadsBoard, 'old'>> {
   const open = new Set(listedGames().map((g) => g.key));
   const read = READ_PLACES.filter((p) => open.has(p.game));
   const places = [KICK_OFF, ...read].filter((p) => open.has(p.game) && !OFF_PLAY.has(placeKey(p)));
@@ -216,9 +230,12 @@ async function look(now: Date): Promise<ReadsBoard> {
   return { at: now.toISOString(), on: pace.on, rows };
 }
 
-const cache = steadyCache<ReadsBoard>(30 * 60_000, 5 * 60_000);
+const cache = steadyCache<Omit<ReadsBoard, 'old'>>(30 * 60_000, 5 * 60_000);
 export const readsBoard = {
-  async get(now: Date = new Date()): Promise<ReadsBoard> { return (await cache.get(() => look(now))).value; },
+  async get(now: Date = new Date()): Promise<ReadsBoard> {
+    const { value, old } = await cache.get(() => look(now));
+    return { ...value, old };
+  },
   /** Tests only. */
   clear: (): void => cache.clear(),
 };

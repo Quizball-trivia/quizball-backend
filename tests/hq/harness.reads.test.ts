@@ -5,6 +5,11 @@ import '../setup.js';
 /** The second half is opt-in, on real PostgreSQL with every migration: QUALITY_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_quality */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; }, withStatementTimeout: (read: (tx: unknown) => Promise<unknown>) => db.sql.begin(read as never) }));
+// The cache keeps the clock it was made with: here the one a test can turn.
+vi.mock('../../src/modules/hq/hq.cache.js', async (original) => {
+  const real = await original<typeof import('../../src/modules/hq/hq.cache.js')>();
+  return { ...real, steadyCache: (fresh: number, rest: number) => real.steadyCache(fresh, rest, () => Date.now()) };
+});
 const url = process.env.QUALITY_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
@@ -13,6 +18,8 @@ const { qualityReader } = await import('../../src/modules/harness/harness.qualit
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 const { sinceWhen, setSince } = await import('../../src/modules/harness/harness.since.js');
+
+const { contentHash } = await import('../../src/modules/room/content-checks.js');
 
 const { config } = await import('../../src/core/config.js');
 // Every game that has something to read is open here.
@@ -76,7 +83,7 @@ describe.skipIf(!url)('on real Postgres', { timeout: 40_000 }, () => {
   const clean = async () => {
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'quality_read'`;
     await db.sql`DELETE FROM harness.quality_readings`;
-    await db.sql`DELETE FROM room_pool WHERE game = 'aproximado'`;
+    await db.sql`DELETE FROM room_pool WHERE game = 'aproximado' OR item_id LIKE 'moon-%'`;
     await db.sql`DELETE FROM content_checks WHERE item_id LIKE 'moon-%'`;
     await db.sql`DELETE FROM harness.policies WHERE key = 'since.unread'`;
   };
@@ -92,15 +99,79 @@ describe.skipIf(!url)('on real Postgres', { timeout: 40_000 }, () => {
   });
 
   it('counts what was read in English and in all languages, and the oldest that was not', async () => {
+    const kickOff = async (id: string, asks: string, precision = 0) => {
+      const payload = { category: { id: 'c' }, prompt: { en: `How tall is ${asks}?` }, value: 12, unit: { en: 'm' }, ...(precision && { precision }) };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('zone_match', ${id}, 'easy', ${id}, ${db.sql.json(payload as never)})`;
+      await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('zone_match', ${id}, 'claude', ${contentHash(payload)}, 'ok', 'known')`;
+    };
     await card('vexor', '2026-10-01T00:00:00Z', 'moon-1');
+    await kickOff('moon-1', 'vexor');
+    // Kick Off's own was corrected since, and read as it is now: the copy here still says the old thing.
+    await kickOff('moon-2', 'ool in boots');
+    // The same words and number, but Kick Off's own counts to the decimal now.
+    await card('tam', '2026-10-05T00:00:00Z', 'moon-3');
+    await kickOff('moon-3', 'tam', 1);
     await card('pell', '2026-10-02T00:00:00Z');
     await card('dru', '2026-10-03T00:00:00Z');
     await card('ool', '2026-10-04T00:00:00Z', 'moon-2');
-    await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('zone_match', 'moon-1', 'claude', 'h', 'ok', 'known')`;
     await said('pell');
     // Read too long ago: it is due again.
     await said('dru', new Date(Date.now() - 200 * 86_400_000));
-    expect(await row('aproximado:room:')).toMatchObject({ live: 4, english: 2, languages: 1, oldest: '2026-10-03T00:00:00.000Z', bad: false });
+    expect(await row('aproximado:room:')).toMatchObject({ live: 5, english: 2, languages: 1, oldest: '2026-10-03T00:00:00.000Z', bad: false });
+  });
+
+  it('counts a question as read in all languages only when both checked the words it has now', async () => {
+    const at = (h: number) => new Date(Date.UTC(2026, 10, 1, h));
+    const ids: string[] = [];
+    const ask = async (type: string, changed: Date) => {
+      const [q] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, updated_at) VALUES (gen_random_uuid(), ${type}, 'easy', 'published', '{"en": "Who is Vexor?"}', ${changed}) RETURNING id`;
+      await db.sql`INSERT INTO question_payloads (question_id, payload, updated_at) VALUES (${q!.id}, '{"a": 1}', ${changed})`;
+      ids.push(q!.id);
+      return q!.id;
+    };
+    const check = async (id: string, by: Array<[string, string, Date]>, asked: Date, seen: Date) => {
+      for (const [checker, hash, when] of by) await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, checked_at) VALUES ('bank', ${id}, ${checker}, ${hash}, 'ok', 'known', ${when})`;
+      await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${id}, ${asked}, ${seen}, 0)`;
+    };
+    const now = async () => (await row('ranked:bank:')) ?? { live: 0, english: 0, languages: 0 };
+    try {
+      const before = await now();
+      await check(await ask('mcq_single', at(1)), [['codex', 'h', at(2)], ['claude', 'h', at(2)]], at(2), at(1));
+      // Changed without other words, and noted as such.
+      await check(await ask('mcq_single', at(5)), [['codex', 'h', at(2)], ['claude', 'h', at(2)]], at(2), at(5));
+      expect(await now()).toMatchObject({ live: before.live! + 2, languages: before.languages! + 2 });
+      // Not: other words for each, one of them alone, corrected since, and a new turn that brought no answer.
+      await check(await ask('mcq_single', at(1)), [['codex', 'h', at(2)], ['claude', 'g', at(2)]], at(2), at(1));
+      await check(await ask('mcq_single', at(1)), [['codex', 'h', at(2)]], at(2), at(1));
+      await check(await ask('mcq_single', at(3)), [['codex', 'h', at(2)], ['claude', 'h', at(2)]], at(2), at(1));
+      await check(await ask('mcq_single', at(3)), [['codex', 'h', at(2)], ['claude', 'h', at(2)]], at(4), at(3));
+      expect(await now()).toMatchObject({ live: before.live! + 6, languages: before.languages! + 2 });
+
+      const kind = 'daily-challenges:types:career_path';
+      const types = (await row(kind)) ?? { live: 0, languages: 0 };
+      const draft = (id: string, name: string) => db.sql`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, said, published_at) VALUES (${id}, 'career_path', 'published', 'w', '{}', ${db.sql.json({ prompt: { en: name }, payload: { a: 1 } })}, '{"read": {}}', ${at(1)})`;
+      await draft(await ask('career_path', at(1)), 'Who is Vexor?');
+      await draft(await ask('career_path', at(2)), 'Who was Vexor?');
+      expect(await row(kind)).toMatchObject({ live: types.live! + 2, languages: types.languages! + 1 });
+    } finally {
+      await db.sql`DELETE FROM harness.type_drafts WHERE question_id = ANY(${ids}::uuid[])`;
+      await db.sql`DELETE FROM harness.question_watch WHERE question_id = ANY(${ids}::uuid[])`;
+      await db.sql`DELETE FROM content_checks WHERE item_id = ANY(${ids}::text[])`;
+      await db.sql`DELETE FROM question_payloads WHERE question_id = ANY(${ids}::uuid[])`;
+      await db.sql`DELETE FROM questions WHERE id = ANY(${ids}::uuid[])`;
+    }
+  });
+
+  it('says when the last count failed and shows the one before', async () => {
+    readsBoard.clear();
+    const start = Date.now();
+    expect((await readsBoard.get()).old).toBe(false);
+    vi.useFakeTimers({ toFake: ['Date'], now: start + 40 * 60_000 });
+    const real = db.sql;
+    try {
+      db.sql = (() => { throw new Error('down'); }) as never;
+      expect(await readsBoard.get()).toMatchObject({ old: true, on: true });
+    } finally { db.sql = real; vi.useRealTimers(); }
   });
 
   it('counts a day by what is stored now, a duel by the language check of its day', async () => {

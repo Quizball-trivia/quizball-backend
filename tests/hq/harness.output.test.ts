@@ -58,6 +58,10 @@ describe('when it is quiet for a good reason', () => {
     expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
     expect(outputOf(line({ forPerson: { n: 5, since: ago(80) }, lastAt: ago(3) }), none, now).state).toBe('ok');
   });
+  it('says that a login does not work also when it never did', () => {
+    const view = seatView(seat({ state: 'auth', worked_at: null, refused_at: null }), 0, now);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [view], queues: [], lists: NO_LISTS }, [], now).map((a) => a.text)).toEqual(['AI account Moon is refused: somebody must log in again.']);
+  });
   it('says one thing while HQ is paused', () => {
     const out = outputOf(line(), none, now);
     expect(alarmsOf({ paused: true, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now).map((a) => a.key)).toEqual(['paused']);

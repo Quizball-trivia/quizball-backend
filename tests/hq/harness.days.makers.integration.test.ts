@@ -98,6 +98,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         await db.sql`DELETE FROM wordgame_players WHERE release_id = ${NEWER}`;
         await db.sql`DELETE FROM wordgame_releases WHERE id = ${NEWER}`;
         for (const [i, l] of LANGS3.entries()) {
+          await db.sql`DELETE FROM ${db.sql(`wordgame_${l}_names`)} WHERE version = 'invented-names'`;
           await db.sql`DELETE FROM ${db.sql(`wordgame_${l}_versions`)} WHERE version = 'invented-names'`;
           await db.sql`DELETE FROM ${db.sql(`tenable_${l}_releases`)} WHERE release_id = ${NEWER}`;
           if (named[i]!.length) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = true WHERE version = ANY(${named[i]!})`;
@@ -105,6 +106,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       });
       const name = async (l: (typeof LANGS3)[number]) => {
         await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_versions`)} (version, fingerprint, players) VALUES ('invented-names', 'invented-names', ${u.players.length})`;
+        await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql(u.players.map((m) => ({ version: 'invented-names', pid: m.id, [`name_${l}`]: m.name, [`game_name_${l}`]: m.name, fame: m.fame })))}`;
         if (l === 'ar') await db.sql`UPDATE wordgame_ar_versions SET sealed = true WHERE version = 'invented-names'`;
         await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = true WHERE version = 'invented-names'`;
       };
@@ -118,6 +120,10 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
         expect((await checkLists('2027-03-01')).unfinished?.id).toBe(NEWER);
         await name('ar');
+        // The number is right and one man has no name: still not.
+        await db.sql`UPDATE wordgame_ar_names SET pid = 'somebody-else' WHERE version = 'invented-names' AND pid = ${u.players[0]!.id}`;
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
         expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-01', '2027-03-03']);
         expect(await lists()).toEqual([['2027-03-01', NEWER], ['2027-03-02', RELEASE], ['2027-03-03', NEWER]]);
         const check = await checkLists('2027-03-01');
@@ -140,8 +146,14 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         const before = await made();
         for (const l of LANGS3) await name(l);
         expect(before).toBeGreaterThan(0);
+        for (const l of LANGS3) await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql([{ version: 'invented-names', pid: looked, [`name_${l}`]: 'Extra 3', [`game_name_${l}`]: 'Extra 3', fame: 5 }])}`;
         expect(await made()).toBe(before);
         expect((await lists()).at(-1)![1]).toBe(NEWER);
+        // A round later the newest stored list is the new one already: what was looked at before still counts.
+        await db.sql`DELETE FROM shared_player_days WHERE day = '2027-03-05'`;
+        await drawnDays.build('shared-player', 'test', NOW);
+        const [later] = await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day = '2027-03-05'`;
+        expect(sharedPlayerPackSchema.parse(later!.pairs).pairs.every((p) => p.accepted.includes(looked))).toBe(true);
         await db.sql`DELETE FROM wordgame_players WHERE pid = ${looked}`;
       });
 

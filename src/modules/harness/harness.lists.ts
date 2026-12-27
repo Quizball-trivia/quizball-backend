@@ -13,18 +13,26 @@ import { TENABLE_MATCHER_VERSION, type EntityKind } from '../tenable/tenable.ide
 type Db = typeof sql;
 const ALPHABETS = ['ru', 'el', 'ar'] as const;
 
-/** The list of footballers a word game's new day is made with; `current`: the one it uses now. Null: there is none. */
+/** Whether every footballer of a list has his name in all three alphabets. Compared man by man: that takes a second or two. */
+async function isNamed(tx: Db, id: string): Promise<boolean> {
+  const [row] = await tx.unsafe<Array<{ named: boolean }>>(`SELECT ${ALPHABETS.map((l) => `(EXISTS (SELECT 1 FROM wordgame_${l}_versions WHERE active) AND NOT EXISTS (SELECT 1 FROM wordgame_players p WHERE p.release_id = $1
+    AND NOT EXISTS (SELECT 1 FROM wordgame_${l}_names n WHERE n.version = (SELECT version FROM wordgame_${l}_versions WHERE active) AND n.pid = p.pid)))`).join(' AND ')} AS named`, [id]);
+  return row!.named;
+}
+
+/**
+ * The list of footballers a word game's new day is made with; `current`: the one it uses now. Null: there is none.
+ * Only a list that came after the one in use is looked at closely, so on most days this is one small read.
+ */
 export async function playersList(tx: Db, current: string | null): Promise<string | null> {
-  const [row] = await tx.unsafe<Array<{ id: string }>>(`
-    SELECT r.id FROM wordgame_releases r WHERE r.matcher_version = $1
-     ORDER BY (r.id = $2 OR (${ALPHABETS.map((l) => `EXISTS (SELECT 1 FROM wordgame_${l}_versions v WHERE v.active AND v.players >= r.players)`).join(' AND ')})) IS TRUE DESC,
-              r.created_at DESC, r.id DESC LIMIT 1`, [MATCHER_VERSION, current]);
-  return row?.id ?? null;
+  const lists = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION} ORDER BY created_at DESC, id DESC`;
+  for (const { id } of lists) if (id === current || (lists.length > 1 && await isNamed(tx, id))) return id;
+  return lists[0]?.id ?? null;
 }
 
 /**
  * The list a new Top 10 or Darts 501 day of this kind is made with. Its names in the three alphabets are tied to it by
- * hand once all of them are there, and so are the spellings of the languages the list in use has.
+ * hand once all of them are there (a server keeps the list of every stored day, so that is also a decision about memory), and so are the spellings of the languages the list in use has.
  */
 export async function entityList(tx: Db, kind: EntityKind, current: string | null): Promise<{ id: string; since: Date } | null> {
   const player = kind === 'player';
@@ -58,7 +66,7 @@ export interface ListUse {
 }
 
 const NAMES: Readonly<Record<string, string>> = { 'name-chain': 'Name Chain', 'shared-player': 'Played for Both', tenable: 'Top 10', darts501: 'Darts 501', draft: 'Football Draft' };
-/** A job that began before the list was there may store its days after it. */
+/** A job that began before the list was there may store its days after it. A game that goes on with the old one is seen a day later. */
 const GRACE_MS = 26 * 3_600_000;
 
 /** Pure: each game against the newest list it could use. */
@@ -86,24 +94,28 @@ const readMade = (today: string) => sql<MadeWith[]>`
   SELECT replace(game, '_', '-'), CASE WHEN game = 'tenable' THEN payload ->> 'kind' ELSE 'player' END, 'room', payload ->> 'release', count(*)::int, max(created_at)
     FROM room_pool WHERE enabled AND game IN ('name_chain', 'shared_player', 'tenable', 'darts501') GROUP BY 1, 2, 4`;
 
-/** The newest list of footballers when its names are not all there: no game takes it, and nobody would notice. */
-const readUnfinished = () => sql<Array<{ id: string; at: Date }>>`
-  SELECT r.id, r.created_at AS at FROM (SELECT * FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION} ORDER BY created_at DESC, id DESC LIMIT 1) r
-   WHERE NOT EXISTS (SELECT 1 FROM wordgame_ru_versions v WHERE v.active AND v.players >= r.players)
-      OR NOT EXISTS (SELECT 1 FROM wordgame_el_versions v WHERE v.active AND v.players >= r.players)
-      OR NOT EXISTS (SELECT 1 FROM wordgame_ar_versions v WHERE v.active AND v.players >= r.players)`;
+/** Since when a list could be used: it was there, and so were the names that are on. */
+const readSince = (id: string) => sql<Array<{ newest: string; at: Date; since: Date }>>`
+  SELECT (SELECT id FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION} ORDER BY created_at DESC, id DESC LIMIT 1) AS newest,
+         (SELECT created_at FROM wordgame_releases WHERE matcher_version = ${MATCHER_VERSION} ORDER BY created_at DESC, id DESC LIMIT 1) AS at,
+         greatest(r.created_at, (SELECT created_at FROM wordgame_ru_versions WHERE active), (SELECT created_at FROM wordgame_el_versions WHERE active), (SELECT created_at FROM wordgame_ar_versions WHERE active)) AS since
+    FROM wordgame_releases r WHERE r.id = ${id}`;
 
+/** `unfinished`: the newest list of footballers when its names are not all there. No game takes it, and nobody would notice. */
 export interface ListCheck { games: ListUse[]; unfinished: { id: string; at: string } | null }
 
 export async function checkLists(today: string): Promise<ListCheck> {
   const made = await readMade(today);
   const newest: Newest[] = [];
+  let unfinished: ListCheck['unfinished'] = null;
   /** The list most of a game's coming days are on. */
   const uses = (key: string, kind: MadeWith['kind']) => made.filter((m) => m.key === key && m.kind === kind && m.list).sort((a, z) => Number(a.place === 'room') - Number(z.place === 'room') || z.last.getTime() - a.last.getTime())[0]?.list ?? null;
   for (const key of ['name-chain', 'shared-player']) {
     const id = await playersList(sql, uses(key, 'player'));
-    const [row] = id ? await sql<Array<{ since: Date }>>`SELECT created_at AS since FROM wordgame_releases WHERE id = ${id}` : [];
-    if (id && row) newest.push({ key, kind: 'player', id, since: row.since });
+    const [row] = id ? await readSince(id) : [];
+    if (!id || !row) continue;
+    newest.push({ key, kind: 'player', id, since: row.since });
+    if (row.newest !== id) unfinished = { id: row.newest, at: row.at.toISOString() };
   }
   for (const [key, kind] of [['tenable', 'player'], ['tenable', 'club'], ['tenable', 'manager'], ['tenable', 'nation'], ['darts501', 'player']] as const) {
     const list = await entityList(sql, kind, uses(key, kind));
@@ -111,6 +123,5 @@ export async function checkLists(today: string): Promise<ListCheck> {
   }
   const [pack] = await sql<Array<{ id: string; since: Date }>>`SELECT release AS id, created_at AS since FROM draft_packs WHERE active ORDER BY release DESC LIMIT 1`;
   if (pack) newest.push({ key: 'draft', kind: 'pack', ...pack });
-  const [open] = await readUnfinished();
-  return { games: listUse(made, newest), unfinished: open ? { id: open.id, at: open.at.toISOString() } : null };
+  return { games: listUse(made, newest), unfinished };
 }

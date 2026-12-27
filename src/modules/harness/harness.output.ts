@@ -225,7 +225,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at'>, makers: readonly
   });
   const seats = b.seats.filter((s) => seatIsAlarm(s, now)).map((s): Alarm => ({
     key: `seat:${s.id}`, name: s.name, level: s.state === 'refused' || s.waiting > 0 || s.provider === 'codex' ? 'red' : 'orange',
-    text: `AI account ${s.name} ${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'} since ${ge(s.since!)}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`,
+    text: `AI account ${s.name} ${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'}${s.since ? ` since ${ge(s.since)}` : ''}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`,
   }));
   const queues = b.queues.map((q): Alarm => ({ key: `queue:${q.agent}`, name: q.name, level: 'orange', text: `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${q.why}` }));
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', text: `${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it` }));
@@ -279,8 +279,8 @@ async function look(now: Date): Promise<OutputBoard> {
   });
   const of = (key: string, l: LineRow | undefined, wanted: boolean, more: Omit<Evidence, keyof typeof base | 'key' | 'lastAt' | 'wantedSince'> & Partial<Evidence>): Evidence => ({
     ...base, key, lastAt: l?.last ?? null, waiting: l?.waiting ?? 0, waitingSince: l?.oldest ?? null, turnedDown: l?.down ?? 0,
-    // Something is there to work with, but since when is not written down: the last one that came out is the start.
-    wantedSince: wanted ? (l?.begun ?? l?.last ?? now) : null, ...more,
+    // Since when is not always written down: then the last one that came out is the start, and with none at all it waits long enough.
+    wantedSince: wanted ? (l?.begun ?? l?.last ?? new Date(now.getTime() - 14 * DAY)) : null, ...more,
   });
   const [kick, types, goals, person, refused, ttt, duels, sky] = ['kick-off', 'types', 'goals', 'goals-person', 'refused', 'ttt', 'duels', 'sky'].map((k) => line.get(k));
   const library = runway.find((r) => r.key === 'sky-shot')?.library;

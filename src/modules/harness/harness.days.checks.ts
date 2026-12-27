@@ -82,14 +82,40 @@ export const DRAFT_VERSIONS: readonly Variant[] = ['classic', 'knowledge', 'budg
 export const dealOf = (u: ServerUniverse, setup: DraftDaySetup, variant: Variant): ClubSeason[] =>
   newDraft(u, { mode: 'daily', variant, leagueId: setup.leagueId, era: setup.era, formation: setup.formation, seed: `${setup.seed}|${variant}`, seats: [{ name: '', avatar: null, bot: false }] }).deal;
 
-/** The most places of the eleven that can be filled, one signing from each squad of the deal. */
-export function placesFilled(deal: readonly ClubSeason[], slots: readonly Slot[], who: (person: string) => boolean = () => true): number {
-  // Nobody can be signed twice, so a footballer in two squads counts in the first of them, or in the last when that fills more.
-  return Math.max(filled(deal, slots, who), filled([...deal].reverse(), slots, who));
+type Who = (person: string) => boolean;
+const personOf = (p: { id: string; personId?: string | null }): string => p.personId ?? p.id;
+/** The most places of the eleven that can be filled, one signing from each squad of the deal and nobody signed twice. */
+export function placesFilled(deal: readonly ClubSeason[], slots: readonly Slot[], who: Who = () => true): number {
+  // Hardly ever does a footballer of two squads make a difference: then the first or the last squad having him fills as many as both would.
+  const most = filled(deal, slots, who, false);
+  let best = Math.max(filled(deal, slots, who, true), filled([...deal].reverse(), slots, who, true));
+  if (best === most) return best;
+  const squadsOf = new Map<string, number>();
+  for (const c of deal) for (const person of new Set(c.players.map(personOf))) squadsOf.set(person, (squadsOf.get(person) ?? 0) + 1);
+  // Whom a squad can send to a place: `null`, somebody no other squad has, is as good as any; otherwise each of those it shares.
+  const squads = deal.map((c) => slots.flatMap((slot, s) => {
+    const fit = [...new Set(c.players.filter((p) => who(personOf(p)) && fitPenalty(p, slot) !== null).map(personOf))];
+    return (fit.some((person) => squadsOf.get(person) === 1) ? [null] : fit).map((person) => ({ place: 1 << s, person }));
+  })).sort((a, b) => a.length - b.length);
+  const later = squads.map((_, i) => new Set(squads.slice(i).flatMap((o) => o.flatMap(({ person }) => (person === null ? [] : [person])))));
+  const been = new Set<string>();
+  const go = (i: number, taken: number, signed: readonly string[], count: number): void => {
+    best = Math.max(best, count);
+    if (best === most || count + squads.length - i <= best) return;
+    const still = signed.filter((person) => later[i]!.has(person)).sort();
+    const key = `${i}|${taken}|${still.join()}`;
+    if (been.has(key)) return;
+    been.add(key);
+    for (const { place, person } of squads[i]!) if (!(taken & place) && (person === null || !still.includes(person))) go(i + 1, taken | place, person === null ? still : [...still, person], count + 1);
+    go(i + 1, taken, still, count);
+  };
+  go(0, 0, [], 0);
+  return best;
 }
-function filled(deal: readonly ClubSeason[], slots: readonly Slot[], who: (person: string) => boolean): number {
+/** `once`: a footballer of two squads counts only in the first of them. */
+function filled(deal: readonly ClubSeason[], slots: readonly Slot[], who: Who, once: boolean): number {
   const seen = new Set<string>();
-  const fits = deal.map((c) => { const men = c.players.filter((p) => who(p.personId ?? p.id) && !seen.has(p.personId ?? p.id)); for (const p of men) seen.add(p.personId ?? p.id); return slots.map((s) => men.some((p) => fitPenalty(p, s) !== null)); });
+  const fits = deal.map((c) => { const men = c.players.filter((p) => who(personOf(p)) && !seen.has(personOf(p))); if (once) for (const p of men) seen.add(personOf(p)); return slots.map((s) => men.some((p) => fitPenalty(p, s) !== null)); });
   const takenBy = slots.map(() => -1);
   const place = (round: number, tried: Set<number>): boolean => slots.some((_, s) => {
     if (!fits[round]![s] || tried.has(s)) return false;

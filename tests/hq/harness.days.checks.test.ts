@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { inventedPack } from '../draft/draft.fixture.js';
 
-const { boardFaults, boardText, draftFaults, knownPeople, raceFaults, raceLeads } = await import('../../src/modules/harness/harness.days.checks.js');
+const { boardFaults, boardText, draftFaults, knownPeople, placesFilled, raceFaults, raceLeads } = await import('../../src/modules/harness/harness.days.checks.js');
 const { tiredNations } = await import('../../src/modules/harness/harness.days.race.js');
 const { dealDaily, swapWords } = await import('../../src/modules/codenames/codenames.words.js');
+const { fitPenalty, FORMATIONS } = await import('../../src/modules/draft/draft.rules.js');
 const { universeOf } = await import('../../src/modules/draft/draft.universe.js');
 type Board = NonNullable<ReturnType<typeof dealDaily>>;
 
@@ -55,6 +56,26 @@ describe('What code says of a Football Draft day', () => {
     expect(draftFaults(u, setup, { release: 'r2', known: everybody as never })).toEqual(['Its squads are of an older release (r1)']);
     expect(draftFaults(u, setup, { release: 'r1', known: everybody as never, before: setup })).toContain('The same league and years as the day before');
     expect(draftFaults(u, setup, { release: 'r1', known: everybody as never, lastSame: setup })).toContain('classic: 11 of 11 squads are those of the last day with this league');
+  });
+  describe('counts the places that can be filled at once', () => {
+    const slots = FORMATIONS['4-3-3'];
+    const squad = (...men: Array<[person: string, pos: string]>) => ({ players: men.map(([personId, pos], i) => ({ id: `${personId}-${i}`, personId, pos })) }) as never;
+    it('with a footballer of several squads in the one that needs him', () => {
+      const deal = [squad(['moon', 'GK']), squad(['moon', 'GK'], ['mars', 'DEF'], ['io', 'FWD']), squad(['mars', 'DEF'])];
+      expect(placesFilled(deal, slots)).toBe(3);
+      expect(placesFilled(deal, slots, (person) => person !== 'io')).toBe(2);
+    });
+    it('as many as trying everything finds, and at once also with eleven squads that share nearly everybody', () => {
+      const line = (n: number) => ['GK', 'DEF', 'MID', 'FWD'][n % 4]!;
+      const pick = (n: number) => Math.floor(random() * n);
+      const every = (deal: Array<{ players: Array<{ personId: string }> }>, i = 0, taken: number[] = [], signed: string[] = []): number => (i === deal.length ? taken.length : Math.max(every(deal, i + 1, taken, signed),
+        ...deal[i]!.players.flatMap((p) => (signed.includes(p.personId) ? [] : slots.flatMap((s, n) => (taken.includes(n) || fitPenalty(p as never, s) === null ? [] : [every(deal, i + 1, [...taken, n], [...signed, p.personId])]))))));
+      const drawn = (squads: number, men: number, people: number) => Array.from({ length: squads }, () => squad(...Array.from({ length: men }, (): [string, string] => { const n = pick(people); return [`p${n}`, line(n)]; })));
+      for (let i = 0; i < 60; i += 1) { const deal = drawn(4, 2, 5); expect(placesFilled(deal, slots)).toBe(every(deal as never)); }
+      const from = performance.now();
+      for (let i = 0; i < 200; i += 1) placesFilled(drawn(11, 3, 14), slots);
+      expect(performance.now() - from).toBeLessThan(10_000);
+    }, 30_000);
   });
   it('knows legends', () => expect(knownPeople(pack).has('person-0-11')).toBe(true));
 });

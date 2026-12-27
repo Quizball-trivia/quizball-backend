@@ -680,4 +680,38 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
     expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'person', note: 'ar could not be read, after 6 calls' });
   });
+
+  it('Codenames: a bad board is made again while another one of its day waits a day to be asked for again', async () => {
+    await storeBoards(OPEN, 1);
+    const weak = await forbidden(OPEN, 'ka');
+    await dayReaders.round('codenames', NOW);
+    await calls('ar', { silent: 3, calls: 3 });
+    await answer(weak, { out: ['ar'] });
+    await untilMade('ka');
+    // Nothing may go in: the day stays bad, and the other board gets its turn all the same.
+    await set('days.readers.replace', false);
+    expect(await answer()).toEqual(['ka']);
+    expect(await dayReaders.round('codenames', NOW)).toEqual([]);
+    expect([await stateOf(OPEN), await openOf()]).toEqual(['again', undefined]);
+    await db.sql`UPDATE harness.day_reads SET updated_at = now() - interval '25 hours'`;
+    await dayReaders.round('codenames', NOW);
+    expect(await answer({}, { out: ['ar'] })).toEqual(['ar']);
+    await calls('ar', { silent: 2 });
+    await set('days.readers.replace', true);
+    expect(await dayReaders.round('codenames', NOW)).toEqual([OPEN]);
+    expect(await readOf('codenames', OPEN)).toMatchObject({ state: 'unread', note: 'ar could not be read, after 3 tries' });
+  });
+
+  it('Football Draft: a good day is checked again when the last day of its league changed, however long ago that was', async () => {
+    await set('days.readers.replace', false);
+    const [far, last] = ['2027-04-20', '2027-03-05'];
+    await db.sql`INSERT INTO draft_packs (release, pack, active) VALUES ('test-r1', ${db.sql.json(inventedPack() as never)}, true)`;
+    const setup = { release: 'test-r1', leagueId: 'sol', era: 'all', formation: '4-3-3', seed: 'a'.repeat(32) };
+    await db.sql`INSERT INTO draft_days (day, number, content_version, setup) VALUES (${last}, 3, 7, ${db.sql.json({ ...setup, seed: 'b'.repeat(32) })}), (${far}, 4, 8, ${db.sql.json(setup)})`;
+    await dayReaders.round('draft', NOW);
+    await db.sql`UPDATE harness.day_reads SET state = 'good'`;
+    await db.sql`UPDATE draft_days SET setup = ${db.sql.json(setup)}, content_version = 9, updated_at = clock_timestamp() WHERE day = ${last}`;
+    await dayReaders.round('draft', NOW);
+    expect(await readOf('draft', far)).toMatchObject({ state: 'again', parts: [{ said: { why: expect.stringContaining('11 of 11 squads are those of the last day') } }] });
+  });
 });

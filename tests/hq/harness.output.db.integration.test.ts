@@ -188,4 +188,27 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect(board.seats.find((s) => s.id === agent!.account)).toMatchObject({ state: 'empty', since: '2099-03-09T12:00:00.000Z', backAt: '2099-03-12T22:02:00.000Z', waiting: 1 });
     expect(board.alarms.find((a) => a.key.startsWith('seat:') && a.text.includes('Back 13 Mar 02:02'))?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
   });
+
+  it('new questions that wait for a GPT account without a login are one alarm, gone when it is back', async () => {
+    const [checker] = await db.sql<Array<{ account: string }>>`SELECT primary_account AS account FROM harness.agents WHERE slug = 'fact-checker'`;
+    await db.sql`UPDATE harness.agents SET status = 'active', fallback_accounts = (SELECT array_agg(id) FROM harness.accounts WHERE provider = 'claude') WHERE slug = 'fact-checker'`;
+    const account = (state: string, windows: object) => db.sql`UPDATE harness.accounts SET provider = 'codex', status = 'active', reserved_for_people = false, blocked_until = NULL, state = ${state}, windows = ${db.sql.json(windows as never)} WHERE id = ${checker!.account}`;
+    const job = async (kind: string, status: string, error: string | null, at: string) => {
+      const [item] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload) SELECT mode, version, 'easy', '{}' FROM harness.contracts LIMIT 1 RETURNING id`;
+      await db.sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, status, error, created_at) VALUES (${kind}, 'fact-checker', ${item!.id}, ${status}, ${error}, ${new Date(at)})`;
+    };
+    const put = 'waiting for an account: moon: blocked';
+    await job('fact_check', 'queued', put, '2099-03-10T02:00:00Z');
+    await job('fact_check', 'queued', put, '2099-03-10T11:00:00Z');
+    await job('fact_check', 'queued', null, '2099-03-09T11:00:00Z');
+    await job('fact_check', 'done', put, '2099-03-09T11:00:00Z');
+    await job('quality_judge', 'queued', put, '2099-03-09T11:00:00Z');
+    const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key === 'gpt-gone').map((a) => a.plain);
+    await account('auth', {});
+    expect(await said()).toEqual(["GPT's account has lost its login, so 2 new questions wait for the fact check, the oldest since 10 Mar 06:00. Somebody must log in again on the HQ server"]);
+    await account('ok', { seven_day: { seen_at: '2099-03-10T08:00:00Z' } });
+    expect((await said())[0]).toContain('does not say how much of it is used');
+    await account('ok', { seven_day: { seen_at: '2099-03-10T11:55:00Z' } });
+    expect(await said()).toEqual([]);
+  });
 });

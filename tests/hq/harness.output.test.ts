@@ -4,7 +4,7 @@ import '../setup.js';
 const { alarmsOf, gapsOf, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
-const { namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
+const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
 type Evidence = Parameters<typeof outputOf>[0];
 type Seat = Parameters<typeof seatView>[0];
 
@@ -52,6 +52,44 @@ describe('when nothing comes out although it is wanted', () => {
     expect(whyStopped(line({ atWork: true, waiting: 7 }), none).text).toBe('Its writer is at work: 7 questions on the way, none finished yet');
     expect(whyStopped(line({ atWork: true }), none).text).toBe('Its writer is at work, but nothing is finished yet');
     expect(whyStopped(line({ atWork: true, waiting: 7, says: 'It stopped with an error' }), none).text).toBe('It stopped with an error');
+  });
+});
+
+describe('new questions that wait for GPT', () => {
+  type Waits = Parameters<typeof gptWait>[0];
+  const gpt = (s: Partial<Waits['seats'][number]> = {}) => ({ id: 'moon-1', label: 'Moon', status: 'active', reserved_for_people: false, state: 'ok', read_at: ago(0.2).toISOString(), ...s });
+  const waits = (seats: Waits['seats'], over: Partial<Waits> = {}) => gptWait({ waiting: 14, oldest: ago(7), seats, ...over }, now);
+  const login = gpt({ state: 'auth' });
+  const say = (seats: Waits['seats'], board: Partial<Parameters<typeof alarmsOf>[0]> = {}, over: Partial<Waits> = {}) =>
+    alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, ...board }, [], now, waits(seats, over));
+
+  it('are one alarm in plain words: how many, since when, and what to do', () => {
+    expect(say([login])).toEqual([{ key: 'gpt-gone', name: 'New questions', level: 'red',
+      text: "GPT's account Moon has lost its login, so 14 new questions wait for the fact check, the oldest since 10 Mar 09:00. Somebody must log in again on the HQ server",
+      plain: "GPT's account has lost its login, so 14 new questions wait for the fact check, the oldest since 10 Mar 09:00. Somebody must log in again on the HQ server" }]);
+    const text = (seats: Waits['seats'], over?: Partial<Waits>) => say(seats, {}, over)[0]?.plain;
+    expect(text([gpt({ status: 'disabled' })], { waiting: 1 })).toBe("GPT's account is switched off, so 1 new question waits for the fact check, the oldest since 10 Mar 09:00. Switch it on again");
+    expect(text([gpt({ reserved_for_people: true })])).toContain('is switched off');
+    for (const read_at of [null, ago(3).toISOString()]) expect(text([gpt({ read_at })])).toContain('does not say how much of it is used');
+    expect(text([])).toContain('is missing');
+    expect(text([gpt({ status: 'disabled' }), { ...login, id: 'moon-2' }])).toContain('has lost its login');
+  });
+  it('are none while GPT works, also when its week is used up, and for the first six hours', () => {
+    expect(waits([gpt()])).toBeNull();
+    expect(waits([gpt({ state: 'limit' })])).toBeNull();
+    expect(waits([login, gpt({ id: 'moon-2' })])).toBeNull();
+    expect(waits([login], { oldest: ago(5.9) })).toBeNull();
+    expect(waits([login], { waiting: 0, oldest: null })).toBeNull();
+  });
+  it('take the place of what the account and the agent would say, and of nothing else', () => {
+    const refused = seatView(seat({ state: 'auth', refused_at: ago(9) }), 3, now);
+    const other = seatView(seat({ id: 'sun-1', label: 'Sun', provider: 'claude', state: 'auth', refused_at: ago(9) }), 3, now);
+    const queue = (agent: string) => ({ agent, name: agent, waiting: 3, since: ago(40).toISOString(), why: '', plain: '' });
+    const board = { seats: [refused, other], queues: [queue('fact-checker'), queue('localizer')] };
+    const said = say([login], board);
+    expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#'))).toEqual(['gpt-gone', 'seat:#', 'queue:localizer']);
+    expect(said[1]!.name).toBe('Sun');
+    expect(say([login], { ...board, paused: true }).map((a) => a.name)).toEqual(['Moon', 'Sun', 'HQ']);
   });
 });
 

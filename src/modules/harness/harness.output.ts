@@ -12,7 +12,7 @@ import { dailyTypes } from './harness.daily-types.js';
 import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
-import { seatIsAlarm, seatsDown, seatView, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
+import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 import { noteSince, shortly, sinceWhen } from './harness.since.js';
@@ -247,6 +247,7 @@ const readSeats = (tx: Db) => tx<SeatRow[]>`
 const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
 /** What the worker writes on a job that no account could take (it goes back to the queue). */
 const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
+const CHECKER = 'fact-checker';
 const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | null }>>`
   SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, r.last
     FROM harness.agents a
@@ -254,6 +255,13 @@ const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | nu
                  FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
    WHERE a.status <> 'archived'`;
+
+/** The new questions of Kick Off that no account could take, and the GPT accounts they may wait for. */
+const readQuestionsWait = async (tx: Db): Promise<QuestionsWait> => (await tx<[QuestionsWait]>`
+  SELECT q.n AS waiting, q.oldest, coalesce((
+           SELECT jsonb_agg(jsonb_build_object('id', a.id, 'label', a.label, 'status', a.status, 'reserved_for_people', a.reserved_for_people, 'state', a.state, 'read_at', a.windows -> 'seven_day' ->> 'seen_at') ORDER BY a.id)
+             FROM harness.accounts a JOIN harness.agents f ON f.slug = ${CHECKER} AND (a.id = f.primary_account OR a.id = ANY (f.fallback_accounts)) WHERE a.provider = 'codex'), '[]') AS seats
+    FROM (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.jobs WHERE status = 'queued' AND kind = 'fact_check' AND ${PUT_OFF(tx)}) q`)[0];
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
@@ -286,7 +294,7 @@ const aiName = (provider: string): string => AI[provider] ?? 'AI';
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
 
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
-export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, makers: readonly MakerView[], now: Date): Alarm[] {
+export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, makers: readonly MakerView[], now: Date, gpt: GptWait | null = null): Alarm[] {
   const outputs = b.outputs.flatMap((o): Alarm[] => {
     const alarm = (key: string, level: Alarm['level'], say: (why: string) => string): Alarm => ({ key: `${key}:${o.key}`, name: o.name, level, text: say(o.why), plain: say(o.plain) });
     const stock = o.want !== null && o.have !== null ? ` ${o.have} of ${many(o.want, o.unit)} ready.` : '';
@@ -296,11 +304,15 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
     if (o.state === 'person') return [alarm('person', 'orange', (why) => `${o.name}: ${why} since ${ge(o.since!)}`)];
     return o.state === 'stopped' && !(b.paused && o.byHq) ? [alarm('output', 'red', (why) => `${o.name}: nothing new since ${ge(o.since!)}.${stock} ${why}`)] : [];
   });
-  const seats = b.seats.filter((s) => seatIsAlarm(s, now)).map((s): Alarm => {
+  const gone = b.paused ? null : gpt;
+  // Said once, with what it means: not again as an account and as an agent.
+  const askGpt = (account: string) => `${account} ${gone!.what}, so ${many(gone!.waiting, ['new question waits', 'new questions wait'])} for the fact check, the oldest since ${ge(gone!.since)}. ${gone!.todo}`;
+  const questions: Alarm[] = gone ? [{ key: 'gpt-gone', name: 'New questions', level: 'red', text: askGpt(`GPT's account${gone.names.map((n) => ` ${n}`).join(',')}`), plain: askGpt("GPT's account") }] : [];
+  const seats = b.seats.filter((s) => seatIsAlarm(s, now) && !gone?.seats.includes(s.id)).map((s): Alarm => {
     const rest = `${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'}${s.since ? ` since ${ge(s.since)}` : ''}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`;
     return { key: seatKey(s.id), name: s.name, level: 'red', text: `AI account ${s.name} ${rest}`, plain: `One ${aiName(s.provider)} account ${rest}` };
   });
-  const queues = b.paused ? [] : b.queues.map((q): Alarm => {
+  const queues = b.paused ? [] : b.queues.filter((q) => !(gone && q.agent === CHECKER)).map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
     return { key: `queue:${q.agent}`, name: q.name, level: 'orange', text: say(q.why), plain: say(q.plain) };
   });
@@ -316,7 +328,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
     return since ? [{ key: `maker:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', text: say(m.says || 'It says nothing'), plain: say(ASK_HQ) }] : [];
   });
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...outputs, ...lists, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...questions, ...outputs, ...lists, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
 interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; at: string }
@@ -336,7 +348,7 @@ const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise
 
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
-  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings] = await boundedAll([
+  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait] = await boundedAll([
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
@@ -346,6 +358,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => bounded((tx) => readAgents(tx, now)),
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
+    () => bounded(readQuestionsWait),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
   const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));
@@ -417,7 +430,7 @@ async function look(now: Date): Promise<OutputBoard> {
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
   const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists };
-  return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now) };
+  return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now, gptWait(questionsWait, now)) };
 }
 
 const queueWhy = (why: Why): Pick<QueueView, 'why' | 'plain'> => ({ why: why.text, plain: why.plain });

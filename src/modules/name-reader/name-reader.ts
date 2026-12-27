@@ -431,6 +431,24 @@ function knownByFirstName(names: FootballerNames | null, word: string, entry: Na
 }
 
 /**
+ * The one answer of a question that is called by this word: it is on file as a name of his, or in the spelling list, and
+ * nobody else, in the question or better known outside it, is called so. Two in the question are nobody, whoever is better known.
+ */
+function onlyOneCalled(list: NameList, names: FootballerNames | null, word: string, called: readonly number[]): number | null {
+  if (!names?.firstNamed || !names.player || list.entries.length < 2) return null;
+  const onFile = [...names.holders(word), ...(names.spelled?.(word) ?? [])];
+  const everybody = [...onFile, ...names.firstNamed(word), ...(names.surnamed?.(word) ?? [])];
+  const people = list.entries.map((entry) => identity(names, word, entry));
+  // A listed man may be written without the word ("Zand" for Thorvik Zand) and is called so all the same.
+  const so = people.flatMap((meant, i) => (called.includes(i) || everybody.some((pid) => meant.has(pid)) ? [i] : []));
+  if (so.length !== 1) return null;
+  const meant = people[so[0]];
+  const fame = fameOf(names, meant);
+  const others = everybody.filter((pid) => !meant.has(pid));
+  return onFile.some((pid) => meant.has(pid)) && fame >= NAME_RULES.heardOf && fameOf(names, others) <= fame ? so[0] : null;
+}
+
+/**
  * The first of a listed person's two surnames ("Tomas Varnik" of "Tomas Varnik Orlen"): really a surname, nobody's first
  * name, not all of another footballer's name, and not what everybody calls somebody else.
  */
@@ -789,6 +807,8 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const called = index.first.get(typed);
     const known = called?.filter((i) => knownByFirstName(names, typed, list.entries[i])) ?? [];
     if (known.length === 1) return { kind: 'one', index: known[0], how: 'first_name' };
+    const only = called && known.length === 0 ? onlyOneCalled(list, names, typed, called) : null;
+    if (only !== null) return { kind: 'one', index: only, how: 'first_name' };
     // Another spelling of a one-word name, though it opens a longer one ("Marvinyo Gaspo" of "Marvinho").
     const alone = called?.filter((i) => list.entries[i].names.some((name) => !name.trim().includes(' ') && slipsFrom(key, normalizeAnswer(name))) && !anotherMan(names, text, list.entries[i], people, true)) ?? [];
     if (alone.length > 0 && !pending) return pick(alone, 'typo');

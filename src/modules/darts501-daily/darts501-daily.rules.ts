@@ -57,7 +57,7 @@ export function say(s: RunState, day: Day, text: string, pick: string | null): R
   // A finished run is never saved again (that would rewrite its completion time, the board's last tie-break).
   if (s.done) throw rejected('run_done');
   const trimmed = text.trim().slice(0, MAX_TEXT);
-  const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category) }, usedOf(s), s.r, trimmed, pick);
+  const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, usedOf(s), s.r, trimmed, pick);
   const k = s.k + 1;
   if (read.free) return { ...s, k, last: { v: read.verdict, t: trimmed, e: read.eid, x: null, b: s.r, a: s.r } };
   const dart: StoredDart = { e: read.eid, t: trimmed, v: read.verdict, x: read.value, b: s.r, a: read.after };

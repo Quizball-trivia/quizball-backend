@@ -118,6 +118,12 @@ async function lockPlay(tx: Db, principal: PartnerPrincipal, gameId: PartnerDail
   return row;
 }
 
+/** A cancelled play closes no item: what was typed goes all the same (the block's trigger does it too). */
+const withoutTyped = (state: PlayRow['item_states'][number]): PlayRow['item_states'][number] => {
+  const { refused: _refused, hits: _hits, hidden: _hidden, ...rest } = state as PlayRow['item_states'][number] & { refused?: unknown; hits?: unknown; hidden?: unknown };
+  return rest;
+};
+
 /** A parent play cancelled by a block ends this one too (no event; the play stays used). The block's trigger does
  *  this at once; checking here as well keeps a row that predates the trigger from resuming. */
 async function followParent(tx: Db, row: PlayRow): Promise<void> {
@@ -127,6 +133,7 @@ async function followParent(tx: Db, row: PlayRow): Promise<void> {
   row.state = 'cancelled';
   row.end_cause = 'blocked';
   row.ended_at = await dbNow(tx);
+  row.item_states = row.item_states.map(withoutTyped);
   await save(tx, row);
 }
 
@@ -145,9 +152,17 @@ function endedBy(row: PlayRow, now: Date): Date {
 
 function closeCurrent(rules: AnyDailyRules, row: PlayRow, cause: EndCause, at: Date): void {
   const i = row.current_index;
+  const left = safeGap(() => rules.leftover?.(row.items[i], row.item_states[i]) ?? null);
   row.item_states = row.item_states.map((s, k) => (k === i ? rules.close(row.items[i], s, cause) : s));
+  if (left) leftOf.set(row, [...(leftOf.get(row) ?? []), ...left]);
   row.item_done_at = at;
   row.score = totalScore(rules, row);
+}
+
+/** The refused texts of items that closed, once the play is saved (content gaps). */
+const leftOf = new WeakMap<PlayRow, GapSeen[]>();
+function recordLeft(row: PlayRow | undefined, locale: string | null): void {
+  if (row) contentGaps.recordAll((leftOf.get(row) ?? []).map((gap) => ({ ...gap, mode: 'daily', locale })));
 }
 
 async function save(tx: Db, row: PlayRow): Promise<void> {
@@ -184,9 +199,10 @@ async function settleIfComplete(tx: Db, rules: AnyDailyRules, row: PlayRow): Pro
   return settle(tx, rules, row, 'completed', row.item_done_at ?? row.item_deadline);
 }
 
-async function inPlay<T>(fn: (tx: Db) => Promise<{ result: T; settled: boolean }>): Promise<T> {
-  const { result, settled } = await partnerBegin((t) => fn(asSql(t)));
+async function inPlay<T>(locale: string, fn: (tx: Db) => Promise<{ result: T; settled: boolean; row?: PlayRow }>): Promise<T> {
+  const { result, settled, row } = await partnerBegin((t) => fn(asSql(t)));
   if (settled) afterPartnerSettle();
+  recordLeft(row, locale);
   return result;
 }
 
@@ -203,13 +219,13 @@ export async function getOpenPlay(principal: PartnerPrincipal, gameId: PartnerDa
  *  read is how the browser asks for an automatic timeout. */
 export async function getPlay(principal: PartnerPrincipal, gameId: PartnerDailyGameId, playId: string, locale: string): Promise<DailyPlayView> {
   const rules = rulesFor(gameId);
-  return inPlay(async (tx) => {
+  return inPlay(locale, async (tx) => {
     const row = await lockPlay(tx, principal, gameId, playId);
     const now = await dbNow(tx);
     if (!applyTimeout(rules, row, now)) return { result: toView(row, now, locale), settled: false };
     await save(tx, row);
     const settled = await settleIfComplete(tx, rules, row);
-    return { result: toView(row, now, locale), settled };
+    return { result: toView(row, now, locale), settled, row };
   });
 }
 
@@ -271,7 +287,7 @@ export async function answerItem(
   const rules = rulesFor(gameId);
   const answer = rules.input.parse(input.answer);
   const seen: { gap: GapSeen | null } = { gap: null };
-  const out = await inPlay<DailyAnswerResult>(async (tx) => {
+  const out = await inPlay<DailyAnswerResult>(locale, async (tx) => {
     seen.gap = null;
     const row = await lockPlay(tx, principal, gameId, input.playId);
     const now = await dbNow(tx);
@@ -281,7 +297,7 @@ export async function answerItem(
     if (applyTimeout(rules, row, now)) {
       await save(tx, row);
       const settled = await settleIfComplete(tx, rules, row);
-      return { result: { view: toView(row, now, locale), feedback: null, late: true }, settled };
+      return { result: { view: toView(row, now, locale), feedback: null, late: true }, settled, row };
     }
     const i = row.current_index;
     if (row.item_states[i].resolved) return { result: { view: toView(row, now, locale), feedback: null }, settled: false };
@@ -293,7 +309,7 @@ export async function answerItem(
     row.score = totalScore(rules, row);
     await save(tx, row);
     const settled = await settleIfComplete(tx, rules, row);
-    return { result: { view: toView(row, now, locale), feedback: judged.feedback }, settled };
+    return { result: { view: toView(row, now, locale), feedback: judged.feedback }, settled, row };
   });
   if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale });
   return out;
@@ -307,7 +323,7 @@ export async function answerItem(
  */
 export async function nextItem(principal: PartnerPrincipal, gameId: PartnerDailyGameId, input: { playId: string; index: number }, locale: string): Promise<DailyPlayView> {
   const rules = rulesFor(gameId);
-  return inPlay(async (tx) => {
+  return inPlay(locale, async (tx) => {
     const row = await lockPlay(tx, principal, gameId, input.playId);
     const now = await dbNow(tx);
     if (row.state !== 'playing' || input.index !== row.current_index) return { result: toView(row, now, locale), settled: false };
@@ -315,13 +331,13 @@ export async function nextItem(principal: PartnerPrincipal, gameId: PartnerDaily
     if (!row.item_states[row.current_index].resolved) closeCurrent(rules, row, 'skipped', endedBy(row, now));
     if (row.current_index + 1 >= row.items.length) {
       const settled = await settle(tx, rules, row, 'completed', row.item_done_at ?? now);
-      return { result: toView(row, now, locale), settled };
+      return { result: toView(row, now, locale), settled, row };
     }
     row.current_index += 1;
     row.item_deadline = new Date(now.getTime() + rules.secondsPerItem * 1000);
     row.item_done_at = null;
     await save(tx, row);
-    return { result: toView(row, now, locale), settled: false };
+    return { result: toView(row, now, locale), settled: false, row };
   });
 }
 
@@ -329,14 +345,14 @@ export async function nextItem(principal: PartnerPrincipal, gameId: PartnerDaily
  *  ended (an item that ran out ended at its deadline). */
 export async function quitPlay(principal: PartnerPrincipal, gameId: PartnerDailyGameId, playId: string, locale: string): Promise<DailyPlayView> {
   const rules = rulesFor(gameId);
-  return inPlay(async (tx) => {
+  return inPlay(locale, async (tx) => {
     const row = await lockPlay(tx, principal, gameId, playId);
     const now = await dbNow(tx);
     if (row.state !== 'playing') return { result: toView(row, now, locale), settled: false };
     applyTimeout(rules, row, now);
     const ended = row.item_states[row.current_index].resolved ? (row.item_done_at ?? now) : now;
     const settled = await settle(tx, rules, row, 'quit', ended);
-    return { result: toView(row, now, locale), settled };
+    return { result: toView(row, now, locale), settled, row };
   });
 }
 
@@ -353,6 +369,7 @@ export async function sweepAbandonedDailyPlays(limit = 50): Promise<number> {
     LIMIT ${limit}`;
   let settled = 0;
   for (const { play_id, player_id } of due) {
+    let gone: PlayRow | undefined;
     try {
       const done = await partnerBegin(async (t) => {
         const tx = asSql(t);
@@ -370,9 +387,11 @@ export async function sweepAbandonedDailyPlays(limit = 50): Promise<number> {
         if (now.getTime() - end.getTime() < ABANDON_AFTER_MS) return false;
         const rules = rulesFor(row.game_id);
         applyTimeout(rules, row, now);
+        gone = row;
         return settle(tx, rules, row, 'abandoned', row.item_done_at ?? row.item_deadline);
       });
       if (done) settled += 1;
+      recordLeft(gone, null);
     } catch (error) {
       logger.error({ err: error, playId: play_id }, 'Partner dailies sweeper could not settle a play');
     }

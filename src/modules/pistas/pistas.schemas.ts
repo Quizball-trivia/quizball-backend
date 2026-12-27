@@ -19,6 +19,8 @@ export type MoveRequest = z.infer<typeof moveSchema>;
 
 export const guessSchema = moveSchema.extend({
   guess: z.string().max(GUESS_MAX_LENGTH).regex(/[\p{L}\p{N}]/u, 'A guess needs a letter or a digit'),
+  /** The interface language, only for the record of refused texts: anything odd in it never costs the answer. */
+  locale: z.string().max(10).optional().catch(undefined),
 });
 export type GuessRequest = z.infer<typeof guessSchema>;
 

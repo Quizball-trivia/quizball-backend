@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import { validate } from '../middleware/validate.js';
+import { guestHttpBudget } from '../middleware/guest-http-budget.js';
+import { ipBucket } from './guest.routes.js';
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
 import {
+  inviteRoomParamSchema,
   lobbiesController,
   listPublicLobbiesQuerySchema,
 } from '../../modules/lobbies/index.js';
@@ -20,6 +23,17 @@ router.get(
   optionalAuthMiddleware,
   validate({ query: listPublicLobbiesQuerySchema }),
   lobbiesController.listPublic
+);
+
+/**
+ * GET /api/v1/lobbies/invite/:code
+ * What the invite page tells someone who has only the link: who invites them and to which game. Never ids or members.
+ */
+router.get(
+  '/invite/:code',
+  guestHttpBudget('invite-room', 600, ipBucket),
+  validate({ params: inviteRoomParamSchema }),
+  lobbiesController.inviteRoom
 );
 
 router.use(authMiddleware);

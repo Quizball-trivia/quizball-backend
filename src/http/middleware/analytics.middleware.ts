@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { trackEvent } from '../../core/analytics.js';
+import { loggedPath } from '../logged-path.js';
 
 function isApiRequestTrackingEnabled(): boolean {
   const value = process.env.POSTHOG_TRACK_API_REQUESTS ?? process.env.POSTHOG_TRACK_DEV;
@@ -34,7 +35,7 @@ export function analyticsMiddleware(
 
     trackEvent('api_request', userId, {
       method: req.method,
-      path: req.path,
+      path: loggedPath(req.path),
       status_code: res.statusCode,
       duration_ms: duration,
       user_agent: req.get('user-agent'),

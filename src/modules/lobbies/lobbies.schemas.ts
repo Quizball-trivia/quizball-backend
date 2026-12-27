@@ -42,6 +42,19 @@ export const listPublicLobbiesResponseSchema = z.object({
   items: z.array(publicLobbyResponseSchema),
 });
 
+export const inviteRoomParamSchema = z.object({
+  code: z.string().min(3).max(12).regex(/^[A-Za-z0-9]+$/, 'Invite code must be alphanumeric'),
+});
+
+export const inviteRoomResponseSchema = z.object({
+  roomState: z.enum(['open', 'in_progress', 'ended', 'unknown']),
+  gameMode: z.string().nullable(),
+  duelGame: z.string().nullable(),
+  roomGame: z.string().nullable(),
+  hostNickname: z.string().nullable(),
+});
+
+export type InviteRoomParam = z.infer<typeof inviteRoomParamSchema>;
 export type ListPublicLobbiesQuery = z.infer<typeof listPublicLobbiesQuerySchema>;
 export type PublicLobbyResponse = z.infer<typeof publicLobbyResponseSchema>;
 export type ListPublicLobbiesResponse = z.infer<typeof listPublicLobbiesResponseSchema>;

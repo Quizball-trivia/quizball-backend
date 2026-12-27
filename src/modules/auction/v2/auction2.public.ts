@@ -386,7 +386,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     },
     seats: state.seats.map((seat) => ({
       ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
-      ...auctionFriendAction(state, seat),
+      ...auctionFriendAction(state, seat, true),
     })),
     currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),

@@ -35,13 +35,17 @@ try {
     await tx`SELECT pg_advisory_xact_lock(hashtext('football_treble:roster'))`;
     const live = await tx<Array<{ item_id: string; payload: typeof roster }>>`
       SELECT item_id, payload FROM room_pool WHERE game = 'football_treble' AND enabled AND tags @> ${[ROSTER_TAG]}::text[] ORDER BY updated_at DESC FOR UPDATE`;
-    const before = new Map((live[0]?.payload.players ?? []).map((p) => [p.id, `${p.name} (${p.club}, ${p.points})`]));
+    const before = new Map((live[0]?.payload.players ?? []).map((p) => [p.id, `${p.name} (${p.club}, ${p.league}, ${p.points})`]));
     for (const p of players) {
-      const now = `${p.name} (${p.club}, ${p.points})`;
+      const now = `${p.name} (${p.club}, ${p.league}, ${p.points})`;
       if (before.get(p.id) !== now) console.log(`${p.id}: ${before.get(p.id) ?? 'new'} -> ${now}`);
       before.delete(p.id);
     }
     for (const [id, was] of before) console.log(`${id}: ${was} -> gone`);
+    const names = (list: typeof leagues) => new Map(list.map((l) => [l.id, JSON.stringify([l.short, ROOM_LOCALES.map((lang) => l.name[lang])])]));
+    const [was, is] = [names(live[0]?.payload.leagues ?? []), names(leagues)];
+    const changed = [...new Set([...was.keys(), ...is.keys()])].filter((id) => was.get(id) !== is.get(id));
+    if (changed.length > 0) console.log(`leagues new, gone or renamed: ${changed.join(', ')}`);
     console.log(`${players.length} footballers, ${leagues.length} leagues; on now: ${live.map((r) => r.item_id).join(', ') || 'none'}`);
     if (!args.apply) { console.log('Checked only. Add --apply to load it.'); return; }
     await tx`UPDATE room_pool SET enabled = false, updated_at = now() WHERE game = 'football_treble' AND enabled AND tags @> ${[ROSTER_TAG]}::text[]`;

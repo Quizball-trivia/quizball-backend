@@ -196,6 +196,9 @@ const keepOld = async (tx: Db, plan: Plan, d: PlannedDay, kept = '{}') => {
 export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hooks = {}): Promise<Outcome[]> {
   const wrong = plan.days.find((d) => d.after.day !== d.day);
   if (wrong) throw new Error(`The plan writes ${wrong.day} over ${wrong.after.day}: plan it again`);
+  // Dates are compared as words, and the database also reads other ways to write one.
+  const odd = plan.days.find((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d.day));
+  if (odd) throw new Error(`The plan has a date that is not written as YYYY-MM-DD: ${odd.day}`);
   if (plan.game === 'tenable') return loadOrder(plan, now);
   const { maker, table, label } = formOf(plan.game);
   const out: Outcome[] = [];

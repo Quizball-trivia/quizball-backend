@@ -559,6 +559,9 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await loadDays(plan, 1, NOW)).toEqual([{ day: '2027-03-04', done: false, why: 'not read by the judge yet' }]);
       expect(await everything()).toBe(start);
       plan.days[0]!.state = 'good';
+      const d = plan.days[0]!;
+      await expect(loadDays({ ...plan, days: [{ ...d, day: '20270304', after: { ...d.after, day: '20270304' } }] }, 1, NOW)).rejects.toThrow('not written as YYYY-MM-DD');
+      expect(await everything()).toBe(start);
       expect(await loadDays(plan, 1, NOW)).toEqual([{ day: '2027-03-04', done: true, why: 'made again' }]);
       expect([...await versions()].filter(([day, v]) => before.get(day) !== v).map(([day]) => day)).toEqual(['2027-03-04']);
       expect(await db.sql`SELECT 1 FROM dato_falso_ledger WHERE side = 'daily' AND day = '2027-03-04'`).toHaveLength(10);

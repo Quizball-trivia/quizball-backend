@@ -485,9 +485,9 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect(view.games.find((g) => g.key === 'daily-challenges')).toMatchObject({ n: 3, live: 1 });
     expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'person', n: 1 }]));
     const byId = new Map(view.items.map((i) => [i.item.id, i]));
-    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
+    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
     expect(byId.get(no)).toMatchObject({ state: 'out', shelf: 'stopped' });
-    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'out', 'done', 'next', 'next']);
+    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'done', 'out', 'next', 'next']);
     expect(byId.get(person)!.steps[4]).toMatchObject({ state: 'out', says: 'Taken out: Bo' });
     const { outputs } = await agentWork.latest('fact-checker');
     expect(outputs.map((o) => [o.item.id, o.verdict]).sort()).toEqual([[good, 'Passed'], [no, 'Thrown out'], [person, 'Passed']].sort());

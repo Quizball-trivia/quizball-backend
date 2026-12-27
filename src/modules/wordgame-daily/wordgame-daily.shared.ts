@@ -10,7 +10,7 @@ import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex } from '.
 import { judgingUniverse, type ChainAlphabet } from '../footballers/footballers.overlay.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex, russianView } from '../footballers/footballers.russian.js';
 import { footballersRepo } from '../footballers/footballers.repo.js';
-import { footballersService } from '../footballers/footballers.service.js';
+import { FootballersError, footballersService } from '../footballers/footballers.service.js';
 import { MATCHER_VERSION, type ScopableIndex, type Universe } from '../footballers/footballers.universe.js';
 
 /** What the two word-game dailies share: request shapes, who is playing, and the footballers a day is played on. */
@@ -59,22 +59,34 @@ export const CONTENT_REFRESH_MS = 30_000;
 
 /**
  * The served days, without their footballers: a release is the largest thing a server holds, so it is loaded when a day of it is played
- * (frozenUniverse) and never to list the days; only what today and tomorrow are played on is loaded at once. A day whose
- * release is not here, or was built for another matcher, is left out rather than judged against the wrong names.
+ * (frozenUniverse) and never to list the days. Only what today, tomorrow and the game's rooms are played on is loaded ahead, and
+ * kept: a room gives its players seconds to be ready, and an answer has a clock. A day whose release is not here, or was
+ * built for another matcher, is left out rather than judged against the wrong names.
  */
 export function withReleases<Day extends { day: string; release: string }>(
-  days: () => Promise<ReadonlyMap<string, Day>>, now: () => Date = () => new Date(),
-): { days(): Promise<ReadonlyMap<string, Day>>; /** Resolves when today's footballers are here. */ warm(): Promise<ReadonlyMap<string, Day>> } {
+  game: 'name_chain' | 'shared_player', days: () => Promise<ReadonlyMap<string, Day>>, now: () => Date = () => new Date(),
+): { days(): Promise<ReadonlyMap<string, Day>>; /** Resolves when what is played now was loaded, or could not be: then it is not `complete`. */ warm(): Promise<{ days: ReadonlyMap<string, Day>; complete: boolean }> } {
   let known: { from: ReadonlyMap<string, Day>; index: ReadonlyMap<string, Day> } | null = null;
-  const loadNear = async (index: ReadonlyMap<string, Day>) => {
+  const loadNear = async (stored: ReadonlyMap<string, Day>): Promise<boolean> => {
     const today = releaseDay(now());
-    const near = new Set([today, addDays(today, 1)].flatMap((id) => index.get(id)?.release ?? []));
+    const rooms = await footballersRepo.roomReleases(game).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which footballers the rooms are played on could not be read'); return null; });
+    const near = new Set([...[today, addDays(today, 1)].flatMap((id) => stored.get(id)?.release ?? []), ...(rooms ?? [])]);
+    if (rooms) footballersService.pin(near, game);
+    let complete = rooms !== null;
     // One after another: each can be a whole release.
     for (const release of near) {
-      await footballersService.universe(release).catch((error: unknown) => logger.warn({ err: error, release }, 'The footballers of a day could not be loaded ahead'));
+      try {
+        await footballersService.universe(release);
+      } catch (error) {
+        // Waiting does not bring back a release that is not in the database: that is for a person, not for a deploy.
+        const gone = error instanceof FootballersError && (error.code === 'wordgame_release_missing' || error.code === 'wordgame_release_matcher');
+        complete &&= gone;
+        logger[gone ? 'error' : 'warn']({ err: error, release, game }, 'The footballers played on now could not be loaded ahead');
+      }
     }
+    return complete;
   };
-  const served = async () => {
+  const served = async (ahead = true) => {
     const index = await days();
     if (known?.from === index) return known.index;
     const here = await footballersRepo.playable([...new Set([...index.values()].map((day) => day.release))], MATCHER_VERSION);
@@ -82,16 +94,16 @@ export function withReleases<Day extends { day: string; release: string }>(
     // Only a complete list is kept: a release that was not here is looked for again on the next read.
     if (out.size === index.size) {
       known = { from: index, index: out };
-      void loadNear(out);
+      if (ahead) void loadNear(index);
     }
     return out;
   };
   return {
-    days: served,
+    days: () => served(),
     async warm() {
-      const index = await served();
-      await loadNear(index);
-      return index;
+      const index = await served(false);
+      // Asked with every stored day: one that is left out for its release is not "loaded".
+      return { days: index, complete: await loadNear(await days()) };
     },
   };
 }

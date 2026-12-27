@@ -17,12 +17,15 @@ export const footballersRepo = {
     return new Set(rows.map((r) => r.id));
   },
 
-  /**
-   * The release in use: the newest one built for this matcher version, if any. Newest by date, never by id: taking a
-   * release back only dates it before the one it replaced.
-   */
-  async newestRelease(matcherVersion: number, db: typeof sql = sql): Promise<string | null> {
-    const [row] = await db<Array<{ id: string }>>`
+  /** The releases the enabled rooms of a word game are dealt from. */
+  async roomReleases(game: 'name_chain' | 'shared_player'): Promise<string[]> {
+    const rows = await sql<Array<{ id: string }>>`SELECT DISTINCT payload->>'release' AS id FROM room_pool WHERE game = ${game} AND enabled AND payload->>'release' IS NOT NULL`;
+    return rows.map((r) => r.id);
+  },
+
+  /** The newest release built for this matcher version, if any. */
+  async newestRelease(matcherVersion: number): Promise<string | null> {
+    const [row] = await sql<Array<{ id: string }>>`
       SELECT id FROM wordgame_releases WHERE matcher_version = ${matcherVersion} ORDER BY created_at DESC, id DESC LIMIT 1
     `;
     return row?.id ?? null;

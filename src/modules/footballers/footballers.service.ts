@@ -1,3 +1,4 @@
+import { createDeadlineGuard, type OffTheClock } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
 import { footballersRepo } from './footballers.repo.js';
 import { recordsOfOneMan, sharedNames } from './footballers.same-man.js';
@@ -9,12 +10,16 @@ export class FootballersError extends Error {
   }
 }
 
-/** A deploy window can need the old release and the new one at once; nothing needs a third. */
+/** A deploy window can need the old release and the new one at once. What is played on now (`pin`) stays, with room for one more beside it. */
 const MAX_HELD = 2;
+const pinnedBy = new Map<string, ReadonlySet<string>>();
 const held = new Map<string, Promise<Universe>>();
 /** Loads under way: whoever asks for a release meanwhile shares its load, also when it was let go before it was there. */
 const loading = new Map<string, Promise<Universe>>();
-/** Every release somebody in this process still reads, let go here or not: it is never loaded a second time beside itself. */
+/**
+ * Every release somebody in this process still reads, let go here or not: it is not loaded a second time beside itself.
+ * Only `loadAgain` makes a second copy: a match under way is judged to its end with the one it began with.
+ */
 const inUse = new Map<string, WeakRef<Universe>>();
 
 const inMemory = (releaseId: string): Universe | undefined => inUse.get(releaseId)?.deref();
@@ -23,9 +28,17 @@ const inMemory = (releaseId: string): Universe | undefined => inUse.get(releaseI
 function keep(releaseId: string, universe: Promise<Universe>): void {
   held.delete(releaseId);
   held.set(releaseId, universe);
+  evict();
+  for (const [id, ref] of inUse) if (!ref.deref()) inUse.delete(id);
+}
+
+/** Least recently used first, pinned ones skipped. */
+function evict(): void {
+  const pinned = new Set([...pinnedBy.values()].flatMap((ids) => [...ids]));
+  const most = Math.max(MAX_HELD, pinned.size + 1);
   for (const id of held.keys()) {
-    if (held.size <= MAX_HELD) break;
-    held.delete(id);
+    if (held.size <= most) return;
+    if (!pinned.has(id)) held.delete(id);
   }
 }
 
@@ -50,10 +63,16 @@ async function playersOf(releaseId: string) {
   }
 }
 
-async function load(releaseId: string): Promise<Universe> {
+/** Longer than any healthy read of a release. Building its index is not counted: that takes a slow machine a minute. */
+export const LOAD_DEADLINE_MS = 90_000;
+// While a load that was given up still runs, the release is refused at once instead of read a second time.
+const loads = createDeadlineGuard(() => new FootballersError('wordgame_release_timeout'));
+
+async function load(releaseId: string, offTheClock: OffTheClock): Promise<Universe> {
   const started = Date.now();
   const players = await playersOf(releaseId);
-  const universe = await loadPlayerIndex(releaseId, sharedNames(players, await recordsOfOneMan(`release ${releaseId}`, () => loadAgain(releaseId))), 'latin');
+  const men = sharedNames(players, await recordsOfOneMan(`release ${releaseId}`, () => loadAgain(releaseId)));
+  const universe = await offTheClock(() => loadPlayerIndex(releaseId, men, 'latin'));
   inUse.set(releaseId, new WeakRef(universe));
   logger.info({ releaseId, players: universe.size, ms: Date.now() - started }, 'Word game release loaded');
   return universe;
@@ -62,7 +81,8 @@ async function load(releaseId: string): Promise<Universe> {
 function loadOnce(releaseId: string): Promise<Universe> {
   const running = loading.get(releaseId);
   if (running) return running;
-  const universe = load(releaseId).finally(() => { loading.delete(releaseId); });
+  const universe = loads.run(releaseId, LOAD_DEADLINE_MS, (offTheClock) => load(releaseId, offTheClock), (late) => keep(releaseId, Promise.resolve(late)))
+    .finally(() => { loading.delete(releaseId); });
   loading.set(releaseId, universe);
   return universe;
 }
@@ -83,7 +103,8 @@ async function loadAgain(releaseId: string): Promise<void> {
 export const footballersService = {
   /**
    * The footballers of exactly this release, loaded once per process. Never "the newest": a match or a day is judged
-   * against the release it names, on every replica. A failed load is not remembered.
+   * against the release it names, on every replica. A failed load is not remembered. A release that grew in place since
+   * it was loaded counts from the next restart: a server judges a whole match, and all matches, with one and the same list.
    */
   universe(releaseId: string): Promise<Universe> {
     const there = inMemory(releaseId);
@@ -102,8 +123,15 @@ export const footballersService = {
     return there;
   },
 
+  /** The releases `source` is played on now: never let go. */
+  pin(releaseIds: Iterable<string>, source: string): void {
+    pinnedBy.set(source, new Set(releaseIds));
+    evict();
+  },
+
   /** Tests only. */
   forget(): void {
+    pinnedBy.clear();
     held.clear();
     inUse.clear();
   },

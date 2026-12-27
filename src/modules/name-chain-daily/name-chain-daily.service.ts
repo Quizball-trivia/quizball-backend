@@ -3,6 +3,7 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { nameChainGap } from '../footballers/footballers.gaps.js';
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
@@ -110,6 +111,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       newState: rules.newState,
       project: rules.project,
       rebase: rules.rebase,
+      delayed: rules.delayed,
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.longest(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.universe ?? null, now, extra),
       settledAt: rules.settledAt,
@@ -255,7 +257,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
   };
 }
 
-const playable = withReleases(() => nameChainDailyContent.get());
+const playable = withReleases('name_chain', () => nameChainDailyContent.get());
 
 export const nameChainDailyService = createNameChainDailyService({
   repo: nameChainDailyRepo,
@@ -284,11 +286,16 @@ export function startNameChainDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
-  return playable.warm().then(
-    (index) => {
-      if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
-      else logger.info({ days: index.size }, 'Name chain days loaded');
-    },
-    (error: unknown) => logger.warn({ err: error }, 'Name chain days could not be loaded at boot'),
-  );
+  // Not ready before today's footballers are here: a player's first answer would have to wait for them.
+  return untilLoaded(async () => {
+    try {
+      const { days, complete } = await playable.warm();
+      if (days.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
+      else logger.info({ days: days.size, complete }, 'Name chain days loaded');
+      return complete;
+    } catch (error) {
+      logger.warn({ err: error }, 'Name chain days could not be loaded at boot');
+      return false;
+    }
+  });
 }

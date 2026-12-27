@@ -141,6 +141,9 @@ export function pass(s: RunState): RunState {
 /** A correction moves an unfinished run onto new content from scratch (the kit also unranks it). */
 export const rebase = (s: RunState): RunState => ({ ...newState(), ...(s.ov ? { ov: s.ov } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.oa ? { oa: s.oa } : {}), ...(s.al ? { al: s.al } : {}) });
 
+/** The clock of a turn the server itself held up. */
+export const delayed = (s: RunState, ms: number): RunState => (s.open && s.dl !== null ? { ...s, dl: s.dl + ms } : s);
+
 /** When `project` ended the chain by time: the instant its clock (with the grace) ran out. */
 export const settledAt = (stored: RunState, projected: RunState): number | null =>
   (stored.open && !projected.open && stored.dl !== null ? stored.dl + ANSWER_GRACE_MS : null);

@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { sharedPlayerGap } from '../footballers/footballers.gaps.js';
@@ -88,6 +89,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
       newState: rules.newState,
       project: rules.project,
       rebase: rules.rebase,
+      delayed: rules.delayed,
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.speed(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.pairs ?? null, day?.universe ?? null, now, extra),
       settledAt: rules.settledAt,
@@ -185,7 +187,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
   };
 }
 
-const playable = withReleases(() => sharedPlayerDailyContent.get());
+const playable = withReleases('shared_player', () => sharedPlayerDailyContent.get());
 
 export const sharedPlayerDailyService = createSharedPlayerDailyService({
   repo: sharedPlayerDailyRepo,
@@ -214,11 +216,16 @@ export function startSharedPlayerDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
   startSharedPlayerDailySweep();
-  return playable.warm().then(
-    (index) => {
-      if (index.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
-      else logger.info({ days: index.size }, 'Played for both days loaded');
-    },
-    (error: unknown) => logger.warn({ err: error }, 'Played for both days could not be loaded at boot'),
-  );
+  // Not ready before today's footballers are here: a player's first answer would have to wait for them.
+  return untilLoaded(async () => {
+    try {
+      const { days, complete } = await playable.warm();
+      if (days.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
+      else logger.info({ days: days.size, complete }, 'Played for both days loaded');
+      return complete;
+    } catch (error) {
+      logger.warn({ err: error }, 'Played for both days could not be loaded at boot');
+      return false;
+    }
+  });
 }

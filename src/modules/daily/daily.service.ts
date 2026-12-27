@@ -65,19 +65,26 @@ export class LoadFirst extends Error {
   }
 }
 
-/** Runs `call`; after a LoadFirst it loads, then runs it once more. Evicted again meanwhile: the client re-syncs. */
+/** What a call loaded for itself, until it has run: nothing may let go of it in between. */
+const loadedFor = new Set<{ loaded: unknown }>();
+
+/** Runs `call`; after a LoadFirst it loads, then runs it once more. Gone again all the same: the client re-syncs. */
 async function loadingFirst<T>(call: () => Promise<T>): Promise<T> {
+  const mine = { loaded: null as unknown };
   try {
     return await call();
   } catch (error) {
     if (!(error instanceof LoadFirst)) throw error;
-    await error.load();
+    mine.loaded = await error.load();
   }
+  loadedFor.add(mine);
   try {
     return await call();
   } catch (error) {
     if (error instanceof LoadFirst) throw staleState();
     throw error;
+  } finally {
+    loadedFor.delete(mine);
   }
 }
 
@@ -95,6 +102,8 @@ export interface DailyRules<State, Day, Public> {
    * same object when nothing changed (games without a clock return `s`).
    */
   project(s: State, now: number): State;
+  /** The run after the server itself kept the player waiting for `ms` (it had to load the day first): its clock goes on from there. */
+  delayed?(s: State, ms: number): State;
   /** The state an unfinished run keeps when a correction moves it onto new content. */
   rebase(s: State): State;
   /** Score and board stat once the run is finished, else null. */
@@ -332,6 +341,8 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     // Read before waiting on the row lock; the UPDATE itself re-checks the ranked cutoff at statement time.
     const now = acceptedAt ?? deps.now();
     const today = calendar.rankedDay(now);
+    /** When the move was first taken in. Judged again after a load, it is still as early as it came. */
+    let arrived: number | null = null;
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
       const move = await lockMove(tx, runId, content);
       if (!move) throw new NotFoundError('Run not found');
@@ -346,7 +357,9 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
       if (day.contentVersion !== row.content_version) throw otherContent();
       // A game clock is read after the row lock: a move judged is a move timed.
       const at = move.at ?? await nowMs(tx);
-      const out = step(rules.project(row.state, at), rules.dayFor ? await rules.dayFor(day, row.state) : day, at, row.state);
+      arrived ??= at;
+      const judged = step(rules.project(row.state, arrived), rules.dayFor ? await rules.dayFor(day, row.state) : day, arrived, row.state);
+      const out = at > arrived && rules.delayed ? { ...judged, state: rules.delayed(judged.state, at - arrived) } : judged;
       const saved = await deps.repo.saveState(tx, row.id, {
         state: out.state, stateVersion: row.state_version + 1, contentVersion: row.content_version, completion: rules.completion(out.state),
       }, out.settledAt != null ? new Date(out.settledAt) : undefined);

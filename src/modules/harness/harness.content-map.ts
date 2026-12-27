@@ -292,11 +292,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
   },
   tenable: {
     column: 'list',
-    entities: (p) => arr(p.slots).map((s) => str(obj(s).eid)),
+    entities: (p) => arr(p.slots).map(obj).flatMap((s) => [str(s.eid), ...arr(s.also).map(str)]),
     read: (p, name) => ({
       languages: langs(p.title),
       sections: [
-        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}`)) },
+        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}${arr(s.also).length ? `, also right: ${arr(s.also).map((e) => name(str(e))).join(', ')}` : ''}`)) },
         ...(en(p.note) ? [{ title: 'The rule of the list', lines: clean([en(p.note)]) }] : []),
       ],
     }),
@@ -418,7 +418,10 @@ export async function entityNames({ kind, release }: { kind: string; release: st
   // Footballers from the footballer release; clubs, nations and managers from the entities of their kind.
   const found = kind === 'player'
     ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
-    : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
+    // As the game shows them: an English row corrects a release's own name (tenable.names.ts).
+    : await sql<Array<{ id: string; name: string }>>`
+        SELECT e.eid AS id, coalesce(d.name, e.name) AS name FROM tenable_entities e LEFT JOIN tenable_display_names d ON d.locale = 'en' AND d.kind = e.kind AND d.eid = e.eid
+         WHERE e.release_id = ${release} AND e.kind = ${kind} AND e.eid = ANY(${wanted})`;
   return new Map(found.map((f) => [f.id, f.name]));
 }
 

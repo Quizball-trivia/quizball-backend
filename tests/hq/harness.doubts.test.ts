@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { decideDoubt, placeOf, sameDoubt, sameFault, sameValue, smallNumber } = await import('../../src/modules/harness/harness.doubts.js');
-const { agreed, dayTrouble, whyPerson } = await import('../../src/modules/harness/harness.doubts.fix.js');
-const { bankWhole, dayOfItem, dayWhole, hasBegun, showWhole, skyWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
-const { wordOf } = await import('../../src/modules/harness/harness.doubts.words.js');
-const { GAME_SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { agreed, dayTrouble } = await import('../../src/modules/harness/harness.doubts.fix.js');
+const { bankWhole, dayWhole, showWhole, skyWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
+const { dayOfItem, hasBegun, whyPerson, wordOf } = await import('../../src/modules/harness/harness.doubts.words.js');
+const { dayView } = await import('../../src/modules/harness/harness.content-map.js');
+const { GAME_SHELVES, questionLines } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 
 type Verdict = 'fine' | 'wrong' | 'unsure';
@@ -113,10 +114,20 @@ describe('the whole item', () => {
     expect(text).toContain('Vexor 299');
     expect(text).toContain('The list is closed');
   });
+  it('cuts no long line either, of a question or of a day, while a page still does', () => {
+    const long = `${'Vexor '.repeat(100)}end`;
+    const bank = wholeText(bankWhole({ type: 'mcq_single', prompt: { en: long }, payload: { options: [{ text: { en: long }, is_correct: true }] } }));
+    expect(bank.split('end')).toHaveLength(3);
+    expect(questionLines('mcq_single', { options: [{ text: { en: long } }] })[0]!.text).toHaveLength(400);
+    const clues = [{ answer: { display: { en: 'Pell' } }, clues: [{ text: { en: long } }] }];
+    expect(dayWhole('pistas', clues, null, 0, new Map())?.lines).toEqual([long]);
+    expect(dayView({ key: 'pistas', name: 'Who Am I?' }, '2030-03-11', { number: 1, payload: clues, stored_at: new Date(0) }).sections[0]!.lines[0]).toHaveLength(400);
+  });
   it('says of a list whether it is complete', () => {
     const q = { question: { en: 'Name a crater' }, rule: 'Any crater', answers: [{ name: { en: 'Pell' } }] };
     expect(skyWhole(q).rules[0]).toMatch(/closed/);
-    expect(skyWhole({ ...q, open: true }).rules[0]).toMatch(/not complete/);
+    // True with the live answer check on and off.
+    expect(skyWhole({ ...q, open: true }).rules[0]).toMatch(/not complete.*switched on, it decides.*switched off.*refused unless/);
   });
   it('gives a pair of a day with all its names, and nothing for one that is gone', () => {
     const names = new Map([['a', 'Pell'], ['b', 'Dru']]);
@@ -140,7 +151,17 @@ describe('the whole item', () => {
 
 it('shows HQ only links that open a page', () => {
   const link = (url: string) => ({ url, says: '' });
-  const w = wordOf({ id: 'x', state: 'person', round: 1, doubt: 'd', note: '', decided_by: null, updated_at: '2030-01-01T00:00:00Z', canOut: true, opinions: [{ ...claude('fine'), round: 1, at: '', why: '', right: '', was: '', now: '', links: [link('https://moon.example/a'), link('javascript:alert(1)')].map((l) => ({ ...l, opened: true, proves: true })) }] });
+  const w = wordOf({ id: 'x', state: 'person', round: 1, doubt: 'd', note: '', decided_by: null, updated_at: '2030-01-01T00:00:00Z', game: 'daily-challenges', shelf: 'types', item_id: 'x', type: 'countdown_list', opinions: [{ ...claude('fine'), round: 1, at: '', why: '', right: '', was: '', now: '', links: [link('https://moon.example/a'), link('javascript:alert(1)')].map((l) => ({ ...l, opened: true, proves: true })) }] });
   expect(w.opinions[0]!.links).toEqual([link('https://moon.example/a')]);
   expect([w.canOut, w.canUndo]).toEqual([true, false]);
+});
+
+it('offers a person only what a program can do, and no undo of a day that is near', () => {
+  const now = new Date('2030-03-10T08:00:00Z');
+  const word = (over: object) => wordOf({ id: 'x', state: 'person', round: 1, doubt: 'd', note: '', decided_by: null, updated_at: now, opinions: [], game: 'tenable', shelf: 'days', item_id: '2030-03-12:0', type: null, ...over }, now);
+  expect(word({}).canOut).toBe(true);
+  expect(word({ game: 'orshabatoba', shelf: 'show' }).canOut).toBe(false);
+  expect(word({ game: 'daily-challenges', shelf: 'types', item_id: 'x', type: 'missing_xi' }).canOut).toBe(false);
+  // The same days as for every other change.
+  for (const day of ['2030-03-09', '2030-03-10', '2030-03-11', '2030-03-12', '2030-03-20']) expect(word({ state: 'fixed', item_id: `${day}:0` }).canUndo).toBe(dayTrouble(day, now) === null);
 });

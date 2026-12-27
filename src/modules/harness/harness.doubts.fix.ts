@@ -5,9 +5,9 @@ import type { DailyChallengeType } from '../daily-challenges/daily-challenges.sc
 import { answerKey } from '../sky-shot/sky-shot.match.js';
 import { answerAdds, type Change } from './harness.answer-adds.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type RemadeGame } from './harness.days.remake.js';
-import { dayOfItem, hasBegun, namesOf, readWhole, wholeText } from './harness.doubts.items.js';
+import { namesOf, readWhole, wholeText } from './harness.doubts.items.js';
 import { changing, opening, putBackRows, untouched, type Kept, type RowKey } from './harness.doubts.record.js';
-import type { Opinion } from './harness.doubts.words.js';
+import { BANK, dayOfItem, hasBegun, whyPerson, type Opinion } from './harness.doubts.words.js';
 import { copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
 
 // What happens to an item two AIs call wrong (harness.doubts.ts), list by list: only the ways the games already had. A
@@ -39,28 +39,9 @@ const MAKE_TRIES = 3;
 const MAKE_HOURS = 48;
 /** So long a puzzle that is on somebody's day today is waited for. */
 const PUZZLE_DAYS = 7;
-const BANK: readonly string[] = ['bank', 'types', 'partner'];
-/** Kinds of question whose puzzles of the day are kept where a program cannot look them up, and of which not every published one is asked. */
-const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
-const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable'];
 /** How many days before its own a board has to be right: after that a person looks at it. */
 export const MAKER_DAYS = 3;
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
-/** Pure: why no program repairs a list, for a person to read; null when one does. */
-export function whyPerson(game: string, shelf: string, type: string | null = null): string | null {
-  if (type && BY_HAND.includes(type)) return 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.';
-  if (shelf === 'show') return 'The Monday show is approved by a person, so a person has to change it.';
-  if (shelf === 'sky') return 'Sky Shot has a page of its own where a question is corrected or taken out, in the library and in its day. Do it there.';
-  if (shelf === 'goals') return 'There are few goals, so no program takes one out. Correct it under Goals.';
-  if (shelf === 'days' && !REMADE.includes(game)) {
-    return ({
-      darts501: 'The Darts maker did not correct it in time. The board has to be corrected by hand.',
-      'dato-falso': 'No program makes one day of this game again yet. The day has to be corrected by hand.',
-    } as Record<string, string>)[game] ?? 'No program makes a day of this game again yet. The day has to be corrected by hand.';
-  }
-  return [...BANK, 'room', 'duel', 'days'].includes(shelf) ? null : 'No program changes this list. It has to be corrected by hand.';
-}
 
 /** Pure: whether the program that makes a board corrects it: its numbers are counted outside HQ, from the football database. */
 export const hasMaker = (game: string, shelf: string): boolean => shelf === 'days' && game === 'darts501';
@@ -117,8 +98,9 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
     const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.doubt_checks WHERE repaired_at > clock_timestamp() - interval '24 hours'`;
     if (n >= FIXED_PER_DAY) return 'not now';
     const day = dayOfItem(c.shelf, c.item_id);
+    // The days of all games are named alike; an item of a list has one id wherever it was marked.
     const [good] = await tx`
-      SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND (item_id = ${c.item_id} OR (${day} <> '' AND game = ${c.game} AND left(item_id, 10) = ${day}))
+      SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND CASE WHEN ${day} = '' THEN item_id = ${c.item_id} ELSE game = ${c.game} AND left(item_id, 10) = ${day} END
       UNION ALL SELECT 1 FROM harness.doubt_checks WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND state = 'fine' AND decided_by IS NOT NULL AND words = ${c.words} LIMIT 1`;
     if (good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
   }

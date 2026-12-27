@@ -70,7 +70,8 @@ AS $$
     AND NOT EXISTS (SELECT 1 FROM unnest('{verdict,fault,why,right,was,now}'::text[]) k WHERE jsonb_typeof(a -> k) IS DISTINCT FROM 'string')
     AND NOT EXISTS (SELECT 1 FROM unnest('{out,add,links}'::text[]) k WHERE jsonb_typeof(a -> k) IS DISTINCT FROM 'array')
     AND NOT jsonb_path_exists(a, '$.out[20]') AND NOT jsonb_path_exists(a, '$.add[20]') AND NOT jsonb_path_exists(a, '$.links[6]')
-    AND NOT jsonb_path_exists(a, '$.out[*] ? (@.type() != "string" || @ == "")') AND NOT jsonb_path_exists(a, '$.add[*] ? (@.type() != "string" || @ == "")')
+    -- (Strict: otherwise a list in the list is opened and passes for its names.)
+    AND NOT jsonb_path_exists(a, 'strict $.out[*] ? (@.type() != "string" || @ == "")', '{}', true) AND NOT jsonb_path_exists(a, 'strict $.add[*] ? (@.type() != "string" || @ == "")', '{}', true)
     AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(a, '$.links[*]') l
                      WHERE jsonb_typeof(l) <> 'object' OR coalesce(l ->> 'url', '') !~ '^https?://\S+$' OR jsonb_typeof(l -> 'says') IS DISTINCT FROM 'string'
                         OR jsonb_typeof(l -> 'opened') IS DISTINCT FROM 'boolean' OR jsonb_typeof(l -> 'proves') IS DISTINCT FROM 'boolean')

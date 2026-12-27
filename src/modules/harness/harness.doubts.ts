@@ -6,9 +6,9 @@ import { sql } from '../../db/index.js';
 import { z } from 'zod';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { pairTrouble, standsIn } from './harness.content-care.js';
-import { carryOut, dayTrouble, FIXED_PER_DAY, tooLateForMaker, undoFix, whyPerson, type Check, type Outcome } from './harness.doubts.fix.js';
-import { dayOfItem, hasBegun, readWhole, wholeText } from './harness.doubts.items.js';
-import { checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
+import { carryOut, FIXED_PER_DAY, tooLateForMaker, undoFix, type Check, type Outcome } from './harness.doubts.fix.js';
+import { MOST, readWhole, wholeText } from './harness.doubts.items.js';
+import { checksOn, dayOfItem, hasBegun, isOpen, lastCheck, typeOf, whyPerson, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
 import { OFF_PLAY, READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 
@@ -199,7 +199,7 @@ async function start(): Promise<number> {
       const whole = await readWhole(tx, r.game, r.shelf, r.item_id).catch((err: unknown) => { logger.warn({ err, game: r.game, shelf: r.shelf }, 'Doubt Checker: an item could not be read'); return null; });
       const item = whole ? wholeText(whole) : '';
       const words = hash(item);
-      const before = item ? (await tx<Array<{ id: string; state: string; doubt: string }>>`SELECT id, state, doubt FROM harness.doubt_checks WHERE game = ${r.game} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND words = ${words} ORDER BY created_at DESC`).filter((b) => sameDoubt(b.doubt, r.doubt)) : [];
+      const before = (await tx<Array<{ id: string; state: string; doubt: string }>>`SELECT id, state, doubt FROM harness.doubt_checks WHERE game = ${r.game} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND words = ${words} ORDER BY created_at DESC`).filter((b) => sameDoubt(b.doubt, r.doubt));
       const known = before.find((b) => b.state === 'fine' || b.state === 'person');
       if (known) {
         // Looked up already, and not a word of the item or of the doubt changed since: what was found then still holds.
@@ -208,10 +208,14 @@ async function start(): Promise<number> {
         continue;
       }
       const tired = before.filter((b) => b.state === 'dropped').length >= DROPS;
-      const state = tired ? 'person' : item ? 'checking' : 'dropped';
+      const long = item.length > MOST;
+      const state = tired || long ? 'person' : item ? 'checking' : 'dropped';
+      const note = long ? 'It is longer than an AI is given to read, and none is asked about half of it. A person has to look.'
+        : tired ? (item ? 'The AIs were asked several times and never came to an answer.' : 'HQ tried several times and could not read it whole, so no AI was asked. A person has to look.')
+        : item ? '' : 'It could not be read. It is tried again later.';
       const [made] = await tx<Array<{ id: string }>>`
         INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, note)
-        VALUES (${r.game}, ${r.shelf}, ${r.item_id}, ${r.title}, ${r.doubt}, ${r.read_at}::text::timestamptz, ${words}, ${item}, ${state}, ${tired ? 'The AIs were asked several times and never came to an answer.' : item ? '' : 'It could not be read. It is tried again later.'})
+        VALUES (${r.game}, ${r.shelf}, ${r.item_id}, ${r.title}, ${r.doubt}, ${r.read_at}::text::timestamptz, ${words}, ${item}, ${state}, ${note})
         ON CONFLICT DO NOTHING RETURNING id`;
       if (!made || state !== 'checking') continue;
       await ask(tx, { ...r, id: made.id, item, round: 1 }, AGENTS.slice(0, 1));
@@ -231,10 +235,7 @@ const each = async (rows: ReadonlyArray<{ id: string }>, work: (id: string) => P
 export const decideDoubtBodySchema = z.object({ action: z.enum(['fine', 'out', 'undo']) }).strict();
 export const doubtParamSchema = z.object({ id: z.string().uuid() });
 export type DecideDoubt = z.infer<typeof decideDoubtBodySchema>;
-/** Of `c`: which kind of question it is, for what the bank holds. */
-const typeOf = sql`(SELECT q.type FROM questions q WHERE q.id = CASE WHEN c.shelf IN ('bank', 'types', 'partner') AND c.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN c.item_id::uuid END) AS type`;
-const rowOf = (r: CheckRow & { game: string; shelf: string; item_id: string; title: string; type: string | null }) => ({ ...wordOf({ ...r, canOut: whyPerson(r.game, r.shelf, r.type) === null, near: tooNear(r) }), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
-const tooNear = (r: { shelf: string; item_id: string }) => { const day = dayOfItem(r.shelf, r.item_id); return day !== '' && dayTrouble(day, new Date()) !== null; };
+const rowOf = (r: CheckRow & { title: string }) => ({ ...wordOf(r), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
 export type DoubtRow = ReturnType<typeof rowOf>;
 
 export const doubtChecker = {
@@ -271,8 +272,8 @@ export const doubtChecker = {
 
   /** For HQ: whether it works, what waits for a person, and what it did, the newest first. */
   async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[]; leftOut: string[] }> {
-    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { game: string; shelf: string; item_id: string; title: string; type: string | null }>>`
-      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf} FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
+    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { title: string }>>`
+      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf()} AS type FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
     // A person's list holds what is still so: an item corrected or taken out since has left it.
     const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND ${isOpen(false)} AND NOT r.gone)`;
     const [on, [run], [open], person, maker, fixed, closed] = await Promise.all([
@@ -306,7 +307,7 @@ export const doubtChecker = {
       });
       return { state: 'fine', note };
     }
-    const [c] = await sql<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'> & { type: string | null }>>`SELECT c.game, c.shelf, c.item_id, c.read_at::text AS read_at, ${typeOf} FROM harness.doubt_checks c WHERE c.id = ${id}`;
+    const [c] = await sql<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'> & { type: string | null }>>`SELECT c.game, c.shelf, c.item_id, c.read_at::text AS read_at, ${typeOf()} AS type FROM harness.doubt_checks c WHERE c.id = ${id}`;
     if (!c) throw new NotFoundError('This doubt is no longer there');
     const byHand = whyPerson(c.game, c.shelf, c.type);
     if (action === 'out' && byHand) throw new ConflictError(byHand);

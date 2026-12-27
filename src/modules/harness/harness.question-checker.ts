@@ -235,8 +235,10 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
   // (A copy that goes off only now reads as the question does now, not as it did then.)
   const first = before?.off_with && (before.off_with.pool.length > 0 || pool.length === 0) ? before.off_with : null;
+  // A copy keeps the version it first went off with: whatever a person did to it since then still shows.
+  const newly = pool.filter((p) => !before?.off_with?.pool.includes(p.item_id));
   const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()],
-    copies: { ...before?.off_with?.copies, ...Object.fromEntries(pool.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
+    copies: { ...before?.off_with?.copies, ...Object.fromEntries(newly.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
   await closeRepair(tx, id, 'The question was published by hand meanwhile, and both checkers turned it down again');

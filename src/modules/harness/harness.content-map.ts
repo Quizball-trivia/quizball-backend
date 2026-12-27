@@ -231,7 +231,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'n
 /** The English of a translated text (or the text itself when it is not translated). */
 const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en));
 const langs = (v: unknown): string[] => Object.keys(obj(v)).filter((k) => /^[a-z]{2}$/.test(k)).sort();
-const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 400));
+const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean);
+/** Pure: the lines of a section as a page shows them. The readers themselves cut nothing: the Doubt Checker needs the whole text. */
+export const pageLines = (lines: readonly string[]): string[] => lines.map((l) => l.slice(0, 400));
 
 export interface DayReader {
   /** The day's payload column. */
@@ -451,7 +453,7 @@ export function dayView(
   const { sections, languages } = reader.read(payload, (id) => names.get(id) ?? id, obj(row.extra));
   return {
     game: game.key, name: game.name, day, stored: true, number: row.number,
-    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: s.lines.slice(0, 40) })),
+    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: pageLines(s.lines.slice(0, 40)) })),
     languages, storedAt: new Date(row.stored_at).toISOString(),
   };
 }

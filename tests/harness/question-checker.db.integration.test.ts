@@ -477,6 +477,26 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await db.sql`SELECT payload->'prompt'->>'en' AS en, enabled FROM room_pool WHERE item_id = ${pool}`)[0]).toEqual({ en: 'Corrected by hand?', enabled: false });
     });
 
+    it('never writes over a copy a person corrected and switched on between two times it went off', async () => {
+      const pool = await poolId(ids[0]!);
+      const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T('Which moon club won invented cup 0?'), options: OPTIONS.map(T), correctIndex: 1 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-before', ${db.sql.json(payload)}, ARRAY['mcq'])`;
+      await db.sql`DELETE FROM harness.question_repairs`;
+      const takeOff = () => db.sql.begin((tx) => takeOffDoubted(tx as never, ids[0]!, 'Wrong'));
+      const versions = async () => (await db.sql`SELECT off_with->'copies' AS copies FROM harness.question_watch WHERE question_id = ${ids[0]!}::uuid`)[0]!.copies;
+      await takeOff();
+      const first = await versions();
+      expect(Object.keys(first)).toEqual([pool]);
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Corrected by hand?"'), enabled = true, updated_at = now() WHERE item_id = ${pool}`;
+      await db.sql`UPDATE questions SET status = 'published' WHERE id = ${ids[0]!}::uuid`;
+      await takeOff();
+      expect(await versions()).toEqual(first);
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await db.sql`SELECT 1 FROM harness.question_repairs`).toHaveLength(0);
+      expect((await questionChecker.status()).off).toMatchObject([{ id: ids[0], repair: 'person' }]);
+      expect((await db.sql`SELECT payload->'prompt'->>'en' AS en, enabled FROM room_pool WHERE item_id = ${pool}`)[0]).toEqual({ en: 'Corrected by hand?', enabled: false });
+    });
+
     it('still repairs a copy whose only change since is how hard it is, which a program sets at night', async () => {
       const pool = await poolId(ids[0]!);
       const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T('Which moon club won invented cup 0?'), options: OPTIONS.map(T), correctIndex: 1 };

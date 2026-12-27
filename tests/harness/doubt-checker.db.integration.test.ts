@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -19,6 +20,7 @@ const { doubtChecker } = await import('../../src/modules/harness/harness.doubts.
 const { FIXED_PER_DAY } = await import('../../src/modules/harness/harness.doubts.fix.js');
 const { readWhole, wholeText } = await import('../../src/modules/harness/harness.doubts.items.js');
 const { topDay } = await import('../../src/modules/harness/harness.days.top10.js');
+const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { qualityReader } = await import('../../src/modules/harness/harness.quality.js');
 const { outputsOf, NOTHING } = await import('../../src/modules/harness/harness.agent-outputs.js');
 
@@ -420,6 +422,50 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect(await live(id!)).toBe('published');
   });
 
+  it('gives an item that cannot be read three times to a person, and says that no AI was asked', async () => {
+    await read('daily-challenges', 'types', randomUUID());
+    for (let n = 1; n <= 3; n += 1) {
+      await run();
+      expect((await checks()).map((c) => c.state)).toEqual(Array(n).fill('dropped'));
+      await s()`UPDATE harness.doubt_checks SET updated_at = updated_at - interval '21 hours', created_at = created_at - interval '21 hours'`;
+    }
+    await run();
+    expect((await checks()).at(-1)).toMatchObject({ state: 'person', opinions: [], note: expect.stringContaining('no AI was asked') });
+    await run();
+    expect(await checks()).toHaveLength(4);
+    expect(await jobs()).toHaveLength(0);
+  });
+
+  it('gives an item too long to be read whole to a person, once, and never half of it to an AI', async () => {
+    const [id] = await list();
+    await s()`UPDATE questions SET prompt = ${s().json({ en: 'Mossford '.repeat(14_000) })} WHERE id = ${id!}`;
+    await read('daily-challenges', 'types', id!);
+    await run(); await run();
+    expect(await checks()).toMatchObject([{ state: 'person', note: expect.stringContaining('longer than an AI') }]);
+    expect(await jobs()).toHaveLength(0);
+    expect((await doubtChecker.status()).counts).toMatchObject({ person: 1, waiting: 0 });
+  });
+
+  it('shows the same buttons beside a question as in its own list', async () => {
+    const [id] = await list();
+    await read('daily-challenges', 'types', id!);
+    await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state) SELECT game, shelf, item_id, title, doubt, read_at, 'w', 'i', 'person' FROM harness.quality_readings`;
+    const [own] = (await doubtChecker.status()).person;
+    const [said] = (await SHELVES.judged.items('daily-challenges', { group: 'doubt', page: 0 })).items;
+    const page = await qualityReader.onPage('daily-challenges', 'types', await SHELVES.types.items('daily-challenges', { page: 0, ids: [id!] }));
+    expect(own).toMatchObject({ canOut: true, canUndo: false });
+    expect(said!.quality!.check).toMatchObject({ id: own!.id, canOut: true, canUndo: false });
+    // The page of the list, where the reading is still about the same words.
+    await s()`UPDATE harness.quality_readings SET title = ${page.items[0]!.title}, lines = ${s().json(page.items[0]!.lines as never)}`;
+    expect((await qualityReader.onPage('daily-challenges', 'types', page)).items[0]!.quality!.check).toMatchObject({ canOut: true, canUndo: false });
+  });
+
+  it('opens the page of a game when the switch cannot be read', async () => {
+    const real = h.sql;
+    h.sql = Object.assign((strings: TemplateStringsArray, ...args: unknown[]) => (strings.join('').includes("'doubts.on'") ? Promise.reject(new Error('no answer')) : (real as never as (...a: unknown[]) => unknown)(strings, ...args)), real) as never;
+    try { expect(await SHELVES.judged.groups('daily-challenges')).toEqual([]); } finally { h.sql = real; }
+  });
+
   describe('days', () => {
     const wrongDay = async (game: string, day: string) => {
       await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, opinions) VALUES (${game}, 'days', ${`${day}:0`}, 't', 'd', now(), 'w', 'the whole day', 'wrong', ${s().json([{ ...WRONG, round: 1, agent: 'doubt-checker-codex', model: 'gpt' }, { ...WRONG, round: 1, agent: 'doubt-checker-claude', model: 'claude' }] as never)})`;
@@ -514,6 +560,18 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await expect(doubtChecker.decide((await stateOf(b)).id, { action: 'undo' }, 'Tova', NOW)).rejects.toThrow(/changed it|changed since/);
       expect(await listOf(b)).toBe('new-1');
       expect(await stateOf(b)).toMatchObject({ state: 'fixed' });
+    });
+
+    it('leaves a day the team called good, and not one of the same date in another game', async () => {
+      const [a, b] = [inDays(9), inDays(10)];
+      for (const [day, game] of [[a, 'tenable'], [b, 'conexiones']] as const) await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES (${game}, 'days', ${`${day}:0`}, 'good', 'doubt test', 'm1')`;
+      await topTen(a, 1, 'new-1');
+      await run(NOW);
+      expect(await stateOf(a)).toMatchObject({ state: 'person', note: expect.stringContaining('good as it reads') });
+      await topTen(b, 30, 'new-1');
+      await run(NOW);
+      expect(await stateOf(b)).toMatchObject({ state: 'fixed' });
+      expect([await listOf(a), await listOf(b)]).toEqual(['old-1', 'new-1']);
     });
 
     it('two servers never give one list to two days', async () => {
@@ -813,7 +871,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await read('daily-challenges', 'types', id!);
     await run();
     const [job] = await jobs();
-    for (const bad of [{ ...WRONG, fault: 'none' }, { ...WRONG, out: 'Pim' }, { ...WRONG, links: ['https://mossford.example'] }, { verdict: 'fine' }, { ...FINE, more: 1 }, { ...WRONG, fault: 'missing' }]) expect(await answer(job!, bad)).toBe(false);
+    for (const bad of [{ ...WRONG, fault: 'none' }, { ...WRONG, out: 'Pim' }, { ...WRONG, links: ['https://mossford.example'] }, { verdict: 'fine' }, { ...FINE, more: 1 }, { ...WRONG, fault: 'missing' }, { ...WRONG, out: [['Pim']] }, { ...WRONG, add: [['Pell']] }, { ...WRONG, add: [[]] }, { ...WRONG, add: ['Pell', ['Dru']] }]) expect(await answer(job!, bad)).toBe(false);
     expect(await answer(job!, WRONG)).toBe(true);
   });
 });

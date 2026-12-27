@@ -8,7 +8,7 @@ import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
-import { contentMap, DAY_READERS, directoryOf, entityNames, type DayReader, type DaySection } from './harness.content-map.js';
+import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
@@ -86,7 +86,7 @@ function lineUp(p: J): J[] {
   return missingXiServedSlots({ slots: slots as Array<J & MissingXiLayoutSlot>, verified: { source: str(obj(p.verified).source) }, layout_version: Number(p.layout_version) || null });
 }
 
-/** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. `most`: lines at most. */
+/** Pure: what a question asks beside its text, with the right answer marked, for every kind of question we store. `most`: lines at most, and with Infinity no line is cut either. */
 export function questionLines(type: string, payload: unknown, most = LINES): ShelfItem['lines'] {
   const p = obj(payload);
   const lines = ((): ShelfItem['lines'] => {
@@ -115,15 +115,15 @@ export function questionLines(type: string, payload: unknown, most = LINES): She
       default: return [];
     }
   })();
-  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, 400) })).filter((l) => l.text), most);
+  return upTo(lines.map((l) => ({ ...l, text: l.text.trim().slice(0, most === Infinity ? undefined : 400) })).filter((l) => l.text), most);
 }
 
 /** Pure: the question itself. Some kinds keep it in the payload, and a few have none of their own. */
-export function questionTitle(type: string, prompt: unknown, payload: unknown): string {
+export function questionTitle(type: string, prompt: unknown, payload: unknown, most = 400): string {
   const p = obj(payload);
   if (type === 'high_low') return en(p.stat_label) || en(prompt);
   if (type === 'missing_xi') return en(p.match_label) || en(prompt);
-  return (en(prompt) || en(p.prompt)).slice(0, 400);
+  return (en(prompt) || en(p.prompt)).slice(0, most);
 }
 
 /** Pure: the pages a question was written from. HQ keeps them per claim, others as plain links. */
@@ -410,7 +410,7 @@ export function poolItem(r: PoolRow, reading: Reading, names: ReadonlyMap<string
   if (r.game === 'codenames') return { ...base, title: str(p.word), tags: [languageName(str(p.lang))], lines: [`In football: ${str(p.football)}`, `Otherwise: ${str(p.other)}`, `Clues: ${arr(p.clues).map(str).join(', ')}`].map(plain), missing: [] };
   if (r.game === 'ultimo') return { ...base, title: en(p.title), lines: [plain(en(p.hint)), right(many(arr(p.answers).map(obj).map((a) => en(a.display))))].filter((l) => l.text), missing: missingIn(p.title) };
   if (!reading) return { ...base, title: r.item_id, lines: [plain(str(p.tournament) || 'The game reads this set by its number')], missing: [] };
-  const { sections } = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra);
+  const sections = reading.reader.read(reading.payload, (id) => names.get(id) ?? id, reading.extra).sections.map((s) => ({ ...s, lines: pageLines(s.lines) }));
   const [first, ...rest] = sections;
   if (r.game === 'conexiones') return { ...base, title: `Board ${r.item_id}`, lines: sections.map((s) => right(`${s.title}: ${s.lines.join(', ')}`)), missing: [] };
   return { ...base, title: first?.title ?? r.item_id, lines: [...(first?.lines ?? []), ...rest.flatMap((s) => [s.title, ...s.lines])].map(markSection).slice(0, 40), missing: [] };
@@ -786,10 +786,9 @@ const judged: ShelfDef = {
   title: 'What the Quality Reader said', group: ['answer', 'answers'], item: ['question', 'questions'], search: true, groupIs: /^(doubt|bad|medium|good)$/,
   groups: async (game) => {
     // Without this list the game's page still opens.
-    const on = await checksOn();
-    const rows = await sql<Array<{ key: string; n: number; last: Date }>>`
+    const rows = await checksOn().then((on) => sql<Array<{ key: string; n: number; last: Date }>>`
       SELECT k.key, count(*)::int AS n, max(r.read_at) AS last
-        FROM harness.quality_readings r ${lastCheck(on, true)} CROSS JOIN LATERAL (SELECT r.verdict AS key UNION ALL SELECT 'doubt' WHERE ${isOpen(on)}) k WHERE r.game = ${homeOf(game)} AND NOT r.gone GROUP BY 1`.catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
+        FROM harness.quality_readings r ${lastCheck(on, true)} CROSS JOIN LATERAL (SELECT r.verdict AS key UNION ALL SELECT 'doubt' WHERE ${isOpen(on)}) k WHERE r.game = ${homeOf(game)} AND NOT r.gone GROUP BY 1`).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Quality Reader said is unavailable'); return []; });
     const by = new Map(rows.map((r) => [r.key, r]));
     return SAID.flatMap(([key, name, note]) => { const r = by.get(key); return r ? [{ key, name, live: r.n, off: 0, fresh: 0, lastAt: iso(r.last), split: [], note }] : []; });
   },

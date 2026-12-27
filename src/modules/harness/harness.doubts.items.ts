@@ -1,5 +1,4 @@
 import { sql } from '../../db/index.js';
-import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { DAILY_GAMES } from './harness.runway.js';
 import { DAY_READERS, directoryOf, entityNames } from './harness.content-map.js';
 import { questionLines, questionTitle, readingOf, SHELVES, sourceLinks, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
@@ -23,16 +22,16 @@ export interface Whole {
   rules: string[];
   sources: string[];
 }
-/** The longest list of answers has some three thousand names. */
-const MOST = 120_000;
+/** More than this no AI is given: a person looks at it. The longest list of answers has some three thousand names. */
+export const MOST = 120_000;
 
 /** Pure: the item as one text. */
 export function wholeText({ title, lines, rules, sources }: Whole): string {
-  const text = [title, ...lines.map((l) => `   ${l}`), ...(rules.length ? ['How the game takes it:', ...rules.map((r) => `   ${r}`)] : []), ...(sources.length ? ['Where it was taken from:', ...sources.map((s) => `   ${s}`)] : [])].join('\n');
-  return text.length > MOST ? `${text.slice(0, MOST)}\n(cut here: it goes on)` : text;
+  return [title, ...lines.map((l) => `   ${l}`), ...(rules.length ? ['How the game takes it:', ...rules.map((r) => `   ${r}`)] : []), ...(sources.length ? ['Where it was taken from:', ...sources.map((s) => `   ${s}`)] : [])].join('\n');
 }
 
 const CLOSED = 'The list is closed: a right answer that is not on it is refused.';
+const NOT_COMPLETE = 'The list is not complete. While the live answer check is switched on, it decides about an answer that is not on the list. While it is switched off (it was on 24 December 2026), such an answer is refused unless somebody has added it.';
 /** What a kind of question does with an answer, where its text does not say so. */
 const KIND_RULES: Readonly<Record<string, string>> = {
   countdown_list: CLOSED,
@@ -56,7 +55,7 @@ export function bankWhole(r: BankRow): Whole {
   if (r.type === 'missing_xi') lines.unshift(`The player also sees: ${[en(p.team), en(p.opponent) && `against ${en(p.opponent)}`, en(p.formation)].filter(Boolean).join(', ')}${str(p.score) ? `. The match ended ${str(p.score)}` : ''}`);
   const from = obj(p.source);
   return {
-    title: questionTitle(r.type, r.prompt, r.payload), lines: [...lines, ...(en(r.explanation) ? [`Said after the answer: ${en(r.explanation)}`] : [])],
+    title: questionTitle(r.type, r.prompt, r.payload, Infinity), lines: [...lines, ...(en(r.explanation) ? [`Said after the answer: ${en(r.explanation)}`] : [])],
     rules: [KIND_RULES[r.type] ?? ''].filter(Boolean),
     sources: [...sourceLinks(r.sources), ...(str(from.dataset) ? [`${str(from.dataset)}${str(from.season) ? `, ${str(from.season)}` : ''}`] : [])],
   };
@@ -69,7 +68,7 @@ export function skyWhole(content: unknown): Whole {
   const answers = answersOf(c.answers);
   return {
     title: en(c.question), lines: [...(str(c.rule) ? [`What counts: ${str(c.rule)}`] : []), `${answers.length} right answers: ${answers.join(', ')}`],
-    rules: [c.open === true ? 'The list is not complete. A right answer that is not on it is refused unless somebody has added it.' : CLOSED], sources: [],
+    rules: [c.open === true ? NOT_COMPLETE : CLOSED], sources: [],
   };
 }
 
@@ -128,11 +127,6 @@ export function idsIn(game: string, payload: unknown, index: number): string[] {
   return DAY_READERS[game]?.entities?.(p) ?? [];
 }
 
-/** Pure: which day an item belongs to, by its id; empty for one of a pool. */
-export const dayOfItem = (shelf: string, itemId: string): string => (shelf === 'days' || shelf === 'show' ? itemId.slice(0, 10) : '');
-/** Pure: whether a day has begun or is over, by Georgia's clock and by the clock furthest ahead. */
-export const hasBegun = (day: string, now: Date): boolean => day <= [releaseDay(now), new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10)].sort()[1]!;
-
 type Db = typeof sql;
 /** The names of ids in the directory of an item, however many. */
 export async function namesOf(payload: unknown, ids: readonly string[]): Promise<Map<string, string>> {
@@ -181,7 +175,7 @@ export async function readWhole(db: Db, game: string, shelf: string, itemId: str
     const key = pool.replaceAll('_', '-');
     if (reading) return dayWhole(key, reading.payload, reading.extra, 0, await namesOf(reading.payload, idsIn(key, reading.payload, 0)));
   }
-  // Nothing of it is ever cut on a page.
+  // A page that only counts the rest of a list does not hold the whole of it.
   const [item] = shelf in SHELVES ? (await SHELVES[shelf as ShelfKey].items(game, { page: 0, ids: [itemId] })).items.filter((i) => i.id === itemId) : [];
-  return item ? { title: item.title, lines: marked(item.lines), rules: [], sources: item.sources } : null;
+  return item && !item.lines.some((l) => / and \d+ more$/.test(l.text)) ? { title: item.title, lines: marked(item.lines), rules: [], sources: item.sources } : null;
 }

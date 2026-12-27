@@ -13,7 +13,7 @@ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v text := translate(lower(regexp_replace(normalize(p, NFKD), '[\u00ad\ufeff\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
+  v text := translate(lower(regexp_replace(replace(normalize(p, NFKD), U&'\feff', ' '), '[\u00ad\u0300-\u036f\u0640\u064b-\u065f\u0670]', '', 'g')), 'øđðłıħŧς', 'oddlihtσ');
   articles text := CASE lang
     WHEN 'en' THEN 'the|an|a' WHEN 'es' THEN 'el|la|los|las|una|un' WHEN 'pt' THEN 'os|as|o|a|uma|um' WHEN 'fr' THEN 'les|le|la|l|une|un|des'
     WHEN 'it' THEN 'il|lo|la|gli|le|i|l|una|uno|un' WHEN 'de' THEN 'der|die|das|den|dem|eine|einen|ein' WHEN 'el' THEN 'ο|η|το|οι|τα|τον|την|τη|τουσ|τισ|ενασ|εναν|μια|ενα' WHEN 'tr' THEN 'bir' END;
@@ -32,7 +32,7 @@ BEGIN
   ELSIF articles IS NOT NULL THEN v := regexp_replace(v, '^(?:' || articles || ') (?=\S)', '');
   END IF;
   -- (Signs alone are read as they stand.)
-  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '[\s\u00ad\u200b-\u200f\u2060\ufeff]', '', 'g'));
+  RETURN coalesce(nullif(replace(v, ' ', ''), ''), regexp_replace(normalize(p, NFKD), '[\s\ufeff]', '', 'g'));
 END;
 $$;
 

@@ -13,6 +13,7 @@ describe('two answers that read the same', () => {
     expect(optionClashes([o('The Crabs', 'Die Krabben'), o('The Lobsters', 'Die Krabben'), o('The Shrimps', 'die Krabben')])).toEqual(['de: Die Krabben (The Crabs / The Lobsters / The Shrimps)']);
     expect(optionClashes([o('The Crabs', ''), o('The Lobsters', ' '), o('The Shrimps')])).toEqual([]);
     expect(optionClashes([])).toEqual([]);
+    expect(optionClashes([o('Crab', '\u200b'), o('Lobster', '\u200b')])).toHaveLength(1);
     // A missing language is shown in English.
     expect(optionClashes([o('Crab', 'Hummer'), o('Hummer')])).toEqual(['de: Hummer (Crab / Hummer)']);
   });

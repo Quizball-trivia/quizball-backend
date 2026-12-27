@@ -1,6 +1,8 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
-import { friendAcceptedCopy, friendRequestCopy, gameInviteCopy } from './mobile-push.copy.js';
+import type { Settled } from '../rank/rank.settle.js';
+import { friendAcceptedCopy, friendPassedCopy, friendRequestCopy, gameInviteCopy } from './mobile-push.copy.js';
+import { PUSH_GAME_NAMES } from './mobile-push.games.js';
 import { inviteSourceKey, mobilePushRepo } from './mobile-push.repo.js';
 import { nudgeMobilePush, pushTickErrorCode, pushUserAllowed } from './mobile-push.worker.js';
 
@@ -41,6 +43,21 @@ export const mobilePushSocial = {
       userId: accepted.sender, fromUserId: accepted.friend, category: 'friend', sourceKey: `accepted:${accepted.friend}`,
       copy: friendAcceptedCopy(shortName(accepted.name)), route: FRIENDS_ROUTE, expiresAt: new Date(Date.now() + DAY_MS),
     }));
+  },
+
+  /** A rated match settled: tells the friends its players have just gone past. */
+  async matchSettled(settled: Settled) {
+    if (!config.PUSH_DELIVERY_ENABLED || settled.noContest || !PUSH_GAME_NAMES[settled.gameKey]) return;
+    const passed = await mobilePushRepo.friendsPassed(settled.source, settled.matchId).catch((err: unknown) => {
+      logger.warn({ code: pushTickErrorCode(err) }, 'Phone message to a friend was not queued');
+      return [];
+    });
+    for (const { userId, passerId, name, game } of passed) {
+      await queue(userId, async () => ({
+        userId, fromUserId: passerId, category: 'passed', sourceKey: `${passerId}:${game}`,
+        copy: friendPassedCopy(shortName(name), PUSH_GAME_NAMES[game]!), route: '/(tabs)/leaderboard', expiresAt: new Date(Date.now() + DAY_MS),
+      }));
+    }
   },
 
   gameInvite: (input: { invitationId: string; toUserId: string; fromUserId: string; fromName: string | null | undefined; expiresAt: string | Date }) =>

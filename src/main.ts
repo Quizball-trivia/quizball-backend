@@ -3,6 +3,7 @@ import { monitorReplicas } from './core/replica-monitor.js';
 import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
+import { startFriendPassed, stopFriendPassed } from './modules/notifications/mobile-push.passed.js';
 import { startGuestJourneyWorker, stopGuestJourneyWorker } from './modules/guest/guest-journey.worker.js';
 import { startPartnerDeliveryWorker, stopPartnerDeliveryWorker } from './modules/partners/delivery/worker.js';
 import { getScoreDeliveryHealth } from './modules/partners/delivery/deliveries.js';
@@ -180,6 +181,7 @@ startBotChallengeResponder();
 startBotRenameWorker();
 startDailyComebackReminderWorker();
 startMobilePushWorker();
+startFriendPassed();
 startRetentionEmailWorker();
 startSeason3FeedbackWorker();
 startRewards();
@@ -388,6 +390,7 @@ const shutdown = async (signal: string) => {
   waiting = false;
   // It listens to the results of games that end here: not before the last of that work is done.
   stopRewards();
+  stopFriendPassed();
   // io.close() closes the HTTP server too and waits for it; idle keep-alive connections would hold that for 75 s.
   const freeIdle = setInterval(() => server.closeIdleConnections(), 200);
   server.closeIdleConnections();

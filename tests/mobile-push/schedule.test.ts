@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
 import { dayEndsAt } from '../../src/modules/daily/daily.calendar.js';
-import { PUSH_LOCALES, dailyCopy, friendAcceptedCopy, friendRequestCopy, gameInviteCopy, streakCopy } from '../../src/modules/notifications/mobile-push.copy.js';
-import { localHour, streakReminderAt, streakWindow } from '../../src/modules/notifications/mobile-push.schedule.js';
+import { PUSH_LOCALES, dailyCopy, friendAcceptedCopy, friendPassedCopy, friendRequestCopy, gameInviteCopy, showCopy, streakCopy, streakMilestoneCopy } from '../../src/modules/notifications/mobile-push.copy.js';
+import { PUSH_GAME_NAMES } from '../../src/modules/notifications/mobile-push.games.js';
+import { RANKED_GAMES } from '../../src/modules/rank/rank.games.js';
+import { localHour, showSoon, streakReminderAt, streakWindow } from '../../src/modules/notifications/mobile-push.schedule.js';
 
 // Buenos Aires midnight: 03:00 UTC.
 const dayEnd = dayEndsAt('2026-12-25');
@@ -42,7 +44,8 @@ it('is ahead, open for two hours, then over', () => {
 });
 it('has every text in all twelve languages, short enough for a lock screen', () => {
   const name = 'Player_With_24_Characters';
-  for (const copy of [dailyCopy, streakCopy(2), streakCopy(128), friendRequestCopy(name), friendAcceptedCopy(name), gameInviteCopy(name)]) {
+  for (const copy of [dailyCopy, streakCopy(2), streakCopy(128), friendRequestCopy(name), friendAcceptedCopy(name), gameInviteCopy(name),
+    showCopy, streakMilestoneCopy(3), streakMilestoneCopy(365), ...Object.values(PUSH_GAME_NAMES).map((game) => friendPassedCopy(name, game))]) {
     for (const locale of PUSH_LOCALES) {
       expect(copy.title[locale].length, `${locale} title`).toBeGreaterThan(3);
       expect(copy.title[locale].length, `${locale} title: ${copy.title[locale]}`).toBeLessThanOrEqual(56);
@@ -54,4 +57,11 @@ it('has every text in all twelve languages, short enough for a lock screen', () 
 it('counts days the way Russian and Arabic do', () => {
   expect([2, 5, 21, 22].map(n => streakCopy(n).title.ru)).toEqual(['Твоя серия: 2 дня', 'Твоя серия: 5 дней', 'Твоя серия: 21 день', 'Твоя серия: 22 дня']);
   expect([2, 5, 11, 100].map(n => streakCopy(n).title.ar)).toEqual(['حافظ على سلسلتك من يومين', 'حافظ على سلسلتك من 5 أيام', 'حافظ على سلسلتك من 11 يومًا', 'حافظ على سلسلتك من 100 يوم']);
+});
+it('knows the name of every ranked game', () => {
+  expect(Object.keys(PUSH_GAME_NAMES).sort()).toEqual(Object.keys(RANKED_GAMES).sort());
+});
+it('is soon for the quarter of an hour before the show, not once it is on air', () => {
+  const onAir = new Date('2026-12-28T18:00:00Z');
+  expect(['17:44:59', '17:45:00', '17:59:59', '18:00:00'].map(time => showSoon(new Date(`2026-12-28T${time}Z`), onAir))).toEqual([false, true, true, false]);
 });

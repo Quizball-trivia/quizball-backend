@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ queue: vi.fn(), accepted: vi.fn(), nudge: vi.fn(), allowed: vi.fn() }));
-vi.mock('../../src/modules/notifications/mobile-push.repo.js', () => ({ inviteSourceKey: (from: string, id: string) => `${from}:${id}`, mobilePushRepo: { queueSocial: mocks.queue, acceptedRequest: mocks.accepted } }));
+const mocks = vi.hoisted(() => ({ queue: vi.fn(), accepted: vi.fn(), nudge: vi.fn(), allowed: vi.fn(), passed: vi.fn() }));
+vi.mock('../../src/modules/notifications/mobile-push.repo.js', () => ({ inviteSourceKey: (from: string, id: string) => `${from}:${id}`, mobilePushRepo: { queueSocial: mocks.queue, acceptedRequest: mocks.accepted, friendsPassed: mocks.passed } }));
 vi.mock('../../src/modules/notifications/mobile-push.worker.js', () => ({ nudgeMobilePush: mocks.nudge, pushUserAllowed: mocks.allowed, pushTickErrorCode: () => 'SQLSTATE_00000' }));
 import { mobilePushSocial } from '../../src/modules/notifications/mobile-push.social.js';
 import { config } from '../../src/core/config.js';
@@ -51,4 +51,21 @@ it('does nothing while phone messages are off or for an account outside the test
   await expect(mobilePushSocial.friendAccepted('request-id')).resolves.toBeUndefined();
   expect(mocks.nudge).not.toHaveBeenCalled();
   expect(warn.mock.calls.map(([data]) => data)).toEqual([{ code: 'SQLSTATE_00000' }, { code: 'SQLSTATE_00000' }]);
+});
+it('tells friends a rated match took its player past them, naming the game', async () => {
+  const settled = { source: 'grid' as const, matchId: 'match', gameKey: 'football_grid', userIds: ['bob'], noContest: false };
+  mocks.passed.mockResolvedValue([{ userId: 'alice', passerId: 'bob', name: 'Bruno', game: 'football_grid' }]);
+  await mobilePushSocial.matchSettled(settled);
+  expect(mocks.queue).toHaveBeenCalledWith(expect.objectContaining({ userId: 'alice', category: 'passed', sourceKey: 'bob:football_grid', route: '/(tabs)/leaderboard' }));
+  expect(mocks.queue.mock.calls[0][0].copy.title.en).toBe('Bruno passed you');
+  expect(mocks.queue.mock.calls[0][0].copy.body.en).toBe('Tic Tac Toe: play ranked to get back in front.');
+  mocks.passed.mockClear();
+  await mobilePushSocial.matchSettled({ ...settled, noContest: true });
+  await mobilePushSocial.matchSettled({ ...settled, gameKey: 'unknown' });
+  config.PUSH_DELIVERY_ENABLED = false;
+  await mobilePushSocial.matchSettled(settled);
+  expect(mocks.passed).not.toHaveBeenCalled();
+  config.PUSH_DELIVERY_ENABLED = true;
+  mocks.passed.mockRejectedValue(new Error('database down'));
+  await expect(mobilePushSocial.matchSettled(settled)).resolves.toBeUndefined();
 });

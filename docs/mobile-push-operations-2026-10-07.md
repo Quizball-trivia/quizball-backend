@@ -53,6 +53,16 @@ Migration `20261226260000_mobile_push_friends_and_streak.sql` adds the kinds `st
 - **Switches:** friend and invite messages depend on `PUSH_DELIVERY_ENABLED` alone; `PUSH_REMINDERS_ENABLED` covers `daily` and `streak`. Switch delivery on only after every server from before this change has stopped: an old one cancels the new kinds.
 - Friend and invite messages are fire-and-forget: a failure never reaches the friend request or the invite.
 
+## A friend passes you, the Monday show, streak milestones (December 27)
+
+Migration `20261228110000_mobile_push_passed_and_show.sql` adds the kinds `passed` and `show` and two preferences (`friend_passed_enabled`, `show_reminders_enabled`, both off by default).
+
+- **Order:** migration first (the new server reads both columns for every preference change), then every server, then the app update that offers the switches. A server from before this change refuses the new switches and cancels the new kinds, so turn delivery on only after the last old one has stopped.
+- **Friend passes you:** when a rated match settles, the friends its players went past in that game's ranking are told: only placed players, never bots or guests, never somebody who sat in the same match, never for a placement game. At most one in 24 hours, and one per friend and game while the event is kept (30 days). Held back between 22:00 and 9:00, and cancelled if the friend is no longer ahead by then. Depends on `PUSH_DELIVERY_ENABLED` alone. Game names: `mobile-push.games.ts` (a test keeps it equal to `RANKED_GAMES`).
+- **Monday show:** 15 minutes before 22:00 Tbilisi time, only while that Monday's show is open and its host has not started the game; it expires at 22:00. The host starts the game itself later, so the text promises no start time. The app offers the switch only where it shows the event. Covered by `PUSH_REMINDERS_ENABLED`, and not part of the one-reminder-a-day cap.
+- **Quiet hours follow each phone's own time zone** (all kinds), and a message is not kept for a phone that is off past the start of its quiet hours.
+- **Streak milestone:** no message of its own. When today's Longshot makes the streak a celebrated length (3, 7, 14, 30…), the streak reminder says that instead.
+
 ## Verification boundaries
 
 The isolated local suite passes 51 tests across repository, worker, transport and database-target files using only PostgreSQL `quizball_push_test_20261007` on loopback. Thirteen OpenAPI snapshot/contract tests pass. The fixture explicitly covers the production users table without staging's optional `partner_slug` column, plus filtering when that optional column exists. The default shared-database suite excludes this tier; CI runs `npm run test:push` separately on its disposable PostgreSQL service. The dedicated URL guard rejects remote hosts, other database names and connection-override query parameters before connecting. These tests do not contact Expo, Firebase, Apple, staging or production. They cover malformed provider replies, timeouts, shared request-level backoff, bounded credential retries and isolation of individual device failures. Both device routes require a revision, and registration acknowledgement permits both true and false.

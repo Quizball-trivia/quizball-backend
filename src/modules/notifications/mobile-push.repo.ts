@@ -3,32 +3,38 @@ import { config } from '../../core/config.js';
 import type { Json } from '../../db/types.js';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { encryptPushToken, pushTokenFingerprint, pushFingerprintKeyIdentity } from './mobile-push.crypto.js';
+import { PLACEMENT_GAMES } from '../rank/rank.formula.js';
 import { addDays, dayEndsAt, releaseDay } from '../daily/daily.calendar.js';
 import { streaksWaiting } from '../rewards/streak.service.js';
-import { dailyCopy, streakCopy, type PushCopy, type PushLocale } from './mobile-push.copy.js';
-import { REMINDER_WINDOW_MS, awake, localHour, streakWindow } from './mobile-push.schedule.js';
+import { isCelebration } from '../rewards/streak.rules.js';
+import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
+import { dailyCopy, showCopy, streakCopy, streakMilestoneCopy, type PushCopy, type PushLocale } from './mobile-push.copy.js';
+import { REMINDER_WINDOW_MS, awake, localHour, showSoon, streakWindow } from './mobile-push.schedule.js';
 import type { PushDeviceInput, PushUnregisterInput, PushPreferences, PushPreferencesUpdate, PushCampaignInput } from './mobile-push.schemas.js';
 
 interface PreferenceRow {
   match_invites_enabled: boolean; daily_reminders_enabled: boolean; new_games_enabled: boolean;
-  streak_reminders_enabled: boolean; friend_requests_enabled: boolean;
+  streak_reminders_enabled: boolean; friend_requests_enabled: boolean; friend_passed_enabled: boolean; show_reminders_enabled: boolean;
   daily_reminder_hour: number; timezone: string; consent_epoch: string | number;
 }
 function preferences(row?: PreferenceRow): PushPreferences {
   return { matchInvitesEnabled: row?.match_invites_enabled ?? false, dailyRemindersEnabled: row?.daily_reminders_enabled ?? false,
     newGamesEnabled: row?.new_games_enabled ?? false, streakRemindersEnabled: row?.streak_reminders_enabled ?? false,
-    friendRequestsEnabled: row?.friend_requests_enabled ?? false, dailyReminderHour: row?.daily_reminder_hour ?? 19, timezone: row?.timezone ?? 'UTC' };
+    friendRequestsEnabled: row?.friend_requests_enabled ?? false, friendPassedEnabled: row?.friend_passed_enabled ?? false,
+    showRemindersEnabled: row?.show_reminders_enabled ?? false, dailyReminderHour: row?.daily_reminder_hour ?? 19, timezone: row?.timezone ?? 'UTC' };
 }
 export interface PushJob {
   id: string; event_id: string; device_id: string; device_generation: number; lease_token: string;
   attempts: number; ticket_id: string | null; receipt_checks: number;
 }
-export type PushCategory = 'daily'|'new_games'|'test'|'streak'|'friend'|'invite';
+export type PushCategory = 'daily'|'new_games'|'test'|'streak'|'friend'|'invite'|'passed'|'show';
 export interface PushPayload {
   token_encrypted: string; locale: PushLocale; title: Record<string,string>; body: Record<string,string>;
   route: string; user_id: string; category: PushCategory; expires_at: Date;
   /** What the app is told: the category, and for a friend message whether it is a 'request' or was 'accepted'. */
   kind: string;
+  /** This phone's own: a second phone can be where it is night. */
+  timezone: string;
 }
 /** One reminder a day at most, so a shorter streak than this is not worth it. */
 const STREAK_REMINDER_MIN_DAYS = 2;
@@ -134,13 +140,16 @@ export const mobilePushRepo = {
         new_games_enabled = COALESCE(${input.newGamesEnabled ?? null}, new_games_enabled),
         streak_reminders_enabled = COALESCE(${input.streakRemindersEnabled ?? null}, streak_reminders_enabled),
         friend_requests_enabled = COALESCE(${input.friendRequestsEnabled ?? null}, friend_requests_enabled),
+        friend_passed_enabled = COALESCE(${input.friendPassedEnabled ?? null}, friend_passed_enabled),
+        show_reminders_enabled = COALESCE(${input.showRemindersEnabled ?? null}, show_reminders_enabled),
         daily_reminder_hour = COALESCE(${input.dailyReminderHour ?? null}, daily_reminder_hour),
         timezone = COALESCE(${input.timezone ?? null}, timezone), consent_epoch = consent_epoch + 1, updated_at = now()
         WHERE user_id = ${userId} RETURNING *`;
       await tx`INSERT INTO mobile_push_consent_log(user_id, choices) VALUES(${userId},${tx.json(input as Json)})`;
       const next = preferences(row);
       const wanted = ([['new_games', next.newGamesEnabled], ['daily', next.dailyRemindersEnabled], ['streak', next.streakRemindersEnabled],
-        ['friend', next.friendRequestsEnabled], ['invite', next.matchInvitesEnabled]] as const).filter(([, on]) => on).map(([category]) => category);
+        ['friend', next.friendRequestsEnabled], ['invite', next.matchInvitesEnabled],
+        ['passed', next.friendPassedEnabled], ['show', next.showRemindersEnabled]] as const).filter(([, on]) => on).map(([category]) => category);
       await tx`UPDATE mobile_push_jobs j SET status = 'cancelled', lease_token = NULL FROM mobile_push_events e
         WHERE e.id = j.event_id AND e.user_id = ${userId} AND e.category <> 'test' AND e.category <> ALL(${wanted}::text[]) AND j.status IN ('pending','sending')`;
       // What is still wanted carries on under the new consent.
@@ -236,7 +245,7 @@ export const mobilePushRepo = {
     for (const row of due) {
       const days = streaks.get(row.user_id);
       const when = days === undefined ? 'over' : windows.get(row.timezone);
-      if (when === 'open') reminders.push({ userId: row.user_id, category: 'streak', copy: streakCopy(days!), route: '/play/game/sky-shot' });
+      if (when === 'open') reminders.push({ userId: row.user_id, category: 'streak', copy: isCelebration(days! + 1) ? streakMilestoneCopy(days! + 1) : streakCopy(days!), route: '/play/game/sky-shot' });
       else if (when !== 'ahead' && row.daily) reminders.push({ userId: row.user_id, category: 'daily', copy: dailyCopy, route: '/(tabs)' });
     }
     // Each row share-locks its player until commit, and a match that settles locks the same players in id order: so the
@@ -258,6 +267,46 @@ export const mobilePushRepo = {
       });
     }
   },
+  /** Tonight's show, a quarter of an hour before it goes on air, while its host has not started the game. Where it is night the worker holds it back. */
+  async queueShow(allowedUsers?: string[], now = new Date()) {
+    const { eventDate } = wlHostRunWeek(now.getTime()), onAir = new Date(wlHostRunShowAt(eventDate));
+    if (!showSoon(now, onAir)) return;
+    await sql.begin(async transaction => {
+      const tx = transaction as unknown as typeof sql;
+      const events = await tx<{ id: string }[]>`
+        INSERT INTO mobile_push_events(user_id,category,local_day,source_key,consent_epoch,title,body,route,expires_at)
+        SELECT p.user_id,'show',${eventDate}::date,${`show:${eventDate}`},p.consent_epoch,${tx.json(showCopy.title)},${tx.json(showCopy.body)},
+          '/(game)/orshabatoba',${onAir}::timestamptz
+        FROM mobile_push_preferences p JOIN users u ON u.id = p.user_id
+        WHERE p.show_reminders_enabled
+          AND (${allowedUsers === undefined} OR p.user_id = ANY(${allowedUsers ?? []}::uuid[]))
+          AND EXISTS(SELECT 1 FROM wl_tournaments t WHERE t.config->>'event_slug' = 'orshabatoba' AND t.config->>'event_date' = ${eventDate}
+            AND t.status = 'entry_open' AND t.qualifier_starts_at IS NULL)
+          AND NOT u.is_ai AND NOT u.is_seed AND NOT u.is_deleted AND NOT u.is_banned
+          AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL AND (to_jsonb(u)->>'partner_slug') IS NULL AND u.role::text <> 'partner_staff'
+          AND EXISTS(SELECT 1 FROM mobile_push_devices d WHERE d.user_id = p.user_id AND d.active)
+        ORDER BY p.user_id ON CONFLICT DO NOTHING RETURNING id`;
+      await queueJobs(tx, events.map(event => event.id));
+    });
+  },
+  /**
+   * The friends a rated match has just taken its players past in that game, one row per friend who wants to know.
+   * Not the people of the same match: they saw it. A placement game reveals a rank, it does not climb past anybody.
+   */
+  async friendsPassed(source: string, matchId: string) {
+    return sql<{ userId: string; passerId: string; name: string | null; game: string }[]>`
+      SELECT p.user_id AS "userId", c.rated_user_id AS "passerId", me.nickname AS name, c.game_key AS game
+      FROM rating_changes c
+        JOIN users me ON me.id = c.rated_user_id AND NOT me.is_ai
+        CROSS JOIN LATERAL (SELECT user_high_id AS id FROM friendships WHERE user_low_id = c.rated_user_id
+          UNION ALL SELECT user_low_id FROM friendships WHERE user_high_id = c.rated_user_id) f
+        JOIN mobile_push_preferences p ON p.user_id = f.id AND p.friend_passed_enabled
+        JOIN game_ratings g ON g.subject_id = f.id AND g.game_key = c.game_key AND g.season_id = c.season_id
+      WHERE c.source = ${source} AND c.match_id = ${matchId} AND c.subject_kind = 'user' AND c.placement_game_no IS NULL
+        AND g.placement_played >= ${PLACEMENT_GAMES} AND g.rp > c.old_rp AND g.rp < c.new_rp
+        AND NOT EXISTS(SELECT 1 FROM rating_changes o WHERE o.source = c.source AND o.match_id = c.match_id AND o.rated_user_id = f.id)
+      ORDER BY p.user_id, c.new_rp DESC`;
+  },
   /** The names a friend message needs; null when the request is gone or was not accepted. */
   async acceptedRequest(requestId: string) {
     const [row] = await sql<{ sender: string; friend: string; name: string | null }[]>`
@@ -267,9 +316,10 @@ export const mobilePushRepo = {
   },
   /**
    * A message about one other player. `friend` waits for the morning (the worker defers it) and is sent once per person
-   * and kind; `invite` is only worth sending now, so in the night it is not sent at all.
+   * and kind; `passed` waits too, at most one in 24 hours; `invite` is only worth sending now, so in the night it
+   * is not sent at all.
    */
-  async queueSocial(input: { userId: string; fromUserId: string; category: 'friend' | 'invite'; sourceKey: string; copy: PushCopy; route: string; expiresAt: Date }) {
+  async queueSocial(input: { userId: string; fromUserId: string; category: 'friend' | 'invite' | 'passed'; sourceKey: string; copy: PushCopy; route: string; expiresAt: Date }) {
     return sql.begin(async transaction => {
       const tx = transaction as unknown as typeof sql;
       // One at a time per player, so the caps below count every message before this one.
@@ -281,7 +331,10 @@ export const mobilePushRepo = {
         FROM mobile_push_preferences p JOIN users u ON u.id = p.user_id
         WHERE p.user_id = ${input.userId} AND NOT u.is_ai
           AND EXISTS(SELECT 1 FROM mobile_push_devices d WHERE d.user_id = p.user_id AND d.active)
-          AND CASE WHEN ${input.category} = 'friend' THEN p.friend_requests_enabled
+          AND CASE ${input.category}::text WHEN 'passed' THEN p.friend_passed_enabled
+              AND NOT EXISTS(SELECT 1 FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category = 'passed'
+                AND e.created_at > now() - interval '24 hours')
+            WHEN 'friend' THEN p.friend_requests_enabled
               AND (SELECT count(*) FROM mobile_push_events e WHERE e.user_id = p.user_id AND e.category = 'friend'
                 AND e.created_at > now() - interval '24 hours') < ${FRIEND_PUSHES_PER_DAY}
             ELSE p.match_invites_enabled AND extract(hour FROM now() AT TIME ZONE p.timezone) >= 8
@@ -307,7 +360,7 @@ export const mobilePushRepo = {
     return job ?? null;
   },
   async payload(job: PushJob): Promise<PushPayload | null> {
-    const [row] = await sql<PushPayload[]>`SELECT d.token_encrypted,d.locale,e.title,e.body,e.route,e.user_id,e.category,e.expires_at,
+    const [row] = await sql<PushPayload[]>`SELECT d.token_encrypted,d.locale,e.title,e.body,e.route,e.user_id,e.category,e.expires_at,COALESCE(d.timezone,p.timezone) AS timezone,
         CASE WHEN e.category = 'friend' THEN split_part(e.source_key, ':', 1) ELSE e.category END AS kind
       FROM mobile_push_jobs j JOIN mobile_push_events e ON e.id = j.event_id
       JOIN mobile_push_devices d ON d.id = j.device_id JOIN users u ON u.id = e.user_id
@@ -328,6 +381,15 @@ export const mobilePushRepo = {
               AND EXISTS(SELECT 1 FROM lobby_challenge_invitations i JOIN lobbies l ON l.id = i.lobby_id
                 WHERE i.id = CASE WHEN e.category = 'invite' THEN split_part(e.source_key, ':', 2)::uuid END AND i.to_user_id = e.user_id AND i.status = 'pending'
                   AND l.status = 'waiting' AND l.host_user_id = i.from_user_id)
+            WHEN 'show' THEN p.show_reminders_enabled AND EXISTS(SELECT 1 FROM wl_tournaments t WHERE t.config->>'event_slug' = 'orshabatoba'
+              AND t.config->>'event_date' = e.local_day::text AND t.status = 'entry_open' AND t.qualifier_starts_at IS NULL)
+            -- Still ahead, and still a friend.
+            WHEN 'passed' THEN p.friend_passed_enabled
+              AND EXISTS(SELECT 1 FROM game_ratings mine JOIN game_ratings theirs USING (game_key, season_id) JOIN seasons s ON s.id = season_id AND s.status = 'open'
+                WHERE mine.subject_id = e.user_id AND game_key = split_part(e.source_key, ':', 2)
+                  AND theirs.subject_id = CASE WHEN e.category = 'passed' THEN split_part(e.source_key, ':', 1)::uuid END AND theirs.rp > mine.rp)
+              AND EXISTS(SELECT 1 FROM friendships f WHERE (f.user_low_id = e.user_id AND f.user_high_id::text = split_part(e.source_key, ':', 1))
+                OR (f.user_high_id = e.user_id AND f.user_low_id::text = split_part(e.source_key, ':', 1)))
             WHEN 'friend' THEN p.friend_requests_enabled AND CASE split_part(e.source_key, ':', 1)
               WHEN 'request' THEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.receiver_user_id = e.user_id AND r.status = 'pending'
                 AND r.sender_user_id::text = split_part(e.source_key, ':', 2))

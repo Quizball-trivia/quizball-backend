@@ -315,10 +315,10 @@ describe('the ads migration files', () => {
     }
   });
 
-  it('are the last two migrations, in order, and the runner checks the ads schema', () => {
+  it('follow each other, in order, and the runner checks the ads schema', () => {
     const { readdirSync } = require('node:fs') as typeof import('node:fs');
     const files = readdirSync(directory).filter((f) => f.endsWith('.sql')).sort();
-    expect(files.slice(-2)).toEqual(FILES);
+    expect(files.slice(files.indexOf(FILES[0]!), files.indexOf(FILES[0]!) + 2)).toEqual(FILES);
     expect(readFileSync(join(__dirname, '../../scripts/run-migrations.mjs'), 'utf8')).toContain("'harness','ads')");
   });
 

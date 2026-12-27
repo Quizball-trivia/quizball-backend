@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, afterAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { friendRequestCopy } from '../../src/modules/notifications/mobile-push.copy.js';
+import { friendPassedCopy, friendRequestCopy } from '../../src/modules/notifications/mobile-push.copy.js';
 import { sql } from '../../src/db/index.js';
 import { mobilePushRepo as repo } from '../../src/modules/notifications/mobile-push.repo.js';
 import { decryptPushToken, encryptPushToken, pushTokenFingerprint } from '../../src/modules/notifications/mobile-push.crypto.js';
@@ -38,6 +38,10 @@ beforeAll(async()=>{
     ALTER TABLE lobby_challenge_invitations ADD COLUMN IF NOT EXISTS lobby_id uuid;
     CREATE TABLE IF NOT EXISTS lobbies(id uuid PRIMARY KEY,host_user_id uuid,status text);
     CREATE TABLE IF NOT EXISTS friendships(user_low_id uuid,user_high_id uuid);
+    CREATE TABLE IF NOT EXISTS wl_tournaments(config jsonb,status text,qualifier_starts_at timestamptz);
+    CREATE TABLE IF NOT EXISTS seasons(id int,status text);
+    CREATE TABLE IF NOT EXISTS game_ratings(subject_id uuid,game_key text,season_id int,rp int,placement_played int);
+    CREATE TABLE IF NOT EXISTS rating_changes(source text,match_id uuid,rated_user_id uuid,subject_kind text,game_key text,season_id int,old_rp int,new_rp int,placement_game_no int);
     CREATE TABLE IF NOT EXISTS daily_challenge_reminders(user_id uuid,status text,sent_at timestamptz);`);
   // Run all regular tests against main's schema, which has no partner column.
   await sql.unsafe('ALTER TABLE users DROP COLUMN IF EXISTS partner_slug');
@@ -48,11 +52,13 @@ beforeAll(async()=>{
   await sql.unsafe(`ALTER TABLE mobile_push_devices DROP CONSTRAINT mobile_push_devices_locale_check;`);
   const friends=await readFile(new URL('../../supabase/migrations/20261226260000_mobile_push_friends_and_streak.sql',import.meta.url),'utf8');
   await sql.begin(async tx=>{await tx.unsafe(friends);});
+  const passed=await readFile(new URL('../../supabase/migrations/20261228110000_mobile_push_passed_and_show.sql',import.meta.url),'utf8');
+  await sql.begin(async tx=>{await tx.unsafe(passed);});
 });
 beforeEach(async()=>{
   await sql.unsafe(`TRUNCATE mobile_push_jobs,mobile_push_events,mobile_push_campaigns,mobile_push_consent_log,
     mobile_push_preferences,mobile_push_devices,mobile_push_provider_state,users,daily_challenge_reminders,
-    reward_finishes,streak_days,streak_cover_days,streak_profiles,sky_shot_days,friend_requests,lobby_challenge_invitations,lobbies,friendships CASCADE`);
+    reward_finishes,streak_days,streak_cover_days,streak_profiles,sky_shot_days,friend_requests,lobby_challenge_invitations,lobbies,friendships,wl_tournaments,seasons,game_ratings,rating_changes CASCADE`);
   await sql`INSERT INTO users(id) VALUES(${alice}),(${bob})`;
 });
 afterAll(async()=>{await sql.end({timeout:2});});
@@ -62,7 +68,7 @@ it('registers atomically, encrypts tokens, and defaults marketing consent off',a
   const rows=await sql`SELECT * FROM mobile_push_devices`;
   expect(rows).toHaveLength(1);expect(rows[0].token_encrypted).not.toContain(token);
   expect(decryptPushToken(rows[0].token_encrypted)).toBe(token);
-  expect(await repo.getPreferences(alice)).toEqual({matchInvitesEnabled:false,dailyRemindersEnabled:false,newGamesEnabled:false,streakRemindersEnabled:false,friendRequestsEnabled:false,dailyReminderHour:19,timezone:'Europe/Istanbul'});
+  expect(await repo.getPreferences(alice)).toEqual({matchInvitesEnabled:false,dailyRemindersEnabled:false,newGamesEnabled:false,streakRemindersEnabled:false,friendRequestsEnabled:false,friendPassedEnabled:false,showRemindersEnabled:false,dailyReminderHour:19,timezone:'Europe/Istanbul'});
 });
 it('queues self-test notifications for the current Home catalogue', async () => {
   await repo.register(alice, device);
@@ -309,6 +315,12 @@ it('falls back to the daily reminder when the streak is safe, short, lost or not
   await sql`INSERT INTO sky_shot_days VALUES('2026-12-25')`;
   await repo.updatePreferences(alice,{streakRemindersEnabled:false});expect(await daily()).toEqual(['daily']);
 });
+it('says so when today takes the streak to a celebrated length',async()=>{
+  await repo.register(alice,tbilisi);await repo.updatePreferences(alice,{streakRemindersEnabled:true});
+  await streakOf(alice,['2026-12-19','2026-12-20','2026-12-21','2026-12-22','2026-12-23','2026-12-24']);
+  await repo.queueReminders(undefined,streakTime);
+  expect((await queued())[0].title.en).toBe('One more day for a 7-day streak');
+});
 it('counts a missed day the freezes will cover as still in the streak',async()=>{
   await repo.register(alice,tbilisi);await repo.updatePreferences(alice,{streakRemindersEnabled:true});
   await streakOf(alice,['2026-12-21','2026-12-22','2026-12-23'],{freezes:1});
@@ -381,4 +393,82 @@ it('sends a game invite only by day, while it is open, and at most three an hour
   await sql`DELETE FROM lobby_challenge_invitations`;expect(await invite()).toBe(false);
   const [night]=await sql`SELECT name FROM pg_timezone_names WHERE extract(hour FROM now() AT TIME ZONE name)=3 LIMIT 1`;
   await sql`TRUNCATE mobile_push_events CASCADE`;await repo.updatePreferences(alice,{timezone:night.name});expect(await invite()).toBe(false);
+});
+
+const showDay='2026-12-28',beforeShow=new Date('2026-12-28T17:46:00Z');
+const wantsShow=async(user:string,phone=tbilisi)=>{await repo.register(user,phone);await repo.updatePreferences(user,{showRemindersEnabled:true});};
+const putShow=(status='entry_open',started:Date|null=null)=>sql`INSERT INTO wl_tournaments(config,status,qualifier_starts_at)
+  VALUES(${sql.json({event_slug:'orshabatoba',event_date:showDay})},${status},${started})`;
+it('tells who asked for it about the show once, in the quarter of an hour before it',async()=>{
+  await wantsShow(alice);await repo.register(bob,{...tbilisi,expoPushToken:'ExpoPushToken[bobtoken0123456789]'});await putShow();
+  await repo.queueShow(undefined,new Date('2026-12-28T17:44:00Z'));
+  await repo.queueShow(undefined,new Date('2026-12-28T18:00:00Z'));
+  await repo.queueShow([bob],beforeShow);
+  expect(await sql`SELECT 1 FROM mobile_push_events`).toHaveLength(0);
+  await repo.queueShow(undefined,beforeShow);await repo.queueShow(undefined,new Date('2026-12-28T17:50:00Z'));
+  expect(await sql`SELECT user_id,category,route,expires_at FROM mobile_push_events`).toEqual([
+    {user_id:alice,category:'show',route:'/(game)/orshabatoba',expires_at:new Date('2026-12-28T18:00:00Z')}]);
+});
+it('says nothing about a show that is off or already on',async()=>{
+  await wantsShow(alice);
+  await repo.queueShow(undefined,beforeShow);
+  await putShow('cancelled');await putShow('entry_open',beforeShow);
+  await repo.queueShow(undefined,beforeShow);
+  expect(await sql`SELECT 1 FROM mobile_push_events`).toHaveLength(0);
+});
+it('drops the show message when the host started meanwhile',async()=>{
+  await wantsShow(alice);await putShow();await repo.queueShow(undefined,beforeShow);
+  await sql`UPDATE mobile_push_events SET expires_at=now()+interval '10 minutes'`;
+  const job=(await repo.claim())!;
+  expect(await repo.payload(job)).toMatchObject({category:'show',kind:'show'});
+  await sql`UPDATE wl_tournaments SET qualifier_starts_at=now()`;
+  expect(await repo.payload(job)).toBeNull();
+});
+
+const carol='33333333-3333-4333-8333-333333333333',match='44444444-4444-4444-8444-444444444444';
+/** Bob (1000 to 1030) finished a rated match; Alice is his friend with `rp` in the same game. */
+const climb=async(rp:number,over:{kind?:string;placement?:number|null;placed?:number;game?:string}={})=>{
+  await sql`UPDATE users SET nickname='Bruno' WHERE id=${bob}`;
+  await sql`INSERT INTO seasons VALUES(3,'open')`;
+  await sql`INSERT INTO friendships VALUES(${alice},${bob})`;
+  await sql`INSERT INTO game_ratings VALUES(${alice},${over.game??'football_grid'},3,${rp},${over.placed??3}),(${bob},'football_grid',3,1030,3)`;
+  await sql`INSERT INTO rating_changes VALUES('grid',${match},${bob},${over.kind??'user'},'football_grid',3,1000,1030,${over.placement??null})`;
+  await repo.register(alice,device);await repo.updatePreferences(alice,{friendPassedEnabled:true});
+};
+it('finds the friends a match took its player past',async()=>{
+  await climb(1010);
+  expect(await repo.friendsPassed('grid',match)).toEqual([{userId:alice,passerId:bob,name:'Bruno',game:'football_grid'}]);
+  await repo.updatePreferences(alice,{friendPassedEnabled:false});
+  expect(await repo.friendsPassed('grid',match)).toEqual([]);
+});
+it.each([
+  ['was already behind',990,{}],['was level before',1000,{}],['is still ahead',1031,{}],['is level now',1030,{}],
+  ['plays another game',1010,{game:'auction'}],['has no rank yet',1010,{placed:2}],
+  ['is passed by a placement',1010,{placement:3}],['is passed by a computer player',1010,{kind:'bot'}],
+])('says nothing to a friend who %s',async(_,rp,over)=>{
+  await climb(rp,over);
+  expect(await repo.friendsPassed('grid',match)).toEqual([]);
+});
+it('says nothing to a friend who sat in the same match',async()=>{
+  await climb(1010);
+  await sql`INSERT INTO rating_changes VALUES('grid',${match},${alice},'user','football_grid',3,1040,1010,NULL)`;
+  expect(await repo.friendsPassed('grid',match)).toEqual([]);
+});
+it('sends one such message a day, and only while the friend is still ahead and still a friend',async()=>{
+  await climb(1010);
+  const passed=(from:string)=>repo.queueSocial({userId:alice,fromUserId:from,category:'passed',sourceKey:`${from}:football_grid`,
+    copy:friendPassedCopy('Bruno',friendRequestCopy('x').title),route:'/(tabs)/leaderboard',expiresAt:new Date(Date.now()+86_400_000)});
+  expect(await passed(bob)).toBe(true);expect(await passed(bob)).toBe(false);expect(await passed(carol)).toBe(false);
+  // Two around midnight would both arrive in the morning.
+  await sql`UPDATE mobile_push_events SET local_day=local_day-1`;expect(await passed(carol)).toBe(false);
+  const job=(await repo.claim())!;
+  expect(await repo.payload(job)).toMatchObject({category:'passed',kind:'passed',route:'/(tabs)/leaderboard',timezone:'Europe/Istanbul'});
+  await sql`UPDATE game_ratings SET rp=1030 WHERE subject_id=${alice}`;
+  expect(await repo.payload(job)).toBeNull();
+  await sql`UPDATE game_ratings SET rp=1010 WHERE subject_id=${alice}`;
+  await sql`UPDATE seasons SET status='closed'`;
+  expect(await repo.payload(job)).toBeNull();
+  await sql`UPDATE seasons SET status='open'`;
+  await sql`DELETE FROM friendships`;
+  expect(await repo.payload(job)).toBeNull();
 });

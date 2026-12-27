@@ -1,7 +1,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { decryptPushToken, PushTokenDecryptionError } from './mobile-push.crypto.js';
-import { localHour, NIGHT_FROM, NIGHT_TO } from './mobile-push.schedule.js';
+import { isQuiet, localHour, msUntilQuiet, NIGHT_FROM, NIGHT_TO, type QuietHours } from './mobile-push.schedule.js';
 import { mobilePushRepo, type PushCategory, type PushJob } from './mobile-push.repo.js';
 import { PushTransportError, readExpoReceipt, sendExpoPush } from './mobile-push.transport.js';
 
@@ -24,10 +24,10 @@ async function providerFailure(error: unknown) {
       error.status === 401 || error.status === 403 ? 300 : 60));
   }
 }
-const isReminder = (category: PushCategory) => category === 'daily' || category === 'streak';
-/** In these local hours a message waits: a friend's for the morning, a reminder until it expires. An invite cannot wait. */
-const quietHours: Partial<Record<PushCategory, { from: number; to: number }>> = { new_games: { from: 21, to: 9 }, friend: { from: 22, to: 9 },
-  daily: { from: NIGHT_FROM, to: NIGHT_TO }, streak: { from: NIGHT_FROM, to: NIGHT_TO } };
+const isReminder = (category: PushCategory) => category === 'daily' || category === 'streak' || category === 'show';
+/** In these local hours a message waits: a friend's for the morning, a reminder or an invite until it expires. */
+const quietHours: Partial<Record<PushCategory, QuietHours>> = { new_games: { from: 21, to: 9 }, friend: { from: 22, to: 9 }, passed: { from: 22, to: 9 }, invite: { from: 24, to: 8 },
+  daily: { from: NIGHT_FROM, to: NIGHT_TO }, streak: { from: NIGHT_FROM, to: NIGHT_TO }, show: { from: NIGHT_FROM, to: NIGHT_TO } };
 export async function deliverPushJob(job: PushJob) {
   const payload = await mobilePushRepo.payload(job);
   if (!payload || !pushUserAllowed(payload.user_id) || (isReminder(payload.category) && !config.PUSH_REMINDERS_ENABLED)) {
@@ -35,10 +35,7 @@ export async function deliverPushJob(job: PushJob) {
   }
   if (!config.PUSH_DELIVERY_ENABLED || await mobilePushRepo.providerBlocked()) { await mobilePushRepo.defer(job, 60); return; }
   const quiet = quietHours[payload.category];
-  if (quiet) {
-    const hour = localHour(new Date(), (await mobilePushRepo.getPreferences(payload.user_id)).timezone);
-    if (hour !== null && (hour < quiet.to || hour >= quiet.from)) { await mobilePushRepo.defer(job, 1800); return; }
-  }
+  if (quiet && isQuiet(localHour(new Date(), payload.timezone), quiet)) { await mobilePushRepo.defer(job, 1800); return; }
   try {
     // Final owner/generation/consent fence, immediately before provider handoff.
     const current = await mobilePushRepo.payload(job);
@@ -49,7 +46,8 @@ export async function deliverPushJob(job: PushJob) {
       title: current.title[current.locale] ?? current.title.en, body: current.body[current.locale] ?? current.body.en,
       data: { route: current.route, eventId: job.event_id, pushOwnerId: current.user_id, kind: current.kind },
       ...(current.category === 'invite' ? { priority: 'high' } : {}),
-      ttl: Math.max(1, Math.floor((new Date(current.expires_at).getTime() - Date.now()) / 1000)),
+      ttl: Math.max(1, Math.floor(Math.min(new Date(current.expires_at).getTime() - Date.now(),
+        quiet ? msUntilQuiet(new Date(), current.timezone, quiet) : Infinity) / 1000)),
       collapseId: job.event_id, tag: job.event_id, threadId: 'quizball-games' });
     if (ticket.status === 'ok') { await mobilePushRepo.settle(job, 'ticketed', null, ticket.id!, 900); return; }
     const code = ticket.details?.error ?? 'TICKET_ERROR';
@@ -104,7 +102,9 @@ export async function tickMobilePush() {
   if (retention) retentionAt = Date.now() + 3600_000;
   if (config.PUSH_REMINDERS_ENABLED && Date.now() >= remindersAt) {
     remindersAt = Date.now() + 120_000;
-    await mobilePushRepo.queueReminders(config.NODE_ENV === 'prod' ? undefined : testUsers());
+    const allowed = config.NODE_ENV === 'prod' ? undefined : testUsers();
+    await mobilePushRepo.queueReminders(allowed);
+    await mobilePushRepo.queueShow(allowed);
   }
   await drain(false, 80);
   await drain(true, 80);

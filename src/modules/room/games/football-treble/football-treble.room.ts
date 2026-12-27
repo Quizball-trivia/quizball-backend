@@ -61,9 +61,9 @@ export type TrebleCommand = z.infer<typeof trebleCommandSchema>;
 const optionsSchema = z.object({ length: z.enum(GAME_LENGTHS as unknown as [GameLength, ...GameLength[]]), extras: z.boolean() }).strict();
 
 const l10n = z.record(z.string(), z.string());
-const rosterSchema = z.object({
+export const rosterSchema = z.object({
   leagues: z.array(z.object({ id: z.string().min(1), name: l10n, short: z.string().min(1) })).min(1),
-  players: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), club: z.string(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
+  players: z.array(z.object({ id: z.string().min(1).max(80), name: z.string().min(1), club: z.string(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
 });
 const cardSchema = z.object({ id: z.string().min(1), kind: z.literal('choice'), prompt: l10n, options: z.array(l10n).length(4), answer: z.number().int().min(0).max(3) });
 const contentSchema = z.object({
@@ -78,7 +78,7 @@ const contentSchema = z.object({
 export function rosterFits(roster: z.infer<typeof rosterSchema>): boolean {
   const ids = new Set(roster.leagues.map((l) => l.id));
   const needed = [...new Set(BOARD.flatMap((s) => (s.league ? [s.league] : [])))];
-  return needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
+  return ids.size === roster.leagues.length && needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
     && new Set(roster.players.map((p) => p.id)).size === roster.players.length;
 }
 

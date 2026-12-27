@@ -92,6 +92,8 @@ export const harnessRepo = {
              (SELECT max(lr.started_at) FROM harness.runs lr WHERE lr.agent_slug = a.slug) AS last_run_at
         FROM harness.agents a
         LEFT JOIN harness.runs r ON r.agent_slug = a.slug AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+       -- An archived agent is put away: HQ does not list it.
+       WHERE a.status <> 'archived'
        GROUP BY a.slug
        ORDER BY a.team, a.slug`;
   },

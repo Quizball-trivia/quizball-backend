@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDirectory, judge, withGreek, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { buildDirectory, judge, withArabic, withGreek, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
 
 // Invented footballers only: the repository is public.
@@ -512,5 +512,76 @@ describe('Darts 501: a name two footballers of one category hold scores the one 
 
   it('once the other one is thrown, the free repeat does not tell whether the owner is in the category', () => {
     expect(read(b([['allvo', 60], ['jon', 11]]), 'Alvo', ['allvo'])).toEqual(read(b([['allvo', 60], ['zim', 9]]), 'Alvo', ['allvo']));
+  });
+});
+
+describe('Darts 501: names in Arabic letters follow the same rules as Russian and Greek ones', () => {
+  const N = (eid: string, name: string, fame: number, aliases: string[] = []): TenableEntity => ({ eid, name, known: name.split(' ').slice(1).join(' ') || name, fame, aliases, qualifier: null });
+  // Invented: Tam and Vel share a surname; "Rellin" and "Rellyn" are one spelling in Arabic, Russian and Greek.
+  const men: Array<[eid: string, fame: number, latin: string, ru: string, el: string, ar: string]> = [
+    ['tam', 30, 'Tam Dorvek', 'Там Дорвек', 'Ταμ Ντόρβεκ', 'تام دورفيك'], ['vel', 25, 'Vel Dorvek', 'Вел Дорвек', 'Βελ Ντόρβεκ', 'فيل دورفيك'],
+    ['pav', 45, 'Pavo Rellin', 'Паво Реллин', 'Πάβο Ρέλιν', 'بافو ريلين'], ['gio', 42, 'Gio Rellyn', 'Джо Реллин', 'Τζο Ρέλιν', 'جيو ريلين'],
+    ['ugo', 60, 'Ugo Selmar', 'Уго Селмар', 'Ούγκο Σέλμαρ', 'أوغو سيلمار'], ['kai', 40, 'Kai Morrow', 'Кай Морроу', 'Κάι Μόροου', 'كاي مورو'],
+  ];
+  const side = (at: 3 | 4 | 5, script: 'cyrillic' | 'greek' | 'arabic', more: TenableEntity[] = []) => buildDirectory('player', 'rel', [...men.map((m) => N(m[0], m[at], m[1])), ...more], script);
+  const others = (latin: TenableEntity[] = [], ru: TenableEntity[] = [], el: TenableEntity[] = []) =>
+    withGreek(withRussian(buildDirectory('player', 'rel', [...men.map((m) => N(m[0], m[2], m[1])), ...latin]), side(3, 'cyrillic', ru)), side(4, 'greek', el));
+  const all = withArabic(others(), side(5, 'arabic'));
+  const ids = men.map((m) => m[0]);
+  const at = (entries: Array<[string, number]>, coverage: Iterable<string> = ids, directory = all): Board => ({ directory, coverage: new Set(coverage), entries: new Map(entries) });
+  const ambiguous = { free: true, verdict: 'ambiguous', eid: null };
+
+  it('one surname for everyone it may name scores its one holder in the category, a better-known uncovered namesake or not', () => {
+    expect(all.identify('دورفيك')).toEqual({ kind: 'ambiguous' });
+    expect(read(at([['vel', 40]], ['vel', 'kai']), 'دورفيك')).toMatchObject({ free: false, verdict: 'score', eid: 'vel', value: 40 });
+    expect(read(at([['tam', 7], ['vel', 40]], ['vel', 'kai']), 'دورفيك')).toEqual(ambiguous);
+    expect(read(at([['kai', 9]], ['vel', 'kai']), 'دورفيك')).toEqual(ambiguous);
+  });
+
+  it('one spelling for different Latin surnames scores its one holder in the category, and only him', () => {
+    expect(read(at([['gio', 30], ['kai', 9]]), 'ريلين')).toMatchObject({ free: false, verdict: 'score', eid: 'gio', value: 30 });
+    expect(read(at([['pav', 40]]), 'ريلين')).toMatchObject({ free: false, verdict: 'score', eid: 'pav', value: 40 });
+    expect(read(at([['pav', 40], ['gio', 30]]), 'ريلين')).toEqual(ambiguous);
+    expect(read(at([['kai', 9]]), 'ريلين')).toEqual(ambiguous);
+    expect(read(at([['gio', 30]]), 'ريلين', ['gio'])).toEqual(ambiguous);
+    expect(read(at([['gio', 30]], ['pav']), 'ريلين')).toEqual(ambiguous);
+    expect(read(at([['gio', 30]]), 'ريلين a').free).toBe(true);
+  });
+
+  it('stays free when another entry in the category, or somebody outside it with another surname, may be meant', () => {
+    const near = withArabic(others([N('rel', 'Dino Relinos', 10)], [N('rel', 'Дино Релинос', 10)], [N('rel', 'Ντίνο Ρελίνος', 10)]), side(5, 'arabic', [N('rel', 'دينو ريلينوس', 10)]));
+    expect(read(at([['gio', 30]], [...ids, 'rel'], near), 'ريلين')).toMatchObject({ verdict: 'score', eid: 'gio' });
+    expect(read(at([['gio', 30], ['rel', 5]], [...ids, 'rel'], near), 'ريلين')).toEqual(ambiguous);
+    const outside = withArabic(others([N('rem', 'Remo Dorveka', 20)], [N('rem', 'Ремо Дорвека', 20)], [N('rem', 'Ρέμο Ντορβέκα', 20)]), side(5, 'arabic', [N('rem', 'ريمو دورفيكا', 20, ['ريمو دورفيك'])]));
+    expect(read(at([['vel', 40]], ['vel', 'rem'], outside), 'دورفيك')).toEqual(ambiguous);
+  });
+
+  it('a name spelt differently never scores for another footballer', () => {
+    for (const [eid, , ...names] of men) {
+      for (const name of names) {
+        const board = men.filter((m) => m[0] !== eid).map((m): [string, number] => [m[0], 10]);
+        expect(read(at(board), name), name).toMatchObject({ free: false, verdict: 'miss', eid });
+        for (const other of board) expect(read(at([other]), name), `${name} / ${other[0]}`).toMatchObject({ verdict: 'miss', eid });
+      }
+    }
+  });
+
+  it('Russian, Greek and Latin answers read the same with and without the Arabic names', () => {
+    const before = others();
+    const texts = men.flatMap((m) => [m[2], m[3], m[4]]).flatMap((name) => [name, name.split(' ')[1]]);
+    const boards: Array<Array<[string, number]>> = [[], ids.map((e) => [e, 5]), ...ids.map((e): Array<[string, number]> => [[e, 5]])];
+    for (const entries of boards) for (const coverage of [ids, ['vel', 'gio', 'kai']]) for (const text of texts) {
+      expect(read(at(entries, coverage), text), text).toEqual(read(at(entries, coverage, before), text));
+    }
+    expect(read(at([['vel', 40]], ['vel', 'kai'], before), 'دورفيك').free).toBe(true);
+  });
+
+  it('each script reads its shared surnames alike on the same boards', () => {
+    const boards: Array<Array<[string, number]>> = [[], ids.map((e) => [e, 5]), ...ids.map((e): Array<[string, number]> => [[e, 5]])];
+    for (const entries of boards) for (const coverage of [ids, ['vel', 'gio', 'kai']]) for (const i of [0, 2, 4, 5]) {
+      const [ru, el, ar] = [3, 4, 5].map((script) => read(at(entries, coverage), String(men[i][script]).split(' ')[1]));
+      expect(ar).toEqual(ru);
+      expect(ar).toEqual(el);
+    }
   });
 });

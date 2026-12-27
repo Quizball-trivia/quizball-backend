@@ -1,9 +1,9 @@
-import { boardNamesake, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
-import { isCyrillicText, isGreekText, normalizeName, normalizeNameCyrillic, normalizeNameGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
+import { normalizeName, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
  * Football Darts 501, pure: everyone starts on 501, a dart is one named footballer of the category and his number in it
@@ -68,7 +68,7 @@ export interface Board {
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 5;
+export const DARTS_JUDGE_REVISION = 6;
 
 /** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
 const heldRecord = (board: Board, eid: string): string => {
@@ -174,13 +174,6 @@ function famousNamesake(board: Board, used: ReadonlySet<string>, text: string, r
   return top !== undefined && others.every((eid) => fame(eid) < fame(top)) ? top : null;
 }
 
-/** The directory and normaliser a text is read with: the same script priority as the composite directory. */
-function scriptOf(directory: Directory, text: string): [Directory, (raw: string) => string] {
-  const greek = isGreekText(text) ? directory.greek : undefined;
-  const russian = !greek && isCyrillicText(text) ? directory.russian : undefined;
-  return greek ? [greek, normalizeNameGreek] : russian ? [russian, normalizeNameCyrillic] : [directory, normalizeName];
-}
-
 /** True when a name ends with the key as whole words, spaced or written together. */
 function endsWithWords(own: string, key: string): boolean {
   const words = own.split(' ');
@@ -219,7 +212,7 @@ function oneSurname(directory: Directory, text: string, holders: readonly string
     const own = (eid: string) => { const e = directory.entity(eid); return Boolean(e) && (ownName(e!.name) || ownName(e!.known) || latinSurnames(directory, eid).has(key)); };
     if (!holders.every(own)) return 'alias';
   }
-  const [script, normalize] = scriptOf(directory, text);
+  const [script, normalize] = directoryOf(directory, text);
   const key = normalize(text);
   if (!key) return 'no';
   const names = (eid: string) => { const e = script.entity(eid); return e ? [e.name, e.known, ...e.aliases].map(normalize).filter(Boolean) : []; };
@@ -256,7 +249,7 @@ function homographInCategory(board: Board, used: ReadonlySet<string>, text: stri
   if (holders.length < 2 || sharedReadings(board.directory, text).length > 0) return null;
   const there = onlyOne(holders.filter((eid) => board.entries.has(eid)));
   if (there.length !== 1 || used.has(there[0]) || !board.coverage.has(there[0])) return null;
-  const [script, normalize] = scriptOf(board.directory, text);
+  const [script, normalize] = directoryOf(board.directory, text);
   const key = normalize(text);
   const own = script.entity(there[0]);
   if (!key || !own) return null;
@@ -270,7 +263,7 @@ function homographInCategory(board: Board, used: ReadonlySet<string>, text: stri
  * (one holds a surname only inside a full name), so the release's holders alone cannot rule him out.
  */
 function meansAnotherEntry(board: Board, text: string, holder: string): boolean {
-  const [directory, normalize] = scriptOf(board.directory, text);
+  const [directory, normalize] = directoryOf(board.directory, text);
   const key = normalize(text);
   const joined = key.replace(/ /g, '');
   const latin = isLatinText(text);

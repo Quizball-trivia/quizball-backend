@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { categoryProblems, d501CategorySchema, MIN_SCORING, finishWithin } from '../../src/modules/darts501/darts501.content.js';
 import { checkoutWindow, D501, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
 import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
-import { buildDirectory } from '../../src/modules/tenable/tenable.identify.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
+import { buildDirectory, teamNamesOf } from '../../src/modules/tenable/tenable.identify.js';
 import { boardFor, category, coverage, directory, UNCOVERED } from './fixture.js';
 
 describe('scoreDart', () => {
@@ -59,6 +60,9 @@ describe('readDart: who first, then the category', () => {
     expect(read([...rows, { eid: 'start', name: 'Metvranikosta', known: 'Metvranikosta', fame: 80, aliases: [], qualifier: null }], 'Metvranik')).toMatchObject({ free: true });
   });
   describe('what nobody is called, against the category', () => {
+    const clubs = (...aliases: string[]) => installTeamNames('club', teamNamesOf(buildDirectory('club', 'g', [{ eid: 'c', name: 'Oddmere Rovers', known: 'Oddmere', fame: 5, aliases, qualifier: null }]))[0]!);
+    beforeEach(() => clubs());
+    afterEach(() => installTeamNames('club', null));
     const P = (eid: string, name: string, fame: number) => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null });
     const read = (people: Array<ReturnType<typeof P>>, text: string, inIt: string, used: string[] = [], { worth = 40, left = 501, pro = false, room = false } = {}) => {
       installFootballerNames(footballerNamesOf(buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })))));
@@ -80,6 +84,19 @@ describe('readDart: who first, then the category', () => {
       // Somebody else is as near, or it is his first name.
       expect(read([rufo, P('near', 'Udo Zandrec', 20)], 'Zndric', 'rufo')).toMatchObject({ free: true });
       expect(read([rufo, P('first', 'Zandr Morvik', 1)], 'Zandr', 'rufo')).toMatchObject({ free: true });
+    });
+    it('is read in Latin letters only, and a country or a club is nobody', () => {
+      const nobody = { free: true, verdict: 'unknown', eid: null };
+      expect(read([P('greek', 'Ζάντερικ', 30), other], 'Ζντερκκ', 'greek')).toEqual(nobody);
+      // Tuvalu is a country, though one man of the category is near it.
+      const tuvall = P('tuvall', 'Rufo Tuvallo', 30);
+      expect(read([tuvall, other], 'Tvvallu', 'tuvall')).toMatchObject({ verdict: 'score', eid: 'tuvall' });
+      expect(read([tuvall, other], 'Tuvalu', 'tuvall')).toEqual(nobody);
+      // The alias of a club hardly anybody knows; and before the clubs are loaded nobody can tell.
+      clubs('Znderc');
+      expect(read([rufo, other], 'Znderc', 'rufo')).toEqual(nobody);
+      installTeamNames('club', null);
+      expect(read([rufo, other], 'Znderc', 'rufo')).toEqual(nobody);
     });
     it('is not read in a room: a server that has loaded the names says the same as one that has not', () => {
       expect(read([rufo, other], 'Znderc', 'rufo', [], { room: true })).toEqual({ free: true, verdict: 'unknown', eid: null });

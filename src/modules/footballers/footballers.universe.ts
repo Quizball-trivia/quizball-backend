@@ -96,8 +96,6 @@ export interface NearName {
   words: string;
 }
 
-/** A name shorter than this, badly misspelt, could be anybody. */
-const FAR_MIN_LENGTH = 6;
 /** How well known a footballer must be for a misspelt surname alone to be read as theirs. */
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
@@ -297,15 +295,6 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     return [...found.values()];
   };
 
-  /** Is anybody people have heard of, with the first letter of the text, at most `limit` letters away from it? */
-  const opensNear = (key: string, limit: number): boolean => {
-    const letters = lettersOf(key);
-    for (let length = key.length - limit; length <= key.length + limit; length += 1) {
-      if (heardOf.get(key.charAt(0) + length)?.some(({ form, letters: held }) => !farApart(letters, held, limit * 2) && boundedTypoDistance(key, form, limit) <= limit)) return true;
-    }
-    return false;
-  };
-
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
@@ -332,15 +321,6 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       && !(man.far && all.some((other) => other.form !== man.form && !oneMan(other.pid, man.pid) && other.distance <= man.distance && other.fame * 2 > man.fame)));
     const nearest = near.filter((man) => man.distance === near[0].distance);
     const found = new Set([...nearest.map((man) => man.pid), ...(near[0]?.distance === 0 ? [] : resolveIn(text, member))].map((pid) => indexOf.get(pid)!));
-    if (found.size === 0 && heard.length === 0 && compact(key).length >= FAR_MIN_LENGTH) {
-      // Nobody is as near and nobody sounds like it: the one man a badly misspelt name is near, if people have heard of him
-      // and nobody else half as well known is near at all, nor anybody spelt like him.
-      const limit = NAME_RULES.farSlips(compact(key).length);
-      // Most texts are near nobody with their first letter: that is a small part of the names to look through.
-      const far = !opensNear(compact(key), limit) ? [] : rivalsIn(text, limit, member).map((man) => ({ ...man, fame: players[indexOf.get(man.pid)!].fame })).sort((a, b) => a.distance - b.distance || b.fame - a.fame);
-      const [top] = far;
-      if (top && top.fame >= NAME_RULES.heardOf && top.form[0] === compact(key)[0] && far.every((man) => man === top || oneMan(man.pid, top.pid) || (man.form !== top.form && man.fame * 2 <= top.fame))) return [top.pid];
-    }
     // Nobody is spelt so: whoever it sounds like.
     if (found.size === 0) return heard.filter((man) => man.cost === heard[0].cost && (scriptOf(text) !== 'latin' || man.form.length >= NAME_RULES.minForm)).map((man) => man.pid);
     return [...found].sort((a, b) => a - b).map(pidOf);

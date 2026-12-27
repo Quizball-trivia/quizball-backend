@@ -29,7 +29,7 @@ describe('the star of a teammate clue', () => {
 describe('a release with teammate clues', () => {
   afterEach(() => vi.restoreAllMocks());
   const criterion = (key: string, metadata = {}) => ({ key, family: 'teammate', subtype: 'x', labelEn: `Club teammate of ${key}`, labelKa: 'x', metadata, difficulty: 'easy', familiarityScore: 50 });
-  const db = (inSource: string[]) => ({ unsafe: async (query: string) => (query.includes('judge_versions') ? [{ id: 'v1' }] : query.includes('judge_players') ? men : inSource.map((key) => ({ key }))) });
+  const db = (inSource: string[], judge = [{ id: 'v1' }]) => ({ unsafe: async (query: string) => (query.includes('judge_versions') ? judge : query.includes('judge_players') ? men : inSource.map((key) => ({ key }))) });
   const problems = (keys: Array<ReturnType<typeof criterion>>, from: number | null, inSource: string[] = []) => starProblems(db(inSource) as never, keys as never, from);
 
   it('is stopped by a star who is not the best known of his name, unless a person signed it', async () => {
@@ -41,5 +41,12 @@ describe('a release with teammate clues', () => {
     vi.spyOn(footballGridEligibilityRepo, 'getRenown').mockResolvedValue(new Map(men.map((man) => [man.id, man.facts])));
     expect(await problems([criterion('teammate:lesser')], 7, ['teammate:lesser'])).toEqual([]);
     expect(await problems([criterion('teammate:lesser')], 7, ['teammate:famous'])).toHaveLength(1);
+  });
+  it('needs a signature on every new clue while no judge version is active', async () => {
+    const unjudged = (keys: Array<ReturnType<typeof criterion>>, from: number | null, inSource: string[] = []) => starProblems(db(inSource, []) as never, keys as never, from);
+    expect(await unjudged([criterion('teammate:famous')], null)).toEqual([expect.stringContaining('no judge version is active')]);
+    expect(await unjudged([criterion('teammate:famous', { starCheckedBy: ' ' })], null)).toHaveLength(1);
+    expect(await unjudged([criterion('teammate:famous', { starCheckedBy: 'reviewer' })], null)).toEqual([]);
+    expect(await unjudged([criterion('teammate:famous')], 7, ['teammate:famous'])).toEqual([]);
   });
 });

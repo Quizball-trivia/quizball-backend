@@ -134,6 +134,10 @@ describe('one footballer’s accepted names, read with every footballer’s', ()
     const both = footballerNamesOf(buildUniverse('both', MEN.map((p) => (p.pid === 'zand' ? { ...p, aliases: ['Thorvik'] } : p))));
     expect(among('Thorvik', ['pelim', 'zand'], both)).toBeNull();
     expect(among('Thorvik', ['pelim', 'lesser'], alsoThorvik('lesser'))).toBeNull();
+    // Written in the question without the word, he is still called so.
+    const read = (other: { names: string[]; pid: string }) => readName(nameList([{ names: ['Thorvik Pelim'], pid: 'pelim' }, other], { people: true }), 'Thorvik', NAMES).kind;
+    expect(read({ names: ['Zand'], pid: 'zand' })).not.toBe('one');
+    expect(read({ names: ['Moss'], pid: 'moss' })).toBe('one');
   });
 
   it('a better-known man who has the word only from the spelling list stands in the way too', () => {

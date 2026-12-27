@@ -2,13 +2,13 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 // Invented footballers. The list of double records is read with a statement of its own; everything else answers.
-const db = vi.hoisted(() => ({ list: 'ok' as 'ok' | 'hangs' | 'fails' | 'missing', asked: 0, reads: 0, gate: null as Promise<void> | null }));
+const db = vi.hoisted(() => ({ list: 'ok' as 'ok' | 'hangs' | 'fails' | 'missing', asked: 0, reads: 0, hanging: null as null | ((error: Error) => void), gate: null as Promise<void> | null }));
 vi.mock('../../src/db/index.js', () => {
   const sql = async (strings: TemplateStringsArray): Promise<unknown[]> => {
     const text = strings.join('?');
     if (text.includes('FROM footballer_same_man_maps')) {
       db.asked += 1;
-      if (db.list === 'hangs') return new Promise(() => undefined);
+      if (db.list === 'hangs') return new Promise((_resolve, reject) => { db.hanging = reject; });
       if (db.list === 'fails') throw new Error('CONNECTION_CLOSED');
       return db.list === 'missing' ? [] : [{ pid: 'voro', same_as: 'twin' }];
     }
@@ -22,18 +22,29 @@ vi.mock('../../src/db/index.js', () => {
   };
   return { sql, withStatementTimeout: (run: (tx: unknown) => Promise<unknown>) => run(sql) };
 });
+vi.mock('../../src/modules/footballers/footballers.repo.js', async () => {
+  const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
+  return { footballersRepo: {
+    release: async () => ({ matcher_version: MATCHER_VERSION, players: 2 }),
+    players: async () => [{ pid: 'voro', name: 'Voro Tamsel', game: 'Tamsel', fame: 60, aliases: [] }, { pid: 'twin', name: 'Tamsel Voro', game: 'Tamsel', fame: 5, aliases: [] }],
+  } };
+});
 vi.mock('../../src/modules/tenable/tenable.russian.js', () => ({ russianPinOf: async () => null, russianRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.greek.js', () => ({ greekPinOf: async () => null, greekRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.arabic.js', () => ({ arabicPinOf: async () => null, arabicRows: async () => null }));
 vi.mock('../../src/modules/tenable/tenable.aliases.js', () => ({ ALIAS_KINDS: new Set(), aliasPinsOf: async () => [], withAliases: async (_db: unknown, _kind: unknown, entities: unknown[]) => { await db.gate; return [...entities]; } }));
 
-const { forgetSameMan, recordsOfOneMan, sameManKnown, SAME_MAN_AGAIN_MS, SAME_MAN_WAIT_MS } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { forgetSameMan, needRecordsOfOneMan, recordsOfOneMan, SAME_MAN_AGAIN_MS, SAME_MAN_WAIT_MS } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
 const { withBoards } = await import('../../src/modules/darts501-daily/darts501-daily.service.js');
+const { withUniverses } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
+const wordDays = new Map([['d', { release: 'words' }]]);
 const { entriesOf, readDart } = await import('../../src/modules/darts501/darts501.rules.js');
 
 beforeEach(() => { vi.useFakeTimers(); forgetSameMan(); tenableDirectories.clear(); db.list = 'ok'; db.asked = 0; db.reads = 0; db.gate = null; });
 afterEach(() => { vi.useRealTimers(); });
+
+const known = () => needRecordsOfOneMan().then(() => true, () => false);
 
 /** What a promise gives within `ms`, or 'waits'. */
 const within = async <T>(work: Promise<T>, ms: number): Promise<T | 'waits'> => {
@@ -47,7 +58,7 @@ describe('the list of footballers with two records', () => {
   it('is read once and kept', async () => {
     expect(await recordsOfOneMan('a', async () => undefined)).toEqual([['voro', 'twin']]);
     expect(await recordsOfOneMan('b', async () => undefined)).toEqual([['voro', 'twin']]);
-    expect([db.asked, sameManKnown()]).toEqual([1, true]);
+    expect([await known(), db.asked]).toEqual([true, 1]);
   });
 
   it.each(['fails', 'missing'] as const)('%s: the caller goes on without it at once, nobody asks before the pause is over, and then what was loaded is loaded again', async (how) => {
@@ -55,15 +66,15 @@ describe('the list of footballers with two records', () => {
     const again = vi.fn(async () => undefined);
     expect(await within(recordsOfOneMan('a', again), 0)).toEqual([]);
     expect(await within(recordsOfOneMan('a', again), 0)).toEqual([]);
-    expect([db.asked, sameManKnown()]).toEqual([1, false]);
+    expect([await known(), db.asked]).toEqual([false, 1]);
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
     expect([db.asked, again.mock.calls.length]).toEqual([2, 0]);
     db.list = 'ok';
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
-    expect([db.asked, again.mock.calls.length, sameManKnown()]).toEqual([3, 1, true]);
+    expect([db.asked, again.mock.calls.length, await known()]).toEqual([3, 1, true]);
   });
 
-  it('a read that never answers costs the first callers two seconds together, later ones nothing, and is asked again', async () => {
+  it('a read that hangs costs the first callers two seconds together and later ones nothing; no second one is sent beside it', async () => {
     db.list = 'hangs';
     const first = recordsOfOneMan('a', async () => undefined);
     await vi.advanceTimersByTimeAsync(SAME_MAN_WAIT_MS - 100);
@@ -72,18 +83,30 @@ describe('the list of footballers with two records', () => {
     expect(await within(recordsOfOneMan('c', async () => undefined), 0)).toEqual([]);
     expect(db.asked).toBe(1);
     db.list = 'ok';
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sameManKnown()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10 * SAME_MAN_AGAIN_MS);
+    expect(db.asked).toBe(1);
+    db.hanging!(new Error('statement timeout'));
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS - 1);
+    expect(db.asked).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([db.asked, await known()]).toEqual([2, true]);
   });
 
-  it('one load that fails does not keep the others from being loaded again', async () => {
+  it('one load that fails does not keep the others from being loaded again, and is tried again itself', async () => {
     db.list = 'fails';
-    const good = vi.fn(async () => undefined);
-    await recordsOfOneMan('bad', async () => { throw new Error('no'); });
+    const [good, once, never] = [vi.fn(async () => undefined), vi.fn(async () => undefined).mockRejectedValueOnce(new Error('no')), vi.fn(async () => { throw new Error('no'); })];
+    await recordsOfOneMan('once', once);
+    await recordsOfOneMan('never', never);
     await recordsOfOneMan('good', good);
     db.list = 'ok';
+    const calls = () => [good, once, never].map((load) => load.mock.calls.length);
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
-    expect(good).toHaveBeenCalledTimes(1);
+    expect(calls()).toEqual([1, 1, 1]);
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
+    expect(calls()).toEqual([1, 2, 2]);
+    // One that never works is left as it is, after five tries.
+    await vi.advanceTimersByTimeAsync(20 * SAME_MAN_AGAIN_MS);
+    expect(calls()).toEqual([1, 2, 5]);
   });
 });
 
@@ -96,7 +119,7 @@ describe('a list that comes while a release still loads', () => {
     await vi.advanceTimersByTimeAsync(0);
     db.list = 'ok';
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS);
-    expect([sameManKnown(), db.reads]).toEqual([true, 1]);
+    expect([await known(), db.reads]).toEqual([true, 1]);
     open();
     expect((await slow).entity('voro')?.records).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1_000);
@@ -121,12 +144,26 @@ describe('today’s Darts board while that list does not answer', () => {
     expect(readDart(board(served), new Set(['voro']), 501, 'Tamsel Voro', null)).toMatchObject({ verdict: 'score', eid: 'twin' });
 
     db.list = 'ok';
-    await vi.advanceTimersByTimeAsync(60_000);
+    if (how === 'hangs') db.hanging!(new Error('statement timeout'));
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS + 1_000);
     const later = await within(boards(), 1_000);
     if (later === 'waits') throw new Error('today is not served');
     expect(board(later).directory.entity('voro')?.records).toEqual(['voro', 'twin']);
     // A run in which both were thrown reads on, and he is not scored a third time.
     for (const name of ['Voro Tamsel', 'Tamsel Voro']) expect(readDart(board(later), new Set(['voro', 'twin']), 421, name, null)).toMatchObject({ free: true, verdict: 'repeat' });
     expect(readDart(board(later), new Set(['voro', 'twin']), 421, 'Ilo Marn', null)).toMatchObject({ verdict: 'score', after: 401 });
+  });
+});
+
+describe('the daily word games', () => {
+  it('take the release that was loaded again, though their days have not changed', async () => {
+    db.list = 'fails';
+    const days = withUniverses(async () => wordDays);
+    const before = (await days()).get('d')!.universe;
+    expect(before.player('voro')?.records).toBeUndefined();
+    expect((await days()).get('d')!.universe).toBe(before);
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS + 1_000);
+    expect((await days()).get('d')!.universe.player('voro')?.records).toEqual(['voro', 'twin']);
   });
 });

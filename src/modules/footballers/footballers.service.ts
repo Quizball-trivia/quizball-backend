@@ -12,6 +12,8 @@ export class FootballersError extends Error {
 /** A deploy window can need the old release and the new one at once; nothing needs a third. */
 const MAX_HELD = 2;
 const held = new Map<string, Promise<Universe>>();
+/** Loads on their way to replace a release held: whoever asks for that release after it was let go shares them. */
+const rebuilding = new Map<string, Promise<Universe>>();
 
 async function load(releaseId: string): Promise<Universe> {
   const started = Date.now();
@@ -30,8 +32,14 @@ async function load(releaseId: string): Promise<Universe> {
 async function loadAgain(releaseId: string): Promise<void> {
   await held.get(releaseId);
   if (!held.has(releaseId)) return;
-  const universe = await load(releaseId);
-  if (held.has(releaseId)) held.set(releaseId, Promise.resolve(universe));
+  const universe = load(releaseId);
+  rebuilding.set(releaseId, universe);
+  try {
+    await universe;
+    if (held.has(releaseId)) held.set(releaseId, universe);
+  } finally {
+    rebuilding.delete(releaseId);
+  }
 }
 
 export const footballersService = {
@@ -47,7 +55,7 @@ export const footballersService = {
       held.set(releaseId, cached);
       return cached;
     }
-    const loading = load(releaseId).catch((error) => {
+    const loading = (rebuilding.get(releaseId) ?? load(releaseId)).catch((error) => {
       held.delete(releaseId);
       throw error;
     });

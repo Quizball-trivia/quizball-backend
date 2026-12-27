@@ -62,8 +62,14 @@ export function createVersionCache<Index = ScopableIndex>(load: (version: string
     async loadAgain(version) {
       if (!held.has(version) && !loading.has(version)) return;
       await loading.get(version);
-      const index = await load(version);
-      if (held.has(version)) held.set(version, index);
+      const again = load(version);
+      loading.set(version, again);
+      try {
+        const index = await again;
+        if (held.has(version)) held.set(version, index);
+      } finally {
+        if (loading.get(version) === again) loading.delete(version);
+      }
     },
     forget() {
       held.clear();

@@ -113,7 +113,7 @@ describe('a footballer the pool holds twice', () => {
     map.records = [];
     expect(await judge('Aro Bentil')).toMatchObject({ status: 'linked', player: { id: 'a2' } });
     map.records = records;
-    map.late!();
+    await map.late!();
     expect(await judge('Aro Bentil')).toMatchObject({ status: 'noLink', player: { id: 'a' } });
     // A chain that holds both of his ids from before reads on.
     expect((await judge('Eli Farr', 'a', ['a', 'a2'])).status).toBe('linked');

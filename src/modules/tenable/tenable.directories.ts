@@ -154,7 +154,6 @@ async function load(kind: EntityKind, releaseId: string): Promise<Directory> {
   return directory;
 }
 
-let timesLoadedAgain = 0;
 /** The directory held stays in use until the new one is there. Never beside a load still running: a release is large. */
 async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   const key = `${kind}:${releaseId}`;
@@ -164,7 +163,6 @@ async function loadAgain(kind: EntityKind, releaseId: string): Promise<void> {
   if (!held.has(key)) return;
   held.set(key, Promise.resolve(directory));
   ready.set(key, directory);
-  timesLoadedAgain += 1;
 }
 
 export const tenableDirectories = {
@@ -213,9 +211,6 @@ export const tenableDirectories = {
   ready(kind: EntityKind, releaseId: string): Directory | undefined {
     return ready.get(`${kind}:${releaseId}`);
   },
-
-  /** Grows when a directory in use was replaced: whoever keeps directories asks for them again. */
-  replaced: (): number => timesLoadedAgain,
 
   /** True when this (kind, release) is loaded in this process already. */
   loaded(kind: EntityKind, releaseId: string): boolean {

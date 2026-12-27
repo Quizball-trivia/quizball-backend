@@ -667,6 +667,7 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
 
   it('folds a second record into the footballer who stays, in an ordinary update and every one after it', async (context) => {
     if (!ready(context)) return;
+    const { foldsAway } = await import('../../scripts/football-grid-nightly.js');
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-second-'));
     const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
     const [base] = await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${factVersion}`;
@@ -741,7 +742,9 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     const known = playerOf(1, 0);
     put('facts.jsonl', [fact(second, COL_KEYS[2]), fact({ player_id: known }, COL_KEYS[0])]);
     put('aliases.jsonl', [{ player_id: second.player_id, alias: 'Sorrelinho', locale: 'pt' }]);
+    expect(await foldsAway(db, before.id, dir)).toBe(true);
     const foldedId = (await extend('folded', twice))!;
+    expect(await foldsAway(db, foldedId, dir)).toBe(false);
     for (const text of ['Heubin Sorrel', 'Sorrel Heubin', 'ჰეუბინ სორელი', 'სორელ ჰეიბინი', 'Соррел Хеубин', 'Χεουμπίν Σορέλ', 'سوريل هيوبين', 'Sorrelinho']) {
       // The square of his own club, and the one only his second record had.
       for (const cell of [0, 2, 3, 4]) expect(await reads(foldedId, cell, text), `${text} in ${cell}`).toMatchObject({ outcome: 'correct', playerId: man.player_id });

@@ -930,9 +930,13 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
 
 async function loadPassChainUniverse(): Promise<PassChainUniverse> {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
+  return readPassChainUniverse();
+}
+
+async function readPassChainUniverse(): Promise<PassChainUniverse> {
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
-  const twice = new Map((await recordsOfOneMan('Pass Chain', async () => { passChainUniverseCache = null; })).flatMap((ids) => ids.map((id) => [id, ids] as const)));
+  const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
   passChainUniverseCache = {
     loadedAt: Date.now(),
     players,

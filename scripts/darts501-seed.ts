@@ -27,7 +27,7 @@ import { d501CardSchema } from '../src/modules/darts501/darts501.cards.js';
 import { categoryProblems, d501CategorySchema, finishWithin, FINISH_DARTS, unreachableEntries, type D501Category } from '../src/modules/darts501/darts501.content.js';
 import { CONTENT_START, darts501Calendar } from '../src/modules/darts501-daily/darts501-daily.days.js';
 import { addDays, releaseDay } from '../src/modules/daily/daily.calendar.js';
-import { sameManKnown } from '../src/modules/footballers/footballers.same-man.js';
+import { needRecordsOfOneMan } from '../src/modules/footballers/footballers.same-man.js';
 import { tenableDirectories } from '../src/modules/tenable/tenable.directories.js';
 import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
@@ -84,9 +84,10 @@ function parseCategory(raw: unknown, where: string): D501Category {
 
 /** Every entry exists in the release and is covered; unreachable ones are counted (they simply never score). */
 async function checkAgainstRelease(sql: postgres.Sql, categories: D501Category[]): Promise<void> {
+  // Before the first directory: one built without the list does not say who stands in it twice.
+  await needRecordsOfOneMan();
   for (const c of categories) {
     const directory = await tenableDirectories.get('player', c.release);
-    if (!sameManKnown()) throw new Error('Which footballers have two records could not be read: nothing can be checked');
     const covered = new Set((await sql<Array<{ pid: string }>>`SELECT pid FROM darts501_coverage WHERE coverage_id = ${c.coverage} AND pid = ANY(${c.entries.map((e) => e.eid)}::text[])`).map((r) => r.pid));
     if (covered.size === 0) throw new Error(`${c.id}: coverage ${c.coverage} is not seeded here`);
     const problems = categoryProblems(c, directory, covered);

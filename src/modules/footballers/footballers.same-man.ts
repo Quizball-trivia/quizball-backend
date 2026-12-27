@@ -1,3 +1,4 @@
+import { createDeadlineGuard } from '../../core/deadline-guard.js';
 import { logger } from '../../core/logger.js';
 import { withStatementTimeout, type sql } from '../../db/index.js';
 import type { UniversePlayer } from './footballers.universe.js';
@@ -8,32 +9,35 @@ export const SAME_MAN_VERSION = 1;
 /** A game waits this long for the list, and no longer: without it a man's records are read as they were before the list. */
 export const SAME_MAN_WAIT_MS = 2_000;
 export const SAME_MAN_AGAIN_MS = 30_000;
-const SAME_MAN_GIVE_UP_MS = 15_000;
+/** A whole release loads in about a minute at worst. */
+const LOAD_AGAIN_DEADLINE_MS = 180_000;
+const LOAD_AGAIN_TRIES = 5;
 
 let list: string[][] | null = null;
 let asked: { at: number; done: Promise<void> } | null = null;
-let again: NodeJS.Timeout | null = null;
+let timer: NodeJS.Timeout | null = null;
 /** What was loaded without the list: loaded once more when it is there. */
-const without = new Map<string, () => Promise<unknown>>();
+const without = new Map<string, { load: () => Promise<unknown>; tries: number }>();
+const loads = createDeadlineGuard((what) => new Error(`same_man_load_again_timeout:${what}`));
+let loadedAgain = 0;
 
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
-
-async function readList(): Promise<string[][]> {
-  const read = withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ pid: string | null; same_as: string | null }>>`
-    SELECT s.pid, s.same_as FROM footballer_same_man_maps m LEFT JOIN footballer_same_man s ON s.version = m.version
-     WHERE m.version = ${SAME_MAN_VERSION} ORDER BY s.pid, s.same_as`);
-  const links = await Promise.race([read, pause(SAME_MAN_GIVE_UP_MS).then(() => { throw new Error('footballer_same_man_timeout'); })]);
-  if (links.length === 0) throw new Error('footballer_same_man_missing');
-  return joined(links.flatMap(({ pid, same_as: sameAs }) => (pid && sameAs ? [[pid, sameAs]] : [])));
+function later(work: () => unknown): void {
+  timer = setTimeout(() => { timer = null; work(); }, SAME_MAN_AGAIN_MS);
+  timer.unref();
 }
 
+// One question at a time, also when it hangs: each would hold a place at the database.
 async function ask(): Promise<void> {
   try {
-    list = await readList();
+    const links = await withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ pid: string | null; same_as: string | null }>>`
+      SELECT s.pid, s.same_as FROM footballer_same_man_maps m LEFT JOIN footballer_same_man s ON s.version = m.version
+       WHERE m.version = ${SAME_MAN_VERSION} ORDER BY s.pid, s.same_as`);
+    if (links.length === 0) throw new Error('footballer_same_man_missing');
+    list = joined(links.flatMap(({ pid, same_as: sameAs }) => (pid && sameAs ? [[pid, sameAs]] : [])));
   } catch (error) {
     logger.warn({ err: error, waiting: without.size }, 'Footballers with two records could not be read: the games go on without them; asking again');
-    again = setTimeout(() => { again = null; start(); }, SAME_MAN_AGAIN_MS);
-    again.unref();
+    later(start);
     return;
   } finally {
     asked = null;
@@ -41,17 +45,21 @@ async function ask(): Promise<void> {
   void catchUp();
 }
 
-/** One after another: each can be a whole release of footballers. */
+/** One after another: each can be a whole release of footballers. One that fails is tried again; until then it stays as it was. */
 async function catchUp(): Promise<void> {
-  for (const [what, load] of [...without]) {
-    without.delete(what);
+  for (const [what, entry] of [...without]) {
     try {
-      await load();
+      await loads.run(what, LOAD_AGAIN_DEADLINE_MS, entry.load);
+      without.delete(what);
+      loadedAgain += 1;
       logger.info({ what }, 'Loaded again with the footballers who have two records');
     } catch (error) {
-      logger.warn({ err: error, what }, 'Could not be loaded again with the footballers who have two records; it stays as it is');
+      entry.tries += 1;
+      if (entry.tries >= LOAD_AGAIN_TRIES) without.delete(what);
+      logger.warn({ err: error, what, tries: entry.tries }, 'Could not be loaded again with the footballers who have two records');
     }
   }
+  if (without.size > 0) later(catchUp);
 }
 
 function start(): { at: number; done: Promise<void> } {
@@ -63,27 +71,34 @@ function start(): { at: number; done: Promise<void> } {
  * Footballers the name games hold under several ids: one frozen list (footballer_same_man) for every release, every
  * alphabet and Pass Chain, read once per process. It never keeps a game from loading: while it cannot be read, or not in
  * time, the caller gets an empty list, and `loadAgain` is called when it is there. `what` names what the caller loads.
+ * A match under way keeps the names it began with.
  */
 export async function recordsOfOneMan(what: string, loadAgain: () => Promise<unknown>): Promise<string[][]> {
-  if (!list && !again) {
+  if (!list && !timer) {
     const { at, done } = start();
     const left = at + SAME_MAN_WAIT_MS - Date.now();
     if (left > 0) await Promise.race([done, pause(left)]);
   }
   if (list) return list;
-  without.set(what, loadAgain);
+  without.set(what, { load: loadAgain, tries: 0 });
   return [];
 }
 
-/** Whether the list has been read: a script that writes content needs it, a game does not. */
-export const sameManKnown = (): boolean => list !== null;
+/** Grows with everything loaded again: whoever keeps a release or a directory asks for it anew then. */
+export const timesLoadedAgain = (): number => loadedAgain;
+
+/** For scripts that write content: they need the list, a game does not. */
+export async function needRecordsOfOneMan(): Promise<void> {
+  await recordsOfOneMan('script', async () => undefined);
+  if (!list) throw new Error('Which footballers have two records could not be read: nothing can be checked');
+}
 
 /** Tests only. */
 export function forgetSameMan(): void {
   list = null;
   asked = null;
-  if (again) clearTimeout(again);
-  again = null;
+  if (timer) clearTimeout(timer);
+  timer = null;
   without.clear();
 }
 

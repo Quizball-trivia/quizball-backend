@@ -14,7 +14,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 
 const { footballersService } = await import('../../src/modules/footballers/footballers.service.js');
 const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
-const { forgetSameMan, joined, sameManKnown } = await import('../../src/modules/footballers/footballers.same-man.js');
+const { forgetSameMan, joined, needRecordsOfOneMan } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { activeSpellings } = await import('../../src/modules/footballers/footballers.spellings.js');
 
 // Invented footballers only: the repository is public.
@@ -125,14 +125,14 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
     try {
       forgetSameMan();
       expect((await footballersService.universe(RELEASE)).size).toBe(1);
-      expect(sameManKnown()).toBe(false);
+      await expect(needRecordsOfOneMan()).rejects.toThrow();
     } finally {
       await db.sql`ALTER TABLE footballer_same_man_away RENAME TO footballer_same_man`;
       forgetSameMan();
     }
     footballersService.forget();
     expect((await footballersService.universe(RELEASE)).size).toBe(1);
-    expect(sameManKnown()).toBe(true);
+    await expect(needRecordsOfOneMan()).resolves.toBeUndefined();
   });
 
   it('no client role can read the tables', async () => {

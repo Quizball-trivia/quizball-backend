@@ -9,6 +9,7 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
+import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { judge, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
 import { ALIAS_KINDS } from '../tenable/tenable.aliases.js';
@@ -56,11 +57,11 @@ export const tenableDailyContent = createDailyContentStore(
  * day whose directory cannot be loaded is left out rather than judged against the wrong names.
  */
 export function withDirectories(days: () => Promise<ReadonlyMap<string, IndexedDay>>, load = tenableDirectories.get): () => Promise<ReadonlyMap<string, ServedDay>> {
-  let hydrated: { from: ReadonlyMap<string, IndexedDay>; replaced: number; index: ReadonlyMap<string, ServedDay> } | null = null;
+  let hydrated: { from: ReadonlyMap<string, IndexedDay>; loadedAgain: number; index: ReadonlyMap<string, ServedDay> } | null = null;
   return async () => {
     const index = await days();
-    const replaced = tenableDirectories.replaced();
-    if (hydrated?.from === index && hydrated.replaced === replaced) return hydrated.index;
+    const loadedAgain = timesLoadedAgain();
+    if (hydrated?.from === index && hydrated.loadedAgain === loadedAgain) return hydrated.index;
     const out = new Map<string, ServedDay>();
     // One load per (kind, release), not one per day: most days share a release, and a failing one must not be asked
     // for again by every day on every request.
@@ -72,7 +73,7 @@ export function withDirectories(days: () => Promise<ReadonlyMap<string, IndexedD
       const directory = await loading;
       if (directory) out.set(id, { ...day, directory });
     }
-    if (out.size === index.size) hydrated = { from: index, replaced, index: out };
+    if (out.size === index.size) hydrated = { from: index, loadedAgain, index: out };
     return out;
   };
 }

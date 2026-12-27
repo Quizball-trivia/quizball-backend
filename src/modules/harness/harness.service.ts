@@ -1,4 +1,5 @@
 import { contentMap } from './harness.content-map.js';
+import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { daysBeingRead } from './harness.days.judge.js';
 import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
 import { config } from '../../core/config.js';
@@ -555,6 +556,13 @@ export const harnessService = {
       return { built, ordered: built.length ? 0 : await daysBeingRead(game) };
     }
     return dayBuilder.build(game, who(me));
+  },
+  /** A stored day with an old mistake is made again, and put back (harness.days.hurt.ts). */
+  async remakeHurtDay(day: HurtDay, userId: string | null | undefined) {
+    return hurtDays.ask(day, who(await hqService.actingMember(userId)));
+  },
+  async undoHurtDay(day: HurtDay, userId: string | null | undefined) {
+    return hurtDays.undo(day, who(await hqService.actingMember(userId)));
   },
   /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */
   async releaseDayRound(game: string, id: string, version: string, userId: string | null | undefined) {

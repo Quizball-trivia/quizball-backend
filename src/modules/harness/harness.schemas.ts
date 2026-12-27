@@ -334,6 +334,9 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
 
+/** A stored day as the person saw it: one that was changed since is left alone. */
+export const hurtDayBodySchema = z.object({ version: z.string().regex(/^\d{1,12}$/) });
+
 /** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
 export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });
 export const gameItemsQuerySchema = z.object({

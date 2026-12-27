@@ -1,0 +1,202 @@
+import { sql, withStatementTimeout } from '../../db/index.js';
+import { logger } from '../../core/logger.js';
+import { ConflictError } from '../../core/errors.js';
+import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { makerOf } from './harness.days.drawn.js';
+import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type RemadeGame } from './harness.days.remake.js';
+
+// Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
+// is corrected. Every night the stored days still to come are held against the facts of today (each maker's `wrongNow`).
+// What is wrong is shown in HQ; "Make again" sends that day alone through the remake (harness.days.remake.ts), with
+// the Day Judge and with undo. Today, tomorrow and a day somebody played are never touched.
+
+type Db = typeof sql;
+const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso'];
+/** Top 10 is looked at too, but its lists are not made here: a person gives the day another one. */
+const GAMES: readonly string[] = [...REMAKES, 'tenable'];
+/** Daily games on the Play page whose stored days nothing here can hold against facts. */
+const WITHOUT = ['Who Am I?', 'What Minute?', 'Football Race', 'Darts 501'];
+const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
+
+/** The quiet hours, Georgia time; one game a round, so no round is heavy. */
+const HOURS = { from: 4, to: 10 };
+const AGAIN_AFTER_HOURS = 20;
+const RETRY_AFTER_HOURS = 2;
+/** Days worked on in one round. */
+const STEPS = 3;
+const TRIES = 3;
+const GIVE_UP_HOURS = 48;
+const AUTO_A_DAY = 3;
+const DONE_SHOWN_DAYS = 14;
+const MOST_LINES = 12;
+
+const LOOKS = 'hurt.looks';
+/** `at`, `days`: the last look that worked. `failed`: since then one did not. */
+interface Looked { at?: string; days?: number; failed?: string }
+export type HurtState = 'found' | 'asked' | 'done' | 'person' | 'gone';
+interface Hurt { game: string; day: string; version: string; tries: number; note: string; plan: Plan | null; late: boolean }
+export interface HurtBoard {
+  auto: boolean;
+  without: string[];
+  games: Array<{ game: string; label: string; remake: boolean; lookedAt: string | null; days: number; failed: boolean }>;
+  days: Array<{ game: string; label: string; day: string; version: string; what: string[]; state: HurtState; note: string; foundAt: string; canRemake: boolean; canUndo: boolean }>;
+}
+
+const setting = async (db: Db, key: string): Promise<unknown> => (await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`)[0]?.value;
+const looks = async (db: Db): Promise<Record<string, Looked>> => ((await setting(db, LOOKS)) as Record<string, Looked> | undefined) ?? {};
+const noteLook = (db: Db, game: string, look: Looked) => db`
+  INSERT INTO harness.policies AS p (key, value, note) VALUES (${LOOKS}, ${db.json({ [game]: look } as never)}, 'Written by HQ itself: when stored days were last held against the facts')
+  ON CONFLICT (key) DO UPDATE SET updated_at = now(), value = p.value || jsonb_build_object(${game}::text, coalesce(p.value -> ${game}::text, '{}') || (excluded.value -> ${game}::text))`;
+
+/** Holds the stored days of a game against today's facts and writes down what is wrong. Null: another server is at it. */
+export async function look(game: string, now: Date = new Date()): Promise<{ days: number; wrong: number } | null> {
+  const maker = makerOf(game);
+  if (!maker?.wrongNow) throw new Error(`${game} has no such check`);
+  const from = firstOpenDay(now);
+  const read = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true), set_config('idle_in_transaction_session_timeout', '60s', true)`;
+    const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('hurt.look')) AS got`;
+    if (!lock?.got) return null;
+    const rows = await tx.unsafe<Array<{ day: string; version: string; content: object; apart: Record<string, object> | null }>>(`
+      SELECT day::text AS day, content_version::text AS version, ${maker.column} AS content, ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart
+        FROM public.${maker.table} WHERE day >= $1::date ORDER BY day`, [from]);
+    const wrong = rows.length ? await maker.wrongNow!(tx, rows.map((r) => ({ day: r.day, content: r.content, ...(r.apart && { apart: r.apart }) })), releaseDay(now)) : new Map<string, readonly string[]>();
+    return { days: rows.length, hurt: rows.flatMap((r) => (wrong.has(r.day) ? [{ day: r.day, version: r.version, what: wrong.get(r.day)!.slice(0, MOST_LINES).map((w) => w.slice(0, 300)) }] : [])) };
+  }) as { days: number; hurt: Array<{ day: string; version: string; what: string[] }> } | null;
+  if (!read) return null;
+  await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`
+      INSERT INTO harness.hurt_days AS h (game, day, version, what)
+      SELECT ${game}, x.day, x.version, x.what FROM jsonb_to_recordset(${tx.json(read.hurt as never)}::jsonb) AS x(day date, version bigint, what text[])
+      ON CONFLICT (game, day, version) DO UPDATE SET what = excluded.what, state = CASE WHEN h.state = 'gone' THEN 'found' ELSE h.state END, changed_at = CASE WHEN h.state = 'gone' THEN now() ELSE h.changed_at END`;
+    // Only what nobody asked for is forgotten: one on its way finds out by itself that its day changed.
+    await tx`
+      UPDATE harness.hurt_days SET state = 'gone', changed_at = now() WHERE game = ${game} AND state IN ('found', 'person')
+         AND NOT (day::text || ' ' || version::text = ANY(${tx.array(read.hurt.map((h) => `${h.day} ${h.version}`))}::text[]))`;
+    await noteLook(tx, game, { at: now.toISOString(), days: read.days, failed: '' });
+  });
+  return { days: read.days, wrong: read.hurt.length };
+}
+
+interface Change { state?: HurtState; note: string; plan?: Plan | null; planId?: string; tries?: number }
+/** One step for one day: made and handed to the judge, his answer taken in, put in its place. */
+async function step(r: Hurt & { game: RemadeGame }, now: Date): Promise<Change> {
+  const person = (note: string): Change => ({ state: 'person', plan: null, note });
+  const again = (note: string): Change => (r.tries + 1 >= TRIES ? person(`${note}, ${TRIES} times`) : { plan: null, tries: r.tries + 1, note: `${note}: it is made once more` });
+  if (r.day < firstOpenDay(now)) return person('Too near by now: today and tomorrow stay as they are');
+  if (r.late) return person(`Not ready after two days. ${r.note}`.trim());
+  let { plan } = r;
+  if (!plan) {
+    const made = await planDays(r.game, { from: r.day, to: r.day, again: true, now });
+    const held = made.skipped.get(r.day);
+    if (held) return person(`Left alone: ${held}`);
+    const d = made.plan.days[0];
+    if (!d) return made.plan.left.length ? again('No good day could be made') : { state: 'gone', note: 'The day is not stored any more' };
+    if (d.before.version !== r.version) return { state: 'gone', note: 'The day was changed meanwhile' };
+    if ((await makerOf(r.game)!.wrongNow!(sql, [d.after], releaseDay(now))).has(r.day)) return again('The new one holds a mistake too');
+    plan = made.plan;
+  }
+  const said = await judgeDays(plan, now);
+  const d = plan.days[0]!;
+  if (d.state === 'back') return again('The Day Judge sent the new one back');
+  if (d.state !== 'good') return { plan, note: said };
+  const [o] = await loadDays(plan, 1, now);
+  if (o!.done || o!.why === 'in place already') return { state: 'done', plan: null, planId: plan.id, note: 'Made again' };
+  return o!.why.endsWith('plan it again') ? again(o!.why.split(':')[0]!) : person(o!.why);
+}
+
+/** The days somebody asked for, a few a round, the one that waited longest first. */
+export async function work(now: Date = new Date()): Promise<number> {
+  const mine = await sql<Hurt[]>`
+    UPDATE harness.hurt_days h SET busy_until = now() + interval '10 minutes'
+      FROM (SELECT game, day, version FROM harness.hurt_days WHERE state = 'asked' AND (busy_until IS NULL OR busy_until < now()) ORDER BY busy_until NULLS FIRST, day LIMIT ${STEPS} FOR UPDATE SKIP LOCKED) x
+     WHERE h.game = x.game AND h.day = x.day AND h.version = x.version
+    RETURNING h.game, h.day::text AS day, h.version::text AS version, h.tries, h.note, h.plan, h.asked_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS late`;
+  for (const r of mine) {
+    let change: Change;
+    try {
+      change = canRemake(r.game) ? await step({ ...r, game: r.game }, now) : { state: 'person', note: 'Its days are given out by a person' };
+    } catch (err) {
+      logger.warn({ err, game: r.game, day: r.day }, 'A stored day could not be made again');
+      change = { note: 'It stopped on an error and is tried again' };
+    }
+    await sql`
+      UPDATE harness.hurt_days SET state = ${change.state ?? 'asked'}, note = ${change.note.slice(0, 500)}, tries = ${change.tries ?? r.tries}, plan_id = coalesce(${change.planId ?? null}, plan_id), busy_until = now(), changed_at = now(),
+             plan = ${change.plan === undefined ? sql`plan` : change.plan === null ? null : sql.json(change.plan as never)}
+       WHERE game = ${r.game} AND day = ${r.day}::date AND version = ${r.version}::bigint AND state = 'asked'`;
+  }
+  return mine.length;
+}
+
+export interface HurtDay { game: string; day: string; version: string }
+export const hurtDays = {
+  async board(now: Date = new Date()): Promise<HurtBoard> {
+    return withStatementTimeout(async (t) => {
+      const tx = t as unknown as Db;
+      const open = firstOpenDay(now);
+      const rows = await tx<Array<{ game: string; day: string; version: string; what: string[]; state: HurtState; note: string; found_at: Date }>>`
+        SELECT game, day::text AS day, version::text AS version, what, state, note, found_at FROM harness.hurt_days
+         WHERE (state IN ('found', 'asked', 'person') AND day >= ${open}::date) OR (state = 'done' AND changed_at > now() - make_interval(days => ${DONE_SHOWN_DAYS}))
+         ORDER BY state = 'done', day, game LIMIT 200`;
+      const seen = await looks(tx);
+      const label = (game: string) => makerOf(game)?.label ?? game;
+      return {
+        auto: (await setting(tx, 'hurt.auto')) === true,
+        without: WITHOUT,
+        games: GAMES.map((game) => ({ game, label: label(game), remake: canRemake(game), lookedAt: seen[game]?.at ?? null, days: seen[game]?.days ?? 0, failed: !!seen[game]?.failed })),
+        days: rows.map(({ found_at, ...r }) => ({
+          ...r, label: label(r.game), foundAt: found_at.toISOString(),
+          canRemake: canRemake(r.game) && r.day >= open && (r.state === 'found' || r.state === 'person'), canUndo: r.state === 'done' && r.day >= open,
+        })),
+      };
+    }, 5_000);
+  },
+
+  /** A person asks for the day to be made again. */
+  async ask({ game, day, version }: HurtDay, by: string, now: Date = new Date()): Promise<{ asked: boolean }> {
+    if (!canRemake(game)) throw new ConflictError('Days of this game are not made again by HQ.');
+    if (day < firstOpenDay(now)) throw new ConflictError('Too near: today and tomorrow stay as they are.');
+    const done = await sql`
+      UPDATE harness.hurt_days SET state = 'asked', asked_at = now(), asked_by = ${by}, tries = 0, plan = NULL, note = '', busy_until = NULL, changed_at = now()
+       WHERE game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state IN ('found', 'person')`;
+    if (done.count === 0) throw new ConflictError('This day changed meanwhile. Load the page again.');
+    return { asked: true };
+  },
+
+  /** Puts the old day back, mistake and all, while nobody can have seen the new one. */
+  async undo({ game, day, version }: HurtDay, by: string, now: Date = new Date()): Promise<{ undone: boolean }> {
+    const [r] = await sql<Array<{ plan_id: string }>>`SELECT plan_id FROM harness.hurt_days WHERE game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state = 'done' AND plan_id IS NOT NULL`;
+    if (!r || !canRemake(game)) throw new ConflictError('There is nothing to undo. Load the page again.');
+    const [o] = await undoPlan(game, r.plan_id, true, now);
+    if (o && !o.done) throw new ConflictError(`It stays as it is: ${o.why}.`);
+    // No outcome: it was put back already, and only this note was lost.
+    await sql`UPDATE harness.hurt_days SET state = 'found', plan_id = NULL, note = ${`Put back as it was by ${by}`}, changed_at = now() WHERE game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state = 'done'`;
+    return { undone: true };
+  },
+
+  async runDue(now: Date = new Date()): Promise<void> {
+    await work(now);
+    const hour = (now.getUTCHours() + 4) % 24;
+    if (hour < HOURS.from || hour >= HOURS.to) return;
+    const seen = await looks(sql);
+    const before = (at: string | undefined, hours: number) => !at || Date.parse(at) < now.getTime() - hours * 3_600_000;
+    const game = GAMES.find((g) => before(seen[g]?.at, AGAIN_AFTER_HOURS) && before(seen[g]?.failed, RETRY_AFTER_HOURS));
+    if (!game) return;
+    try {
+      const found = await look(game, now);
+      if (found) logger.info({ game, ...found }, 'Stored days held against the facts of today');
+    } catch (err) {
+      await noteLook(sql, game, { failed: now.toISOString() });
+      throw err;
+    }
+    if ((await setting(sql, 'hurt.auto')) !== true) return;
+    // A day a person put back, or that HQ gave up on, waits for a person.
+    await sql`
+      UPDATE harness.hurt_days h SET state = 'asked', asked_at = now(), asked_by = 'HQ', changed_at = now()
+        FROM (SELECT game, day, version FROM harness.hurt_days WHERE state = 'found' AND asked_at IS NULL AND game = ANY(${sql.array([...REMAKES])}::text[]) AND day >= ${firstOpenDay(now)}::date
+               ORDER BY day, game LIMIT greatest(0, ${AUTO_A_DAY} - (SELECT count(*)::int FROM harness.hurt_days WHERE asked_by = 'HQ' AND asked_at > now() - interval '24 hours')) FOR UPDATE SKIP LOCKED) x
+       WHERE h.game = x.game AND h.day = x.day AND h.version = x.version`;
+  },
+};

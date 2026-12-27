@@ -21,8 +21,8 @@ import { changePlaces } from './harness.wishes.days.js';
 // Friend rooms and duels keep their own copies of what they ask, so nothing of theirs changes with a day.
 
 type Db = typeof sql;
-export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'tenable' | 'football-race';
-export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'football-race'];
+export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'dato-falso' | 'tenable' | 'football-race';
+export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'tenable', 'football-race'];
 
 interface Stored { number: number; version: string; content: object; apart: Record<string, object> | null }
 type Item = JudgedItem & { said?: Said };
@@ -66,7 +66,9 @@ async function heldDays(tx: Db, game: RemadeGame, days: readonly string[]): Prom
     SELECT day::text AS day, 'given to a wish' AS why FROM harness.day_wish_days WHERE game = ${game} AND day = ANY(${all}::date[])
     UNION ALL SELECT left(item_id, 10), 'marked by the team' FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}
     UNION ALL SELECT left(question_id, 10), 'answers were added to it' FROM harness.answer_finds WHERE game = ${game} AND state IN ('waiting', 'added') AND left(question_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}`;
-  return new Map(rows.map((r) => [r.day, r.why]));
+  // The open days start after tomorrow, so nobody has played one: asked all the same, because a run holds its day's version.
+  const played = game === 'football-race' ? [] : await tx.unsafe<Array<{ day: string }>>(`SELECT DISTINCT day::text AS day FROM public.${game.replaceAll('-', '_')}_runs WHERE day = ANY($1::date[])`, [[...days]] as never[]);
+  return new Map([...rows.map((r) => [r.day, r.why] as const), ...played.map((r) => [r.day, 'somebody played it'] as const)]);
 }
 
 /** Pure: a race as one line, for the examples. */
@@ -151,6 +153,7 @@ const liveVersion = async (tx: Db, table: string, day: string): Promise<string |
 /** Rows about one day in other tables: what HQ had read of it, and what the maker's `stored` writes. */
 const besides = (game: RemadeGame): Array<{ table: string; where: string }> => [
   { table: 'harness.quality_readings', where: `game = '${game}' AND shelf = 'days' AND left(item_id, 10) = $1` },
+  ...(game === 'dato-falso' ? [{ table: 'public.dato_falso_ledger', where: `side = 'daily' AND day = $1::date` }] : []),
   ...(game === 'conexiones' ? [{ table: 'public.conexiones_ledger', where: `side = 'daily' AND day = $1::date` }] : []),
 ];
 /** Takes those rows out and returns them, by table, as text the database wrote: a date read here would lose its last digits. */

@@ -43,6 +43,8 @@ export interface Claim {
   yes: ReadonlySet<string>;
   no: ReadonlySet<string>;
   near: ReadonlySet<string>;
+  /** Said to be true of them and to be false: never dealt. */
+  against?: ReadonlySet<string>;
 }
 export interface ShownRound { day: string; key: string; cards: readonly string[] }
 
@@ -149,9 +151,11 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   const fame = new Map([...byPid].map(([pid, c]) => [pid, c.fame]));
   const out: Claim[] = [];
   const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = []) => {
-    const right = new Set(yes);
-    const wrong = new Set([...no].filter((id) => !right.has(id)));
-    if (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))) });
+    const all = new Set(yes);
+    const against = new Set([...no].filter((id) => all.has(id)));
+    const right = new Set([...all].filter((id) => !against.has(id)));
+    const wrong = new Set([...no].filter((id) => !all.has(id)));
+    if (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against });
   };
   const cellsOf = (link: Link) => {
     const at: Record<string, string[]> = { yes: [], no: [], open: [], maybe: [] };
@@ -578,6 +582,23 @@ const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?
   return { key: x.prompt.en, text: `[${x.difficulty}] ${x.prompt.en} | fit: ${names(true)} | mines: ${names(false)}` };
 }));
 
+/** Right cards the facts of today rule out, and mines that are right after all. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Map<string, string[]>> {
+  const { asked, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
+  // As if they were played today: what a transfer may still change does not matter here.
+  const claims = new Map((await claimsOf(today, today, cards, asked, lists, links)).map((c) => [c.key, c]));
+  return new Map(rows.flatMap((r) => {
+    const wrong = roundsOf(r).flatMap((round) => {
+      const claim = claims.get(round.prompt.en);
+      if (!claim) return [];
+      return round.cards.flatMap((c) => (c.ok
+        ? claim.no.has(c.id) || claim.against?.has(c.id) ? [`${c.name} counts as right for “${round.prompt.en}”, but the career page is against it`] : []
+        : claim.yes.has(c.id) ? [`${c.name} is a mine for “${round.prompt.en}”, but it is true`] : []));
+    });
+    return wrong.length ? [[r.day, wrong] as const] : [];
+  }));
+}
+
 export const BUSCAMINAS: DayMaker = {
-  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rooms: { table: 'duel_pool', game: 'buscaminas' }, rows: buscaminasRows, items: roundItems, apart: 'answers', dealt: ['mines stand out'],
+  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rooms: { table: 'duel_pool', game: 'buscaminas' }, rows: buscaminasRows, items: roundItems, wrongNow, apart: 'answers', dealt: ['mines stand out'],
 };

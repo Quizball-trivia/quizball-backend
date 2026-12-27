@@ -1,0 +1,177 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
+
+/** Opt-in, like harness.days.remake.integration.test.ts: DAILY_MAKERS_TEST_DATABASE_URL, every migration applied. Never at the same time as the others. */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<object>()), get sql() { return db.sql; }, withStatementTimeout: (read: (tx: unknown) => Promise<unknown>) => db.sql.begin(read) }));
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>()));
+const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+
+const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
+const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
+
+const NOW = new Date('2027-03-01T15:00:00Z');
+/** The same day at half past four in the morning in Georgia. */
+const NIGHT = new Date('2027-03-01T00:30:00Z');
+const GAME = 'conexiones';
+
+describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { timeout: 90_000 }, () => {
+  const w = universe(20, 400, 7, 4);
+  const more = [...honoursOf(w), ...landsOf(w), ...managersOf(w)];
+  let switches: Array<{ key: string; value: unknown }> = [];
+  const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  const versions = async () => new Map((await db.sql<Array<{ day: string; v: string }>>`SELECT day::text AS day, content_version::text AS v FROM conexiones_days`).map((r) => [r.day, r.v]));
+  /** Every stored day and all that is written down beside it. */
+  const everything = async () => (await db.sql<Array<{ all: string }>>`
+    SELECT (SELECT jsonb_agg(to_jsonb(d) - 'updated_at' ORDER BY day)::text FROM conexiones_days d) || (SELECT jsonb_agg(to_jsonb(l) ORDER BY board_id, group_id, player_id)::text FROM conexiones_ledger l)
+        || (SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY item_id), '[]')::text FROM harness.quality_readings q) AS all`)[0]!.all;
+  const answer = (verdict: 'good' | 'weak') => db.sql.begin(async (tx) => {
+    const [r] = await tx<Array<{ id: string; items: Array<{ id: string }> }>>`SELECT r.id, j.input->'items' AS items FROM harness.day_readings r JOIN harness.jobs j ON j.input->>'reading' = r.id::text WHERE r.answer IS NULL ORDER BY r.created_at DESC LIMIT 1`;
+    await tx`UPDATE harness.day_readings SET answer = ${tx.json(r!.items.map((i) => ({ id: i.id, verdict, reasons: verdict === 'weak' ? ['dull'] : [], right: 50, doubt: '', why: 'invented' })))} WHERE id = ${r!.id}`;
+    await tx`UPDATE harness.jobs SET status = 'done' WHERE input->>'reading' = ${r!.id}`;
+  });
+  /** One footballer of a stored day turns out never to have been at the club he is under. */
+  const correct = async (day: string) => {
+    const [row] = await db.sql<Array<{ board: unknown }>>`SELECT board FROM conexiones_days WHERE day = ${day}`;
+    const { board } = dayBoardSchema.parse(row!.board);
+    const group = board.groups.find((g) => g.key.startsWith('club:'))!;
+    const tile = board.tiles.find((t) => t.id === group.members[0])!;
+    await neverPlayedFor(db.sql, tile.player, w.clubs.find((c) => c.ref === group.key || c.key === group.key.slice(5))!);
+    return tile.name.en;
+  };
+  const only = async () => { const { days } = await hurtDays.board(NOW); expect(days).toHaveLength(1); return days[0]!; };
+
+  beforeAll(async () => {
+    db.sql = postgres(url!, { max: 3, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+    switches = await db.sql`SELECT key, value FROM harness.policies WHERE key LIKE 'days.%' OR key = 'hurt.auto'`;
+  });
+  beforeEach(async () => {
+    await storeUniverse(db.sql, w, more);
+    await storeCareers(db.sql, w, more);
+    for (const t of ['conexiones_days', 'conexiones_ledger', 'conexiones_runs', 'harness.replaced_days', 'harness.day_readings', 'harness.quality_readings', 'harness.day_wish_days', 'harness.hurt_days']) await db.sql.unsafe(`DELETE FROM ${t}`);
+    await db.sql`DELETE FROM room_pool WHERE game = ${GAME}`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES (${GAME}, 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups: linkTexts(w).map((l) => ({ key: l.key, link: l.text })) } as never)})`;
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+    await db.sql`DELETE FROM harness.policies WHERE key = 'hurt.looks'`;
+    await switchTo('hurt.auto', false);
+    await switchTo('days.conexiones.ahead', 4);
+    await switchTo('days.conexiones.store', true);
+    await switchTo('days.conexiones.judge', false);
+    expect(await drawnDays.build(GAME, 'test', NOW)).toHaveLength(5);
+    await switchTo('days.conexiones.judge', true);
+  });
+  afterAll(async () => {
+    if (!db.sql) return;
+    for (const t of ['conexiones_days', 'conexiones_ledger', 'conexiones_runs', 'harness.replaced_days', 'harness.day_readings', 'harness.hurt_days']) await db.sql.unsafe(`DELETE FROM ${t}`);
+    for (const s of switches) await switchTo(s.key, s.value);
+    await db.sql.end();
+  });
+
+  it('finds the day, makes only that one again once somebody asks and the judge has read it, and puts it back', async () => {
+    expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 0 });
+    const name = await correct('2027-03-04');
+    expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 1 });
+    const found = await only();
+    expect(found).toMatchObject({ game: GAME, day: '2027-03-04', state: 'found', canRemake: true, canUndo: false });
+    expect(found.what.join()).toContain(name);
+    expect(await work(NOW)).toBe(0);
+
+    await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, reasons, model) VALUES (${GAME}, 'days', '2027-03-04:0', 'Invented', '{}', '{}', 'good', '{}', 'invented')`;
+    const [before, all] = [await versions(), await everything()];
+    await hurtDays.ask(found, 'Test', NOW);
+    await expect(hurtDays.ask(found, 'Test', NOW)).rejects.toThrow('changed meanwhile');
+    await work(NOW);
+    expect(await versions()).toEqual(before);
+    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('got 1 days') });
+    await answer('good');
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'done', canRemake: false, canUndo: true });
+    const after = await versions();
+    expect([...after].filter(([day, v]) => before.get(day) !== v).map(([day]) => day)).toEqual(['2027-03-04']);
+    expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 0 });
+
+    expect(await everything()).not.toBe(all);
+    await hurtDays.undo(await only(), 'Test', NOW);
+    expect(await everything()).toBe(all);
+    expect(await only()).toMatchObject({ state: 'found', note: 'Put back as it was by Test', canRemake: true });
+    await expect(hurtDays.undo(await only(), 'Test', NOW)).rejects.toThrow('nothing to undo');
+  });
+
+  it('gives a day to a person when the judge likes none of three, and leaves a day alone that is held, too near or changed', async () => {
+    await correct('2027-03-04');
+    await look(GAME, NOW);
+    const before = await versions();
+    await hurtDays.ask(await only(), 'Test', NOW);
+    for (let i = 0; i < 3; i += 1) { await work(NOW); await answer('weak'); await work(NOW); }
+    expect(await only()).toMatchObject({ state: 'person', note: 'The Day Judge sent the new one back, 3 times', canRemake: true });
+
+    await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${GAME}, '2027-03-04', gen_random_uuid())`;
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: given to a wish' });
+    await db.sql`DELETE FROM harness.day_wish_days`;
+    await db.sql`INSERT INTO conexiones_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', now())`;
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody played it' });
+    await db.sql`DELETE FROM conexiones_runs`;
+
+    const day = await only();
+    await expect(hurtDays.ask(day, 'Test', new Date('2027-03-03T15:00:00Z'))).rejects.toThrow('Too near');
+    await hurtDays.ask(day, 'Test', NOW);
+    await work(new Date('2027-03-03T15:00:00Z'));
+    expect((await db.sql`SELECT state, note FROM harness.hurt_days`)[0]).toMatchObject({ state: 'person', note: expect.stringContaining('Too near') });
+    expect(await versions()).toEqual(before);
+    await hurtDays.ask(day, 'Test', NOW);
+    await db.sql`UPDATE conexiones_days SET content_version = 7 WHERE day = '2027-03-04'`;
+    await work(NOW);
+    expect((await db.sql`SELECT state FROM harness.hurt_days WHERE version <> 7`)[0]!.state).toBe('gone');
+  });
+
+  it('looks once a night, one game a round; a look that failed is never "nothing found"', async () => {
+    const said = async () => (await hurtDays.board(NOW)).games.find((g) => g.game === GAME)!;
+    const others = ['shared-player', 'buscaminas', 'dato-falso', 'tenable'];
+    for (const g of others) await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json({ [g]: { at: NIGHT.toISOString(), days: 1, failed: '' } })}, 'test') ON CONFLICT (key) DO UPDATE SET value = p.value || excluded.value`;
+    await correct('2027-03-04');
+    await hurtDays.runDue(NOW);
+    expect(await said()).toMatchObject({ lookedAt: null, failed: false });
+
+    const broken = vi.spyOn(CONEXIONES as Required<typeof CONEXIONES>, 'wrongNow').mockRejectedValue(new Error('invented'));
+    await expect(hurtDays.runDue(NIGHT)).rejects.toThrow('invented');
+    await hurtDays.runDue(NIGHT);
+    expect(broken).toHaveBeenCalledTimes(1);
+    broken.mockRestore();
+    expect(await said()).toMatchObject({ lookedAt: null, failed: true });
+
+    const later = new Date(NIGHT.getTime() + 2.5 * 3_600_000);
+    await hurtDays.runDue(later);
+    expect(await said()).toMatchObject({ lookedAt: later.toISOString(), failed: false });
+    // Nobody asked and the switch is off: it is only shown.
+    expect(await only()).toMatchObject({ state: 'found' });
+    // The mistake was none: the fact came back.
+    await storeUniverse(db.sql, w, more);
+    await storeCareers(db.sql, w, more);
+    await look(GAME, NOW);
+    expect((await hurtDays.board(NOW)).days).toEqual([]);
+  });
+
+  it('asks by itself only when it is switched on, and not again for a day a person put back', async () => {
+    await switchTo('hurt.auto', true);
+    await correct('2027-03-05');
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'tenable'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
+    await hurtDays.runDue(NIGHT);
+    expect(await only()).toMatchObject({ day: '2027-03-05', state: 'asked' });
+    await work(NIGHT);
+    await answer('good');
+    await work(NIGHT);
+    await hurtDays.undo(await only(), 'Test', NIGHT);
+    await db.sql`UPDATE harness.policies SET value = value - ${GAME}::text WHERE key = 'hurt.looks'`;
+    await hurtDays.runDue(NIGHT);
+    expect(await only()).toMatchObject({ state: 'found' });
+  });
+});

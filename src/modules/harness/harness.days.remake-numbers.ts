@@ -84,7 +84,7 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
 }
 
 const COUNTS: Record<Exclude<RemadeGame, 'tenable'>, (today: string) => Promise<Count>> = {
-  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race),
+  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race),
 };
 
 export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: Numbers }> {

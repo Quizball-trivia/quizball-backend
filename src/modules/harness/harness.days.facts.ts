@@ -50,6 +50,8 @@ export interface DayMaker {
   dealt?: readonly string[];
   /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
+  /** What today's facts say is wrong in these stored days, in words, by day. Reads only; a day that is not in the answer holds nothing wrong that this can see. */
+  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<ReadonlyMap<string, readonly string[]>>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
   /** Two days nobody has played yet changed places: what the game keeps by day follows. */
@@ -209,6 +211,9 @@ export async function footballers(tx: Db, version: string, release: string, minF
   }
   return out;
 }
+
+/** An id the answer set and the career pages can know; days loaded by hand hold others too. */
+export const isPlayerId = (id: string): boolean => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id);
 
 /** What the answer set lists for these footballers in the given families of clues, with each clue's text. */
 export async function clues(tx: Db, version: string, families: readonly string[], among: readonly Footballer[]): Promise<Clue[]> {

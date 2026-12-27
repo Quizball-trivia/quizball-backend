@@ -1,6 +1,6 @@
 /**
  * Makes stored days of a daily game again with today's maker, before anybody has played them. Today and tomorrow (Georgia time)
- * never change. Games: shared-player, conexiones, buscaminas, football-race; tenable keeps its lists and changes their order.
+ * never change. Games: shared-player, conexiones, buscaminas, dato-falso, football-race; tenable keeps its lists and changes their order.
  *
  *   npx tsx scripts/remake-days.ts plan  --game shared-player --from 2027-03-03 --to 2027-04-01 --plan <private file> --target local|staging|production
  *   npx tsx scripts/remake-days.ts judge --plan <file> --target … [--write]

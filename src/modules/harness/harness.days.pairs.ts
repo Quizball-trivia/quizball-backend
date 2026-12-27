@@ -404,7 +404,32 @@ async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Prom
   })));
 }
 
+/** Names shown at the end of a pair, of footballers whose career rules one of its clubs out and whose page does not have it. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
+  const packs = rows.map((r) => ({ day: r.day, pairs: sharedPlayerPackSchema.parse(r.content).pairs }));
+  const { clubs: stored, release: before } = await used(tx);
+  const release = await playersList(tx, before);
+  if (!release) throw new Error('No footballer release with all its names is here for Played for Both');
+  const version = await answerSet(tx);
+  const people = await footballers(tx, version, release, KNOWN_FAME);
+  const manOf = new Map(people.map((p) => [p.pid, p]));
+  const clubs = new Map(pairClubs(await clues(tx, version, ['club'], people), stored).map((c) => [c.key, c]));
+  const shown = packs.flatMap(({ day, pairs }) => pairs.flatMap((x) => shownNames(x).flatMap((pid) => {
+    const man = manOf.get(pid);
+    return man ? [x.a.key, x.b.key].flatMap((key) => { const club = clubs.get(key); return club && !club.players.has(man.id) ? [{ day, man, club }] : []; }) : [];
+  })));
+  const never = await ruledOutLinks(tx, shown.flatMap(({ man, club }) => club.refs.map((ref) => ({ id: man.id, ref }))));
+  const pages = await clubPages(tx, [...new Set(shown.map((x) => x.man.id))]);
+  const out = new Map<string, string[]>();
+  for (const { day, man, club } of shown) {
+    const spells = pages.get(man.id);
+    if (!spells || mentions({ spells }, club.names) || !club.refs.some((ref) => never.has(`${man.id}|${ref}`))) continue;
+    out.set(day, [...(out.get(day) ?? []), `${man.name} is shown for ${club.label.en}, which the career page rules out`]);
+  }
+  return out;
+}
+
 export const SHARED_PLAYER: DayMaker = {
-  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: pairItems,
+  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: pairItems, wrongNow,
   unfit: async (tx) => swapClash((await used(tx)).shown),
 };

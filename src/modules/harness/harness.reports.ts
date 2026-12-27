@@ -362,6 +362,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.js')).dayBuilder.runDue().catch((err: unknown) => logger.warn({ err }, 'Day Builder round not started'));
     // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
+    // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
+    await (await import('./harness.days.hurt.js')).hurtDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Stored days not looked at for old mistakes'));
     // The numbers investor emails may quote, once a day.
     await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
     // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.

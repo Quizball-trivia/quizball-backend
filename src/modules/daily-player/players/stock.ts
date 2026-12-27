@@ -23,10 +23,10 @@ export interface DealGame { game: RoomGameId; engine: AnyRoomEngine; seats: numb
 
 const TRIES = 1_000;
 const MOST_MS = 15_000;
-/** Handed over first this many times, among other pieces each time, and never used: the game passes it over. Fewer could be chance: Kick Off uses one of five questions of a World Cup part. */
-const HANDED = 40;
+/** Handed over first this many times, among other pieces each time, and never used: the game passes it over. Fewer could be chance: Kick Off uses one of five questions of a World Cup part, and has thousands. */
+const HANDED = 80;
 /** Matches dealt to get one piece handed over that often. */
-const OFFERS = 400;
+const OFFERS = 800;
 const PAGE = 500;
 
 const categoryOf = (item: StockItem): string => (item.payload as { category?: { id?: string } } | null)?.category?.id ?? '';

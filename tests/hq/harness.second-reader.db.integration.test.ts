@@ -53,7 +53,7 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     const [after] = await db.sql`SELECT status, result FROM harness.jobs WHERE id = ${j!.id}`;
     expect(after).toEqual({ status: 'queued', result: read });
   });
-  it('counts only the questions that wait for the other maker, with the oldest', async () => {
+  it('counts only the questions and rounds that wait for the other maker, with the oldest', async () => {
     expect(await secondReaderRepo.waiting()).toEqual([]);
     await job(await item('localized'), { read: {}, waiting_since: '2026-12-25T10:00:00.000Z' });
     await job(await item('localized'), { read: { ka: '' }, waiting_since: '2026-12-24T10:00:00.000Z' });
@@ -61,6 +61,13 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     await job(await item('localized'), { waiting_since: '2026-12-01T10:00:00.000Z' }, { status: 'cancelled' });
     await job(await item('localized'), { waiting_since: '2026-12-01T10:00:00.000Z' }, { version: 4 });
     expect(await secondReaderRepo.waiting()).toEqual([{ category_id: null, n: 2, since: new Date('2026-12-24T10:00:00.000Z') }]);
+    // A round of a daily game waits as well.
+    const [round] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key, status) VALUES ('pistas', 'easy', 'Berko Tarn', 'berkotarnwaits', 'localized') RETURNING id`;
+    await db.sql`INSERT INTO harness.jobs (kind, agent_slug, day_round_id, result) VALUES ('round_locale_check', 'locale-checker', ${round!.id}, ${db.sql.json({ waiting_since: '2026-12-23T10:00:00.000Z' })})`;
+    await db.sql`INSERT INTO harness.jobs (kind, agent_slug, day_round_id, result) VALUES ('round_check', 'locale-checker', ${round!.id}, ${db.sql.json({ waiting_since: '2026-12-23T11:00:00.000Z' })})`;
+    const waits = await secondReaderRepo.waiting();
+    await db.sql`DELETE FROM harness.day_rounds WHERE id = ${round!.id}`;
+    expect(waits).toEqual([{ category_id: null, n: 4, since: new Date('2026-12-23T10:00:00.000Z') }]);
   });
 
   it('lists what was set aside, and puts one into the game once when a person says so', async () => {

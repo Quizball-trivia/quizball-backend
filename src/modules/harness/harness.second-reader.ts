@@ -23,11 +23,12 @@ export function waitingState(rows: readonly WaitingRow[], stock: readonly Stock[
 }
 
 export const secondReaderRepo = {
-  /** The agents note `waiting_since` on the job when no account of the other maker was free. */
+  /** The agents note `waiting_since` on the job when no account of the other maker was free. Rounds of the daily games count too, without a category. */
   waiting: () => sql<WaitingRow[]>`
     SELECT i.category_id, count(*)::int AS n, min((j.result ->> 'waiting_since')::timestamptz) AS since
-      FROM harness.jobs j JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version
-     WHERE j.kind = 'locale_check' AND j.status IN ('queued', 'running') AND j.result ? 'waiting_since' GROUP BY 1`,
+      FROM harness.jobs j LEFT JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version
+     WHERE (j.kind IN ('round_check', 'round_locale_check') OR (j.kind = 'locale_check' AND i.id IS NOT NULL))
+       AND j.status IN ('queued', 'running') AND j.result ? 'waiting_since' GROUP BY 1`,
 
   /** The two AI makers the Locale Checker may run on: with one alone every corrected translation would wait for ever. */
   async bothMakers(): Promise<boolean> {

@@ -1,5 +1,6 @@
 -- The club picker offers the clubs of every football country (web src/data/fan-clubs.json). A club gets its own board once
--- the text saved in users.favorite_club has a row here. Rows that exist keep their club.
+-- the text saved in users.favorite_club has a row here. Rows that exist keep their club,
+-- but for the two at the end.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
@@ -35,7 +36,7 @@ INSERT INTO public.leaderboard_club_aliases (alias, club_id) VALUES
   ('al ittihad alexandria', 'al-ittihad-alexandria'),
   ('al jazira', 'al-jazira'),
   ('al masry', 'al-masry'),
-  ('al mokawloon al arab', 'al-mokawloon-al-arab'),
+  ('al mokawloon al arab', 'wl-al-mokawloon'),
   ('al orooba', 'al-orooba'),
   ('al wahda', 'al-wahda'),
   ('al wasl', 'al-wasl'),
@@ -970,7 +971,7 @@ INSERT INTO public.leaderboard_club_aliases (alias, club_id) VALUES
   ('ulsan hd', 'ulsan-hd'),
   ('umm salal', 'umm-salal'),
   ('union berlin', 'union-berlin'),
-  ('union brescia', 'union-brescia'),
+  ('union brescia', 'wl-brescia'),
   ('union saint-gilloise', 'union-saint-gilloise'),
   ('universidad católica', 'universidad-catolica'),
   ('universidad católica del ecuador', 'universidad-catolica-del-ecuador'),
@@ -1083,3 +1084,8 @@ INSERT INTO public.leaderboard_club_aliases (alias, club_id) VALUES
   ('śląsk wrocław', 'slask-wroclaw'),
   ('železničar pančevo', 'zeleznicar-pancevo')
 ON CONFLICT (alias) DO NOTHING;
+
+-- One club, one board. "El Mokawloon" and "Al Mokawloon" are the same club (Al Mokawloon Al Arab), and Bordeaux B is
+-- the second team of Bordeaux. Players keep the text they saved, so their points move with them.
+UPDATE public.leaderboard_club_aliases SET club_id = 'wl-al-mokawloon' WHERE alias = 'el mokawloon';
+UPDATE public.leaderboard_club_aliases SET club_id = 'fc-girondins-de-bordeaux' WHERE alias = 'bordeaux b';

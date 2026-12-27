@@ -59,7 +59,7 @@ vi.mock('../../src/modules/stats/stats.service.js', () => ({ statsService: {} })
 
 const resolveClubMock = vi.fn();
 vi.mock('../../src/modules/leaderboards/leaderboard-clubs.js', () => ({
-  leaderboardClubs: { resolve: (...a: unknown[]) => resolveClubMock(...a), exists: vi.fn() },
+  leaderboardClubs: { resolve: (...a: unknown[]) => resolveClubMock(...a), board: vi.fn() },
 }));
 
 const { usersService } = await import('../../src/modules/users/users.service.js');

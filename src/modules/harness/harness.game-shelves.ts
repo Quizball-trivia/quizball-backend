@@ -577,7 +577,7 @@ export function whyFailed(error: string | null | undefined): string {
   if (/exit 137|\bkilled\b/i.test(e)) return 'The checking program was stopped because the server ran out of memory';
   if (/timed? ?out|timeout|exit 143/i.test(e)) return 'It took too long and was stopped';
   if (/did not match the schema|no JSON/i.test(e)) return 'The AI answered in a form the program could not read';
-  if (/waiting for an account/i.test(e)) return 'It waits for a free AI account';
+  if (/waiting for an account/i.test(e)) return /^waiting for an account \(busy\)/i.test(e) ? 'Its AI account is busy: it goes on in a minute' : 'It waits for a free AI account';
   if (/gave up:|exit \d+/i.test(e)) return 'The program stopped with an error';
   return e.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 300);
 }

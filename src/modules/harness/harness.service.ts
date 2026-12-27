@@ -141,7 +141,7 @@ export const harnessService = {
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
-    const [markets, ideaRows, scouting, liveChecks] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null]);
+    const [markets, ideaRows, scouting, liveChecks, gap] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, harnessRepo.gptGap()]);
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));
@@ -313,6 +313,8 @@ export const harnessService = {
         runsToday: num(a.runs_today),
         /** Set on the subscription that also checks players' answers while they play. */
         liveChecks: a.id === checkSeat && liveChecks ? liveChecksOf(liveChecks) : null,
+        /** On the GPT account: the questions a second Claude read in its place. */
+        gap: a.provider === 'codex' ? gap : null,
       })),
       /** The queue right now, so the page can say why agents are quiet. */
       queue: {

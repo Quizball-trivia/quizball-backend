@@ -5,6 +5,7 @@ import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { TIMES, canFollow, closeRepair, closedQuestion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
+import { gptSample } from './harness.gpt-sample.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -40,7 +41,7 @@ const SHOWN = 200;
 const TESTS = { enough: 20, rounds: 20, least: 0.3 };
 const ACTOR = 'Question Checker';
 
-interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number }
+interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number; again?: boolean }
 /** What a round asked about one question: `test` marks a planted one (`id` is then the test's), `repair` a proposed text. */
 interface Given extends Asked { test?: boolean; seen?: string; repair?: string }
 interface Round { id: string; number: number; asked: Given[]; old: boolean }
@@ -125,6 +126,7 @@ export const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated
 
 async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boolean }>> {
   const changed = changedAt();
+  const again = await gptSample(db, GAME);
   return db<Array<Row & { picture: boolean }>>`
     WITH tried AS (
       -- Asked in a round that came to nothing: last in their turn for a while, so the next round is another eighteen.
@@ -132,13 +134,13 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
        WHERE game = ${GAME} AND status IN ('failed', 'held') AND created_at > now() - make_interval(days => ${TRIED_DAYS}) AND NOT a ? 'test' AND NOT a ? 'repair'
     ), pick AS (
       SELECT q.id, w.doubts, w.asked_at, ${changed} AS updated_at, q.created_at, t.id IS NOT NULL AS tried,
-             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN 0 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
+             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN 0 WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id LEFT JOIN tried t ON t.id = q.id::text
        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
     ), chosen AS (SELECT * FROM ranked WHERE turn > 0 OR place <= ${DOUBTED_PER_ROUND} ORDER BY turn, place LIMIT ${limit})
-    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts
+    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, p.turn = 0.5 AS again
       FROM chosen p JOIN questions q ON q.id = p.id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY p.turn, p.place`;
 }
@@ -177,7 +179,7 @@ async function startRound(now: Date): Promise<boolean> {
       UPDATE harness.question_check_tests SET last_used_at = now() WHERE id IN (
         SELECT id FROM harness.question_check_tests ORDER BY last_used_at NULLS FIRST, random() LIMIT ${TESTS_PER_ROUND}) RETURNING id, category, payload`;
     const all = [
-      ...rows.map((r) => ({ id: r.id, category: r.category ?? '', q: closedQuestion(r)!, extra: { doubted: r.doubts > 0, seen: r.updated_at.toISOString() } })),
+      ...rows.map((r) => ({ id: r.id, category: r.category ?? '', q: closedQuestion(r)!, extra: { doubted: r.doubts > 0, seen: r.updated_at.toISOString(), ...(r.again ? { again: true } : {}) } })),
       ...tests.map((x) => ({ id: x.id, category: x.category, q: { ...x.payload, category: { id: '' } }, extra: { test: true } })),
     ];
     const asked: Given[] = [...all.map(({ id, q, extra }) => ({ id, hash: contentHash(q), order: order(id, salt, q.options.length), correctIndex: q.correctIndex, ...extra })), ...repairs.map((r) => r.asked)];
@@ -189,7 +191,7 @@ async function startRound(now: Date): Promise<boolean> {
     const [round] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(asked as never)}) RETURNING id, number`;
     for (const c of CHECKERS) {
       await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)
-        VALUES ('content_check', ${c.slug}, ${round!.id}, 5, ${sql.json({ line: 'bank', checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
+        VALUES ('content_check', ${c.slug}, ${round!.id}, 5, ${sql.json({ line: 'bank', ...(rows.some((r) => r.doubts > 0) ? { doubts: true } : {}), checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
     }
     return true;
   });

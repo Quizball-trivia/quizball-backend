@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -14,6 +14,7 @@ const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { gptGap, gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -101,8 +102,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   let codexModel = 'gpt-6.3-astra';
   afterAll(async () => { await db.sql?.end(); });
   const ids: string[] = [];
-  const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[] } = {}) => {
-    const id = randomUUID();
+  const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[]; id?: string } = {}) => {
+    const id = over.id ?? randomUUID();
     const options = over.type === 'true_false' ? ['True', 'False'] : OPTIONS;
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt, created_at) VALUES (${id}::uuid, ${CAT}::uuid, ${over.type ?? 'mcq_single'}, 'easy', 'published', ${db.sql.json(L(`Which moon club won invented cup ${n}?`))}, now() - make_interval(hours => ${n}))`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: over.type ?? 'mcq_single', options: options.map((en, i) => ({ id: String(i), text: L(en), is_correct: (over.rights ?? [1]).includes(i) })), ...(over.image ? { image: { url: 'x' } } : {}) })})`;
@@ -167,6 +168,34 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     } finally { codexModel = 'gpt-6.3-astra'; }
     expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 11, switchedOff: 0, secondLook: 1 } });
     expect(await statusOf(ids[0]!)).toBe('published');
+  });
+
+  it('gives GPT one in twenty of what a second Claude read, first, once its account has room, and counts them', async () => {
+    let id = randomUUID();
+    while (parseInt(createHash('md5').update(id).digest('hex').slice(0, 6), 16) % 20 !== 0) id = randomUUID();
+    await add(500, { id });
+    const answers = async () => { await questionChecker.runDue(MIDNIGHT); await answer(); await questionChecker.runDue(MIDNIGHT); };
+    codexModel = 'claude-sonnet-5-5';
+    try { await answers(); } finally { codexModel = 'gpt-6.3-astra'; }
+    const read = (await gptGap(db.sql)).instead;
+    expect(read).toBeGreaterThanOrEqual(13);
+    const week = (over: object) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [], ...over } })} WHERE provider = 'codex'`;
+    for (const no of [{ waits: ['stored'] }, { waits: undefined }, { seen_at: new Date(Date.now() - 7.2e6).toISOString() }]) {
+      await week(no);
+      expect(await gptSample(db.sql, 'bank')).toEqual([]);
+    }
+    await week({});
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
+    // Asked again the moment it has room, however many new ones wait.
+    await db.sql`DELETE FROM harness.content_rounds`;
+    for (let n = 0; n < 30; n += 1) await add(600 + n);
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true });
+    await answer((_checker, q) => (q.id === id ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await gptGap(db.sql)).toMatchObject({ again: 1 + (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again' AND a->>'id' <> ${id}`).length, objected: 1 });
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
   });
 
   it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {

@@ -4,7 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
+import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -226,8 +226,8 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   if (!off) return 'gone';
   const read = closedQuestion(off);
   await tx`SELECT set_config('quizball.content_actor', ${ACTOR}, true), set_config('quizball.content_reason', ${reason.slice(0, 500)}, true)`;
-  const pool = await tx<Array<{ item_id: string }>>`UPDATE room_pool SET enabled = false, updated_at = now()
-    WHERE game = 'zone_match' AND enabled AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id`;
+  const pool = await tx<Array<{ item_id: string; version: string }>>`UPDATE room_pool SET enabled = false, updated_at = now()
+    WHERE game = 'zone_match' AND enabled AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, ${copyVersion()} AS version`;
   const partner = await tx<Array<{ partner_slug: string; game_id: string }>>`UPDATE partner_content_pool SET active = false WHERE active AND question_id = ${id}::uuid RETURNING partner_slug, game_id`;
   await warnThin(tx, pool.map((p) => p.item_id));
   // Taken off before and republished by hand in between: what went off with it then still belongs to it.
@@ -235,7 +235,8 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
   // (A copy that goes off only now reads as the question does now, not as it did then.)
   const first = before?.off_with && (before.off_with.pool.length > 0 || pool.length === 0) ? before.off_with : null;
-  const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()], category: first?.category ?? off.category_id,
+  const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()],
+    copies: { ...before?.off_with?.copies, ...Object.fromEntries(pool.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
   await closeRepair(tx, id, 'The question was published by hand meanwhile, and both checkers turned it down again');

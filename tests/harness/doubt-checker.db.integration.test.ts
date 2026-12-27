@@ -94,7 +94,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     await s()`DELETE FROM harness.content_marks WHERE member = 'doubt test'`;
     await s()`DELETE FROM questions WHERE category_id = ${CAT}`;
     await s()`DELETE FROM duel_pool WHERE item_id LIKE 'doubt-%'`;
-    await s()`DELETE FROM room_pool WHERE item_id LIKE 'doubt-%'`;
+    await s()`DELETE FROM room_pool WHERE item_id LIKE 'doubt-%' OR payload->'category'->>'id' = ${CAT}`;
     await s()`DELETE FROM wordgame_players WHERE release_id = 'doubt-release'`;
     await s()`DELETE FROM wordgame_releases WHERE id = 'doubt-release'`;
     await s()`DELETE FROM users WHERE nickname = 'doubt test'`;

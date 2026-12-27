@@ -66,8 +66,11 @@ export function proposal(before: Wording, r: Handed): Wording | string {
   return contentHash(after) === contentHash(before) ? 'Nothing was changed' : after;
 }
 
-/** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was written since: then a person has decided about it, or has to. */
-export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool k WHERE k.game = 'zone_match' AND k.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')) AND (k.enabled OR k.updated_at > w.off_at))`;
+/** What a Kick Off copy reads and when it was last written or switched. (Not its difficulty, which a nightly program sets.) */
+export const copyVersion = () => sql`md5(payload::text) || '/' || extract(epoch FROM updated_at)`;
+/** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was changed since: then a person has decided about it, or has to. One that went off before its version was kept is told by the time. */
+export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))
+  AND (enabled OR coalesce(${copyVersion()} <> (w.off_with->'copies'->>item_id), updated_at > w.off_at)))`;
 
 interface Off { id: string; category_id: string; category: string | null; prompt: Text; options: BankOption[]; reason: string | null; failed: number }
 
@@ -196,7 +199,7 @@ export function onCopy(copy: { prompt?: Text; options?: Text[] }, before: Pick<W
 }
 
 /** What went off with a question: its Kick Off copies and partner games, and how it read and where it was then (the first time, while something is still off). */
-export interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string }
+export interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string; /** The version of each copy then. */ copies?: Record<string, string> }
 export const isMoved = (off: OffWith | null, category: string): boolean => off?.category !== undefined && off.category !== category;
 
 /** Whether a copy that is still off can come back with a later correction. A number question made from the old text cannot, nor one of a question in another category now. */
@@ -217,7 +220,7 @@ export const noteLeft = (tx: Db, id: string, off: OffWith | null, left: string[]
  */
 export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wording, 'prompt' | 'options'>, now: Wording, note: (itemId: string, hash: string) => Promise<unknown>): Promise<string[]> {
   const back: string[] = [];
-  const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${itemIds}::text[]) FOR UPDATE`;
+  const copies = await tx<Array<{ item_id: string; payload: Record<string, unknown>; at: string }>>`SELECT item_id, payload, updated_at::text AS at FROM room_pool WHERE game = 'zone_match' AND item_id LIKE 'zq-%' AND item_id = ANY(${itemIds}::text[]) FOR UPDATE`;
   for (const c of copies) {
     const gaps = (t: { prompt: Text; options: Text[] }) => languageGaps({ sentences: [t.prompt], options: t.options }).length > 0;
     const own = onCopy(c.payload, before, now);
@@ -227,7 +230,7 @@ export async function renewCopies(tx: Db, itemIds: string[], before: Pick<Wordin
     if (gaps(text) || !zoneMcqPoolItemSchema.safeParse(payload).success) continue;
     const hash = contentHash(payload);
     const [row] = await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET payload = ${sql.json(payload as never)}, enabled = true, updated_at = now() WHERE game = 'zone_match' AND item_id = ${c.item_id} RETURNING enabled`;
-    if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)} WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }
+    if (!row!.enabled) { await tx`UPDATE room_pool SET payload = ${sql.json(c.payload as never)}, updated_at = ${c.at}::timestamptz WHERE game = 'zone_match' AND item_id = ${c.item_id}`; continue; }
     await tx`DELETE FROM content_checks WHERE game = 'zone_match' AND item_id = ${c.item_id} AND content_hash <> ${hash}`;
     if (choicesOf(c.payload) !== choicesOf(payload)) await tx`DELETE FROM room_item_crowd WHERE game = 'zone_match' AND item_id = ${c.item_id}`;
     await note(c.item_id, hash);

@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -438,7 +438,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
         pools.push(pool);
       }
       await repaired(3, (id) => fix(id));
-      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Corrected by hand?"'), updated_at = now() WHERE item_id = ${pools[0]!}`;
+      // By hand in the database, where nothing notes the time.
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Corrected by hand?"') WHERE item_id = ${pools[0]!}`;
       // On and off again: it reads as it did, but a person had the last word.
       for (const on of [true, false]) await db.sql`UPDATE room_pool SET enabled = ${on}, updated_at = now() WHERE item_id = ${pools[1]!}`;
       await answer(); await questionChecker.runDue(MIDNIGHT);
@@ -451,6 +452,21 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await questionChecker.runDue(MIDNIGHT);
       expect(await db.sql`SELECT 1 FROM harness.jobs WHERE kind = 'content_repair' AND status = 'queued'`).toHaveLength(0);
       expect((await questionChecker.status()).off.map((o) => o.repair)).toEqual(['person', 'person']);
+      // The question alone comes back by hand and goes off a second time: the word about its copy still counts.
+      await db.sql`UPDATE questions SET status = 'published' WHERE id = ${ids[1]!}::uuid`;
+      await db.sql.begin((tx) => takeOffDoubted(tx as never, ids[1]!, 'Wrong again'));
+      expect((await questionChecker.status()).off.find((o) => o.id === ids[1])).toMatchObject({ repair: 'person' });
+    });
+
+    it('still repairs a copy whose only change since is how hard it is, which a program sets at night', async () => {
+      const pool = await poolId(ids[0]!);
+      const payload = { id: pool, category: { id: 'moon-league', name: T('Moon League'), imageUrl: null, icon: null }, prompt: T('Which moon club won invented cup 0?'), options: OPTIONS.map(T), correctIndex: 1 };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-label', ${db.sql.json(payload)}, ARRAY['mcq'])`;
+      await repaired(1, (id) => fix(id));
+      await db.sql`UPDATE room_pool SET difficulty = 'hard' WHERE item_id = ${pool}`;
+      await answer(); await questionChecker.runDue(MIDNIGHT);
+      expect(await states()).toEqual({ [ids[0]!]: 'back' });
+      expect((await db.sql`SELECT enabled, difficulty FROM room_pool WHERE item_id = ${pool}`)[0]).toEqual({ enabled: true, difficulty: 'hard' });
     });
 
     it('drops a repair round nobody answers, and one the switch ends', async () => {

@@ -222,6 +222,21 @@ describe.skipIf(!url)('stored days of Horserace, Codenames and Football Draft, o
     expect(BOARD_LANGUAGES.filter((l) => JSON.stringify(after[l]!.cards) !== JSON.stringify(boards[l]!.cards))).toEqual(['ka']);
   });
 
+  it('Codenames: a board the judge keeps leaving out does not hold up the others', async () => {
+    await storeBoards(OPEN, 3);
+    const boards = await boardsOn(OPEN);
+    for (let i = 0; i < 8; i += 1) {
+      await dayReaders.round('codenames', NOW);
+      const now = await boardsOn(OPEN);
+      if (JSON.stringify(now.ar) !== JSON.stringify(boards.ar)) break;
+      if (!(await db.sql`SELECT 1 FROM harness.day_readings WHERE game = 'codenames' AND status = 'reading' AND answer IS NULL`).length) continue;
+      await answer();
+      await db.sql`UPDATE harness.day_readings r SET answer = (SELECT coalesce(jsonb_agg(a), '[]') FROM jsonb_array_elements(r.answer) a WHERE a->>'id' <> ${`${OPEN}:`} || (SELECT n - 1 FROM jsonb_array_elements(r.made->0->'items') WITH ORDINALITY x(i, n) WHERE i->>'key' = 'ar')::text) WHERE status = 'reading' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.made->0->'items') i WHERE i->>'key' = 'ar')`;
+    }
+    const after = await boardsOn(OPEN);
+    expect(BOARD_LANGUAGES.filter((l) => JSON.stringify(after[l]) !== JSON.stringify(boards[l]))).toEqual(['ar']);
+  });
+
   it('Codenames: a reading nobody answers is given up after a day', async () => {
     await storeBoards(OPEN, 3);
     await dayReaders.round('codenames', NOW);

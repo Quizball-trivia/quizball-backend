@@ -27,6 +27,9 @@ export function raceLeads(race: DayRace): number[] {
 }
 
 /** `records`: the tournament as the release the day was cut from holds it; undefined when that release is gone. */
+/** In every language the day has; our records may have more by now. */
+const sameWords = (day: object, ours: object | undefined): boolean => !!ours && Object.entries(day).every(([lang, text]) => (ours as Record<string, unknown>)[lang] === text);
+
 export function raceFaults(day: string, race: DayRace, raced: readonly RacedDay[], records: RaceTournamentData | undefined): string[] {
   const out: string[] = [];
   const nameOf = new Map(race.data.nations.map((n) => [n.id, n.name.en]));
@@ -44,10 +47,12 @@ export function raceFaults(day: string, race: DayRace, raced: readonly RacedDay[
     const wrong = race.data.stats.filter((s) => { const real = statOf.get(s.id); return !real || real.metric !== s.metric || real.scope !== s.scope || race.racers.some((r) => real.values[r] !== s.values[r]); });
     if (wrong.length) out.push(`${wrong.length} of ${race.data.stats.length} numbers are not those of our records`);
     const meant = new Map(records.metrics.map((m) => [m.id, m]));
-    const turned = race.data.metrics.filter((m) => { const real = meant.get(m.id); return !real || real.dir !== m.dir || real.label.en !== m.label.en; });
+    const turned = race.data.metrics.filter((m) => { const real = meant.get(m.id); return !real || real.dir !== m.dir || !sameWords(m.label, real.label); });
     if (turned.length) out.push(`${turned.map((m) => m.label.en).join(', ')}: not what our records call it`);
-    const real = new Map(records.nations.map((n) => [n.id, n.name.en]));
-    const misnamed = race.racers.filter((r) => real.get(r) !== nameOf.get(r));
+    const scopes = new Map(records.scopes.map((x) => [x.id, x.label]));
+    if (race.data.scopes.some((x) => !sameWords(x.label, scopes.get(x.id)))) out.push('A span of years is not what our records call it');
+    const real = new Map(records.nations.map((n) => [n.id, n.name]));
+    const misnamed = race.data.nations.filter((n) => !sameWords(n.name, real.get(n.id))).map((n) => n.id);
     if (misnamed.length) out.push(`${names(misnamed)}: not the name in our records`);
   }
   return out;

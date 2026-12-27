@@ -7,6 +7,7 @@ import { dealDaily, swapWords } from '../codenames/codenames.words.js';
 import { draftDaySetupSchema, draftPacks, type DraftDaySetup } from '../draft/draft.content.js';
 import type { DraftPack } from '../draft/draft.universe.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
+import { fold } from '../room/games/codenames/codenames.rules.js';
 import type { RoomLocale } from '../room/room.types.js';
 import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
 import { BOARD_LANGUAGES, boardFaults, boardText, draftFaults, knownPeople, raceFaults } from './harness.days.checks.js';
@@ -33,8 +34,8 @@ export type ReadGame = 'football-race' | 'codenames' | 'draft';
 export const READ_GAMES: readonly ReadGame[] = ['football-race', 'codenames', 'draft'];
 const COLUMN: Record<ReadGame, string> = { 'football-race': 'race', codenames: 'boards', draft: 'setup' };
 
-/** `print`: of what was read, so a board that did not change is not read again. `hard`: a fault code found. */
-interface Part { part: string; print: string; said?: Said; hard?: true }
+/** `print`: of what was read, so a board that did not change is not read again. `hard`: a fault code found. `silent`: how often the judge read the others and left this one out. */
+interface Part { part: string; print: string; said?: Said; hard?: true; silent?: number }
 type State = 'old' | 'reading' | 'good' | 'again' | 'person' | 'late';
 interface DayRow { day: string; version: string; state: State | null; read: string | null; parts: Part[] | null; resting: boolean; undone: boolean; beside: boolean }
 
@@ -242,7 +243,7 @@ export async function planBadDays(game: ReadGame, { from, to, judged = {}, now =
   for (const s of stored) {
     const parts = checker.parts(s.day, s.content);
     // A word he named that is no longer there: he read another board.
-    const said = (part: string) => { const j = judged[s.day]?.[part]; const text = parts.find((p) => p.part === part)!.text; return j && j.words.length > 0 && j.words.every((w) => text.includes(w)) ? j : undefined; };
+    const said = (part: string) => { const j = judged[s.day]?.[part]; const cards = game === 'codenames' ? wordBoardsSchema.safeParse(s.content).data?.[part as RoomLocale]?.cards ?? [] : []; return j && j.words.length > 0 && j.words.every((w) => cards.some((c) => fold(c.word) === fold(w))) ? j : undefined; };
     const faults = parts.flatMap((p) => { const j = said(p.part); const why = [...p.faults, ...(j ? [j.why] : [])]; return why.length ? [{ part: p.part, why: why.join('; ') }] : []; });
     if (faults.length === 0) continue;
     bad.push({ day: s.day, faults });
@@ -261,6 +262,13 @@ const PUT_BACK = 'a person put it back';
 const putBack = async (tx: Db, game: ReadGame, day: string, version: string): Promise<boolean> =>
   (await tx`SELECT 1 FROM harness.replaced_days WHERE game = ${game} AND day = ${day} AND content_version = ${version}::bigint AND undone_at IS NOT NULL AND starts_with(plan, ${PLAN_MARK}) LIMIT 1`).length > 0;
 
+/** A board he leaves out again and again must not keep the others waiting: it counts as one he does not like. */
+const MOST_SILENT = 3;
+const heard = (p: Part, said: Said | undefined): Part => {
+  if (said) return { ...p, said };
+  const silent = (p.silent ?? 0) + 1;
+  return { ...p, silent, ...(silent >= MOST_SILENT && { said: { id: '', verdict: 'ok', reasons: [], right: null, doubt: 'no answer', why: `The Day Judge gave no answer ${silent} times` } }) };
+};
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const save = (tx: Db, game: ReadGame, day: string, version: string, state: State, parts: readonly Part[], note = '') => tx`
   INSERT INTO harness.day_reads (game, day, content_version, state, parts, note) VALUES (${game}, ${day}, ${version}, ${state}, ${tx.json(parts as never)}, ${note.slice(0, 500)})
@@ -310,8 +318,8 @@ async function look(game: ReadGame, now: Date): Promise<string[]> {
       if (old) { await abandon(tx, game); waits = false; }
       if (word !== 'waits' && word !== 'failed') for (const { day, items } of await madeOf()) {
         const [row] = await tx<Array<{ parts: Part[] }>>`SELECT parts FROM harness.day_reads WHERE game = ${game} AND day = ${day} FOR UPDATE`;
-        const said = new Map(items.filter((i) => i.said).map((i) => [printOf(i.text), i.said!]));
-        if (row) await tx`UPDATE harness.day_reads SET parts = ${tx.json(row.parts.map((p) => (said.has(p.print) ? { ...p, said: said.get(p.print) } : p)) as never)}, updated_at = now() WHERE game = ${game} AND day = ${day}`;
+        const said = new Map(items.map((i) => [printOf(i.text), i.said]));
+        if (row) await tx`UPDATE harness.day_reads SET parts = ${tx.json(row.parts.map((p) => (said.has(p.print) && !p.said ? heard(p, said.get(p.print)) : p)) as never)}, updated_at = now() WHERE game = ${game} AND day = ${day}`;
       }
     }
 
@@ -334,11 +342,13 @@ async function look(game: ReadGame, now: Date): Promise<string[]> {
     const checker = await checkerOf(game, tx, todo.map((r) => r.day));
     const toRead: Array<{ s: Stored; parts: Array<Part & { text: string }> }> = [];
     for (const s of await contentOf(tx, game, todo.map((r) => r.day))) {
-      const known = new Map((todo.find((r) => r.day === s.day)!.parts ?? []).flatMap((p) => (p.said && !p.hard ? [[p.print, p.said] as const] : [])));
+      const before = todo.find((r) => r.day === s.day)!.parts ?? [];
+      const known = new Map(before.flatMap((p) => (p.said && !p.hard ? [[p.print, p.said] as const] : [])));
       const parts = checker.parts(s.day, s.content).map(({ part, faults, text }): Part & { text: string } => {
         const print = printOf(text);
         const said = faults.length || game !== 'codenames' ? byCode(faults) : known.get(print);
-        return { part, print, text, ...(said && { said }), ...(faults.length && { hard: true as const }) };
+        const silent = before.find((p) => p.print === print)?.silent;
+        return { part, print, text, ...(silent && { silent }), ...(said && { said }), ...(faults.length && { hard: true as const }) };
       });
       const kept = parts.map(({ text: _, ...p }) => p);
       if (kept.every((p) => p.said)) { if ((await settle(tx, game, s, kept)) === 'again') again.push(s.day); continue; }

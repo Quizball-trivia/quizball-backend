@@ -29,6 +29,7 @@ vi.mock('../../src/modules/footballers/footballers.names.js', () => ({
 
 const loader = () => import('../../src/modules/footballers/footballers.names.loader.js');
 
+let held: (id: string) => { named: () => string[] };
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
@@ -36,7 +37,10 @@ beforeEach(() => {
   awaited.count = 0;
   stopped.count = 0;
   for (const mock of [newestRelease, universe, activeGreekVersion, greekIndex]) mock.mockReset();
-  universe.mockImplementation(async (id) => ({ named: () => [id] }));
+  // A release is loaded once and kept, like the real ones.
+  const releases = new Map<string, { named: () => string[] }>();
+  held = (id) => { if (!releases.has(id)) releases.set(id, { named: () => [id] }); return releases.get(id)!; };
+  universe.mockImplementation(async (id) => held(id));
   greekIndex.mockImplementation(async (version) => ({ named: () => [version] }));
   activeGreekVersion.mockResolvedValue(null);
   activeSpellings.mockReset().mockResolvedValue(null);
@@ -50,7 +54,7 @@ describe('footballer names loader', () => {
     newestRelease.mockResolvedValueOnce('r1').mockResolvedValue('r2');
     universe.mockImplementation((id) => (id === 'r1'
       ? new Promise((resolve) => { finishFirst = () => resolve({ named: () => ['r1'] }); })
-      : Promise.resolve({ named: () => [id] })));
+      : Promise.resolve(held(id))));
 
     startFootballerNamesLoader();
     await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
@@ -127,6 +131,19 @@ describe('footballer names loader', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(stopped.count).toBe(1);
     expect(installed).toEqual([]);
+  });
+
+  it('takes the same release again when it was loaded anew', async () => {
+    const { startFootballerNamesLoader, FOOTBALLER_NAMES_REFRESH_MS } = await loader();
+    newestRelease.mockResolvedValue('r1');
+    const first = { named: () => ['r1'] };
+    universe.mockResolvedValue(first);
+    startFootballerNamesLoader();
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
+    expect(installed).toEqual(['r1']);
+    universe.mockResolvedValue({ named: () => ['r1 anew'] });
+    await vi.advanceTimersByTimeAsync(FOOTBALLER_NAMES_REFRESH_MS);
+    expect(installed).toEqual(['r1', 'r1 anew']);
   });
 
   it('a failed Greek refresh keeps the complete install of the same release', async () => {

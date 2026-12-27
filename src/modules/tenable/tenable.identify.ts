@@ -15,7 +15,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 6;
+export const TENABLE_JUDGE_VERSION = 7;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -680,6 +680,46 @@ function misspeltStar(directory: Directory, text: string, slots: readonly string
   return stars.length === 1 ? stars[0] : null;
 }
 
+/** The directory and normaliser a text is read with: the same script priority as the composite directory. */
+export function directoryOf(directory: Directory, text: string): [Directory, (raw: string) => string] {
+  if (directory.arabic && isArabicText(text)) return [directory.arabic, normalizeNameArabic];
+  if (directory.greek && isGreekText(text)) return [directory.greek, normalizeNameGreek];
+  if (directory.russian && isCyrillicText(text)) return [directory.russian, normalizeNameCyrillic];
+  return [directory, normalizeLatin];
+}
+
+/**
+ * A name typed in Russian, Greek or Arabic letters that the release would refuse or leave open, read against the list as
+ * the Latin name is. Transliterations write several Latin surnames alike, so a holder off the list never blocks the one
+ * on it by a surname of his own, unless he is as much better known as a name's dominant holder: then, and with two of
+ * them on the list, it stays "which one?". A one-word name only hardly known people hold, one letter from a star of the
+ * list, is the star's when they all have his Latin surname, else "which one?". Null when the list has nobody open for it.
+ */
+function readInScript(directory: Directory, slots: readonly string[], own: (eid: string) => string, isOpen: (eid: string) => boolean, text: string): string | 'ask' | null {
+  const [script, normalize] = directoryOf(directory, text);
+  if (script === directory || directory.kind !== 'player') return null;
+  const key = normalize(text);
+  const holders = directory.namesakes(text);
+  if (holders.length === 0) return null;
+  const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
+  const forms = (eid: string) => { const e = script.entity(eid); return e ? [e.name, e.known, ...e.aliases].map(normalize).filter(Boolean) : []; };
+  const kin = (a: string, b: string) => { const names = latinSurnames(directory, b); return [...latinSurnames(directory, a)].some((surname) => names.has(surname)); };
+  const there = [...new Set(holders.map(own))].filter((eid) => slots.includes(eid));
+  if (there.length > 0) {
+    if (!there.some(isOpen)) return null;
+    if (there.length > 1 || slots.some((eid) => eid !== there[0] && forms(eid).some((name) => ` ${name} `.includes(` ${key} `)))) return 'ask';
+    const his = holders.filter((eid) => own(eid) === there[0]);
+    const best = Math.max(...his.map(fame));
+    const another = holders.some((eid) => !his.includes(eid) && fame(eid) >= DOMINANT_MIN_FAME && best <= fame(eid) * DOMINANT_RATIO && !his.some((mine) => kin(mine, eid)));
+    return another ? 'ask' : there[0];
+  }
+  if (key.includes(' ') || key.length < TYPO_MIN_WORD) return null;
+  const stars = slots.filter((eid) => fame(eid) >= DOMINANT_MIN_FAME && holders.every((holder) => fame(holder) <= fame(eid) * DOMINANT_RATIO && fame(holder) < MISSPELT_MIN_FAME)
+    && forms(eid).flatMap((name) => [name, name.slice(name.lastIndexOf(' ') + 1)]).some((form) => form.length >= TYPO_MIN_WORD && withinOneEdit(key, form)));
+  if (!stars.some(isOpen)) return null;
+  return stars.length === 1 && holders.every((holder) => kin(holder, stars[0])) ? stars[0] : 'ask';
+}
+
 /** Every ending of a name's words as written, with and without a last "Junior": "de Valen", "Valen". */
 const endingsOf = (words: readonly string[]): string[][] => {
   const bare = words.length > 2 && NAME_SUFFIXES.has(normalizeLatin(words.at(-1)!)) ? words.slice(0, -1) : words;
@@ -928,20 +968,26 @@ function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], fou
   const own = (eid: string) => standsFor.get(eid) ?? eid;
   const byPick = Boolean(picked && directory.entity(picked));
   const identity: Identity = byPick ? { kind: 'entity', eid: picked! } : directory.identify(text);
+  const isOpen = (e: string) => { const slot = slots.indexOf(own(e)); return slot >= 0 && !found.has(slot); };
   if (identity.kind === 'ambiguous') {
     const shared = judgeShared(directory, slots, own, found, text, paid);
     const star = shared?.kind === 'wrong' && !paid?.has(shared.eid) ? misspeltStar(directory, text, slots) : null;
-    return star && !found.has(slots.indexOf(star)) ? verdictOn(slots, found, star) : shared ?? identity;
+    if (star && !found.has(slots.indexOf(star))) return verdictOn(slots, found, star);
+    if (shared && (shared.kind !== 'wrong' || paid?.has(shared.eid))) return shared;
+    const read = readInScript(directory, slots, own, isOpen, text);
+    return read === null ? shared ?? identity : read === 'ask' ? { kind: 'ambiguous' } : verdictOn(slots, found, read);
   }
   if (identity.kind !== 'entity') return identity;
   let eid = own(identity.eid);
   // Only a costly wrong is rescued, and only to an open slot: a wrong already paid for (the daily's repeatWrong) or a
   // namesake already found keeps the costly reading, so no rescue ever turns into a free verdict.
-  const isOpen = (e: string) => { const slot = slots.indexOf(own(e)); return slot >= 0 && !found.has(slot); };
   if (!byPick && isOpen(eid)) eid = own(ownNameFirst(directory, text, identity.eid, isOpen));
   if (!byPick && !slots.includes(eid) && !paid?.has(eid)) {
     const there = boardNamesake(directory, text, eid, (e) => slots.includes(own(e))) ?? misspeltStar(directory, text, slots);
-    if (there && !found.has(slots.indexOf(own(there)))) eid = own(there);
+    if (there && !found.has(slots.indexOf(own(there)))) return verdictOn(slots, found, own(there));
+    const read = readInScript(directory, slots, own, isOpen, text);
+    if (read === 'ask') return { kind: 'ambiguous' };
+    if (read) eid = read;
   }
   return verdictOn(slots, found, eid);
 }

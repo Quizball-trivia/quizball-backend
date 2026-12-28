@@ -1241,6 +1241,7 @@ export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSoc
     const userId = requireUserId(socket);
     // Before the state is read: nothing saved after it may miss this page.
     if (patches) await socket.join(PATCH_READERS);
+    else await socket.leave(PATCH_READERS);
     if (!matchId) {
       // A screen that just mounted asking "am I in a match?": no match is an answer, not an error.
       const active = await auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null);

@@ -402,12 +402,14 @@ describe('auction 2.0 realtime', () => {
   it('spares the whole table only to a socket that says it reads patches', async () => {
     const { io } = makeIo(new Map());
     const page = makeSocket('u1');
-    const join = vi.fn();
-    page.raw.join = join as never;
+    const readsPatches = () => page.raw.rooms.has('auction2:patch-readers');
     await service.handleAuction2Sync(io, page.socket);
-    expect(join).not.toHaveBeenCalled();
+    expect(readsPatches()).toBe(false);
     await service.handleAuction2Sync(io, page.socket, undefined, true);
-    expect(join).toHaveBeenCalledWith('auction2:patch-readers');
+    expect(readsPatches()).toBe(true);
+    // Another page on the same connection that does not read them.
+    await service.handleAuction2Sync(io, page.socket);
+    expect(readsPatches()).toBe(false);
   });
 
   it('sends a returning page the state as it is once the page is in the room, not as it was before', async () => {

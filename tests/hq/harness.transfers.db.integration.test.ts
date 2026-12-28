@@ -50,6 +50,19 @@ describe.skipIf(!url)('the transfers of a season', () => {
     expect(() => report('2025-09-03T04:00:00Z', [move('moon-1', { dayKind: 'maybe' })])).toThrow();
   });
 
+  it('keeps the kind of day while a sender says nothing of it and the day stays', async () => {
+    const news = { day: '2099-07-02', dayKind: 'news' };
+    await transfers.receive(report('2025-09-01T04:00:00Z', ['same', 'other', 'gone', 'cleared', 'said'].map((id) => move(`moon-${id}`, news))));
+    await transfers.receive(report('2025-09-02T04:00:00Z', [
+      move('moon-same', { day: '2099-07-02' }), move('moon-other', { day: '2099-07-03' }), move('moon-gone', { day: null }), move('moon-cleared', { day: '2099-07-02', dayKind: null }), move('moon-said', { day: '2099-07-02', dayKind: 'moved' }),
+    ]));
+    const kinds = async () => Object.fromEntries((await transfers.view({})).moves.map((m) => [m.id, m.dayKind]));
+    expect(await kinds()).toEqual({ 'moon-same': 'news', 'moon-other': null, 'moon-gone': null, 'moon-cleared': null, 'moon-said': 'moved' });
+    // A day that comes back is a new day: the old kind is not.
+    await transfers.receive(report('2025-09-03T04:00:00Z', [move('moon-same', { day: '2099-07-02' }), move('moon-gone', { day: '2099-07-02' })]));
+    expect(await kinds()).toEqual({ 'moon-same': 'news', 'moon-gone': null });
+  });
+
   it('refuses a report that names a move twice or a wrong state', () => {
     expect(() => report('2025-09-01T04:00:00Z', [move('moon-1'), move('moon-1')])).toThrow();
     expect(() => report('2025-09-01T04:00:00Z', [move('moon-1', { state: 'fine' })])).toThrow();

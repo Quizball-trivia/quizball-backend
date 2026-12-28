@@ -26,8 +26,8 @@ export const transfersReportSchema = z.object({
   last: z.boolean(),
   moves: z.array(z.object({
     id, name, from: z.string().trim().max(120).default(''), to: name, league: league.nullable(), kind: z.enum(['move', 'loan']), day: z.string().date().nullable(),
-    /** moved: the day of the move itself · news: only the day of the story the list cites, often some days off. */
-    dayKind: z.enum(['moved', 'news']).nullable().default(null),
+    /** moved: the day of the move itself · news: only the day of the story the list cites, often some days off · null: the sender cannot tell · left out: it says nothing, what we know of the same day stays. */
+    dayKind: z.enum(['moved', 'news']).nullable().optional(),
     /** Year of birth: tells the readers of the Transfer Scout which of two men with one name is meant. */
     born: z.number().int().min(1950).max(2030).nullable().default(null), games: z.number().int().min(0).max(200), state, lacks: z.array(z.string().trim().min(1).max(120)).max(12).default([]),
   }).strict()).min(1).max(500).refine(once((m) => m.id), 'A move is sent twice'),
@@ -62,13 +62,14 @@ export const transfers = {
   async receive(report: TransfersReport): Promise<{ written: number; gone: number }> {
     return sql.begin(async (t: TransactionSql) => {
       const tx = t as unknown as typeof sql;
+      const silent = report.moves.filter((m) => m.dayKind === undefined).map((m) => m.id);
       // An older report that arrives late changes nothing.
       const written = await tx<Array<{ id: string }>>`
         INSERT INTO harness.transfers AS f (season, id, name, from_club, to_club, league, kind, day, day_kind, born, games, state, lacks, counted_at, sent_at)
         SELECT ${report.season}, m.id, m.name, m."from", m."to", m.league, m.kind, m.day, CASE WHEN m.day IS NOT NULL THEN m."dayKind" END, m.born, m.games, m.state, m.lacks, CASE WHEN m.state = 'counted' THEN now() END, ${report.sentAt}::timestamptz
           FROM jsonb_to_recordset(${tx.json(report.moves as never)}) AS m(id text, name text, "from" text, "to" text, league text, kind text, day date, "dayKind" text, born int, games int, state text, lacks text[])
         ON CONFLICT (season, id) DO UPDATE SET name = excluded.name, from_club = excluded.from_club, to_club = excluded.to_club, league = excluded.league, kind = excluded.kind,
-          day = excluded.day, day_kind = excluded.day_kind, born = excluded.born, games = excluded.games, state = excluded.state, lacks = excluded.lacks, sent_at = excluded.sent_at,
+          day = excluded.day, day_kind = CASE WHEN f.day = excluded.day AND f.id = ANY(${silent}::text[]) THEN f.day_kind ELSE excluded.day_kind END, born = excluded.born, games = excluded.games, state = excluded.state, lacks = excluded.lacks, sent_at = excluded.sent_at,
           counted_at = CASE WHEN excluded.state = 'counted' THEN coalesce(f.counted_at, now()) END
         WHERE f.sent_at <= excluded.sent_at RETURNING id`;
       const gone = report.last ? await tx<Array<{ id: string }>>`DELETE FROM harness.transfers WHERE season = ${report.season} AND sent_at < ${report.sentAt}::timestamptz RETURNING id` : [];

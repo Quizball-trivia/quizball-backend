@@ -1,4 +1,4 @@
-import { sql } from '../../db/index.js';
+import { sql, withStatementTimeout } from '../../db/index.js';
 import { MATCHER_VERSION } from '../footballers/footballers.universe.js';
 import { TENABLE_MATCHER_VERSION, type EntityKind } from '../tenable/tenable.identify.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
@@ -58,12 +58,27 @@ function isNamed(tx: Db, list: List, now: number): Promise<boolean> {
   return mine;
 }
 
-/** Notes which lists and names are there: how long they have been is known when a day is made, and the same on every server. */
+/** As long as the check HQ shows may count the names. */
+const COUNT_MS = 15_000;
+
+/**
+ * Notes which lists are finished: how long they have been is known when a day is made, and the same on every server.
+ * Only those newer than what the games use, that one, and the one before it, which an undo goes back to at once. Each
+ * is counted once per server, one that is unfinished again on a later round.
+ */
 export async function noteLists(now?: Date): Promise<void> {
-  await shortly(async (tx) => {
+  const { finished, readAt } = await withStatementTimeout(async (t) => {
+    const tx = t as unknown as Db;
     const readAt = now ?? await databaseNow(tx);
-    return noteSince(tx, 'lists', (await readLists(tx)).map(stateOf), readAt);
-  });
+    const used = [await listOf(tx, 'name-chain'), await listOf(tx, 'shared-player'), await listInUse(tx)];
+    const lists = await readLists(tx);
+    const places = used.map((id) => lists.findIndex((l) => l.id === id));
+    const near = places.includes(-1) ? lists : lists.slice(0, Math.max(...places) + 2);
+    const named: string[] = [];
+    for (const l of near) if (await isNamed(tx, l, readAt.getTime())) named.push(stateOf(l));
+    return { finished: named, readAt };
+  }, COUNT_MS);
+  await shortly(async (tx) => noteSince(tx, 'lists', finished, readAt));
 }
 /** Tests only: a server that has just started. */
 export function forgetLists(): void { counted.clear(); }
@@ -134,10 +149,12 @@ export interface ListUse {
   rooms: number;
   /** One of those days was made although the newest list was there: something still makes them with the old one. */
   wrong: boolean;
-  /** The same in Top 10, which a person moves to a newer list. */
+  /** The same in Top 10 and Darts 501, which a person moves to a newer list. */
   byHand: boolean;
 }
 
+/** `entityList`: only a person moves these. */
+const BY_HAND: ReadonlySet<string> = new Set(['tenable', 'darts501']);
 const NAMES: Readonly<Record<string, string>> = { 'name-chain': 'Name Chain', 'shared-player': 'Played for Both', tenable: 'Top 10', darts501: 'Darts 501', draft: 'Football Draft' };
 /** A job that began before the list was there may store its days after it. A game that goes on with the old one is seen a day later. */
 const GRACE_MS = 26 * 3_600_000;
@@ -150,7 +167,7 @@ export function listUse(made: readonly MadeWith[], newest: readonly Newest[]): L
     const late = other.some((m) => m.place === 'day' && m.last.getTime() > l.since.getTime() + GRACE_MS);
     return {
       key: l.key, name: NAMES[l.key] ?? l.key, kind: l.kind, newest: l.id, days: count('day'), rooms: count('room'),
-      wrong: late && l.key !== 'tenable', byHand: late && l.key === 'tenable',
+      wrong: late && !BY_HAND.has(l.key), byHand: late && BY_HAND.has(l.key),
     };
   });
 }

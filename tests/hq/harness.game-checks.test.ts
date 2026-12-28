@@ -52,6 +52,15 @@ describe('what every game must have', () => {
     expect(needs('ranked').reports).toMatchObject({ state: 'missing', says: 'No button in the game' });
   });
 
+  it('says a game whose days are checked after they are stored is covered only when every coming day is', () => {
+    const checked = (days?: Parameters<typeof gameNeeds>[1]['days']) => gameNeeds('codenames', { alone: true, makes: 'Moon maker', refused: refused({}), days }).find((n) => n.key === 'checked')!;
+    const days = { days: 30, unread: 0, second: 0, bad: 0, person: [], next: null };
+    expect(checked(days).state).toBe('ok');
+    expect(checked({ ...days, second: 1, next: '2027-03-05' })).toEqual({ key: 'checked', state: 'missing', says: '1 of 30 coming days is not covered, the next on 2027-03-05: 1 waiting for the second reader' });
+    expect(checked({ ...days, unread: 4, bad: 2, person: ['2027-03-06'], next: '2027-03-05' }).says).toBe('7 of 30 coming days are not covered, the next on 2027-03-05: 4 not read, 2 found bad and not changed, 1 waiting for a person');
+    expect(checked('unknown')).toMatchObject({ state: 'missing', says: expect.stringContaining('Not known') });
+  });
+
   it('knows who makes a game without a person', () => {
     const m = (name: string, over = {}) => ({ name, run: 'code' as const, state: 'today' as const, ...over });
     expect(madeAlone('tenable', [m('Moon draw')])).toEqual({ alone: true, makes: 'Moon draw' });

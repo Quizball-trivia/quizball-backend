@@ -376,12 +376,22 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], today: s
     for (const id of r.players) at.get(keyOf.get(r.ref)!)!.add(pidOf.get(id) ?? id);
   }
   const lists = await reviewed(tx, [...at.keys()]);
-  const also = inPlay.flatMap((club) => (lists.get(club.key) ?? []).filter((pid) => !at.get(club.key)!.has(pid)).map((pid) => ({ club, pid, id: idOf.get(pid) ?? pid })));
-  const never = await ruledOutLinks(tx, also.flatMap(({ club, id }) => club.refs.map((ref) => ({ id, ref }))));
-  const careersOf = await clubPages(tx, [...new Set(also.map((x) => x.id))].filter((id) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id)));
-  for (const { club, pid, id } of also) {
-    const spells = careersOf.get(id);
-    if (!club.refs.some((ref) => never.has(`${id}|${ref}`)) && (!spells || mentions({ spells }, club.names))) at.get(club.key)!.add(pid);
+  const more = inPlay.flatMap((club) => (lists.get(club.key) ?? []).filter((pid) => !at.get(club.key)!.has(pid)).map((pid) => ({ club, pid })));
+  // His career hangs on his record among the footballers, and `idOf` has only the well-known: the others are looked up.
+  const isRecord = (id: string) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id);
+  const men = [...new Set(more.map((x) => x.pid))];
+  const records = new Map((await tx<Array<{ id: string; wd: string | null; same: string | null }>>`
+    SELECT p.id::text AS id, p.wikidata_id AS wd, i.canonical_player_id::text AS same
+      FROM football_players p LEFT JOIN football_grid_judge_player_identities i ON i.judge_version_id = ${version} AND i.stub_player_id = p.id
+     WHERE p.wikidata_id = ANY(${tx.array(men.filter((pid) => pid.startsWith('wd:')).map((pid) => pid.slice(3)))}::text[]) OR p.id = ANY(${tx.array(men.filter(isRecord))}::uuid[])`)
+    .flatMap((r) => { const ids = r.same ? [r.id, r.same] : [r.id]; return [[r.id, ids] as const, [`wd:${r.wd}`, ids] as const]; }));
+  const also = more.map((x) => ({ ...x, ids: [...new Set([idOf.get(x.pid) ?? x.pid, ...(records.get(x.pid) ?? [])])] }));
+  const never = await ruledOutLinks(tx, also.flatMap(({ club, ids }) => ids.flatMap((id) => club.refs.map((ref) => ({ id, ref })))));
+  const careersOf = await clubPages(tx, [...new Set(also.flatMap((x) => x.ids))].filter(isRecord));
+  for (const { club, pid, ids } of also) {
+    const pages = ids.flatMap((id) => careersOf.get(id) ?? []);
+    const read = ids.some((id) => careersOf.has(id));
+    if (!ids.some((id) => club.refs.some((ref) => never.has(`${id}|${ref}`))) && (!read || mentions({ spells: pages }, club.names))) at.get(club.key)!.add(pid);
   }
 
   const both = new Map(chosen.flatMap((c) => c.picked).map((o) => [o.key, [...at.get(o.a.key)!].filter((p) => at.get(o.b.key)!.has(p))]));

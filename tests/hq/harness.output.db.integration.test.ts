@@ -59,6 +59,13 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`UPDATE harness.day_rounds SET status = 'planned' WHERE subject_key = 'outputtest1'`;
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, day_round_id, finished_at) SELECT 'round_write', 'day-builder', 'done', id, ${new Date('2099-03-06T00:00:00Z')} FROM harness.day_rounds WHERE subject_key = 'outputtest1'`;
     expect((await one('pistas')).line.why).toBe('1 job ended well, but nothing came out');
+    // More days wanted, or the game switched on, a moment ago: it gets its time first.
+    for (const key of ['days.pistas.ahead', 'days.pistas.store']) {
+      await db.sql`UPDATE harness.policies SET updated_at = ${new Date('2099-03-10T11:00:00Z')} WHERE key = ${key}`;
+      expect((await one('pistas')).line.state).toBe('ok');
+      await db.sql`UPDATE harness.policies SET updated_at = '2099-01-01' WHERE key = ${key}`;
+    }
+    expect((await one('pistas')).line.state).toBe('stopped');
   });
 
   it('counts the Tic Tac Toe answers that wait, since the night they began to', async () => {
@@ -182,5 +189,34 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     const { board } = await one('pistas');
     expect(board.seats.find((s) => s.id === agent!.account)).toMatchObject({ state: 'empty', since: '2099-03-09T12:00:00.000Z', backAt: '2099-03-12T22:02:00.000Z', waiting: 1 });
     expect(board.alarms.find((a) => a.key.startsWith('seat:') && a.text.includes('Back 13 Mar 02:02'))?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
+  });
+
+  it('new questions Claude checked alone while GPT had no login are one alarm, gone when it is back', async () => {
+    const [checker] = await db.sql<Array<{ account: string }>>`SELECT primary_account AS account FROM harness.agents WHERE slug = 'fact-checker'`;
+    await db.sql`UPDATE harness.agents SET status = 'active', fallback_accounts = (SELECT array_agg(id) FROM harness.accounts WHERE provider = 'claude') WHERE slug = 'fact-checker'`;
+    const account = (state: string, windows: object) => db.sql`UPDATE harness.accounts SET provider = 'codex', status = 'active', reserved_for_people = false, blocked_until = NULL, state = ${state}, windows = ${db.sql.json(windows as never)} WHERE id = ${checker!.account}`;
+    const job = async (kind: string, status: string, error: string | null, at: string, result: object | null = null) => {
+      const [item] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload) SELECT mode, version, 'easy', '{}' FROM harness.contracts LIMIT 1 RETURNING id`;
+      await db.sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, status, error, created_at, finished_at, result) VALUES (${kind}, 'fact-checker', ${item!.id}, ${status}, ${error}, ${new Date(at)}, ${status === 'done' ? new Date(at) : null}, ${db.sql.json(result as never)})`;
+    };
+    const put = 'waiting for an account: moon: blocked';
+    await job('fact_check', 'queued', put, '2099-03-10T02:00:00Z');
+    await job('fact_check', 'queued', put, '2099-03-10T11:00:00Z');
+    await job('fact_check', 'queued', null, '2099-03-09T11:00:00Z');
+    await job('fact_check', 'done', put, '2099-03-09T11:00:00Z');
+    await job('quality_judge', 'queued', put, '2099-03-09T11:00:00Z');
+    const alone = { checked: 'x', one_maker: true };
+    for (const at of ['2099-03-09T20:00:00Z', '2099-03-10T01:00:00Z', '2099-03-10T03:00:00Z']) await job('fact_check', 'done', null, at, alone);
+    await job('fact_check', 'done', null, '2099-03-10T03:30:00Z', { checked: 'x' });
+    // GPT's last check: what Claude checked alone before it was another time GPT was away.
+    for (const [model, status, at] of [['gpt-x', 'succeeded', '2099-03-09T21:00:00Z'], ['gpt-x', 'failed', '2099-03-10T02:30:00Z'], ['claude-x', 'succeeded', '2099-03-10T02:40:00Z']])
+      await db.sql`INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker, status, started_at) VALUES ('fact-checker', ${checker!.account}, ${model!.startsWith('gpt') ? 'codex' : 'claude'}, ${model!}, 'v', 'w', ${status!}, ${new Date(at!)})`;
+    const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key === 'gpt-gone').map((a) => a.plain);
+    await account('auth', {});
+    expect(await said()).toEqual(["GPT's account has lost its login: 2 new questions were checked by Claude alone and 2 new questions wait for the fact check since 10 Mar 05:00. Somebody must log in again on the HQ server"]);
+    await account('ok', { seven_day: { seen_at: '2099-03-10T08:00:00Z' } });
+    expect((await said())[0]).toContain('does not say how much of it is used');
+    await account('ok', { seven_day: { seen_at: '2099-03-10T11:55:00Z' } });
+    expect(await said()).toEqual([]);
   });
 });

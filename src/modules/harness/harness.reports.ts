@@ -364,6 +364,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
     // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
     await (await import('./harness.days.hurt.js')).hurtDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Stored days not looked at for old mistakes'));
+    // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
+    await (await import('./harness.days.readers.js')).dayReaders.runDue().catch((err: unknown) => logger.warn({ err }, 'Stored days not checked'));
     // The numbers investor emails may quote, once a day.
     await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
     // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
@@ -380,6 +382,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.transfer-scout.js')).transferScout.runDue().catch((err: unknown) => logger.warn({ err }, 'Transfer Scout not started'));
     // The Quality Reader: a part of what every game asks, read by an editor.
     await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
+    // The Doubt Checker: what the Quality Reader found untrue, looked up by two AIs and settled.
+    await (await import('./harness.doubts.js')).doubtChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Doubt Checker not started'));
     // How often players get what they already had, once a morning.
     await (await import('./harness.seen-before.js')).seenBefore.runDue().catch((err: unknown) => logger.warn({ err }, 'Repeats not counted'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.

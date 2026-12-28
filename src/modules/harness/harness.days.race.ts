@@ -68,6 +68,15 @@ export function cutRace(data: RaceTournamentData, racers: readonly string[]): Da
 export const nextTo = (day: string, races: ReadonlyArray<{ day: string; racers: readonly string[] }>): Set<string> =>
   new Set(races.filter((r) => Math.abs(daysApart(r.day, day)) === 1).flatMap((r) => r.racers));
 
+export interface RacedDay { day: string; racers: readonly string[] }
+/** A nation runs at most this often in this many days. */
+export const RACE_REST = { times: 2, days: 7 } as const;
+/** The nations that ran as often as they may in the days before this one. */
+export function tiredNations(day: string, races: readonly RacedDay[]): Set<string> {
+  const lately = races.filter((r) => { const gap = daysApart(r.day, day); return gap > 0 && gap < RACE_REST.days; }).flatMap((r) => [...r.racers]);
+  return new Set(lately.filter((n) => lately.filter((x) => x === n).length >= RACE_REST.times));
+}
+
 export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true }
 
 /** Pure: how far four nations are from what a day should have: two big ones and at most one from the days beside it. Zero: just right. */
@@ -84,14 +93,14 @@ const FAR = [0, 1, 2, 3, 5] as const;
  * in each, the dealer is asked for a balanced four that has not raced together before, with two big nations and at most one who
  * runs the day before or after (`lately`); when nothing like that is playable, for the next best. A fair deal is taken at once;
  * when no tournament gives one, the most even deal found is used, and only one in which every nation leads enough stats to
- * finish the daily race. `home`: one of these nations runs in it, if that can be. Null when nothing playable is left.
+ * finish the daily race. `home`: one of these nations runs in it, if that can be. `tired`: these do not run. Null when nothing playable is left.
  */
-export async function raceDay(day: string, tournaments: readonly RaceTournamentData[], used: ReadonlySet<string>, seed: number, home: readonly string[] = [], lately: ReadonlySet<string> = new Set()): Promise<RaceRow | null> {
+export async function raceDay(day: string, tournaments: readonly RaceTournamentData[], used: ReadonlySet<string>, seed: number, home: readonly string[] = [], lately: ReadonlySet<string> = new Set(), tired: ReadonlySet<string> = new Set()): Promise<RaceRow | null> {
   const byId = new Map(tournaments.map((t) => [t.tournament.id, t]));
   const breathe = pacer();
   for (const most of FAR) {
     let best: { data: RaceTournamentData; racers: string[]; spread: number } | null = null;
-    const wanted = (racers: readonly string[]) => farFrom(racers, lately) <= most && !used.has(foursomeKey(racers)) && (!home.length || racers.some((r) => home.includes(r)));
+    const wanted = (racers: readonly string[]) => !racers.some((r) => tired.has(r) && !home.includes(r)) && farFrom(racers, lately) <= most && !used.has(foursomeKey(racers)) && (!home.length || racers.some((r) => home.includes(r)));
     for (const [turn, id] of tournamentOrder([...byId.keys()].sort(), seed).entries()) {
       const data = byId.get(id)!;
       for (let k = 0; k < TRIES; k += 1) {
@@ -107,7 +116,7 @@ export async function raceDay(day: string, tournaments: readonly RaceTournamentD
     }
     if (best) return rowOf(day, cutRace(best.data, best.racers));
   }
-  const other = home.length ? await raceDay(day, tournaments, used, seed, [], lately) : null;
+  const other = home.length ? await raceDay(day, tournaments, used, seed, [], lately, tired) : null;
   return other && { ...other, plain: true };
 }
 
@@ -125,19 +134,20 @@ export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTour
   const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release} ORDER BY tournament`;
   const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
   if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
-  const raced = await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(race->'racers')) AS racers FROM football_race_days ORDER BY day`;
+  const raced = await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(race->'racers') = 'array' THEN race->'racers' ELSE '[]' END)) AS racers FROM football_race_days ORDER BY day`;
   return { tournaments, raced: [...raced] };
 }
 
-/** Races for these days, nearest first; fewer when no four is left. What these days hold now is not taken again either: only some of them may be put in place. `homes`: the nations the team asked for, by day. */
-export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: () => number, homes: ReadonlyMap<string, readonly string[]> = new Map()): Promise<RaceRow[]> {
+/** Races for these days, nearest first; fewer when no four is left. What these days hold now is not taken again either: only some of them may be put in place. `homes`: the nations the team asked for, by day. `strict`: rather no race than one with a nation that ran too often; without it the day is made all the same, so the calendar never runs empty. */
+export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: () => number, homes: ReadonlyMap<string, readonly string[]> = new Map(), strict = false): Promise<RaceRow[]> {
   const facts = await raceFacts(tx);
   if (!facts) return [];
   const races = facts.raced.filter((r) => !days.includes(r.day));
   const used = new Set(facts.raced.map((r) => foursomeKey(r.racers)));
   const rows: RaceRow[] = [];
   for (const day of days) {
-    const row = await raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races));
+    const make = (tired?: ReadonlySet<string>) => raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races), tired);
+    const row = await make(tiredNations(day, races)) ?? (strict ? null : await make());
     if (!row) break;
     used.add(foursomeKey(row.content.racers));
     races.push({ day, racers: row.content.racers });

@@ -27,6 +27,8 @@ export interface FootballerNames {
   greek?: boolean;
   /** True when Arabic texts are read with loaded Arabic names; without them no Arabic typo is forgiven. */
   arabic?(): boolean;
+  /** True when Russian texts are read with loaded Russian names; asking wants them. Without them such a text holds nobody. */
+  russian?(): boolean;
   player?(pid: string): UniversePlayer | undefined;
   /** The well-known footballers whose first name is this word, best known first. */
   firstNamed?(word: string): readonly string[];
@@ -90,6 +92,7 @@ export const footballerNamesOf = (
     ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid) } : {}),
     ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
     ...(arabic ? { arabic: () => arabic() !== null } : {}),
+    ...(russian ? { russian: () => russian() !== null } : {}),
     // Held back until `pendingUntil` at most, even if no later load replaces these names.
     ...(greek === 'loading' ? { pending: (text: string) => GREEK_LETTER.test(text) && Date.now() < pendingUntil, pendingUntil } : {}),
     ...(greek && greek !== 'loading' ? { greek: true } : {}),

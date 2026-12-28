@@ -71,8 +71,8 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
     const typed = { 3: 'Тамсел', 4: 'Τάμσελ', 5: 'تامسيل' }[at];
     for (const listed of ['one', 'two']) {
       expect(judge(twice, ['kai', listed], new Set(), typed)).toEqual({ kind: 'right', slot: 1, eid: listed });
-      // Found already: "which one?", which costs nothing, as for a man held once.
-      expect(judge(twice, ['kai', listed], new Set([1]), typed)).toEqual({ kind: 'ambiguous' });
+      // Found already: said again, by the name that found him.
+      expect(judge(twice, ['kai', listed], new Set([1]), typed)).toEqual({ kind: 'repeat', slot: 1, eid: listed });
       expect(judge(twice, [listed, 'ilo'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
     }
     // A list that names both of his records: one man, so nothing to ask.
@@ -122,8 +122,10 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
     expect(judge(first, ['gio', 'pav', 'cos'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
   });
 
-  it('gives nothing for free once the man is found or the wrong is paid for', () => {
-    expect(say(['dov'], short('sta', at), [0])).toEqual({ kind: 'wrong', eid: 'sta' });
+  it('a man found by the name is said again; a typo of him, and somebody else still open, are not', () => {
+    expect(say(['dov'], short('sta', at), [0])).toEqual({ kind: 'repeat', slot: 0, eid: 'dov' });
+    expect(say(['gio', 'pav'], short('gio', at), [0, 1]).kind).not.toBe('wrong');
+    expect(say(['dov', 'dor'], short('sta', at), [0])).not.toMatchObject({ kind: 'repeat' });
     expect(say(['uli'], short('chi', at), [0])).toEqual({ kind: 'wrong', eid: 'chi' });
     expect(say(['dov'], short('sta', at), [], ['sta'])).toEqual({ kind: 'wrong', eid: 'sta' });
   });

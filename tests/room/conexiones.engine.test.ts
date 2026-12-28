@@ -255,6 +255,13 @@ describe("conexiones room engine: deal", () => {
     expect(dealt!.itemIds).toHaveLength(5);
   });
 
+  it("a board whose own label is older than its row's is dealt, under the row's label", async () => {
+    const order = ["easy", "medium", "medium", "medium", "hard"] as const;
+    const rows = order.map((d, i) => ({ item_id: `cx-${i}`, difficulty: d, payload: board(i, d === "medium" ? "easy" : "medium") }));
+    const dealt = await conexionesRoomEngine.deal(async (wanted) => rows.filter((r) => (wanted[r.difficulty] ?? 0) > 0) as never, null, 2);
+    expect(conexionesPackSchema.parse(dealt!.content).boards.map((b) => b.board.difficulty)).toEqual([...order]);
+  });
+
   it("no footballer on two boards of a match while the pool has boards without him; a small pool may repeat one", async () => {
     // Boards 0–4 share a footballer with the board after them; 10–14 share nobody.
     const shared = (b: number, d: CxBoard["difficulty"]) => {

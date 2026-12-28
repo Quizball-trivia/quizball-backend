@@ -32,6 +32,7 @@ import {
 } from './auction2.packs.js';
 import { AUCTION2_LINE_POSITIONS, AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
 import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
+import { assertOneFace, assertOneFaceAt } from './auction2.faces.js';
 import { isAuction2ManagerStyle } from './auction2.managers.js';
 import { AUCTION2_RATING_MAX, AUCTION2_RATING_MIN } from './auction2.ratings.js';
 
@@ -671,11 +672,14 @@ export const auction2PacksAdminController = {
     const { image_base64: encoded } = req.validated.body as z.infer<typeof uploadAuction2PlayerPhotoSchema>;
     const [player] = await sql<{ id: string }[]>`SELECT id FROM football_players WHERE id = ${id}`;
     if (!player) throw new NotFoundError('Footballer not found');
+    // The whole picture is checked, not the square cut from it: a second person may stand outside the square.
+    const original = Buffer.from(encoded, 'base64');
+    await assertOneFace(original);
     if (!config.SUPABASE_URL || !config.SUPABASE_SERVICE_ROLE_KEY) throw new ExternalServiceError('Picture storage is not configured');
 
     let picture: Buffer;
     try {
-      picture = await frameAuction2CardPhoto(Buffer.from(encoded, 'base64'));
+      picture = await frameAuction2CardPhoto(original);
     } catch {
       throw new BadRequestError('This file is not a picture that can be read');
     }
@@ -700,6 +704,14 @@ export const auction2PacksAdminController = {
   async updatePlayer(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as { id: string };
     const body = req.validated.body as z.infer<typeof updateAuction2PackPlayerSchema>;
+    if (body.photo) {
+      // Before the transaction: no row may stay locked while a picture is fetched. A picture he already has is not checked again.
+      const [now] = await sql<{ photo_url: string | null }[]>`
+        SELECT ph.image_url AS photo_url FROM football_players fp ${playerJoins} WHERE fp.id = ${id}
+      `;
+      if (!now) throw new NotFoundError('Footballer not found');
+      if (now.photo_url !== body.photo.image_url) await assertOneFaceAt(body.photo.image_url);
+    }
     await sql.begin(async (handle) => {
       const tx = handle as unknown as Db;
       // The ranked packs that hold him, then the footballer: always in this order, packs by id, so two editors cannot deadlock.

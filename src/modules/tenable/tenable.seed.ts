@@ -250,8 +250,11 @@ export async function seedPool(sql: Sql, lists: readonly SeedList[], opts: { dry
   }) as Promise<{ fresh: number; unchanged: number }>;
 }
 
+/** Servers take the later of two ids for the newer release: always this prefix and the full date, a letter for the next one of a day. */
+const ENTITY_RELEASE_ID = /^tenable-\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[a-z]?$/;
+
 const entityFileSchema = z.object({
-  release: z.string().min(3).max(40),
+  release: z.string().regex(ENTITY_RELEASE_ID),
   entities: z.array(z.object({
     eid: z.string().min(1).max(64),
     kind: z.enum(['manager', 'club', 'nation']),

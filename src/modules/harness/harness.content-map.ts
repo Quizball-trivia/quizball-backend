@@ -44,11 +44,11 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
   tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead', shares: ['Tenable rooms', 'the footballer data'] },
   darts501: { content: 'A category of footballers and their numbers', madeIn: 'hq', how: 'A program counts every day which boards the football database can make, checks them and adds new days. Friends and online play a set of their own; for friends HQ adds the boards of days played more than a month ago that the Quality Reader calls good', shares: ['Darts 501 rooms'] },
-  draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
+  draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar; code plays each day through before players get it and draws a bad one again', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
-  codenames: { content: 'A board of 25 words in each language, and its four clues', madeIn: 'hq', how: 'HQ deals each day’s boards itself from the checked word lists and keeps a month ahead', shares: ['Codenames rooms'] },
-  'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead', shares: ['Horserace rooms'] },
+  codenames: { content: 'A board of 25 words in each language, and its four clues', madeIn: 'hq', how: 'HQ deals each day’s boards itself from the checked word lists and keeps a month ahead; the Day Judge reads every board before its day, and one that a second AI of another maker finds bad too is dealt again', shares: ['Codenames rooms'] },
+  'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead; code checks every race before its day and deals a bad one again', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hq', how: 'HQ picks each day’s pairs itself from the checked Tic Tac Toe answers and keeps a month ahead; right answers found later are added every night', shares: ['Name Chain', 'the footballer data', 'Football Tic Tac Toe'] },
   'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder writes questions and answers, two separate AI readers check each one, and days of seven are built from the good ones; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
@@ -231,7 +231,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'n
 /** The English of a translated text (or the text itself when it is not translated). */
 const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en));
 const langs = (v: unknown): string[] => Object.keys(obj(v)).filter((k) => /^[a-z]{2}$/.test(k)).sort();
-const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 400));
+const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean);
+/** Pure: the lines of a section as a page shows them. The readers themselves cut nothing: the Doubt Checker needs the whole text. */
+export const pageLines = (lines: readonly string[]): string[] => lines.map((l) => l.slice(0, 400));
 
 export interface DayReader {
   /** The day's payload column. */
@@ -292,11 +294,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
   },
   tenable: {
     column: 'list',
-    entities: (p) => arr(p.slots).map((s) => str(obj(s).eid)),
+    entities: (p) => arr(p.slots).map(obj).flatMap((s) => [str(s.eid), ...arr(s.also).map(str)]),
     read: (p, name) => ({
       languages: langs(p.title),
       sections: [
-        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}`)) },
+        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}${arr(s.also).length ? `, also right: ${arr(s.also).map((e) => name(str(e))).join(', ')}` : ''}`)) },
         ...(en(p.note) ? [{ title: 'The rule of the list', lines: clean([en(p.note)]) }] : []),
       ],
     }),
@@ -418,7 +420,10 @@ export async function entityNames({ kind, release }: { kind: string; release: st
   // Footballers from the footballer release; clubs, nations and managers from the entities of their kind.
   const found = kind === 'player'
     ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
-    : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
+    // As the game shows them: an English row corrects a release's own name (tenable.names.ts).
+    : await sql<Array<{ id: string; name: string }>>`
+        SELECT e.eid AS id, coalesce(d.name, e.name) AS name FROM tenable_entities e LEFT JOIN tenable_display_names d ON d.locale = 'en' AND d.kind = e.kind AND d.eid = e.eid
+         WHERE e.release_id = ${release} AND e.kind = ${kind} AND e.eid = ANY(${wanted})`;
   return new Map(found.map((f) => [f.id, f.name]));
 }
 
@@ -448,7 +453,7 @@ export function dayView(
   const { sections, languages } = reader.read(payload, (id) => names.get(id) ?? id, obj(row.extra));
   return {
     game: game.key, name: game.name, day, stored: true, number: row.number,
-    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: s.lines.slice(0, 40) })),
+    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: pageLines(s.lines.slice(0, 40)) })),
     languages, storedAt: new Date(row.stored_at).toISOString(),
   };
 }

@@ -83,7 +83,7 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
   };
 }
 
-const COUNTS: Record<Exclude<RemadeGame, 'tenable'>, (today: string) => Promise<Count>> = {
+const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft'>, (today: string) => Promise<Count>> = {
   'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race),
 };
 
@@ -94,6 +94,7 @@ export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: N
     const lists = await listsAround(sql, days[0]!, days.at(-1)!);
     return { before: orderNumbers(lists, days), after: orderNumbers(movedLists(lists, new Map(plan.days.map((d) => [d.day, d.from!]))), days) };
   }
+  if (plan.game === 'codenames' || plan.game === 'draft') return { before: {}, after: {} };
   const count = await COUNTS[plan.game](plan.madeAt.slice(0, 10));
   return { before: count(plan.days.map((d) => ({ day: d.day, content: d.before.content }))), after: count(plan.days.map((d) => ({ day: d.day, content: d.after.content }))) };
 }

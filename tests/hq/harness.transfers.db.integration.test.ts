@@ -42,6 +42,14 @@ describe.skipIf(!url)('the transfers of a season', () => {
     expect((await transfers.view({ league: 'none' })).moves).toHaveLength(0);
   });
 
+  it('knows the day of the move from the day of a news story', async () => {
+    await transfers.receive(report('2025-09-01T04:00:00Z', [move('moon-1', { day: '2099-08-03', dayKind: 'moved' }), move('moon-2', { day: '2099-08-02', dayKind: 'news' }), move('moon-3', { day: '2099-08-01' }), move('moon-4', { day: null, dayKind: 'news' })]));
+    expect((await transfers.view({})).moves.map((m) => m.dayKind)).toEqual(['moved', 'news', null, null]);
+    await transfers.receive(report('2025-09-02T04:00:00Z', [move('moon-2', { day: '2099-08-02', dayKind: 'moved' })]));
+    expect((await transfers.view({})).moves).toMatchObject([{ id: 'moon-2', dayKind: 'moved' }]);
+    expect(() => report('2025-09-03T04:00:00Z', [move('moon-1', { dayKind: 'maybe' })])).toThrow();
+  });
+
   it('refuses a report that names a move twice or a wrong state', () => {
     expect(() => report('2025-09-01T04:00:00Z', [move('moon-1'), move('moon-1')])).toThrow();
     expect(() => report('2025-09-01T04:00:00Z', [move('moon-1', { state: 'fine' })])).toThrow();

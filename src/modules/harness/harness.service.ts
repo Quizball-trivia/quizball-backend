@@ -52,6 +52,7 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 // classic_health scans 30 days of ranked match questions: reuse it for a minute.
 // Fourteen small max(day) reads: reuse them for five minutes.
 const runwayCache = ttlCache<string, Awaited<ReturnType<typeof dailyRunway>>>(300_000);
+const gapCache = ttlCache<string, Awaited<ReturnType<typeof harnessRepo.gptGap>>>(300_000);
 const healthCache = ttlCache<number, Awaited<ReturnType<typeof harnessRepo.classicHealth>>>(60_000);
 
 type Member = Awaited<ReturnType<typeof hqService.actingMember>>;
@@ -141,7 +142,7 @@ export const harnessService = {
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
-    const [markets, ideaRows, scouting, liveChecks, gap] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, harnessRepo.gptGap()]);
+    const [markets, ideaRows, scouting, liveChecks, gap] = await Promise.all([harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, gapCache.get('week', () => harnessRepo.gptGap())]);
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
     const marketOnly = new Set(markets.filter((m) => m.market_only).map((m) => m.category_id));
     const steer = new Map(steering.map((r) => [r.category_id, r]));

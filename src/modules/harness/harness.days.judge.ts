@@ -63,12 +63,14 @@ export async function daysBeingRead(game: string): Promise<number> {
 export const judgeSays = (v: Pick<Verdict, 'verdict' | 'right' | 'why'>): string =>
   `Day Judge: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${v.why ? ` ${v.why}` : ''}`;
 
+/** Longer than any game's days are stored ahead (90). */
+const STORED_AHEAD_DAYS = 120;
 /** The stored days of a game that hold a weak puzzle because they would have stayed empty. A day corrected since is not among them. */
 export async function daysWithWeak(game: string, table: string): Promise<Set<string>> {
   const rows = await sql.unsafe<Array<{ day: string }>>(`
     SELECT DISTINCT d.day::text AS day FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
-      CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
-     WHERE r.game = $1 AND r.status = 'done' AND m->>'day' = k->>'day'`, [game]);
+      CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m JOIN public.${table} d ON d.day = (k->>'day')::date AND d.content_version::text = m->>'version'
+     WHERE r.game = $1 AND r.status = 'done' AND r.created_at > now() - interval '${STORED_AHEAD_DAYS} days' AND r.result->'kept' <> '[]'::jsonb AND m->>'day' = k->>'day'`, [game]);
   return new Set(rows.map((r) => r.day));
 }
 

@@ -174,6 +174,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     let id = randomUUID();
     while (parseInt(createHash('md5').update(id).digest('hex').slice(0, 6), 16) % 20 !== 0) id = randomUUID();
     await add(500, { id });
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
     const answers = async () => { await questionChecker.runDue(MIDNIGHT); await answer(); await questionChecker.runDue(MIDNIGHT); };
     codexModel = 'claude-sonnet-5-5';
     try { await answers(); } finally { codexModel = 'gpt-6.3-astra'; }
@@ -189,15 +190,33 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await gptSample(db.sql, 'bank')).toContain(id);
     // Asked again the moment it has room, however many new ones wait.
     await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE harness.question_watch SET doubts = 0`;
     for (let n = 0; n < 30; n += 1) await add(600 + n);
     await questionChecker.runDue(MIDNIGHT);
     expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true });
-    await answer((_checker, q) => (q.id === id ? { wrong: true } : undefined));
+    await answer((checker, q) => (q.id === id && checker === 'codex' ? { wrong: true } : undefined));
     await questionChecker.runDue(MIDNIGHT);
+    // GPT alone objects: a doubt, and the question stays.
+    expect([await statusOf(id), (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]!.doubts]).toEqual(['published', 1]);
+    // What GPT read again was still read by a second Claude first.
+    expect((await gptGap(db.sql)).instead).toBe(before.instead - before.again);
     // GPT's own round counts as a check, not as one without a second maker.
     expect(await gptGap(db.sql)).toMatchObject({ checks: before.checks + 1, oneMaker: before.oneMaker });
     expect(await gptGap(db.sql)).toMatchObject({ again: 1 + (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again' AND a->>'id' <> ${id}`).length, objected: 1 });
     expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    // One with a doubt belongs to the sample too; when a second Claude reads it once more, it does not come first in every round.
+    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE content_checks SET model = 'claude-sonnet-5-5' WHERE item_id = ${id} AND checker = 'codex'`;
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true, doubted: true });
+      await answer();
+      await questionChecker.runDue(MIDNIGHT);
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '3 days'`;
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
     await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
   });
 

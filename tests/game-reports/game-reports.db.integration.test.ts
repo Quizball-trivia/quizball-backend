@@ -452,12 +452,26 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       await db.sql`UPDATE harness.report_items SET kinds = ARRAY['question_wrong'] WHERE item_id = ${nobody}`;
       expect(await takeStrange(db.sql)).toBe(1);
       expect((await items()).find((i) => i.item_id === nobody)).toMatchObject({ state: 'waiting', kinds: ['question_wrong', 'strange'] });
+      // A person who decides at that very moment is not overruled.
+      await db.sql`UPDATE harness.report_items SET kinds = ARRAY['question_wrong'], state = 'fine', decided_at = now(), decided_by = NULL WHERE item_id = ${nobody}`;
+      const hand = await db.sql.reserve();
+      try {
+        await hand`BEGIN`;
+        await hand`UPDATE harness.report_items SET said = 'Milo called it fine', decided_by = 'Milo' WHERE item_id = ${nobody}`;
+        const reader = takeStrange(db.sql);
+        await vi.waitFor(async () => expect((await hand`SELECT 1 FROM pg_locks WHERE NOT granted`).length).toBeGreaterThan(0), { timeout: 5000 });
+        await hand`COMMIT`;
+        expect(await reader).toBe(0);
+      } finally { hand.release(); }
+      expect((await items()).find((i) => i.item_id === nobody)).toMatchObject({ state: 'fine', kinds: ['question_wrong'] });
+      await db.sql`UPDATE harness.report_items SET decided_by = NULL WHERE item_id = ${nobody}`;
+      expect(await takeStrange(db.sql)).toBe(1);
       // By night the reader hands them on by itself: these are no copies of a bank question, so they are asked in a round.
       await playerReports.runDue(NIGHT);
       expect((await items()).filter((i) => i.state === 'asked').map((i) => i.item_id)).toEqual([nobody, same]);
       // It takes new ones only when somebody has switched that on.
       const late = await add('late', [30, 2, 2, 2]);
-      const nextNight = () => db.sql`UPDATE harness.makers SET last_ok_at = NULL WHERE id = 'report-reader'`;
+      const nextNight = () => db.sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
       const taken = async () => (await items()).some((i) => i.item_id === late);
       await nextNight();
       await playerReports.runDue(NIGHT);
@@ -466,6 +480,10 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       await nextNight();
       await playerReports.runDue(NIGHT);
       expect(await taken()).toBe(true);
+      // Once a night: what comes up later the same night waits for the next.
+      const later = await add('later', [30, 2, 2, 2]);
+      await playerReports.runDue(NIGHT);
+      expect((await items()).some((i) => i.item_id === later)).toBe(false);
     } finally {
       await db.sql`DELETE FROM harness.policies WHERE key = 'reports.strange'`;
       await db.sql`DELETE FROM room_item_crowd WHERE item_id LIKE 'rep-df-strange-%'`;

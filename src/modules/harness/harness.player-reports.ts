@@ -181,7 +181,8 @@ export async function takeStrange(tx: Db): Promise<number> {
     INSERT INTO harness.report_items AS i (game, shelf, item_id, kinds, players, first_at, last_at)
     SELECT 'zone-match', 'kickoff', item_id, ARRAY['strange'], 0, now(), now() FROM strange
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = i.kinds || excluded.kinds, last_at = now(),
-      state = CASE WHEN i.state = 'fine' THEN 'waiting' ELSE i.state END, tries = CASE WHEN i.state = 'fine' THEN 0 ELSE i.tries END, decided_at = CASE WHEN i.state = 'fine' THEN NULL ELSE i.decided_at END`).count;
+      state = CASE WHEN i.state = 'fine' THEN 'waiting' ELSE i.state END, tries = CASE WHEN i.state = 'fine' THEN 0 ELSE i.tries END, decided_at = CASE WHEN i.state = 'fine' THEN NULL ELSE i.decided_at END
+      WHERE i.decided_by IS NULL`).count;
 }
 
 const CAN_BE_WRONG: readonly ItemKind[] = ['strange', 'question_wrong', 'translation_wrong', 'picture_or_name_wrong'];

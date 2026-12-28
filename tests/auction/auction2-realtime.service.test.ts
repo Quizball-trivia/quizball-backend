@@ -202,6 +202,7 @@ function makeSocket(userId: string) {
     data: { user: { id: userId } } as Record<string, unknown>,
     emit: (event: string, payload: unknown) => { sent.push({ event, payload }); },
     rooms: new Set<string>(),
+    disconnected: false,
     join: (name: string) => { socket.rooms.add(name); },
     leave: (name: string) => { socket.rooms.delete(name); },
   };
@@ -427,6 +428,51 @@ describe('auction 2.0 realtime', () => {
     expect(late.sent[0]).toMatchObject({ event: 'auction2:state', payload: { state: { phase: 'finished' } } });
     expect(late.raw.rooms.size).toBe(0);
     expect(late.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a connection lost while it is being seated keeps the grace clock its loss started', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+    const clock = `auction2_disconnect:${started.matchId}:u1`;
+    const away = () => (store.states.get(started.matchId) as Auction2MatchState).seats[0].awaySince;
+    expect(away()).toBeTruthy();
+    const armed = { kind: 'auction2_disconnect', dueAt: Date.now() + 60_000, payload: {} };
+
+    // Gone during the second read.
+    timers.pending.set(clock, armed);
+    const early = makeSocket('u1');
+    const join = early.raw.join;
+    early.raw.join = (name: string) => { join(name); early.raw.disconnected = true; };
+    await service.handleAuction2Sync(io, early.socket, started.matchId);
+    expect(timers.pending.get(clock)).toBe(armed);
+    expect(early.raw.rooms.size).toBe(0);
+    expect(away()).toBeTruthy();
+
+    // Gone while the clock is being stopped.
+    const { cancelRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
+    const late = makeSocket('u1');
+    vi.mocked(cancelRealtimeTimer).mockImplementationOnce(async () => { late.raw.disconnected = true; timers.pending.delete(clock); });
+    await service.handleAuction2Sync(io, late.socket, started.matchId);
+    expect(timers.pending.has(clock)).toBe(true);
+    expect(away()).toBeTruthy();
+  });
+
+  it('a failed read takes back only its own place in the room, whatever else the page asked at once', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const place = `match:${started.matchId}`;
+    const page = makeSocket('u1');
+    const join = page.raw.join;
+    const load = store.load;
+    page.raw.join = (name: string) => { join(name); page.raw.join = join; store.load = async () => { store.load = load; throw new Error('redis away'); }; };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.raw.rooms.has(place)).toBe(false);
+    page.raw.join = (name: string) => { join(name); page.raw.join = join; store.load = async () => { store.load = load; throw new Error('redis away'); }; };
+    await Promise.all([service.handleAuction2Sync(io, page.socket, started.matchId), service.handleAuction2Sync(io, page.socket, started.matchId)]);
+    expect(page.sent.some((sent) => sent.event === 'auction2:state')).toBe(true);
+    expect(page.raw.rooms.has(place)).toBe(true);
   });
 
   it('a manager who leaves the replay leaves no gap in what the others follow', async () => {

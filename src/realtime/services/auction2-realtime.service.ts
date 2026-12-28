@@ -1149,22 +1149,39 @@ function openSeat(state: Auction2MatchState | null, userId: string) {
   return seat && !seat.forfeited && !seat.leftReplay ? seat : null;
 }
 
-async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, seen: Auction2MatchState): Promise<boolean> {
+/** One at a time per socket: a page asks from more than one place at once, and one that fails must not undo the other's place in the room. */
+const seating = new WeakMap<QuizballSocket, Promise<unknown>>();
+function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, seen: Auction2MatchState): Promise<boolean> {
+  const turn = (seating.get(socket) ?? Promise.resolve()).then(() => seatSocketNow(io, socket, userId, seen));
+  seating.set(socket, turn.catch(() => undefined));
+  return turn;
+}
+
+async function seatSocketNow(io: QuizballServer, socket: QuizballSocket, userId: string, seen: Auction2MatchState): Promise<boolean> {
   const { matchId } = seen;
   if (!openSeat(seen, userId)) return false;
 
   const wasIn = socket.rooms.has(room(matchId));
-  await socket.join(room(matchId));
-  // Read again: a change saved before the join was told to a room this socket was not in, and nothing may follow it.
-  const state = await auction2StateStore.load(matchId);
-  const seat = openSeat(state, userId);
-  if (!state || !seat) {
-    if (!wasIn) await socket.leave(room(matchId));
-    return false;
+  let state: Auction2MatchState | null = null;
+  try {
+    await socket.join(room(matchId));
+    // Read again: a change saved before the join was told to a room this socket was not in, and nothing may follow it.
+    state = await auction2StateStore.load(matchId);
+  } finally {
+    // (Gone meanwhile: his grace clock, already running, is not this call's to stop.)
+    const seated = openSeat(state, userId) && !socket.disconnected;
+    if (!seated && !wasIn && socket.data.matchId !== matchId) await socket.leave(room(matchId));
   }
+  const seat = openSeat(state, userId);
+  if (!state || !seat || socket.disconnected) return false;
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
+  if (socket.disconnected) {
+    // The clock his disconnect started may be the one just stopped.
+    await armDisconnectIfAbsent(io, matchId, userId, socket.id);
+    return false;
+  }
   socket.emit('auction2:state', {
     matchId,
     state: toPublicAuction2MatchState(state),
@@ -1180,7 +1197,7 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
   });
   // He was away and is back: the table is told, and his seat is his again.
   // (Asked of the saved state, not of the one read above: a disconnect may have marked him since.)
-  await markAway(io, matchId, userId, false);
+  await markAway(io, matchId, userId, false, async () => !socket.disconnected);
   return true;
 }
 

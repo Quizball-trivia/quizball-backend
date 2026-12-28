@@ -21,6 +21,7 @@ import {
   assertCalendar, parseDayFile, seedDays, type SeedEntry,
 } from '../src/modules/minuto/minuto.seed.js';
 import { resolvePistasSeedTarget as resolveSeedTarget, SEED_TARGETS, type PistasSeedTarget as SeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.json$/;
 
@@ -77,6 +78,7 @@ async function main(): Promise<void> {
   const src = resolve(args.dir);
   const files = dayFiles(src);
   if (files.length === 0) throw new Error(`No YYYY-MM-DD.json day files in ${src}`);
+  stopOnBrokenWords(...files.map((f) => join(src, f)));
   const days = files.map((file) => {
     let raw: unknown;
     // A JSON syntax error quotes the text around it, which may be an answer: report the file only.

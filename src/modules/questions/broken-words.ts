@@ -46,7 +46,11 @@ const spoiled = (text: string, lang: string, english: string): string[] => text.
 
 const wordsOf = (s: string): string[] => s.normalize('NFC').match(WORD) ?? [];
 
-/** Pure: the broken words of one text, each once. The English line shows which foreign words belong there. */
+/** Words a person passed after a false stop (`words.allowed` in harness.policies), in every language. */
+let passed: ReadonlySet<string> = new Set();
+export const allowWords = (list: unknown): void => { passed = new Set((Array.isArray(list) ? list : []).filter((w) => typeof w === 'string').map((w: string) => w.normalize('NFC').toLowerCase())); };
+
+/** The broken words of one text, each once. The English line shows which foreign words belong there. */
 export function brokenWords(text: string, lang: string, en = ''): string[] {
   const own = OWN[lang];
   const mine = text.replace(/\r?\n/g, ' ').normalize('NFC');
@@ -77,14 +81,14 @@ export function brokenWords(text: string, lang: string, en = ''): string[] {
     left(mine.replace(ORIGINAL, ' | ').replace(NOT_WORDS, ' '), false);
     for (const [part] of mine.matchAll(ORIGINAL)) left(part, true);
   }
-  return [...new Set(broken)];
+  return [...new Set(broken)].filter((w) => !passed.has(w.toLowerCase()));
 }
 
 /** What is said to a person or an agent about them. */
 export const brokenNote = (words: readonly string[]): string =>
   `not a word of the language: ${[...new Set(words)].slice(0, 5).map((w) => `"${w}"`).join(', ')} (letters of another alphabet, or a foreign word left in the sentence)`;
 
-/** Pure: the broken words of every translated text inside a question, a day or a pool entry, with the place of each. */
+/** The broken words of every translated text inside a question, a day or a pool entry, with the place of each. */
 export function brokenTexts(node: unknown, path = ''): Array<{ path: string; words: string[] }> {
   if (Array.isArray(node)) return node.flatMap((n, i) => brokenTexts(n, `${path}[${i}]`));
   if (typeof node !== 'object' || node === null) return [];

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { brokenTexts, brokenWords } from '../../src/modules/questions/broken-words.js';
+import { allowWords, brokenTexts, brokenWords } from '../../src/modules/questions/broken-words.js';
 
 test('a word half in another alphabet is broken', () => {
   expect(brokenWords('Ο Μορλάκης σκόραρε στο Παλeο.', 'el', 'Morlakis scored at the Paleo.')).toEqual(['Παλeο']);
@@ -42,4 +42,11 @@ test('a broken letter, a sign nobody sees and a letter the language does not hav
   expect(brokenWords('ვორტაკმა გააქტიურა პუნქტი და კლუბი დააარსა.', 'ka', 'Vortak triggered the clause and founded the club.')).toEqual([]);
   expect(brokenWords('Sein Passspiel ist gut.', 'de', 'His passing is good.')).toEqual([]);
   expect(brokenWords('می\u200Cخوابد لونارا', 'ar', 'Lunara sleeps')).toEqual([]);
+});
+
+test('a word a person passed after a false stop is no longer broken, and only that word', () => {
+  allowWords(['Βόρtακ', 7]);
+  expect(brokenWords('Ο βόρtακ και ο Λουνtάρα.', 'el', 'Vortak and Lunara.')).toEqual(['Λουνtάρα']);
+  allowWords(null);
+  expect(brokenWords('Ο βόρtακ.', 'el', 'Vortak.')).toEqual(['βόρtακ']);
 });

@@ -18,6 +18,7 @@ import postgres from 'postgres';
 import { z } from 'zod';
 import { dealRace, raceTournamentDataSchema } from '../src/modules/room/games/football-race/football-race.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 /** Shared with the days seed: a day can never reference a release mid-publish. */
 export const FOOTBALL_RACE_CONTENT_LOCK = 'football_race_content';
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
   const index = indexSchema.parse(JSON.parse(readFileSync(join(dir, `${args.release}.index.json`), 'utf8')));
   if (index.release !== args.release) throw new Error(`Index is for ${index.release}, not ${args.release}`);
   const files = index.tournaments.map((t) => {
+    stopOnBrokenWords(join(dir, t.file));
     const bytes = readFileSync(join(dir, t.file));
     const sha = createHash('sha256').update(bytes).digest('hex');
     if (sha !== t.sha256) throw new Error(`${t.file}: checksum does not match the index`);

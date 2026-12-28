@@ -18,6 +18,7 @@ import { loadDirectory, TENABLE_CONTENT_LOCK } from '../src/modules/tenable/tena
 import type { Directory } from '../src/modules/tenable/tenable.identify.js';
 import type { TenableList } from '../src/modules/tenable/tenable.content.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 const schema = z.array(z.object({
@@ -25,6 +26,7 @@ const schema = z.array(z.object({
   said: z.string().max(300), finds: z.number().int().min(0).max(10).nullable(), list: topListSchema,
 }).strict()).min(1).refine((l) => new Set(l.map((x) => x.key)).size === l.length, 'one list is twice in the file');
 
+stopOnBrokenWords(arg('file'));
 let lists = schema.parse(JSON.parse(readFileSync(arg('file')!, 'utf8')));
 const wanted = arg('target') as PistasSeedTarget;
 if (!SEED_TARGETS.includes(wanted)) throw new Error('--target must be local, staging or production');

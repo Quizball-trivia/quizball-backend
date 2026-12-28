@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { resolveSeedTarget, PROJECT_REFS, type SeedTargetName } from '../src/modules/buscaminas/buscaminas.seed.js';
 import { redactedIssues, showPackHash, showPackLayout, showPackSchema } from '../src/modules/weekend-league/show-packs/show-pack.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 /** Same lock as lockShowNight() in show-packs/index.ts (kept here so the script never loads the app's DB pool). */
 const SHOW_NIGHT_LOCK = (sql: postgres.Sql, slug: string, eventDate: string) =>
@@ -44,6 +45,7 @@ function parseArgs(argv: string[]): { file: string; dryRun: boolean; target: See
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  stopOnBrokenWords(args.file);
   const text = readFileSync(args.file, 'utf8');
   let raw: unknown;
   try {

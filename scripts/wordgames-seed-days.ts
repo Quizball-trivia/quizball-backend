@@ -13,6 +13,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { parseDaysFile, seedDays } from '../src/modules/wordgame-daily/wordgame-daily.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 function parseArgs(argv: string[]) {
   const args: { file?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
@@ -35,6 +36,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  stopOnBrokenWords(args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

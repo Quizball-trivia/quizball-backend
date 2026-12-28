@@ -18,6 +18,7 @@ import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '..
 import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.library.js';
 import { approvedAsItStands, logChange, originSchema } from '../src/modules/sky-shot/sky-shot.origin.js';
 import { contentHash, isPlayable, lockContent } from '../src/modules/sky-shot/sky-shot.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const fileSchema = z.array(z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/), status: z.enum(['draft', 'ready']).default('draft'),
@@ -49,6 +50,7 @@ type Outcome = 'added' | 'updated' | 'draft' | 'scheduled' | 'edited' | 'refused
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
+  stopOnBrokenWords(args.file);
   const entries = fileSchema.parse(JSON.parse(readFileSync(args.file, 'utf8')));
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length) throw new Error('The file holds a question twice');
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });

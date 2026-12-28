@@ -21,6 +21,7 @@ import { CONTENT_START, conexionesCalendar } from '../src/modules/conexiones/con
 import { foldName, refuseOverlap, requireApproved, writeLedger } from '../src/modules/conexiones/conexiones.seed.js';
 import { CONEXIONES_CONTENT_LOCK } from '../src/modules/room/games/conexiones/conexiones.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 /** Days between two boards with the same footballer / the same link in the dailies (the private export plans with these). */
 const GAP_DAYS = { id: 3, name: 3, link: 2 } as const;
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  stopOnBrokenWords(args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const parsed = dayBoardSchema.safeParse(d.board);

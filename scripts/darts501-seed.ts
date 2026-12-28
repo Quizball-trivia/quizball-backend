@@ -32,6 +32,7 @@ import { tenableDirectories } from '../src/modules/tenable/tenable.directories.j
 import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
@@ -141,6 +142,7 @@ async function main(): Promise<void> {
     }
   };
   try {
+    stopOnBrokenWords(args.days, args.cards, args.pool);
     if (args.coverage) {
       if (!args.coverageId || !/^[a-z0-9-]{1,40}$/.test(args.coverageId)) throw new Error('--coverage-id <id> (a-z, 0-9, -) is required');
       const pids = [...new Set(readFileSync(resolve(args.coverage), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))];

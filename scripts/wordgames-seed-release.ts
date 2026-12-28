@@ -13,6 +13,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { checkRelease } from '../src/modules/footballers/footballers.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const SEED_BATCH = 2_000;
 
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <release.json> is required');
+  stopOnBrokenWords(args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

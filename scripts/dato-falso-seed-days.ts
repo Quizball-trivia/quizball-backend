@@ -20,6 +20,7 @@ import { dayCardsSchema } from '../src/modules/dato-falso/dato-falso.rules.js';
 import { CONTENT_START, datoFalsoCalendar } from '../src/modules/dato-falso/dato-falso.days.js';
 import { DATO_FALSO_CONTENT_LOCK, DF_PLAYER_GAP_DAYS, dfPlayerKeys } from '../src/modules/room/games/dato-falso/dato-falso.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const fileSchema = z.object({
   days: z.array(z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), number: z.number().int().positive(), cards: z.unknown() }).strict()).min(1).max(500),
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  stopOnBrokenWords(args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const cards = dayCardsSchema.safeParse(d.cards);

@@ -34,6 +34,7 @@ import { sharedPlayerItemSchema } from '../src/modules/room/games/shared-player/
 import { SHARED_PLAYER_DIFFICULTIES, SHARED_PLAYER_SCOPES } from '../src/modules/room/games/shared-player/shared-player.room.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { clubPairKey, WORDGAMES_CONTENT_LOCK } from '../src/modules/wordgame-daily/wordgame-daily.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const rowSchema = z.object({
   item_id: z.string().min(1).max(64),
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.game) throw new Error('--game is required');
   if (!args.file) throw new Error('--file <pool.json> is required');
+  stopOnBrokenWords(args.file);
   let raw: unknown;
   let bytes: Buffer;
   try {

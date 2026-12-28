@@ -48,7 +48,7 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       CREATE TABLE IF NOT EXISTS public.users (id uuid PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS public.guest_sessions (id uuid PRIMARY KEY);
       CREATE OR REPLACE FUNCTION public.trigger_set_updated_at() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.updated_at = now(); RETURN NEW; END';`);
-    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql', '20261230120000_sky_shot_lookups.sql']) {
+    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql', '20261231120000_sky_shot_lookups.sql']) {
       await db.sql.begin((tx) => tx.unsafe(migration(name)));
     }
   });

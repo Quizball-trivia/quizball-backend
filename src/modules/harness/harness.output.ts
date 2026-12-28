@@ -15,7 +15,7 @@ import { makersService, type MakerView } from './harness.makers.js';
 import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
-import { noteSince, shortly, sinceWhen } from './harness.since.js';
+import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
 // into it, how much is still wanted, how long the oldest work waits, and why nothing comes when nothing comes. A job
@@ -346,7 +346,7 @@ interface Supply { types: number; goals: number; kickOff: number; lists: ListChe
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
-  const at = new Date().toISOString();
+  const at = (await databaseNow()).toISOString();
   const types = [...(await bounded((tx) => dailyTypes.byKind(tx))).values()].reduce((n, k) => n + k.waiting, 0);
   return { types, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), at };
 };
@@ -459,10 +459,10 @@ const cache = steadyCache<OutputBoard>(10 * 60_000, 2 * 60_000);
 /** The day the kept board is about: at 07:00 a new one opens, and yesterday's answer says nothing of it. */
 let boardDay = '';
 export const output = {
-  async board(now: Date = new Date()): Promise<OutputBoard> {
-    const today = releaseDay(now);
+  async board(asked?: Date): Promise<OutputBoard> {
+    const today = releaseDay(asked ?? new Date());
     if (today !== boardDay) { cache.clear(); boardDay = today; }
-    const { value, old } = await cache.get(() => look(now));
+    const { value, old } = await cache.get(async () => look(asked ?? await databaseNow()));
     // An old answer would say that nothing has changed. HQ and the watch both know what to do with none.
     if (old) throw new ExternalServiceError('What stands still could not be read');
     return value;

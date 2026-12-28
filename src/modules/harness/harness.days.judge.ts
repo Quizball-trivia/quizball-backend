@@ -24,7 +24,7 @@ export const AGENT = 'day-judge';
 /** After this long a reading is given up, answered or not, and the days are made again: the facts and the scripts move on. */
 const GIVE_UP_HOURS = 24;
 /** Readings of one game in 24 hours, and the wait after one that came to nothing: a judge who likes nothing must not cost more every round. */
-const READINGS_A_DAY = 8;
+export const READINGS_A_DAY = 8;
 const REST_HOURS = 3;
 const SWITCHED_OFF = 'HQ stopped storing this game';
 /** Made this many times, a day may keep one weak puzzle rather than stay empty. One that looks untrue never passes. */

@@ -17,6 +17,7 @@ import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedRepo
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import { output } from './harness.output.js';
+import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
@@ -310,6 +311,10 @@ export const harnessController = {
   /** What really came out for every game, the AI accounts, and what somebody must hear of. */
   async output(_req: Request, res: Response): Promise<void> {
     res.json(await output.board());
+  },
+  /** How much of what players get was read by a checker. */
+  async reads(_req: Request, res: Response): Promise<void> {
+    res.json(await readsBoard.get());
   },
   async outputAlarms(_req: Request, res: Response): Promise<void> {
     res.json(await output.alarms());

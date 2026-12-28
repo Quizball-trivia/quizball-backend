@@ -130,6 +130,7 @@ router.post('/countries/:market/orders', validate({ params: countryParamSchema, 
 router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
 router.get('/output', harnessController.output);
+router.get('/reads', harnessController.reads);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);
 router.get('/agents/work', harnessController.agentsWork);

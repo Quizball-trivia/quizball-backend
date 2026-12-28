@@ -89,7 +89,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const LANGS3 = ['ru', 'el', 'ar'] as const;
       let named: string[][] = [];
       /** Half an hour after the lists and names were seen as they are now. */
-      const settle = async () => { await noteLists(); vi.setSystemTime(Date.now() + 31 * 60_000); };
+      const settle = async () => { await noteLists(new Date()); vi.setSystemTime(Date.now() + 31 * 60_000); };
       beforeEach(async () => {
         forgetLists();
         await db.sql`DELETE FROM harness.policies WHERE key = 'since.lists'`;
@@ -151,12 +151,12 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         // Both games have days on it by then, and the loop has been round again.
         await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: NEWER, seed: 1 })})`;
         try {
-          await noteLists();
+          await noteLists(new Date());
           const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
           expect(await newestRelease(db.sql)).toBe(NEWER);
           await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${NEWER}`;
           expect(await playersList(db.sql, NEWER)).toBe(RELEASE);
-          await noteLists();
+          await noteLists(new Date());
           expect(await newestRelease(db.sql)).toBe(RELEASE);
         } finally { await db.sql`DELETE FROM name_chain_days`; }
       });
@@ -167,9 +167,9 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         await settle();
         await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
         expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
-        await noteLists();
+        await noteLists(new Date());
         vi.setSystemTime(Date.now() + 29 * 60_000);
-        await noteLists();
+        await noteLists(new Date());
         expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
         vi.setSystemTime(Date.now() + 2 * 60_000);
         expect(await playersList(db.sql, RELEASE)).toBe(NEWER);
@@ -190,13 +190,13 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: null });
         for (const l of LANGS3) await name(l);
         // No list before is no reason not to wait: a server that has not read the names yet would judge without them.
-        await noteLists();
+        await noteLists(new Date());
         expect(await playersList(db.sql, null)).toBeNull();
         vi.setSystemTime(Date.now() + 29 * 60_000);
         expect(await playersList(db.sql, null)).toBeNull();
         // One that starts now knows since when: the time is in the database.
         forgetLists();
-        await noteLists();
+        await noteLists(new Date());
         vi.setSystemTime(Date.now() + 2 * 60_000);
         expect(await playersList(db.sql, null)).toBe(NEWER);
         expect((await checkLists('2027-03-01')).lacks).toBeNull();

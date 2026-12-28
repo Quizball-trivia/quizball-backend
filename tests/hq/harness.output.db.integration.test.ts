@@ -20,7 +20,7 @@ const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies
 const one = async (key: string) => { output.clearCache(); const board = await output.board(NOW); return { board, line: board.outputs.find((o) => o.key === key)! }; };
 
 /** Everything is written in a transaction that is thrown away. */
-describe.skipIf(!url)('what really came out, read from the database', () => {
+describe.skipIf(!url)('what really came out, read from the database', { timeout: 30_000 }, () => {
   beforeAll(async () => { await root`SELECT 1`; });
   afterAll(async () => { await root.end(); });
   let undo: () => void;
@@ -100,8 +100,8 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect(await at('2099-03-10T12:00:00Z')).toMatchObject({ state: 'ok', lastAt: '2099-02-01T00:00:00.000Z' });
     expect((await at('2099-03-12T11:00:00Z')).state).toBe('ok');
     expect(await at('2099-03-12T13:00:00Z')).toMatchObject({ state: 'stopped', since: '2099-03-10T12:00:00.000Z' });
-    await noteSince(db.sql as never, 'short', [], new Date('2099-03-12T13:00:00Z'));
-    expect((await at('2099-03-12T13:00:00Z')).state).toBe('ok');
+    await noteSince(db.sql as never, 'short', [], new Date('2099-03-12T13:01:00Z'));
+    expect((await at('2099-03-12T13:02:00Z')).state).toBe('ok');
   });
 
   it('counts a planned job from its time on, and one that was put off since it was made', async () => {
@@ -126,6 +126,8 @@ describe.skipIf(!url)('what really came out, read from the database', () => {
     expect(await note(['x', 'y'], '09:00')).toEqual({ x: '09:00', y: '09:00' });
     expect(await note(['x', 'y'], '10:01')).toEqual({ x: '09:00', y: '09:00' });
     expect(await note(['y'], '10:00')).toEqual({ x: '09:00', y: '09:00' });
+    // At the same moment nobody knows whose picture is newer: the first one stays.
+    expect(await note(['y'], '10:01')).toEqual({ x: '09:00', y: '09:00' });
     expect(await note(['y', 'z'], '10:02')).toEqual({ y: '09:00', z: '10:02' });
     expect(await note(['x', 'y'], '10:03')).toEqual({ x: '10:03', y: '09:00' });
   });

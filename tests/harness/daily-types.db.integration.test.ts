@@ -89,6 +89,9 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await s()`DELETE FROM questions WHERE category_id = ANY(${[HOME, OPEN, CLOSED]}::uuid[])`; await s()`DELETE FROM daily_challenge_configs`;
     for (const [id, slug, active] of [[HOME, 'moon-careers', true], [OPEN, 'moon-cups', true], [CLOSED, 'moon-closed', false]] as const) await s()`INSERT INTO categories (id, slug, name, is_active) VALUES (${id}, ${slug}, ${s().json({ en: slug })}, ${active}) ON CONFLICT (id) DO NOTHING`;
     await s()`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES ('careerPath', true, ${s().json({ categoryIds: [HOME] })}), ('clues', true, ${s().json({ categoryIds: [] })})`;
+    // The footballers of the chain in the fixtures, as the game links them.
+    await s()`DELETE FROM pass_chain_players WHERE tm_id BETWEEN 700 AND 702`;
+    for (const [id, name, clubs] of [[700, 'Zed Quill', ['Crater City']], [701, 'Ada Moon', ['Crater City', 'Orbit Town']], [702, 'Orin Vale', ['Orbit Town']]] as const) await s()`INSERT INTO pass_chain_players (id, tm_id, name, clubs) VALUES (gen_random_uuid(), ${id}, ${s().json({ en: name })}, ${s().json(clubs.map((en) => ({ key: en, en })))})`;
     // Another number each time: a server looks for a day's drafts once.
     perDay += 1;
     await set('types.on', true); await set('types.per_day', perDay); await set('types.partner', false); await set('types.pass_chain', true);
@@ -115,6 +118,19 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await set('types.pass_chain', true);
     await dailyTypes.runDue(late());
     expect((await line(id)).state).toBe('judge');
+  });
+
+  it('a puzzle switched off on its way waits where it stands, and one whose two men met meanwhile never goes live', async () => {
+    const id = await add(chain());
+    await dailyTypes.runDue(late());
+    await set('types.pass_chain', false);
+    await dailyTypes.runDue(late());
+    expect(await line(id)).toMatchObject({ state: 'judge', job_id: null, lost: 0 });
+    await set('types.pass_chain', true);
+    await s()`UPDATE pass_chain_players SET clubs = clubs || '[{"key":"Orbit Town","en":"Orbit Town"}]' WHERE tm_id = 700`;
+    await through();
+    expect(await line(id)).toMatchObject({ state: 'refused', reason: expect.stringContaining('share a club') });
+    expect((await question(id)).status).toBe('draft');
   });
 
   it('refuses a puzzle with two footballers the game has already, also the other way round', async () => {

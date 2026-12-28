@@ -5,7 +5,7 @@ import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../p
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
-import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type ChainMan, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -91,6 +91,7 @@ async function beforeOf(db: Db, where: ReturnType<Db>): Promise<Before[]> {
   const rows = await db<Array<{ id: string; kind: TypeKind; prompt: string | null; payload: unknown }>>`
     SELECT q.id, q.type AS kind, q.prompt ->> 'en' AS prompt, jsonb_strip_nulls(jsonb_build_object(
       'display_answer', p.payload -> 'display_answer' -> 'en', 'accepted_answers', p.payload -> 'accepted_answers', 'stat_label', p.payload -> 'stat_label' -> 'en',
+      'start_tm_id', p.payload -> 'start_tm_id', 'target_tm_id', p.payload -> 'target_tm_id',
       'items', (SELECT jsonb_agg(jsonb_build_object('label', x -> 'label' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'put_in_order' AND jsonb_typeof(p.payload -> 'items') = 'array' THEN p.payload -> 'items' END) x),
       'options', (SELECT jsonb_agg(jsonb_build_object('text', x -> 'text' -> 'en', 'is_correct', x -> 'is_correct')) FROM jsonb_array_elements(CASE WHEN q.type = 'imposter_multi_select' AND jsonb_typeof(p.payload -> 'options') = 'array' THEN p.payload -> 'options' END) x),
       'answer_groups', (SELECT jsonb_agg(jsonb_build_object('display', x -> 'display' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'countdown_list' AND jsonb_typeof(p.payload -> 'answer_groups') = 'array' THEN p.payload -> 'answer_groups' END) x),
@@ -194,6 +195,20 @@ export function stillFits(now: { status: string; visibility: string; ranked_elig
   return twin ? { state: 'refused', reason: `The game has it already: “${twin.title.slice(0, 160)}”` } : null;
 }
 
+/** A chain walked once more on what the game itself knows at this moment. */
+async function chainFault(tx: Db, payload: unknown): Promise<ReturnType<typeof chainNow>> {
+  const p = payload as { start_tm_id: number; target_tm_id: number; solution: Array<{ tm_id: number }> };
+  const ends = [p.start_tm_id, p.target_tm_id];
+  const men = await tx<ChainMan[]>`
+    SELECT tm_id, (SELECT coalesce(jsonb_agg(jsonb_build_object('key', c ->> 'key', 'en', c ->> 'en')), '[]') FROM jsonb_array_elements(clubs) c) AS clubs, ARRAY(SELECT m ->> 'key' FROM jsonb_array_elements(managers) m) AS coaches
+      FROM pass_chain_players WHERE tm_id = ANY(${[...ends, ...p.solution.map((s) => s.tm_id)]}::int[])`;
+  const keys = (id: number) => { const m = men.find((x) => x.tm_id === id); return m ? [...m.clubs.map((c) => c.key), ...m.coaches] : []; };
+  const [between] = p.solution.length < 3 ? [] : await tx`
+    SELECT 1 FROM pass_chain_players x CROSS JOIN LATERAL (SELECT array_agg(e ->> 'key') AS keys FROM jsonb_array_elements(x.clubs || x.managers) e) k
+     WHERE x.tm_id <> ALL(${ends}::int[]) AND k.keys && ${keys(ends[0]!)}::text[] AND k.keys && ${keys(ends[1]!)}::text[] LIMIT 1`;
+  return chainNow(payload, men, !!between);
+}
+
 const model = (step: unknown) => String((step as J | undefined)?.model ?? '').slice(0, 80);
 async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: boolean } | null> {
   const [row] = await tx<Row[]>`SELECT * FROM harness.type_drafts WHERE id = ${id} AND state = 'ready' FOR UPDATE`;
@@ -205,7 +220,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const bad = (await badMarks(tx, [row.question_id])).get(row.question_id);
   // What came into the game since the draft was compared with all of it.
   const before = await beforeOf(tx, tx`q.type = ${row.kind} AND q.status = 'published' AND q.updated_at > (SELECT created_at - interval '1 hour' FROM harness.type_drafts WHERE id = ${id})`);
-  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, before, row.question_id);
+  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, before, row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(tx, next.payload) : null);
   const home = (await homes(tx)).get(row.kind);
   const category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
   const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;

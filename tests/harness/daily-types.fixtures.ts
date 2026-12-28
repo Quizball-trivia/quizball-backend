@@ -28,9 +28,11 @@ export const pick = (right = ['Ada Moon', 'Bo Crater', 'Cy Dust', 'Di Orbit', 'E
 export const countdown = (answers = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers', 'Vega FC', 'Nova SC'], question = 'Which clubs won the Moon Cup in the 2040s?'): TypeDraft => ({
   kind: 'countdown_list', difficulty: 'medium', prompt: e(question), payload: { type: 'countdown_list', prompt: e(question), answer_groups: answers.map((t, i) => ({ id: `g${i}`, display: e(t), accepted_answers: [t] })) },
 });
+const MEN = ['Zed Quill', 'Ada Moon', 'Orin Vale', 'Bo Crater'];
+const idOf = (name: string) => 700 + (MEN.includes(name) ? MEN.indexOf(name) : 50 + name.length);
 /** Zed Quill and Orin Vale never met; Ada Moon was at a club of each. */
 export const chain = (over: Record<string, unknown> = {}, men = ['Zed Quill', 'Ada Moon', 'Orin Vale'], clubs = ['Crater City', 'Orbit Town']): TypeDraft => ({
   kind: 'pass_chain', difficulty: 'medium', prompt: e(`${men[0]} → ${men.at(-1)}`),
-  payload: { type: 'pass_chain', start_tm_id: 700, target_tm_id: 700 + men.length - 1, par: men.length - 1, bridges: 6, solution: men.slice(1).map((m, i) => ({ tm_id: 701 + i, kind: 'club', name: e(m), via: e(clubs[i]!) })), ...over },
+  payload: { type: 'pass_chain', start_tm_id: idOf(men[0]!), target_tm_id: idOf(men.at(-1)!), par: men.length - 1, bridges: 6, solution: men.slice(1).map((m, i) => ({ tm_id: idOf(m), kind: 'club', name: e(m), via: e(clubs[i]!) })), ...over },
 });
 export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown(), pass_chain: chain() };

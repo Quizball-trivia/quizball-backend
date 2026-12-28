@@ -251,9 +251,29 @@ function chainFaults(p: J): string[] {
   return faults;
 }
 
+/** A footballer as the game links him: by the clubs and the coaches he had. */
+export interface ChainMan { tm_id: number; clubs: ReadonlyArray<{ key: string; en: string }>; coaches: readonly string[] }
+/**
+ * Pure: why a chain that passed every step cannot be played as the game knows its footballers now: careers go on while it is
+ * checked. `between`: somebody fits right between the two. It may stand again later when a name or a man is only missing.
+ */
+export function chainNow(payload: unknown, men: readonly ChainMan[], between: boolean): { state: 'refused' | 'dropped'; reason: string } | null {
+  const p = obj(payload);
+  const way = arr(p.solution).map(obj);
+  const [first, ...rest] = [p.start_tm_id, ...way.map((s) => s.tm_id)].map((id) => men.find((m) => m.tm_id === id));
+  if (!first || rest.some((m) => !m)) return { state: 'dropped', reason: 'The game does not know a footballer of it' };
+  const all = [first, ...(rest as ChainMan[])];
+  const lost = way.findIndex((s, i) => !all[i]!.clubs.some((c) => c.en === en(s.via) && all[i + 1]!.clubs.some((o) => o.key === c.key)));
+  if (lost >= 0) return { state: 'dropped', reason: `The game does not link ${en(way[lost]!.via)} to both of its men` };
+  const keys = (m: ChainMan) => [...m.clubs.map((c) => c.key), ...m.coaches];
+  const theirs = keys(all.at(-1)!);
+  if (keys(first).some((k) => theirs.includes(k))) return { state: 'refused', reason: 'Its two footballers share a club or a coach now' };
+  return between && way.length > 2 ? { state: 'refused', reason: 'There is a shorter way now than the one it shows' } : null;
+}
+
 // ── repeats ────────────────────────────────────────────────────────────────
 
-export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[] }
+export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Who its two footballers are, whichever comes first and however they are written. */ ends?: string }
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa these those order by from first last most team teams club clubs player players name'.split(' '));
 const wordSet = (s: string) => new Set(normalizeAnswer(s).split(' ').filter((w) => w && !STOP.has(w)));
 const YEARS = /\b(1[89]|20)\d\d\b/g;
@@ -272,7 +292,7 @@ const properOf = (s: string) => new Set((s.replace(/^\P{L}*\p{L}+/u, '').match(/
 export function asBefore(id: string, d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): Before {
   const texts = slotsOf(d);
   const p = obj(d.payload);
-  if (d.kind === 'pass_chain') return { id, kind: d.kind, title: en(d.prompt), names: en(d.prompt).split(ARROW), accepted: [] };
+  if (d.kind === 'pass_chain') return { id, kind: d.kind, title: en(d.prompt), names: en(d.prompt).split(ARROW), accepted: [], ...(p.start_tm_id && p.target_tm_id ? { ends: [p.start_tm_id, p.target_tm_id].map(String).sort().join() } : {}) };
   return {
     id, kind: d.kind, title: d.kind === 'career_path' || d.kind === 'clue_chain' ? en(p.display_answer) : texts[0]?.text.en ?? '', accepted: list(p.accepted_answers),
     names: (d.kind === 'imposter_multi_select' ? rightOptions(p).map((i) => texts[i + 1]?.text.en ?? '') : d.kind === 'career_path' ? [] : texts.slice(1).map((s) => s.text.en ?? '')).filter(Boolean),
@@ -308,7 +328,7 @@ export function sameQuestion(a: Before, b: Before): boolean {
   // One question per footballer: with his name found, the clues hardly matter. As samePlayer: the shown name of one is a name of the other.
   if (a.kind === 'career_path' || a.kind === 'clue_chain') return y.called.has(x.who) || x.called.has(y.who);
   // The same two footballers, whichever of them it starts from.
-  if (a.kind === 'pass_chain') return x.names.size === 2 && [...x.names].every((v) => y.names.has(v));
+  if (a.kind === 'pass_chain') return (!!a.ends && a.ends === b.ends) || x.names.size === 2 && [...x.names].every((v) => y.names.has(v));
   if (x.years.length > 0 && y.years.length > 0 && !x.years.some((v) => y.years.includes(v))) return false;
   if (x.proper.size > 0 && y.proper.size > 0 && ![...x.proper].some((v) => y.proper.has(v))) return false;
   const shared = [...x.names].filter((v) => y.names.has(v)).length;
@@ -447,9 +467,12 @@ export function readBlind(d: TypeDraft, salt: string, a: BlindAnswer | null | un
       return { say: 'go', with: { ...NOTHING, more, less } };
     }
     case 'pass_chain': {
-      if (!Array.isArray(a.answer)) return { say: 'again', why: 'The checker did not say which clubs both played for' };
-      const both = list(a.answer);
-      return both.length ? no(`Nobody has to look for a way: both played for ${both.slice(0, 3).join(' and ')}`) : { say: 'go', with: NOTHING };
+      // Only a list with nothing in it says "none"; one that cannot be read does not.
+      const read = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? (v as string[]) : null);
+      const [clubs, coaches] = [read(a.answer), read(a.also)];
+      if (!clubs || !coaches) return { say: 'again', why: 'The checker did not say which clubs and coaches both had' };
+      if (clubs.length) return no(`Nobody has to look for a way: both played for ${clubs.slice(0, 3).join(' and ')}`);
+      return coaches.length ? no(`Nobody has to look for a way: both played under ${coaches.slice(0, 3).join(' and ')}`) : { say: 'go', with: NOTHING };
     }
   }
 }

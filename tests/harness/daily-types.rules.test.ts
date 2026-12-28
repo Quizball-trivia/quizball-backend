@@ -517,12 +517,16 @@ describe('a puzzle of Pass Chain', () => {
     expect(says({ solution: way().map((s, i) => (i === 0 ? { ...s, kind: 'manager' } : s)) })).toMatch(/through a coach/);
     expect(says({ solution: way().map(({ name: _, ...s }) => s) })).toMatch(/missing in English/);
     expect(R.shapeFaults(chain({}, undefined, ['Crater City', 'Crater City'])).join(' ')).toMatch(/are the same/);
-    expect(R.shapeFaults(chain({ par: 1, target_tm_id: 701, solution: way().slice(0, 1) })).join(' ')).toMatch(/1 passes; the game takes 2 to 3/);
+    expect(R.shapeFaults(chain({ par: 1, target_tm_id: 701, solution: way().slice(0, 1) })).join(' ')).toMatch(/not stored the way/);
   });
   it('is the same as another with the same two footballers, from either end', () => {
     const live = before(chain());
+    expect(live.ends).toBe('700,702');
     expect(R.sameQuestion(live, before(chain({}, ['Orin Vale', 'Bo Crater', 'Zed Quill'])))).toBe(true);
     expect(R.sameQuestion(live, before(chain({}, ['Zed Quill', 'Ada Moon', 'Bo Crater'])))).toBe(false);
+    // Written another way, they are the same two men; with other men of these names it is refused all the same.
+    expect(R.sameQuestion(live, { ...before(chain({}, ['Zedd Quil', 'Bo Crater', 'Orin Vayle'])), ends: '700,702' })).toBe(true);
+    expect(R.sameQuestion(live, before(chain({ target_tm_id: 799 })))).toBe(true);
     // The bank gives only its title.
     expect(R.sameQuestion(R.asBefore('x', { kind: 'pass_chain', prompt: 'Zed Quill → Orin Vale', payload: {} }), live)).toBe(true);
   });
@@ -531,7 +535,10 @@ describe('a puzzle of Pass Chain', () => {
     const read = (answer: unknown, over: J = {}) => R.readBlind(chain(), 's', { verdict: 'ok', how: 'known', answer, also: [], url: '', note: '', ...over });
     expect(read([]).say).toBe('go');
     expect(read(['Dust United'])).toMatchObject({ say: 'no', why: expect.stringContaining('both played for Dust United') });
-    expect(read(null).say).toBe('again'); expect(read('none').say).toBe('again');
+    expect(read([], { also: ['Bo Whistle'] })).toMatchObject({ say: 'no', why: expect.stringContaining('both played under Bo Whistle') });
+    // Only a list with nothing in it is "none".
+    for (const odd of [null, 'none', [' '], [[1, 2]], [['Dust United', 'Orbit Town']]]) expect(read(odd).say).toBe('again');
+    expect(read([], { also: [' '] }).say).toBe('again');
     expect(read([], { verdict: 'unsure' }).say).toBe('again');
   });
   it('has every step of its way proven, each man at each club on a page that names both', () => {
@@ -542,6 +549,19 @@ describe('a puzzle of Pass Chain', () => {
     // A year in a club's name stands on any page.
     expect(R.claimsOf(chain({}, undefined, ['Crater City', 'Orbit Town 1913'])).claims[3]!.must[1]).not.toContain('1913');
     expect(R.readFacts(chain(), nothing, facts(chain(), nothing, { 2: { verdict: 'false', is: 'Only its second team' } }))).toMatchObject({ say: 'no', why: expect.stringContaining('Ada Moon') });
+  });
+  it('is walked once more on what the game knows when it goes live', () => {
+    const club = (en: string) => ({ key: en, en });
+    const men = [{ tm_id: 700, clubs: [club('Crater City')], coaches: ['x'] }, { tm_id: 701, clubs: [club('Crater City'), club('Orbit Town')], coaches: ['x', 'y'] }, { tm_id: 702, clubs: [club('Orbit Town')], coaches: ['y'] }];
+    const now = (at: number, over: J) => R.chainNow(chain().payload, men.map((m, i) => (i === at ? { ...m, ...over } : m)), false);
+    expect(R.chainNow(chain().payload, men, true)).toBeNull();
+    expect(R.chainNow(chain().payload, men.slice(1), false)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('does not know') });
+    expect(now(1, { clubs: [club('Orbit Town')] })).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Crater City') });
+    expect(now(2, { clubs: [club('Orbit Town'), club('Crater City')] })).toMatchObject({ state: 'refused' });
+    expect(now(2, { coaches: ['x'] })).toMatchObject({ state: 'refused', reason: expect.stringContaining('share a club or a coach') });
+    const long = [men[0]!, men[1]!, { tm_id: 703, clubs: [club('Orbit Town'), club('Comet Rovers')], coaches: [] }, { tm_id: 702, clubs: [club('Comet Rovers')], coaches: [] }];
+    expect(R.chainNow(three().payload, long, false)).toBeNull();
+    expect(R.chainNow(three().payload, long, true)).toMatchObject({ state: 'refused', reason: expect.stringContaining('shorter way') });
   });
   it('has its title in every language from the names in it, and its last man is the one it leads to', () => {
     const d = inEvery(chain());

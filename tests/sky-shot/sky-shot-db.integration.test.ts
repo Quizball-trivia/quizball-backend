@@ -12,8 +12,9 @@ vi.mock('../../src/db/index.js', () => ({ sql: new Proxy(function () {}, { apply
 
 import { config } from '../../src/core/config.js';
 import { takeCheck } from '../../src/modules/open-answers/open-answers.budget.js';
-import { doubtful, judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { judge, judgementStore, takeFrom } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
+import { createLookups, type LookupDeps } from '../../src/modules/sky-shot/sky-shot.lookups.js';
 import { learn } from '../../src/modules/sky-shot/sky-shot.learn.js';
 import { reviewedVersion } from '../../src/modules/sky-shot/sky-shot.origin.js';
 import { askBuilder, builderView } from '../../src/modules/sky-shot/sky-shot.builder.js';
@@ -47,11 +48,11 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       CREATE TABLE IF NOT EXISTS public.users (id uuid PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS public.guest_sessions (id uuid PRIMARY KEY);
       CREATE OR REPLACE FUNCTION public.trigger_set_updated_at() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.updated_at = now(); RETURN NEW; END';`);
-    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql']) {
+    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql', '20261230120000_sky_shot_lookups.sql']) {
       await db.sql.begin((tx) => tx.unsafe(migration(name)));
     }
   });
-  beforeEach(async () => { await db.sql`TRUNCATE sky_shot_questions, sky_shot_days, sky_shot_judgements, open_answer_checks, sky_shot_build_requests, sky_shot_builder_status CASCADE`; });
+  beforeEach(async () => { await db.sql`TRUNCATE sky_shot_lookups, sky_shot_questions, sky_shot_days, sky_shot_judgements, open_answer_checks, sky_shot_build_requests, sky_shot_builder_status CASCADE`; });
   afterAll(async () => { await db.sql?.end(); });
 
   it('builds days from today on after a gap, numbered by the calendar, and says what HQ needs to know', async () => {
@@ -119,22 +120,84 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     await expect(hq().swap('2026-12-25', 0, 'league-9', 'league-0')).rejects.toThrow(/not ready/);
   });
 
-  it('knows the questions whose answers the model mostly does not know, once a few were judged', async () => {
-    await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
-    const put = (n: number, over: object) => judgementStore.put('league-0', `text-${n}`, { typed: `Text ${n}`, fits: false, name: null, tier: null, answerId: null, unsure: false, searched: false, refused: false, source: null, model: 'test', ...over });
-    await put(1, { searched: true });
-    await put(2, { unsure: true });
-    await put(3, {});
-    await put(4, {});
-    expect(await doubtful('league-0')).toBe(false);
-    await put(5, {});
-    expect(await doubtful('league-0')).toBe(true);
-    // A listed answer in another spelling says nothing about what the model knows.
-    await put(6, { fits: true, answerId: 'varen', name: 'Varen' });
-    expect(await doubtful('league-0')).toBe(true);
-    await put(7, {});
-    expect(await doubtful('league-0')).toBe(false);
-    expect(await doubtful('league-1')).toBe(false);
+  describe('the background checks', () => {
+    const RUNS = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003'];
+    const right = { verdict: { fits: true as const, answer: null, name: 'Brenmoor', tier: 3 } };
+    const lookup = (runId: string, key = 'brenmoor', ranked = false) => ({ questionId: 'league-0', key, typed: key, day: '2026-12-21', runId, ranked });
+    const server = (over: Partial<LookupDeps> = {}) => {
+      const given: string[] = [];
+      const deps: LookupDeps = {
+        sql: db.sql as never, question: async () => ({ prompt: { ...content(0), id: 'league-0' } as SkyShotPrompt, matcher: buildMatcher(content(0).answers, false) }),
+        settle: async () => right, give: async (run, _q, key, verdict) => { given.push(`${RUNS.indexOf(run)}:${key}:${verdict ? verdict.fits : 'open'}`); return 'done'; }, ...over,
+      };
+      return { given, lookups: createLookups(deps) };
+    };
+    const left = async () => db.sql<Array<{ key: string; tries: number; runs: string[]; busy: boolean }>>`SELECT key, tries, runs, busy_until IS NOT NULL AS busy FROM sky_shot_lookups ORDER BY key`;
+    const due = () => db.sql`UPDATE sky_shot_lookups SET due_at = now()`;
+    beforeEach(async () => { await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null); });
+
+    it('looks an answer up once for everybody who typed it, also those who come while it runs, on any server', async () => {
+      let end = (_: typeof right) => {};
+      const settle = vi.fn(() => new Promise<typeof right>((resolve) => { end = resolve; }));
+      const [a, b] = [server({ settle }), server({ settle })];
+      await a.lookups.add(lookup(RUNS[0]));
+      await vi.waitFor(() => expect(settle).toHaveBeenCalledTimes(1));
+      await b.lookups.add(lookup(RUNS[1]));
+      await b.lookups.add(lookup(RUNS[1]));
+      await b.lookups.run();
+      expect(settle).toHaveBeenCalledTimes(1);
+      end(right);
+      await vi.waitFor(async () => expect(await left()).toEqual([]));
+      expect([...a.given, ...b.given]).toEqual(['0:brenmoor:true', '1:brenmoor:true']);
+    });
+
+    it('tries again when it could not be done, and gives up after three times', async () => {
+      const settle = vi.fn(async () => null);
+      const { given, lookups } = server({ settle });
+      await lookups.add(lookup(RUNS[0]));
+      for (const tries of [1, 2]) {
+        await vi.waitFor(async () => expect(await left()).toMatchObject([{ tries, busy: false }]));
+        expect(given).toEqual([]);
+        await due();
+        await lookups.run();
+      }
+      await vi.waitFor(async () => expect(await left()).toEqual([]));
+      expect(given).toEqual(['0:brenmoor:open']);
+      expect(settle).toHaveBeenCalledTimes(3);
+    });
+
+    it('goes on after a server that stopped in the middle, and keeps a run whose kick is with the judge', async () => {
+      const gone = server({ settle: () => new Promise(() => {}) });
+      await gone.lookups.add(lookup(RUNS[0]));
+      await vi.waitFor(async () => expect(await left()).toMatchObject([{ busy: true }]));
+      await db.sql`UPDATE sky_shot_lookups SET busy_until = now() - interval '1 second', runs = runs || ${[RUNS[2]]}::uuid[]`;
+      let held = true;
+      const { lookups } = server({ give: async (run) => (run === RUNS[2] && held ? 'held' : 'done') });
+      await lookups.run();
+      expect(await left()).toMatchObject([{ runs: [RUNS[2]], busy: false }]);
+      held = false;
+      await due();
+      await lookups.run();
+      expect(await left()).toEqual([]);
+    });
+
+    it('runs four at a time over all servers, the ranked ones first', async () => {
+      const seen: string[] = [];
+      const ends: Array<() => void> = [];
+      const settle: LookupDeps['settle'] = (_p, _m, typed) => { seen.push(typed); return new Promise((resolve) => { ends.push(() => resolve(right)); }); };
+      const [a, b] = [server({ settle }), server({ settle })];
+      for (const [n, key] of ['one', 'two', 'three', 'four', 'five', 'six'].entries()) {
+        await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, ranked, runs) VALUES ('league-0', ${key}, ${key}, '2026-12-21', ${n > 3}, ${[RUNS[0]]}::uuid[])`;
+      }
+      const all = Promise.all([a, b, a, b, a, b].map((s) => s.lookups.run()));
+      await vi.waitFor(() => expect(seen).toHaveLength(4));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(seen).toHaveLength(4);
+      expect(seen).toEqual(expect.arrayContaining(['five', 'six', 'one', 'two']));
+      while (ends.length || (await left()).length) { ends.splice(0).forEach((end) => end()); await new Promise((r) => setTimeout(r, 20)); }
+      await all;
+      expect(seen).toHaveLength(6);
+    });
   });
 
   it('stores a searched verdict once, reuses it, and shows it in HQ with its page', async () => {

@@ -22,7 +22,7 @@ const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-
 type Row = GameRow & { key: string };
 
 /** What is still open. Only the ids stand here, because this repository is public. Once a duty is done its id goes to CLOSED and is never used again; never add one without asking. */
-const CLOSED = ['G31'];
+const CLOSED = ['G02', 'G05', 'G06', 'G07', 'G25', 'G26', 'G31', 'G33', 'G63'];
 const OPEN = Array.from({ length: 63 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */

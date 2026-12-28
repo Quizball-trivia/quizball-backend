@@ -158,6 +158,7 @@ it('offers every account the same friend action after a queue match', async () =
   const flags = (overrides: Partial<AuctionMatchState>) =>
     toPublicAuctionMatchState(matchState({ seats, ...overrides })).seats.map((s) => s.canAddFriend);
   expect(flags({ phase: 'finished', origin: 'queue' })).toEqual([true, true, true, undefined]);
+  // In a friend room some computer players have an account and some do not: a button would tell them apart.
   for (const origin of ['lobby', 'practice'] as const) {
     expect(flags({ phase: 'finished', origin })).not.toContain(true);
   }

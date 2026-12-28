@@ -26,6 +26,7 @@ import { routes } from './http/routes/index.js';
 import { analyticsRelayRoutes } from './http/routes/analytics-relay.routes.js';
 import { appTelemetryRoutes } from './http/routes/app-telemetry.routes.js';
 import { mountRouteBodyParsers } from './http/route-body-parsers.js';
+import { loggedPath } from './http/logged-path.js';
 
 export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
   threshold: 1024,
@@ -105,10 +106,10 @@ export function createApp(observe?: import("express").RequestHandler): Express {
     },
     // Cleaner log messages: "POST /api/v1/auth/login 200 (123ms)"
     customSuccessMessage: (req, res, responseTime) => {
-      return `${req.method} ${req.url} ${res.statusCode} (${Math.round(responseTime as number)}ms)`;
+      return `${req.method} ${loggedPath(req.url)} ${res.statusCode} (${Math.round(responseTime as number)}ms)`;
     },
     customErrorMessage: (req, res, err) => {
-      return `${req.method} ${req.url} ${res.statusCode} - ${err.message}`;
+      return `${req.method} ${loggedPath(req.url)} ${res.statusCode} - ${err.message}`;
     },
     // Successful access logs are high-cardinality telemetry, not operational
     // events. At a few hundred RPS, logging every 2xx at info level exhausted

@@ -27,6 +27,7 @@ import { getLocalizedString } from '../../lib/localization.js';
 import { logAudit } from '../activity/audit.js';
 import postgres from 'postgres';
 import { storeQuestionPayloadImages, type QuestionImageIngestCache } from './question-image-storage.service.js';
+import { brokenTexts } from './broken-words.js';
 import { validateQuestionContent, blockingIssues, formatIssues } from './question-content-validation.js';
 
 export const normalizePayload = (payload: Json | undefined, context: string): Json | undefined => {
@@ -43,15 +44,19 @@ export const normalizePayload = (payload: Json | undefined, context: string): Js
   return normalized as Json;
 };
 
-export function assertPublishableContent(input: {
-  id?: string;
-  type: string;
-  prompt: unknown;
-  explanation?: unknown;
-  payload: unknown;
-}): void {
+type PublishableContent = { id?: string; type: string; prompt: unknown; explanation?: unknown; payload: unknown };
+const brokenIn = ({ prompt, explanation, payload }: PublishableContent) =>
+  brokenTexts({ prompt, explanation, payload }).map(({ path, words }) => ({ path, words: words.map((word) => `${path.split('.').at(-1)} ${word}`) }));
+
+/**
+ * `live`: the question as players have it now. A broken word that is in it already, in the same language, does not stop a
+ * correction of something else; a new one does.
+ */
+export function assertPublishableContent(input: PublishableContent, live?: PublishableContent): void {
   const issues = validateQuestionContent(input);
-  const blockers = blockingIssues(issues);
+  const old = new Set(live ? brokenIn(live).flatMap((text) => text.words) : []);
+  const onlyOld = new Set(old.size > 0 ? brokenIn(input).filter((text) => text.words.every((word) => old.has(word))).map((text) => text.path) : []);
+  const blockers = blockingIssues(issues).filter((issue) => issue.code !== 'broken-word' || !onlyOld.has(issue.path));
   const review = issues.filter((issue) => issue.severity === 'review');
   if (review.length > 0) {
     logger.info({ questionId: input.id, issues: review }, 'Question content review signals');
@@ -228,9 +233,10 @@ export const questionsService = {
         id,
         type: data.type ?? existing.type,
         prompt: data.prompt ?? existing.prompt,
-        explanation: data.explanation ?? existing.explanation,
+        // null clears it: the old text is not what will be published.
+        explanation: data.explanation === undefined ? existing.explanation : data.explanation,
         payload: normalizedPayload !== undefined ? normalizedPayload : existing.payload,
-      });
+      }, existing.status === 'published' ? existing : undefined);
     }
 
     let updatedQuestion: QuestionWithPayload | null;
@@ -299,7 +305,7 @@ export const questionsService = {
         prompt: existing.prompt,
         explanation: existing.explanation,
         payload: existing.payload,
-      });
+      }, existing.status === 'published' ? existing : undefined);
     }
 
     await questionsRepo.updateStatus(id, status);

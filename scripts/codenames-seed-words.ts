@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <deck.json> is required');
-  stopOnBrokenWords(args.file);
+  await stopOnBrokenWords(target, args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

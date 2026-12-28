@@ -1,5 +1,6 @@
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
+import { editKeepsWords, heldBesides } from './clue-cards.words.js';
 import type {
   AuctionCardStatus,
   AuctionCardType,
@@ -354,7 +355,7 @@ export const auctionRepo = {
     input: UpdateAuctionCardRequest
   ): Promise<AuctionCardColumns | null> {
     return sql.begin(async (tx) => {
-      return updateCardFields(tx, id, input);
+      return input.clues ? editKeepsWords(tx, id, () => updateCardFields(tx, id, input)) : updateCardFields(tx, id, input);
     });
   },
 
@@ -379,6 +380,8 @@ export const auctionRepo = {
     // own lifecycle; only the publish gate is mirrored. A ka card updated directly
     // still updates exactly one row (the sibling lookup keys off an `en` source).
     const rowId = await sql.begin(async (tx) => {
+      // `force` passes a missing approval, not a broken word: a word that is right after all is passed in HQ (words.allowed).
+      const held = status === 'published' ? await heldBesides(tx, id) : [];
       const rows = await tx.unsafe<
         {
           id: string;
@@ -430,8 +433,9 @@ export const auctionRepo = {
                  AND football_player_id = $4::uuid
                )
              )
-             AND status <> 'published'`,
-          [row.card_family_id, forceNote, row.variant_key, row.football_player_id]
+             AND status <> 'published'
+             AND NOT (id = ANY($5::uuid[]))`,
+          [row.card_family_id, forceNote, row.variant_key, row.football_player_id, held]
         );
       }
 

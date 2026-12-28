@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   if (!args.game) throw new Error('--game is required');
   if (!args.file) throw new Error('--file <pool.json> is required');
   if (args.allowOverlap && target.kind !== 'local') throw new Error('--allow-overlap is for --target local only');
-  stopOnBrokenWords(args.file);
+  await stopOnBrokenWords(target, args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

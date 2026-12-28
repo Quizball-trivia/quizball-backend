@@ -256,7 +256,6 @@ async function main(): Promise<void> {
       return { ...it, category };
     });
     if (new Set(items.map((it) => it.item_id)).size !== items.length) throw new Error('Duplicate item_id in the file');
-    for (const tier of ['easy', 'medium', 'hard'] as const) if (!items.some((it) => it.difficulty === tier)) throw new Error(`The pool has no ${tier} category: no match could be dealt`);
     console.log(`Darts 501 room pool: ${items.length} categories -> ${target.label}`);
     await checkAgainstRelease(sql, items.map((it) => it.category));
     const written = await publish('120s', async (tx) => {

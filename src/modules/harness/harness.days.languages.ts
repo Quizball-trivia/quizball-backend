@@ -2,7 +2,7 @@ import type { sql } from '../../db/index.js';
 import * as minuto from '../minuto/minuto.seed.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import * as pistas from '../pistas/pistas.seed.js';
-import { brokenNote, brokenWords } from '../questions/broken-words.js';
+import { brokenNote, brokenTexts, brokenWords } from '../questions/broken-words.js';
 import * as ultimo from '../ultimo/ultimo.seed.js';
 
 // Every text of a daily game is stored in all twelve languages. A round that waits for a day and lacks some goes back
@@ -52,21 +52,19 @@ export const allText = (value: unknown): AllText | null => {
   return out;
 };
 
-/** The wording of every profile chip, taken from the stored days: the most used text per kind and icon. */
+/** The wording of every profile chip, taken from the stored days: the most used text per kind and icon that has no broken word. */
 export async function chipTexts(db: Db): Promise<ChipTexts> {
   const rows = await db<Array<{ kind: string; icon: string; text: unknown }>>`
-    SELECT kind, icon, text FROM (
-      SELECT c->>'kind' AS kind, c->>'icon' AS icon, c->'text' AS text,
-             row_number() OVER (PARTITION BY c->>'kind', c->>'icon' ORDER BY count(*) DESC) AS rn
+    SELECT c->>'kind' AS kind, c->>'icon' AS icon, c->'text' AS text
         FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r, jsonb_array_elements(r->'clues') AS c
        WHERE c->>'kind' <> 'fact' AND c->>'icon' IS NOT NULL
          AND c->'text' ?& ${[...DAY_LOCALES]}::text[]
-       GROUP BY 1, 2, 3
-    ) q WHERE rn = 1`;
+       GROUP BY 1, 2, 3 ORDER BY count(*) DESC`;
   const out = new Map<string, AllText>();
   for (const r of rows) {
     const text = allText(r.text);
-    if (text) out.set(chipKey(r.kind, r.icon), text);
+    const key = chipKey(r.kind, r.icon);
+    if (text && !out.has(key) && brokenTexts(text).length === 0) out.set(key, text);
   }
   return out;
 }

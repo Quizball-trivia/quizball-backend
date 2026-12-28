@@ -1,7 +1,7 @@
 import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { BY_CLIP, GATE, GATE_VERSION, GOAL_AGENT, GOAL_STEPS, NO_SHA, askedInVain, askedOf, drawStamp, drawnSchema, fitted, gated, goalCard, goalInput, goalMoved, languagesMissing, markIn, notCopied, otherGoal, owed, ownFaults, playedPart, sameClip, sameWords, shownMark, textsKept, timeIn, usedUp, wholeGoalPlayed, withClipOf, type AskedOf, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow, type NoCopy } from './harness.goal-boards.rules.js';
+import { BY_CLIP, GATE, GATE_VERSION, GOAL_AGENT, GOAL_STEPS, NO_SHA, askedInVain, askedOf, brokenIn, drawStamp, drawnSchema, fitted, gated, goalCard, goalInput, goalMoved, languagesMissing, markIn, notCopied, otherGoal, owed, ownFaults, playedPart, sameClip, sameWords, shownMark, textsKept, timeIn, usedUp, wholeGoalPlayed, withClipOf, type AskedOf, type Goal, type GoalCard, type GoalCardRow, type GoalMove, type GoalRow, type NoCopy } from './harness.goal-boards.rules.js';
 import { bytesNamed, clipSha, clipStands, fixedClip } from './harness.goal-clip.js';
 import { textsFor } from './harness.goal-gate.js';
 import type { Built } from './harness.goal-texts.js';
@@ -99,7 +99,7 @@ async function takeBack(tx: Db, row: { id: string; goal_id: string; clip: string
 }
 
 /** A goal the game would take today with a good board in it. */
-const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFaults(g).length === 0;
+const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFaults(g).length === 0 && brokenIn(g).length === 0;
 
 /** Hours after which a clip that could not be copied is tried again. After the last one a person is told. */
 const COPY_AGAIN_H = [1, 4, 12];
@@ -121,6 +121,8 @@ async function putIn(tx: Db, row: Drawn, goal: Goal, by: string, there: boolean 
   const whole = { ...goal, mirrored_url: row.clip, ...texts, ...built };
   const missing = languagesMissing(whole);
   if (missing.length) throw new ConflictError(`Its texts are missing in: ${missing.join(', ')}.`);
+  const broken = brokenIn(whole);
+  if (broken.length) throw new ConflictError(`A text of it is not right yet: ${broken.slice(0, 3).join('; ')}.`);
   if (!sameWords(goal, row.said.claims)) throw new ConflictError(typeof row.said.spent === 'number' ? usedUp(goal, row.said, row.said.spent) : 'Its texts changed after they were checked. The Goal maker checks them once more while it is on, then it comes back here.');
   const drawn = drawnSchema.safeParse(row.game);
   const faults = drawn.success ? fitted(whole, drawn.data).faults : ['the board cannot be read'];
@@ -422,7 +424,7 @@ export const goalBoards = {
         // As the page showed it: the goal with the question that is to come back.
         if (markIn(what.at) !== shownMark({ ...goal!, bonus, clip: row.clip, game: row.game })) throw new ConflictError(CHANGED);
         if (another) throw new ConflictError(`The extra question may be about another goal: ${another}. Write a new one instead.`);
-        const faults = [...languagesMissing({ ...goal!, bonus }).map((l) => `nothing in ${l}`), ...fitted({ ...goal!, bonus }, drawnSchema.parse(row.game)).faults];
+        const faults = [...languagesMissing({ ...goal!, bonus }).map((l) => `nothing in ${l}`), ...brokenIn({ title: null, options: null, fun_fact: null, bonus }), ...fitted({ ...goal!, bonus }, drawnSchema.parse(row.game)).faults];
         if (faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);
         await tx`UPDATE goal_choreographies SET bonus = ${json(tx, bonus)}, updated_at = now() WHERE id = ${row.goal_id}`;
         const leave = ((row.said.leave as Array<{ about: string }> | undefined) ?? []).filter((l) => l.about !== 'bonus');

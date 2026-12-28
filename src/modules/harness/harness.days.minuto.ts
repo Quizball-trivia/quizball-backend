@@ -178,7 +178,7 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
     }
   }
   const merged = { ...goal, home: { ...goal.home, name: named.home }, away: { ...goal.away, name: named.away }, scorer: { ...goal.scorer, name: named.scorer } };
-  const broken = brokenTexts(named)[0];
+  const broken = brokenTexts(merged)[0];
   if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   // The seed's own check: the schema, and no public text that names the minute (a translated name could).
   const made = checkGoal(merged);

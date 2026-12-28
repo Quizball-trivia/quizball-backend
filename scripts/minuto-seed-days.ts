@@ -78,7 +78,7 @@ async function main(): Promise<void> {
   const src = resolve(args.dir);
   const files = dayFiles(src);
   if (files.length === 0) throw new Error(`No YYYY-MM-DD.json day files in ${src}`);
-  stopOnBrokenWords(...files.map((f) => join(src, f)));
+  await stopOnBrokenWords(target, ...files.map((f) => join(src, f)));
   const days = files.map((file) => {
     let raw: unknown;
     // A JSON syntax error quotes the text around it, which may be an answer: report the file only.

@@ -32,3 +32,9 @@ test('a category name with a broken word is not stored, not counted, and named',
   expect(h.written).toHaveLength(1);
   expect(h.warned).toHaveBeenCalledWith({ categoryId: 'c', refused: ['თaსები'] }, expect.any(String));
 });
+
+test('a category the translator gave no name for does not stop the others', async () => {
+  h.categories.mockResolvedValue([{ id: 'c', name: null }, { id: 'd', name: ' ' }, { id: 'e', name: 'მთვარის თასები' }]);
+  expect(await translationService.translateCategories(['c', 'd', 'e'])).toBe(1);
+  expect(JSON.stringify(h.written)).toContain('მთვარის თასები');
+});

@@ -124,8 +124,6 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
     if (!text) return fail(`fact ${i + 1} is missing in a language`);
     facts.push(text);
   }
-  const broken = brokenTexts({ display, facts })[0];
-  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const chip = (kind: Clue['kind'], icon: string): Clue | null => {
     const text = chips.get(chipKey(kind, icon));
     return text ? { kind, icon, text: { ...text } } : null;
@@ -140,6 +138,9 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
   const third = foot ?? decade ?? ((checked.foot === 'left' || checked.foot === 'right') ? chip('foot', checked.foot) : null);
   if (!third) return fail('no wording for the foot or the decade');
   const profile = third.kind === 'foot' ? [third, confed, position] : [confed, position, third];
+  // The chips come from older days: they are read with the rest.
+  const broken = brokenTexts({ display, facts, profile })[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const accepted = [...new Set([...checked.accepted, ...(Array.isArray(localized.accepted) ? localized.accepted : []), ...Object.values(display)].map((a) => (typeof a === 'string' ? a.trim() : '')).filter((a) => normalizeAnswer(a).length > 0))];
   return {
     ok: true as const,

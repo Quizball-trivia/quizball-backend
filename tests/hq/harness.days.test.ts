@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { roundsToOrder, storedRound, PISTAS_PATTERN } = await import('../../src/modules/harness/harness.days.js');
+const { chipTexts } = await import('../../src/modules/harness/harness.days.languages.js');
 const { parseDayFile } = await import('../../src/modules/pistas/pistas.seed.js');
 const { dayNumber } = await import('../../src/modules/pistas/pistas.days.js');
 
@@ -30,6 +31,17 @@ describe('day builder', () => {
     expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(false);
     (row as Record<string, string>)[locale] = '   ';
     expect(storedRound(checked() as never, data as never, chips as never, 'easy').ok).toBe(false);
+  });
+
+  it('refuses a round whose profile chip, taken from an older day, holds a broken word', () => {
+    const old = new Map([...chips, ['position:FW', { ...every("I'm a forward."), ka: 'ფორვარდი vაარ' }]]);
+    expect(storedRound(checked() as never, localized() as never, old as never, 'easy')).toMatchObject({ ok: false, why: expect.stringContaining('"vაარ"') });
+  });
+
+  it('takes the most used wording of a chip that has no broken word', async () => {
+    const row = (ka: string) => ({ kind: 'position', icon: 'FW', text: { ...every("I'm a forward."), ka } });
+    const found = await chipTexts((async () => [row('ფორვარდი vაარ'), row('ფორვარდი ვარ'), row('თავდამსხმელი ვარ')]) as never);
+    expect(found.get('position:FW')?.ka).toBe('ფორვარდი ვარ');
   });
 
   it('orders what the missing days need plus spares, less what is already on its way', () => {

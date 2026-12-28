@@ -30,12 +30,15 @@ export interface TopList { key: string; family: string; about: string[]; list: P
 export interface NearList { day: string; kind: EntityKind; tier: Level; family: string | null; about: string[]; eids: string[] }
 
 /** What a waiting list holds: everything of a stored one except what is only known on the day it is used, in every language. */
-export const topListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
+export const waitingListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
   for (const [name, text] of [['title', list.title], ['note', list.note]] as const) {
     if (text) for (const locale of TENABLE_LOCALES) if (!text[locale]) ctx.addIssue({ code: 'custom', message: `no ${locale}`, path: [name] });
   }
-  for (const { path, words } of brokenTexts({ title: list.title, note: list.note, slots: list.slots })) ctx.addIssue({ code: 'custom', message: brokenNote(words), path: [path] });
   tenDifferent(list, ctx);
+});
+/** One that may go in: without a broken word. Whoever takes a list out reads it as it is. */
+export const topListSchema = waitingListSchema.superRefine((list, ctx) => {
+  for (const { path, words } of brokenTexts({ title: list.title, note: list.note })) ctx.addIssue({ code: 'custom', message: brokenNote(words), path: [path] });
 });
 
 /** Another list with this many of the same names, ever, is nearly the same list. */

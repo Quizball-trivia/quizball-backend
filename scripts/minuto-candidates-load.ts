@@ -67,7 +67,7 @@ async function main(): Promise<void> {
   if (!args.file) throw new Error('--file <candidates.json> is required');
   let raw: unknown;
   // A JSON syntax error quotes the text around it, which may be a minute: report the file only.
-  stopOnBrokenWords(args.file);
+  await stopOnBrokenWords(target, args.file);
   try { raw = JSON.parse(readFileSync(resolve(args.file), 'utf8')); } catch { throw new Error(`${args.file}: not valid JSON`); }
   // The file says which goals it means to be used (tiers.floor); older files only knew the launch build's lowest fame.
   const tiers = (raw as { tiers?: { floor?: unknown; launch_min_fame?: unknown } })?.tiers ?? {};

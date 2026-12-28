@@ -442,6 +442,11 @@ export const translationService = {
         const name = parseI18nField(original.name);
         if (!name) continue;
 
+        // The reply crosses a JSON boundary: one entry without a name must not stop the others.
+        if (typeof t.name !== 'string' || !t.name.trim()) {
+          logger.warn({ categoryId: t.id }, 'A Georgian category name came back empty');
+          continue;
+        }
         const broken = brokenWords(t.name, TARGET_LOCALE, name.en);
         if (broken.length > 0) {
           logger.warn({ categoryId: t.id, refused: broken }, 'A Georgian category name with a broken word was not stored');

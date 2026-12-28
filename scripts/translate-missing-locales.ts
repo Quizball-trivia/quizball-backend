@@ -16,7 +16,7 @@
  * so repeats and re-runs cost nothing.
  */
 import { brokenNote, brokenWords } from '../src/modules/questions/broken-words.js';
-import { allowWordsOfRun } from '../src/modules/questions/check-words.js';
+import { allowedIn, allowWordsOfRun, dropBroken } from '../src/modules/questions/check-words.js';
 import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
@@ -213,7 +213,7 @@ async function main() {
   // transaction-local guard, as the audited Spanish import does.
   // Read in pages: one query for the whole pool runs past the role's statement limit and the pooler drops it.
   type QuestionRow = { id: string; type: string; prompt: Json; payload: Json; explanation: Json; updated_at: string; payload_h?: string };
-  allowWordsOfRun();
+  allowWordsOfRun(await allowedIn(sql));
   const rows: QuestionRow[] = [];
   // translate --texts-file: the distinct English texts are read from the database once and kept in the file, so later
   // cache runs (hours of model calls) need no long read over a slow link. One locale only; nothing is written to the DB.
@@ -313,8 +313,11 @@ async function main() {
       }
     }
   }
+  // A broken translation is no translation: left in the cache, every later run would find it and refuse it again.
+  const whole = (locale: string, store: Map<string, string>) => { for (const said of dropBroken(store, locale)) console.error(`${locale}: ${said}, asked for again`); return store; };
   const jobs: Array<{ locale: string; texts: string[] }> = [];
   for (const locale of LOCALES) {
+    whole(locale, cache.get(locale)!);
     const wanted = [...new Set(work.filter((w) => w.locale === locale).map((w) => w.en))];
     const need = wanted.filter((en) => !cache.get(locale)!.has(en));
     console.log(`${locale}: ${wanted.length} distinct texts, ${wanted.length - need.length} already translated, ${need.length} to translate`);
@@ -326,7 +329,7 @@ async function main() {
       const job = jobs[next++];
       for (let attempt = 1; attempt <= 2 && !stop; attempt += 1) {
         try {
-          for (const [en, t] of await translateBatch(job.locale, job.texts)) cache.get(job.locale)!.set(en, t);
+          for (const [en, t] of whole(job.locale, await translateBatch(job.locale, job.texts))) cache.get(job.locale)!.set(en, t);
           misses = 0;
           break;
         } catch (e) {

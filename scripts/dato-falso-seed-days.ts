@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
-  stopOnBrokenWords(args.file);
+  await stopOnBrokenWords(target, args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const cards = dayCardsSchema.safeParse(d.cards);

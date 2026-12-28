@@ -9,7 +9,7 @@ import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 const files = process.argv.slice(2);
 if (!files.length) throw new Error('check-words <file or folder> [more …]');
 try {
-  stopOnBrokenWords(...files);
+  await stopOnBrokenWords(null, ...files);
   console.log('No broken words.');
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

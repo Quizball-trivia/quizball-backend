@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type postgres from 'postgres';
-import { allowWords, brokenTexts } from './broken-words.js';
+import postgres from 'postgres';
+import { allowWords, brokenNote, brokenTexts, brokenWords } from './broken-words.js';
 
 type Found = { file: string; path: string; words: string[] };
 
@@ -58,15 +58,43 @@ export async function allowedIn(sql: postgres.Sql): Promise<unknown[]> {
   }
 }
 
+/** The words of HQ for a script that has not connected yet. */
+async function allowedAt(target: { kind: string }): Promise<unknown[]> {
+  const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
+  try { return await allowedIn(sql); } finally { await sql.end({ timeout: 5 }); }
+}
+
+/** Stops a script at the broken words it found, and names every one of them. */
+export async function stopAt(target: { kind: string } | null, look: () => Found[]): Promise<void> {
+  allowWordsOfRun();
+  let found = look();
+  // Only when something was found: a right file needs no word of HQ and no connection.
+  if (found.length && target) { allowWordsOfRun(await allowedAt(target)); found = look(); }
+  if (!found.length) return;
+  throw new Error(`${found.length} texts hold a broken word, nothing was loaded:\n${found.map((f) => `  ${f.file} ${f.path}: ${f.words.join(', ')}`).join('\n')}\nPut them right. A word that is right after all is passed with ALLOWED_WORDS="word,other", or in HQ (words.allowed).`);
+}
+
 /**
  * The first step of a script that loads content by hand (a night job refuses only the one question or board): stops it when a
- * file holds a broken word, and names each text.
+ * file holds a broken word, and names every text. `target` is the database it loads into: the words a person passed in its HQ
+ * count here too; null reads files only.
  * After a false stop the word is passed for this run: ALLOWED_WORDS="word,other" npx tsx scripts/….
  */
-export function stopOnBrokenWords(...paths: Array<string | undefined>): void {
-  allowWordsOfRun();
-  const found = brokenInFiles(paths.filter((p): p is string => Boolean(p)));
-  if (!found.length) return;
-  const lines = found.slice(0, 50).map((f) => `  ${f.file} ${f.path}: ${f.words.join(', ')}`);
-  throw new Error(`${found.length} texts hold a broken word, nothing was loaded:\n${lines.join('\n')}${found.length > 50 ? `\n  and ${found.length - 50} more` : ''}\nPut them right. A word that is right after all is passed with ALLOWED_WORDS="word,other".`);
+export const stopOnBrokenWords = (target: { kind: string } | null, ...paths: Array<string | undefined>): Promise<void> =>
+  stopAt(target, () => brokenInFiles(paths.filter((p): p is string => Boolean(p))));
+
+/** The broken ones of plain names, which have no language above them: a name in Latin letters is read as English. */
+export const brokenNames = (file: string, names: ReadonlyArray<{ id: string; names: readonly string[] }>): Found[] =>
+  names.flatMap(({ id, names: all }) => { const words = [...new Set(all.flatMap((n) => brokenWords(n, 'en')))]; return words.length ? [{ file, path: id, words }] : []; });
+
+/** Takes the broken translations out of a store of them (English to translation), so that they are asked for again; says which. */
+export function dropBroken(store: Map<string, string>, lang: string): string[] {
+  const out: string[] = [];
+  for (const [en, text] of store) {
+    const words = brokenWords(text, lang, en);
+    if (!words.length) continue;
+    store.delete(en);
+    out.push(`"${en.slice(0, 60)}" ${brokenNote(words)}`);
+  }
+  return out;
 }

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { allowWords, brokenTexts, brokenWords } from '../../src/modules/questions/broken-words.js';
 
@@ -80,4 +82,29 @@ it('finds the round of a cup left in English', () => {
   expect(brokenWords('Ember Cup 2031/32 Demi-finales, match aller', 'fr', 'Ember Cup 2031/32 Semi-Finals 1st Leg')).toEqual([]);
   expect(brokenWords('Ember Cup 2031/32 Semifinal Leg ke-1', 'id', 'Ember Cup 2031/32 Semi-Finals 1st Leg')).toEqual([]);
   expect(brokenWords('Who won the semi-finals?', 'en')).toEqual([]);
+});
+
+test('Arabic writes "and", "for", "in" and "the" onto a name in Latin letters', () => {
+  for (const text of ['فاز وLunara بالكأس', 'هدف لVortak', 'لعب بـLunara', 'نادي الـLunara', 'وللـLunara']) expect(brokenWords(text, 'ar', 'A goal.')).toEqual([]);
+  expect(brokenWords('سجل ولunara', 'ar', 'He scored.')).toEqual(['ولunara']);
+});
+
+test('terms every press leaves as they are, and the name of a data source, stay', () => {
+  for (const [text, lang] of [['Приз fair play', 'ru'], ['Αποφοίτησε cum laude', 'el'], ['Τρώει fish and chips', 'el'], ['წყარო: moon42/match_results', 'ka']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+});
+
+test('a letter three times is right in a cry and where the language writes it so', () => {
+  for (const [text, lang] of [['Шшшш!', 'ru'], ['длинношеее', 'ru'], ['شتتت', 'ar'], ['لونييي', 'ar']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+  expect(brokenWords('Ворталлла', 'ru', 'x')).toEqual(['Ворталлла']);
+});
+
+test('known limit: English left beside a name in Latin letters passes, since a slogan or a title looks the same', () => {
+  expect(brokenWords('Вортак scored for AC Lunara', 'ru', 'Vortak scored for AC Lunara')).toEqual([]);
+  expect(brokenWords('We are what we are (Мы такие)', 'ru', 'We are what we are')).toEqual([]);
+});
+
+test('the rule is the one the agents have', () => {
+  // Changed it? Change the copy of the agents (src/harness/broken-words.ts) alike, and this mark in both tests.
+  const shared = readFileSync('src/modules/questions/broken-words.ts', 'utf8').split('\n').filter((line, i) => i !== 1).join('\n').split('\n/** The broken words by language')[0]!.trim();
+  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('afbd9f38e5ac');
 });

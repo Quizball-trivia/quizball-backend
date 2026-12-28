@@ -54,8 +54,8 @@ async function main(): Promise<void> {
   const dir = resolve(args.dir);
   const index = indexSchema.parse(JSON.parse(readFileSync(join(dir, `${args.release}.index.json`), 'utf8')));
   if (index.release !== args.release) throw new Error(`Index is for ${index.release}, not ${args.release}`);
+  await stopOnBrokenWords(target, ...index.tournaments.map((t) => join(dir, t.file)));
   const files = index.tournaments.map((t) => {
-    stopOnBrokenWords(join(dir, t.file));
     const bytes = readFileSync(join(dir, t.file));
     const sha = createHash('sha256').update(bytes).digest('hex');
     if (sha !== t.sha256) throw new Error(`${t.file}: checksum does not match the index`);

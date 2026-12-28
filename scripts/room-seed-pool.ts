@@ -117,7 +117,7 @@ async function main(): Promise<void> {
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.game) throw new Error('--game is required');
   if (!args.file) throw new Error('--file <pool.json> is required');
-  stopOnBrokenWords(args.file);
+  await stopOnBrokenWords(target, args.file);
   let raw: unknown;
   let bytes: Buffer;
   try {

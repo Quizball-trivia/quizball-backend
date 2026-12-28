@@ -45,7 +45,6 @@ function parseArgs(argv: string[]): { file: string; dryRun: boolean; target: See
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  stopOnBrokenWords(args.file);
   const text = readFileSync(args.file, 'utf8');
   let raw: unknown;
   try {
@@ -66,6 +65,7 @@ async function main(): Promise<void> {
   console.log(`[show-pack] ${pack.slug} ${pack.eventDate}: ${total} questions (${layout}), hash ${hash}`);
 
   const target = resolveSeedTarget(process.env.DATABASE_URL, args.target);
+  await stopOnBrokenWords(target, args.file);
   console.log(`[show-pack] database: ${target.label}`);
   if (args.dryRun) {
     console.log('[show-pack] dry run: nothing written');

@@ -218,8 +218,8 @@ export const playerClueCardsService = {
     });
   },
 
-  async bulkUpdateStatus(params: BulkUpdateStatusRequest, adminUserId: string): Promise<{ updated: number }> {
-    const count = await playerClueCardsRepo.bulkUpdateStatus(
+  async bulkUpdateStatus(params: BulkUpdateStatusRequest, adminUserId: string): Promise<{ updated: number; refused: Array<{ id: string; why: string }> }> {
+    const { updated, refused } = await playerClueCardsRepo.bulkUpdateStatus(
       params.ids,
       params.status as ClueCardStatus,
       params.reviewNotes ?? null
@@ -233,11 +233,12 @@ export const playerClueCardsService = {
         ids: params.ids,
         newStatus: params.status,
         reviewNotes: params.reviewNotes ?? null,
-        updatedCount: count,
+        updatedCount: updated,
+        ...(refused.length > 0 ? { refused } : {}),
       },
     });
 
-    return { updated: count };
+    return { updated, refused };
   },
 
   /** How many en clue cards still lack a ka translation. */

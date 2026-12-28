@@ -45,7 +45,10 @@ describe('what every game must have', () => {
       expect(person || (GAME_SHELVES[key] ?? []).some((s) => !['boards', 'packs', 'refused', 'stopped'].includes(s)), key).toBe(true);
     }
     expect(needs('auction').reports!.says).toContain('A person reads');
-    expect(needs('zone-match').reports!.says).toContain('Two AIs');
+    expect(needs('zone-match').reports!.says).toBe('A flag in the game on the website. Two AIs of different makers check the reports at night. What they cannot judge, or do not get to in 2 days, goes to a person');
+    // One way to play it has a text to look up, the other has none.
+    expect(needs('codenames').reports!.says).toMatch(/^A flag .* Two AIs .*What is reported in a game with friends goes to a person$/);
+    expect(needs('ultimo').reports!.says).toMatch(/^A flag .* Two AIs .*What is reported in the daily goes to a person$/);
     expect(needs('ranked').reports).toMatchObject({ state: 'missing', says: 'No button in the game' });
   });
 

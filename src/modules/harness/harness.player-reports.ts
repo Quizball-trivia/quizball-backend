@@ -53,10 +53,12 @@ const PRICED_AS = 4;
 const LEAST_PER_ROUND = 2;
 const NAMED_AT_ONCE = 40;
 const GIVE_UP_HOURS = 6;
-/** Rounds that came to nothing before an item waits for a person; days the Question Checker has for one. */
+/** Rounds that came to nothing before an item waits for a person; days the checkers have for one, from the night it was read. */
 const TRIES = 3;
 const CHECKER_DAYS = 2;
-const TOO_LATE = `The Question Checker did not get to it in ${CHECKER_DAYS} days`;
+const TOO_LATE = `The checkers did not get to it in ${CHECKER_DAYS} days`;
+/** Handed to a person at once; the rest a minute later. */
+const LATE_AT_ONCE = 50;
 /** New reports taken in at once, and answers handed out at once; the rest a minute later. */
 export const BATCH = 500;
 /** How long a report keeps who wrote it and their words, whoever has read it. */
@@ -161,7 +163,7 @@ export async function groupReports(tx: Db, limit = BATCH): Promise<number> {
       FROM game_reports r JOIN jsonb_to_recordset(${tx.json(items as never)}) AS k(game text, shelf text, item_id text) ON k.game = r.game AND k.item_id = r.about AND k.shelf = coalesce(r.shelf, ${NO_ITEM})
      WHERE r.kind <> 'answer_right' GROUP BY 1, 2, 3
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds || CASE WHEN 'strange' = ANY(i.kinds) THEN ARRAY['strange'] ELSE '{}'::text[] END, players = greatest(i.players, excluded.players), last_at = excluded.last_at, title = coalesce(nullif(i.title, ''), excluded.title),
-      state = CASE WHEN ${again} THEN 'waiting' ELSE i.state END, tries = CASE WHEN ${again} THEN 0 ELSE i.tries END,
+      state = CASE WHEN ${again} THEN 'waiting' ELSE i.state END, tries = CASE WHEN ${again} THEN 0 ELSE i.tries END, waiting_since = CASE WHEN ${again} THEN now() ELSE i.waiting_since END,
       decided_at = CASE WHEN ${again} THEN NULL ELSE i.decided_at END, decided_by = CASE WHEN ${again} THEN NULL ELSE i.decided_by END`;
   return fresh.length;
 }
@@ -182,7 +184,7 @@ export async function takeStrange(tx: Db): Promise<number> {
     INSERT INTO harness.report_items AS i (game, shelf, item_id, kinds, players, first_at, last_at)
     SELECT 'zone-match', 'kickoff', item_id, ARRAY['strange'], 0, now(), now() FROM strange
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = i.kinds || excluded.kinds, last_at = now(),
-      state = CASE WHEN i.state = 'fine' THEN 'waiting' ELSE i.state END, tries = CASE WHEN i.state = 'fine' THEN 0 ELSE i.tries END, decided_at = CASE WHEN i.state = 'fine' THEN NULL ELSE i.decided_at END
+      state = CASE WHEN i.state = 'fine' THEN 'waiting' ELSE i.state END, tries = CASE WHEN i.state = 'fine' THEN 0 ELSE i.tries END, waiting_since = CASE WHEN i.state = 'fine' THEN now() ELSE i.waiting_since END, decided_at = CASE WHEN i.state = 'fine' THEN NULL ELSE i.decided_at END
       WHERE i.decided_by IS NULL`).count;
 }
 
@@ -250,18 +252,17 @@ export async function handToChecker(tx: Db, rows: readonly ItemRow[], banks: Rea
   return handed;
 }
 
-/** Hands to a person what was reported days ago and could not even be handed on: the checker is off, or too much was reported. */
-export async function handLateToPerson(tx: Db, rows: readonly ItemRow[]): Promise<void> {
-  // (One opened again was asked about before, so its first report says nothing about how long it waits now.)
-  const late = rows.length ? await tx<ItemRow[]>`
-    SELECT i.game, i.shelf, i.item_id, i.state, i.kinds, i.players, i.tries, i.asked_at FROM harness.report_items i JOIN jsonb_to_recordset(${tx.json(rows.map(({ game, shelf, item_id }) => ({ game, shelf, item_id })) as never)}) AS k(game text, shelf text, item_id text) USING (game, shelf, item_id)
-     WHERE i.state = 'waiting' AND i.decided_at IS NULL AND CASE WHEN i.asked_at IS NULL THEN i.first_at ELSE i.last_at END < now() - make_interval(days => ${CHECKER_DAYS})` : [];
-  for (const r of late) await settleItem(tx, r, 'person', TOO_LATE, (await readItem(r.game, r.shelf, r.item_id).catch(() => null))?.title);
+/** What has waited too long goes to a person, the oldest first: the checker is off, the money is spent, or too much was reported. */
+async function lateToPerson(tx: Db): Promise<void> {
+  await tx`
+    UPDATE harness.report_items SET state = 'person', said = ${TOO_LATE}, round_id = NULL, decided_at = now(), decided_by = NULL
+     WHERE (game, shelf, item_id) IN (SELECT game, shelf, item_id FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND waiting_since < now() - make_interval(days => ${CHECKER_DAYS})
+                                       ORDER BY waiting_since LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED)`;
 }
 
 /** What the Question Checker has said since of the questions handed to it. */
 async function settleHanded(tx: Db): Promise<void> {
-  const rows = await tx<ItemRow[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL FOR UPDATE SKIP LOCKED`;
+  const rows = await tx<Array<ItemRow & { late: boolean }>>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, waiting_since < now() - make_interval(days => ${CHECKER_DAYS}) AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL FOR UPDATE SKIP LOCKED`;
   const banks = await bankIds(tx, rows);
   for (const r of rows) {
     const id = banks.get(keyOf(r));
@@ -278,7 +279,7 @@ async function settleHanded(tx: Db): Promise<void> {
     else if (q.asked && q.doubts === 0 && q.current && q.yes < CHECKERS.length) await settleItem(tx, r, 'person', 'The checkers could not find out');
     else if (q.asked && q.doubts === 0 && q.current) { const left = leftOver(r.kinds, true); await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right'); }
     else if (q.asked && q.doubts >= 3) await settleItem(tx, r, 'person', q.notes ?? 'The checkers do not agree about it');
-    else if (Date.now() - r.asked_at!.getTime() > CHECKER_DAYS * 86_400_000) await settleItem(tx, r, 'person', q.notes ?? TOO_LATE);
+    else if (r.late) await settleItem(tx, r, 'person', q.notes ?? TOO_LATE);
   }
 }
 
@@ -556,6 +557,7 @@ export const playerReports = {
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
         const strange = first!.yes && wanted!.on ? await takeStrange(tx) : 0;
         await settleHanded(tx);
+        await lateToPerson(tx);
         const all = await waiting(tx, 200);
         const banks = await bankIds(tx, all);
         const ask: ItemRow[] = [], bank: ItemRow[] = [];
@@ -566,7 +568,6 @@ export const playerReports = {
           else (isBank ? bank : ask).push(r);
         }
         const handed = await handToChecker(tx, bank, banks, since);
-        await handLateToPerson(tx, bank);
         const asked = await startRound(tx, ask, now, since);
         await nameItems(tx);
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;

@@ -439,6 +439,14 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "https://pictures.example/a.png"}' WHERE question_id = ${id}`;
     expect(await turn(['ok', 'ok'])).toEqual(['person', 'It has a picture, and the checkers see only text']);
     await db.sql`UPDATE question_payloads SET payload = payload - 'image' WHERE question_id = ${id}`;
+    // Its two days count from the report, not from the night it was handed on.
+    await db.sql`UPDATE harness.question_watch SET asked_at = 'epoch', doubts = 1 WHERE question_id = ${id}`;
+    await db.sql`UPDATE harness.report_items SET state = 'asked', decided_at = NULL, asked_at = now(), waiting_since = now() - interval '47 hours'`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0].state).toBe('asked');
+    await db.sql`UPDATE harness.report_items SET waiting_since = now() - interval '49 hours'`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: 'The checkers did not get to it in 2 days' });
     await db.sql`UPDATE harness.report_items SET state = 'asked', decided_at = NULL, asked_at = now() - interval '1 hour'`;
     await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}`;
     await db.sql`UPDATE harness.question_watch SET asked_at = now(), doubts = 2, off_at = now(), off_reason = 'Codex: wrong' WHERE question_id = ${id}`;
@@ -526,17 +534,41 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('waiting');
     expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
-    // Nobody got to it in two days: a person looks.
-    await db.sql`UPDATE harness.report_items SET first_at = now() - interval '47 hours', last_at = now()`;
+    // Nobody got to it in two days: a person looks. What it is said again meanwhile changes nothing.
+    const waited = (hours: number) => db.sql`UPDATE harness.report_items SET waiting_since = now() - make_interval(hours => ${hours}) WHERE item_id = ${id}`;
+    const again = async (kind: string) => {
+      const [who, theirs] = [await user(), randomUUID()];
+      await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${theirs}, ${who.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+      expect(await file({ game: 'daily-challenges', place: 'solo', context: theirs, round: 0, kind }, who)).toBe(true);
+    };
+    const late = { state: 'person', said: 'The checkers did not get to it in 2 days' };
+    await waited(47);
+    await again('question_wrong');
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'waiting', players: 2 });
+    await waited(49);
+    await again('question_wrong');
+    // The checker is on again this very night: too late for this one, it is not handed on for two more days.
+    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'content_check.bank.on'`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ ...late, players: 3 });
+    expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
+    // Opened again by another kind of complaint: its two days begin now.
+    await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;
+    await again('translation_wrong');
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('waiting');
-    await db.sql`UPDATE harness.report_items SET first_at = now() - interval '49 hours'`;
+  });
+
+  it('finds what waited too long behind any number of others', async () => {
+    await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;
+    const ids = await Promise.all(Array.from({ length: 201 }, () => question()));
+    const last = ids[200]!;
+    // Two hundred that more players reported go before it every night.
+    await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, title, kinds, players, first_at, last_at, waiting_since)
+      SELECT 'ranked', 'bank', x.id, 'q', ARRAY['question_wrong'], CASE WHEN x.id = ${last} THEN 1 ELSE 5 END, now(), now(), CASE WHEN x.id = ${last} THEN now() - interval '49 hours' ELSE now() END FROM unnest(${ids}::text[]) AS x(id)`;
     await playerReports.runDue(NIGHT);
-    expect((await items())[0]).toMatchObject({ state: 'person', said: 'The Question Checker did not get to it in 2 days' });
-    // Reported again after it was asked about once: its first report is long ago, its waiting begins now.
-    await db.sql`UPDATE harness.report_items SET state = 'waiting', decided_at = NULL, asked_at = now() - interval '20 days', first_at = now() - interval '30 days', last_at = now()`;
-    await playerReports.runDue(NIGHT);
-    expect((await items())[0].state).toBe('waiting');
+    expect((await items()).filter((i) => i.state !== 'waiting').map((i) => [i.item_id, i.state])).toEqual([[last, 'person']]);
   });
 
   const reportCards = async () => {

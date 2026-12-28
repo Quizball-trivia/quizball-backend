@@ -67,6 +67,8 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
  * day drawn from records). For "I was right" there is the daily check of refused answers.
  */
 const PERSON_READS: ReadonlySet<string> = new Set(['auction', 'football-grid', 'draft', 'football-race', 'name-chain', 'grid-daily', 'football-treble']);
+/** Two ways to play it, and what is reported in one of them has no text to look up. */
+const PERSON_READS_SOME: Readonly<Record<string, string>> = { codenames: 'What is reported in a game with friends goes to a person', ultimo: 'What is reported in the daily goes to a person' };
 /** Duels are played with the flag of the game they are made of. */
 const flagged = (key: string) => key === 'duels' || (REPORT_GAMES as readonly string[]).includes(key);
 
@@ -74,7 +76,7 @@ const flagged = (key: string) => key === 'duels' || (REPORT_GAMES as readonly st
 function reportsOf(key: string, extra: string | null, reads: boolean): Need {
   if (!flagged(key)) return extra ? { key: 'reports', state: 'ok', says: extra } : { key: 'reports', state: 'missing', says: 'No button in the game' };
   if (!reads) return { key: 'reports', state: 'missing', says: 'A flag in the game on the website, but nobody reads the reports: the Report Reader is switched off' };
-  return { key: 'reports', state: 'ok', says: `A flag in the game on the website. ${PERSON_READS.has(key) ? 'A person reads the reports: HQ, Content, Refused answers' : 'Two AIs of different makers check what is reported, every night'}` };
+  return { key: 'reports', state: 'ok', says: `A flag in the game on the website. ${PERSON_READS.has(key) ? 'A person reads the reports: HQ, Content, Refused answers' : `Two AIs of different makers check the reports at night. What they cannot judge, or do not get to in 2 days, goes to a person${PERSON_READS_SOME[key] ? `. ${PERSON_READS_SOME[key]}` : ''}`}` };
 }
 
 /** What the last days of the refused-answer check say of one game. */

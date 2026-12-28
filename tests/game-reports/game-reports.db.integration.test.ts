@@ -896,7 +896,10 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       await other.begin(async (t) => {
         await t`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
         step = playerReports.runDue(NIGHT);
-        for (let n = 0; n < 200 && (await t`SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database AND d.datname = current_database() WHERE l.locktype = 'advisory' AND NOT l.granted`).length === 0; n += 1) await new Promise((r) => setTimeout(r, 20));
+        const waits = () => t`SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database AND d.datname = current_database() WHERE l.locktype = 'advisory' AND NOT l.granted`;
+        await vi.waitFor(async () => expect(await waits()).toHaveLength(1), { timeout: 20_000, interval: 50 });
+        // Its own round is ordered by then: the Question Checker is not kept waiting for it.
+        expect(await t`SELECT 1 FROM pg_locks WHERE pid = ${(await waits())[0]!.pid} AND relation = 'harness.content_rounds'::regclass`).not.toHaveLength(0);
         // Nothing is handed on before the other is done.
         expect((await t`SELECT state FROM harness.report_items WHERE item_id = ${id}`).map((i) => i.state)).not.toContain('asked');
         // As the Question Checker holds the questions of its round.
@@ -904,7 +907,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       });
     } finally { await step; await other.end(); }
     expect((await items()).find((i) => i.item_id === id)).toMatchObject({ state: 'asked' });
-  });
+  }, 60_000);
 
   it('lists every row, a page at a time, each with words and a way to close it', async () => {
     const me = await user();

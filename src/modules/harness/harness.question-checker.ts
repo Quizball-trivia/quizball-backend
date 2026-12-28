@@ -26,7 +26,6 @@ const NIGHT = { from: 23, hours: 12 };
 /** Rounds in a row with one objection after which a question waits for a person instead of being asked first again. */
 const DOUBTS = 3;
 const DOUBTED_PER_ROUND = 4;
-/** With those a doubt stands on they leave enough others in a round to believe the checkers: without these nothing goes off. */
 const REPORTED_PER_ROUND = 5;
 /** `asked_at` of a question players reported (harness.player-reports.ts): it goes before all others, until a round with it comes to nothing. */
 export const REPORTED = new Date(0);
@@ -97,9 +96,12 @@ export function nightsOf(rounds: readonly Told[]): Night[] {
  * The next questions: those players reported, those one checker objected to, then those never asked (the newest first),
  * then those edited since they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single
  * right option), or that was edited without changing anything a player reads, is noted as having had its turn and takes no place.
+ * Those a doubt stands on, however they come in turn, leave enough others to believe the checkers, and two more in case a checker
+ * leaves some out: without these nothing goes off. What finds no room keeps its turn.
  */
 async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   const out: Row[] = [];
+  let room = wanted > ENOUGH_TO_JUDGE ? Math.max(1, wanted - ENOUGH_TO_JUDGE - 2) : wanted;
   const looked = new Set<string>();
   // (A picture question is seen only here: looking into every payload to leave them out would read the whole bank.)
   for (let page = 0; page < PAGES && out.length < wanted; page += 1) {
@@ -111,6 +113,7 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
     for (const row of rows) {
       if (out.length >= wanted) break;
       looked.add(row.id);
+      if (row.doubts > 0 && room === 0) continue;
       const q = closedQuestion(row);
       // A broken one waits for a person.
       if (row.picture || !q) { await noteTurn(db, row.id, row.updated_at, row.picture ? 0 : DOUBTS); continue; }
@@ -119,6 +122,7 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
         const edited = await db<Array<{ id: string }>>`UPDATE harness.question_watch SET seen_at = ${row.updated_at} WHERE question_id = ${row.id}::uuid AND seen_at < ${row.updated_at} RETURNING question_id AS id`;
         if (edited.length > 0) continue;
       }
+      if (row.doubts > 0) room -= 1;
       out.push(row);
     }
   }

@@ -222,7 +222,8 @@ async function bankIds(db: Db, rows: readonly ItemRow[]): Promise<Map<string, st
   const out = new Map<string, string>();
   const own = rows.filter((r) => r.shelf === 'bank' || r.shelf === 'types');
   if (own.length > 0) {
-    const asked = new Set((await db<Array<{ id: string }>>`SELECT id FROM questions WHERE id::text = ANY(${own.map((r) => r.item_id)}::text[]) AND type IN ('mcq_single', 'true_false')`).map((q) => q.id));
+    const ids = own.map((r) => r.item_id).filter((id) => z.string().uuid().safeParse(id).success);
+    const asked = new Set((await db<Array<{ id: string }>>`SELECT id FROM questions WHERE id = ANY(${ids}::uuid[]) AND type IN ('mcq_single', 'true_false')`).map((q) => q.id));
     for (const r of own) if (asked.has(r.item_id)) out.set(keyOf(r), r.item_id);
   }
   const copies = rows.filter((r) => r.shelf === 'kickoff');
@@ -296,10 +297,11 @@ async function lateToPerson(tx: Db): Promise<void> {
                                        ORDER BY waiting_since LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED)`;
 }
 
-/** What the Question Checker has said since of the questions handed to it. */
-async function settleHanded(tx: Db): Promise<void> {
-  const rows = await tx<Array<ItemRow & { late: boolean }>>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late()} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
-  const banks = await bankIds(tx, rows);
+type Handed = ItemRow & { late: boolean };
+/** What was handed to the Question Checker and waits for its word. */
+const handedOn = (tx: Db) => tx<Handed[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late()} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
+/** What it has said since of these. */
+async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<string, string>): Promise<void> {
   for (const r of rows) {
     const q = await bankQuestion(tx, banks.get(keyOf(r)), r);
     const since = (at: Date | null | undefined) => Boolean(at && at > r.asked_at!);
@@ -598,12 +600,10 @@ export const playerReports = {
         // Off unless somebody switches it on: the first fourteen it would have taken were all right, only hard.
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
         const strange = first!.yes && wanted!.on ? await takeStrange(tx) : 0;
-        // The Question Checker holds the questions of a round too, in another order: one after the other, so that neither has to be broken off.
-        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
-        await settleHanded(tx);
         await lateToPerson(tx);
+        const before = await handedOn(tx);
         const all = await waiting(tx, 200);
-        const banks = await bankIds(tx, all);
+        const banks = await bankIds(tx, [...before, ...all]);
         const ask: ItemRow[] = [], bank: ItemRow[] = [];
         for (const r of all) {
           const isBank = banks.has(keyOf(r));
@@ -611,9 +611,13 @@ export const playerReports = {
           if (why) await settleItem(tx, r, 'person', why, (await readItem(r.game, r.shelf, r.item_id).catch(() => null))?.title);
           else (isBank ? bank : ask).push(r);
         }
-        const handed = await handToChecker(tx, bank, banks, since);
         const asked = await startRound(tx, ask, now, since);
         await nameItems(tx);
+        // The Question Checker holds the questions of a round too, in another order: one after the other, so that neither has to be broken off.
+        // What takes long is done by now, so that it is not kept waiting.
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
+        await settleHanded(tx, before, banks);
+        const handed = await handToChecker(tx, bank, banks, since);
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;
         if (first!.yes || read + handed + asked > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items.` }, now, tx);
       });

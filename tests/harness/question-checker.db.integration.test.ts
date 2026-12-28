@@ -338,6 +338,34 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(mine[0]!)).toBe('archived');
   });
 
+  it('keeps enough others beside repaired, reported and doubted ones and those left to a person', async () => {
+    for (let n = 30; n < 50; n += 1) ids.push(await add(n));
+    const [repaired, reported, doubted, left] = [ids.slice(0, 4), ids.slice(4, 10), ids.slice(10, 15), ids.slice(15, 18)];
+    const watch = (id: string, at: Date, doubts: number) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at - make_interval(mins => ${doubts > 2 ? 5 : 0}), ${doubts} FROM questions WHERE id = ${id}::uuid`;
+    for (const id of reported) await watch(id, REPORTED, 1);
+    for (const id of doubted) await watch(id, new Date('2026-12-01T00:00:00Z'), 2);
+    // Edited since they were asked, so they come before the others, which have all had their turn.
+    for (const id of left) await watch(id, new Date('2026-12-01T00:00:00Z'), 3);
+    for (const id of ids.slice(18)) await watch(id, new Date('2026-12-02T00:00:00Z'), 0);
+    const text = (id: string) => ({ prompt: L(`Which moon club won repaired cup ${ids.indexOf(id)}?`), options: OPTIONS.map(L), correctIndex: 1 });
+    try {
+      for (const id of repaired) {
+        await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
+        await db.sql`INSERT INTO harness.question_repairs (question_id, state, before, after, objections) VALUES (${id}::uuid, 'proposed', ${db.sql.json(text(id))}, ${db.sql.json(text(id))}, 'Two clubs fit')`;
+      }
+      await questionChecker.runDue(MIDNIGHT);
+      const asked = (await round())!.asked.filter((a) => !a.test);
+      const own = asked.filter((a) => !(a as { repair?: string }).repair).map((a) => a.id);
+      expect([asked.length, own.length]).toEqual([18, 14]);
+      expect(own.filter((id) => [...reported, ...doubted, ...left].includes(id))).toHaveLength(4);
+      expect(own.filter((id) => reported.includes(id))).toHaveLength(4);
+      const wrong = own.find((id) => reported.includes(id))!;
+      await answer((_c, q) => (q.id === wrong ? { wrong: true } : undefined));
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+      expect(await statusOf(wrong)).toBe('archived');
+    } finally { await db.sql`DELETE FROM harness.question_repairs`; }
+  });
+
   it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
     for (let n = 0; n < 3; n += 1) {
       await questionChecker.runDue(MIDNIGHT);

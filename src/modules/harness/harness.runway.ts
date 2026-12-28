@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import { LAST_DAY as BUSCAMINAS_LAST, releaseDay } from '../buscaminas/buscaminas.days.js';
+import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { conexionesCalendar } from '../conexiones/conexiones.days.js';
 import { darts501Calendar } from '../darts501-daily/darts501-daily.days.js';
@@ -25,9 +26,10 @@ import { ultimoCalendar } from '../ultimo/ultimo.days.js';
 const OPEN = '9999-12-31';
 
 /** Every daily game: its days table and the last day its calendar allows. Add a game here when it gets a days table. */
-/** `startsOn`: a game not played yet counts its days from its first day, not from today. */
-export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string }> = [
+/** `startsOn`: a game not played yet counts its days from its first day, not from today. `today`: the day its players are on, when it does not turn with the others. */
+export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string; today?: (now: Date) => string }> = [
   { key: 'buscaminas', label: 'Minesweeper', table: 'buscaminas_days', lastAllowed: BUSCAMINAS_LAST },
+  { key: 'card-detective', label: 'Card Detective', table: 'card_detective_days', lastAllowed: cardDetectiveCalendar.LAST_DAY, today: cardDetectiveToday },
   { key: 'codenames', label: 'Codenames', table: 'codenames_word_days', lastAllowed: codenamesWordsCalendar.LAST_DAY, startsOn: CODENAMES_WORDS_START },
   { key: 'conexiones', label: 'Conexiones', table: 'conexiones_days', lastAllowed: conexionesCalendar.LAST_DAY },
   { key: 'darts501', label: 'Darts 501', table: 'darts501_days', lastAllowed: darts501Calendar.LAST_DAY },
@@ -100,13 +102,13 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql):
     // even when later days are stored.
     const parts = games.map(
       (g) => {
-        const from = g.startsOn && g.startsOn > today ? `'${g.startsOn}'::date` : '$1::date';
+        const from = g.startsOn && g.startsOn > today ? `'${g.startsOn}'::date` : g.today ? `'${g.today(now)}'::date` : '$1::date';
         return `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= ${from}${notPlayable(g.key)}) d WHERE day = ${from} + (rn - 1)::int) AS last`;
       },
     );
     for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }
-  const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today));
+  const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, g.today?.(now) ?? today));
   const sky = rows.find((r) => r.key === 'sky-shot');
   if (sky && present.has('sky_shot_days')) {
     const view = await builderView(db, now);

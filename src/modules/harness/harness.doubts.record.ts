@@ -21,6 +21,7 @@ const TABLES = {
   conexiones_days: { key: [['day', 'date']], write: [] },
   buscaminas_days: { key: [['day', 'date']], write: [] },
   tenable_days: { key: [['day', 'date']], write: [] },
+  card_detective_days: { key: [['day', 'date']], write: [] },
   ...(byNewGame(() => ({ key: [['day', 'date']], write: [] }), (g) => g.days) as Record<`${NewGameKey}_days`, DayTable>),
 } as const satisfies Record<string, { key: ReadonlyArray<readonly [string, string]>; write: readonly string[] }>;
 

@@ -12,6 +12,7 @@ import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.fact
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
+import { CARD_DETECTIVE } from './harness.days.cards.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
@@ -41,6 +42,7 @@ import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harne
 //   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
 //   buscaminas     twenty claims, each with twelve footballers it is true of and four mines (harness.days.mines.ts)
 //   tenable        one list of ten, chosen from those worked out from match records (harness.days.top10.ts)
+//   card-detective ten cards of the stored pool, which cannot grow (harness.days.cards.ts)
 //
 // Before a day made from the facts is stored, an AI editor reads it (harness.days.judge.ts).
 //
@@ -54,6 +56,7 @@ const MAKERS = {
   conexiones: CONEXIONES,
   buscaminas: BUSCAMINAS,
   tenable: TOP_TEN,
+  'card-detective': CARD_DETECTIVE,
   ...NEW_MAKERS,
 } satisfies Record<string, DayMaker>;
 export const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
@@ -71,6 +74,9 @@ export const isDrawnGame = (game: string): game is DrawnGame => Object.hasOwn(DR
 
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+
+/** Pure: the day the players of a game are on. */
+export const todayOf = (game: DrawnGame, now: Date): string => makerOf(game)?.today?.(now) ?? releaseDay(now);
 
 /** Pure: the days from today to `ahead` days after it that have no row yet and that the game's calendar allows. */
 export function missingDays(today: string, ahead: number, stored: ReadonlySet<string>, lastAllowed: string): string[] {
@@ -147,11 +153,13 @@ async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: s
   await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
   // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;
+  await makerOf(game)?.before?.(tx);
   const wanted = Number(await policy(tx, `days.${game}.ahead`));
   const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
   // Codenames starts on its word boards' first day, and a new game on its own, so HQ can fill them before it.
   const starts = game === 'codenames' ? CODENAMES_WORDS_START : makerOf(game)?.starts ?? '';
-  const today = releaseDay(now) < starts ? starts : releaseDay(now);
+  const day = todayOf(game, now);
+  const today = day < starts ? starts : day;
   const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
   return withWishes(tx, game, def.table, today, missingDays(today, ahead, stored, def.calendar.LAST_DAY), stored, def.calendar.LAST_DAY);
 }
@@ -168,7 +176,7 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
     await makerOf(game)?.stored?.(tx, r);
   }
   const maker = makerOf(game);
-  const today = releaseDay(now);
+  const today = todayOf(game, now);
   await markPlain(tx, game, rows.filter((r) => r.plain && added.includes(r.day)).map((r) => r.day));
   await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
@@ -201,7 +209,7 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
   }) as { added: string[]; make: ({ days: string[]; leans: Leans } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
 
-  const today = releaseDay(now);
+  const today = todayOf(game, now);
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
@@ -210,8 +218,8 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const kept = new Map([...plan.make.kept].filter(([day, k]) => (k.row.lean ?? '') === leanOf(day)));
     const made = (await maker.rows(sql, round, today, undefined, plan.make.avoid, kept, plan.make.leans)).map((r) => (leanOf(r.day) ? { ...r, lean: leanOf(r.day) } : r));
     if (made.length < round.length) {
-      // Until the game's next day begins: 00:00 in Buenos Aires.
-      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
+      // Until the game's next day begins: 00:00 in Buenos Aires, or by the game's own clock.
+      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T${maker.today ? '00' : '03'}:00:00Z`));
       logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
     }
     if (made.length === 0) return [];

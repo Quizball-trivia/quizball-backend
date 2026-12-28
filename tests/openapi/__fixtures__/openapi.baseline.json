@@ -12330,6 +12330,12 @@
                     "club": {
                       "type": "string"
                     },
+                    "leagueName": {
+                      "type": "string"
+                    },
+                    "clubName": {
+                      "type": "string"
+                    },
                     "stats": {
                       "type": "object",
                       "properties": {
@@ -12542,6 +12548,12 @@
                       "type": "string"
                     },
                     "club": {
+                      "type": "string"
+                    },
+                    "leagueName": {
+                      "type": "string"
+                    },
+                    "clubName": {
                       "type": "string"
                     },
                     "stats": {
@@ -41368,6 +41380,12 @@
                               "club": {
                                 "type": "string"
                               },
+                              "leagueName": {
+                                "type": "string"
+                              },
+                              "clubName": {
+                                "type": "string"
+                              },
                               "stats": {
                                 "type": "object",
                                 "properties": {
@@ -41580,6 +41598,12 @@
                                 "type": "string"
                               },
                               "club": {
+                                "type": "string"
+                              },
+                              "leagueName": {
+                                "type": "string"
+                              },
+                              "clubName": {
                                 "type": "string"
                               },
                               "stats": {

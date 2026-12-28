@@ -25,11 +25,12 @@ describe.skipIf(!hasTestDb)('Freecroco Card Detective on real Postgres', { timeo
   let env: G1Env;
   let service: typeof import('../../../../src/modules/partners/games/card-detective/cd-partner.service.js');
   let publicIds: string[] = [];
+  let free: string[] = [];
 
   beforeAll(async () => {
     env = await setupG1Env(db, 'cd');
     service = await import('../../../../src/modules/partners/games/card-detective/cd-partner.service.js');
-    await env.seedCards(12);
+    free = await env.seedCards(12);
     // Today's public Card Detective set, and a second card of one of its players (same name, other edition).
     publicIds = await env.seedCards(3, 'Public');
     const [twin] = await env.sql<{ id: string }[]>`
@@ -106,6 +107,39 @@ describe.skipIf(!hasTestDb)('Freecroco Card Detective on real Postgres', { timeo
 
     // A second start returns the open play.
     expect((await start(player.access)).playId).toBe(play.playId);
+  });
+
+  it('deals no card of a public day to come, but those of a far one once HQ stores the days a month ahead', async () => {
+    const [far] = await env.sql<{ day: string }[]>`INSERT INTO daily_card_detective_sets (challenge_day, card_ids)
+      VALUES ((now() AT TIME ZONE 'UTC')::date + 20, ${env.sql.array(free.slice(0, 10))}::uuid[]) RETURNING challenge_day::text AS day`;
+    try {
+      const deal = async () => { const { access } = await env.launch(); return as(access).post('start', { clientNonce: `nonce${Math.random().toString(36).slice(2, 12)}` }); };
+      const before = await deal();
+      const dealt = before.status === 201 ? await dealtCardIds(before.body.playId) : [];
+      expect(dealt.filter((id) => free.slice(0, 10).includes(id))).toEqual([]);
+      await env.sql`INSERT INTO harness.policies VALUES ('days.card-detective.store', 'true')`;
+      const after = await deal();
+      expect(after.status).toBe(201);
+      expect((await dealtCardIds(after.body.playId)).some((id) => free.slice(0, 10).includes(id))).toBe(true);
+    } finally {
+      await env.sql`DELETE FROM harness.policies`;
+      await env.sql`DELETE FROM daily_card_detective_sets WHERE challenge_day = ${far.day}`;
+    }
+  });
+
+  it('deals as with the switch off when the settings of HQ cannot be read', async () => {
+    const [far] = await env.sql<{ day: string }[]>`INSERT INTO daily_card_detective_sets (challenge_day, card_ids)
+      VALUES ((now() AT TIME ZONE 'UTC')::date + 20, ${env.sql.array(free.slice(0, 2))}::uuid[]) RETURNING challenge_day::text AS day`;
+    await env.sql`ALTER TABLE harness.policies RENAME TO policies_gone`;
+    try {
+      const { access } = await env.launch();
+      const res = await as(access).post('start', { clientNonce: `nonce${Math.random().toString(36).slice(2, 12)}` });
+      expect(res.status).toBe(201);
+      expect((await dealtCardIds(res.body.playId)).filter((id) => free.slice(0, 2).includes(id))).toEqual([]);
+    } finally {
+      await env.sql`ALTER TABLE harness.policies_gone RENAME TO policies`;
+      await env.sql`DELETE FROM daily_card_detective_sets WHERE challenge_day = ${far!.day}`;
+    }
   });
 
   it('charges clues and wrong guesses on the server and scores what is left on solved cards', async () => {

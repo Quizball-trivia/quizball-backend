@@ -85,8 +85,19 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
   };
 }
 
+/** How a run of card days is mixed, and how soon a footballer is back. */
+const cards: Count = (rows) => {
+  const days = rows.map((r) => ({ day: r.day, cards: (r.content as { cards: Array<{ id: string; name: string; level: string }> }).cards }));
+  const least = (level: string) => (days.length ? Math.min(...days.map((d) => d.cards.filter((c) => c.level === level).length)) : 0);
+  const shown = days.flatMap((d) => d.cards.map((c) => ({ day: d.day, id: c.id, name: c.name })));
+  return {
+    'fewest easy cards in a day': least('easy'), 'fewest medium cards in a day': least('medium'), 'fewest hard cards in a day': least('hard'),
+    'cards twice in these days': shown.length - new Set(shown.map((s) => s.id)).size, 'footballers back within 7 days': backWithin(7, shown.map((s) => ({ day: s.day, key: s.name }))),
+  };
+};
+
 const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | NewGameKey>, (today: string) => Promise<Count>> = {
-  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race),
+  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
 };
 
 export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: Numbers }> {

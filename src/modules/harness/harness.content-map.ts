@@ -5,9 +5,11 @@ import { ttlCache } from '../hq/hq.cache.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { boardLines } from '../football-grid/football-grid.reading.js';
 import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
+import { cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { DAY_GAMES } from './harness.days.js';
 import { byNewGame } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
+import { CARD_DETECTIVE, cardPool, poolSays } from './harness.days.cards.js';
 import { isDrawnGame } from './harness.days.drawn.js';
 import { newDayReader } from './harness.days.new.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
@@ -52,13 +54,14 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar; code plays each day through before players get it and draws a bad one again', shares: ['Draft rooms'] },
   conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
   'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
+  'card-detective': { content: 'Ten football cards', madeIn: 'hq', how: 'HQ deals each day from the stored cards by how many players solved each one, and keeps a month ahead', shares: ['Partner games'] },
   codenames: { content: 'A board of 25 words in each language, and its four clues', madeIn: 'hq', how: 'HQ deals each day’s boards itself from the checked word lists and keeps a month ahead; the Day Judge reads every board before its day, and one with a fault code finds, or that a second AI of another maker finds bad too, is dealt again', shares: ['Codenames rooms'] },
   'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead; code checks every race before its day and deals a bad one again', shares: ['Horserace rooms'] },
   'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hq', how: 'HQ picks each day’s pairs itself from the checked Tic Tac Toe answers and keeps a month ahead; right answers found later are added every night', shares: ['Name Chain', 'the footballer data', 'Football Tic Tac Toe'] },
   'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder writes questions and answers, two separate AI readers check each one, and days of seven are built from the good ones; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
-  'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves. Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
+  'daily-challenges': { content: 'Questions by type', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves. Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about football', madeIn: 'hq', how: 'HQ takes the good, checked number questions of Kick Off by itself, beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   duels: { content: 'Rounds of the daily games', madeIn: 'hq', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good, beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
@@ -96,6 +99,8 @@ export interface ContentGame {
   calendar: { cells: DayCell[]; daysLeft: number; storedThrough: string | null; limitedBy: RunwayRow['limitedBy'] | null } | null;
   /** Where its content sits, for a game without a calendar. */
   pool: string | null;
+  /** A stock nothing can add to: on how many days players still get something new, and what follows. Null for every other game. */
+  lasts: { days: number; says: string } | null;
   /** It plays questions from the question bank: categories and questions are made for it in the Library. */
   questionBank: boolean;
   /** HQ can add its missing days when a person asks (the Day Builder's games and the ones HQ draws itself). */
@@ -184,6 +189,8 @@ async function build(span: number, now: Date): Promise<ContentMap> {
       SELECT event_date::text AS day FROM wl_show_packs WHERE slug = ${SHOW_PACK_SLUGS[0]} AND event_date BETWEEN ${today}::date AND ${last}::date`).map((r) => r.day),
   );
 
+  const cards = present.has(CARD_DETECTIVE.table) ? await cardPool(sql, cardDetectiveToday(now)) : null;
+
   const games: ContentGame[] = listedGames().map((g) => {
     const facts = CONTENT_FACTS[g.key];
     const daily = DAILY_GAMES.find((d) => d.key === g.key);
@@ -191,7 +198,7 @@ async function build(span: number, now: Date): Promise<ContentMap> {
     let calendar: ContentGame['calendar'] = null;
     if (daily && present.has(daily.table)) {
       calendar = {
-        cells: calendarCells(days, stored.get(g.key) ?? new Set(), today, row?.calendarEnds ?? null, making.has(g.key)),
+        cells: calendarCells(days, stored.get(g.key) ?? new Set(), daily.today?.(now) ?? today, row?.calendarEnds ?? null, making.has(g.key)),
         daysLeft: row?.daysLeft ?? 0,
         storedThrough: row?.storedThrough ?? null,
         limitedBy: row?.limitedBy ?? null,
@@ -215,6 +222,7 @@ async function build(span: number, now: Date): Promise<ContentMap> {
       shares: facts?.shares ?? [],
       calendar,
       pool: calendar ? null : (facts?.pool ?? 'No calendar'),
+      lasts: g.key === 'card-detective' && cards ? { days: cards.days, says: poolSays(cards) } : null,
       questionBank: QUESTION_BANK_GAMES.has(g.key),
       canBuildDays: Object.hasOwn(DAY_GAMES, g.key) || isDrawnGame(g.key),
     };
@@ -376,6 +384,24 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
           { title: en(label) || 'Race', lines: clean(arr(p.racers).map(str)) },
           { title: 'Numbers they race over', lines: clean(arr(data.metrics).map(obj).filter((m) => m.unwanted !== true).map((m) => en(m.label))) },
         ],
+      };
+    },
+  },
+  'card-detective': {
+    column: 'cards',
+    read: (p) => {
+      const cards = arr(p.cards).map(obj);
+      const inAll = cards.length ? cards.map((c) => arr(c.languages).map(str)).reduce((a, b) => a.filter((l) => b.includes(l))) : [];
+      return {
+        languages: [...inAll].sort(),
+        sections: cards.map((c) => ({
+          title: `${str(c.name)} (${str(c.edition)})`,
+          lines: clean([
+            [str(c.position), str(c.nation), str(c.club), str(c.league)].filter(Boolean).join(', '),
+            `Rating ${str(c.overall)}: ${Object.entries(obj(c.stats)).map(([k, v]) => `${k} ${str(v)}`).join(', ')}`,
+            `Dealt as: ${str(c.level)}`,
+          ]),
+        })),
       };
     },
   },

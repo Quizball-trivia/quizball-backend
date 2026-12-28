@@ -738,6 +738,8 @@ interface CardItem {
   nationCode: string;
   league: string;
   club: string;
+  leagueName?: string;
+  clubName?: string;
   stats: Record<'pac' | 'sho' | 'pas' | 'dri' | 'def' | 'phy', number>;
   faceUrl: string | null;
   [key: string]: unknown;
@@ -755,8 +757,8 @@ function cardClues(card: CardItem, open: CdClueKey[]): Record<string, unknown> {
     if (key === 'rating') clues.rating = card.overall;
     else if (key === 'position') clues.position = card.position;
     else if (key === 'nation') clues.nation = { name: card.nation, code: card.nationCode };
-    else if (key === 'league') clues.league = card.league;
-    else if (key === 'club') clues.club = card.club;
+    else if (key === 'league') Object.assign(clues, { league: card.league }, card.leagueName && { leagueName: card.leagueName });
+    else if (key === 'club') Object.assign(clues, { club: card.club }, card.clubName && { clubName: card.clubName });
     else clues[key] = card.stats[key];
   }
   return clues;
@@ -807,6 +809,8 @@ const cardDetectiveRules: AttemptRules<CardItem, CardState, { type: 'buy'; clue:
     nationCode: item.nationCode,
     league: item.league,
     club: item.club,
+    leagueName: item.leagueName,
+    clubName: item.clubName,
     stats: item.stats,
     faceUrl: item.faceUrl,
     solved: s.solved === true,

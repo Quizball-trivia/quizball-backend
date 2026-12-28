@@ -1,4 +1,5 @@
 import type postgres from 'postgres';
+import { CLAUDE_MODEL } from '../room/content-checks.js';
 import { judgeWithEvidence, type Answer, type Asked } from './harness.content-care.js';
 import { twoWay } from './harness.question-checker.js';
 
@@ -13,7 +14,7 @@ export interface GptGap { instead: number; again: number; objected: number; chec
 export async function gptGap(db: Db): Promise<GptGap> {
   const [n] = await db<Array<{ instead: number; seconds: Array<{ asked: Asked; answer: Answer }> }>>`
     WITH reads AS (
-      SELECT r.game, a->>'id' AS id, r.finished_at AS at, w.model LIKE 'claude-%' AS claude, a ? 'again' AS again, a - 'candidate' AS asked, i AS answer
+      SELECT r.game, a->>'id' AS id, r.finished_at AS at, w.model ~* ${CLAUDE_MODEL.source} AS claude, a ? 'again' AS again, a - 'candidate' AS asked, i AS answer
         FROM harness.content_rounds r JOIN harness.content_round_answers w ON w.round_id = r.id AND w.checker = 'codex' AND w.model IS NOT NULL
         CROSS JOIN LATERAL jsonb_array_elements(r.asked) a JOIN LATERAL jsonb_array_elements(w.items) i ON i->>'id' = a->>'id'
        WHERE r.status = 'done' AND r.finished_at > now() - interval '7 days' AND NOT a ? 'test'),

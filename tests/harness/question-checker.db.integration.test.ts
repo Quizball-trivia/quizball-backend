@@ -206,8 +206,11 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     // An ordinary check later writes over GPT's word on the question; what GPT said that day stays counted.
     await db.sql`UPDATE content_checks SET verdict = 'ok', model = 'claude-sonnet-5-5', checked_at = now() WHERE item_id = ${id} AND checker = 'codex'`;
     expect(await gptGap(db.sql)).toEqual(after);
+    // A run can name a Claude without its maker.
+    await db.sql`UPDATE harness.content_round_answers SET model = 'sonnet-5-5' WHERE checker = 'codex' AND model LIKE 'claude-%'`;
+    expect(await gptGap(db.sql)).toEqual(after);
     // What a second Claude read ten days ago is not of this week, whenever GPT read it again.
-    await db.sql`UPDATE harness.content_rounds SET finished_at = finished_at - interval '9 days' WHERE id IN (SELECT round_id FROM harness.content_round_answers WHERE checker = 'codex' AND model LIKE 'claude-%')`;
+    await db.sql`UPDATE harness.content_rounds SET finished_at = finished_at - interval '9 days' WHERE id IN (SELECT round_id FROM harness.content_round_answers WHERE checker = 'codex' AND model LIKE 'sonnet-%')`;
     expect(await gptGap(db.sql)).toEqual({ ...after, instead: 0, again: 0, objected: 0 });
     expect(await gptSample(db.sql, 'bank')).not.toContain(id);
     // One with a doubt belongs to the sample too; when a second Claude reads it once more, it does not come first in every round.
@@ -268,6 +271,21 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
     await questionChecker.runDue(MIDNIGHT);
     expect(await statusOf(ids[0]!)).toBe('published');
+  });
+
+  it('takes nothing off that a person marked Good, whenever they did, themselves or its Kick Off copy: a person decides', async () => {
+    const [{ id: copy }] = await db.sql<[{ id: string }]>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[1]!}, 'UTF8')), 'hex'), 16) AS id`;
+    const good = (game: string, shelf: string, item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
+      VALUES (${game}, ${shelf}, ${item}, 'good', '{}', '', 'Invented', '[]', '{}', '', 'Milo', 'milo-qc')`;
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      await good('daily-challenges', 'bank', ids[0]!);
+      await good('zone-match', 'kickoff', copy);
+      await answer((_c, q) => (ids.slice(0, 3).includes(q.id) ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await Promise.all(ids.slice(0, 3).map(statusOf))).toEqual(['published', 'published', 'archived']);
+      expect((await questionChecker.status()).doubts.map((d) => d.id).sort()).toEqual(ids.slice(0, 2).sort());
+    } finally { await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`; }
   });
 
   it('asks a doubted question again first, and after three single objections leaves it for a person', async () => {

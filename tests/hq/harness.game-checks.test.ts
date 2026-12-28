@@ -19,7 +19,7 @@ describe('what every game must have', () => {
   });
 
   it('says it when a new game was forgotten', () => {
-    expect(gamesWithoutChecks([{ key: 'moon-ball', state: () => 'on' }])).toEqual(['moon-ball']);
+    expect(gamesWithoutChecks([{ key: 'comet-ball', state: () => 'on' }])).toEqual(['comet-ball']);
   });
 
   it('counts a game as measured only when every typed answer of it was really read', () => {

@@ -1,6 +1,9 @@
 // One row for each game: the names it has in our lists, and who does each of the things a game needs to run without a
-// person. Nothing is imported here, so every module may read it. A new game starts with its row; tests/games/game-table.test.ts
+// person. Only plain data stands here, so every module may read it. A new daily game goes into new-games.ts and has its row by
+// itself; any other new game starts with its row. tests/games/game-table.test.ts
 // says in a sentence what is still missing, and which game can be played without having a row at all.
+
+import { newGames, type ListedGame } from './new-games.js';
 
 /** Whose AI each agent of HQ is that checks or writes facts, as the migrations set them up. A person may move a seat in HQ; no test sees that. */
 export const AGENT_AI: Readonly<Record<string, 'claude' | 'codex'>> = {
@@ -120,9 +123,9 @@ export const GAME_TABLE = {
   'tic-tac-toe': {
     name: 'Tic Tac Toe', ids: { hq: 'football-grid', cards: ['mini-football-grid'], reports: ['football-grid'], typed: ['tic-tac-toe'] },
     duties: {
-      writer: maker('answerer'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts', 'the football database'), sense: open('G01'),
+      writer: maker('hand-ttt'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts', 'the football database'), sense: open('G01'),
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: notNeeded('its boards are dealt again and again'), alarm: place("src/modules/harness/harness.output.ts#of('football-grid', ttt"), page: listed, reports: listed,
-      typed: listed, undo: place('src/modules/football-grid/football-grid-hq.repo.ts#offBoards'), stuck: place('src/modules/football-grid/football-grid-maintenance.service.ts#export'),
+      typed: listed, undo: place('src/modules/football-grid/football-grid-hq.repo.ts#offBoards'), stuck: place('src/realtime/services/stale-match-sweeper.service.ts#footballGridService.cancelAdministratively'),
     },
   },
   auction: {
@@ -136,7 +139,7 @@ export const GAME_TABLE = {
   codenames: {
     name: 'Codenames', ids: { hq: 'codenames', room: 'codenames', cards: ['football-codenames'], reports: ['codenames'], tables: ['codenames_days', 'codenames_word_days', 'codenames_runs'] },
     duties: {
-      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: place('src/modules/codenames/codenames.word-days.ts#ROOM_LOCALES'), refill: maker('draw'), alarm: STOCK, page: listed,
+      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: open('G64'), refill: maker('draw'), alarm: STOCK, page: listed,
       reports: listed, typed: NOTHING_TYPED, undo: READERS, stuck: ROOM,
     },
   },
@@ -177,7 +180,7 @@ export const GAME_TABLE = {
   draft: {
     name: 'Football Draft', ids: { hq: 'draft', room: 'draft', cards: ['football-draft'], reports: ['draft'], tables: ['draft_days', 'draft_runs_*', 'draft_free_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/draft/draft.universe.test.ts', 'the player pack from match data'), sense: notNeeded('a day is a league, a formation and a draw: there is nothing to read, and code plays it through first'), languages: notNeeded('a day is a league, a formation and a draw, with no sentence'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts', 'the player pack from match data'), sense: notNeeded('a day is a league, a formation and a draw: there is nothing to read, and code plays it through first'), languages: notNeeded('a day is a league, a formation and a draw, with no sentence'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: READERS, stuck: ROOM,
     },
   },
@@ -227,7 +230,7 @@ export const GAME_TABLE = {
     name: 'Horserace', ids: { hq: 'football-race', room: 'football_race', cards: ['football-horserace'], reports: ['football-race'], tables: ['football_race_days', 'football_race_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.race.test.ts', 'results of tournaments'), sense: notNeeded('a day is four teams over numbers: there is nothing to read, and code runs the race first'),
-      languages: place('src/modules/room/games/football-race/football-race.russian.ts#DictionaryLocale'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
+      languages: open('G65'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   'odd-one-out': {
@@ -296,7 +299,7 @@ export const GAME_TABLE = {
   'guess-the-goal': {
     name: 'Guess the Goal', ids: { hq: 'guess-the-goal', cards: ['mini-guess-the-goal'], reports: ['guess-the-goal'] },
     duties: {
-      writer: maker('goals'), facts: agents(['goal-checker', 'fact-checker'], 'goal-analyst'), sense: person('looks at every goal beside its clip'), languages: place('src/modules/harness/harness.goal-texts.ts#ROOM_LOCALES'),
+      writer: maker('goals'), facts: agents(['goal-checker', 'fact-checker'], 'goal-analyst'), sense: agents(['goal-reader', 'goal-looker']), languages: place('src/modules/harness/harness.goal-texts.ts#ROOM_LOCALES'),
       refill: maker('goals'), alarm: place("src/modules/harness/harness.output.ts#of('guess-the-goal', goals"), page: listed, reports: listed, typed: notNeeded('the goal is picked from four'),
       undo: place("src/modules/harness/harness.goal-boards.ts#SET status = 'draft'"), stuck: ALONE,
     },
@@ -326,5 +329,13 @@ export const GAME_TABLE = {
 } as const satisfies Readonly<Record<string, GameRow>>;
 export type GameKey = keyof typeof GAME_TABLE;
 
-/** The rows as plain data, in their order. */
-export const gameRows = (): Array<GameRow & { key: string }> => Object.entries(GAME_TABLE as Readonly<Record<string, GameRow>>).map(([key, row]) => ({ key, ...row }));
+const newRow = (g: ListedGame): GameRow & { key: string } => ({
+  key: g.key, name: g.name, ids: { hq: g.key, cards: [g.key], reports: [g.key], tables: [g.days, g.runs] },
+  duties: {
+    writer: maker('draw'), facts: code(g.facts.test, g.facts.source), sense: listed, languages: place('src/modules/harness/harness.days.new.ts#lackingLanguages(content)'), refill: maker('draw'), alarm: STOCK, page: listed,
+    reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ALONE,
+  },
+});
+
+/** The rows as plain data, in their order: the table, then the games of new-games.ts. */
+export const gameRows = (): Array<GameRow & { key: string }> => [...Object.entries(GAME_TABLE as Readonly<Record<string, GameRow>>).map(([key, row]) => ({ key, ...row })), ...newGames.map(newRow)];

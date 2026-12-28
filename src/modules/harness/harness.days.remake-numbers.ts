@@ -1,3 +1,4 @@
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { sql } from '../../db/index.js';
 import { clubPairKey } from '../wordgame-daily/wordgame-daily.seed.js';
 import { answerSet, daysApart, footballers, newestRelease } from './harness.days.facts.js';
@@ -11,6 +12,7 @@ import type { Plan, RemadeGame } from './harness.days.remake.js';
 
 type Row = { day: string; content: object };
 type Numbers = Record<string, number>;
+const isNewGame = (game: RemadeGame): game is NewGameKey => (newGameKeys as readonly string[]).includes(game);
 const share = (n: number, of: number): number => (of ? Math.round((1000 * n) / of) / 10 : 0);
 const mean = (xs: readonly number[]): number => (xs.length ? Math.round((10 * xs.reduce((a, b) => a + b, 0)) / xs.length) / 10 : 0);
 type Count = (rows: readonly Row[]) => Numbers;
@@ -83,7 +85,7 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
   };
 }
 
-const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft'>, (today: string) => Promise<Count>> = {
+const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | NewGameKey>, (today: string) => Promise<Count>> = {
   'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race),
 };
 
@@ -94,7 +96,7 @@ export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: N
     const lists = await listsAround(sql, days[0]!, days.at(-1)!);
     return { before: orderNumbers(lists, days), after: orderNumbers(movedLists(lists, new Map(plan.days.map((d) => [d.day, d.from!]))), days) };
   }
-  if (plan.game === 'codenames' || plan.game === 'draft') return { before: {}, after: {} };
+  if (plan.game === 'codenames' || plan.game === 'draft' || isNewGame(plan.game)) return { before: {}, after: {} };
   const count = await COUNTS[plan.game](plan.madeAt.slice(0, 10));
   return { before: count(plan.days.map((d) => ({ day: d.day, content: d.before.content }))), after: count(plan.days.map((d) => ({ day: d.day, content: d.after.content }))) };
 }

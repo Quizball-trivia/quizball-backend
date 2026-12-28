@@ -16,6 +16,8 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
+import { NEW_MAKERS } from './harness.days.new.js';
+import { byNewGame } from '../games/new-games.js';
 import { listOf, noteLists, playersList } from './harness.lists.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
@@ -52,6 +54,7 @@ const MAKERS = {
   conexiones: CONEXIONES,
   buscaminas: BUSCAMINAS,
   tenable: TOP_TEN,
+  ...NEW_MAKERS,
 } satisfies Record<string, DayMaker>;
 export const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
@@ -117,7 +120,7 @@ const SCHEDULE = 'schedule';
 
 const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
   'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
-  codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'],
+  codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], ...byNewGame((g) => [g.runs]),
 };
 /** The days from `from` on that somebody has played. */
 export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
@@ -144,8 +147,9 @@ async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: s
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;
   const wanted = Number(await policy(tx, `days.${game}.ahead`));
   const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
-  // Codenames starts on its word boards' first day, so HQ can fill them before it.
-  const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
+  // Codenames starts on its word boards' first day, and a new game on its own, so HQ can fill them before it.
+  const starts = game === 'codenames' ? CODENAMES_WORDS_START : makerOf(game)?.starts ?? '';
+  const today = releaseDay(now) < starts ? starts : releaseDay(now);
   const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
   return withWishes(tx, game, def.table, today, missingDays(today, ahead, stored, def.calendar.LAST_DAY), stored, def.calendar.LAST_DAY);
 }

@@ -49,6 +49,7 @@ import { startFootballRaceReadinessCheck } from './modules/football-race/index.j
 import { startCodenamesReadinessCheck } from './modules/codenames/index.js';
 import { startDatoFalsoReadinessCheck } from './modules/dato-falso/index.js';
 import { startConexionesReadinessCheck } from './modules/conexiones/index.js';
+import { startNewGamesReadinessCheck } from './modules/new-games/new-games.service.js';
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
 import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
@@ -201,6 +202,7 @@ startFootballRaceReadinessCheck();
 startCodenamesReadinessCheck();
 startDatoFalsoReadinessCheck();
 startConexionesReadinessCheck();
+startNewGamesReadinessCheck();
 // A room match must never wait on a cold release load under its lock: load the enabled release at boot.
 if (isRoomGameEnabled('football_race')) {
   void warmRaceTournaments().then(

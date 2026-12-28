@@ -1,3 +1,4 @@
+import type { NewGameKey } from '../../modules/games/new-games.js';
 import type { Request, RequestHandler } from 'express';
 import { config } from '../../core/config.js';
 import { AppError, ErrorCode, RateLimitError } from '../../core/errors.js';
@@ -14,7 +15,7 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 return count`;
 
 export function guestHttpBudget(
-  name: 'football-draft-address' | 'football-draft' | 'mint' | 'standings' | 'play-popularity' | 'zone-categories' | 'stat-sniper-board' | 'ip' | 'principal' | 'buscaminas-address' | 'buscaminas' | 'pistas-address' | 'pistas' | 'ultimo-address' | 'ultimo' | 'minuto-address' | 'minuto' | 'shared-player-address' | 'shared-player' | 'name-chain-address' | 'name-chain' | 'grid-daily-address' | 'grid-daily' | 'football-race-address' | 'football-race' | 'ggt-address' | 'ggt-start-address' | 'ggt' | 'tenable-address' | 'tenable' | 'codenames-address' | 'codenames' | 'codenames-words-address' | 'dato-falso-address' | 'dato-falso' | 'conexiones-address' | 'conexiones' | 'darts501-address' | 'darts501' | 'sky-shot-address' | 'sky-shot' | 'practice-questions-address' | 'reports-address' | 'reports',
+  name: 'football-draft-address' | 'football-draft' | 'mint' | 'standings' | 'play-popularity' | 'zone-categories' | 'stat-sniper-board' | 'ip' | 'principal' | 'buscaminas-address' | 'buscaminas' | 'pistas-address' | 'pistas' | 'ultimo-address' | 'ultimo' | 'minuto-address' | 'minuto' | 'shared-player-address' | 'shared-player' | 'name-chain-address' | 'name-chain' | 'grid-daily-address' | 'grid-daily' | 'football-race-address' | 'football-race' | 'ggt-address' | 'ggt-start-address' | 'ggt' | 'tenable-address' | 'tenable' | 'codenames-address' | 'codenames' | 'codenames-words-address' | 'dato-falso-address' | 'dato-falso' | 'conexiones-address' | 'conexiones' | 'darts501-address' | 'darts501' | 'sky-shot-address' | 'sky-shot' | 'practice-questions-address' | 'reports-address' | 'reports' | NewGameKey | `${NewGameKey}-address`,
   limit: number,
   subject: (req: Request) => string,
   /**

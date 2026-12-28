@@ -1,3 +1,4 @@
+import { newGames } from '../games/new-games.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import { addDays, tbilisiDay } from '../partner-stats/partner-days.js';
@@ -46,6 +47,7 @@ const DUAL_IDENTITY_RUN_TABLES = [
   'pistas_runs', 'conexiones_runs', 'dato_falso_runs', 'codenames_runs',
   'tenable_runs', 'football_race_runs', 'darts501_runs', 'draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs',
   'shared_player_runs', 'sky_shot_runs',
+  ...newGames.map((g) => g.runs),
 ] as const;
 
 /** The timeline event type for a daily run table: 'minuto_runs' → 'minuto'. */

@@ -1,4 +1,5 @@
 import { fromRankScore } from '../darts501/darts501.rules.js';
+import { byNewGame } from '../games/new-games.js';
 import { fromScore as draftFromScore } from '../draft/draft.run.js';
 
 /**
@@ -124,6 +125,7 @@ export const HISTORY_GAMES: Readonly<Record<string, HistoryGame>> = {
   'daily-passChain': game({ decode: plain(), daily: 'passChain' }),
   'lab-missing-xi': game({ decode: plain(), daily: 'missingXi' }),
   'sky-shot': game({ runs: [run('sky_shot_runs', 'speed')], decode: (score) => ({ value: score, max: null, stat: null, success: null }) }),
+  ...byNewGame((g) => game({ runs: [run(g.runs, 'secs')], decode: plain(g.best), stat: { key: 'secs', better: 'low' } })),
 };
 
 /**

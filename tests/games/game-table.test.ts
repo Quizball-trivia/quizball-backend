@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { AGENT_AI, gameRows, type Duty, type DutyKey, type GameRow } from '../../src/modules/games/game-table.js';
 
+const { newGameKeys } = await import('../../src/modules/games/new-games.js');
 const { ROOM_GAMES } = await import('../../src/modules/room/room.types.js');
 const { DUEL_GAMES } = await import('../../src/modules/duel/duel.types.js');
 const { PLAY_GAME_SLUGS } = await import('../../src/modules/play/play.games.js');
@@ -11,7 +12,7 @@ const { DAILY_CHALLENGE_DEFINITIONS } = await import('../../src/modules/daily-ch
 const { GAMES } = await import('../../src/modules/harness/harness.games.js');
 const { GAME_CHECKS } = await import('../../src/modules/harness/harness.game-checks.js');
 const { GAME_SHELVES, TYPE_NAMES } = await import('../../src/modules/harness/harness.game-shelves.js');
-const { MAKERS } = await import('../../src/modules/harness/harness.flow.js');
+const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.js');
 const { makerInfo } = await import('../../src/modules/harness/harness.makers.list.js');
 const { REMADE_GAMES } = await import('../../src/modules/harness/harness.days.remake.js');
 const { DRAWN_GAMES } = await import('../../src/modules/harness/harness.days.drawn.js');
@@ -23,13 +24,19 @@ type Row = GameRow & { key: string };
 
 /** What is still open. Only the ids stand here, because this repository is public. Once a duty is done its id goes to CLOSED and is never used again; never add one without asking. */
 const CLOSED = ['G02', 'G05', 'G06', 'G07', 'G25', 'G26', 'G31', 'G33', 'G63'];
-const OPEN = Array.from({ length: 63 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
+const OPEN = Array.from({ length: 65 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
 const NOT_A_GAME = new Set([
   'card_pipeline_runs', 'content_check_runs', 'content_gap_days', 'football_grid_answer_runs', 'import_runs', 'llm_generation_runs', 'partner_quota_days', 'ranked_coin_days', 'reward_days', 'reward_freeze_days',
   'season_award_runs', 'season_close_runs', 'streak_cover_days', 'streak_days', 'wl_question_runs',
 ]);
+
+/** Nobody works on these. A game that joins them loses all its duties, so it has to be written here as well. */
+const OFF_ROWS = [
+  'last-answer', 'squad-spin', 'free-kicks', 'road-to-goal', 'trivia-mines', 'true-false', 'higher-lower', 'imposter', 'football-logic', 'put-in-order', 'clues', 'fifa-cards', 'football-chess', 'old-kickoff',
+  'friendly-kickoff', 'weekend-league', 'partner-games', 'duels', 'daily-challenges',
+];
 
 const DUTIES: Record<DutyKey, { lacks: string; how: string }> = {
   writer: { lacks: 'nobody who makes its content', how: 'Name the maker' },
@@ -61,6 +68,17 @@ const WORKS_FOR: Readonly<Record<string, { list: string; has: (row: Row) => bool
   // Its script is not in this repository. Kick Off has no days: the script counts its questions.
   'stock-alarm': { list: 'DAILY_GAMES', has: ({ ids }) => ids.hq === 'zone-match' || DAILY_GAMES.some((g) => g.key === ids.hq && ids.tables?.includes(g.table)) },
 };
+/** Who works for a game on HQ's map. Money Drop asks from the question bank, the other kinds of the daily set have their own maker. */
+const routesOf = ({ ids }: Row) => ROUTES[ids.kind === 'mcq_single' ? 'party-quiz' : ids.hq ?? (ids.kind ? 'daily-challenges' : '')]?.routes ?? [];
+function idle(row: Row, key: DutyKey, id: string): string | null {
+  if (WORKS_FOR[id]) return WORKS_FOR[id].has(row) ? null : `it is not in ${WORKS_FOR[id].list}, the list “${id}” works from`;
+  const onMap = MAKERS.find((m) => m.key === id);
+  if (onMap) return !routesOf(row).some((r) => r.maker === id) ? `“${id}” does not work for it on HQ’s map (ROUTES)` : key === 'writer' && onMap.onlyAnswers ? `“${id}” only adds answers to what is there` : null;
+  return makerInfo(id)?.games.includes(row.name) ? null : `“${id}” does not name it among its games`;
+}
+/** The agents of the makers that work for it. What was taken from another game was checked there. */
+const worksFor = (row: Row, agent: string): boolean => routesOf(row).some((r) => r.maker === 'share' || MAKERS.some((m) => m.key === r.maker && m.steps.some((s) => s.agent === agent || s.with?.includes(agent))));
+
 /** Here an open duty is closed as soon as the list names the game. A report needs more than the button, so it is not among them. */
 const CLOSES: readonly DutyKey[] = ['sense', 'page', 'typed', 'undo'];
 
@@ -72,19 +90,21 @@ function wrong(row: Row, key: DutyKey, duty: Duty): string | null {
   switch (duty.by) {
     case 'maker': {
       if (!MAKERS.some((m) => m.key === duty.id) && !makerInfo(duty.id)) return `HQ knows no maker “${duty.id}”`;
-      const works = WORKS_FOR[duty.id];
-      return !works || works.has(row) ? null : `it is not in ${works.list}, the list “${duty.id}” works from`;
+      return idle(row, key, duty.id);
     }
     case 'agents': {
       const unknown = [...duty.agents, ...(duty.writer ? [duty.writer] : [])].find((a) => !agentsThere.has(a));
       if (unknown) return `HQ knows no agent “${unknown}”`;
+      if (duty.agents.length === 0) return 'it names nobody';
+      const stranger = duty.agents.find((a) => !worksFor(row, a));
+      if (stranger) return `“${stranger}” does no work for it on HQ’s map`;
       if (key !== 'facts') return null;
       const ais = new Set([...duty.agents, ...(duty.writer ? [duty.writer] : [])].map(aiOf));
       if (ais.has(undefined)) return 'AGENT_AI does not say whose AI one of its agents is';
       const others = duty.agents.filter((a) => !duty.writer || aiOf(a) !== aiOf(duty.writer));
       return ais.size > 1 && others.length ? null : 'its writer and its checkers are all the same AI';
     }
-    case 'code': return existsSync(duty.test) && duty.source ? null : `there is no test ${duty.test}`;
+    case 'code': return /^tests\/.+\.test\.ts$/.test(duty.test) && existsSync(duty.test) && duty.source ? null : `there is no test ${duty.test}`;
     case 'place': {
       const [file, text] = [duty.at.slice(0, duty.at.indexOf('#')), duty.at.slice(duty.at.indexOf('#') + 1)];
       return existsSync(file!) && text && readFileSync(file!, 'utf8').includes(text) ? null : `“${text}” is not in ${file}`;
@@ -118,13 +138,20 @@ function stale(rows: readonly Row[], open: readonly string[]): string[] {
   ];
 }
 
-/** Every name under which something can be played, and the list it is in. */
+/** How the routes of a game look: something is started there. */
+const STARTS = /createDailyGameRouter\(|\.post\(\s*'\/(?:start|spin|rounds?|sessions?)\b/;
+/** Every name under which something can be played, and the list it is in. A game started in another way than all others is not seen here. */
 function playable(): Array<{ id: string; list: string; field: keyof GameRow['ids'] }> {
   const of = (ids: Iterable<string>, list: string, field: keyof GameRow['ids']) => [...ids].map((id) => ({ id, list, field }));
   const tables = readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).flatMap((f) =>
     [...readFileSync(`supabase/migrations/${f}`, 'utf8').matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?(?:(\w+)\.)?([a-z0-9_]+_(?:days|runs)(?:_%1\$s)?)\b/gi)]
-      .filter((m) => !m[1] || m[1] === 'public').map((m) => m[2]!.replace('%1$s', '*')));
+      .filter((m) => !m[1] || m[1] === 'public').map((m) => m[2]!.replace('%1$s', '*'))
+      .concat([...readFileSync(`supabase/migrations/${f}`, 'utf8').matchAll(/^SELECT harness\.add_daily_game\('([a-z0-9-]+)'/gm)].flatMap((m) => ['days', 'runs'].map((t) => `${m[1]!.replaceAll('-', '_')}_${t}`))));
+  const mounts = readFileSync('src/http/routes/index.ts', 'utf8');
+  const files = new Map([...mounts.matchAll(/import \{ (\w+) \} from '\.\/([\w.-]+)\.js'/g)].map((m) => [m[1]!, `src/http/routes/${m[2]}.ts`]));
+  const played = [...mounts.matchAll(/router\.use\('\/api\/v1\/([a-z0-9-]+)', (\w+)\)/g)].filter(([, , routes]) => files.has(routes!) && STARTS.test(readFileSync(files.get(routes!)!, 'utf8'))).map((m) => m[1]!);
   return [
+    ...of([...played.filter((p) => p !== 'guest'), ...newGameKeys], 'the routes', 'hq'),
     ...of(ROOM_GAMES, 'ROOM_GAMES', 'room'), ...of(DUEL_GAMES, 'DUEL_GAMES', 'duel'), ...of(Object.keys(DAILY_CHALLENGE_DEFINITIONS), 'the daily challenges', 'daily'), ...of(PLAY_GAME_SLUGS, 'PLAY_GAME_SLUGS', 'cards'),
     ...of(REPORT_GAMES, 'REPORT_GAMES', 'reports'), ...of(GAMES.map((g) => g.key), 'GAMES', 'hq'), ...of(new Set(tables.filter((t) => !NOT_A_GAME.has(t))), 'the migrations', 'tables'),
   ];
@@ -150,6 +177,10 @@ describe('the table of games', () => {
 
   it('says for every game on the Play page who does what', () => {
     expect(gameRows().flatMap((r) => troubles(r))).toEqual([]);
+  });
+
+  it('leaves nobody without duties but the games written down here', () => {
+    expect(gameRows().filter((r) => r.off).map((r) => r.key).sort()).toEqual([...OFF_ROWS].sort());
   });
 
   it('keeps no open id that is done', () => {
@@ -179,18 +210,23 @@ describe('what it says about a game that was forgotten', () => {
   it('that a filled duty points at nothing', () => {
     const says = (duties: Partial<Record<DutyKey, Duty>>) => troubles(moonBall(duties)).join();
     expect(says({ writer: { by: 'maker', id: 'moon-maker' } })).toContain('HQ knows no maker “moon-maker”');
-    const elsewhere = { ...moonBall(), ids: { ...moonBall().ids, hq: 'moon-ball' } };
+    const elsewhere = { ...moonBall(), ids: { ...moonBall().ids, hq: 'comet-ball' } };
     expect(troubles(elsewhere).join()).toContain('Moon Ball has no alarm. Its row says otherwise, but it is not in DAILY_GAMES');
     expect(troubles(elsewhere).join()).toContain('it is not in DRAWN_GAMES');
     expect(says({ sense: { by: 'agents', agents: ['moon-reader'] } })).toContain('HQ knows no agent “moon-reader”');
+    expect(says({ sense: { by: 'agents', agents: [] } })).toContain('it names nobody');
+    expect(says({ sense: { by: 'agents', agents: ['goal-looker'] } })).toContain('“goal-looker” does no work for it on HQ’s map');
+    expect(says({ writer: { by: 'maker', id: 'goals' } })).toContain('“goals” does not work for it on HQ’s map');
+    expect(says({ writer: { by: 'maker', id: 'sky-shot-builder' } })).toContain('does not name it among its games');
+    expect(says({ facts: { by: 'code', test: 'src/modules/games/game-table.ts', source: 'moon records' } })).toContain('there is no test');
     expect(says({ facts: { by: 'code', test: 'tests/moon.test.ts', source: 'moon records' } })).toContain('there is no test tests/moon.test.ts');
     expect(says({ languages: { by: 'place', at: 'src/main.ts#moon languages' } })).toContain('“moon languages” is not in src/main.ts');
     expect(says({ stuck: { by: 'nobody', because: 'it is short' } })).toContain('people wait for each other');
   });
 
   it('that writer and checkers are the same AI', () => {
-    expect(troubles(moonBall({ facts: { by: 'agents', agents: ['answer-checker-claude'], writer: 'question-maker' } })).join()).toContain('all the same AI');
-    expect(troubles(moonBall({ facts: { by: 'agents', agents: ['fact-checker'], writer: 'question-maker' } }))).toEqual([]);
+    expect(troubles(moonBall({ facts: { by: 'agents', agents: ['day-judge'], writer: 'question-maker' } })).join()).toContain('all the same AI');
+    expect(troubles(moonBall({ facts: { by: 'agents', agents: ['day-judge'], writer: 'quality-judge' } }))).toEqual([]);
   });
 
   it('that an open id is done', () => {

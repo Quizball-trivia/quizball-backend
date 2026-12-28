@@ -1,4 +1,5 @@
 import { config } from '../../core/config.js';
+import { byNewGame, newGameKeys } from '../games/new-games.js';
 
 /**
  * The games a Play page card can stand for, by the web's card slug (web `features/play/playCatalog.ts` daily + coin
@@ -17,6 +18,7 @@ export const PLAY_GAME_SLUGS: ReadonlySet<string> = new Set([
   'daily-statSniper', 'daily-trueFalse',
   // Coin row
   'mini-final-third', 'mini-squad-spin',
+  ...newGameKeys,
 ]);
 
 /** Hidden games: a pin is refused and not handed back while the game's switch is off; one already stored stays. */
@@ -48,6 +50,7 @@ export const DAILY_RUN_TABLES: Readonly<Record<string, string>> = {
   draft_runs_budget: 'football-draft',
   draft_runs_classic: 'football-draft',
   draft_runs_knowledge: 'football-draft',
+  ...byNewGame((g) => g.key, (g) => g.runs),
 };
 
 /** Guess the Goal's card: not a run table but a number of goals a day, on its own day (Georgia's, `GGT_DAY_TIMEZONE`). */

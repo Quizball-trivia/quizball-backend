@@ -10,7 +10,7 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember
 const url = process.env.QUALITY_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { asOne, nextPlaces, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
+const { asOne, nextPlaces, placeKey, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
 const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 const { GAME_SHELVES, LINES, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { englishHash } = await import('../../src/modules/room/content-checks.js');
@@ -25,6 +25,10 @@ describe('what is read', () => {
     const lists = Object.entries(GAME_SHELVES).filter(([game]) => !SAME_AS[game] && game !== 'ultimo').flatMap(([game, shelves]) => shelves.map((s) => `${game}:${s}`));
     expect(lists.filter((l) => !said.has(l))).toEqual([]);
     expect([...said].filter((s) => !lists.includes(s))).toEqual([]);
+  });
+
+  it('reads whole Tic Tac Toe boards, the ones of coming days and the ones in the game', () => {
+    expect(READ_PLACES.filter((p) => ['grid-daily', 'football-grid'].includes(p.game)).map((p) => placeKey(p))).toEqual(['grid-daily:days:', 'football-grid:boards:']);
   });
 
   it('starts with what was never read, then the longest ago, and rests between', () => {

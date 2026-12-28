@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, makerStands, outputOf, seatWords, shortSince, showStands, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
 const { namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
@@ -28,7 +28,7 @@ describe('when nothing comes out although it is wanted', () => {
     const down = new Map([...seatsDown([checker], [empty], now)].map(([a]) => [a, seatWords([view])]));
     const out = outputOf(line(), down, now);
     expect(out).toMatchObject({ state: 'stopped', why: 'AI account Moon is empty until 13 Mar 02:02' });
-    const alarms = alarmsOf({ paused: false, outputs: [out], seats: [view], queues: [], lists: NO_LISTS }, [], now);
+    const alarms = alarmsOf({ paused: false, outputs: [out], seats: [view], queues: [], lists: NO_LISTS, languages: [], show: null }, [], now);
     expect(alarms.map((a) => [a.key.replace(/^(seat:)[0-9a-f]{8}$/, '$1#'), a.level])).toEqual([['output:moon-quiz', 'red'], ['seat:#', 'red']]);
     expect(alarms[1]!.text).toBe('AI account Moon is empty since 6 Mar 13:00. Back 13 Mar 02:02. 4 jobs wait.');
     // What leaves HQ names no account.
@@ -55,6 +55,21 @@ describe('when nothing comes out although it is wanted', () => {
   });
 });
 
+describe('one kind of a line, and the Monday show', () => {
+  const board = (o: Partial<Parameters<typeof alarmsOf>[0]>) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, languages: [], show: null, ...o }, [], now).map((a) => a.key);
+  it('a quiet kind is told while its line goes on, and once when all of it stands still', () => {
+    const kind = outputOf(line({ key: 'type:moons', partOf: 'moon-quiz' }), none, now);
+    expect(board({ outputs: [outputOf(line({ lastAt: ago(1) }), none, now), kind] })).toEqual(['output:type:moons']);
+    expect(board({ outputs: [outputOf(line(), none, now), kind] })).toEqual(['output:moon-quiz']);
+  });
+  it('says six hours before the show that no pack is loaded', () => {
+    const show = (hours: number, loaded = false) => ({ day: '2099-03-10', at: new Date(now.getTime() + hours * 3_600_000).toISOString(), loaded });
+    expect([show(7), show(6), show(-1), show(1, true), null].map((s) => showStands(s, now))).toEqual([false, true, true, false, false]);
+    expect(board({ show: show(2) })).toEqual(['show:2099-03-10']);
+    expect(board({ show: show(2, true) })).toEqual([]);
+  });
+});
+
 describe('when it is quiet for a good reason', () => {
   it('stays silent: full, switched off, wanted only since a moment ago, or one came lately', () => {
     expect(outputOf(line({ wantedSince: null }), none, now).state).toBe('full');
@@ -65,12 +80,12 @@ describe('when it is quiet for a good reason', () => {
   it('knows the difference between a stop and a queue in front of a person', () => {
     const out = outputOf(line({ unit: ['goal', 'goals'], forPerson: { n: 5, since: ago(80) } }), none, now);
     expect(out).toMatchObject({ state: 'person', why: '5 goals wait for a person' });
-    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
+    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS, languages: [], show: null }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
     expect(outputOf(line({ forPerson: { n: 5, since: ago(80) }, lastAt: ago(3) }), none, now).state).toBe('ok');
   });
   it('says that a login does not work also when it never did', () => {
     const view = seatView(seat({ state: 'auth', worked_at: null, refused_at: null }), 0, now);
-    expect(alarmsOf({ paused: false, outputs: [], seats: [view], queues: [], lists: NO_LISTS }, [], now).map((a) => a.text)).toEqual(['AI account Moon is refused: somebody must log in again.']);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [view], queues: [], lists: NO_LISTS, languages: [], show: null }, [], now).map((a) => a.text)).toEqual(['AI account Moon is refused: somebody must log in again.']);
   });
   it('a paused HQ hides what it stopped itself, and nothing else', () => {
     const own = outputOf(line(), none, now);
@@ -81,10 +96,10 @@ describe('when it is quiet for a good reason', () => {
     const lists = { games: [], unfinished: { id: 'moon-3', at: ago(50).toISOString() }, lacks: null };
     const maker = { id: 'moon-lists', name: 'Moon lists', host: 'facts', isOn: true, live: false, state: 'failed', every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(90).toISOString(), switchedAt: null, runs: [], says: 'could not log in as Zorb' } as never;
     const queues = [{ agent: 'fact-checker', name: 'Fact Checker', waiting: 3, since: ago(40).toISOString(), why: '', plain: '' }];
-    const said = alarmsOf({ paused: true, outputs: [own, outside, empty, forPerson], seats: [login], queues, lists }, [maker], now);
+    const said = alarmsOf({ paused: true, outputs: [own, outside, empty, forPerson], seats: [login], queues, lists, languages: [], show: null }, [maker], now);
     expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#')).sort()).toEqual(['list:unfinished', 'maker:moon-lists', 'output:sky', 'paused', 'person:goals', 'seat:#', 'today:dawn']);
     expect(said.find((a) => a.key === 'maker:moon-lists')).toMatchObject({ text: expect.stringContaining('Zorb'), plain: 'Moon lists: no good run since 6 Mar 22:00. HQ shows why' });
-    expect(alarmsOf({ paused: false, outputs: [own], seats: [], queues, lists: NO_LISTS }, [], now).map((a) => a.key)).toEqual(['output:moon-quiz', 'queue:fact-checker']);
+    expect(alarmsOf({ paused: false, outputs: [own], seats: [], queues, lists: NO_LISTS, languages: [], show: null }, [], now).map((a) => a.key)).toEqual(['output:moon-quiz', 'queue:fact-checker']);
   });
 });
 
@@ -92,14 +107,14 @@ describe('a game nobody set an aim for', () => {
   it('shows when the last one came and is never an alarm', () => {
     const out = outputOf(line({ noAim: true, wantedSince: null, lastAt: ago(900) }), none, now);
     expect(out).toMatchObject({ state: 'seen', lastAt: ago(900).toISOString() });
-    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)).toEqual([]);
+    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS, languages: [], show: null }, [], now)).toEqual([]);
   });
 });
 
 describe('a day that is not there', () => {
   const game = { lastAllowed: '9999-12-31' };
   const at = (gaps: ReturnType<typeof gapsOf>, e: Partial<Evidence> = {}) => outputOf(line({ lastAt: ago(1), wantedSince: null, ...e }), none, now, gaps);
-  const say = (out: ReturnType<typeof at>) => alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now).map((a) => [a.key, a.level]);
+  const say = (out: ReturnType<typeof at>) => alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS, languages: [], show: null }, [], now).map((a) => [a.key, a.level]);
   it('is red at once when it is today, whatever came in for later days', () => {
     const gaps = gapsOf(['2099-03-11', '2099-03-12'], '2099-03-10', false, game);
     expect(gaps).toEqual({ today: true, holes: [] });
@@ -204,7 +219,7 @@ describe('which list of names a game uses', () => {
   const at = (iso: string) => new Date(iso);
   const newest = [{ key: 'name-chain', kind: 'player' as const, id: 'moon-2', since: at('2027-03-01T10:00:00Z') }];
   const made = (list: string, last: string, place: 'day' | 'room' = 'day', n = 3) => ({ key: 'name-chain', kind: 'player' as const, place, list, n, last: at(last) });
-  const say = (rows: ReturnType<typeof made>[]) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: listUse(rows, newest), unfinished: null, lacks: null } }, [], at('2027-03-06T10:00:00Z'));
+  const say = (rows: ReturnType<typeof made>[]) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], languages: [], show: null, lists: { games: listUse(rows, newest), unfinished: null, lacks: null } }, [], at('2027-03-06T10:00:00Z'));
 
   it('leaves days alone that were stored before the newest list, and rooms', () => {
     const rows = [made('moon-1', '2027-02-27T03:00:00Z'), made('moon-1', '2027-03-05T03:00:00Z', 'room', 40), made('moon-2', '2027-03-05T03:00:00Z')];
@@ -218,13 +233,13 @@ describe('which list of names a game uses', () => {
   });
 
   it('says once that a list was loaded without all its names', () => {
-    const board = { paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-05T03:00:00Z' }, lacks: null } };
+    const board = { paused: false, outputs: [], seats: [], queues: [], languages: [], show: null, lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-05T03:00:00Z' }, lacks: null } };
     expect(alarmsOf(board, [], at('2027-03-05T20:00:00Z'))).toEqual([]);
     expect(alarmsOf(board, [], at('2027-03-06T10:00:00Z')).map((a) => a.key)).toEqual(['list:unfinished']);
   });
 
   it('is red at once when not one list has all its names', () => {
-    const say2 = (list: string | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-06T09:00:00Z' }, lacks: { list, games: ['Name Chain'] } } }, [], at('2027-03-06T10:00:00Z'));
+    const say2 = (list: string | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], languages: [], show: null, lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-06T09:00:00Z' }, lacks: { list, games: ['Name Chain'] } } }, [], at('2027-03-06T10:00:00Z'));
     expect(say2('moon-1')).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('New days stay on moon-1 (Name Chain)') }]);
     expect(say2(null)).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('no new days come (Name Chain)') }]);
   });

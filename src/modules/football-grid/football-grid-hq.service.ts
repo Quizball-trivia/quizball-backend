@@ -210,11 +210,11 @@ export const footballGridHqService = {
     };
   },
 
-  async boards(query: { theme?: string; state?: HqBoardState; pointless?: boolean; q?: string; limit: number; offset: number }) {
+  async boards(query: { theme?: string; state?: HqBoardState; pointless?: boolean; q?: string; ids?: readonly string[]; limit: number; offset: number }) {
     const data = await content();
     const words = (query.q ?? '').toLowerCase().split(' ').filter(Boolean);
     const rows = data.boards.filter((board) => {
-      if (!board.inPool) return false;
+      if (!board.inPool || (query.ids && !query.ids.includes(board.id))) return false;
       if (query.theme && board.theme !== query.theme) return false;
       if (query.state === 'pointless' ? !hasPointless(board) : query.state && board.state !== query.state) return false;
       if (query.pointless && board.pointless.length === 0) return false;
@@ -222,6 +222,12 @@ export const footballGridHqService = {
       return words.every((word) => text.includes(word)) || board.id === query.q;
     });
     return { total: rows.length, boards: rows.slice(query.offset, query.offset + query.limit) };
+  },
+
+  /** The headings of one board and how many footballers count in each square; null: it is in no pool and on no coming day. */
+  async headings(boardId: string): Promise<Pick<HqBoard, 'rows' | 'columns' | 'cells'> | null> {
+    const board = (await content()).boards.find((b) => b.id === boardId);
+    return board ? { rows: board.rows, columns: board.columns, cells: board.cells } : null;
   },
 
   async board(boardId: string) {

@@ -218,6 +218,9 @@ describe('Tic Tac Toe in HQ', () => {
     expect((await footballGridHqService.boards({ state: 'off', limit: 10, offset: 0 })).boards).toMatchObject([{ id: 'b3', offReason: 'Wrong label' }]);
     expect((await footballGridHqService.boards({ state: 'pointless', limit: 10, offset: 0 })).boards.map((item) => item.id)).toEqual(['b2', 'b5']);
     expect((await footballGridHqService.boards({ q: 'nowhere', limit: 10, offset: 0 })).total).toBe(0);
+    expect((await footballGridHqService.boards({ ids: ['b3', 'gone'], limit: 10, offset: 0 })).boards.map((item) => item.id)).toEqual(['b3']);
+    expect(Object.keys((await footballGridHqService.headings('b1'))!)).toEqual(['rows', 'columns', 'cells']);
+    expect(await footballGridHqService.headings('gone')).toBeNull();
   });
 
   it('lists the live boards with a pointless square on their own, and counts each list as it is filtered', async () => {

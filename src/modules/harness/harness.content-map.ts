@@ -2,6 +2,8 @@ import { sql } from '../../db/index.js';
 import { NotFoundError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
+import { boardLines } from '../football-grid/football-grid.reading.js';
 import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
 import { DAY_GAMES } from './harness.days.js';
 import { isDrawnGame } from './harness.days.drawn.js';
@@ -404,7 +406,10 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
   },
   'grid-daily': {
     column: 'board',
-    read: (p) => ({ languages: [], sections: [{ title: 'Board', lines: [p.reserved ? 'A board is reserved for this day and not published yet.' : 'A board from the Tic Tac Toe pool.'] }] }),
+    // The day stores only which board it is; its headings come with it (day(), below). Without them there is no title, so no reader takes the sentence for a board.
+    read: (p, _name, { rows, columns, cells }) => ({ languages: [], sections: [Array.isArray(rows) && Array.isArray(columns) && rows.length === 3
+      ? { title: `${rows.join(', ')} × ${columns.join(', ')}`, lines: boardLines(rows as string[], columns as string[], arr(cells) as number[]) }
+      : { title: '', lines: [p.reserved ? 'A board is reserved for this day and not published yet.' : 'A board from the Tic Tac Toe pool.'] }] }),
   },
 };
 
@@ -481,6 +486,7 @@ export const contentMap = {
     const shaped = row ? (Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload)) : {};
     // The game judges a day against the release the day names, so its names are read from that one.
     const names = await entityNames(directoryOf(shaped), row && reader.entities ? reader.entities(shaped).slice(0, 200) : []);
+    if (row && gameKey === 'grid-daily') row.extra = await footballGridHqService.headings(String(obj(row.payload).boardId ?? ''));
     return dayView(game, day, row, names);
   },
 

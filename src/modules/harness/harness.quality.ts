@@ -1,5 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { kickoffItem, LINES, SHELF_PAGE, SHELVES, TYPE_NAMES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
@@ -63,6 +64,10 @@ export const LIVE: Readonly<Partial<Record<ShelfKey, string>>> = {
   sky: `SELECT id::text AS id, 'sky-shot' AS game, '' AS grp, created_at AS born FROM sky_shot_questions WHERE status = 'ready'`,
   cards: `SELECT id::text AS id, 'auction' AS game, '' AS grp, created_at AS born FROM player_clue_cards WHERE status = 'published'`,
   spins: `SELECT id::text AS id, 'squad-spin' AS game, '' AS grp, created_at AS born FROM squad_spin_combos WHERE active`,
+  boards: `WITH off AS MATERIALIZED (${SWITCHED_OFF})
+           SELECT b.id::text AS id, 'football-grid' AS game, b.theme AS grp, b.created_at AS born FROM football_grid_boards b
+             JOIN football_grid_board_certifications c ON c.board_id = b.id AND c.status = 'certified' JOIN football_grid_judge_versions v ON v.id = c.judge_version_id AND v.status = 'active'
+            WHERE b.id NOT IN (SELECT board_id FROM off WHERE board_id IS NOT NULL) AND b.release_id NOT IN (SELECT release_id FROM off WHERE board_id IS NULL)`,
   goals: `SELECT id::text AS id, 'guess-the-goal' AS game, '' AS grp, created_at AS born FROM goal_choreographies WHERE status = 'published'`,
 };
 const KEPT_IN_TABLES = Object.keys(LIVE);

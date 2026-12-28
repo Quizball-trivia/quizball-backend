@@ -420,6 +420,16 @@ export function dictionaryText(locale: DictionaryLocale, en: string): string {
 
 export const russianText = (en: string): string => dictionaryText('ru', en);
 
+/**
+ * The languages a label is shown in English for: neither stored with it nor in the dictionary (a word that is the same in
+ * both counts as there). `figure`: the line behind a number, where a player's name has no translation.
+ */
+export function lackingRaceText(text: Partial<Record<string, string>> & { en: string }, figure = false): DictionaryLocale[] {
+  const line = MATCH_LINE.exec(text.en);
+  if (figure && !line) return [];
+  return (Object.keys(DICTIONARIES) as DictionaryLocale[]).filter((l) => !text[l]?.trim() && own(DICTIONARIES[l].text, text.en) === undefined && !(line && own(DICTIONARIES[l].text, line[2]!) !== undefined));
+}
+
 /** The label with its dictionary languages attached where they have one (otherwise unchanged: a reader falls back to the English). */
 export function withRussian<T extends L10n>(text: T): T {
   let out = text;

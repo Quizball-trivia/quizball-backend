@@ -1,3 +1,4 @@
+import { BOARD_READING } from '../football-grid/football-grid.reading.js';
 import type { ShelfKey } from './harness.game-shelves.js';
 
 // What the Quality Reader (harness.quality.ts) is told about each game: how it is played and what makes one of its
@@ -71,6 +72,8 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'shared-player', shelf: 'days', name: 'Played for Both: days', about: BOTH },
   { game: 'shared-player', shelf: 'room', name: 'Played for Both: pairs for friends', about: BOTH },
   { game: 'aproximado', shelf: 'room', name: 'Closest Wins', about: CLOSEST },
+  { game: 'grid-daily', shelf: 'days', name: 'Daily Tic Tac Toe', about: BOARD_READING.about },
+  { game: 'football-grid', shelf: 'boards', name: 'Tic Tac Toe', about: BOARD_READING.about },
   { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE, since: READ_WHOLE },
   { game: 'duels', shelf: 'duel', group: 'buscaminas', name: 'Friend duels: Minesweeper', about: MINES },
   { game: 'duels', shelf: 'duel', group: 'pistas', name: 'Friend duels: Who Am I?', about: CLUES },
@@ -89,9 +92,8 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
   'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words, read by the Day Judge',
-  'draft:days': 'A draw of rules, no question; code plays it through', 'football-race:days': 'A draw from match records, no question; code checks it', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
+  'draft:days': 'A draw of rules, no question; code plays it through', 'football-race:days': 'A draw from match records, no question; code checks it', 'name-chain:days': 'A draw of a starting name, no question',
   'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
-  'football-grid:boards': 'Boards are scored from how players do on them',
 };
 
 /**

@@ -9,11 +9,15 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { dailyTypes } from './harness.daily-types.js';
+import { KINDS, TYPE_KINDS, type TypeKind } from './harness.daily-types.rules.js';
 import { goalBoards } from './harness.goal-boards.js';
+import { checkLanguages, type LanguageCheck } from './harness.languages.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
+import { showPacks } from './harness.show.js';
 import { seatIsAlarm, seatsDown, seatView, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
+import { OFF_PLAY } from './harness.quality-rules.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
@@ -66,6 +70,8 @@ export interface Evidence {
   atWork?: boolean;
   /** Nobody ever said how much is wanted: only when the last one came is known. */
   noAim?: boolean;
+  /** The line it is one kind of: while that stands still, it speaks for all of them. */
+  partOf?: string;
 }
 
 /** Days a game should have and has not. `today`: players find nothing now. `holes`: later days are there and these are not. */
@@ -94,6 +100,7 @@ export interface OutputView {
   plain: string;
   byHq: boolean;
   gaps: Gaps | null;
+  partOf?: string;
 }
 export interface Alarm extends Why { key: string; name: string; level: 'red' | 'orange' }
 
@@ -128,7 +135,7 @@ export function gapsOf(stored: readonly string[], today: string, playable: boole
 
 /** Pure: what one output is doing. `down`: the agents no AI account can run now, and why. */
 export function outputOf(e: Evidence, down: ReadonlyMap<string, Why>, now: Date, gaps: Gaps | null = null): OutputView {
-  const view = { key: e.key, name: e.name, unit: e.unit, lastAt: e.lastAt?.toISOString() ?? null, have: e.have, want: e.want, waiting: e.waiting, waitingSince: e.waitingSince?.toISOString() ?? null, byHq: e.byHq, gaps };
+  const view = { key: e.key, name: e.name, unit: e.unit, lastAt: e.lastAt?.toISOString() ?? null, have: e.have, want: e.want, waiting: e.waiting, waitingSince: e.waitingSince?.toISOString() ?? null, byHq: e.byHq, gaps, ...(e.partOf ? { partOf: e.partOf } : {}) };
   const still = (state: OutputState, since: Date | null = null, why: Why = same('')): OutputView => ({ ...view, state, since: since?.toISOString() ?? null, why: why.text, plain: why.plain });
   // Whatever came in for later days, and whether or not HQ still makes them: a player who opens the game finds nothing.
   if (gaps?.today) return still('missing', null, same('Today has no round'));
@@ -170,9 +177,15 @@ export function wantedDays(game: string, row: Pick<RunwayRow, 'calendarEnds'>, p
 export const shortSince = (daysLeft: number, want: number, today: string, setAt: Date | null = null): Date | null =>
   daysLeft >= want ? null : latest(new Date(Date.parse(`${today}T03:00:00Z`) - (want - daysLeft - 1) * DAY), setAt);
 
+/** The kinds of the Daily Challenges that can be opened from the Play page. */
+const PLAYED_KINDS: readonly TypeKind[] = KINDS.filter((k) => !Object.values(OFF_PLAY).some((g) => g.types?.includes(k)));
+/** Closest Wins takes about one in three of Kick Off's number questions: of this many it should have taken one. */
+const FEW_NUMBERS = 20;
+
 interface LineRow { key: string; last: Date | null; waiting: number; oldest: Date | null; begun: Date | null; down: number }
 
-const KICK_OFF_JOBS = ['plan', 'make', 'quality_judge', 'fact_check', 'localize', 'locale_check', 'content_write'];
+const BANK_JOBS = ['plan', 'make', 'quality_judge', 'fact_check', 'localize', 'locale_check'];
+const KICK_OFF_JOBS = [...BANK_JOBS, 'content_write'];
 const TYPE_JOBS = ['types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read'];
 const GOAL_JOBS = ['goal_draw', 'goal_check', 'goal_facts', 'goal_read', 'goal_look'];
 const ROUND_JOBS = ['round_plan', 'round_write', 'round_check', 'round_localize', 'round_locale_check'];
@@ -194,13 +207,19 @@ const readLines = (tx: Db) => tx<LineRow[]>`
       count(*) FILTER (WHERE state IN ('found', 'ready') AND verdict = 'right')::int AS waiting, min(state_at) FILTER (WHERE state IN ('found', 'ready') AND verdict = 'right') AS oldest FROM harness.refused_answers),
   ttt AS (SELECT max(ran_at) FILTER (WHERE status = 'updated' AND players_added + facts_added > 0) AS last, (SELECT waiting FROM football_grid_answer_nights ORDER BY night DESC LIMIT 1) AS waiting,
       min(ran_at) FILTER (WHERE waiting > 0 AND ran_at > coalesce((SELECT max(ran_at) FROM football_grid_answer_nights WHERE waiting = 0), '-infinity')) AS oldest FROM football_grid_answer_nights),
+  kinds AS (SELECT kind, max(published_at) AS last FROM harness.type_drafts GROUP BY 1),
+  by_kind AS (SELECT k.kind, k.last, d.created_at, d.state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') AS open, d.state = 'refused' AND d.updated_at > coalesce(k.last, '-infinity') AS refused FROM kinds k JOIN harness.type_drafts d USING (kind)),
+  closest AS (SELECT max(created_at) AS last FROM room_pool WHERE game = 'aproximado' AND enabled),
+  numbers AS (SELECT count(*)::int AS n, min(p.created_at) AS oldest FROM room_pool p, closest WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] AND p.created_at > coalesce(closest.last, '-infinity')),
   last_seen AS (SELECT 'auction' AS key, max(c.created_at) AS last FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active'
-    UNION ALL SELECT 'closest-wins', max(created_at) FROM room_pool WHERE game = 'aproximado' AND enabled
+    UNION ALL SELECT 'bank', max(created_at) FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'
     UNION ALL SELECT 'monday-show', max(updated_at) FROM wl_show_packs
     UNION ALL SELECT 'duels', max(created_at) FROM duel_pool WHERE game <> 'ultimo'
     UNION ALL SELECT 'sky', max(created_at) FROM sky_shot_questions WHERE status = 'ready')
   SELECT 'kick-off' AS key, kick.last, open_items.n + open_briefs.n AS waiting, least(open_items.oldest, open_briefs.oldest) AS oldest, least(open_items.oldest, open_briefs.oldest, no_items.oldest) AS begun, no_items.n AS down FROM kick, open_items, open_briefs, no_items
   UNION ALL SELECT 'types', types.last, types.waiting, types.oldest, least(types.oldest, no_types.oldest), no_types.n FROM types, no_types
+  UNION ALL SELECT 'type:' || kind, last, count(*) FILTER (WHERE open)::int, min(created_at) FILTER (WHERE open), min(created_at) FILTER (WHERE open OR refused), count(*) FILTER (WHERE refused)::int FROM by_kind GROUP BY kind, last
+  UNION ALL SELECT 'closest-wins', closest.last, numbers.n, numbers.oldest, numbers.oldest, 0 FROM closest, numbers
   UNION ALL SELECT 'goals', goals.last, goals.waiting, goals.oldest, least(goals.oldest, no_goals.oldest), no_goals.n FROM goals, no_goals
   UNION ALL SELECT 'goals-person', NULL, person.n, person.oldest, NULL, 0 FROM person
   UNION ALL SELECT 'refused', refused.last, refused.waiting, refused.oldest, refused.oldest, 0 FROM refused
@@ -256,8 +275,10 @@ const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | nu
    WHERE a.status <> 'archived'`;
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
-/** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; alarms: Alarm[] }
+/** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, the lists of names, and the texts that lack a language). */
+export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; languages: LanguageCheck[]; show: ShowCheck | null; alarms: Alarm[] }
+/** The next Monday show: when it starts, and whether a pack is loaded for it. */
+export interface ShowCheck { day: string; at: string; loaded: boolean }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -285,9 +306,24 @@ const aiName = (provider: string): string => AI[provider] ?? 'AI';
 /** An account's own id is nobody's business outside HQ, and the key has to stay the same for as long as the alarm lasts. */
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
 
+const LANGUAGE = new Intl.DisplayNames('en', { type: 'language' });
+/** Pure: what players see in English instead of their language. Which text it is stays in HQ's own reads: it can be an answer. */
+export const languageWords = (c: LanguageCheck): string => {
+  const all = [...new Set(c.lacks.flatMap((l) => l.languages))].map((l) => LANGUAGE.of(l)!).sort();
+  return `${many(c.lacks.length, c.unit)} without ${all.length > 3 ? `${all.length} of the 12 languages` : all.join(', ')}, the first ${c.lacks[0]!.item}. Players see English there`;
+};
+
+/** The pack is loaded by a person, mostly on the day itself: this long before the show somebody must hear that it is not. */
+const SHOW_MS = 6 * HOUR;
+export const showStands = (show: ShowCheck | null, now: Date): boolean => {
+  const left = show && !show.loaded ? Date.parse(show.at) - now.getTime() : null;
+  return left !== null && left <= SHOW_MS;
+};
+
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
 export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, makers: readonly MakerView[], now: Date): Alarm[] {
-  const outputs = b.outputs.flatMap((o): Alarm[] => {
+  const still = new Set(b.outputs.filter((o) => o.state === 'stopped').map((o) => o.key));
+  const outputs = b.outputs.filter((o) => !o.partOf || !still.has(o.partOf)).flatMap((o): Alarm[] => {
     const alarm = (key: string, level: Alarm['level'], say: (why: string) => string): Alarm => ({ key: `${key}:${o.key}`, name: o.name, level, text: say(o.why), plain: say(o.plain) });
     const stock = o.want !== null && o.have !== null ? ` ${o.have} of ${many(o.want, o.unit)} ready.` : '';
     const gaps = [...(o.gaps?.today ? [alarm('today', 'red', () => `${o.name}: today has no round, players find nothing`)] : []), ...(o.gaps?.holes.length ? [alarm('hole', 'red', () => `${o.name}: ${holeWords(o.gaps!.holes)}`)] : [])];
@@ -316,16 +352,18 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
     return since ? [{ key: `maker:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', text: say(m.says || 'It says nothing'), plain: say(ASK_HQ) }] : [];
   });
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...outputs, ...lists, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  const languages = b.languages.filter((c) => c.lacks.length > 0).map((c): Alarm => ({ key: `language:${c.key}`, name: c.name, level: 'orange', ...same(`${c.name}: ${languageWords(c)}`) }));
+  const show: Alarm[] = showStands(b.show, now) ? [{ key: `show:${b.show!.day}`, name: 'Monday show', level: 'red', ...same(`Monday show: no pack is loaded for the show of ${ge(b.show!.at)}`) }] : [];
+  return [...pause, ...outputs, ...show, ...lists, ...languages, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; at: string }
-/** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
+interface Supply { types: number; kinds: ReadonlyMap<string, number>; goals: number; kickOff: number; lists: ListCheck; languages: LanguageCheck[]; at: string }
+/** Kick Off's shortage takes the database seconds to count, and the lists and languages read every room and day: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
   const at = (await databaseNow()).toISOString();
-  const types = [...(await bounded((tx) => dailyTypes.byKind(tx))).values()].reduce((n, k) => n + k.waiting, 0);
-  return { types, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), at };
+  const kinds = new Map([...await bounded((tx) => dailyTypes.byKind(tx))].map(([kind, k]) => [kind, k.waiting]));
+  return { types: [...kinds.values()].reduce((n, waiting) => n + waiting, 0), kinds, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), languages: await bounded((tx) => checkLanguages(tx, today, NAMES)), at };
 };
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -336,16 +374,17 @@ const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise
 
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
-  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings] = await boundedAll([
+  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, show] = await boundedAll([
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
-    () => sql<Array<{ key: string; value: unknown; updated_at: Date }>>`SELECT key, value, updated_at FROM harness.policies WHERE key ~ '^(days|classic\\.kick_off|types|goals|duels|refusals|content_write)\\.'`,
+    () => sql<Array<{ key: string; value: unknown; updated_at: Date }>>`SELECT key, value, updated_at FROM harness.policies WHERE key ~ '^(days|classic\\.kick_off|types|goals|duels|refusals|content_write|closest_wins)\\.'`,
     () => supply.get(today, () => readSupply(today)),
     () => bounded(readSeats),
     () => bounded((tx) => readAgents(tx, now)),
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
+    () => showPacks.next(now),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
   const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));
@@ -375,9 +414,12 @@ async function look(now: Date): Promise<OutputBoard> {
     'football-grid': (ttt?.waiting ?? 0) > 0,
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
+    'question-bank': stock.kickOff > 0 || (kick?.waiting ?? 0) > 0,
+    'closest-wins': on('closest_wins.kick_off') && (line.get('closest-wins')?.waiting ?? 0) >= FEW_NUMBERS,
+    ...Object.fromEntries(PLAYED_KINDS.map((k) => [`type:${k}`, on('types.on') && ((stock.kinds.get(k) ?? 0) > 0 || (line.get(`type:${k}`)?.waiting ?? 0) > 0)])),
   };
   // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
-  const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal']);
+  const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal', 'question-bank', ...PLAYED_KINDS.map((k) => `type:${k}`)]);
   const wanted = (isSlow: boolean) => Object.keys(wants).filter((k) => wants[k] && slow.has(k) === isSlow);
   const short = new Map([...await noteShort('short.slow', wanted(true), new Date(stock.at)), ...await noteShort('short', wanted(false), now)]);
   const of = (key: string, l: LineRow | undefined, more: Omit<Evidence, keyof typeof base | 'key' | 'lastAt' | 'wantedSince'> & Partial<Evidence>): Evidence => ({
@@ -387,17 +429,22 @@ async function look(now: Date): Promise<OutputBoard> {
   const pools: Evidence[] = [
     of('kick-off', kick, { name: 'Kick Off', unit: ['question', 'questions'], quietHours: 36, on: on('classic.kick_off.on') || on('content_write.zone_match.on'), byHq: true, agents: ['content-planner', 'question-maker', 'quality-judge', 'fact-checker', 'localizer', 'locale-checker'] }),
     of('daily-challenges', types, { name: 'Daily Challenges', unit: ['question', 'questions'], quietHours: 48, on: on('types.on'), byHq: true, agents: ['quality-reader', 'answer-checker-claude', 'fact-checker', 'localizer', 'locale-checker'] }),
+    // A few are taken each day from all kinds together, so one kind gets longer.
+    ...PLAYED_KINDS.map((k) => of(`type:${k}`, line.get(`type:${k}`), { name: `${TYPE_KINDS[k].name} (Daily Challenges)`, unit: ['question', 'questions'], quietHours: 120, on: on('types.on'), byHq: true, partOf: 'daily-challenges' })),
+    // What the Question Line writes: Money Drop, the friends room and the Monday show ask from it.
+    of('question-bank', line.get('bank'), { name: 'Question bank', unit: ['question', 'questions'], quietHours: 60, byHq: true, agents: ['content-planner', 'question-maker', 'quality-judge', 'fact-checker', 'localizer', 'locale-checker'] }),
+    of('closest-wins', line.get('closest-wins'), { name: 'Closest Wins', unit: ['question', 'questions'], quietHours: 168, on: on('closest_wins.kick_off') }),
     of('guess-the-goal', goals, { name: 'Guess the Goal', unit: ['goal', 'goals'], quietHours: 72, on: on('goals.on'), byHq: true, agents: ['goal-analyst', 'goal-checker', 'fact-checker'], forPerson: person?.waiting && person.oldest ? { n: person.waiting, since: person.oldest } : null }),
     of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: SKY_LIBRARY, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),
     of('refused-answers', refused, { name: 'Answers players typed', unit: ['answer', 'answers'], quietHours: 48, on: on('refusals.on'), byHq: true, agents: ['refusal-reader-codex', 'refusal-reader-claude'], maker: 'refused-answers', says: words('refused-answers') }),
     of('duels', duels, { name: 'Friend duels', unit: ['round', 'rounds'], quietHours: 72, on: on('duels.past_days') }),
-    ...([['auction', 'Auction', 'footballer'], ['closest-wins', 'Closest Wins', 'question'], ['monday-show', 'Monday show', 'show']] as const)
+    ...([['auction', 'Auction', 'footballer'], ['monday-show', 'Monday show', 'show']] as const)
       .map(([key, name, one]) => of(key, line.get(key), { name, unit: [one, `${one}s`], quietHours: 0, noAim: true })),
   ];
 
   const found = [...daily, ...pools];
-  const kinds: Record<string, readonly string[]> = { 'kick-off': KICK_OFF_JOBS, 'daily-challenges': TYPE_JOBS, 'guess-the-goal': GOAL_JOBS, pistas: ROUND_JOBS, minuto: ROUND_JOBS };
+  const kinds: Record<string, readonly string[]> = { 'kick-off': KICK_OFF_JOBS, 'question-bank': BANK_JOBS, 'daily-challenges': TYPE_JOBS, 'guess-the-goal': GOAL_JOBS, pistas: ROUND_JOBS, minuto: ROUND_JOBS };
   const ask = found.filter((e) => kinds[e.key]).map((e) => ({ line: e.key, kinds: kinds[e.key]!, game: e.key in DAY_AGENTS ? e.key : null, at: e.lastAt ?? new Date(now.getTime() - 14 * DAY) }));
   const jobs = new Map((await bounded((tx) => readJobs(tx, ask))).map((j) => [j.line, j]));
 
@@ -416,7 +463,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
-  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists };
+  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, languages: stock.languages, show };
   return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now) };
 }
 

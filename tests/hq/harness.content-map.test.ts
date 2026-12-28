@@ -93,6 +93,15 @@ describe('content map', () => {
     for (const key of Object.keys(DAY_READERS)) expect(() => dayView({ key, name: key }, '2026-12-05', { number: 1, stored_at: at, payload: { unexpected: true } })).not.toThrow();
   });
 
+  it('shows the board of a Tic Tac Toe day by its headings, and gives a day without them no title a reader could take for a board', () => {
+    const row = (extra: unknown) => ({ number: 1, payload: { boardId: 'b1' }, extra, stored_at: new Date('2026-12-01T00:00:00Z') });
+    const day = (extra: unknown) => dayView({ key: 'grid-daily', name: 'Daily Tic Tac Toe' }, '2026-12-05', row(extra)).sections;
+    expect(day({ rows: ['Moon FC', 'Moonland', 'Crater Cup winner'], columns: ['Dust City', 'Forward', 'Ollo Brindle'], cells: [1, 2, 3, 4, 5, 6, 7, 8, 9] })).toMatchObject([{
+      title: 'Moon FC, Moonland, Crater Cup winner × Dust City, Forward, Ollo Brindle', lines: ['Moon FC: Dust City 1, Forward 2, Ollo Brindle 3', 'Moonland: Dust City 4, Forward 5, Ollo Brindle 6', 'Crater Cup winner: Dust City 7, Forward 8, Ollo Brindle 9'],
+    }]);
+    expect(day(null)).toMatchObject([{ title: '' }]);
+  });
+
   it('accepts a real date and a span of 7 to 60 days', () => {
     expect(contentDayParamSchema.safeParse({ game: 'tenable', day: '2026-12-05' }).success).toBe(true);
     expect(contentDayParamSchema.safeParse({ game: 'tenable', day: '2026-02-30' }).success).toBe(false);

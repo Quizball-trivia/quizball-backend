@@ -240,7 +240,7 @@ function snapshotOf(row: FifaCardRow): CardSnapshot {
 
 /** Whether HQ stores this game's days a month ahead. When that cannot be read the start goes on as if it did not. */
 const hqStoresDays = (tx: Db): Promise<boolean> => besideTx(tx as unknown as TransactionSql, async (sp) => {
-  const [row] = await sp<{ yes: boolean }[]>`SELECT value = 'true'::jsonb AS yes FROM harness.policies WHERE key = 'days.card-detective.store'`;
+  const [row] = await asSql(sp)<{ yes: boolean }[]>`SELECT value = 'true'::jsonb AS yes FROM harness.policies WHERE key = 'days.card-detective.store'`;
   return row?.yes === true;
 }, (err) => {
   logger.warn({ err }, 'Partner Card Detective: the switch of HQ could not be read, taken as off');

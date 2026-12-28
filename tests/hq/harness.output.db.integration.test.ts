@@ -120,6 +120,21 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await one('pistas')).board.queues).toMatchObject([{ waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
   });
 
+  it('says how many finished questions nobody could look at, once they wait for two hours', async () => {
+    const item = async (stage: string, failed: string[]) => {
+      const [i] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, stage) VALUES ('classic', 1, 'easy', '{}', ${stage}) RETURNING id`;
+      for (const at of failed) await db.sql`INSERT INTO harness.events (type, level, message, item_id, created_at) VALUES ('last_look_failed', 'warn', 'limit', ${i!.id}, ${new Date(at)})`;
+    };
+    await item('localized', []);
+    await item('live', ['2099-03-09T00:00:00Z']);
+    await item('localized', ['2099-03-10T10:30:00Z', '2099-03-10T10:40:00Z']);
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await item('localized', ['2099-03-10T09:00:00Z', '2099-03-10T11:00:00Z']);
+    const { board } = await one('pistas');
+    expect(board.queues).toMatchObject([{ agent: 'last-look', waiting: 2, since: '2099-03-10T09:00:00.000Z' }]);
+    expect(board.alarms.find((a) => a.key === 'queue:last-look')).toMatchObject({ level: 'orange', text: expect.stringContaining('2 jobs wait') });
+  });
+
   it('a server that looked earlier and writes later changes nothing', async () => {
     const at = (time: string) => new Date(`2099-03-10T${time}:00Z`);
     const note = async (keys: string[], time: string) => Object.fromEntries([...await noteSince(db.sql as never, 'moons', keys, at(time))].map(([k, d]) => [k, d.toISOString().slice(11, 16)]));

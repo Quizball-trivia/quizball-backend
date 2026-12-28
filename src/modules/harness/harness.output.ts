@@ -268,6 +268,12 @@ const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (
                AND finished_at > coalesce((SELECT started_at FROM harness.runs WHERE agent_slug = ${CHECKER} AND status = 'succeeded' AND model LIKE 'gpt-%' ORDER BY started_at DESC LIMIT 1), '-infinity')
                AND finished_at > ${now}::timestamptz - interval '14 days') w) q`)[0];
 
+/** Finished questions that stay out of the game because the last look for a repeat keeps failing (the worker notes each try). */
+const readLastLook = async (tx: Db): Promise<{ waiting: number; oldest: Date | null }> => (await tx<[{ waiting: number; oldest: Date | null }]>`
+  SELECT count(e.at)::int AS waiting, min(e.at) AS oldest
+    FROM harness.items i CROSS JOIN LATERAL (SELECT min(created_at) AS at FROM harness.events WHERE item_id = i.id AND type = 'last_look_failed') e
+   WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved')`)[0];
+
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
 export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; alarms: Alarm[] }
@@ -359,7 +365,7 @@ const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise
 
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
-  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait] = await boundedAll([
+  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait, lastLook] = await boundedAll([
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
@@ -370,6 +376,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
     () => bounded((tx) => readQuestionsWait(tx, now)),
+    () => bounded(readLastLook),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
   const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));
@@ -440,6 +447,9 @@ async function look(now: Date): Promise<OutputBoard> {
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
+  if (lastLook.oldest && now.getTime() - lastLook.oldest.getTime() > IDLE_MS) {
+    queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
+  }
   const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists };
   return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now, gptWait(questionsWait, now)) };
 }

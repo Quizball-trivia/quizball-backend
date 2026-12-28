@@ -395,7 +395,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       const own = asked.filter((a) => !(a as { repair?: string }).repair).map((a) => a.id);
       expect([asked.length, own.length]).toEqual([18, 14]);
       expect(own.filter((id) => [...reported, ...doubted, ...left].includes(id))).toHaveLength(4);
-      expect(own.filter((id) => reported.includes(id))).toHaveLength(4);
+      // One place is for a doubt from before, however many reports wait.
+      expect([reported, doubted].map((some) => own.filter((id) => some.includes(id)).length)).toEqual([3, 1]);
       const wrong = own.find((id) => reported.includes(id))!;
       await answer((_c, q) => (q.id === wrong ? { wrong: true } : undefined));
       await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));

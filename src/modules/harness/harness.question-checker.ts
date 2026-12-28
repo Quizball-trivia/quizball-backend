@@ -45,7 +45,7 @@ const SHOWN = 200;
 const TESTS = { enough: 20, rounds: 20, least: 0.3 };
 const ACTOR = 'Question Checker';
 
-interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number; again?: boolean }
+interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number; again?: boolean; reported?: boolean; older?: boolean }
 /** What a round asked about one question: `test` marks a planted one (`id` is then the test's), `repair` a proposed text. */
 interface Given extends Asked { test?: boolean; seen?: string; repair?: string }
 interface Round { id: string; number: number; asked: Given[]; old: boolean }
@@ -98,23 +98,26 @@ export function nightsOf(rounds: readonly Told[]): Night[] {
  * then those edited since they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single
  * right option), or that was edited without changing anything a player reads, is noted as having had its turn and takes no place.
  * Those a doubt stands on, however they come in turn, leave enough others to believe the checkers, and two more in case a checker
- * leaves some out: without these nothing goes off. What finds no room keeps its turn.
+ * leaves some out: without these nothing goes off. What finds no room keeps its turn, and one place is for an older doubt: reports
+ * that wait too long go to a person, a doubt would wait for as long as players report.
  */
 async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   const out: Row[] = [];
   let room = wanted > ENOUGH_TO_JUDGE ? Math.max(1, wanted - ENOUGH_TO_JUDGE - 2) : wanted;
+  let forOlder = 0;
   const looked = new Set<string>();
   // (A picture question is seen only here: looking into every payload to leave them out would read the whole bank.)
   for (let page = 0; page < PAGES && out.length < wanted; page += 1) {
     const rows = (await inTurn(db, (wanted - out.length) * 6 + looked.size)).filter((r) => !looked.has(r.id));
     if (rows.length === 0) break;
+    if (page === 0 && rows.some((r) => r.older)) forOlder = 1;
     const hashes = new Map((await db<Array<{ item_id: string; hashes: string[]; n: number }>>`
       SELECT item_id, array_agg(DISTINCT content_hash) AS hashes, count(*)::int AS n FROM content_checks
        WHERE game = ${GAME} AND item_id = ANY(${rows.map((r) => r.id)}::text[]) GROUP BY 1`).map((r) => [r.item_id, r]));
     for (const row of rows) {
       if (out.length >= wanted) break;
       looked.add(row.id);
-      if (row.doubts > 0 && room === 0) continue;
+      if (row.doubts > 0 && room <= (row.reported ? forOlder : 0)) continue;
       const q = closedQuestion(row);
       // A broken one waits for a person.
       if (row.picture || !q) { await noteTurn(db, row.id, row.updated_at, row.picture ? 0 : DOUBTS); continue; }
@@ -149,7 +152,7 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
     ), chosen AS (SELECT * FROM ranked WHERE place <= CASE turn WHEN -1 THEN ${REPORTED_PER_ROUND} WHEN 0 THEN ${DOUBTED_PER_ROUND} ELSE place END ORDER BY turn, place LIMIT ${limit})
-    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, q.id = ANY(${again}::uuid[]) AS again
+    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, q.id = ANY(${again}::uuid[]) AS again, p.turn = -1 AS reported, p.turn = 0 AS older
       FROM chosen p JOIN questions q ON q.id = p.id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY p.turn, p.place`;
 }

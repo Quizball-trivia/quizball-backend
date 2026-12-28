@@ -768,13 +768,15 @@ export function written(d: TypeDraft, asked: J, texts: unknown): TypeDraft {
   const given = obj(texts);
   const languages = list(asked.languages);
   const out: Record<string, Text> = {};
+  const wrong: Array<{ lang: string; text: string }> = [];
   for (const s of ownTexts(d)) {
     const here = textOf(given[s.key]);
     const wanted = s.key in obj(asked.texts);
     const latin = wanted && s.role !== 'sentence' && list(asked.names).includes(s.key) ? Object.fromEntries(languages.filter((l) => !OWN_LETTERS[l] && !s.text[l]).map((l) => [l, s.text.en!])) : {};
     out[s.key] = { ...latin, ...Object.fromEntries(languages.flatMap((l) => (here[l] ? [[l, here[l]!]] : []))) };
+    for (const [lang, text] of Object.entries(s.text)) if (out[s.key]![lang] && out[s.key]![lang] !== text) wrong.push({ lang, text: text! });
   }
-  return { ...d, ...withTexts(d, out) };
+  return { ...d, ...withTexts(withoutNames(d, wrong), out) };
 }
 /** Pure: all texts as the last reader gets them. */
 export const allTexts = (d: TypeDraft): Record<string, Text> => Object.fromEntries(ownTexts(d).map((s) => [s.key, Object.fromEntries(ROOM_LOCALES.map((l) => [l, s.text[l] ?? '']))]));
@@ -803,7 +805,7 @@ export function corrected(d: TypeDraft, fixes: unknown, asked?: Fixed['texts'] |
   }
   return { draft: { ...d, ...withTexts(withoutNames(d, wrong), out) }, fixed: [...fixed.values()], unread: unread || (beside && fixed.size === 0) };
 }
-/** Pure: a name a reader has put right is no answer any more, unless another language writes it just so. */
+/** Pure: a name that was put right is no answer any more, unless another language writes it just so. */
 function withoutNames(d: TypeDraft, wrong: ReadonlyArray<{ lang: string; text: string }>): TypeDraft {
   if (wrong.length === 0) return d;
   const left = (accepted: unknown, display: unknown): string[] => {

@@ -57,6 +57,16 @@ async function rulesNow(db: Db = sql): Promise<TypesRules> {
   return { ...rules, off: KINDS.filter((k) => { const own = OWN_SWITCH[k]; return !!own && !open.includes(own); }) };
 }
 
+/** The kinds that move now. One a newer server put on the line, which this one cannot read, stays where it is too. */
+const kindsOn = async (db: Db = sql): Promise<TypeKind[]> => { const { off } = await rulesNow(db); return KINDS.filter((k) => !off.includes(k)); };
+/** A kind switched off on its way waits where it stood: calls no agent has begun are taken apart, and the other questions in them are asked anew. */
+async function holdBack(tx: Db, on: readonly TypeKind[]): Promise<void> {
+  await tx`
+    WITH gone AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = 'A kind of question in it was switched off'
+                   WHERE status = 'queued' AND id IN (SELECT job_id FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND kind <> ALL(${[...on]}::text[])) RETURNING id)
+    UPDATE harness.type_drafts SET job_id = NULL, answer = NULL WHERE job_id IN (SELECT id FROM gone)`;
+}
+
 /** A category the dailies draw from. (Of `categories c`.) */
 const drawn = (db: Db) => db`(c.is_active AND NOT c.market_only AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id))`;
 /** Dailies that draw from one category only: a question of theirs goes there, or nobody would ever get it. */
@@ -300,7 +310,7 @@ export const dailyTypes = {
   /** What the finished jobs brought, one question at a time: one that cannot be read must not hold the others. */
   async settle(): Promise<number> {
     const rows = await sql<Row[]>`
-      SELECT d.* FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
+      SELECT d.* FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND d.kind = ANY(${KINDS}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
     let settled = 0;
     for (const row of rows) {
       let move: Move;
@@ -320,7 +330,7 @@ export const dailyTypes = {
 
   /** Those that passed every step go into the game, each on its own. */
   async publish(): Promise<TypeKind[]> {
-    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' ORDER BY updated_at LIMIT 100`;
+    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
     const live: TypeKind[] = [];
     for (const { id } of ready) {
       // Two of them may ask the same, so they go in one after another, also with a second server at work.
@@ -361,6 +371,8 @@ export const dailyTypes = {
   /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. `lost`: also for those whose last job came to nothing. */
   async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
+      const on = await kindsOn(tx);
+      await holdBack(tx, on);
       // It counts as an answer that did not come, and any model may read it then. (Only one the agents did ask for and
       // had no account for: one that lay here while they were paused has not waited for a reader.)
       await tx`
@@ -368,7 +380,7 @@ export const dailyTypes = {
                         WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
         UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
       const rows = await tx<Array<Row & { waited: boolean }>>`
-        SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) ORDER BY created_at, id FOR UPDATE`;
+        SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND kind = ANY(${on}::text[]) ORDER BY created_at, id FOR UPDATE`;
       let jobs = 0;
       let live: Before[] | null = null;
       for (const [i, step] of STEPS.entries()) {

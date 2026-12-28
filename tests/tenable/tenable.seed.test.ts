@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { overlapFailures } from '../../src/modules/tenable/tenable.seed.js';
+import { describe, expect, it, vi } from 'vitest';
+import { overlapFailures, seedEntityRelease } from '../../src/modules/tenable/tenable.seed.js';
 import { TENABLE_MATCHER_VERSION } from '../../src/modules/tenable/tenable.identify.js';
 
 const list = (id: string, topicKey: string, eids: string[], extra: Record<string, unknown> = {}) => ({
@@ -42,5 +42,22 @@ describe('overlap rules', () => {
     expect(overlapFailures([{ ...a, day: '2026-10-13' }], 'day', ledger)).toHaveLength(1);
     expect(overlapFailures([{ ...b, supersedes: 'a', day: '2026-10-12' }], 'day', ledger)).toHaveLength(0);
     expect(overlapFailures([{ ...b, supersedes: 'a', day: '2026-10-20' }], 'day', ledger)).toHaveLength(1);
+  });
+});
+
+describe('the id of an entity release', () => {
+  const load = async (release: string) => {
+    const begin = vi.fn(async () => 'loaded');
+    const file = { release, entities: [{ eid: 'c', kind: 'club', name: 'Oddmere', known: 'Oddmere', aliases: [], qualifier: null, fame: 5 }] };
+    const outcome = await seedEntityRelease({ begin } as never, file, { dryRun: true }).catch((error: Error) => error.message);
+    return { outcome, asked: begin.mock.calls.length };
+  };
+  it('holds the full date, and a letter for the next one of that day', async () => {
+    for (const id of ['tenable-2031-09-30', 'tenable-2031-10-01', 'tenable-2031-10-01b']) expect(await load(id), id).toEqual({ outcome: 'loaded', asked: 1 });
+  });
+  it('is refused in any other form, which would not sort by date', async () => {
+    for (const id of ['tenable-2031-9-30', 'tenable-2031-10-1', 'tenable-2031-13-01', 'tenable-2031-10-32', 'tenable-2031-10-01-b', 'tenable-2031-10-01bc', 'teams-2031-10-01', '2031-10-01', 'tenable', '']) {
+      expect(await load(id), id).toEqual({ outcome: 'Invalid entity file (release)', asked: 0 });
+    }
   });
 });

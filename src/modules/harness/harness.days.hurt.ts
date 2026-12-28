@@ -2,7 +2,7 @@ import { sql, withStatementTimeout } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import { ConflictError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
-import { makerOf, policy } from './harness.days.drawn.js';
+import { makerOf, played, policy } from './harness.days.drawn.js';
 import { factsInUse, type DayMaker } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceRelease, raceWrongNow } from './harness.days.race.js';
@@ -134,6 +134,8 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
   let { plan, hash } = r;
   if (!plan) {
     hash = (await hashOf(sql, r.game, r.day)) ?? null;
+    const seen = await played(sql, r.game, r.day);
+    if (seen) return person(`Left alone: ${seen}`);
     const made = await planDays(r.game, { from: r.day, to: r.day, again: true, ...(now && { now }) });
     const held = made.skipped.get(r.day);
     if (held) return person(`Left alone: ${held}`);

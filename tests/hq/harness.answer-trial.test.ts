@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', async (original) => {
 const names = vi.hoisted(() => ({ now: null as object | null }));
 vi.mock('../../src/modules/footballers/footballers.names.js', async (original) => ({ ...(await original<object>()), currentFootballerNames: () => names.now, namesPending: () => false }));
 const { trialBodySchema, trialGame, trialToday, tryOn, answerTrial } = await import('../../src/modules/harness/harness.answer-trial.js');
-const { TRIAL_GAMES } = await import('../../src/modules/harness/harness.answer-trial.games.js');
+const { TRIAL_GAMES, clubNames } = await import('../../src/modules/harness/harness.answer-trial.games.js');
 
 afterEach(() => { names.now = null; vi.restoreAllMocks(); });
 
@@ -84,4 +84,18 @@ it('is closed to everybody but admins: these are the answers of days to come', a
   const base = '/api/v1/admin/harness';
   for (const path of [`${base}/answer-checks/games`, `${base}/answer-checks/games/tenable/questions`, `${base}/answer-tester`]) expect([path, (await request(app).get(path)).status]).toEqual([path, 401]);
   expect((await request(app).post(`${base}/answer-checks/games/tenable/try`).send({ question: 'q', typed: 'x' })).status).toBe(401);
+});
+
+it('says which footballer a Pass Chain question means: several have one name', async () => {
+  const { passChainTrial } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+  vi.spyOn(passChainTrial, 'players').mockResolvedValue([{ id: 'p1', name: 'Zeddo', clubs: ['Mossford', 'Green Vale'] }, { id: 'p2', name: 'Zeddo', clubs: ['Pebble Town'] }]);
+  vi.spyOn(passChainTrial, 'linked').mockResolvedValue([]);
+  const ask = async (id: string) => (await trialGame('pass-chain').open(id))!.ask;
+  expect(await ask('p1')).toContain('Zeddo here is the footballer who played for Mossford, Green Vale.');
+  expect(await ask('p2')).toContain('Pebble Town');
+});
+
+it('writes a club without its letters only where that is no other club', () => {
+  const all = ['AC Mossford', 'Inter Mossford', 'SL Vale', 'Pell 04 Harbour', 'Dru United'];
+  expect(all.map((c) => clubNames(c, all))).toEqual([['AC Mossford'], ['Inter Mossford'], ['SL Vale', 'Vale'], ['Pell 04 Harbour', 'Pell Harbour'], ['Dru United']]);
 });

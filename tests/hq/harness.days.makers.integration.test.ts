@@ -134,9 +134,9 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
         expect((await checkLists('2027-03-01')).unfinished?.id).toBe(NEWER);
         await name('ar');
-        await settle();
         // The number is right and one man has no name: still not.
         await db.sql`UPDATE wordgame_ar_names SET pid = 'somebody-else' WHERE version = 'invented-names' AND pid = ${u.players[0]!.id}`;
+        await settle();
         expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
         await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
         // Counted a moment ago, and the servers need time to read the names: not yet.
@@ -154,8 +154,31 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(check.unfinished).toBeNull();
         expect(check.games.find((g) => g.key === 'shared-player')).toMatchObject({ newest: NEWER, days: 1, rooms: 10, wrong: false });
         // Taken back, as the loader does it: the days after that are made with the old one again.
-        await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${NEWER}`;
-        expect(await playersList(db.sql, NEWER)).toBe(RELEASE);
+        // Both games have days on it by then, and the loop has been round again.
+        await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: NEWER, seed: 1 })})`;
+        try {
+          await noteLists(new Date());
+          const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
+          expect(await newestRelease(db.sql)).toBe(NEWER);
+          await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${NEWER}`;
+          expect(await playersList(db.sql, NEWER)).toBe(RELEASE);
+          await noteLists(new Date());
+          expect(await newestRelease(db.sql)).toBe(RELEASE);
+        } finally { await db.sql`DELETE FROM name_chain_days`; }
+      });
+
+      it('waits half an hour from the moment a list is finished, however long it lay there unfinished', async () => {
+        for (const l of LANGS3) await name(l);
+        await db.sql`UPDATE wordgame_ar_names SET pid = 'somebody-else' WHERE version = 'invented-names' AND pid = ${u.players[0]!.id}`;
+        await settle();
+        await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await noteLists(new Date());
+        vi.setSystemTime(Date.now() + 29 * 60_000);
+        await noteLists(new Date());
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        vi.setSystemTime(Date.now() + 2 * 60_000);
+        expect(await playersList(db.sql, RELEASE)).toBe(NEWER);
       });
 
       it('never takes the newest list without its names, also with no list in use, and says it', async () => {
@@ -212,10 +235,10 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         const made = async () => { await db.sql`DELETE FROM shared_player_days WHERE day <> '2027-03-02'`; await drawnDays.build('shared-player', 'test', NOW); return (await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day <> '2027-03-02'`).flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs).filter((p) => p.accepted.includes(looked)).length; };
         const before = await made();
         for (const l of LANGS3) await name(l);
-        await settle();
         expect(before).toBeGreaterThan(0);
         for (const l of LANGS3) await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql([{ version: 'invented-names', pid: looked, [`name_${l}`]: 'Extra 3', [`game_name_${l}`]: 'Extra 3', fame: 5 }])}`;
         for (const l of LANGS3) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET players = players + 1 WHERE version = 'invented-names'`;
+        await settle();
         expect(await made()).toBe(before);
         expect((await lists()).at(-1)![1]).toBe(NEWER);
         // A round later the newest stored list is the new one already: what was looked at before still counts.
@@ -270,6 +293,36 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await storeUniverse(db.sql, u);
       await storeCareers(db.sql, u, []);
       expect(wrong).toEqual([['2027-03-05', [expect.stringContaining(`${man.name} is shown for ${club.name}`)]]]);
+    });
+
+    it('asks the career of a little-known footballer too, whom the lists of names know by another id', async () => {
+      // One is free, one is ruled out himself, two under the record theirs was folded into: the last is no `wd:`.
+      const men = [1, 2, 3, 4].map((n) => { const id = `00000000-0000-4000-8000-00000099100${n}`; return { id, wd: n < 4 ? `Q99100${n}` : null, pid: n < 4 ? `wd:Q99100${n}` : id }; });
+      const other = '00000000-0000-4000-8000-000000991009';
+      const ids = [...men.map((m) => m.id), other];
+      const pids = men.map((m) => m.pid);
+      const [set] = await db.sql<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
+      const clear = async () => {
+        await db.sql`DELETE FROM football_grid_judge_player_identities WHERE stub_player_id = ANY(${ids}::uuid[])`;
+        await db.sql`DELETE FROM football_grid_ruled_out`;
+        await db.sql`DELETE FROM football_grid_ruled_out_clues`;
+        await db.sql`DELETE FROM wordgame_players WHERE pid = ANY(${pids})`;
+        await db.sql`DELETE FROM football_players WHERE id = ANY(${ids}::uuid[])`;
+      };
+      await clear();
+      try {
+        await db.sql`INSERT INTO football_players ${db.sql([...men, { id: other, wd: null }].map((m, i) => ({ id: m.id, wikidata_id: m.wd, transfermarkt_id: String(5_900_000 + i), name: `Hidden ${i}`, date_of_birth: '1990-01-01', data_quality_status: 'usable' })))}`;
+        await db.sql`INSERT INTO wordgame_players ${db.sql(men.map((m, i) => ({ release_id: RELEASE, pid: m.pid, name: `Hidden ${i}`, game_name: `hidden ${i}`, fame: 5, aliases: [] as string[] })))}`;
+        await db.sql`INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id) VALUES (${set!.id}, ${men[2]!.id}, ${other}), (${set!.id}, ${men[3]!.id}, ${other})`;
+        await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{accepted}', (payload->'accepted') || ${db.sql.json(pids)}) WHERE game = 'shared_player'`;
+        await db.sql`UPDATE shared_player_days SET pairs = jsonb_set(pairs, '{pairs}', (SELECT jsonb_agg(jsonb_set(p, '{accepted}', (p->'accepted') || ${db.sql.json(pids)})) FROM jsonb_array_elements(pairs->'pairs') p))`;
+        for (const [bit, c] of u.clubs.entries()) await db.sql`INSERT INTO football_grid_ruled_out_clues (clue_key, bit) VALUES (${c.ref}, ${bit})`;
+        for (const [i, id] of [men[1]!.id, other].entries()) await db.sql`INSERT INTO football_grid_ruled_out (player_id, source_id, dob, release, clues, expires_at) VALUES (${id}, ${String(i)}, '1990-01-01', 'invented', ${'1'.repeat(40)}::text::varbit, now() + interval '1 day')`;
+        await drawnDays.build('shared-player', 'test', NOW);
+        const accepted = (await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day <> '2027-03-02'`).flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs.map((p) => p.accepted));
+        expect(accepted).toHaveLength(100);
+        expect(pids.map((pid) => accepted.filter((a) => a.includes(pid)).length)).toEqual([100, 0, 0, 0]);
+      } finally { await clear(); }
     });
 
     it('stops at the last good day, and the schedule does not try again the same day', async () => {
@@ -953,6 +1006,35 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(rows.map((r) => tenableListSchema.parse(r.content).topicKey)[2]).toBe('c-1');
         expect(rows).toHaveLength(3);
       }
+    });
+
+    it('puts another waiting list in the place of a wrong one, once, and puts the old one back', async () => {
+      const { loadDays, planDays, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+      const DAY = '2027-03-03';
+      const wrong = { ...waiting(100), id: 'wrong-1', topicKey: 'wrong-1', release: TEN, matcher: 1 };
+      await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${DAY}, 143, 77, ${db.sql.json(wrong as never)})`;
+      await enter('day', 'wrong-1', eidsAt(100));
+      await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, doubt, model) VALUES ('tenable', 'days', ${`${DAY}:0`}, 'invented', '[]', '{}', 'good', 'It is wrong', 'm') ON CONFLICT DO NOTHING`;
+      const on = async (day: string) => (await days()).find((d) => d.day === day)! as { number: number; list: { topicKey: string } };
+      const options = { from: DAY, to: DAY, again: true, other: true, now: NOW, seed: 4 };
+      const { plan } = await planDays('tenable', options);
+      const late = await planDays('tenable', { ...options, seed: 9 });
+      expect(plan).toMatchObject({ other: true, left: [], days: [{ day: DAY, state: 'good' }] });
+      expect((await on(DAY)).list.topicKey).toBe('wrong-1');
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: DAY, done: true, why: 'made again' }]);
+      expect(await loadDays(plan, 1, NOW)).toEqual([{ day: DAY, done: false, why: 'in place already' }]);
+      const now = await on(DAY);
+      expect(now.number).toBe(143);
+      expect(['a-1', 'b-1', 'c-1', 'd-1', 'e-1']).toContain(now.list.topicKey);
+      expect(await db.sql`SELECT 1 FROM tenable_content_ledger WHERE day = ${DAY} AND topic_key = ${now.list.topicKey}`).toHaveLength(1);
+      expect(await db.sql`SELECT 1 FROM harness.quality_readings WHERE game = 'tenable' AND item_id = ${`${DAY}:0`}`).toHaveLength(0);
+      // A plan from before it.
+      if (late.plan.days[0]!.after.contentVersion !== plan.days[0]!.after.contentVersion) expect((await loadDays(late.plan, 1, NOW))[0]).toMatchObject({ done: false });
+      expect((await on('2027-03-02')).list.topicKey).toBe('stored');
+      expect(await undoPlan('tenable', plan.id, true, NOW)).toEqual([{ day: DAY, done: true, why: 'its old self is back' }]);
+      expect((await on(DAY)).list.topicKey).toBe('wrong-1');
+      expect(await db.sql`SELECT doubt FROM harness.quality_readings WHERE game = 'tenable' AND item_id = ${`${DAY}:0`}`).toEqual([{ doubt: 'It is wrong' }]);
+      expect(await undoPlan('tenable', plan.id, true, NOW)).toEqual([]);
     });
 
     it('shows the judge the title, the note, the ten names and the figures', async () => {

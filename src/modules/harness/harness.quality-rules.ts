@@ -88,8 +88,25 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels',
   'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
-  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',
-  'draft:days': 'A draw of rules, no question', 'football-race:days': 'A draw from match records, no question', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
+  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words, read by the Day Judge',
+  'draft:days': 'A draw of rules, no question; code plays it through', 'football-race:days': 'A draw from match records, no question; code checks it', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
   'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
   'football-grid:boards': 'Boards are scored from how players do on them',
+};
+
+/**
+ * Games the Play page does not show (owner, 27 December 2026): nobody works on them and no AI is paid for them. Under each the
+ * questions only it asks: `lists` as game:shelf, `duels` of the friend duels, `types` of the Daily Challenges. The partner's
+ * games are not meant. To bring a game back, take its line out.
+ */
+export const OFF_PLAY: Readonly<Record<string, { lists?: string[]; duels?: string[]; types?: string[] }>> = {
+  'Squad Spin': { lists: ['squad-spin:spins'] },
+  'Free Kicks': {},
+  'True or False': { types: ['true_false'] },
+  'Road to Goal': {},
+  'Trivia Mines': {},
+  'Higher or Lower': { types: ['high_low'] },
+  Imposter: { types: ['imposter_multi_select'] },
+  'Football Logic': { types: ['football_logic'] },
+  'Last Answer Standing': { duels: ['ultimo'] },
 };

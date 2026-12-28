@@ -234,6 +234,12 @@ describe("dato falso room: deal", () => {
     expect(dealt?.itemIds).toHaveLength(10);
   });
 
+  it("a card whose own label is older than its row's is dealt, under the row's label", async () => {
+    const items = pool(8).map((it) => ({ ...it, payload: { ...it.payload, difficulty: it.difficulty === "hard" ? "easy" : "hard" } }));
+    const dealt = await datoFalsoRoomEngine.deal(async (wanted) => items.filter((it) => (wanted[it.difficulty] ?? 0) > 0), null, 2);
+    expect(datoFalsoRoomEngine.parseContent(dealt?.content)?.cards.map((c) => c.difficulty)).toEqual(["easy", "medium", "easy", "medium", "hard", "medium", "easy", "hard", "medium", "hard"]);
+  });
+
   it("a pool too small for a match deals nothing; one footballer may repeat rather than not start", async () => {
     expect(await datoFalsoRoomEngine.deal(async () => pool(2), null, 2)).toBeNull();
     expect(await datoFalsoRoomEngine.deal(async () => pool(4, true), null, 2)).not.toBeNull();

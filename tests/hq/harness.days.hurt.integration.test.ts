@@ -13,10 +13,10 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
-const { undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+const { REMADE_GAMES, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
 const { raceRows } = await import('../../src/modules/harness/harness.days.race.js');
 const { clearRaceTournamentCache } = await import('../../src/modules/room/games/football-race/football-race.releases.js');
-const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { drawnDays, played } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones.rules.js');
 
@@ -132,8 +132,16 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await db.sql`INSERT INTO conexiones_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', '2027-03-05T12:00:00Z')`;
     await hurtDays.ask(await only(), 'Test', NOW);
     await work(NOW);
-    expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody played it' });
+    expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody has played it already' });
     await db.sql`DELETE FROM conexiones_runs`;
+    // A game whose table of players is not known would look like one nobody has played.
+    for (const game of REMADE_GAMES) {
+      const table = `${game.replaceAll('-', '_')}_runs`;
+      const [ends] = await db.sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table} AND column_name = 'closes_at'`;
+      await db.sql.unsafe(`INSERT INTO ${table} (user_id, day, content_version, state${ends ? ', closes_at' : ''}) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}'${ends ? ", '2027-03-05T12:00:00Z'" : ''})`);
+      expect([game, await played(db.sql as never, game, '2027-03-04')]).toEqual([game, 'somebody has played it already']);
+      await db.sql.unsafe(`DELETE FROM ${table} WHERE day = '2027-03-04'`);
+    }
 
     const day = await only();
     await expect(hurtDays.ask(day, 'Test', new Date('2027-03-03T15:00:00Z'))).rejects.toThrow('Too near');
@@ -235,7 +243,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       await db.sql`INSERT INTO football_race_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}', '2027-03-05T12:00:00Z')`;
       await hurtDays.ask(await only(), 'Test', NOW);
       await work(NOW);
-      expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody played it' });
+      expect(await only()).toMatchObject({ state: 'person', note: 'Left alone: somebody has played it already' });
       await db.sql`DELETE FROM football_race_runs`;
 
       await hurtDays.ask(await only(), 'Test', NOW);

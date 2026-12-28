@@ -1,5 +1,5 @@
 import postgres from 'postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Opt-in, real PostgreSQL with all migrations applied: AGENT_WORK_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_hqagents */
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
@@ -86,6 +86,33 @@ describe.skipIf(!url)('a finished question goes into the game in one step', () =
     expect([...await publish(i, 'draft')]).toEqual([{ stage: 'approved', question_id: i.id }]);
     expect(await inGame(i.id)).toMatchObject({ status: 'draft' });
     await expect(db.savepoint((tx) => tx`SELECT * FROM harness.publish_item(${i.id}, 1, 'archived', '{}', NULL, '{}')`)).rejects.toThrow('draft or published');
+  });
+
+  it('of two workers with the same item, each on its own connection, one publishes and the other writes nothing', async () => {
+    const [one, two] = [postgres(url!, { max: 1 }), postgres(url!, { max: 1 })];
+    // Seen by both, so really stored: taken away again below.
+    const [c] = await one<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES (${`oxley-two-${Math.random()}`}, '{"en":"Oxley"}') RETURNING id`;
+    const [i] = await one<Array<{ id: string; version: number }>>`INSERT INTO harness.items (mode, contract_version, category_id, difficulty, payload, stage) VALUES ('classic', 1, ${c!.id}, 'easy', '{}', 'approved') RETURNING id, version`;
+    const put = (sql: postgres.Sql | postgres.TransactionSql, en: string) => sql<Array<{ stage: string }>>`SELECT stage FROM harness.publish_item(${i!.id}, ${i!.version}, 'published', ${sql.json({ en })}, NULL, ${sql.json(payload)})`;
+    try {
+      let second!: Promise<Array<{ stage: string }>>;
+      let answered = false;
+      const first = await one.begin(async (tx) => {
+        const rows = [...await put(tx, 'The words of the first?')];
+        second = put(two, 'The words of the second?').then((r) => { answered = true; return [...r]; });
+        // It stands at the lock of the item until the first is through.
+        await vi.waitFor(async () => expect((await tx`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid() AND locktype = 'transactionid' AND transactionid = pg_current_xact_id()::xid`)[0]!.n).toBe(1), { timeout: 5_000 });
+        expect(answered).toBe(false);
+        return rows;
+      });
+      expect([first, await second]).toEqual([[{ stage: 'live' }], []]);
+      expect([...await one`SELECT status, prompt ->> 'en' AS en FROM questions WHERE id = ${i!.id}`]).toEqual([{ status: 'published', en: 'The words of the first?' }]);
+    } finally {
+      await one`DELETE FROM harness.items WHERE id = ${i!.id}`;
+      await one`DELETE FROM questions WHERE id = ${i!.id}`;
+      await one`DELETE FROM categories WHERE id = ${c!.id}`;
+      await Promise.all([one.end(), two.end()]);
+    }
   });
 
   it('only the worker may call it', async () => {

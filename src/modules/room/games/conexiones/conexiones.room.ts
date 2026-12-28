@@ -42,8 +42,9 @@ export const conexionesRoomEngine: RoomEngine<ConexionesContent, ConexionesState
     const byDifficulty = new Map<string, CxBoard[]>();
     const seenAt = new Map<string, number>();
     for (const item of await pick(wanted)) {
-      const board = cxBoardSchema.safeParse(item.payload);
-      if (!board.success || board.data.difficulty !== item.difficulty) continue;
+      // The row's label is the one that gets corrected: the copy inside may be older and never keeps a board out.
+      const board = cxBoardSchema.safeParse({ ...(item.payload as object), difficulty: item.difficulty });
+      if (!board.success) continue;
       byDifficulty.set(item.difficulty, [...(byDifficulty.get(item.difficulty) ?? []), board.data]);
       if (item.seen_at) seenAt.set(board.data.id, new Date(item.seen_at).getTime());
     }

@@ -1,4 +1,6 @@
 import { everyoneTests } from '../../modules/moments/dark-arts-testers.js';
+import type { BotEmoteEvent } from '../../modules/emotes/bot-emotes.js';
+import { matchEmotesRealtimeService } from './match-emotes-realtime.service.js';
 import { GRID_MOMENTS, type SeatMoments } from '../../modules/moments/moments.constants.js';
 import { momentsService } from '../../modules/moments/moments.service.js';
 import { stageItems, type StageItems, flairForMatch, type Flair } from '../../modules/badges/badges.flair.js';
@@ -359,6 +361,7 @@ async function processTerminalDeliveries(
   if (resultPayload) {
     const [samples, rematch] = resultPayload;
     const payload = { matchId: state.matchId, state, serverNow: new Date().toISOString(), series: series.info };
+    let shown = false;
     for (const delivery of reachable) {
       try {
         // Arm the exact delivery attempt before exposing its unpredictable ACK
@@ -379,9 +382,16 @@ async function processTerminalDeliveries(
           rewards: rewards.get(delivery.user_id)!,
           rematch,
         });
+        shown = true;
       } catch (error) {
         await deferAfterDeliveryError(state.matchId, delivery, error);
       }
+    }
+    const bot = state.players.find((player) => player.isBot);
+    // Only at the board that decided the series (an earlier one may be delivered again after it).
+    const decided = series.info?.finished && series.info.gameIndex >= Object.values(series.info.wins).reduce((sum, won) => sum + won, series.info.draws);
+    if (bot && shown && decided && series.info?.winnerUserId) {
+      void matchEmotesRealtimeService.botSays(io, { source: 'grid', matchId: state.matchId }, bot.userId, series.info.winnerUserId === bot.userId ? 'won' : 'lost');
     }
   }
   if (series.nextState) {
@@ -448,6 +458,17 @@ function emitTurnResolved(io: QuizballServer, input: {
     resolvedPlayerId: input.outcome === 'correct' ? input.resolvedPlayerId : null,
     ...(input.outcome === 'wrong' && input.attempted ? { attempted: input.attempted } : {}),
   });
+  const bot = input.state.players.find((player) => player.isBot);
+  const event = bot ? gridBotEvent(input.state, bot.userId, input.actorUserId, input.outcome) : null;
+  if (bot && event) void matchEmotesRealtimeService.botSays(io, { source: 'grid', matchId: input.state.matchId }, bot.userId, event);
+}
+
+/** What a turn that is over gives the computer player to send an emote about. */
+export function gridBotEvent(state: Pick<FootballGridState, 'phase'>, botUserId: string, actorUserId: string, outcome: 'correct' | 'wrong' | 'already_used' | 'pass' | 'timeout'): BotEmoteEvent | null {
+  // A board that is over has its celebration; a word about the result comes once the series is decided (processTerminalDeliveries).
+  if (state.phase === 'terminal') return null;
+  if (actorUserId === botUserId) return outcome === 'correct' ? 'squareTaken' : null;
+  return outcome === 'correct' ? 'rivalTookSquare' : 'rivalMissed';
 }
 
 /**
@@ -569,8 +590,11 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
   await emitState(io, state);
 }
 
-/** What each seat plays when it takes a square, the rival misses or it wins the board. (A guest has nothing: nothing is found for one.) */
-const gridMoments = (players: readonly { userId: string; isBot?: boolean }[]) => momentsService.forSeats(players.map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS);
+/** What each seat plays when it takes a square, the rival misses or it wins the board. (A guest has nothing: nothing is found for one. A computer player has the pack in the ranks only.) */
+async function gridMoments({ matchId, players }: Pick<FootballGridState, 'matchId' | 'players'>) {
+  const bots = everyoneTests || (players.some((p) => p.isBot) && Boolean(await rankRepo.pinnedTable('grid', matchId).catch(() => null)));
+  return momentsService.forSeats(players.filter((p) => bots || !p.isBot).map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS);
+}
 
 /**
  * What the client learns about the other seat. A guest playing a bot ("Play now"
@@ -781,7 +805,7 @@ export const footballGridRealtimeService = {
     state = current;
     const ids = state.players.map((player) => player.userId);
     // One read for the portrait ball and the 3D set, so the two always agree.
-    const [users, items, flair, moments] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids), gridMoments(state.players)]);
+    const [users, items, flair, moments] = await Promise.all([usersRepo.getByIds(ids), stageItems(ids), flairForMatch(state.matchId, ids), gridMoments(state)]);
     const series = await footballGridRepo.getSeriesInfoForMatch(state.matchId).catch(() => null);
     // Ranked points feed the tier frames on the HUD and kickoff gate, same as
     // ranked/auction; a profile miss must never block the match handoff.
@@ -1212,7 +1236,7 @@ export const footballGridRealtimeService = {
       const [users, items, flair, badges, moments] = await Promise.all([
         usersRepo.getByIds([opponent.userId]), stageItems([opponent.userId]), flairForMatch(matchId, [opponent.userId]),
         rankService.badges(GRID_RANK_KEY, [opponent.userId]).catch(() => null),
-        gridMoments(state.players),
+        gridMoments(state),
       ]);
       const opponentUser = users.get(opponent.userId);
       const rp = badges ? badges.get(opponent.userId)?.rp : (await rankedService.ensureProfile(opponent.userId).catch(() => null))?.rp;

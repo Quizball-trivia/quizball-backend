@@ -8,6 +8,8 @@ vi.mock('../../src/modules/moments/dark-arts-testers.js', () => ({
   isDarkArtsTester: (id: string) => testers.all || testers.ids.has(id),
 }));
 
+vi.mock('../../src/modules/emotes/bot-emotes.js', async (original) => ({ ...(await original<object>()), toxicOnSale: async () => false }));
+
 const { momentsService, momentPickBodySchema } = await import('../../src/modules/moments/moments.service.js');
 const { MOMENTS, MOMENT_IDS, DARK_ART_GOALS, AUCTION_MOMENTS, GRID_MOMENTS, KICKOFF_MOMENTS } = await import('../../src/modules/moments/moments.constants.js');
 
@@ -34,8 +36,8 @@ describe('celebrations per moment', () => {
     expect(await momentsService.forSeats([{ userId: ME }, { userId: RIVAL }], GRID_MOMENTS)).toEqual(new Map([[ME, { gridSquare: ['stamp', 'undernose'] }]]));
     repo.picks.mockResolvedValue([{ user_id: ME, moment: 'gridSquare', item_id: 'undernose' }]);
     expect((await momentsService.forSeats([{ userId: ME }], GRID_MOMENTS)).get(ME)).toEqual({ gridSquare: ['undernose'] });
-    // Dropped (owner 12-26): whoever has one from before plays nothing for it.
-    expect(await momentsService.forSeats([{ userId: ME }], AUCTION_MOMENTS)).toEqual(new Map());
+    // The auction plays the others' too (owner 12-28), but not its own dropped ones (12-26).
+    expect(await momentsService.forSeats([{ userId: ME }], AUCTION_MOMENTS)).toEqual(new Map([[ME, { auctionWon: ['stamp', 'undernose'] }]]));
   });
 
   it('forgets a pick that is no longer owned', async () => {
@@ -44,7 +46,7 @@ describe('celebrations per moment', () => {
     expect((await momentsService.getSlots(ME)).find((s) => s.moment === 'gridSquare')).toEqual({ moment: 'gridSquare', owned: ['stamp'], pick: null });
   });
 
-  it('gives guests and computer players none, and does not ask about them', async () => {
+  it('gives guests none, nor computer players while the pack is not on sale, and does not ask what they own', async () => {
     expect(await momentsService.forSeats([{ userId: ME, guest: true }, { userId: RIVAL, bot: true }], GRID_MOMENTS)).toEqual(new Map());
     expect(repo.owned).not.toHaveBeenCalled();
   });

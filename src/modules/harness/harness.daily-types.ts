@@ -5,7 +5,7 @@ import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../p
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
-import { KINDS, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -47,12 +47,14 @@ const alone = <T>(work: (tx: Db) => Promise<T>): Promise<T | null> => sql.begin(
   return mine!.yes ? work(tx) : null;
 }) as Promise<T | null>;
 
-export interface TypesRules { on: boolean; perDay: number; partner: boolean }
+export interface TypesRules { on: boolean; perDay: number; partner: boolean; /** Kinds whose own switch is off. */ off: TypeKind[] }
 async function rulesNow(db: Db = sql): Promise<TypesRules> {
-  const [r] = await db<TypesRules[]>`
+  const [r] = await db<Array<Omit<TypesRules, 'off'> & { open: string[] }>>`
     SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'types.on'), false) AS on, coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'types.partner'), false) AS partner,
-           coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'types.per_day'), 0) AS "perDay"`;
-  return r!;
+           coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'types.per_day'), 0) AS "perDay",
+           ARRAY(SELECT key FROM harness.policies WHERE key = ANY(${Object.values(OWN_SWITCH)}::text[]) AND value = 'true'::jsonb) AS open`;
+  const { open, ...rules } = r!;
+  return { ...rules, off: KINDS.filter((k) => { const own = OWN_SWITCH[k]; return !!own && !open.includes(own); }) };
 }
 
 /** A category the dailies draw from. (Of `categories c`.) */
@@ -332,14 +334,14 @@ export const dailyTypes = {
   /** The day's drafts, once a day: the kinds that are played most for what they have come first, the newest first. */
   async takeDay(rules: TypesRules, now: Date = new Date()): Promise<number> {
     const { day, hour } = clock(now);
-    const asked = `${day}:${rules.perDay}`;
+    const asked = `${day}:${rules.perDay}:${rules.off.join()}`;
     if (hour < FROM_HOUR || looked === asked) return 0;
     const taken = await alone(async (tx) => {
       const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
       const left = rules.perDay - today!.n;
       if (left <= 0) return 0;
       const home = await homes(tx);
-      const shares = dayShares(left, await needs(tx, home));
+      const shares = dayShares(left, (await needs(tx, home)).filter((n) => !rules.off.includes(n.kind)));
       const bad = [...(await badMarks(tx)).keys()];
       const before = await beforeOf(tx, tx`(q.status = 'published' OR q.id::text = ANY(${bad}::text[]) OR q.id IN (SELECT question_id FROM harness.type_drafts WHERE state = ANY(${OPEN}::text[])))`);
       let n = 0;

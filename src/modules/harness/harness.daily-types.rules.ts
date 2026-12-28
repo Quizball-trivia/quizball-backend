@@ -37,6 +37,8 @@ export const TYPE_KINDS = {
 } as const satisfies Record<string, { name: string; game: string; daily: DailyChallengeType; perPlay: number }>;
 export type TypeKind = keyof typeof TYPE_KINDS;
 export const KINDS = Object.keys(TYPE_KINDS) as TypeKind[];
+/** Kinds that came to the line after it went live: each is taken only once its own switch is on, too. */
+export const OWN_SWITCH: Readonly<Partial<Record<TypeKind, string>>> = {};
 /** Kinds the dailies ask that never wait as drafts, and why. A test holds this and the list above to what HQ shows. */
 export const NO_DRAFTS: Readonly<Record<string, string>> = {
   stat_sniper: 'Counted by a script from match data and loaded when it is ready',

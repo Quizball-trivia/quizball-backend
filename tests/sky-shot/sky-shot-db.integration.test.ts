@@ -211,6 +211,20 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       expect(await left()).toMatchObject([{ runs: [id(2)], busy: false }]);
     });
 
+    it('leaves a row alone that another server took over, also when it looks the same again', async () => {
+      let given = 0;
+      const { lookups } = server({ give: async () => {
+        given += 1;
+        // Typed again, taken over after the lease, held there and written back.
+        if (given === 1) await db.sql`UPDATE sky_shot_lookups SET tries = tries + 1, busy_until = NULL, due_at = now() + interval '1 minute'`;
+        return 'done';
+      } });
+      await lookups.add(lookup(RUNS[0]));
+      await vi.waitFor(() => expect(given).toBe(1));
+      await lookups.run();
+      expect(await left()).toMatchObject([{ runs: [RUNS[0]], tries: 2 }]);
+    });
+
     it('goes on after a server that stopped in the middle, and keeps a run whose kick is with the judge', async () => {
       const gone = server({ settle: () => new Promise(() => {}) });
       await gone.lookups.add(lookup(RUNS[0]));

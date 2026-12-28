@@ -897,6 +897,8 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
         await t`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
         step = playerReports.runDue(NIGHT);
         for (let n = 0; n < 200 && (await t`SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database AND d.datname = current_database() WHERE l.locktype = 'advisory' AND NOT l.granted`).length === 0; n += 1) await new Promise((r) => setTimeout(r, 20));
+        // Nothing is handed on before the other is done.
+        expect((await t`SELECT state FROM harness.report_items WHERE item_id = ${id}`).map((i) => i.state)).not.toContain('asked');
         // As the Question Checker holds the questions of its round.
         expect(await t`SELECT 1 FROM questions WHERE id = ${id}::uuid FOR NO KEY UPDATE NOWAIT`).toHaveLength(1);
       });

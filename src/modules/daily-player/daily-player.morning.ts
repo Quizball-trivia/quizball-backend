@@ -53,9 +53,11 @@ export function morning(outcome: Outcome, now = new Date(), missing: readonly st
   const games = all.length + some.length + read.length + once.length;
   const quiet = [...(outcome.once.length ? [`${outcome.once.length} failed once and went right when tried again`] : []), ...(outcome.known.length ? [`${outcome.known.length} known and accepted`] : [])].join(', ');
 
+  const group = womensSide(lines);
+
   if (!games) return `# Games this morning, ${date}\n\nNo game was played. **To do:** start the daily player again.\n`;
   if (!faults.length && !missing.length) {
-    return `${date}: all is well. ${games} games were played, ${all.length} of them in all ${LOCALES.length} languages. Nothing to do.${quiet ? ` (${quiet}.)` : ''}\n`;
+    return `${date}: all is well. ${games} games were played, ${all.length} of them in all ${LOCALES.length} languages. Nothing to do.${quiet ? ` (${quiet}.)` : ''}\n${group.length ? `\n${group.join('\n')}` : ''}`;
   }
 
   const points = new Map<string, Fault[]>();
@@ -80,6 +82,7 @@ export function morning(outcome: Outcome, now = new Date(), missing: readonly st
     ...(missing.length ? ['## Not played to the end', '', `${and([...new Set(missing.map(plain))])}.`, '', '**To do:** start the daily player again. Until then nobody knows about these games.', ''] : []),
     ...(soon.length ? ['## Players can meet this today or tomorrow', '', ...soon.map((list, i) => point(list, i + 1)), ''] : []),
     ...(later.length ? ['## On a later day, there is still time', '', ...later.map((list, i) => point(list, soon.length + i + 1)), ''] : []),
+    ...group,
     '## What was played', '',
     ...(all.length ? [`- **Played in all ${LOCALES.length} languages:** ${all.join(', ')}.`] : []),
     ...some.map(([name, locales]) => `- **${name}:** played in ${inWords(locales)}; other languages on other days.`),
@@ -88,6 +91,15 @@ export function morning(outcome: Outcome, now = new Date(), missing: readonly st
     ...(quiet ? ['', `Nothing to do about these: ${quiet}.`] : []),
     '',
   ].join('\n');
+}
+
+/** The coming days by name, endless stock as a number. */
+function womensSide(lines: Outcome['lines']): string[] {
+  const days = lines.flatMap((l) => (l.day ? (l.undecided ?? []).map((u) => `- ${dayInWords(l.day!)}, ${u}.`) : []));
+  const online = lines.reduce((n, l) => n + (l.day ? 0 : l.undecided?.length ?? 0), 0);
+  if (!days.length && !online) return [];
+  return ["## Women's side", '', "Played for Both accepts these footballers under the men's club name. No fault, nothing to do: whether they count there is not decided yet.", '',
+    ...days, ...(online ? [`- Friends and online: ${online} more, named in the full report.`] : []), ''];
 }
 
 /** Checks between games, not games of their own. */

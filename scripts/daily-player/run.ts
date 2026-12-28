@@ -2,7 +2,7 @@
  * The daily player: plays every Play page game with the stored content, as a player would, and writes down what went
  * wrong. Reads only: it refuses to start on a database it could write to.
  * morning.md is the one page for people, report.md has everything.
- *   DB_READ_ONLY=on DATABASE_URL=… npx tsx scripts/daily-player/run.ts --out <folder> [--games a,b] [--days 30] [--sample 20] [--known <file.json>]
+ *   DB_READ_ONLY=on DATABASE_URL=… npx tsx scripts/daily-player/run.ts --out <folder> [--games a,b] [--days 30] [--sample 20] [--known <file.json>] [--womens-side <file.json>]
  *   --units a,b plays only these pieces of a game; --names off leaves the footballers' name lists out (typed games need them)
  *   --part 2/3 plays a third of the games into <folder>/part-2 (all of them in one process need more than 2 GB);
  *   --merge 3 then makes one report of the three. A part that was stopped is named in it with its games.
@@ -59,12 +59,14 @@ const { loadNames } = await import('../../src/modules/daily-player/daily-player.
 const { DAILY_PLAYERS } = await import('../../src/modules/daily-player/daily-player.games.js');
 const { contextFor, playAll } = await import('../../src/modules/daily-player/daily-player.run.js');
 
+/** A private list beside the reports; nothing when it is not there. */
+const listFrom = (name: string) => { const file = arg(name); return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []; };
 const wanted = arg('games')?.split(',');
 const onlyUnits = arg('units')?.split(',');
 const size = Math.ceil(DAILY_PLAYERS.length / (parts || 1));
 const games = (part ? DAILY_PLAYERS.slice((part - 1) * size, part * size) : DAILY_PLAYERS).filter((p) => !wanted || wanted.includes(p.id))
   .map((p) => (onlyUnits ? { ...p, units: async (c: Parameters<typeof p.units>[0]) => (await p.units(c)).filter((u) => onlyUnits.includes(u.id)) } : p));
-const ctx = contextFor(new Date(arg('now') ?? Date.now()), { days: Number(arg('days') ?? 30), sample: Number(arg('sample') ?? 20) });
+const ctx = contextFor(new Date(arg('now') ?? Date.now()), { days: Number(arg('days') ?? 30), sample: Number(arg('sample') ?? 20), womensSide: listFrom('womens-side') });
 writeFileSync(join(out, 'games.json'), JSON.stringify({ today: ctx.today, until: ctx.until, games: games.map(({ id, name }) => ({ id, name })) }));
 
 // A refused answer of the daily player is not a player's: it is never noted down with the others.
@@ -76,9 +78,8 @@ const started = Date.now();
 const seconds = () => `${((Date.now() - started) / 1000).toFixed(0)}s`;
 if (arg('names') !== 'off') await loadNames();
 console.log(seconds(), 'names loaded');
-const knownFile = arg('known');
 const outcome = await playAll(games, ctx, {
-  known: knownFile && existsSync(knownFile) ? JSON.parse(readFileSync(knownFile, 'utf8')) : [],
+  known: listFrom('known'),
   onLine(line, faults) {
     appendFileSync(join(out, 'lines.jsonl'), jsonl([line]));
     if (faults.length) appendFileSync(join(out, 'faults.jsonl'), jsonl(faults));

@@ -60,6 +60,8 @@ export class Sheet {
   /** Goes through the languages and writes down each one that was played through. */
   *playing<L extends string>(locales: readonly L[]): Generator<L> { for (const l of locales) { yield l; this.playedIn.add(l); } }
   note(name: string): void { this.notes.set(name, (this.notes.get(name) ?? 0) + 1); }
+  /** Told on the page in a group of its own, never a fault: a person has still to decide whether it is one. */
+  readonly undecided = new Set<string>();
   /** What an online game can deal from its stock; the report has a line for every one. */
   stock: StockLine | null = null;
   get faults(): Fault[] { return [...this.found.values()]; }
@@ -75,6 +77,8 @@ export interface PlayContext {
   until: string;
   /** How many pieces of endless stock to play per game. */
   sample: number;
+  /** Footballers of a club's women's side, by id (from a private file: nothing the games store says so). */
+  womensSide: ReadonlySet<string>;
   /** The same for the same day and name: a second try plays the same pieces, tomorrow plays others. */
   rand(name: string): () => number;
 }

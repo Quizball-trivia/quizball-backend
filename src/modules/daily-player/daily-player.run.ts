@@ -9,13 +9,13 @@ const stillKnown = (until: string, today: string, now: Date): boolean => (until.
 export const isKnown = (known: readonly Known[], fault: Fault, today: string, now = new Date()): boolean =>
   known.some((k) => stillKnown(k.until, today, now) && k.reason.trim() !== '' && fits(k, fault));
 
-export interface Line { game: string; name: string; day: string | null; unit: string; played: number; right: number; faults: number; known: number; notes: Record<string, number>; playedIn: string[]; readIn: string[]; stock?: StockLine; ms: number }
+export interface Line { game: string; name: string; day: string | null; unit: string; played: number; right: number; faults: number; known: number; notes: Record<string, number>; playedIn: string[]; readIn: string[]; undecided?: string[]; stock?: StockLine; ms: number }
 export interface Outcome { today: string; until: string; lines: Line[]; faults: Fault[]; known: Fault[]; /** Met in one try only. */ once: Fault[] }
 
-export function contextFor(now: Date, options: { days?: number; sample?: number; seed?: string } = {}): PlayContext {
+export function contextFor(now: Date, options: { days?: number; sample?: number; seed?: string; womensSide?: readonly string[] } = {}): PlayContext {
   const today = releaseDay(now);
   const seed = options.seed ?? today;
-  return { today, until: addDays(today, options.days ?? 30), sample: options.sample ?? 20, rand: (name) => randomOf(`${seed}|${name}`) };
+  return { today, until: addDays(today, options.days ?? 30), sample: options.sample ?? 20, womensSide: new Set(options.womensSide), rand: (name) => randomOf(`${seed}|${name}`) };
 }
 
 async function playOnce(player: GamePlayer, unit: Unit): Promise<Sheet> {
@@ -60,7 +60,7 @@ export async function playAll(players: readonly GamePlayer[], ctx: PlayContext, 
       const real = faults.filter((f) => !accepted.includes(f));
       const line: Line = {
         game: player.id, name: player.name, day: unit.day, unit: unit.id, played: first.played, right: first.right, faults: real.length, known: accepted.length,
-        notes: Object.fromEntries(first.notes), playedIn: [...first.playedIn], readIn: [...first.readIn], ...(first.stock ? { stock: first.stock } : {}), ms: Date.now() - started,
+        notes: Object.fromEntries(first.notes), playedIn: [...first.playedIn], readIn: [...first.readIn], ...(first.undecided.size ? { undecided: [...first.undecided] } : {}), ...(first.stock ? { stock: first.stock } : {}), ms: Date.now() - started,
       };
       out.lines.push(line);
       out.faults.push(...real);

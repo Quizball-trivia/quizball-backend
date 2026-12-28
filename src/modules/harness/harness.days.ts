@@ -5,6 +5,7 @@ import { addDays, dayNumber } from '../pistas/pistas.days.js';
 import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
@@ -123,6 +124,8 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
     if (!text) return fail(`fact ${i + 1} is missing in a language`);
     facts.push(text);
   }
+  const broken = brokenTexts({ display, facts })[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const chip = (kind: Clue['kind'], icon: string): Clue | null => {
     const text = chips.get(chipKey(kind, icon));
     return text ? { kind, icon, text: { ...text } } : null;

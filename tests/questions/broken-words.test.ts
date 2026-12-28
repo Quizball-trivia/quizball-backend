@@ -1,0 +1,45 @@
+import { expect, test } from 'vitest';
+import { brokenTexts, brokenWords } from '../../src/modules/questions/broken-words.js';
+
+test('a word half in another alphabet is broken', () => {
+  expect(brokenWords('Ο Μορλάκης σκόραρε στο Παλeο.', 'el', 'Morlakis scored at the Paleo.')).toEqual(['Παλeο']);
+  expect(brokenWords('Вортак ушёл из «Лунaра».', 'ru', 'Vortak left Lunara.')).toEqual(['Лунaра']);
+  expect(brokenWords('ვორტაკმა бომბარდირის ტიტული მოიგო.', 'ka', 'Vortak was the top scorer.')).toEqual(['бომბარდირის']);
+  expect(brokenWords('Vortak ganó con el Лunara.', 'es', 'Vortak won with Lunara.')).toEqual(['Лunara']);
+});
+
+test('a word of another language in the middle of the sentence is broken, also when the English has it', () => {
+  expect(brokenWords('Ο Μορλάκης dirigió τη Λουνάρα.', 'el', 'Morlakis managed Lunara.')).toEqual(['dirigió']);
+  expect(brokenWords('Мяч Вортака made it 3:1.', 'ru', 'A Vortak goal made it 3-1.')).toEqual(['made', 'it']);
+  expect(brokenWords('ვორტაკი „ლუნარას“ home სტადიონზე თამაშობდა.', 'ka', 'Vortak played at the home ground of Lunara.')).toEqual(['home']);
+  expect(brokenWords('Вортак выиграл требл и „titul“.', 'ru', 'Vortak won the treble and the title.')).toEqual(['titul']);
+});
+
+test('names, short names, brands and quoted originals stay', () => {
+  for (const [text, lang, en] of [
+    ['VARის გამო გოლი არ ჩაითვალა, FC ლუნარამ UEFAს მიმართა.', 'ka', 'VAR ruled the goal out and FC Lunara wrote to UEFA.'],
+    ['سجّل لكن الـVAR ألغى الهدف، وFWA منحته الجائزة وHammers.', 'ar', 'He scored but VAR ruled it out; the FWA gave him the prize, Hammers.'],
+    ['Девиз клуба — Siempre a la luna.', 'ru', 'The club motto is Siempre a la luna.'],
+    ['Siempre a la luna', 'ka', 'Siempre a la luna'],
+    ['Το play-off του Champions League το 2027.', 'el', 'The 2027 Champions League play-off.'],
+    ['Людовик XIV и форма adidas.', 'ru', 'Louis XIV and the adidas kit.'],
+    ['Лига (Més que una lluna) — девиз «Més que una lluna».', 'ru', 'The motto Més que una lluna.'],
+    ['Лучшие по версии болельщиков lunara.com', 'ru', 'The best by fans of lunara.com'],
+    ['Vortak a gagné à Köln.', 'fr', 'Vortak won in Cologne.'],
+  ] as const) expect(brokenWords(text, lang, en)).toEqual([]);
+});
+
+test('every text of a question or a day is read, with its place', () => {
+  const question = { prompt: { en: 'Who won?', el: 'Ποιος νίκησε;' }, options: [{ text: { en: 'Vortak', el: 'Βόρtακ' } }], accepted_answers: ['Βόρtακ'] };
+  expect(brokenTexts(question)).toEqual([{ path: 'options[0].text.el', words: ['Βόρtακ'] }]);
+});
+
+test('a broken letter, a sign nobody sees and a letter the language does not have are broken', () => {
+  expect(brokenWords('Вортак забил на «Луна\uFFFDаде».', 'ru', 'Vortak scored at the Lunarada.')).toEqual(['«Луна\uFFFDаде».']);
+  expect(brokenWords('Vortak marcó, \u200Bmientras Lunara dormía.', 'es', 'Vortak scored while Lunara slept.')).toEqual(['\u200Bmientras']);
+  expect(brokenWords('Мірон Вортак.', 'ru', 'Miron Vortak.')).toEqual(['Мірон']);
+  expect(brokenWords('Ворталлла купили летом.', 'ru', 'Vortall was bought in summer.')).toEqual(['Ворталлла']);
+  expect(brokenWords('ვორტაკმა გააქტიურა პუნქტი და კლუბი დააარსა.', 'ka', 'Vortak triggered the clause and founded the club.')).toEqual([]);
+  expect(brokenWords('Sein Passspiel ist gut.', 'de', 'His passing is good.')).toEqual([]);
+  expect(brokenWords('می\u200Cخوابد لونارا', 'ar', 'Lunara sleeps')).toEqual([]);
+});

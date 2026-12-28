@@ -6,6 +6,7 @@ import { asciiDigits, goalSchema, nameProblem, namesMinuteValue, type MinutoGoal
 
 export { nameProblem, namesMinuteValue };
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 
 // The Day Builder for Minuto ("What Minute?"): a day is ten famous goals and the player guesses the minute of each.
 // A round here is one goal. No agent writes a goal: each comes from harness.minuto_candidates (goals two sources
@@ -177,6 +178,8 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
     }
   }
   const merged = { ...goal, home: { ...goal.home, name: named.home }, away: { ...goal.away, name: named.away }, scorer: { ...goal.scorer, name: named.scorer } };
+  const broken = brokenTexts(named)[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   // The seed's own check: the schema, and no public text that names the minute (a translated name could).
   const made = checkGoal(merged);
   if ('reason' in made) return fail(`the game's checks refused it: ${made.reason}`);

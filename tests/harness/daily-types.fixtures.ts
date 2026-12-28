@@ -4,9 +4,10 @@ import type { TypeDraft, TypeKind } from '../../src/modules/harness/harness.dail
 export const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
 /** A text in every language: each its own words, with the numbers of the English one kept. */
-export const inAll = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : OWN[l] ? `${OWN[l]} ${mark(en)} ${(en.match(/\d+/g) ?? []).join(' ')}`.trim() : `${l} ${en}`.slice(0, 200)]));
-/** Tells two texts apart in letters of their own. */
-const mark = (en: string) => { const n = [...en].reduce((s, c) => (s * 31 + c.charCodeAt(0)) % 9973, 7); return 'აბგდევზთიკ'[n % 10]! + 'абвгдежзик'[Math.floor(n / 10) % 10]! + 'αβγδεζηθικ'[Math.floor(n / 100) % 10]! + 'ابتثجحخدذر'[Math.floor(n / 1000) % 10]!; };
+export const inAll = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : OWN[l] ? `${OWN[l]} ${mark(en, l)} ${(en.match(/\d+/g) ?? []).join(' ')}`.trim() : `${l} ${en}`.slice(0, 200)]));
+/** Tells two texts apart in letters of the language's own. */
+const LETTERS: Record<string, string> = { ka: 'აბგდევზთიკ', ru: 'абвгдежзик', el: 'αβγδεζηθικ', ar: 'ابتثجحخدذر' };
+const mark = (en: string, lang: string) => { const n = [...en].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 7); return [...n.toString(5).padStart(6, '0')].map((d, i) => LETTERS[lang]![Number(d) + (i % 2) * 5]).join(''); };
 
 const e = (en: string) => ({ en });
 export const CLUBS = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers'];

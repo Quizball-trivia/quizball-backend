@@ -1,4 +1,5 @@
 import { normalizeAnswer } from '../../realtime/possession-answer-matching.js';
+import { brokenNote, brokenTexts } from './broken-words.js';
 
 /**
  * Deterministic content gate for anything that becomes (or mutates) a published
@@ -73,6 +74,12 @@ function requireLocales(field: unknown, path: string, issues: QuestionContentIss
         message: `Missing or empty ${locale} text`,
       });
     }
+  }
+}
+
+function collectBrokenWords(texts: Record<string, unknown>, issues: QuestionContentIssue[]): void {
+  for (const { path, words } of brokenTexts(texts)) {
+    issues.push({ code: 'broken-word', path, severity: 'block', message: brokenNote(words) });
   }
 }
 
@@ -406,6 +413,7 @@ export function validateQuestionContent(input: ValidateInput): QuestionContentIs
   collectCorruptedStrings(input.payload, 'payload', issues);
 
   requireLocales(input.prompt, 'prompt', issues);
+  collectBrokenWords({ prompt: input.prompt, explanation: input.explanation }, issues);
 
   const promptEn = localeString(input.prompt, 'en') ?? '';
   const promptKa = localeString(input.prompt, 'ka') ?? '';
@@ -436,6 +444,7 @@ export function validateQuestionContent(input: ValidateInput): QuestionContentIs
     return issues;
   }
   const payload = payloadCandidate;
+  collectBrokenWords({ payload }, issues);
 
   switch (input.type) {
     case 'put_in_order':

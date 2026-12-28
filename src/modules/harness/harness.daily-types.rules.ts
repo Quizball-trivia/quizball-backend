@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { brokenNote, brokenWords } from '../questions/broken-words.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { fuzzyMatchesAnswerV2 } from '../../realtime/possession-answer-matching.js';
 import { evidenceUrl } from '../room/content-checks.js';
@@ -676,6 +677,8 @@ export function languageFaults(d: TypeDraft): Array<{ key: string; lang: string;
       const year = yearLost(english, here);
       if (year) add(s.key, lang, `the year ${year} is missing`);
     }
+    const broken = brokenWords(here, lang, english);
+    if (broken.length > 0) add(s.key, lang, brokenNote(broken));
     if (here.length > roomFor(s.role, s.max)) add(s.key, lang, `too long: ${here.length} characters, at most ${roomFor(s.role, s.max)}`);
     if (d.kind === 'clue_chain' && s.key.startsWith('c')) {
       const told = namedInClue(here, names);

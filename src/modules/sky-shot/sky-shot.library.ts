@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { answerKey, buildMatcher } from './sky-shot.match.js';
 import { ANSWER_KINDS, isPeople, LOCALES, type Locale, skyShotAnswerSchema, skyShotPromptSchema, type SkyShotAnswer, type SkyShotPrompt } from './sky-shot.rules.js';
 
@@ -52,6 +53,8 @@ export function problemsOf(id: string, given: QuestionContent): string[] {
     const example = content.answers.find((a) => missing.some((locale) => !a.name[locale]));
     problems.push(`Missing in ${missing.join(', ')}${example ? ` (for example "${example.name.en}")` : ' (the question)'}`);
   }
+  const broken = brokenTexts({ question: content.question, answers: content.answers.map((a) => a.name) })[0];
+  if (broken) problems.push(`${broken.path}: ${brokenNote(broken.words)}`);
   if (!content.answers.some((a) => a.tier === 0)) problems.push('No answer is marked as the obvious one (rarity 0)');
   return problems.slice(0, 12);
 }

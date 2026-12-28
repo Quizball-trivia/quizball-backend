@@ -11,7 +11,7 @@ export const PLAY_GAME_SLUGS: ReadonlySet<string> = new Set([
   // Season 3 page cards
   'football-treble', 'football-chess',
   // Daily row
-  'football-draft', 'football-darts-501', 'conexiones-futboleras', 'tenable', 'minuto', 'shared-player', 'name-chain',
+  'sky-shot', 'football-draft', 'football-darts-501', 'conexiones-futboleras', 'tenable', 'minuto', 'shared-player', 'name-chain',
   'football-horserace', 'dato-falso-futbolero', 'buscaminas', 'pistas', 'daily-moneyDrop', 'daily-countdown',
   'daily-careerPath', 'daily-cardDetective', 'lab-missing-xi', 'daily-passChain', 'mini-guess-the-goal',
   'daily-statSniper', 'daily-trueFalse',

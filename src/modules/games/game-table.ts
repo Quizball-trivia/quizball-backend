@@ -22,7 +22,7 @@ interface Open { by: 'open'; id: string }
 const maker = (id: string): Maker => ({ by: 'maker', id });
 /** `writer`: who wrote it, so that somebody else's AI has to be among those who check. */
 const agents = (list: readonly string[], writer?: string): Agents => ({ by: 'agents', agents: list, writer });
-/** The test that holds the rules, and the records everything is drawn from. */
+/** `file#title`: the test that holds the rule, and the records everything is drawn from. */
 const code = (test: string, source: string): Code => ({ by: 'code', test, source });
 const person = (does: string): Person => ({ by: 'person', does });
 /** `file#text`: where it is done. The text must stand in that file. */
@@ -35,8 +35,8 @@ const open = (id: string): Open => ({ by: 'open', id });
 export interface Duties {
   /** Who makes its content. */
   writer: Maker | Person | Open;
-  /** Whether it is true: an AI of another maker than the writer's, or code over records. */
-  facts: Agents | Code | Open;
+  /** Whether it is true: an AI of another maker than the writer's, code over records, or a maker that compares it with them every day. */
+  facts: Agents | Code | Maker | Open;
   /** Whether the whole thing makes sense: one AI or person at least. Code never does this; only a day with nothing to read goes without. */
   sense: Agents | Person | Listed | NotNeeded | Open;
   /** All twelve languages, before it is played. */
@@ -74,6 +74,8 @@ export interface GameIds {
   cards?: readonly string[];
   /** game-reports.schemas.ts */
   reports?: readonly string[];
+  /** practice-questions.ts: its name when it is played against the computer in the browser. */
+  practice?: readonly string[];
   /** Its name in the daily check of refused answers. */
   typed?: readonly string[];
   tables?: readonly string[];
@@ -122,17 +124,17 @@ export const GAME_TABLE = {
   'tic-tac-toe': {
     name: 'Tic Tac Toe', ids: { hq: 'football-grid', cards: ['mini-football-grid'], reports: ['football-grid'], typed: ['tic-tac-toe'] },
     duties: {
-      writer: maker('hand-ttt'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts', 'the football database'), sense: listed,
-      languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: notNeeded('its boards are dealt again and again'), alarm: place("src/modules/harness/harness.output.ts#of('football-grid', ttt"), page: listed, reports: listed,
+      writer: maker('hand-ttt'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts#refuses a fact without evidence', 'the football database'), sense: listed,
+      languages: STORED_TEXTS, refill: notNeeded('its boards are dealt again and again'), alarm: place("src/modules/harness/harness.output.ts#of('football-grid', ttt"), page: listed, reports: listed,
       typed: listed, undo: place('src/modules/football-grid/football-grid-hq.repo.ts#offBoards'), stuck: place('src/realtime/services/stale-match-sweeper.service.ts#footballGridService.cancelAdministratively'),
     },
   },
   auction: {
     name: 'Auction', ids: { hq: 'auction', cards: ['auction'], reports: ['auction'] },
     duties: {
-      writer: maker('cards'), facts: code('tests/auction/auction2-packs.test.ts', 'the football database'), sense: person('puts the packs together'), languages: STORED_TEXTS,
+      writer: maker('cards'), facts: maker('auction-keeper-prod'), sense: person('puts the packs together'), languages: STORED_TEXTS,
       refill: maker('auction-keeper-prod'), alarm: maker('auction-keeper-prod'), page: listed, reports: listed, typed: NOTHING_TYPED,
-      undo: place('src/modules/auction/v2/auction2-packs-admin.ts#async removeCard'), stuck: place('src/realtime/services/auction2-realtime.service.ts#startSweepInterval'),
+      undo: place('src/modules/auction/v2/auction2-packs-admin.ts#async removeCard'), stuck: place('src/realtime/services/auction2-realtime.service.ts#async rearmOnBoot('),
     },
   },
   codenames: {
@@ -143,7 +145,7 @@ export const GAME_TABLE = {
     },
   },
   'football-treble': {
-    name: 'Football Treble', ids: { room: 'football_treble', cards: ['football-treble'], reports: ['football-treble'] },
+    name: 'Football Treble', ids: { room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
     duties: {
       writer: open('G08'), facts: open('G09'), sense: open('G10'), languages: open('G11'), refill: open('G12'), alarm: open('G13'), page: open('G14'), reports: open('G15'), typed: open('G16'), undo: open('G17'),
       stuck: ROOM,
@@ -165,12 +167,12 @@ export const GAME_TABLE = {
   'daily-tic-tac-toe': {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.grid.test.ts', 'the boards of Tic Tac Toe'), sense: listed, languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'),
+      writer: maker('draw'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts#refuses a fact without evidence', 'the boards of Tic Tac Toe'), sense: listed, languages: STORED_TEXTS,
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
     },
   },
   'sky-shot': {
-    name: 'Sky Shot', ids: { hq: 'sky-shot', reports: ['sky-shot'], tables: ['sky_shot_days', 'sky_shot_runs'] },
+    name: 'Sky Shot', ids: { hq: 'sky-shot', cards: ['sky-shot'], reports: ['sky-shot'], tables: ['sky_shot_days', 'sky_shot_runs'] },
     duties: {
       writer: maker('sky-shot-builder'), facts: open('G24'), sense: listed, languages: place('src/modules/sky-shot/sky-shot.library.ts#missingLanguages'), refill: maker('sky-shot-days'), alarm: STOCK, page: listed,
       reports: listed, typed: maker('sky-shot-learner'), undo: place('src/http/routes/admin-sky-shot.routes.ts#/days/:day/swap'), stuck: ALONE,
@@ -179,70 +181,70 @@ export const GAME_TABLE = {
   draft: {
     name: 'Football Draft', ids: { hq: 'draft', room: 'draft', cards: ['football-draft'], reports: ['draft'], tables: ['draft_days', 'draft_runs_*', 'draft_free_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts', 'the player pack from match data'), sense: notNeeded('a day is a league, a formation and a draw: there is nothing to read, and code plays it through first'), languages: notNeeded('a day is a league, a formation and a draw, with no sentence'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts#plays it through: known footballers in every line', 'the player pack from match data'), sense: notNeeded('a day is a league, a formation and a draw: there is nothing to read, and code plays it through first'), languages: notNeeded('a day is a league, a formation and a draw, with no sentence'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: READERS, stuck: ROOM,
     },
   },
   darts501: {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
-      writer: maker('darts'), facts: code('tests/darts501/darts501.seed.test.ts', 'the football database'), sense: listed, languages: STORED_TEXTS, refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
+      writer: maker('darts'), facts: code('tests/darts501/darts501.rules.test.ts#every entry must be in the release and covered', 'the football database'), sense: listed, languages: STORED_TEXTS, refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
       typed: listed, undo: open('G28'), stuck: ROOM,
     },
   },
   connections: {
     name: 'Connections', ids: { hq: 'conexiones', room: 'conexiones', cards: ['conexiones-futboleras'], reports: ['conexiones'], tables: ['conexiones_days', 'conexiones_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.connections.test.ts', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
+      writer: maker('draw'), facts: code('tests/hq/harness.days.connections.test.ts#counts a club as his only when the page has games for it', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
       page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   'top-10': {
     name: 'Top 10', ids: { hq: 'tenable', room: 'tenable', cards: ['tenable'], reports: ['tenable'], typed: ['tenable'], tables: ['tenable_days', 'tenable_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.top10.test.ts', 'lists worked out from match records'), sense: listed, languages: place('src/modules/harness/harness.days.top10.ts#TENABLE_LOCALES'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.top10.test.ts#stores a list the game accepts, under the release it is judged by', 'lists worked out from match records'), sense: listed, languages: place('src/modules/harness/harness.days.top10.ts#TENABLE_LOCALES'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },
   'what-minute': {
     name: 'What Minute?', ids: { hq: 'minuto', room: 'minuto', duel: 'minuto', cards: ['minuto'], reports: ['minuto'], tables: ['minuto_days', 'minuto_runs'] },
     duties: {
-      writer: maker('days'), facts: code('tests/hq/harness.days.minuto.test.ts', 'the organisers’ own match records'), sense: listed, languages: place('src/modules/harness/harness.days.minuto.ts#ADDED_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed, reports: listed,
+      writer: maker('days'), facts: code('tests/hq/harness.days.minuto.test.ts#refuses a round whose checked goal or official minute', 'the organisers’ own match records'), sense: listed, languages: place('src/modules/harness/harness.days.minuto.ts#ADDED_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed, reports: listed,
       typed: notNeeded('a minute is typed, not a name'), undo: open('G30'), stuck: ROOM,
     },
   },
   'played-for-both': {
     name: 'Played for Both', ids: { hq: 'shared-player', room: 'shared_player', cards: ['shared-player'], reports: ['shared-player'], typed: ['played-for-both'], tables: ['shared_player_days', 'shared_player_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.pairs.test.ts', 'the checked answers of Tic Tac Toe'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
+      writer: maker('draw'), facts: code('tests/hq/harness.days.pairs.test.ts#reads a club the answer set holds twice as one club', 'the checked answers of Tic Tac Toe'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
       reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },
   'name-chain': {
     name: 'Name Chain', ids: { hq: 'name-chain', room: 'name_chain', cards: ['name-chain'], reports: ['name-chain'], typed: ['name-chain'], tables: ['name_chain_days', 'name_chain_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.drawn.test.ts', 'the list of footballers'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.drawn.test.ts#makes a Name Chain day the game accepts', 'the list of footballers'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G32'), stuck: ROOM,
     },
   },
   horserace: {
     name: 'Horserace', ids: { hq: 'football-race', room: 'football_race', cards: ['football-horserace'], reports: ['football-race'], tables: ['football_race_days', 'football_race_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.race.test.ts', 'results of tournaments'), sense: notNeeded('a day is four teams over numbers: there is nothing to read, and code runs the race first'),
+      writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts#holds the numbers and the names against our records', 'results of tournaments'), sense: notNeeded('a day is four teams over numbers: there is nothing to read, and code runs the race first'),
       languages: STORED_TEXTS, refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   'odd-one-out': {
     name: 'Odd One Out', ids: { hq: 'dato-falso', room: 'dato_falso', cards: ['dato-falso-futbolero'], reports: ['dato-falso'], tables: ['dato_falso_days', 'dato_falso_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.oddone.test.ts', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
+      writer: maker('draw'), facts: code('tests/hq/harness.days.oddone.test.ts#says nothing false of somebody whose page could not be read in full', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
       page: listed, reports: listed, typed: NOTHING_TYPED, undo: open('G34'), stuck: ROOM,
     },
   },
   minesweeper: {
     name: 'Minesweeper', ids: { hq: 'buscaminas', room: 'buscaminas', duel: 'buscaminas', cards: ['buscaminas'], reports: ['buscaminas'], tables: ['buscaminas_days', 'buscaminas_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.mines.test.ts', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
+      writer: maker('draw'), facts: code('tests/hq/harness.days.mines.test.ts#is right about every card it can deal', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
       page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
@@ -317,7 +319,7 @@ export const GAME_TABLE = {
   'put-in-order': { name: 'Put in Order', off: OFF, ids: { kind: 'put_in_order', daily: 'putInOrder' } },
   clues: { name: 'Who Am I? (the older one)', off: 'Its place was taken by Who Am I?', ids: { kind: 'clue_chain', daily: 'clues', typed: ['who-am-i'] } },
   'fifa-cards': { name: 'Card quiz (the older one)', off: 'Its place was taken by Card Detective', ids: { daily: 'fifaCards' } },
-  'football-chess': { name: 'Football Chess', off: OFF, ids: { cards: ['football-chess'] } },
+  'football-chess': { name: 'Football Chess', off: OFF, ids: { cards: ['football-chess'], practice: ['chess'] } },
   'old-kickoff': { name: 'Old Kickoff', off: 'Only the phone app still plays it', ids: { hq: 'ranked' } },
   'friendly-kickoff': { name: 'Friendly Kickoff', off: 'Only the phone app still plays it', ids: { hq: 'friendly' } },
   'weekend-league': { name: 'Weekend League', off: 'It is paused', ids: { hq: 'weekend-league' } },

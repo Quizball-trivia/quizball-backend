@@ -35,7 +35,7 @@ interface GameDef {
   runs?: readonly string[];
   /** Its modes in the play counts (admin-stats gamesPerDay): matches, room games, solo rounds. */
   modes?: readonly string[];
-  /** A count of its own: the older daily challenges (completions), or the players who took part in a live show. */
+  /** A count of its own, beside its modes: the older daily challenges (completions), or the players who took part in a live show. */
   own?: 'legacy-daily' | 'show-players';
   state: () => GameState;
 }
@@ -64,10 +64,10 @@ export const GAMES: readonly GameDef[] = [
   { key: 'auction', name: 'Auction', group: 'match', what: 'Three players bid a budget for footballers and the best squad wins.', route: '/auction', preview: { kind: 'demo', slug: 'auction' }, modes: ['auction'], state: () => flag(config.AUCTION_ENABLED) },
 
   // ── daily games (most can also be played with friends) ──
-  daily('buscaminas', 'Minesweeper', '16 players, 12 fit the clue and 4 are mines. Five rounds a day.', '/buscaminas', { preview: { kind: 'playground', game: 'buscaminas' } }),
-  daily('pistas', 'Who Am I?', 'Guess the footballer from clues revealed one at a time.', '/pistas', { preview: { kind: 'playground', game: 'pistas' } }),
+  daily('buscaminas', 'Minesweeper', '16 players, 12 fit the clue and 4 are mines. Five rounds a day.', '/buscaminas', { preview: { kind: 'playground', game: 'buscaminas' }, room: 'buscaminas' }),
+  daily('pistas', 'Who Am I?', 'Guess the footballer from clues revealed one at a time.', '/pistas', { preview: { kind: 'playground', game: 'pistas' }, room: 'pistas' }),
   daily('tenable', 'Football Tenable', 'Name the entries of a top list. Three wrong and you are out.', '/football-tenable', { preview: { kind: 'playground', game: 'tenable' }, room: 'tenable' }),
-  daily('minuto', 'What Minute?', 'See a famous goal and guess the minute it was scored.', '/minuto'),
+  daily('minuto', 'What Minute?', 'See a famous goal and guess the minute it was scored.', '/minuto', { room: 'minuto' }),
   daily('darts501', 'Football Darts 501', 'Count down from 501 using footballers’ real career numbers.', '/football-darts-501', { preview: { kind: 'playground', game: 'football501' }, room: 'darts501' }),
   { ...daily('draft', 'Football Draft', 'Draft a squad within a budget and play it against others.', '/football-draft', { preview: { kind: 'playground', game: 'draft' }, runs: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], room: 'draft' }) },
   daily('conexiones', 'Football Connections', '16 footballers hide four groups of four. Find them.', '/conexiones-futboleras', { preview: { kind: 'playground', game: 'conexiones' }, room: 'conexiones' }),
@@ -79,7 +79,7 @@ export const GAMES: readonly GameDef[] = [
   daily('name-chain', 'Name Chain', 'Name a footballer whose name starts with the last letter of the one before.', '/son-harfle', { room: 'name_chain' }),
   daily('grid-daily', 'Daily Tic Tac Toe', 'The daily 3×3 grid, played alone against the clock.', '/daily-grid'),
   { ...daily('ultimo', 'Last Answer Standing', 'Keep naming answers that fit a category until you run out.', '/ultimo', { preview: { kind: 'playground', game: 'ultimo' } }), state: () => 'retired' },
-  { key: 'daily-challenges', name: 'Daily challenges', group: 'daily', what: 'The older daily set: Money Drop, Countdown, Career Path, Card Detective, Missing XI, Pass Chain, Closest Wins, True or False.', route: '/play', preview: { kind: 'demo', slug: '' }, own: 'legacy-daily', state: on },
+  { key: 'daily-challenges', name: 'Daily challenges', group: 'daily', what: 'The older daily set: Money Drop, Countdown, Career Path, Card Detective, Missing XI, Pass Chain, Closest Wins, True or False.', route: '/play', preview: { kind: 'demo', slug: '' }, own: 'legacy-daily', modes: ['room_countdown', 'room_career_path'], state: on },
 
   // ── party games (rooms of 2 to 6) ──
   { key: 'aproximado', name: 'Closest Wins', group: 'party', what: 'Everyone guesses a number about a footballer; the closest guess wins the round.', route: null, preview: { kind: 'playground', game: 'aproximado' }, modes: ['room_aproximado'], state: () => flag(!roomOff('aproximado')) },
@@ -202,16 +202,12 @@ export function splitWeeks(rows: ReadonlyArray<{ day: string; mode: string; game
 export function gameStats(def: Pick<GameDef, 'runs' | 'modes' | 'own'>, runs: ReadonlyMap<string, RunsRow>, modes: ReadonlyMap<string, Counted>, own: ReadonlyMap<string, Counted> = new Map()): GameStats {
   const tables = (def.runs ?? []).map((t) => runs.get(t)).filter((r): r is RunsRow => !!r);
   const sum = (pick: (r: RunsRow) => string) => tables.reduce((n, r) => n + Number(pick(r)), 0);
-  const counted = (def.modes ?? []).map((m) => modes.get(m)).filter((c): c is Counted => !!c);
+  // A game whose mode never appears had no plays in the 14 days: zero, not unknown.
+  const counted = [...(def.modes ?? []).map((m) => modes.get(m)), ...(def.own ? [own.get(def.own)] : [])].map((c) => c ?? { now: 0, before: 0 });
   return {
     started: tables.length ? { now: sum((r) => r.started_now), before: sum((r) => r.started_before) } : null,
     finished: tables.length ? { now: sum((r) => r.done_now), before: sum((r) => r.done_before) } : null,
-    // A game whose mode never appears had no plays in the 14 days: zero, not unknown.
-    played: def.own
-      ? (own.get(def.own) ?? { now: 0, before: 0 })
-      : (def.modes ?? []).length
-        ? { now: counted.reduce((n, c) => n + c.now, 0), before: counted.reduce((n, c) => n + c.before, 0) }
-        : null,
+    played: counted.length ? { now: counted.reduce((n, c) => n + c.now, 0), before: counted.reduce((n, c) => n + c.before, 0) } : null,
   };
 }
 

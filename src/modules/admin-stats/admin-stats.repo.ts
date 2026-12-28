@@ -41,7 +41,7 @@ export interface CountryRow {
 /** Daily-game run tables sharing the (user_id, guest_id, created_at) shape —
  *  the newer dailies (Buscaminas, Minuto, Pistas, ...) live here. Missing them
  *  undercounted MAU by ~60% (2026-10-31 audit: 5,961 -> 15,493). */
-const DUAL_IDENTITY_RUN_TABLES = [
+export const DUAL_IDENTITY_RUN_TABLES = [
   'ultimo_runs', 'name_chain_runs', 'buscaminas_runs', 'minuto_runs',
   'pistas_runs', 'conexiones_runs', 'dato_falso_runs', 'codenames_runs',
   'tenable_runs', 'football_race_runs', 'darts501_runs', 'draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs',

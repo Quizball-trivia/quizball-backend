@@ -677,6 +677,13 @@ describe('sky shot judge', () => {
       }
     });
 
+    it('counts a check of the kick also when the allowance is slower than the player', async () => {
+      const admitted = vi.fn();
+      const { deps } = fixture({ take: async () => { await new Promise((r) => setTimeout(r, 1_700)); return true; } });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_550, admitted }, deps)).toBe('later');
+      expect(admitted).toHaveBeenCalled();
+    });
+
     it('still searches when somebody else\'s doubt was stored while the model was asked', async () => {
       const search = vi.fn(async () => found);
       const race = (): JudgeDeps => {

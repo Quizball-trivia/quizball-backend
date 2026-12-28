@@ -107,11 +107,11 @@ export async function listOf(tx: Db, game: keyof typeof DAYS_OF): Promise<string
   return row?.id ?? null;
 }
 
-/** The list the newest stored word game day was made with: what the games that store none go by. */
+/** The newest list a stored word game day was made with: what the games that store none go by. */
 export async function listInUse(tx: Db): Promise<string | null> {
   const [row] = await tx<Array<{ list: string }>>`
-    SELECT d.list FROM (SELECT chain ->> 'release' AS list, created_at FROM name_chain_days UNION ALL SELECT pairs ->> 'release', created_at FROM shared_player_days) d
-      JOIN wordgame_releases r ON r.id = d.list AND r.matcher_version = ${MATCHER_VERSION} ORDER BY d.created_at DESC LIMIT 1`;
+    SELECT d.list FROM (SELECT chain ->> 'release' AS list FROM name_chain_days UNION ALL SELECT pairs ->> 'release' FROM shared_player_days) d
+      JOIN wordgame_releases r ON r.id = d.list AND r.matcher_version = ${MATCHER_VERSION} ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
   return row?.list ?? null;
 }
 
@@ -205,6 +205,7 @@ export async function checkLists(today: string, tx: Db = sql, now: number = Date
   /** The list most of a game's coming days are on. */
   const uses = (key: string, kind: MadeWith['kind']) => made.filter((m) => m.key === key && m.kind === kind && m.list).sort((a, z) => Number(a.place === 'room') - Number(z.place === 'room') || z.last.getTime() - a.last.getTime())[0]?.list ?? null;
   const lacking = new Map<string | null, string[]>();
+  const finished = await sinceWhen(tx, 'lists');
   // The other word games store no list: they go by the newest stored day of these two.
   for (const [key, current] of [['name-chain', await listOf(tx, 'name-chain')], ['shared-player', await listOf(tx, 'shared-player')], ['others', await listInUse(tx)]] as const) {
     const id = await playersList(tx, current, now);
@@ -212,7 +213,9 @@ export async function checkLists(today: string, tx: Db = sql, now: number = Date
     if (!list || !(await isNamed(tx, list, now))) lacking.set(id, [...(lacking.get(id) ?? []), NAMES[key] ?? 'the other word games']);
     const [row] = id && key !== 'others' ? await readSince(tx, id) : [];
     if (!id || !row) continue;
-    newest.push({ key, kind: 'player', id, since: row.since });
+    // Its names may have been finished long after it came in: no game could take it before.
+    const ready = list && finished.get(stateOf(list));
+    newest.push({ key, kind: 'player', id, since: new Date(Math.max(row.since.getTime(), ready ? ready.getTime() + SETTLED_MS : 0)) });
     if (row.newest !== id) unfinished = { id: row.newest, at: row.at.toISOString() };
   }
   // No list at all is worse than one with holes.

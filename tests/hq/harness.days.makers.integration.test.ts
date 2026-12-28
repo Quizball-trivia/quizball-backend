@@ -181,6 +181,26 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(await playersList(db.sql, RELEASE)).toBe(NEWER);
       });
 
+      it('does not go back to an older list because a day was stored with it later', async () => {
+        const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
+        await db.sql`UPDATE shared_player_days SET pairs = jsonb_set(pairs, '{release}', ${db.sql.json(NEWER)})`;
+        await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain, created_at) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })}, now() + interval '1 hour')`;
+        try { expect(await newestRelease(db.sql)).toBe(NEWER); } finally { await db.sql`DELETE FROM name_chain_days`; }
+      });
+
+      it('calls no day wrong that was made before the list was finished, however late that was', async () => {
+        const wrong = async () => (await checkLists('2027-03-01')).games.find((g) => g.key === 'shared-player');
+        const start = Date.now();
+        const madeAt = (hours: number) => db.sql`UPDATE shared_player_days SET created_at = ${new Date(start + hours * 3_600_000)}`;
+        for (const l of LANGS3) await name(l);
+        vi.setSystemTime(start + 48 * 3_600_000);
+        await settle();
+        await madeAt(40);
+        expect(await wrong()).toMatchObject({ newest: NEWER, days: 1, wrong: false });
+        await madeAt(48 + 27);
+        expect(await wrong()).toMatchObject({ newest: NEWER, days: 1, wrong: true });
+      });
+
       it('never takes the newest list without its names, also with no list in use, and says it', async () => {
         const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
         await settle();

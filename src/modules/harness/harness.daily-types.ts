@@ -81,6 +81,8 @@ async function beforeOf(db: Db, where: ReturnType<Db>): Promise<Before[]> {
   const rows = await db<Array<{ id: string; kind: TypeKind; prompt: string | null; payload: unknown }>>`
     SELECT q.id, q.type AS kind, q.prompt ->> 'en' AS prompt, jsonb_strip_nulls(jsonb_build_object(
       'display_answer', p.payload -> 'display_answer' -> 'en', 'accepted_answers', p.payload -> 'accepted_answers', 'stat_label', p.payload -> 'stat_label' -> 'en',
+      'team', p.payload -> 'team' -> 'en', 'opponent', p.payload -> 'opponent' -> 'en', 'match_label', p.payload -> 'match_label' -> 'en', 'date', p.payload -> 'date',
+      'slots', (SELECT jsonb_agg(jsonb_build_object('name', x -> 'name' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'missing_xi' AND jsonb_typeof(p.payload -> 'slots') = 'array' THEN p.payload -> 'slots' END) x),
       'items', (SELECT jsonb_agg(jsonb_build_object('label', x -> 'label' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'put_in_order' AND jsonb_typeof(p.payload -> 'items') = 'array' THEN p.payload -> 'items' END) x),
       'options', (SELECT jsonb_agg(jsonb_build_object('text', x -> 'text' -> 'en', 'is_correct', x -> 'is_correct')) FROM jsonb_array_elements(CASE WHEN q.type = 'imposter_multi_select' AND jsonb_typeof(p.payload -> 'options') = 'array' THEN p.payload -> 'options' END) x),
       'answer_groups', (SELECT jsonb_agg(jsonb_build_object('display', x -> 'display' -> 'en')) FROM jsonb_array_elements(CASE WHEN q.type = 'countdown_list' AND jsonb_typeof(p.payload -> 'answer_groups') = 'array' THEN p.payload -> 'answer_groups' END) x),

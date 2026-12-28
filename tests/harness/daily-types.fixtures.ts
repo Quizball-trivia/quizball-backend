@@ -28,4 +28,14 @@ export const pick = (right = ['Ada Moon', 'Bo Crater', 'Cy Dust', 'Di Orbit', 'E
 export const countdown = (answers = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers', 'Vega FC', 'Nova SC'], question = 'Which clubs won the Moon Cup in the 2040s?'): TypeDraft => ({
   kind: 'countdown_list', difficulty: 'medium', prompt: e(question), payload: { type: 'countdown_list', prompt: e(question), answer_groups: answers.map((t, i) => ({ id: `g${i}`, display: e(t), accepted_answers: [t] })) },
 });
-export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown() };
+const ELEVEN = ['Ivo Crater', 'Lux Dust', 'Milo Orbit', 'Nico Comet', 'Otto Vega', 'Pavo Nova', 'Remo Lune', 'Silo Mars', 'Tavi Star', 'Ugo Ray', 'Vexo Lunardi'];
+const SPOTS: Array<[string, number, number]> = [['GK', 50, 90], ['LB', 14, 72], ['CB', 38, 72], ['CB', 62, 72], ['RB', 86, 72], ['LM', 14, 48], ['CM', 38, 48], ['CM', 62, 48], ['RM', 86, 48], ['CF', 33, 22], ['CF', 67, 22]];
+export const lineUp = (men = ELEVEN, over: Record<string, unknown> = {}): TypeDraft => ({
+  kind: 'missing_xi', difficulty: 'medium', prompt: e('Orbit Town – Moon Cup 2041 Final'),
+  payload: {
+    type: 'missing_xi', team: e('Orbit Town'), opponent: e('Dust United'), match_label: e('Moon Cup 2041 Final'), date: '2041-06-30', season: 2041, score: '1-1 (4-2)', score_checked: '2041-07-02', formation: '4-4-2', layout_version: 2,
+    verified: { source: 'wikipedia', also: ['our match records'], matchId: null, checkedAt: '2041-07-02' },
+    slots: men.map((m, i) => ({ id: `s${i}`, position: SPOTS[i]![0], number: i + 1, x: SPOTS[i]![1], y: SPOTS[i]![2], name: e(m), tm_id: 900 + i, accepted_answers: [m, m.split(' ').pop()!] })), ...over,
+  },
+});
+export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown(), missing_xi: lineUp() };

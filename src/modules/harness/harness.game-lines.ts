@@ -6,6 +6,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
+import { CARDS_LOW_DAYS } from './harness.days.cards.js';
 import { coverage, READ_GAMES, type Coverage } from './harness.days.readers.js';
 import { gameNeeds, refusedLately, type Need, type RefusedLately } from './harness.game-checks.js';
 import { GAMES, SAME_AS, shownAs, type GameGroup, type GameState } from './harness.games.js';
@@ -281,7 +282,7 @@ export function madeAlone(game: string, makers: ReadonlyArray<Pick<GameMaker, 'n
   return { alone: false, makes: makers.some((m) => m.onlyAnswers && m.state !== 'off') ? 'New answers come by themselves, new boards from a person' : 'A person loads it' };
 }
 
-function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar'] }, parts: FlowParts, found: Read, now: Date): GameLine {
+function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar']; lasts?: ContentGame['lasts'] }, parts: FlowParts, found: Read, now: Date): GameLine {
   const c = found.counted.get(countKey(game.key));
   const made = lastDays(c?.byDay ?? new Map(), now);
   const total = made.reduce((t, d) => t + d.n, 0);
@@ -290,13 +291,14 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   const [first] = shelvesOf(game.key);
   const words = first ? shelfWords(game.key, first) : null;
   const repeats = found.repeats.get(game.key) ?? null;
+  const more = [game.lasts?.says, repeats && repeatsSay(repeats)].flatMap((s) => (s ? [`${s}.`] : []));
   const unit: [string, string] = countKey(game.key).startsWith('days:') ? ['day', 'days'] : game.key === 'orshabatoba' ? ['show', 'shows'] : (words?.item ?? ['item', 'items']);
   return {
-    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
+    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: more.length ? `${game.how.replace(/\.$/, '')}. ${more.join(' ')}` : game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: asksWithKickOff(game.key) ? shownAs('ranked') : null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
     needs: gameNeeds(game.key, { ...madeAlone(game.key, makers), refused: found.refused, runs: makerIsOn, days: found.coverage ? found.coverage.get(game.key) : READ_GAMES.some((g) => g === game.key) ? 'unknown' : undefined }),
-    status: asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
+    status: game.lasts && game.lasts.days < CARDS_LOW_DAYS ? { tone: 'short', label: game.lasts.days > 0 ? 'Runs out soon' : 'No new day left', says: game.lasts.says } : asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
 
@@ -321,7 +323,7 @@ const redisStore = (): SnapshotStore | null => {
   return redis?.isReady ? { read: (key) => redis.get(key), write: (key, value) => redis.set(key, value, { EX: KEEP_SECONDS }) } : null;
 };
 /** Part of the key: raise it when the shape of these answers changes, so a new server never serves an old shape. */
-const SHAPE = 4;
+const SHAPE = 5;
 const linesCache = snapshotCache<GameLines>(`games.v${SHAPE}`, 10_000, redisStore);
 const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisStore);
 

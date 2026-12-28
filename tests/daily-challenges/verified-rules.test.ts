@@ -320,6 +320,10 @@ describe('Missing XI, Pass Chain, Stat Sniper, Card Detective', () => {
     const bought = r.act(card, s0, { type: 'buy', clue: 'club' }, ctx()) as any;
     expect(bought.state.coins).toBe(80);
     expect((r.view(card, bought.state, {}) as any).clues.club).toBe('Invented Club');
+    // The English name finds the badge; the reader's own is written under it, and only for the clue that is open.
+    const inHisLanguage = { ...card, clubName: 'Klub Wymyślony', leagueName: 'Liga Wymyślona' };
+    const clues = (r.view(inHisLanguage, bought.state, {}) as any).clues;
+    expect([clues.club, clues.clubName, clues.league, clues.leagueName]).toEqual(['Invented Club', 'Klub Wymyślony', undefined, undefined]);
     const wrong = r.act(card, bought.state, { type: 'guess', text: 'Brint' }, ctx()) as any;
     expect(wrong.state.coins).toBe(65);
     const solved = r.act(card, wrong.state, { type: 'guess', text: 'zelko' }, ctx()) as any;

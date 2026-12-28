@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type DoubtWord } from './harness.doubts.words.js';
+import { cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
@@ -491,6 +492,7 @@ export const dayText = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDat
 const sectionItem = (day: string, stored: string | null) => (s: DaySection, i: number): ShelfItem => ({
   id: `${day}:${i}`, title: s.title, lines: s.lines.map(markSection), tags: [], missing: [], madeBy: '', madeAt: stored, live: true, sources: [], note: '',
 });
+const todayIn = (game: string): string => (game === 'card-detective' ? cardDetectiveToday(new Date()) : releaseDay(new Date()));
 const days: ShelfDef = {
   title: 'Days', group: ['day', 'days'], item: ['part', 'parts'],
   groups: async (game) => {
@@ -498,7 +500,7 @@ const days: ShelfDef = {
     // A game whose new days table is not in this database yet has no days to show.
     const [has] = daily ? await sql<Array<{ yes: boolean }>>`SELECT to_regclass(${`public.${daily.table}`}) IS NOT NULL AS yes` : [];
     if (!daily || !has?.yes) return [];
-    const today = releaseDay(new Date());
+    const today = todayIn(game);
     // The table's name comes from the fixed list, never from the request.
     const rows = await sql.unsafe<Array<{ day: string; number: number; added: Date | null }>>(
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
@@ -506,7 +508,7 @@ const days: ShelfDef = {
     return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: r.day === today ? 'Today' : r.day < today ? 'Played' : '' }));
   },
   items: async (game, { group }) => {
-    const day = await contentMap.day(game, group || releaseDay(new Date()));
+    const day = await contentMap.day(game, group || todayIn(game));
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
     const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
@@ -886,6 +888,6 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   'daily-challenges': ['types', 'stopped'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
   tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
-  codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
+  codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'card-detective': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
   'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

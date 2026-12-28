@@ -252,6 +252,9 @@ async function dealCards(tx: Db, playerId: string): Promise<CardState[]> {
       WHERE pc.id IN (
         SELECT unnest(card_ids) FROM daily_card_detective_sets
         WHERE challenge_day >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 1
+          -- HQ stores this game's days a month ahead: then only those around today are kept apart.
+          AND (challenge_day <= (clock_timestamp() AT TIME ZONE 'UTC')::date + 1
+            OR NOT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'days.card-detective.store' AND value = 'true'::jsonb))
         UNION
         SELECT unnest(card_ids) FROM daily_fifa_card_sets
         WHERE challenge_day >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 1

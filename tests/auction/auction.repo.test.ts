@@ -151,6 +151,10 @@ describe('auctionRepo (player_clue_cards backend)', () => {
     const kaQuery = dbMocks.unsafe.mock.calls[1][0] as string;
     expect(kaQuery).toContain("locale = 'ka'");
     expect(kaQuery).toContain('ka.card_family_id = en.card_family_id');
+    // Without the "ka." the database does not know which of the two rows is meant and refuses the whole edit.
+    for (const clue of ['clue_1', 'clue_2', 'clue_3']) expect(kaQuery).toContain(`ELSE ka.${clue} END`);
+    expect(kaQuery).toContain("(en.locale = 'en' OR ka.id = en.id)");
+    expect(kaQuery).toContain("(ka.status <> 'rejected' OR en.status = 'rejected')");
     expect(kaQuery).toContain('en.variant_key IS NULL');
     expect(kaQuery).toContain('ka.variant_key IS NULL');
     expect(updateQuery).toContain('difficulty');
@@ -233,6 +237,10 @@ describe('auctionRepo (player_clue_cards backend)', () => {
     dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თაsი', 'published', 'გოლი')], [clueRow(KA_ID, 'ka', 'თაsი', 'published', 'თაsი')]);
     dbMocks.unsafeResults.push([{ id: CARD_ID }], []);
     await expect(auctionRepo.updateCardAndReplaceClues(CARD_ID, edit)).rejects.toThrow('clue 2 (ka)');
+    // And so is one that stands there twice now.
+    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თაsი', 'published')], [clueRow(KA_ID, 'ka', 'თაsი და თაsი', 'published')]);
+    dbMocks.unsafeResults.push([{ id: CARD_ID }], []);
+    await expect(auctionRepo.updateCardAndReplaceClues(CARD_ID, edit)).rejects.toThrow('clue 1 (ka)');
   });
 
   it('does NOT touch a ka sibling for non-publish status changes on an en card', async () => {

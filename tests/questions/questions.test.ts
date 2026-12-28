@@ -277,6 +277,8 @@ describe('Questions API', () => {
       const cup = text('Who won the cup for Lunara?', 'ვინ მოიგო თაsი ლუნარაში?');
       expect((await put(live(), { prompt: cup })).body.message).toContain('prompt.ka');
       expect((await put(live(), { prompt: cup, explanation: null })).status).toBe(200);
+      // Twice in the same text is more than once.
+      expect((await put(live(), { explanation: text('Vortak won the cup.', 'ვორტაკმა თაsი მოიგო. თაsი!') })).body.message).toContain('explanation.ka');
     });
 
     it('an old broken word in a payload stored as a string stops no correction either', async () => {

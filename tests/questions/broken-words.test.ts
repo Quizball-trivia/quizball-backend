@@ -85,17 +85,38 @@ it('finds the round of a cup left in English', () => {
 });
 
 test('Arabic writes "and", "for", "in" and "the" onto a name in Latin letters', () => {
-  for (const text of ['فاز وLunara بالكأس', 'هدف لVortak', 'لعب بـLunara', 'نادي الـLunara', 'وللـLunara', 'من لعب وَLunara؟']) expect(brokenWords(text, 'ar', 'A goal.')).toEqual([]);
+  for (const text of ['فاز وLunara بالكأس', 'هدف لVortak', 'لعب بـLunara', 'نادي الـLunara', 'وللـLunara', 'من لعب وَLunara؟']) expect(brokenWords(text, 'ar', 'Vortak and Lunara.')).toEqual([]);
+  // A known club also where the English sentence calls it something else.
+  for (const text of ['فاز وAjax بالكأس', 'من لعب وَAjax؟']) expect(brokenWords(text, 'ar', 'The Dutch club won.')).toEqual([]);
   expect(brokenWords('سجل ولunara', 'ar', 'He scored.')).toEqual(['ولunara']);
 });
 
+test('what only looks like an exception is a broken word', () => {
+  for (const [text, lang, en, words] of [
+    ['لعب فـScored في روما', 'ar', 'He played in Rome.', ['فـScored']],
+    ['Кто забил в матчеее?', 'ru', 'Who scored in the match?', ['матчеее?']],
+    ['Έβαλε not out χθες', 'el', 'He scored yesterday.', ['not']],
+    ['Αυτός runs γρήγορα', 'el', 'He runs fast.', ['runs']],
+    ['Он забил fair play вчера', 'ru', 'He scored yesterday.', ['fair', 'play']],
+    ['Он вышел ввв финал', 'ru', 'He reached the final.', ['ввв']],
+    ['من مدينةةة بعيدة', 'ar', 'From a distant town.', ['مدينةةة']],
+    ['لقبتتت بالنجم', 'ar', 'I was called the star.', ['لقبتتت']],
+    ['مبارييية كبيرة في الدوري', 'ar', 'It was a big match in the Semillo league.', ['مبارييية']],
+  ] as const) expect(brokenWords(text, lang, en)).toEqual(words);
+});
+
 test('terms every press leaves as they are, and the name of a data source, stay', () => {
-  for (const [text, lang] of [['Приз fair play', 'ru'], ['Αποφοίτησε cum laude', 'el'], ['Τρώει fish and chips', 'el'], ['წყარო: moon42/match_results', 'ka']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+  for (const [text, lang, en] of [
+    ['Приз fair play', 'ru', 'The Fair-Play Prize'], ['Αποφοίτησε cum laude', 'el', 'Graduated cum laude'], ['Τρώει fish and chips', 'el', 'He eats fish and chips'],
+    ['Έκανε 70 not out', 'el', 'He made 70 not out'], ['Έκαναν 90 runs μαζί', 'el', 'A 90-run partnership'], ['Η ομάδα juniors', 'el', 'The junior club'], ['წყარო: moon42/match_results', 'ka', 'x'],
+  ] as const) expect(brokenWords(text, lang, en)).toEqual([]);
   expect(brokenWords('Вортак забил not out вчера', 'ru', 'x')).toEqual(['not', 'out']);
 });
 
 test('a letter three times is right in a cry and where the language writes it so', () => {
-  for (const [text, lang] of [['Шшшш!', 'ru'], ['длинношеее', 'ru'], ['شتتت', 'ar'], ['لونييي', 'ar']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+  for (const [text, lang] of [['Шшшш!', 'ru'], ['длинношеее', 'ru'], ['شتتت', 'ar']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+  expect(brokenWords('لونييي', 'ar', 'Lunillero')).toEqual([]);
+  expect(brokenWords('لونييي', 'ar', 'Lunara')).toEqual(['لونييي']);
   expect(brokenWords('Ворталлла', 'ru', 'x')).toEqual(['Ворталлла']);
   expect(brokenWords('пееервый гол', 'ru', 'x')).toEqual(['пееервый']);
 });
@@ -108,5 +129,5 @@ test('known limit: English left beside a name in Latin letters passes, since a s
 test('the rule is the one the agents have', () => {
   // Changed it? Change the copy of the agents (src/harness/broken-words.ts) alike, and this mark in both tests.
   const shared = readFileSync('src/modules/questions/broken-words.ts', 'utf8').split('\n').filter((line, i) => i !== 1).join('\n').split('\n/** The broken words by language')[0]!.trim();
-  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('0add94ed8803');
+  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('fc4778b0d109');
 });

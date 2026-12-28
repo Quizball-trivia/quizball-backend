@@ -404,6 +404,13 @@ async function main() {
         }
         if (touched.size === 0) { failed += chunkFailed; skipped += chunkSkipped; break; }
         // An editor may have filled a choice since preflight. Validate the merged payload before locking it.
+        if (italian) {
+          for (const row of touched.values()) {
+            if (italianChoiceCollisions(row.payload, italian).length) {
+              throw new Error(`Italian choice collision on refreshed question ${row.id}. Chunk not written.`);
+            }
+          }
+        }
         if (arabic) {
           for (const row of touched.values()) {
             if (arabicChoiceCollisions(row.payload, arabic).length) {

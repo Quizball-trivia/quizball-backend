@@ -27,7 +27,7 @@ import { getLocalizedString } from '../../lib/localization.js';
 import { logAudit } from '../activity/audit.js';
 import postgres from 'postgres';
 import { storeQuestionPayloadImages, type QuestionImageIngestCache } from './question-image-storage.service.js';
-import { brokenTexts } from './broken-words.js';
+import { brokenTexts, everyBrokenWord } from './broken-words.js';
 import { validateQuestionContent, blockingIssues, formatIssues } from './question-content-validation.js';
 
 export const normalizePayload = (payload: Json | undefined, context: string): Json | undefined => {
@@ -48,20 +48,21 @@ type PublishableContent = { id?: string; type: string; prompt: unknown; explanat
 /** Some old payloads are stored as a JSON string; the check reads them parsed. */
 const parsed = (payload: unknown): unknown => { if (typeof payload !== 'string') return payload; try { return JSON.parse(payload); } catch { return null; } };
 const brokenIn = ({ prompt, explanation, payload }: PublishableContent) =>
-  brokenTexts({ prompt, explanation, payload: parsed(payload) })
+  brokenTexts({ prompt, explanation, payload: parsed(payload) }, '', everyBrokenWord)
     .map(({ path, words }) => ({ path, words: words.map((word) => `${path.split('.').at(-1)} ${word}`) }));
 
 /**
  * `live`: the question as players have it now. A broken word that stands in it already does not stop a correction of
- * something else; a new one does, and an old one that spreads to another text.
+ * something else; a new one does, and an old one that stands there more often than before.
  */
 export function assertPublishableContent(input: PublishableContent, live?: PublishableContent): void {
   const issues = validateQuestionContent(input);
   const was = live ? brokenIn(live) : [];
   const now = was.length > 0 ? brokenIn(input) : [];
-  const often = (texts: typeof was, word: string) => texts.filter((text) => text.words.includes(word)).length;
+  const often = (texts: typeof was, word: string, path?: string) =>
+    texts.filter((text) => path === undefined || text.path === path).flatMap((text) => text.words).filter((w) => w === word).length;
   const onlyOld = new Set(now
-    .filter(({ path, words }) => words.every((word) => was.some((old) => old.path === path && old.words.includes(word)) || often(now, word) <= often(was, word)))
+    .filter(({ path, words }) => words.every((word) => often(now, word, path) <= often(was, word, path) || often(now, word) <= often(was, word)))
     .map((text) => text.path));
   const blockers = blockingIssues(issues).filter((issue) => issue.code !== 'broken-word' || !onlyOld.has(issue.path));
   const review = issues.filter((issue) => issue.severity === 'review');

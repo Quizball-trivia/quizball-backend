@@ -87,14 +87,15 @@ export const stopOnBrokenWords = (target: { kind: string } | null, ...paths: Arr
 export const brokenNames = (file: string, names: ReadonlyArray<{ id: string; names: readonly string[] }>): Found[] =>
   names.flatMap(({ id, names: all }) => { const words = [...new Set(all.flatMap((n) => brokenWords(n, 'en')))]; return words.length ? [{ file, path: id, words }] : []; });
 
-/** Takes the broken translations out of a store of them (English to translation), so that they are asked for again; says which. */
+/** Takes the broken translations, and what is no text at all, out of a store of them (English to translation), so that they are asked for again; says which. */
 export function dropBroken(store: Map<string, string>, lang: string): string[] {
   const out: string[] = [];
   for (const [en, text] of store) {
-    const words = brokenWords(text, lang, en);
-    if (!words.length) continue;
+    // The store comes from a file: it may hold anything.
+    const words = typeof text === 'string' && text.trim() ? brokenWords(text, lang, en) : null;
+    if (words?.length === 0) continue;
     store.delete(en);
-    out.push(`"${en.slice(0, 60)}" ${brokenNote(words)}`);
+    out.push(`"${en.slice(0, 60)}" ${words ? brokenNote(words) : 'no text'}`);
   }
   return out;
 }

@@ -31,6 +31,15 @@ test('with an English card only the Georgian ones go live that were read and are
   expect(h.updates[1]!.params).toEqual(['p', [EN]]);
 });
 
+test('a Georgian card a person rejected does not go live with its English one, only when it is asked for itself', async () => {
+  h.cards = [card(EN, 'en', 'He won the cup.'), card(KA, 'ka', 'მან თასი მოიგო.', 'rejected')];
+  await repo.updatePlayerClueCardStatus(EN, 'published', null, null);
+  expect(h.updates[1]!.params).toEqual(['p', [EN]]);
+  h.updates.length = 0;
+  await repo.bulkUpdateStatus([EN, KA], 'published', null);
+  expect(h.updates[1]!.params.at(-1)).toEqual([EN, KA]);
+});
+
 test('many at once: the broken ones are named and stay, the others go', async () => {
   h.cards = [card(EN, 'en', 'He won the cup.'), card(KA, 'ka', 'მან თაsი მოიგო.')];
   expect(await repo.bulkUpdateStatus([EN, KA], 'published', null)).toEqual({ updated: 1, refused: [{ id: KA, why: expect.stringContaining('"თაsი"') }] });

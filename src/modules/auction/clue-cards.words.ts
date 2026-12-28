@@ -1,24 +1,24 @@
 import { BadRequestError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import type { TransactionSql } from '../../db/index.js';
-import { brokenNote, brokenWords } from '../questions/broken-words.js';
+import { brokenNote, everyBrokenWord } from '../questions/broken-words.js';
 
 export interface ClueRow { id: string; locale: string; status?: string; clues: Array<string | null>; en: Array<string | null> | null }
 
 /**
  * Pure: what is wrong with the words of these cards, by the card's id. The English card shows which foreign words belong in a
  * clue. `before`: the same cards before an edit; a broken word that stood in a card already is not said again, but it may not
- * spread to another clue.
+ * stand there more often than before.
  */
 export function brokenClues(cards: readonly ClueRow[], before: readonly ClueRow[] = []): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const wordsIn = (card: ClueRow | undefined) => card?.clues.map((clue, i) => brokenWords(clue ?? '', card.locale, card.en?.[i] ?? '')) ?? [];
-  const often = (clues: string[][], word: string) => clues.filter((words) => words.includes(word)).length;
+  const wordsIn = (card: ClueRow | undefined) => card?.clues.map((clue, i) => everyBrokenWord(clue ?? '', card.locale, card.en?.[i] ?? '')) ?? [];
+  const often = (words: readonly string[] | undefined, word: string) => (words ?? []).filter((w) => w === word).length;
   for (const card of cards) {
     const now = wordsIn(card);
     const was = wordsIn(before.find((b) => b.id === card.id));
     const said = now.flatMap((all, i) => {
-      const words = all.filter((word) => !was[i]?.includes(word) && often(now, word) > often(was, word));
+      const words = all.filter((word) => often(all, word) > often(was[i], word) && often(now.flat(), word) > often(was.flat(), word));
       return words.length ? [`clue ${i + 1} (${card.locale}): ${brokenNote(words)}`] : [];
     });
     if (said.length) out.set(card.id, said);
@@ -43,13 +43,14 @@ const locked = (tx: TransactionSql, ids: readonly string[]) => tx.unsafe<ClueRow
 /**
  * Before cards go live. `broken`: those that hold a broken word; they stay where they are, for a person. `clean`: the ids of
  * the others that were read here. Only these may go live along with an English card: a Georgian one written a moment later was
- * not read. What is in the game already is in neither.
+ * not read, and one a person rejected goes live only when it is asked for itself. What is in the game already is in neither.
  */
 export async function wordsBeforeLive(tx: TransactionSql, ids: readonly string[]): Promise<{ broken: Map<string, string[]>; clean: string[] }> {
   const waiting = (await locked(tx, ids)).filter((card) => card.status !== 'published');
   const broken = brokenClues(waiting);
+  const asked = new Set(ids.map((id) => id.toLowerCase()));
   if (broken.size > 0) logger.warn({ cards: Object.fromEntries(broken) }, 'Clue cards with a broken word stay out of the game');
-  return { broken, clean: waiting.filter((card) => !broken.has(card.id)).map((card) => card.id) };
+  return { broken, clean: waiting.filter((card) => !broken.has(card.id) && (card.status !== 'rejected' || asked.has(card.id))).map((card) => card.id) };
 }
 
 /** One card: refused with its reason when it is the broken one itself. The ids of the cards that may go live with it. */

@@ -81,4 +81,8 @@ test('a broken translation leaves the store, so that it is asked for again', () 
   const store = new Map([['the cup', 'თაsი'], ['the goal', 'გოლი']]);
   expect(dropBroken(store, 'ka')).toEqual([expect.stringContaining('"თაsი"')]);
   expect([...store.keys()]).toEqual(['the goal']);
+  // A damaged file does not end the run.
+  const damaged = new Map<string, any>([['the cup', null], ['a win', 7], ['a draw', ' '], ['the goal', 'გოლი']]);
+  expect(dropBroken(damaged, 'ka')).toEqual(['"the cup" no text', '"a win" no text', '"a draw" no text']);
+  expect([...damaged.keys()]).toEqual(['the goal']);
 });

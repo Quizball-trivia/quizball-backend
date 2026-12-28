@@ -118,6 +118,7 @@ describe('each game', () => {
   it('opens a calendar on today and everything else on all of it', () => {
     const groups = [{ key: 'd1', note: 'Played' }, { key: 'd2', note: 'Today' }] as never;
     expect(firstGroup({ key: 'days', groups })).toBe('d2');
+    expect(firstGroup({ key: 'days', groups: [{ key: 'd1', note: 'Played' }, { key: 'd2', note: 'Today · One weak puzzle' }] as never })).toBe('d2');
     expect(firstGroup({ key: 'kickoff', groups })).toBe('');
   });
 

@@ -8,7 +8,7 @@ import {
 import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
@@ -352,7 +352,7 @@ const cardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pro
 })));
 
 /** False claims that turned out true, and true ones the footballer's career rules out. Both what the answer set lists and what the page says count here. */
-async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
   const days = rows.map((r) => ({ day: r.day, cards: dayCardsSchema.parse(r.content).cards }));
   const version = await answerSet(tx);
   const known = await footballers(tx, version, await newestRelease(tx), STRICT.fame.hard[0]);
@@ -375,20 +375,24 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
     const unsure = kind === 'leagues' && t.refs.some((r) => !LEAGUES.has(r) && career.asked.has(r) && !career.never.has(r));
     return career.whole && !unsure && !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
   };
-  return new Map(days.flatMap(({ day, cards }) => {
+  const unseen = new Set<object>();
+  const found = new Map(days.flatMap(({ day, cards }) => {
     const wrong = cards.flatMap((c) => {
       const kind = c.category as Kind;
       const career = careerOf.get(playerOf(c));
-      if (!career || !Object.hasOwn(topics, kind)) return [];
+      if (!career || !Object.hasOwn(topics, kind)) { unseen.add(c); return []; }
       return c.options.flatMap((o, i) => {
         const topic = topics[kind].find((t) => t.option.label.en === o.label.en);
         const is = topic ? isTrue(playerOf(c), career, kind, topic) : null;
+        // One given as true that the answer set lists is as sure as it gets.
+        if (is === null && (i === c.fake || !topic?.players.has(playerOf(c)))) unseen.add(c);
         if (i === c.fake && is === true) return [`${c.player.name.en}: “${o.label.en}” is given as the false one, but it is true`];
         return i !== c.fake && is === false ? [`${c.player.name.en}: “${o.label.en}” is given as true, but the career page rules it out`] : [];
       });
     });
     return wrong.length ? [[day, wrong] as const] : [];
   }));
+  return { wrong: found, unseen: unseen.size };
 }
 
 export const DATO_FALSO: DayMaker = {

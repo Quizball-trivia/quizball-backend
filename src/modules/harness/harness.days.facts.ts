@@ -28,6 +28,9 @@ export interface JudgedItem { key: string; text: string }
 export interface KeptDay { row: MadeDay; keys: ReadonlySet<string> }
 export type Kept = ReadonlyMap<string, KeptDay>;
 
+/** `wrong`: what the facts say against a day, in words. `unseen`: puzzles with a part they say nothing sure about: no mistake was found there, and none was ruled out. */
+export interface Held { wrong: ReadonlyMap<string, readonly string[]>; unseen: number }
+
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
   label: string;
@@ -50,8 +53,8 @@ export interface DayMaker {
   dealt?: readonly string[];
   /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
-  /** What today's facts say is wrong in these stored days, in words, by day. Reads only; a day that is not in the answer holds nothing wrong that this can see. */
-  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<ReadonlyMap<string, readonly string[]>>;
+  /** These stored days held against the facts of today. Reads only. */
+  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Held>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
   /** Two days nobody has played yet changed places: what the game keeps by day follows. */
@@ -164,6 +167,19 @@ export async function newestRelease(tx: Db): Promise<string> {
   const id = await playersList(tx, await listInUse(tx));
   if (!id) throw new Error('No footballer release with all its names is here, so nobody knows who is famous');
   return id;
+}
+
+/**
+ * Everything a day is held against, by the names of its releases: the same words twice mean that nothing was corrected in
+ * between. `held`: the answer set stays the one in use until the transaction ends.
+ */
+export async function factsInUse(tx: Db, list: string | null, held = false): Promise<string> {
+  const [set] = await tx<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE status = 'active' ${held ? tx`FOR SHARE` : tx``}`;
+  const [careers] = await tx<Array<{ all: string }>>`
+    SELECT concat_ws(' ', (SELECT string_agg(DISTINCT release, ',' ORDER BY release) FROM football_grid_ruled_out),
+                          (SELECT string_agg(DISTINCT release, ',' ORDER BY release) FROM football_career_snapshot WHERE judge_version_id = ${set?.id ?? null}),
+                          (SELECT count(*) || ' ' || max(observed_at) FROM football_grid_sheets)) AS all`;
+  return [set?.id, await playersList(tx, list), careers!.all].join(' ');
 }
 
 /** From this fame up, a footballer whose release record holds no fact is looked for under his other record. */

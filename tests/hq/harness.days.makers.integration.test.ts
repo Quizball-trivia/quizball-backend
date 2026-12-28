@@ -15,6 +15,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { daysBeingRead, daysWithWeak, judgedDay, judgeSays, nextStep, turnedDown } = await import('../../src/modules/harness/harness.days.judge.js');
+const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { BUSCAMINAS } = await import('../../src/modules/harness/harness.days.mines.js');
@@ -50,7 +51,8 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
   });
 
   /** What the check of stored days says of these, today's facts being what they are now. */
-  const wrongIn = async (maker: { wrongNow?: unknown }, rows: unknown) => [...await (maker as Required<typeof DATO_FALSO>).wrongNow(db.sql as never, rows as never, '2027-03-01')].map(([day, what]) => [day, [...what]] as const);
+  const held = (maker: { wrongNow?: unknown }, rows: unknown) => (maker as Required<typeof DATO_FALSO>).wrongNow(db.sql as never, rows as never, '2027-03-01');
+  const wrongIn = async (maker: { wrongNow?: unknown }, rows: unknown) => [...(await held(maker, rows)).wrong].map(([day, what]) => [day, [...what]] as const);
 
   describe('Played for Both', () => {
     // Every club has been shown once, in one stored day and the rooms; a reviewed list knows one footballer the answer set does not.
@@ -257,10 +259,14 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await storeCareers(db.sql, u, []);
       const rows = await SHARED_PLAYER.rows(db.sql as never, ['2027-03-04', '2027-03-05'], '2027-03-01');
       expect(await wrongIn(SHARED_PLAYER, rows)).toEqual([]);
+      const before = (await held(SHARED_PLAYER, rows)).unseen;
       const pair = sharedPlayerPackSchema.parse(rows[1]!.content).pairs[4]!;
       const [man, club] = [u.players.find((p) => p.id === pair.accepted[0])!, u.clubs.find((c) => c.key === pair.b.key)!];
       await neverPlayedFor(db.sql, man.id, club);
       const wrong = await wrongIn(SHARED_PLAYER, rows);
+      // Without his page nobody can say whether he was there: no mistake is found, and that is said.
+      await db.sql`DELETE FROM football_grid_sheets WHERE key = ${`player:${man.id}`}`;
+      expect(await held(SHARED_PLAYER, rows)).toEqual({ wrong: new Map(), unseen: before + 1 });
       await storeUniverse(db.sql, u);
       await storeCareers(db.sql, u, []);
       expect(wrong).toEqual([['2027-03-05', [expect.stringContaining(`${man.name} is shown for ${club.name}`)]]]);
@@ -436,6 +442,16 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const first = await read();
       expect(first.added).toEqual(first.asked.filter((day) => ['2027-03-01', '2027-03-04'].includes(day)));
       expect([...await daysWithWeak('shared-player', 'shared_player_days')].sort()).toEqual(first.added);
+      // When that cannot be looked up, HQ says so instead of showing days without a weak puzzle.
+      const notes = async () => (await SHELVES.days.groups('shared-player')).filter((g) => g.key >= '2027-03-01').map((g) => g.note);
+      const [broken] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO harness.day_readings (game, status, made, result, finished_at) SELECT 'shared-player', 'done', jsonb_build_array(jsonb_build_object('day', day::text, 'version', content_version::text, 'items', 5)), ${db.sql.json({ kept: 1, stored: first.added })}, now() FROM shared_player_days WHERE day = ${first.added[0]!} RETURNING id`;
+      const blind = await notes();
+      const day = (await SHELVES.days.items('shared-player', { page: 0, group: first.added[0]! })).items;
+      await db.sql`DELETE FROM harness.day_readings WHERE id = ${broken!.id}`;
+      expect(blind.filter(Boolean)).toEqual(['Which days hold a weak puzzle could not be looked up']);
+      expect(day.map((i) => i.note).filter(Boolean)).toEqual(['What the Day Judge said could not be looked up']);
+      expect((await notes()).filter(Boolean)).toEqual(first.added.map(() => 'One weak puzzle'));
       const [last] = await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_judge' AND level = 'warn' ORDER BY id DESC LIMIT 1`;
       expect(last!.message).toContain('is stored with one weak puzzle');
       const asks = async () => { await build(); return [...new Set((await jobs()).filter((j) => j.status === 'queued').flatMap((j) => j.input.items.map((i) => i.id.slice(0, 10))))]; };
@@ -618,6 +634,10 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await db.sql`UPDATE football_grid_sheets SET sheet = jsonb_set(sheet, '{clubs}', (sheet->'clubs') || ${db.sql.json([`2018-2020 ${wrong!.name} [12 league games]`])}) WHERE key = ${`player:${card.player.id}`}`;
       const both = (await said())[0]![1] as string[];
       expect(both).toHaveLength(2);
+      // Without his page nothing can be said of his card.
+      const { unseen } = await held(DATO_FALSO, rows);
+      await db.sql`DELETE FROM football_grid_sheets WHERE key = ${`player:${card.player.id}`}`;
+      expect(await held(DATO_FALSO, rows)).toEqual({ wrong: new Map(), unseen: unseen + 1 });
       expect(both).toEqual(expect.arrayContaining([expect.stringContaining(`“${right!.name}” is given as true`), expect.stringContaining(`“${wrong!.name}” is given as the false one`)]));
     });
   });
@@ -672,12 +692,14 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
 
     it('sees whoever is under a link his career rules out', async () => {
       const rows = await CONEXIONES.rows(db.sql as never, ['2027-03-01', '2027-03-02'], '2027-03-01');
-      expect(await wrongIn(CONEXIONES, rows)).toEqual([]);
+      expect(await held(CONEXIONES, rows)).toEqual({ wrong: new Map(), unseen: 0 });
       const board = dayBoardSchema.parse(rows[1]!.content).board;
       const group = board.groups.find((g) => g.key.startsWith('club:'))!;
       const [tile, club] = [board.tiles.find((t) => t.id === group.members[0])!, w.clubs.find((c) => c.ref === group.key || c.key === group.key.slice(5))!];
       await neverPlayedFor(db.sql, tile.player, club);
       expect(await wrongIn(CONEXIONES, rows)).toEqual([['2027-03-02', [expect.stringContaining(`${tile.name.en} is under “${group.link.en}”`)]]]);
+      await db.sql`DELETE FROM football_grid_sheets WHERE key = ${`player:${tile.player}`}`;
+      expect((await held(CONEXIONES, rows)).unseen).toBe(1);
     });
   });
 
@@ -770,6 +792,12 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const right = (rows[0]!.apart!.answers as Record<string, string[]>)[round.id]![0]!;
       const club = w.clubs.find((c) => round.prompt.en === `Played for ${c.name}`)!;
       await neverPlayedFor(db.sql, people[Number(right) - 5_000_000]!.id, club);
+      // A question none of today's claims answers is counted, never taken for right.
+      const odd = structuredClone(rows) as unknown as Array<{ content: Rounds }>;
+      const { unseen } = await held(BUSCAMINAS, rows);
+      const sure = odd[1]!.content.rounds.find((r) => /^Played for \S+ FC$/.test(r.prompt.en))!;
+      sure.prompt.en = 'Played for Nobody Knows FC';
+      expect((await held(BUSCAMINAS, odd)).unseen).toBe(unseen + 1);
       const [[day, what]] = await wrongIn(BUSCAMINAS, rows) as [[string, string[]]];
       expect(day).toBe('2027-03-03');
       expect(what).toContainEqual(expect.stringContaining(`“${round.prompt.en}”`));
@@ -835,7 +863,6 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     it('shows the waiting lists in HQ, and leaves out one the team calls bad there', async () => {
       await db.sql`UPDATE harness.top_lists SET off_at = now() WHERE topic_key = 'c-1'`;
       await enter('day', 'a-1', eidsAt(120));
-      const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
       expect((await SHELVES.waiting.groups('tenable')).map((g) => [g.key, g.live, g.off]).sort()).toEqual([['a', 0, 1], ['b', 1, 0], ['c', 0, 1], ['d', 1, 0], ['e', 1, 0]]);
       // Every level once, however many lists it has.
       await db.sql`UPDATE harness.top_lists SET family = 'e' WHERE topic_key = 'd-1'`;
@@ -858,7 +885,6 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     it('says for which languages the rooms have the fewest lists of a level', async () => {
       const add = (id: string, level: string, tags: string[]) => db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('tenable', ${id}, ${level}, ${id}, ${db.sql.json(waiting(20) as never)}, ${tags})`;
       for (const [id, level, tags] of [['h1', 'hard', ['player']], ['h2', 'hard', ['aud:all', 'player']], ['h3', 'hard', ['aud:ka', 'aud:ru']], ['e1', 'easy', ['player']]] as const) await add(id, level, [...tags]);
-      const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
       const note = new Map((await SHELVES.room.groups('tenable')).map((g) => [g.key, g.note]));
       await db.sql`DELETE FROM room_pool WHERE game = 'tenable'`;
       expect(note.get('hard')).toMatch(/^Only 2 of them for Arabic, English, French and 7 more languages/);

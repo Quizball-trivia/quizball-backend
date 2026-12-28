@@ -7,7 +7,7 @@ import { careers, clubPages, mentions, rulesOut, withoutNamesakes, type Spell } 
 import { clubNames, countryOf } from './harness.days.places.js';
 import { listOf, playersList } from './harness.lists.js';
 import { NO_PLACE, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
-import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
+import { answerSet, clues, daysApart, foldText, footballers, mergeClubs, pacer, ruledOutLinks, seeded, standing, text12, together, type Clue, type DayMaker, type Held, type JudgedItem, type Kept, type Text12 } from './harness.days.facts.js';
 
 // Played for Both days, made by HQ. A day is ten pairs of clubs, from easy to hard, and every footballer who counts
 // for each. Who played where comes from the checked answer set and from the reviewed lists of the pairs already stored;
@@ -405,7 +405,7 @@ async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Prom
 }
 
 /** Names shown at the end of a pair, of footballers whose career rules one of its clubs out and whose page does not have it. */
-async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Map<string, string[]>> {
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
   const packs = rows.map((r) => ({ day: r.day, pairs: sharedPlayerPackSchema.parse(r.content).pairs }));
   const { clubs: stored, release: before } = await used(tx);
   const release = await playersList(tx, before);
@@ -415,18 +415,21 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   const manOf = new Map(people.map((p) => [p.pid, p]));
   const lists = await clues(tx, version, ['club'], people);
   const clubs = new Map(pairClubs(lists, stored).map((c) => [c.key, c]));
-  const shown = packs.flatMap(({ day, pairs }) => pairs.flatMap((x) => shownNames(x).flatMap((pid) => {
-    const man = manOf.get(pid);
-    return man ? [x.a.key, x.b.key].flatMap((key) => { const club = clubs.get(key); return club && !club.players.has(man.id) ? [{ day, man, club }] : []; }) : [];
-  })));
+  const unseen = new Set<object>();
+  const shown = packs.flatMap(({ day, pairs }) => pairs.flatMap((x) => shownNames(x).flatMap((pid) => [x.a.key, x.b.key].flatMap((key) => {
+    const [man, club] = [manOf.get(pid), clubs.get(key)];
+    if (!man || !club) unseen.add(x);
+    return man && club && !club.players.has(man.id) ? [{ day, pair: x, man, club }] : [];
+  }))));
   const careerOf = withoutNamesakes(await careers(tx, version, [...new Set(shown.map((x) => x.man.id))]), people, lists);
   const out = new Map<string, string[]>();
-  for (const { day, man, club } of shown) {
+  for (const { day, pair, man, club } of shown) {
     const career = careerOf.get(man.id);
-    if (!career?.whole || mentions(career, club.names) || !rulesOut(career, club.refs)) continue;
+    if (career && mentions(career, club.names)) continue;
+    if (!career?.whole || !rulesOut(career, club.refs)) { unseen.add(pair); continue; }
     out.set(day, [...(out.get(day) ?? []), `${man.name} is shown for ${club.label.en}, which the career page rules out`]);
   }
-  return out;
+  return { wrong: out, unseen: unseen.size };
 }
 
 export const SHARED_PLAYER: DayMaker = {

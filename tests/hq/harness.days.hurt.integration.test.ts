@@ -13,6 +13,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
 const { raceRows } = await import('../../src/modules/harness/harness.days.race.js');
 const { clearRaceTournamentCache } = await import('../../src/modules/room/games/football-race/football-race.releases.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
@@ -307,6 +308,98 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await storeUniverse(db.sql, w, more);
     await storeCareers(db.sql, w, more);
     await look(GAME, NOW);
+    expect((await hurtDays.board(NOW)).days).toEqual([]);
+  });
+
+  it('stops what it asked for by itself once either switch is off, and still does what a person asked for', async () => {
+    await correct('2027-03-04');
+    await look(GAME, NOW);
+    const before = await everything();
+    const byItself = async () => {
+      await switchTo('hurt.auto', true);
+      await switchTo('days.conexiones.store', true);
+      await db.sql`DELETE FROM harness.day_readings`;
+      await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+      await db.sql`UPDATE harness.hurt_days SET state = 'asked', asked_by = 'HQ', asked_at = now(), plan = NULL, busy_until = NULL`;
+      await work(NOW);
+      expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('got 1 days') });
+      await answer('good');
+    };
+    const stopped = async () => {
+      expect((await db.sql`SELECT state, asked_by, asked_at, plan FROM harness.hurt_days`)[0]).toEqual({ state: 'found', asked_by: null, asked_at: null, plan: null });
+      expect(await only()).toMatchObject({ canRemake: true, note: expect.stringContaining('switched off') });
+      expect(await everything()).toBe(before);
+    };
+    for (const key of ['hurt.auto', 'days.conexiones.store']) {
+      await byItself();
+      await switchTo(key, false);
+      await work(NOW);
+      await stopped();
+    }
+    // Switched off at the last moment, when the new day was held against the facts already.
+    await byItself();
+    const own = CONEXIONES.wrongNow!;
+    const late = vi.spyOn(CONEXIONES as Required<typeof CONEXIONES>, 'wrongNow').mockImplementation(async (...a) => { await switchTo('hurt.auto', false); return own.apply(CONEXIONES, a); });
+    await work(NOW);
+    late.mockRestore();
+    await stopped();
+    // A person asks while it is off.
+    await db.sql`DELETE FROM harness.day_readings`;
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    await answer('good');
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'done' });
+  });
+
+  it('plans again when a fact changed after the new day was held against them', async () => {
+    await correct('2027-03-04');
+    await look(GAME, NOW);
+    const before = await everything();
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    await answer('good');
+    const own = CONEXIONES.wrongNow!;
+    let calls = 0;
+    // The second look of the step is at the new day; right after it the facts are corrected.
+    const moved = vi.spyOn(CONEXIONES as Required<typeof CONEXIONES>, 'wrongNow').mockImplementation(async (...a) => {
+      const said = await own.apply(CONEXIONES, a);
+      calls += 1;
+      if (calls === 2) await db.sql`UPDATE football_grid_ruled_out SET release = 'invented-later'`;
+      return said;
+    });
+    await work(NOW);
+    moved.mockRestore();
+    expect(calls).toBe(2);
+    expect(await only()).toMatchObject({ state: 'asked', note: 'the facts moved on since it was planned: it is made once more' });
+    expect(await everything()).toBe(before);
+  });
+
+  it('says "undone" only when the old day is there', async () => {
+    const name = await correct('2027-03-04');
+    const remade = async () => {
+      await db.sql`DELETE FROM harness.day_readings`;
+      await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
+      await look(GAME, NOW);
+      await hurtDays.ask((await hurtDays.board(NOW)).days.find((d) => d.state === 'found')!, 'Test', NOW);
+      await work(NOW);
+      await answer('good');
+      await work(NOW);
+      return seen();
+    };
+    // Undone by hand (scripts/remake-days.ts): the old day is back, and the button only tidies up.
+    const first = await remade();
+    await undoPlan(GAME, first.plan, true, NOW);
+    expect(await hurtDays.undo(first, 'Test', NOW)).toEqual({ undone: true });
+    expect(await only()).toMatchObject({ state: 'found', canRemake: true, what: [expect.stringContaining(name)] });
+    // Undone by hand, and another day stored since: nothing is brought back, and nobody is told that it was.
+    const second = await remade();
+    await undoPlan(GAME, second.plan, true, NOW);
+    await db.sql`UPDATE conexiones_days SET board = board || '{"invented": 1}' WHERE day = '2027-03-04'`;
+    const now = await everything();
+    await expect(hurtDays.undo(second, 'Test', NOW)).rejects.toThrow('nothing was put back');
+    expect(await everything()).toBe(now);
     expect((await hurtDays.board(NOW)).days).toEqual([]);
   });
 

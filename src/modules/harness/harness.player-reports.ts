@@ -177,6 +177,7 @@ export async function takeStrange(tx: Db): Promise<number> {
        CROSS JOIN LATERAL (SELECT sum(n)::float8 AS n, sum(n) FILTER (WHERE i = k.at) AS good, max(n) FILTER (WHERE i <> k.at) AS bad FROM unnest(c.picks) WITH ORDINALITY u(n, i)) a
        WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['mcq'] AND a.n >= ${STRANGE.answers} AND (a.good < a.n * ${STRANGE.right}::float8 OR a.bad > a.n * ${STRANGE.wrong}::float8)
          AND NOT EXISTS (SELECT 1 FROM harness.report_items i WHERE i.game = 'zone-match' AND i.shelf = 'kickoff' AND i.item_id = p.item_id AND ('strange' = ANY(i.kinds) OR i.decided_by IS NOT NULL))
+         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = ${homeOf('zone-match', 'kickoff', '')} AND m.shelf = 'kickoff' AND m.item_id = p.item_id AND m.mark = 'good' AND m.member_id <> ${REPORT_READER})
        ORDER BY a.good / a.n, p.item_id LIMIT ${STRANGE.perNight})
     INSERT INTO harness.report_items AS i (game, shelf, item_id, kinds, players, first_at, last_at)
     SELECT 'zone-match', 'kickoff', item_id, ARRAY['strange'], 0, now(), now() FROM strange
@@ -234,6 +235,9 @@ export async function handToChecker(tx: Db, rows: readonly ItemRow[], banks: Rea
   let handed = 0;
   for (const r of rows.slice(0, Math.max(0, TO_CHECKER_PER_NIGHT - state!.tonight))) {
     const id = banks.get(keyOf(r))!;
+    // The Question Checker would take it off against that person's word.
+    const who = await calledFine(tx, r);
+    if (who) { await settleItem(tx, r, 'person', `${who} called it fine before`); continue; }
     const [now] = await tx<Array<{ status: string; doubts: number; title: string }>>`
       INSERT INTO harness.question_watch AS w (question_id, asked_at, seen_at, doubts)
       SELECT q.id, 'epoch', ${changedAt()}, 1 FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid AND q.status = 'published' AND q.visibility = 'public'
@@ -359,6 +363,13 @@ const itemIdOf = (a: Pick<Given, 'id' | 'game' | 'shelf'>) => a.id.slice(a.game.
 /** The game HQ keeps an item's marks under. */
 const homeOf = (game: string, shelf: string, itemId: string): string => (shelf === 'duel' && itemId.includes(':') ? itemId.slice(0, itemId.indexOf(':')) : SAME_AS[game] ?? game);
 
+/** Who called it fine, whether or not anybody had reported it by then. */
+async function calledFine(tx: Db, r: ItemRow): Promise<string | null> {
+  const [row] = await tx<Array<{ member: string }>>`
+    SELECT member FROM harness.content_marks WHERE game = ${homeOf(r.game, r.shelf, r.item_id)} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND mark = 'good' AND member_id <> ${REPORT_READER} ORDER BY marked_at DESC LIMIT 1`;
+  return row?.member ?? null;
+}
+
 /** The mark a person gives with the "Bad" button, in the reader's name. What follows from it is each game's own. */
 async function markBad(tx: Db, game: string, shelf: ShelfKey, item: ShelfItem, kinds: readonly ItemKind[], why: string): Promise<void> {
   const reasons = kinds.includes('translation_wrong') && !kinds.includes('question_wrong') ? ['language', 'wrong'] : ['wrong'];
@@ -416,7 +427,10 @@ async function settleRound(round: Round): Promise<void> {
       if (!item) { await settleItem(tx, r, 'gone', 'It is no longer in the game'); continue; }
       // Changed while it was asked about, or left out by a checker: the answers do not count.
       if (hashOf(statement(item, placeOf(a.game, a.shelf, item)?.about ?? '')) !== a.hash || by.some((b) => !b.of.has(a.id))) { await again(r, 'It changed, or a checker left it out'); continue; }
-      const { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, r.kinds);
+      let { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, r.kinds);
+      // Whoever marks it this very moment waits for this row, and then takes the Bad mark back (marked).
+      const who = state === 'out' ? await calledFine(tx, r) : null;
+      if (who) [state, said] = ['person', `${who} called it fine, and both checkers object. ${said}`];
       if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
       await settleItem(tx, r, state, said);
       count[state] = (count[state] ?? 0) + 1;

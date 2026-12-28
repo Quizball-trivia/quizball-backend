@@ -8,7 +8,7 @@ import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { careerOver, careers, FINALS, LATE_TRANSFERS, managerSpells, mayChange, mayMove, mentions, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career } from './harness.days.careers.js';
 import { clubNames, countryOf, countryOfName, LEAGUES, refName } from './harness.days.places.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
-import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Kept, type MadeDay, type Text12 } from './harness.days.facts.js';
+import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type Held, type JudgedItem, type Kept, type MadeDay, type Text12 } from './harness.days.facts.js';
 
 // Minesweeper days, made by HQ. A round is a claim and sixteen cards: twelve footballers it is true of, four it is not.
 //
@@ -45,6 +45,8 @@ export interface Claim {
   near: ReadonlySet<string>;
   /** Loaded as true of them, though their career rules it out: never dealt. */
   against?: ReadonlySet<string>;
+  /** The cards something besides the list it was loaded with speaks about; without it nothing does. */
+  told?: ReadonlySet<string>;
 }
 export interface ShownRound { day: string; key: string; cards: readonly string[] }
 
@@ -156,12 +158,12 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   const byId = new Map(cards.map((c) => [c.id, c]));
   const fame = new Map([...byPid].map(([pid, c]) => [pid, c.fame]));
   const out: Claim[] = [];
-  const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = [], denied: Iterable<string> = []) => {
+  const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = [], denied: Iterable<string> = [], told?: Iterable<string>) => {
     const all = new Set(yes);
     const against = new Set([...denied].filter((id) => all.has(id)));
     const right = new Set([...all].filter((id) => !against.has(id)));
     const wrong = new Set([...no].filter((id) => !all.has(id)));
-    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against });
+    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against, ...(told && { told: new Set(told) }) });
   };
   const cellsOf = (link: Link) => {
     const at: Record<string, string[]> = { yes: [], no: [], open: [], maybe: [] };
@@ -187,7 +189,7 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const land = country ? listed(cards, (c) => c.countries.has(country)) : [];
     const name = foldText(text.en.replace(/^Played for /, ''));
     clubAt.set(name, { names, yes: [...new Set([...yes, ...known])], never: [...no, ...open], land });
-    add('club', text, [name], [...known, ...yes], no, land, no);
+    add('club', text, [name], [...known, ...yes], no, land, no, [...yes, ...no]);
   };
   for (const a of of('club')) {
     await turn();
@@ -272,8 +274,9 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     const fixed = !mayMove(star.career, made, day, null);
     const others = cards.filter((c) => c.id !== star.id && c.career);
     const no = others.filter((c) => !list.players.has(c.pid!) && rulesOut(c.career!, [list.ref]) && !met(c.career!) && (careerOver(c.career!, made) || (fixed && !mayMove(c.career!, made, day, null))));
-    add('mates', a.text, [star.id], [...a.yes, ...others.filter((c) => list.players.has(c.pid!) && played(c.career!)).map((c) => c.id)].filter((id) => id !== star.id), no.map((c) => c.id),
-      no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id), no.map((c) => c.id));
+    const sure = others.filter((c) => list.players.has(c.pid!) && played(c.career!)).map((c) => c.id);
+    add('mates', a.text, [star.id], [...a.yes, ...sure].filter((id) => id !== star.id), no.map((c) => c.id),
+      no.filter((c) => his.some((h) => mentions(c.career!, h.names))).map((c) => c.id), no.map((c) => c.id), [...sure, ...no.map((c) => c.id)]);
   }
 
   const leagueOf = new Map([...LEAGUES].map(([ref, code]) => [ref.replace('league:', ''), code]));
@@ -283,10 +286,10 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
     if (link.kind === 'trophy') {
       const { yes, no } = cellsOf(link);
       const country = leagueOf.get(name);
-      add('trophy', link.text, [name.replaceAll('-', ''), ...(name === 'champions-league' ? ['final'] : [])], yes, no, country ? listed(cards, (c) => c.countries.has(country)) : []);
+      add('trophy', link.text, [name.replaceAll('-', ''), ...(name === 'champions-league' ? ['final'] : [])], yes, no, country ? listed(cards, (c) => c.countries.has(country)) : [], [], [...yes, ...no]);
     } else if (link.kind === 'nation' || link.kind === 'manager') {
       const { yes, no } = cellsOf(link);
-      add(link.kind, link.text, [link.kind === 'nation' ? foldText(name) : link.key], yes, no);
+      add(link.kind, link.text, [link.kind === 'nation' ? foldText(name) : link.key], yes, no, [], [], [...yes, ...no]);
     }
   }
   return out;
@@ -590,16 +593,18 @@ const roundItems = async (_tx: Db, rows: ReadonlyArray<{ content: object; apart?
 }));
 
 /** Right cards the facts of today rule out, and mines that are right after all. */
-async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Map<string, string[]>> {
+async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Held> {
   const { asked, cards, lists, links } = await facts(tx, rows.map((r) => r.day), today);
   // As if they were played today: what a transfer may still change does not matter here.
   const claims = new Map((await claimsOf(today, today, cards, asked, lists, links, true)).map((c) => [c.key, c]));
   const born = new Map(cards.flatMap((c) => (c.career?.born ? [[c.id, Number(c.career.born.slice(0, 4))] as const] : [])));
-  return new Map(rows.flatMap((r) => {
+  let unseen = 0;
+  const found = new Map(rows.flatMap((r) => {
     const wrong = roundsOf(r).flatMap((round) => {
       const years = yearsOf(round.prompt.en);
-      if (years) return round.cards.flatMap((c) => { const year = born.get(c.id); return year !== undefined && (year >= years[0] && year <= years[1]) !== c.ok ? [`${c.name} ${c.ok ? 'counts as right' : 'is a mine'} for “${round.prompt.en}”, but was born in ${year}`] : []; });
       const claim = claims.get(round.prompt.en);
+      if (!round.cards.every((c) => (years ? born.has(c.id) : claim?.told?.has(c.id)))) unseen += 1;
+      if (years) return round.cards.flatMap((c) => { const year = born.get(c.id); return year !== undefined && (year >= years[0] && year <= years[1]) !== c.ok ? [`${c.name} ${c.ok ? 'counts as right' : 'is a mine'} for “${round.prompt.en}”, but was born in ${year}`] : []; });
       if (!claim) return [];
       return round.cards.flatMap((c) => (c.ok
         ? claim.no.has(c.id) || claim.against?.has(c.id) ? [`${c.name} counts as right for “${round.prompt.en}”, but the career page is against it`] : []
@@ -607,6 +612,7 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'conte
     });
     return wrong.length ? [[r.day, wrong] as const] : [];
   }));
+  return { wrong: found, unseen };
 }
 
 export const BUSCAMINAS: DayMaker = {

@@ -14,7 +14,8 @@ const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
-const { gptGap, gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
+const { gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
+const { gptGap } = await import('../../src/modules/harness/harness.gpt-gap.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -189,7 +190,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await week({});
     expect(await gptSample(db.sql, 'bank')).toContain(id);
     // Asked again the moment it has room, however many new ones wait.
-    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day', finished_at = finished_at - interval '1 day'`;
     await db.sql`UPDATE harness.question_watch SET doubts = 0`;
     for (let n = 0; n < 30; n += 1) await add(600 + n);
     await questionChecker.runDue(MIDNIGHT);
@@ -198,11 +199,16 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await questionChecker.runDue(MIDNIGHT);
     // GPT alone objects: a doubt, and the question stays.
     expect([await statusOf(id), (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]!.doubts]).toEqual(['published', 1]);
-    // What GPT read again was still read by a second Claude first.
-    expect((await gptGap(db.sql)).instead).toBe(before.instead - before.again);
-    // GPT's own round counts as a check, not as one without a second maker.
-    expect(await gptGap(db.sql)).toMatchObject({ checks: before.checks + 1, oneMaker: before.oneMaker });
-    expect(await gptGap(db.sql)).toMatchObject({ again: 1 + (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again' AND a->>'id' <> ${id}`).length, objected: 1 });
+    // What GPT read again was still read by a second Claude first. GPT's own round counts as a check, not as one without a second maker.
+    const again = (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again'`).length;
+    const after = { instead: before.instead, again, objected: 1, checks: before.checks + 1, oneMaker: before.oneMaker };
+    expect(await gptGap(db.sql)).toEqual(after);
+    // An ordinary check later writes over GPT's word on the question; what GPT said that day stays counted.
+    await db.sql`UPDATE content_checks SET verdict = 'ok', model = 'claude-sonnet-5-5', checked_at = now() WHERE item_id = ${id} AND checker = 'codex'`;
+    expect(await gptGap(db.sql)).toEqual(after);
+    // What a second Claude read ten days ago is not of this week, whenever GPT read it again.
+    await db.sql`UPDATE harness.content_rounds SET finished_at = finished_at - interval '9 days' WHERE id IN (SELECT round_id FROM harness.content_round_answers WHERE checker = 'codex' AND model LIKE 'claude-%')`;
+    expect(await gptGap(db.sql)).toEqual({ ...after, instead: 0, again: 0, objected: 0 });
     expect(await gptSample(db.sql, 'bank')).not.toContain(id);
     // One with a doubt belongs to the sample too; when a second Claude reads it once more, it does not come first in every round.
     await db.sql`DELETE FROM harness.content_rounds`;

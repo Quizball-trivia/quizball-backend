@@ -2,7 +2,7 @@ import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { sendAgain } from './harness.try-again.js';
-import { gptGap } from './harness.gpt-sample.js';
+import { gptGap } from './harness.gpt-gap.js';
 
 type Db = typeof sql;
 

@@ -81,7 +81,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`DELETE FROM harness.report_items`;
     await db.sql`DELETE FROM harness.jobs WHERE content_round_id IN (SELECT id FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other'))`;
     await db.sql`DELETE FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other')`;
-    await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'report-reader'`;
+    await db.sql`DELETE FROM harness.content_marks WHERE member_id IN ('report-reader', 'm-1')`;
     await db.sql`DELETE FROM game_reports`;
     await db.sql`DELETE FROM wordgame_reports`; await db.sql`DELETE FROM game_feedback`;
     await db.sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
@@ -94,7 +94,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`DELETE FROM harness.report_items`;
     await db.sql`DELETE FROM harness.jobs WHERE content_round_id IN (SELECT id FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other'))`;
     await db.sql`DELETE FROM harness.content_rounds WHERE game IN ('player_reports', 'rep_other')`;
-    await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'report-reader'`;
+    await db.sql`DELETE FROM harness.content_marks WHERE member_id IN ('report-reader', 'm-1')`;
     if (questions.length) await db.sql`DELETE FROM questions WHERE id IN ${db.sql(questions)}`;
     if (users.length) await db.sql`DELETE FROM users WHERE id IN ${db.sql(users)}`;
     await db.sql.end({ timeout: 5 });
@@ -441,7 +441,12 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       await add('hard', [14, 12, 10, 4]); await add('few', [20, 0, 5, 4]); await add('off', [40, 0, 0, 0], false);
       const person = await add('person', [40, 0, 0, 0]);
       await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at, state, decided_at, decided_by) VALUES ('zone-match', 'kickoff', ${person}, ARRAY['question_wrong'], 1, now(), now(), 'fine', now(), 'Milo')`;
+      // An editor called it fine before anybody reported it.
+      const fine = await add('fine', [40, 0, 0, 0]);
+      await contentMarks.set('zone-match', 'kickoff', { itemId: fine, mark: 'good', reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '' }, 'u');
       expect(await takeStrange(db.sql)).toBe(2);
+      await db.sql`DELETE FROM harness.content_marks WHERE item_id = ${fine}`;
+      await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ${fine}`;
       expect((await items()).filter((i) => i.kinds.includes('strange'))).toMatchObject([{ item_id: nobody, state: 'waiting', players: 0 }, { item_id: same, state: 'waiting' }]);
       expect((await playerReports.list({ page: 0, state: 'waiting' })).items.find((i) => i.itemId === same)).toMatchObject({ picked: { right: 15, wrong: 21, all: 40 } });
       // Called right: it is only hard, and is not asked again.
@@ -532,6 +537,28 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     const marks = await db.sql`SELECT game, shelf, item_id, mark, reasons, member FROM harness.content_marks WHERE member_id = 'report-reader'`;
     expect(marks).toMatchObject([{ game: 'dato-falso', shelf: 'room', item_id: 'dato_falso:rep-df0', mark: 'bad', reasons: ['wrong'], member: 'Report Reader' }]);
     expect((await playerReports.summary()).states).toEqual({ out: 1, person: 2 });
+  });
+
+  it('never overrules a person who called it fine before anybody reported it', async () => {
+    const bad = () => db.sql`SELECT 1 FROM harness.content_marks WHERE member_id = 'report-reader'`;
+    const good = (game: string, shelf: string, itemId: string) => contentMarks.set(game, shelf, { itemId, mark: 'good', reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '' }, 'u');
+    await good('dato-falso', 'room', 'dato_falso:rep-df0');
+    await reportCards();
+    await playerReports.runDue(NIGHT);
+    await answer((await open())[0], () => false);
+    await playerReports.runDue(NIGHT);
+    expect((await items()).map((i) => i.state)).toEqual(['person', 'out', 'person']);
+    expect((await items())[0].said).toMatch(/^Milo called it fine, and both checkers object\. /);
+    expect(await bad()).toHaveLength(1);
+    // A bank question is not handed to the Question Checker, which would take it off.
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+    await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
+    const [r] = await db.sql<Array<{ game: string; shelf: string }>>`SELECT game, shelf FROM game_reports WHERE item_id = ${id}`;
+    await good(r.game, r.shelf, id);
+    await playerReports.runDue(NIGHT);
+    expect((await items()).find((i) => i.item_id === id)).toMatchObject({ state: 'person', said: 'Milo called it fine before' });
+    expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
   });
 
   it('changes nothing on the word of one maker’s models', async () => {

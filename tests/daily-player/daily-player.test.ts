@@ -63,6 +63,15 @@ describe('texts in twelve languages', () => {
     expect(club.faults).toEqual([]);
   });
 
+  it('finds an English name behind a Greek article, but leaves a band in Latin letters', () => {
+    const cup = { en: 'The VA Cup', ka: 'ვორდას თასი', ru: 'Кубок Ворды', ar: 'كأس فوردا', de: 'Der VA Cup', el: 'Το VA Cup' };
+    const greek = (over: object) => { const sheet = sheetOf(); checkTexts(sheet, 'cup', { text: { ...cup, ...over } }, { locales: ['en', 'ka', 'ru', 'ar', 'de', 'el'] }); return kinds(sheet.faults); };
+    expect(greek({})).toEqual(['text_english el']);
+    expect(greek({ el: 'Το Κύπελλο Βόρντα' })).toEqual([]);
+    expect(greek({ el: 'Το Κύπελλο Βόρντα (VA Cup)' })).toEqual([]);
+    expect(greek({ en: 'The Tin Moles', ka: 'The Tin Moles', ru: 'The Tin Moles', ar: 'The Tin Moles', el: 'Οι Tin Moles' })).toEqual([]);
+  });
+
   it('compares screens and never takes an address or an id for a text', () => {
     const sheet = sheetOf();
     const screen = (title: string) => ({ id: 'apps_minus_goals', art: '/clubs/real-vorda.webp', keywords: 'games played', round: { title } });

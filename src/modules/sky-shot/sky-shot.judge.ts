@@ -169,7 +169,7 @@ const MIN_WAIT_MS = 250;
 const SEAT_SEARCH_MS = 7_000;
 /** The longest a player of the daily game waits for a verdict: what the model knows comes within 4 seconds 96 times in 100. */
 export const NOW_WAIT_MS = 4_000;
-/** Memory asked again in the background may take its time. */
+/** What the model knows, however long the player waits for it: asked once, the background check goes on with its answer. */
 const RECALL_LATER_MS = 15_000;
 /** Less time than this and the model is not asked at all. */
 const MIN_ASK_MS = 1_500;
@@ -208,8 +208,9 @@ async function careerFact(prompt: SkyShotPrompt, matcher: Matcher, typed: string
   return within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left));
 }
 
-/** Players of one pool who type the same new answer at the same moment share one question to the model (in this process). */
+/** Players of one pool who type the same new answer at the same moment, and its background check, share one question to the model (in this process). */
 const askingNow = new Map<string, Promise<Verdict | null | 'later'>>();
+const askingKey = (prompt: SkyShotPrompt, key: string, pool: CheckPool): string => `${prompt.id}|${key}|${pool}`;
 
 /** Null can also mean that somebody else's doubt of the same answer was stored first: that one still wants its search. */
 async function leftOpen(prompt: SkyShotPrompt, key: string, deps: JudgeDeps): Promise<boolean> {
@@ -239,23 +240,24 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   const fact = await careerFact(prompt, matcher, typed, left());
   if (fact) return fact;
   if (!mayAsk) return null;
-  const flight = `${prompt.id}|${key}|${opts.pool}`;
-  const running = askingNow.get(flight);
-  if (running) {
+  const flight = askingKey(prompt, key, opts.pool);
+  let work = askingNow.get(flight);
+  if (work) {
     // This player is counted once the verdict is stored.
-    void running.then(() => deps.store.touch(prompt.id, key)).catch(() => undefined);
-    const shared = await within(running.then((verdict) => ({ verdict })), left());
-    return shared ? shared.verdict : 'later';
+    void work.then(() => deps.store.touch(prompt.id, key)).catch(() => undefined);
+  } else {
+    work = askNow(prompt, matcher, typed, key, opts, deps).finally(() => askingNow.delete(flight));
+    askingNow.set(flight, work);
   }
-  const work = askNow(prompt, matcher, typed, key, left, opts, deps).finally(() => askingNow.delete(flight));
-  askingNow.set(flight, work);
-  return work;
+  // Too slow for this player, the question still ends and its answer is stored: the background check waits for it.
+  const said = await within(work.then((verdict) => ({ verdict })), left());
+  return said ? said.verdict : 'later';
 }
 
-async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, left: () => number, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
+async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
   if (!(await deps.take('recall', opts.pool))) return null;
   opts.admitted?.();
-  const said = await fromMemory(prompt, matcher, typed, key, left(), deps, () => false);
+  const said = await fromMemory(prompt, matcher, typed, key, RECALL_LATER_MS, deps, () => false);
   const later = () => (deps.enabled() ? 'later' as const : null);
   if (said && 'verdict' in said) return said.verdict ?? (await leftOpen(prompt, key, deps) ? later() : null);
   // The doubt is stored: whoever types the same next does not wait for the model again.
@@ -269,6 +271,8 @@ async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, ke
  */
 export async function settleLater(prompt: SkyShotPrompt, matcher: Matcher, typed: string, pool: CheckPool, deps: JudgeDeps = live): Promise<{ verdict: Verdict | null } | null> {
   const key = answerKey(typed);
+  // The question the player did not wait for may still be on its way.
+  await askingNow.get(askingKey(prompt, key, pool))?.catch(() => undefined);
   const known = await (deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key));
   if (known && !isDoubt(prompt, known)) return { verdict: storedVerdict(prompt, matcher, known) };
   if (!known) {

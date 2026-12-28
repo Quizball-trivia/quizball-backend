@@ -3,7 +3,7 @@ import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../../realtime/redis.js';
 import { DARK_ART_GOALS, MOMENTS, type Moment, type SeatMoments } from '../moments/moments.constants.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
-import { EMOTE_EVERY_MS, EMOTE_FACES, EMOTE_SETS, EMOTES, FREE_WORDS, type Emote, type EmoteGame, type MatchEmote } from './emotes.constants.js';
+import { EMOTE_EVERY_MS, EMOTE_FACES, EMOTE_SETS, EMOTES, FREE_WORDS, isEmoteLine, type Emote, type EmoteGame, type MatchEmote } from './emotes.constants.js';
 
 /**
  * The computer players' Toxic Cards (owner 2026-12-27, more of them 12-28: people should see what they could buy): most
@@ -124,38 +124,63 @@ export function botEmoteFor(input: {
 /** At most this many from one computer player in a match (and one more about the result), none of them twice, and this long between two. */
 const PER_MATCH = 8;
 const APART_MS = 9_000;
-/** At a table of several, a line said by one of them is not said by another for this long: three with the same joke is a give-away. */
-const SAME_LINE_SECONDS = 6 * 60;
+/** A line said by one of them is not said by another at that table; a face may come back after this long, and a free word at the next sale. */
+const SAME_FACE_SECONDS = 6 * 60;
+const SAME_FREE_SECONDS = 30;
 const CLAIM_SECONDS = 3 * 60 * 60;
 const SLOW_MS = 1_500;
+
+/** In one step, so that two servers never both speak, and a word turned away uses up nothing. */
+const CLAIM_WORD_SCRIPT = `
+local once, wait_allowed, apart_ms, most, keep = ARGV[1], tonumber(ARGV[2]), ARGV[3], tonumber(ARGV[4]), ARGV[5]
+if once == '1' and not redis.call('SET', KEYS[3], '1', 'EX', keep, 'NX') then return false end
+if redis.call('PTTL', KEYS[1]) > wait_allowed then return false end
+if most > 0 and redis.call('SCARD', KEYS[2]) >= most then return false end
+for i = 4, #KEYS do
+  local at = 6 + (i - 4) * 2
+  local kind, line_seconds = ARGV[at], tonumber(ARGV[at + 1])
+  if (most == 0 or redis.call('SISMEMBER', KEYS[2], kind) == 0) and (line_seconds == 0 or redis.call('EXISTS', KEYS[i]) == 0) then
+    if most > 0 then
+      redis.call('SADD', KEYS[2], kind)
+      redis.call('EXPIRE', KEYS[2], keep)
+    end
+    if line_seconds > 0 then redis.call('SET', KEYS[i], '1', 'EX', line_seconds) end
+    redis.call('SET', KEYS[1], '1', 'PX', apart_ms)
+    return kind
+  end
+end
+return false
+`;
 
 /**
  * The first of these words this computer player may still say in this contest (the match, or a Tic Tac Toe series), or
  * null. Kept in Redis: several servers look after one match, and they must not each speak for the same player. `once`:
  * a moment a match has only once, though several servers (or a second delivery) may see it. The `result` does not wait
- * for the last word, beyond the two seconds a person has to. `table`: nor what another of them has just said there. Without Redis, or with a slow one, nothing is said.
+ * for the last word, beyond the two seconds a person has to. `table`: nor what another of them has said there.
+ * `free`: a word everybody has, not counted among the bought ones. Without Redis, or with a slow one, nothing is said.
  */
-export async function claimBotWord<T extends string>(contest: string, botUserId: string, kinds: readonly T[], options: { once?: 'start' | 'result'; most?: number; table?: boolean } = {}): Promise<T | null> {
+export async function claimBotWord<T extends string>(contest: string, botUserId: string, kinds: readonly T[], options: { once?: 'start' | 'result'; most?: number; table?: boolean; free?: boolean } = {}): Promise<T | null> {
   const redis = getRedisClient();
   if (!redis?.isOpen || kinds.length === 0) return null;
+  const { once, table, free } = options;
   const key = `bot-emotes:${contest}:${botUserId}`;
   const asked = Date.now();
-  if (options.once && !(await redis.set(`${key}:${options.once}`, '1', { EX: CLAIM_SECONDS, NX: true }))) return null;
-  if (options.once === 'result' && await redis.pTTL(`${key}:apart`) > APART_MS - EMOTE_EVERY_MS) return null;
-  const turn = await redis.set(`${key}:apart`, '1', options.once === 'result' ? { PX: APART_MS } : { PX: APART_MS, NX: true });
-  if (!turn) return null;
-  for (const kind of kinds) {
-    if (options.table && !(await redis.set(`bot-emotes:${contest}:line:${kind}`, '1', { EX: SAME_LINE_SECONDS, NX: true }))) continue;
-    // Added and counted in one step: two claims at once cannot both be the last one allowed.
-    const [added, said] = await redis.multi().sAdd(`${key}:said`, kind).sCard(`${key}:said`).expire(`${key}:said`, CLAIM_SECONDS).exec();
-    if (Number(said) > (options.most ?? PER_MATCH) + (options.once === 'result' ? 1 : 0)) {
-      // One turned away is not one said: the result still has its place.
-      if (Number(added) === 1) await redis.sRem(`${key}:said`, kind);
-      return null;
-    }
-    if (Number(added) === 1) return Date.now() - asked > SLOW_MS ? null : kind;
-  }
-  return null;
+  const lineSeconds = (kind: T) => (!table ? 0 : free ? SAME_FREE_SECONDS : isEmoteLine(kind) ? CLAIM_SECONDS : SAME_FACE_SECONDS);
+  const kind = await redis.eval(CLAIM_WORD_SCRIPT, {
+    keys: [`${key}:apart`, `${key}:said`, `${key}:${once ?? 'once'}`, ...kinds.map((word) => `bot-emotes:${contest}:line:${word}`)],
+    arguments: [
+      once ? '1' : '0', String(once === 'result' ? APART_MS - EMOTE_EVERY_MS : 0), String(APART_MS),
+      String(free ? 0 : (options.most ?? PER_MATCH) + (once === 'result' ? 1 : 0)), String(CLAIM_SECONDS),
+      ...kinds.flatMap((word) => [word, String(lineSeconds(word))]),
+    ],
+  }) as T | null;
+  return kind && Date.now() - asked <= SLOW_MS ? kind : null;
+}
+
+/** Whether this server is the one to speak at a moment of the contest that several of them are waiting for. */
+export async function claimBotMoment(contest: string, moment: string): Promise<boolean> {
+  const redis = getRedisClient();
+  return Boolean(redis?.isOpen && await redis.set(`bot-emotes:${contest}:moment:${moment}`, '1', { EX: CLAIM_SECONDS, NX: true }));
 }
 
 /** For tests. */

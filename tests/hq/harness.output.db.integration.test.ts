@@ -76,6 +76,55 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await one('football-grid')).line).toMatchObject({ state: 'stopped', waiting: 9, waitingSince: '2099-03-02T04:00:00.000Z', since: '2099-03-02T04:00:00.000Z' });
   });
 
+  it('one quiet kind of the Daily Challenges is seen while another goes on', async () => {
+    await set('types.on', true);
+    await db.sql`DELETE FROM harness.type_drafts`;
+    const draft = async (kind: string, state: string, at: string) => {
+      const [q] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt) SELECT id, ${kind}, 'easy', 'draft', '{"en":"Name a moon"}' FROM categories LIMIT 1 RETURNING id`;
+      await db.sql`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, created_at, updated_at, published_at) VALUES (${q!.id}, ${kind}, ${state}, ${q!.id}, '{}', ${new Date(at)}, ${new Date(at)}, ${state === 'published' ? new Date(at) : null})`;
+    };
+    await draft('countdown_list', 'published', '2099-03-10T09:00:00Z');
+    await draft('career_path', 'published', '2099-03-01T09:00:00Z');
+    await draft('career_path', 'refused', '2099-03-02T09:00:00Z');
+    await draft('career_path', 'judge', '2099-03-03T09:00:00Z');
+    const { board, line } = await one('type:career_path');
+    expect(line).toMatchObject({ state: 'stopped', waiting: 1, since: '2099-03-02T09:00:00.000Z', why: '1 was made and turned down, none passed' });
+    expect(board.alarms.map((a) => a.key).filter((k) => /type:|daily-chall/.test(k))).toEqual(['output:type:career_path']);
+    expect(board.outputs.some((o) => o.key === 'type:true_false')).toBe(false);
+  });
+
+  it('Closest Wins stands still when a question it would take waits, and not for those it never takes', async () => {
+    await set('closest_wins.kick_off', true);
+    await db.sql`DELETE FROM room_pool WHERE game IN ('aproximado', 'zone_match')`;
+    const all = (text: string) => Object.fromEntries(['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'].map((l) => [l, text]));
+    const put = async (id: string, prompt: string, unit: string, value: number, readAt: string | null) => {
+      const payload = { category: { id: (await db.sql<Array<{ id: string }>>`SELECT id::text AS id FROM categories WHERE NOT market_only LIMIT 1`)[0]!.id }, prompt: all(prompt), unit: all(unit), value, precision: 0, source: 'Moon match data', kind: 'bank' };
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`zs-${id}`}, 'easy', ${`moon-${id}`}, ${db.sql.json(payload)}, ARRAY['stat'])`;
+      if (readAt) await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, verdict, model, read_at) VALUES ('zone-match', 'kickoff', ${`zs-${id}`}, ${prompt}, ${db.sql.json([{ text: `${value} ${unit}`.trim(), mark: 'right' }])}, 'good', 'test', ${new Date(readAt)})`;
+    };
+    for (let i = 1; i <= 25; i += 1) await put(`shirt-${i}`, `Which shirt number did Vexor ${i} wear?`, '', i, '2099-02-01T00:00:00Z');
+    await put('unread', 'How tall is Ool Pell?', 'cm', 181, null);
+    expect((await one('closest-wins')).line).toMatchObject({ state: 'full', waiting: 0 });
+    await put('tall', 'How tall is Vexor Dru?', 'cm', 184, '2099-02-20T00:00:00Z');
+    expect((await one('closest-wins')).line).toMatchObject({ state: 'stopped', waiting: 1, since: '2099-02-20T00:00:00.000Z' });
+  });
+
+  it('a question of the bank that was written long ago and let out now is something new', async () => {
+    await db.sql`UPDATE questions SET created_at = '2099-03-01T00:00:00Z' WHERE created_at > '2099-03-01T00:00:00Z'`;
+    const [q] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, created_at) SELECT id, 'mcq_single', 'easy', 'published', '{"en":"Which moon is round?"}', '2099-03-01T00:00:00Z' FROM categories LIMIT 1 RETURNING id`;
+    expect((await one('question-bank')).line.lastAt).toBe('2099-03-01T00:00:00.000Z');
+    await db.sql`INSERT INTO harness.items (mode, contract_version, difficulty, payload, question_id, released_at) VALUES ('classic', 1, 'easy', '{}', ${q!.id}, '2099-03-10T08:00:00Z')`;
+    expect((await one('question-bank')).line.lastAt).toBe('2099-03-10T08:00:00.000Z');
+  });
+
+  it('knows the next Monday show and whether a pack is loaded for it', async () => {
+    const { board } = await one('monday-show');
+    expect(board.show).toMatchObject({ loaded: false });
+    expect(Date.parse(board.show!.at)).toBeGreaterThan(NOW.getTime() - 24 * 3_600_000);
+    await db.sql`INSERT INTO wl_show_packs (slug, event_date, pack) VALUES ('orshabatoba', ${board.show!.day}::date, '{}')`;
+    expect((await one('monday-show')).board.show).toEqual({ ...board.show, loaded: true });
+  });
+
   it('a missing today is red although a later day came in a moment ago', async () => {
     await db.sql`DELETE FROM name_chain_days WHERE day >= '2099-01-01'`;
     await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2099-03-12', 9001, 1, '{"release":"moon","seed":1}')`;
@@ -218,5 +267,24 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await said())[0]).toContain('does not say how much of it is used');
     await account('ok', { seven_day: { seen_at: '2099-03-10T11:55:00Z' } });
     expect(await said()).toEqual([]);
+  });
+
+  it('a text without one of the twelve languages is found, in whatever game it is stored', async () => {
+    const all = (text: string, without: string[] = []) => Object.fromEntries(['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'].filter((l) => !without.includes(l)).map((l) => [l, `${text} ${l}`]));
+    const name = (text: string, without: string[] = []) => Object.fromEntries(['en', 'ka', 'ru', 'el', 'ar'].filter((l) => !without.includes(l)).map((l) => [l, text]));
+    await db.sql`INSERT INTO darts501_days (day, number, content_version, category) VALUES ('2099-03-10', 9001, 1, ${db.sql.json({ title: all('Moon goals') })}), ('2099-03-11', 9002, 1, ${db.sql.json({ title: all('Moon goals'), note: { ...all('Zorb'), de: ' ' } })}), ('2099-03-12', 9003, 1, ${db.sql.json({ title: all('Moon goals', ['en']) })})`;
+    await db.sql`INSERT INTO conexiones_days (day, number, content_version, board) VALUES
+      ('2099-03-10', 9001, 1, ${db.sql.json({ groups: [{ title: all('Moon clubs') }], tiles: [{ id: 'a', name: name('Ollo Brindle') }] })}),
+      ('2099-03-11', 9002, 1, ${db.sql.json({ groups: [{ title: all('Moon clubs', ['fr']) }], tiles: [{ id: 'a', name: name('Ollo Brindle', ['el']) }] })}),
+      ('2099-03-12', 9003, 1, ${db.sql.json({ groups: [{ title: name('Moon clubs') }], tiles: [{ id: 'a', name: name('Ollo Brindle') }] })})`;
+    await db.sql`INSERT INTO codenames_word_days (day, number, content_version, boards) VALUES ('2099-03-10', 9001, 1, ${db.sql.json(Object.fromEntries(Object.keys(all('x', ['id'])).map((l) => [l, { cards: [] }])))})`;
+    const { board } = await one('darts501');
+    const lacks = (key: string) => board.languages.find((c) => c.key === key)!.lacks;
+    expect(lacks('darts501')).toEqual([{ item: '2099-03-11', languages: ['de'] }, { item: '2099-03-12', languages: ['en'] }]);
+    // A name may lack the languages with Latin letters, what a group says may not.
+    expect(lacks('conexiones')).toEqual([{ item: '2099-03-11', languages: ['fr', 'el'] }, { item: '2099-03-12', languages: ['es', 'tr', 'pt', 'de', 'fr', 'it', 'id'] }]);
+    expect(lacks('codenames')).toEqual([{ item: '2099-03-10', languages: ['id'] }]);
+    expect(lacks('dato-falso')).toEqual([]);
+    expect(board.alarms.find((a) => a.key === 'language:darts501')?.plain).toBe('Darts 501: 2 coming days without English, German, the first 2099-03-11. Players see English there');
   });
 });

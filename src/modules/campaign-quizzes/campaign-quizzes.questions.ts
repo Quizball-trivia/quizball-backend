@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { BadRequestError } from '../../core/errors.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
+import { readsAs } from '../questions/same-options.js';
 import { CAMPAIGN_QUIZ_LOCALES, FULL_COPY_LOCALES, type CampaignLocale, type EditionLocale } from './campaign-quizzes.editions.js';
 import type { CampaignQuizQuestionRow } from './campaign-quizzes.repo.js';
 import type { CampaignQuizQuestionResponse } from './campaign-quizzes.schemas.js';
@@ -107,7 +108,7 @@ function validatedPayload(row: CampaignQuizQuestionRow): CampaignPayload {
 
 function answerPool(rows: CampaignQuizQuestionRow[]) {
   const parsed = new Map<CampaignQuizQuestionRow, CampaignPayload | null>();
-  const answers = new Map<CampaignLocale, Array<{ id: string; text: string }>>();
+  const answers = new Map<CampaignLocale, Array<{ id: string; text: string; reads: string }>>();
   function parse(row: CampaignQuizQuestionRow) {
     if (!parsed.has(row)) {
       try {
@@ -128,13 +129,14 @@ function answerPool(rows: CampaignQuizQuestionRow[]) {
       for (const other of rows) {
         const candidate = parse(other);
         const value = candidate && generatedAnswer(candidate, locale);
-        if (value) pool.push({ id: other.id, text: value });
+        if (value) pool.push({ id: other.id, text: value, reads: readsAs(value, locale) });
       }
       answers.set(locale, pool);
     }
-    const distractors = new Set<string>();
-    for (const { text, id } of pool) if (text !== correct && id !== row.id) distractors.add(text);
-    if (distractors.size < 3) throw new BadRequestError('Campaign quiz question needs three answer distractors');
+    const right = readsAs(correct, locale);
+    const distractors = new Map<string, string>();
+    for (const { text, id, reads } of pool) if (id !== row.id && reads !== right) distractors.set(text, reads);
+    if (new Set(distractors.values()).size < 3) throw new BadRequestError('Campaign quiz question needs three answer distractors');
     return { correct, distractors };
   }
   return { parse, choices };
@@ -150,7 +152,10 @@ function ordered(texts: string[], prefix: string) {
 
 function optionsFor(row: CampaignQuizQuestionRow, payload: CampaignPayload, locale: CampaignLocale, pool: AnswerPool) {
   const { correct, distractors } = pool.choices(row, payload, locale);
-  const selected = ordered([...distractors], `${row.id}:distractor:`).slice(0, 3);
+  // Left out only here, after the order is made: the letters of all other questions stay what they were.
+  const taken = new Set<string>();
+  const selected = ordered([...distractors.keys()], `${row.id}:distractor:`)
+    .filter((text) => { const reads = distractors.get(text)!; return !taken.has(reads) && taken.add(reads); }).slice(0, 3);
   return ordered([correct, ...selected], `${row.id}:option:`).map((text, index) => ({
     id: String.fromCharCode(97 + index), text, isCorrect: text === correct,
   }));

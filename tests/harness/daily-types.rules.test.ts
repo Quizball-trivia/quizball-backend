@@ -34,6 +34,7 @@ describe('the shape a daily question must have', () => {
     expect(says(statement('Vexo Lunardi is the current captain of Orbit Town.'))).toMatch(/True only for now/);
     expect(says(statement('Vexo Lunardi holds the record for goals in the Moon Cup.'))).toMatch(/True only for now/);
     expect(says(order(['Crater City', 'Crater City', 'Orbit Town', 'Nova SC']))).toMatch(/are the same/);
+    expect(says(pick(['The Crabs', 'Crabs', 'Cy Dust', 'Di Orbit', 'Ed Comet', 'Fay Nova']))).toMatch(/are the same/);
     expect(says(pairs([['Crater City', 4, 'Dust United', 4], ['Orbit Town', 7, 'Comet Rovers', 3], ['Vega FC', 6, 'Nova SC', 2]]))).toMatch(/not stored the way/);
     expect(says(pick(['Ada Moon', 'Bo Crater', 'Cy Dust', 'Di Orbit', 'Ed Comet'], ['Gus Vega', 'Hal Rover', 'Ian Lune']))).toMatch(/asks for six/);
     expect(says(countdown(['Crater City', 'Dust United']))).toMatch(/It has 2 answers/);

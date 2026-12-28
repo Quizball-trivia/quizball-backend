@@ -49,7 +49,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   'name-chain': { checkedBy: BY_CODE, typed: ['name-chain'], reports: REFUSED },
   'grid-daily': { checkedBy: BY_CODE, typed: ['daily-tic-tac-toe'], reports: REFUSED },
   ultimo: { checkedBy: TWO_AIS, typed: ['ultimo'], reports: null },
-  'daily-challenges': { checkedBy: TWO_AIS, typed: ['who-am-i', 'pass-chain'], reports: null },
+  'daily-challenges': { checkedBy: TWO_AIS, typed: ['who-am-i', 'pass-chain', 'countdown', 'career-path'], reports: null },
   aproximado: { checkedBy: TWO_AIS, typed: null, reports: null },
   'party-quiz': { checkedBy: TWO_AIS, typed: null, reports: null },
   duels: { checkedBy: 'Checked in the daily games it comes from', typed: ['ultimo', 'pistas'], reports: null },

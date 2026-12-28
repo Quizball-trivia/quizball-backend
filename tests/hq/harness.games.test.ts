@@ -37,5 +37,7 @@ describe('games hub', () => {
     // The older daily challenges and the live show have counts of their own.
     expect(gameStats({ own: 'show-players' }, runs, modes, new Map([['show-players', { now: 239, before: 0 }]])).played).toEqual({ now: 239, before: 0 });
     expect(gameStats({ own: 'legacy-daily' }, runs, modes).played).toEqual({ now: 0, before: 0 });
+    // The older daily set is played in rooms too.
+    expect(gameStats({ own: 'legacy-daily', modes: ['room_draft'] }, runs, modes, new Map([['legacy-daily', { now: 5, before: 2 }]])).played).toEqual({ now: 17, before: 5 });
   });
 });

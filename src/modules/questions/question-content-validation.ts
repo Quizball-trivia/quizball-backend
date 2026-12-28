@@ -1,4 +1,5 @@
 import { normalizeAnswer } from '../../realtime/possession-answer-matching.js';
+import { clashesOf, sameAnswers } from './same-options.js';
 
 /**
  * Deterministic content gate for anything that becomes (or mutates) a published
@@ -15,6 +16,10 @@ export interface QuestionContentIssue {
   path: string;
   severity: IssueSeverity;
   message: string;
+  /** What tells this fault from another of its kind on the same path. */
+  key?: string;
+  /** How many options it takes in. */
+  size?: number;
 }
 
 interface ValidateInput {
@@ -265,29 +270,27 @@ function validateOptions(payload: Record<string, unknown>, issues: QuestionConte
       message: 'No option is marked correct',
     });
   }
-  const byLocale = new Map<string, string[]>();
-  options.forEach((option, index) => {
-    const text = (option as { text?: unknown }).text;
-    requireLocales(text, `payload.options[${index}].text`, issues);
-    if (isI18nObject(text)) {
-      for (const [locale, value] of Object.entries(text)) {
-        if (typeof value === 'string' && value.trim()) {
-          const bucket = byLocale.get(locale) ?? [];
-          bucket.push(value);
-          byLocale.set(locale, bucket);
-        }
-      }
+  options.forEach((option, index) => requireLocales((option as { text?: unknown }).text, `payload.options[${index}].text`, issues));
+  const texts = options.map((option) => { const { text } = option as { text?: unknown }; return isI18nObject(text) ? (text as Record<string, string>) : {}; });
+  const clashes = clashesOf(texts);
+  // Letters and figures alone, as this gate always compared them, on its own: "4-4-2" and "4 4 2", "A. Moon" and "A Moon".
+  for (const lang of new Set(texts.flatMap((t) => Object.keys(t)))) {
+    const words = texts.flatMap((t) => (typeof t[lang] === 'string' && t[lang]!.trim() ? [t[lang]!.trim()] : []));
+    for (const plain of new Set(words.map(normalizeAnswer))) {
+      const alike = words.filter((w) => normalizeAnswer(w) === plain);
+      // (One without a letter or a figure is no answer either.)
+      if (alike.length > (plain ? 1 : 0)) clashes.push({ lang, key: `${lang}=${plain}`, size: alike.length, said: `${lang}: ${alike.join(' / ')}` });
     }
-  });
-  for (const [locale, texts] of byLocale) {
-    if (normalizedSet(texts).size < texts.length) {
-      issues.push({
-        code: 'duplicate-options',
-        path: `payload.options[*].text.${locale}`,
-        severity: 'block',
-        message: `Duplicate ${locale} option texts`,
-      });
-    }
+  }
+  for (const clash of clashes) {
+    issues.push({
+      code: 'duplicate-options',
+      path: `payload.options[*].text.${clash.lang}`,
+      severity: 'block',
+      message: clash.key.endsWith('=') && clash.size === 1 ? `An answer without a letter or a figure (${clash.said}). Write it out, then save again.` : sameAnswers([clash.said]),
+      key: clash.key,
+      size: clash.size,
+    });
   }
 }
 

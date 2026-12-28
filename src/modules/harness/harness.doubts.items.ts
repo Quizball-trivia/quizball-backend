@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { DAILY_GAMES } from './harness.runway.js';
 import { DAY_READERS, directoryOf, entityNames } from './harness.content-map.js';
 import { questionLines, questionTitle, readingOf, SHELVES, sourceLinks, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
@@ -164,6 +165,8 @@ export async function readWhole(db: Db, game: string, shelf: string, itemId: str
     const [r] = await db.unsafe<Array<{ payload: unknown; extra: unknown }>>(
       `SELECT ${reader.column} AS payload, ${game === 'buscaminas' ? `jsonb_build_object('answers', answers)` : 'NULL::jsonb'} AS extra FROM public.${daily.table} WHERE day = $1::date`, [itemId.slice(0, 10)]);
     const index = Number(itemId.slice(11)) || 0;
+    // The day stores only which board it is.
+    if (r && game === 'grid-daily') r.extra = await footballGridHqService.headings(str(obj(r.payload).boardId));
     return r ? dayWhole(game, r.payload, r.extra, index, await namesOf(r.payload, idsIn(game, r.payload, index))) : null;
   }
   if (shelf === 'room' || shelf === 'duel') {

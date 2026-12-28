@@ -10,9 +10,12 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember
 const url = process.env.QUALITY_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { asOne, nextPlaces, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
+const { asOne, nextPlaces, placeKey, qualityOf, qualityReader, readText, readWords } = await import('../../src/modules/harness/harness.quality.js');
+const { config } = await import('../../src/core/config.js');
 const { NOT_READ, READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
 const { GAME_SHELVES, LINES, questionLines, SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { footballGridHqService } = await import('../../src/modules/football-grid/football-grid-hq.service.js');
+const { readWhole } = await import('../../src/modules/harness/harness.doubts.items.js');
 const { englishHash } = await import('../../src/modules/room/content-checks.js');
 const { SAME_AS } = await import('../../src/modules/harness/harness.games.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
@@ -25,6 +28,10 @@ describe('what is read', () => {
     const lists = Object.entries(GAME_SHELVES).filter(([game]) => !SAME_AS[game] && game !== 'ultimo').flatMap(([game, shelves]) => shelves.map((s) => `${game}:${s}`));
     expect(lists.filter((l) => !said.has(l))).toEqual([]);
     expect([...said].filter((s) => !lists.includes(s))).toEqual([]);
+  });
+
+  it('reads whole Tic Tac Toe boards, the ones of coming days and the ones in the game', () => {
+    expect(READ_PLACES.filter((p) => ['grid-daily', 'football-grid'].includes(p.game)).map((p) => placeKey(p))).toEqual(['grid-daily:days:', 'football-grid:boards:']);
   });
 
   it('starts with what was never read, then the longest ago, and rests between', () => {
@@ -125,6 +132,57 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await rule('quality.on', false);
     expect(await qualityReader.runDue()).toBeNull();
     expect(await jobs()).toEqual([]);
+  });
+
+  it('gives whole Tic Tac Toe boards that can be dealt to the reader, and none that failed or was switched off', async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-0000000b0a${String(n).padStart(2, '0')}`;
+    const clean = async () => {
+      await db.sql`DELETE FROM football_grid_content_quarantines WHERE actor = 'moon'`;
+      await db.sql`DELETE FROM football_grid_board_certifications WHERE judge_version_id = ${id(90)}`;
+      await db.sql`DELETE FROM football_grid_judge_versions WHERE id = ${id(90)}`;
+      await db.sql`DELETE FROM football_grid_boards WHERE release_id IN (${id(80)}, ${id(81)})`;
+      await db.sql`DELETE FROM football_grid_content_releases WHERE id IN (${id(80)}, ${id(81)})`;
+    };
+    await clean();
+    // A game that is switched off is not read.
+    const was = { FOOTBALL_GRID_CONTENT_ENABLED: config.FOOTBALL_GRID_CONTENT_ENABLED, FOOTBALL_GRID_QUEUE_ENABLED: config.FOOTBALL_GRID_QUEUE_ENABLED };
+    Object.assign(config, { FOOTBALL_GRID_CONTENT_ENABLED: true, FOOTBALL_GRID_QUEUE_ENABLED: true });
+    for (const [n, release] of [[1, 80], [2, 80], [3, 80], [4, 81]] as const) {
+      await db.sql`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+        VALUES (${id(n)}, ${id(release)}, 1, ${[id(11), id(12), id(13)]}::uuid[], ${[id(14), id(15), id(16)]}::uuid[], 'easy', 1, ${`moon-${n}`.padEnd(64, '0')}, 'moon', now(), 'spain')`;
+      await db.sql`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status) VALUES (${id(90)}, ${id(n)}, ${n === 2 ? 'rejected' : 'certified'})`;
+    }
+    for (const release of [80, 81]) await db.sql`INSERT INTO football_grid_content_releases (id, version, status, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at) VALUES (${id(release)}, ${900 + release}, 'published', 1, 1, ${`moon-${release}`.padEnd(40, '0')}, 'moon', now(), now())`;
+    await db.sql`INSERT INTO football_grid_judge_versions (id, label, status, ready_at) VALUES (${id(90)}, 'moon', 'active', now())`;
+    await db.sql`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${id(80)}, ${id(3)}, 'disable', 'test', 'moon'), (${id(81)}, NULL, 'disable', 'test', 'moon')`;
+    const asked = vi.spyOn(footballGridHqService, 'boards').mockImplementation(async ({ ids }) => {
+      const found = ids ?? [];
+      return { total: found.length, boards: found.map((b) => ({ id: b, rows: ['Moon Rovers', 'Crater City', 'Moonland'], columns: ['Moon Cup', 'Defender', 'Zorb'], cells: [1, 2, 3, 4, 5, 6, 7, 8, 9], difficulty: 'easy', state: 'live', offReason: null, blockedWhy: [] })) } as never;
+    });
+    try {
+      await until('football-grid:boards:');
+      expect(await qualityReader.runDue()).toBe('Tic Tac Toe: 1 given to the Quality Reader');
+      const [item] = (await jobs()).find((j) => j.input.place === 'football-grid:boards:')!.input.items;
+      expect(item).toMatchObject({ id: id(1), title: 'Moon Rovers, Crater City, Moonland × Moon Cup, Defender, Zorb' });
+      expect(item!.text).toContain('Crater City: Moon Cup 4, Defender 5, Zorb 6');
+    } finally { Object.assign(config, was); asked.mockRestore(); await clean(); }
+  });
+
+  it('gives the board of a coming day with its headings, and nothing when it has none', async () => {
+    const day = new Date(Date.now() + 9 * 86_400_000).toISOString().slice(0, 10);
+    await db.sql`DELETE FROM grid_daily_days`;
+    await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day}, 9009, 1, ${db.sql.json({ boardId: 'moon-board' })})`;
+    const headings = vi.spyOn(footballGridHqService, 'headings').mockResolvedValue(null);
+    try {
+      await until('grid-daily:days:');
+      expect(await qualityReader.runDue()).toBeNull();
+      headings.mockResolvedValue({ rows: ['Moon Rovers', 'Crater City', 'Moonland'], columns: ['Moon Cup', 'Defender', 'Zorb'], cells: [1, 2, 3, 4, 5, 6, 7, 8, 9] });
+      const whole = await readWhole(db.sql as never, 'grid-daily', 'days', `${day}:0`);
+      expect(headings).toHaveBeenLastCalledWith('moon-board');
+      expect(whole).toMatchObject({ title: 'Moon Rovers, Crater City, Moonland × Moon Cup, Defender, Zorb', lines: ['Moon Rovers: Moon Cup 1, Defender 2, Zorb 3', 'Crater City: Moon Cup 4, Defender 5, Zorb 6', 'Moonland: Moon Cup 7, Defender 8, Zorb 9'] });
+      const page = await SHELVES.days.items('grid-daily', { group: day, page: 0 });
+      expect(page.items.map((i) => i.title)).toEqual([whole!.title]);
+    } finally { headings.mockRestore(); await db.sql`DELETE FROM grid_daily_days`; }
   });
 
   it('gives what is in the game to the reader once, and keeps what it said', async () => {

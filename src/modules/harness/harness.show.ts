@@ -512,6 +512,13 @@ export const showPacks = {
     });
   },
 
+  /** When the next show is, and whether a pack is loaded for it, from the hub or by hand. */
+  async next(now: Date): Promise<{ day: string; at: string; loaded: boolean }> {
+    const day = await nextShowDate(now.getTime());
+    const [loaded] = await sql`SELECT 1 FROM wl_show_packs WHERE slug = ${SLUG} AND event_date = ${day}::date`;
+    return { day, at: wlHostRunShowAt(day), loaded: loaded !== undefined };
+  },
+
   /** What the Content tab shows: the next show and its pack, question by question. */
   async state() {
     const eventDate = await nextShowDate();

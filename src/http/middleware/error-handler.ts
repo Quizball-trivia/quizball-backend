@@ -1,3 +1,4 @@
+import { sameAnswersMessage } from '../../modules/questions/same-options.js';
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import {
@@ -105,10 +106,11 @@ export function errorHandler(
     return;
   }
 
-  // The question_payloads trigger refusing a Weekend League import photo on another question.
+  // The triggers of the question bank: a Weekend League import photo on another question, two answers that read the same.
   const pg = err as { code?: unknown; message?: unknown };
-  if (pg.code === '23514' && typeof pg.message === 'string' && pg.message.startsWith('This photo belongs to a Weekend League import')) {
-    res.status(400).json({ code: ErrorCode.BAD_REQUEST, message: pg.message, details: null, request_id: requestId } satisfies ErrorResponse);
+  const sameAnswers = pg.code === '23514' && typeof pg.message === 'string' ? sameAnswersMessage(pg.message) : null;
+  if (sameAnswers || (pg.code === '23514' && typeof pg.message === 'string' && pg.message.startsWith('This photo belongs to a Weekend League import'))) {
+    res.status(400).json({ code: ErrorCode.BAD_REQUEST, message: sameAnswers ?? String(pg.message), details: null, request_id: requestId } satisfies ErrorResponse);
     return;
   }
 

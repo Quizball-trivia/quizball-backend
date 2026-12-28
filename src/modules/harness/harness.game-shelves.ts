@@ -4,6 +4,7 @@ import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type Dou
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { boardLines } from '../football-grid/football-grid.reading.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
@@ -770,12 +771,12 @@ const boards: ShelfDef = {
        WHERE b.release_id NOT IN (SELECT release_id FROM off WHERE board_id IS NULL) GROUP BY 1, 3`);
     return groupsOf(rows.map((r) => ({ ...r, name: (r.key ?? '').replace(/^./, (c) => c.toUpperCase()) }))).sort(byStock);
   },
-  items: async (_game, { group, q, page }) => {
-    const { total, boards: found } = await footballGridHqService.boards({ ...(group ? { theme: group } : {}), ...(q ? { q } : {}), limit: SHELF_PAGE, offset: page * SHELF_PAGE });
+  items: async (_game, { group, q, page, ids }) => {
+    const { total, boards: found } = await footballGridHqService.boards({ ...(group ? { theme: group } : {}), ...(q ? { q } : {}), ...(ids ? { ids } : {}), limit: SHELF_PAGE, offset: page * SHELF_PAGE });
     return {
       total,
       items: found.map((b) => ({
-        id: b.id, title: `${b.rows.join(', ')} × ${b.columns.join(', ')}`, lines: b.cells.length === 9 ? b.rows.map((row, i) => right(`${row}: ${b.columns.map((c, j) => `${c} ${b.cells[i * 3 + j]}`).join(', ')}`)) : [], tags: [b.difficulty].filter(Boolean), missing: [],
+        id: b.id, title: `${b.rows.join(', ')} × ${b.columns.join(', ')}`, lines: boardLines(b.rows, b.columns, b.cells).map(right), tags: [b.difficulty].filter(Boolean), missing: [],
         madeBy: 'Code, from our records', madeAt: null, live: b.state === 'live', sources: [], note: b.offReason ?? b.blockedWhy.join('. '),
       })),
     };

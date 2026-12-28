@@ -250,39 +250,41 @@ async function bankItem(questionId: string | null | undefined): Promise<Resolved
   return q.type === 'mcq_single' ? itemOf('ranked', 'bank', questionId, q.version) : itemOf('daily-challenges', 'types', questionId, q.version);
 }
 
-async function solo({ game, context, round, ref, kind }: Report, player: DailyPlayer): Promise<Resolved | null> {
-  const own = ownedBy(player);
-  if (game === 'daily-challenges') {
-    const [row] = await sql<Array<{ id: string | null; at: number }>>`SELECT items -> ${round ?? 0}::int ->> 'id' AS id, current_index AS at FROM daily_challenge_attempts WHERE id = ${context}::uuid AND ${own}`;
+/** The games played alone that are no day of a daily: what the reporter's own run, round or attempt asked. */
+const SOLO: Readonly<Record<string, (report: Report, player: DailyPlayer) => Promise<Resolved | null>>> = {
+  'daily-challenges': async ({ context, round }, player) => {
+    const [row] = await sql<Array<{ id: string | null; at: number }>>`SELECT items -> ${round ?? 0}::int ->> 'id' AS id, current_index AS at FROM daily_challenge_attempts WHERE id = ${context}::uuid AND ${ownedBy(player)}`;
     if (!row || (round ?? 0) > row.at) return null;
     return bankItem(round === undefined ? null : row.id);
-  }
-  if (game === 'guess-the-goal') {
-    const [row] = await sql<Array<{ id: string }>>`SELECT goal_id AS id FROM guess_the_goal_sessions WHERE id = ${context}::uuid AND ${own} AND (state <> 'active' OR ${kind !== 'answer_right'})`;
+  },
+  'guess-the-goal': async ({ game, context, kind }, player) => {
+    const [row] = await sql<Array<{ id: string }>>`SELECT goal_id AS id FROM guess_the_goal_sessions WHERE id = ${context}::uuid AND ${ownedBy(player)} AND (state <> 'active' OR ${kind !== 'answer_right'})`;
     return row ? itemOf(game, 'goals', row.id) : null;
-  }
-  if (player.kind !== 'member') return null;
-  if (game === 'free-kicks') {
+  },
+  'free-kicks': async ({ context, round, ref }, player) => {
+    if (player.kind !== 'member') return null;
     // An attack asks several questions, so the browser says which one it saw.
     const [row] = await sql<Array<{ ids: string[] }>>`
       SELECT ARRAY(SELECT DISTINCT e.question_id::text FROM free_kicks_events e WHERE e.round_id = r.id AND e.question_id IS NOT NULL AND (${round ?? null}::int IS NULL OR e.attack = ${round ?? null}::int)) AS ids
-        FROM free_kicks_rounds r WHERE r.id = ${context}::uuid AND ${own}`;
+        FROM free_kicks_rounds r WHERE r.id = ${context}::uuid AND ${ownedBy(player)}`;
     if (!row || (round !== undefined && row.ids.length === 0)) return null;
     if (ref !== undefined) return row.ids.includes(ref) ? bankItem(ref) : null;
     return row.ids.length === 1 ? bankItem(row.ids[0]) : NOTHING;
-  }
-  if (game === 'squad-spin') {
+  },
+  'squad-spin': async ({ game, context, round }, player) => {
+    if (player.kind !== 'member') return null;
     // Its own count of spins starts at one.
     const [row] = await sql<Array<{ id: string | null }>>`
       SELECT CASE WHEN ${round === undefined} THEN r.combo_id ELSE
                (SELECT e.combo_id FROM squad_spin_events e WHERE e.round_id = r.id AND e.spin_index = ${(round ?? -1) + 1} AND e.combo_id IS NOT NULL ORDER BY e.id DESC LIMIT 1) END AS id
-        FROM squad_spin_rounds r WHERE r.id = ${context}::uuid AND ${own}`;
+        FROM squad_spin_rounds r WHERE r.id = ${context}::uuid AND ${ownedBy(player)}`;
     return !row || (round !== undefined && !row.id) ? null : itemOf(game, 'spins', row.id);
-  }
-  return null;
-}
+  },
+};
 
 const MATCHES: Readonly<Record<string, typeof auction>> = { auction, 'football-grid': footballGrid, 'party-quiz': partyQuiz };
+/** The games a report can be followed to, by where they are played. A room or a duel is found by its own row, whatever game it is. */
+export const REPORTS_REACH = { daily: new Set(['sky-shot', ...DAYS_BY_PART, ...DAYS_WHOLE, ...DAYS_DRAWN]), match: new Set(Object.keys(MATCHES)), solo: new Set(Object.keys(SOLO)) } as const;
 
 /**
  * What a report is about, found from what the reporter played. Null: they did not play it, did not get that far, there is
@@ -292,5 +294,5 @@ export async function resolveReported(report: Report, player: DailyPlayer): Prom
   if (report.place === 'match') return MATCHES[report.game]?.(report, player) ?? null;
   if (report.place === 'daily') return daily(report, player);
   if (report.place === 'room' || report.place === 'duel') return match(report, player);
-  return solo(report, player);
+  return SOLO[report.game]?.(report, player) ?? null;
 }

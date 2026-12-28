@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { ONE_OF_EACH, career, clues, countdown, inAll, statement } from './daily-types.fixtures.js';
+import { ONE_OF_EACH, career, clues, countdown, inAll, pick, statement } from './daily-types.fixtures.js';
 import type { Step, TypeDraft } from '../../src/modules/harness/harness.daily-types.rules.js';
 
 /**
@@ -353,6 +353,24 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await through(undefined, late(7));
     expect(await line(twin)).toMatchObject({ state: 'refused' });
   });
+  it('takes a question back whose own texts had two answers that read the same', async () => {
+    const draft = pick();
+    const options = (draft.payload as J).options.map((o: J, i: number) => ({ ...o, text: { ...o.text, ...(i < 2 ? { de: 'Krabben' } : {}) } }));
+    const id = await add(draft, { payload: { ...(draft.payload as J), options } });
+    const was = await question(id);
+    await through();
+    expect((await question(id)).status).toBe('published');
+    await bad(id);
+    expect(await dailyTypes.tidy()).toMatchObject({ out: 1 });
+    expect(await question(id)).toEqual(was);
+  });
+  it('lets go of one the database refuses for its answers, so that it does not wait for ever', async () => {
+    const id = await add(statement());
+    await s().unsafe(`CREATE FUNCTION public.dt_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'published' THEN RAISE EXCEPTION 'Two answers read the same: de: Krabben (Crabs / Lobsters)' USING ERRCODE = 'check_violation'; END IF; RETURN NEW; END $$; CREATE TRIGGER dt_refuse BEFORE UPDATE ON questions FOR EACH ROW EXECUTE FUNCTION public.dt_refuse()`);
+    try { await through(); } finally { await s().unsafe('DROP TRIGGER dt_refuse ON questions; DROP FUNCTION public.dt_refuse()'); }
+    expect(await line(id)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('German: Krabben (Crabs / Lobsters)') });
+    expect((await question(id)).status).toBe('draft');
+  });
   it('stops one on its way when a person calls it bad', async () => {
     const id = await add(statement());
     await dailyTypes.runDue(late());
@@ -467,9 +485,9 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect(view.games.find((g) => g.key === 'daily-challenges')).toMatchObject({ n: 3, live: 1 });
     expect(view.out).toEqual(expect.arrayContaining([{ by: 'facts', n: 1 }, { by: 'person', n: 1 }]));
     const byId = new Map(view.items.map((i) => [i.item.id, i]));
-    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
+    expect(byId.get(good)).toMatchObject({ state: 'live', shelf: 'types', steps: [{ key: 'write' }, { state: 'done', model: 'model-judge' }, { state: 'done', model: 'model-facts' }, { state: 'done', model: 'model-read' }, { state: 'done' }] });
     expect(byId.get(no)).toMatchObject({ state: 'out', shelf: 'stopped' });
-    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'out', 'done', 'next', 'next']);
+    expect(byId.get(no)!.steps.map((x) => x.state)).toEqual(['done', 'done', 'out', 'next', 'next']);
     expect(byId.get(person)!.steps[4]).toMatchObject({ state: 'out', says: 'Taken out: Bo' });
     const { outputs } = await agentWork.latest('fact-checker');
     expect(outputs.map((o) => [o.item.id, o.verdict]).sort()).toEqual([[good, 'Passed'], [no, 'Thrown out'], [person, 'Passed']].sort());

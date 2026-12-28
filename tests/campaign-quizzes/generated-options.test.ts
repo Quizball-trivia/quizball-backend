@@ -36,3 +36,14 @@ it('checks all editions with one parse per row, including collapsed translations
     expect(() => publicQuestionBuilder(rows, 'tr')(rows[1])).toThrow('invalid');
   } finally { parse.mockRestore(); }
 });
+
+it('offers no wrong answer that reads as the right one or as another wrong one', () => {
+  const row = (name: string, index: number) => ({
+    id: String(index), display_order: index, difficulty: 'easy' as const, prompt: { en: 'Name ' + index }, explanation: { en: 'x' },
+    payload: { type: 'clue_chain' as const, accepted_answers: [name], clues: [1, 2].map(() => ({ type: 'text', content: { en: 'x' } })), display_answer: { en: name } },
+  });
+  const rows = ['The Crabs', 'crabs', 'Lobsters', 'The Lobsters', 'Shrimps', 'Mussels'].map(row);
+  const texts = generatedOptions(rows[0], rows, 'en').map((o) => o.text.replace('The ', ''));
+  expect(texts.sort()).toEqual(['Crabs', 'Lobsters', 'Mussels', 'Shrimps']);
+  expect(() => generatedOptions(rows[0], rows.slice(0, 5), 'en')).toThrow('three answer distractors');
+});

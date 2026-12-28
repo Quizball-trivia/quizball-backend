@@ -1,5 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { sameAnswers, optionClashes } from '../questions/same-options.js';
 import { choicesOf, contentHash } from '../room/content-checks.js';
 import { zoneMcqPoolItemSchema } from '../room/games/zone-match/zone-match.engine.js';
 import { languageGaps } from '../room/room.languages.js';
@@ -262,6 +263,9 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
   if (copy.touched) return fail('Somebody changed its Kick Off copy meanwhile');
   if (contentHash({ ...r.after, category }) !== hash) return 'gone';
   if (said.length < 2 || said.some((j) => j.verdict !== 'ok')) return fail(`The checkers did not both agree with the repair. ${reasonOf(said)}`);
+
+  const alike = optionClashes(r.after.options);
+  if (alike.length > 0) return fail(sameAnswers(alike));
 
   const options = r.payload.options.map((o, i) => ({ ...o, text: r.after.options[i]!, is_correct: i === r.after.correctIndex }));
   await tx`SELECT set_config('quizball.content_actor', 'Question Checker', true), set_config('quizball.content_reason', 'Repaired, and both checkers agree', true)`;

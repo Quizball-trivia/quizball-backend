@@ -17,6 +17,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
 import { dayCardsSchema } from '../src/modules/dato-falso/dato-falso.rules.js';
+import { optionClashes } from '../src/modules/questions/same-options.js';
 import { CONTENT_START, datoFalsoCalendar } from '../src/modules/dato-falso/dato-falso.days.js';
 import { DATO_FALSO_CONTENT_LOCK, DF_PLAYER_GAP_DAYS, dfPlayerKeys } from '../src/modules/room/games/dato-falso/dato-falso.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
@@ -53,6 +54,8 @@ async function main(): Promise<void> {
   const days = file.days.map((d) => {
     const cards = dayCardsSchema.safeParse(d.cards);
     if (!cards.success) throw new Error(`${d.day}: ${cards.error.issues.slice(0, 3).map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+    const alike = cards.data.cards.flatMap((c) => optionClashes(c.options.map((o) => o.label)));
+    if (alike.length > 0) throw new Error(`${d.day}: two options read the same in ${[...new Set(alike.map((c) => c.slice(0, 2)))].join(', ')}`);
     if (d.day < CONTENT_START || d.day > datoFalsoCalendar.LAST_DAY) throw new Error(`${d.day} is outside the calendar (${CONTENT_START} → ${datoFalsoCalendar.LAST_DAY})`);
     if (d.number !== datoFalsoCalendar.dayNumber(d.day)) throw new Error(`${d.day}: number ${d.number} is not set #${datoFalsoCalendar.dayNumber(d.day)}`);
     return { day: d.day, number: d.number, cards: cards.data, version: versionOf(cards.data) };

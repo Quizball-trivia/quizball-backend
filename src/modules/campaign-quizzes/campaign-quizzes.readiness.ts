@@ -8,6 +8,7 @@ import {
   type EditionTextField,
 } from './campaign-quizzes.editions.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
+import { readsAs } from '../questions/same-options.js';
 import {
   CAMPAIGN_QUIZ_DIFFICULTY_LIMITS,
   CAMPAIGN_QUIZ_QUESTION_LIMIT,
@@ -163,7 +164,7 @@ function questionProblems(rows: CampaignQuizQuestionRow[], locale: CampaignLocal
   }
   for (const question of round) {
     if (!filled(question.prompt)) problems.push(`question ${question.id}: empty prompt`);
-    const texts = question.options.map((option) => option.text.trim().toLocaleLowerCase(locale));
+    const texts = question.options.map((option) => readsAs(option.text, locale));
     if (texts.some((text) => !text)) problems.push(`question ${question.id}: empty option`);
     if (new Set(texts).size !== texts.length) problems.push(`question ${question.id}: options repeat`);
   }

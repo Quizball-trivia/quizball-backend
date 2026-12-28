@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({ rows: [] as unknown[], fail: false }));
 vi.mock('../../src/db/index.js', () => ({ sql: async () => { if (db.fail) throw new Error('down'); return db.rows; } }));
-const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string }[] } }));
+const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string; kind?: string }[] } }));
 vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo: { pinnedTable: async () => rank.table, gridContest: async (id: string) => `series-of-${id}` } }));
 
 const { matchEmotesRealtimeService: service } = await import('../../src/realtime/services/match-emotes-realtime.service.js');

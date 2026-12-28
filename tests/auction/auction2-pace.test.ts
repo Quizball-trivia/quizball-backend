@@ -22,9 +22,11 @@ import {
   beginTournament,
   changeWindowOpen,
   createAuction2Match,
+  nextChangeMatchday,
   openNextLotOrFinish,
 } from '../../src/modules/auction/v2/auction2.engine.js';
-import { botReaction, decideAuction2Bot } from '../../src/modules/auction/v2/auction2.bot.js';
+import { EMOTES, type Emote } from '../../src/modules/emotes/emotes.constants.js';
+import { botAnswer, botLeagueEmote, botReaction, decideAuction2Bot, finalStartsMs, leagueSeen } from '../../src/modules/auction/v2/auction2.bot.js';
 import { maxBidFor, cardKeyOf } from '../../src/modules/auction/v2/auction2.rules.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import type { Auction2CardPool, Auction2MatchState } from '../../src/modules/auction/v2/auction2.types.js';
@@ -430,6 +432,7 @@ describe('auction 2.0 pace: an absent manager, and the room', () => {
       const reaction = botReaction(over, over.seats.find((seat) => seat.seatId === rival)!);
       if (reaction) {
         said++;
+        // (The words are for a ranked table.)
         expect(['shock', 'laugh']).toContain(reaction.kind);
         expect(reaction.delayMs).toBeGreaterThanOrEqual(500);
         expect(reaction.delayMs).toBeLessThanOrEqual(1_800);
@@ -438,5 +441,98 @@ describe('auction 2.0 pace: an absent manager, and the room', () => {
     }
     expect(said).toBeGreaterThan(10);
     expect(said).toBeLessThan(120);
+  });
+
+  it('has a computer seat with Toxic Cards use them where they fit, and only those it has', () => {
+    const { ctx } = world();
+    let state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
+    const lot = state.currentLot!;
+    const [me, rival] = lot.eligibleSeatIds;
+    state = applyBid(state, me, 3 * M, ctx);
+    for (const seatId of lot.eligibleSeatIds.filter((id) => id !== me)) state = applyOut(state, seatId, ctx);
+    const kinds = (price: number, rating: number, emotes: Emote[]) => {
+      const said = new Set<string>();
+      for (let n = 0; n < 300; n++) {
+        const now = { ...state, rated: true as const, matchId: `t-${n}`, packLevel: undefined, currentLot: { ...state.currentLot!, winningBid: price, footballer: { ...state.currentLot!.footballer, rating } } };
+        const reaction = botReaction(now, now.seats.find((seat) => seat.seatId === rival)!, 99, emotes);
+        if (reaction) said.add(reaction.kind);
+      }
+      return said;
+    };
+    expect([...kinds(60 * M, 80, [...EMOTES])]).toEqual(expect.arrayContaining(['robbed', 'clown', 'violin', 'finished']));
+    expect(kinds(60 * M, 80, [])).toContain('overpaid');
+    expect(kinds(60 * M, 80, ['yawn'])).not.toContain('robbed');
+    const bargain = kinds(3 * M, 96, [...EMOTES]);
+    expect(bargain).toContain('nobody_wanted');
+    expect(bargain).not.toContain('robbed');
+    expect(bargain).not.toContain('overpaid');
+  });
+
+  it('answers a toxic emote from one computer seat that has some, never from the sender or a seat without', () => {
+    const { ctx } = world();
+    const state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
+    const bots = state.seats.filter((seat) => seat.isBot);
+    const has = (id: string) => (seat: { seatId: string }) => (seat.seatId === id ? EMOTES : []);
+    expect(botAnswer(state, 'somebody', has(bots[0].seatId), () => 0.1)).toMatchObject({ seat: { seatId: bots[0].seatId } });
+    expect(botAnswer(state, bots[0].seatId, has(bots[0].seatId), () => 0.1)).toBeNull();
+    expect(botAnswer(state, 'somebody', () => [], () => 0.1)).toBeNull();
+    expect(botAnswer(state, 'somebody', () => EMOTES, () => 0.9)).toBeNull();
+  });
+
+  it('has a computer seat boast about a player it won, and only with emotes of its own', () => {
+    const { ctx } = world();
+    let state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
+    const lot = state.currentLot!;
+    const bot = state.seats.find((seat) => seat.isBot && lot.eligibleSeatIds.includes(seat.seatId))!.seatId;
+    state = applyBid(state, bot, 3 * M, ctx);
+    for (const seatId of lot.eligibleSeatIds.filter((id) => id !== bot)) state = applyOut(state, seatId, ctx);
+    const said = (rated: boolean, emotes: readonly Emote[], quietFor = 99) => Array.from({ length: 200 }, (_, n) => {
+      const now = { ...state, ...(rated ? { rated: true as const } : {}), matchId: `w-${n}` };
+      return botReaction(now, now.seats.find((seat) => seat.seatId === bot)!, quietFor, emotes)?.kind;
+    }).filter(Boolean);
+    const words = said(true, EMOTES);
+    expect(words).toContain('too_broke');
+    expect(words.length).toBeGreaterThan(90);
+    expect(words.length).toBeLessThan(150);
+    expect(said(true, [])).toHaveLength(0);
+    expect(said(false, EMOTES)).toHaveLength(0);
+    // Not after every hammer.
+    expect(said(true, EMOTES, 1)).toHaveLength(0);
+  });
+
+  it('says nothing about a league result before everybody has seen it', () => {
+    const { ctx } = world();
+    const state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
+    const startedAt = Date.parse('2026-12-28T10:00:00.000Z');
+    const fixtures = [1, 2, 3].map((matchday) => ({ matchday, homeSeatId: 'a', awaySeatId: 'b', homeGoals: 1, awayGoals: 0 }));
+    const league = (tournamentRevisions: number, semis?: { penalties?: object }[]) => ({ ...state, phase: 'tournament', timeline: AUCTION2_TOURNAMENT_TIMELINE, tournamentStartedAt: new Date(startedAt).toISOString(), tournamentRevisions, tournament: { league: fixtures, semis, final: {} } }) as unknown as Auction2MatchState;
+    const seen = (league: Auction2MatchState, matchday: number | null, nowMs?: number) => leagueSeen(league, matchday, nextChangeMatchday(league), nowMs);
+    // Until the talk after matchday 1 has closed, matchday 2 is only a forecast.
+    expect(seen(league(0), 1)).toBe(true);
+    expect(seen(league(0), 2)).toBe(false);
+    expect(seen(league(1), 2)).toBe(true);
+    // The final: once it has started, and not while a semi-final is still on penalties.
+    const plain = startedAt + finalStartsMs(league(3), false);
+    expect(seen(league(2), null, plain + 1)).toBe(false);
+    expect(seen(league(3), null, plain - 1)).toBe(false);
+    expect(seen(league(3), null, plain + 1)).toBe(true);
+    const semis = startedAt + finalStartsMs(league(3, [{}]), false);
+    expect(seen(league(3, [{}]), null, semis + 1)).toBe(true);
+    expect(seen(league(3, [{ penalties: {} }]), null, semis + 1)).toBe(false);
+  });
+
+  it('has the winner of a league match speak, first of all to a person, and a finalist in the final', () => {
+    const { ctx } = world();
+    const state = openNextLotOrFinish(table(ctx, 1), pool(12), ctx);
+    const person = state.seats.find((seat) => !seat.isBot)!.seatId;
+    const [a, b, c] = state.seats.filter((seat) => seat.isBot).map((seat) => seat.seatId);
+    const match = (homeSeatId: string, awaySeatId: string, homeGoals: number, awayGoals: number, matchday: number) => ({ homeSeatId, awaySeatId, homeGoals, awayGoals, matchday });
+    const league = { ...state, tournament: { league: [match(a, b, 2, 0, 1), match(person, c, 0, 1, 1), match(person, a, 3, 0, 2), match(b, c, 1, 1, 2)], final: match(person, b, 0, 0, 0) } } as unknown as Auction2MatchState;
+    const all = () => EMOTES;
+    expect(botLeagueEmote(league, 1, all, () => 0.1)).toMatchObject({ seat: { seatId: c }, kind: 'no_defence' });
+    expect(botLeagueEmote(league, 2, all, () => 0.1)).toBeNull();
+    expect(botLeagueEmote(league, null, all, () => 0.1)).toMatchObject({ seat: { seatId: b }, kind: 'wake_keeper' });
+    expect(botLeagueEmote(league, 1, () => [], () => 0.1)).toBeNull();
+    expect(botLeagueEmote(league, 1, all, () => 0.9)).toBeNull();
   });
 });

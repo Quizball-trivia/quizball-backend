@@ -5,8 +5,9 @@ import type { RoomPoolItem } from '../../room.repo.js';
 import { ROOM_LOCALES, type RoomLocale } from '../../room.types.js';
 import { humanAccuracyPrior } from '../../../bots/calibration/human-accuracy-priors.js';
 import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
-import { currentFootballerNames } from '../../../footballers/footballers.names.js';
-import { nameList, readName, type NameList } from '../../../name-reader/name-reader.js';
+import { currentFootballerNames, namesPending } from '../../../footballers/footballers.names.js';
+import { nameList, readName, readPartOfOne, type NameList } from '../../../name-reader/name-reader.js';
+import { currentTeamNames } from '../../../name-reader/name-teams.js';
 import {
   act, BoardError, BOARD, createGame, GAME_LENGTHS, indexPack, lengthConfig, leave, PARTY_RULES, rankSeats, rebase, STANDARD_RULES, tick,
   type Action, type BoardPack, type BoardState, type Challenge, type GameLength, type ListReader, type PackIndex,
@@ -146,8 +147,10 @@ const nameLists = new WeakMap<Challenge, NameList>();
 const readTyped: ListReader = (card, text) => {
   let list = nameLists.get(card);
   if (!list) nameLists.set(card, (list = nameList(card.accepted.map(([name, ...aliases]) => ({ names: [name], aliases })))));
-  const read = readName(list, text, currentFootballerNames());
-  return read.kind === 'one' ? read.index : read.kind === 'several' ? 'several' : null;
+  const names = currentFootballerNames();
+  const read = readName(list, text, names);
+  if (read.kind === 'one') return read.index;
+  return read.kind === 'several' ? 'several' : namesPending(names, text) ? null : readPartOfOne(list, text, () => true, currentTeamNames());
 };
 
 const indexCache = new WeakMap<BoardPack, PackIndex>();

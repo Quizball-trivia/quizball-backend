@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { badTeammates, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason } from '../../scripts/football-grid-nightly.js';
+import { badTeammates, foldsAway, keepNames, measureNight, NIGHT_MAX, nightRow, nightSources, readNightInputs, runRow, stopReason, withNote } from '../../scripts/football-grid-nightly.js';
 import type { TypedName } from '../../src/modules/football-grid/football-grid-square-judge.js';
 import { append, emptiedPacks } from '../../scripts/football-grid-judge-build.js';
 
@@ -66,6 +66,8 @@ describe('the nightly update of the answers', () => {
     expect(stopReason({ facts: 40, players: 2 }, fine, ['3 footballers in el'])).toMatch(/3 footballers in el/);
     expect(stopReason({ facts: NIGHT_MAX.facts + 1, players: 0 }, null, [])).toMatch(/person/);
     expect(stopReason({ facts: 1, players: NIGHT_MAX.players + 1 }, null, [])).toMatch(/person/);
+    expect(stopReason({ facts: 1, players: 0, links: NIGHT_MAX.links + 1 }, null, [])).toMatch(/second records/);
+    expect(stopReason({ facts: 1, players: 0, links: NIGHT_MAX.links }, null, [])).toBeNull();
   });
 
   it('a night run again leaves no count from the earlier run', () => {
@@ -95,6 +97,13 @@ describe('the nightly update of the answers', () => {
     expect(nightSources({ footballDb: '2026-02-30', typedNights: 1e25 })).toBeNull();
     expect(nightSources({ footballDb: '2026-99-99', freshPlayers: 2.5 })).toBeNull();
     expect(nightSources(null)).toBeNull();
+  });
+
+  it('says on the night what was left out, beside its own reason and within the room there is', () => {
+    expect(withNote({ status: 'updated' }, null)).toEqual({ status: 'updated' });
+    expect(withNote({ status: 'updated', note: null }, 'Left out: one is missing')).toEqual({ status: 'updated', note: 'Left out: one is missing' });
+    const both = withNote({ status: 'stopped', note: 'x'.repeat(400) }, 'y'.repeat(300)).note as string;
+    expect(both).toHaveLength(500);
   });
 });
 
@@ -131,5 +140,16 @@ describe('a large batch of answers', () => {
     expect(append(target, names)).toBe(target);
     expect(target).toHaveLength(500_001);
     expect(target[500_000]).toEqual({ player_id: 'p499999', alias: 'Ivo Quill 499999' });
+  });
+
+  it('says whether a night folds a second record away, which may be what fills a missing name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'night-'));
+    const asked: unknown[][] = [];
+    const answers = (rows: unknown[]) => (async (_text: TemplateStringsArray, ...values: unknown[]) => { asked.push(values); return rows; }) as never;
+    expect(await foldsAway(answers([{ held: 1 }]), 'v', dir)).toBe(false);
+    writeFileSync(join(dir, 'identity.jsonl'), '{"stub_player_id":"s1","identified_player_id":"r1"}\n');
+    expect(await foldsAway(answers([{ held: 1 }]), 'v', dir)).toBe(true);
+    expect(await foldsAway(answers([]), 'v', dir)).toBe(false);
+    expect(asked).toEqual([['v', ['s1']], ['v', ['s1']]]);
   });
 });

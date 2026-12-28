@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { cutRace, foursomeKey, raceDay, raceDays, raceVersion } = await import('../../src/modules/harness/harness.days.race.js');
+const { BIG_NATIONS, cutRace, foursomeKey, nextTo, raceDay, raceVersion } = await import('../../src/modules/harness/harness.days.race.js');
 const { dayRaceSchema } = await import('../../src/modules/football-race/football-race.types.js');
 const { raceTournamentDataSchema } = await import('../../src/modules/room/games/football-race/football-race.rules.js');
 const { DRAWN_GAMES, insertOf, isDrawnGame } = await import('../../src/modules/harness/harness.days.drawn.js');
@@ -44,39 +44,63 @@ describe('Football Race days', () => {
     expect(race.data.stats.length).toBeLessThanOrEqual(data.stats.length);
   });
 
-  it('deals a playable day, the same one for the same seed', () => {
-    const a = raceDay('2026-12-20', [data], new Set(), 42)!;
+  it('deals a playable day, the same one for the same seed', async () => {
+    const a = (await raceDay('2026-12-20', [data], new Set(), 42))!;
     expect(a).not.toBeNull();
     expect(dayRaceSchema.safeParse(a.content).success).toBe(true);
     expect(a.number).toBe(65);
     expect(a.contentVersion).toBe(raceVersion(a.content));
     expect(a.contentVersion).toBeGreaterThan(0);
-    expect(raceDay('2026-12-20', [data], new Set(), 42)).toEqual(a);
+    expect(await raceDay('2026-12-20', [data], new Set(), 42)).toEqual(a);
   });
 
-  it('never races the same four twice, on stored days or within a round', () => {
-    const first = raceDay('2026-12-20', [data], new Set(), 42)!;
-    const again = raceDay('2026-12-21', [data], new Set([foursomeKey(first.content.racers)]), 42)!;
+  it('never races the same four twice, on stored days or within a round', async () => {
+    const first = (await raceDay('2026-12-20', [data], new Set(), 42))!;
+    const again = (await raceDay('2026-12-21', [data], new Set([foursomeKey(first.content.racers)]), 42))!;
     expect(foursomeKey(again.content.racers)).not.toBe(foursomeKey(first.content.racers));
     const days = Array.from({ length: 8 }, (_, i) => `2026-12-${20 + i}`);
-    const rows = raceDays(days, [data, tournament('EURO')], new Set(), days.map((_, i) => 7 + i));
+    const used = new Set<string>();
+    const rows: Array<NonNullable<Awaited<ReturnType<typeof raceDay>>>> = [];
+    for (const [i, day] of days.entries()) {
+      const row = (await raceDay(day, [data, tournament('EURO')], used, 7 + i))!;
+      used.add(foursomeKey(row.content.racers));
+      rows.push(row);
+    }
     expect(rows.map((r) => r.day)).toEqual(days);
     expect(new Set(rows.map((r) => foursomeKey(r.content.racers))).size).toBe(8);
     // The order of the four does not make them another four.
     expect(foursomeKey(['b', 'a', 'd', 'c'])).toBe(foursomeKey(['a', 'b', 'c', 'd']));
   });
 
-  it('builds no day from a tournament in which a nation could not reach the finish line', () => {
-    // Four kinds of number only: no nation can lead five stats, so no four is a daily race.
-    const thin = raceTournamentDataSchema.parse({ ...data, metrics: metrics.slice(0, 4), stats: stats.filter((s) => s.scope === 'all' && ['m0', 'm1', 'm2', 'm3'].includes(s.metric)) });
-    expect(raceDay('2026-12-20', [thin], new Set(), 5)).toBeNull();
-    expect(raceDays(['2026-12-20', '2026-12-21'], [thin], new Set(), [5, 6])).toEqual([]);
+  it('has two nations most players follow, and one or none only when that is all there is', async () => {
+    const named = (names: readonly string[]) => {
+      const as = new Map(nations.map((n, i) => [n.id, names[i] ?? n.id]));
+      const keys = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [as.get(k) ?? k, v]));
+      return raceTournamentDataSchema.parse({ ...data, nations: nations.map((n) => ({ ...n, id: as.get(n.id)! })), stats: stats.map((s) => ({ ...s, values: keys(s.values), ...('details' in s && s.details ? { details: keys(s.details) } : {}) })) });
+    };
+    const big = (r: { content: { racers: string[] } }) => r.content.racers.filter((x) => BIG_NATIONS.has(x)).length;
+    const many = named(['Brazil', 'Spain', 'Italy', 'Germany', 'Turkey', 'France']);
+    let last: string[] = [];
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const row = (await raceDay('2026-12-20', [many], new Set(), seed, [], new Set(last)))!;
+      expect(big(row)).toBeGreaterThanOrEqual(2);
+      last = row.content.racers;
+    }
+    expect(big((await raceDay('2026-12-20', [named(['Brazil'])], new Set(), 3))!)).toBe(1);
+    expect(big((await raceDay('2026-12-20', [data], new Set(), 3))!)).toBe(0);
+    expect([...nextTo('2026-12-20', [{ day: '2026-12-19', racers: ['a'] }, { day: '2026-12-21', racers: ['b'] }, { day: '2026-12-22', racers: ['c'] }])]).toEqual(['a', 'b']);
   });
 
-  it('is a game HQ draws, stored as an object in the race column', () => {
+  it('builds no day from a tournament in which a nation could not reach the finish line', async () => {
+    // Four kinds of number only: no nation can lead five stats, so no four is a daily race.
+    const thin = raceTournamentDataSchema.parse({ ...data, metrics: metrics.slice(0, 4), stats: stats.filter((s) => s.scope === 'all' && ['m0', 'm1', 'm2', 'm3'].includes(s.metric)) });
+    expect(await raceDay('2026-12-20', [thin], new Set(), 5)).toBeNull();
+  });
+
+  it('is a game HQ draws, stored as an object in the race column', async () => {
     expect(isDrawnGame('football-race')).toBe(true);
     expect(CONTENT_FACTS['football-race']!.madeIn).toBe('hq');
-    const row = raceDay('2026-12-20', [data], new Set(), 1)!;
+    const row = (await raceDay('2026-12-20', [data], new Set(), 1))!;
     const q = insertOf(DRAWN_GAMES['football-race'].table, 'race', row);
     expect(q.text).toContain('INSERT INTO public.football_race_days (day, number, content_version, race)');
     expect(typeof q.params[3]).toBe('object');

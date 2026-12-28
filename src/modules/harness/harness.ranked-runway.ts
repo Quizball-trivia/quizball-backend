@@ -80,8 +80,8 @@ interface RequestRow {
   note: string | null; requested_by: string; requested_at: Date; finished_at: Date | null;
 }
 
-const exists = async (table: string) => {
-  const [r] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass(${table}) IS NOT NULL AS ok`;
+const exists = async (table: string, db: typeof sql = sql) => {
+  const [r] = await db<Array<{ ok: boolean }>>`SELECT to_regclass(${table}) IS NOT NULL AS ok`;
   return r?.ok === true;
 };
 
@@ -183,33 +183,44 @@ async function kickOffRow(): Promise<RankedRow> {
   };
 }
 
-async function ticTacToeRow(): Promise<RankedRow | null> {
-  if (!(await exists('public.football_grid_boards'))) return null;
-  const [daily, quarantine, judged] = await Promise.all([exists('public.grid_daily_days'), exists('public.football_grid_content_quarantines'), exists('public.football_grid_board_certifications')]);
+/**
+ * The published Tic Tac Toe boards of each theme (null: every theme), and how many a match can be dealt now. `different`: the
+ * same without boards that were published twice.
+ */
+export async function ticTacToeBoards(themes: readonly string[] | null = null, db: typeof sql = sql): Promise<Array<{ theme: string; boards: number; different: number; unjudged: number; all: number }>> {
+  const [daily, quarantine, judged] = [await exists('public.grid_daily_days', db), await exists('public.football_grid_content_quarantines', db), await exists('public.football_grid_board_certifications', db)];
   // What a match can be dealt, by the dealer's rules (football-grid.repo.ts selectBoardIdForUsers): not a daily's board
   // (its answers are public), not a quarantined one, and, while a judge version is active, one it certified as dealable.
   // Boards it never looked at are the dealer's last resort only: counted apart.
   const active = judged ? sql`(SELECT id FROM football_grid_judge_versions WHERE status = 'active')` : sql`NULL::uuid`;
-  const rows = await sql<Array<{ theme: string; boards: number; unjudged: number; all: number }>>`
+  return db`
     WITH b AS (
       SELECT b.*, ${judged ? sql`jc.board_id IS NOT NULL AS seen, (jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false') AS certified`
                            : sql`false AS seen, false AS certified`}
         FROM football_grid_boards b
         ${judged ? sql`LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = ${active} AND jc.board_id = b.id` : sql``}
-    ), open AS (
-      SELECT b.*, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
+    ), open AS MATERIALIZED (
+      SELECT b.theme, b.canonical_checksum, b.seen, b.certified, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text)
+         -- Apart, not with OR: each is looked up in a hash instead of comparing every board with every day.
+         AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
          AND ${quarantine ? sql`NOT EXISTS (
                SELECT 1 FROM football_grid_content_quarantines q
                 WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable' AND (q.expires_at IS NULL OR q.expires_at > now())
                   AND NOT EXISTS (SELECT 1 FROM football_grid_content_quarantines newer WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
                                     AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)))` : sql`true`}) AS usable
-        FROM b JOIN football_grid_content_releases r ON r.id = b.release_id WHERE r.status = 'published'
+        FROM b JOIN football_grid_content_releases r ON r.id = b.release_id WHERE r.status = 'published'${themes ? sql` AND b.theme = ANY(${[...themes]}::text[])` : sql``}
     )
     SELECT theme,
            count(*) FILTER (WHERE usable AND (${active} IS NULL OR certified))::int AS boards,
+           count(DISTINCT canonical_checksum) FILTER (WHERE usable AND (${active} IS NULL OR certified))::int AS different,
            count(*) FILTER (WHERE usable AND ${active} IS NOT NULL AND NOT seen)::int AS unjudged,
            count(*)::int AS all
       FROM open GROUP BY theme ORDER BY boards`;
+}
+
+async function ticTacToeRow(): Promise<RankedRow | null> {
+  if (!(await exists('public.football_grid_boards'))) return null;
+  const rows = await ticTacToeBoards();
   const live = rows.reduce((a, r) => a + r.boards, 0);
   const all = rows.reduce((a, r) => a + r.all, 0);
   const unjudged = rows.reduce((a, r) => a + r.unjudged, 0);

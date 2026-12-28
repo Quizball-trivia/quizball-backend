@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { clash, mostShared, nearOf, pickList, standingOf, topDay, topListSchema } = await import('../../src/modules/harness/harness.days.top10.js');
+const { betterOrder, clash, fromTopic, mostShared, nearOf, pickList, standingOf, topDay, topListSchema, unrest } = await import('../../src/modules/harness/harness.days.top10.js');
 const { TENABLE_LOCALES, tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 type TopList = Parameters<typeof pickList>[1][number];
 
@@ -56,6 +56,31 @@ describe('Top 10 days', () => {
     expect(near({ tier: 'hard' }, '2027-03-11')).toBeGreaterThan(near({ tier: 'medium' }, '2027-03-11'));
     expect(clash(day, o, [{ ...nearOf('2027-03-05', o), kind: 'player', family: 'x', about: [], tier: 'easy' }])).toBeGreaterThan(20);
     expect(near({ kind: 'club', family: 'table', about: ['league:moon'] }, '2027-04-20')).toBe(0);
+  });
+
+  it('reads from its topic how a list a person loaded is counted and what it is about', () => {
+    expect(fromTopic('fifa-moonrank-dec-2006').family).toBe(fromTopic('fifa-moonrank-dec-2018').family);
+    expect(fromTopic('english-moon-fees').family).toBe(fromTopic('french-moon-fees').family);
+    expect(fromTopic('english-moon-fees').about).not.toEqual(fromTopic('french-moon-fees').about);
+    expect(fromTopic('laliga-moon-goals').about).toEqual(['league:es1']);
+    expect(fromTopic('laliga-moon-goals').family).not.toBe(fromTopic('laliga-moon-assists').family);
+    expect(fromTopic('2006')).toEqual({ family: '2006', about: [] });
+  });
+
+  it('puts stored lists in a better order: no two tables of countries in a row, one series rests two weeks', () => {
+    const days = Array.from({ length: 30 }, (_, i) => new Date(Date.UTC(2027, 2, 1 + i)).toISOString().slice(0, 10));
+    // As a person loaded them: all the countries first, one series after the other.
+    const lists = days.map((day, i) => nearOf(day, listOf({ kind: i < 6 ? 'nation' : 'player', tier: (['easy', 'medium', 'hard'] as const)[i % 3]!, family: i < 2 ? 'ranking' : i > 25 ? 'prize' : `family-${i}`, about: i < 6 ? ['cup:moon'] : [] })));
+    const before = nearOf('2027-02-28', listOf({ kind: 'nation', family: 'ranking' }));
+    const order = betterOrder(days, [before, ...lists], 5);
+    expect([...order.keys()].sort()).toEqual([...order.values()].sort());
+    const now = days.map((day) => ({ ...lists.find((l) => l.day === (order.get(day) ?? day))!, day }));
+    expect(new Set(now.map((l) => l.eids)).size).toBe(30);
+    const nations = [before, ...now].flatMap((l, i) => (l.kind === 'nation' ? [i] : []));
+    expect(Math.min(...nations.slice(1).map((n, i) => n - nations[i]!))).toBeGreaterThanOrEqual(2);
+    const ranking = [before, ...now].flatMap((l, i) => (l.family === 'ranking' ? [i] : []));
+    expect(Math.min(...ranking.slice(1).map((n, i) => n - ranking[i]!))).toBeGreaterThanOrEqual(10);
+    expect(unrest(days, [before, ...now])).toBeLessThan(unrest(days, [before, ...lists]) / 3);
   });
 
   it('gives a month in which no kind, league or way of counting comes twice in a row while others are left', () => {

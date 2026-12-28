@@ -1,4 +1,5 @@
 import type { sql } from '../../db/index.js';
+import type { Leans, Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
 // (who played where, for which country, what they won), how famous they are (the footballer release the word games
@@ -14,6 +15,9 @@ export interface MadeDay {
   day: string; number: number; contentVersion: number; content: object;
   /** Other columns of the row, by name (answers kept apart from the public board). */
   apart?: Record<string, object>;
+  /** The country the day was made for (markets.code), and whether nothing about it was left. */
+  lean?: string;
+  plain?: true;
 }
 
 /** One puzzle of a day. `key`: what identifies it when a later day is made; one line for each part that can be wrong by itself. */
@@ -33,8 +37,8 @@ export interface DayMaker {
   calendar: { LAST_DAY: string };
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
-  /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. */
-  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number, avoid?: ReadonlySet<string>, kept?: Kept): Promise<MadeDay[]>;
+  /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. `leans`: days the team asked to be about one country. */
+  rows(tx: Db, days: readonly string[], today: string, seedOf?: () => number, avoid?: ReadonlySet<string>, kept?: Kept, leans?: Leans): Promise<MadeDay[]>;
   /** Each day puzzle by puzzle, as the Day Judge reads it (harness.days.judge.ts). */
   items(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>): Promise<JudgedItem[][]>;
   /** Where the friend and online rooms of the game get theirs: a day never asks what a room asks. */
@@ -47,6 +51,10 @@ export interface DayMaker {
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
+  /** Two days nobody has played yet changed places: what the game keeps by day follows. */
+  moved?(tx: Db, from: string, to: string): Promise<void>;
+  /** How badly two stored days would sit beside their new neighbours if they changed places. */
+  unfit?(tx: Db, today: string): Promise<Unfit>;
 }
 
 /** Making days takes real work: a round makes at most this many, and the next round the rest. */

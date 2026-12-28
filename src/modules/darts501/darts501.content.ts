@@ -76,20 +76,24 @@ export const textIn = (c: Pick<D501Category, 'title' | 'note'>, locale: D501Loca
 
 /**
  * What a category needs against its release before it may be published: every entry exists and is covered (a missing or
- * uncovered one would be scored as a miss or free instead of its number). Empty when the category is playable.
+ * uncovered one would be scored as a miss or free instead of its number), and no footballer stands in it under two ids
+ * (his name would always throw the one number, also when only the other one checks out). Empty when the category is playable.
  */
 export function categoryProblems(c: D501Category, directory: Directory, coverage: ReadonlySet<string>): string[] {
   const problems: string[] = [];
   if (directory.releaseId !== c.release) problems.push(`directory release ${directory.releaseId} ≠ category release ${c.release}`);
+  const listed = new Set(c.entries.map(({ eid }) => eid));
   for (const { eid } of c.entries) {
     if (!directory.entity(eid)) problems.push(`${eid} is not in the release`);
     else if (!coverage.has(eid)) problems.push(`${eid} is not covered`);
+    const twin = directory.entity(eid)?.records?.find((id) => id > eid && listed.has(id));
+    if (twin) problems.push(`${eid} and ${twin} are one footballer`);
   }
   return problems;
 }
 
-/** Darts within which a category must allow a checkout from 501. */
-export const FINISH_DARTS = 6;
+/** Darts within which a category must allow a checkout from 501: a run has ten (owner, 26 December 2026; it was six). */
+export const FINISH_DARTS = 8;
 
 /**
  * True when at most `darts` different footballers, all throwable, check out from 501 (numbers each at most 180, summing

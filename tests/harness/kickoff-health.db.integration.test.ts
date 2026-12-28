@@ -6,7 +6,7 @@ import '../setup.js';
 import { englishHash } from '../../src/modules/room/content-checks.js';
 
 /**
- * What the question agents are told is missing (20261224210000, 20261225110000), on real Postgres. Invented questions only.
+ * What the question agents are told is missing (20261224210000, 20261225110000, 20261226240200), on real Postgres. Invented questions only.
  *   CONTENT_CARE_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_care
  */
 const url = process.env.CONTENT_CARE_TEST_DATABASE_URL;
@@ -22,7 +22,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     // The old rule reads two tables this small database does not have.
     await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
     await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
-    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting']) {
+    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play']) {
       await sql.begin((tx) => tx.unsafe(readFileSync(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8')));
     }
   });
@@ -33,12 +33,16 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     await sql`INSERT INTO categories (id, slug, name, is_active) SELECT id::uuid, 'health-' || right(id, 4), '{"en": "Moon"}', true FROM unnest(${CATS}::text[]) id ON CONFLICT DO NOTHING`;
     await sql`INSERT INTO harness.contracts (mode, version, active, body) VALUES ('classic', 901, false, '{"bar": 1}'), ('classic', 900, false, '{}') ON CONFLICT DO NOTHING`;
     await rules(901);
-    await sql`DELETE FROM harness.steering`; await sql`DELETE FROM content_pending`;
+    await sql`DELETE FROM harness.steering`; await sql`DELETE FROM content_pending`; await sql`DELETE FROM harness.country_plays`;
+    await openOrders(2);
     await pool(FULL, 6); await pool(THIN, 4); await pool(EMPTY, 1);
     await follow({});
   });
   const follow = (v: Record<string, unknown>) => sql`INSERT INTO harness.policies (key, value)
     SELECT 'classic.kick_off.' || key, value FROM jsonb_each(${sql.json({ on: true, target: 5, per_day: 60, next: [], ...v } as never)}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  const openOrders = (n: number) => sql`INSERT INTO harness.policies (key, value) VALUES ('classic.max_open_briefs_per_category', ${sql.json(n)}) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  const played = (cat: string, market: string, plays: number, daysAgo = 1) => sql`INSERT INTO harness.country_plays (day, market, game, key, plays) VALUES ((now() AT TIME ZONE 'Asia/Tbilisi')::date - ${daysAgo}::int, ${market}, 'zone-match', ${cat}, ${plays})`;
+  const order = async () => (await sql<Array<{ category_id: string; shortage: string }>>`SELECT category_id, shortage FROM harness.classic_health(100)`).filter((r) => Number(r.shortage) > 0).map((r) => r.category_id);
   const pool = (cat: string, n: number) => sql`
     INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags)
     SELECT 'zone_match', 'h-' || ${cat}::text || g, 'easy', 'h-' || ${cat}::text || g, jsonb_build_object('category', jsonb_build_object('id', ${cat}::text), 'prompt', jsonb_build_object('en', 'Moon ' || g || ${cat}::text)), ARRAY['mcq'] FROM generate_series(1, ${n}::int) g`;
@@ -185,6 +189,55 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     expect(await short()).toEqual({ [EMPTY]: 10 });
     await sql`UPDATE harness.items SET created_at = now() - interval '8 days'`;
     expect(await short()).toEqual({ [EMPTY]: 10 });
+  });
+
+  it('orders first where players wear the questions out, one order each, and what is close to leaving the draft before that', async () => {
+    await openOrders(1);
+    await follow({ target: 200, per_day: 60 });
+    // 100, 60 and 50 questions.
+    await sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
+    await pool(FULL, 100); await pool(THIN, 60); await pool(EMPTY, 50);
+    expect(await order()).toEqual([EMPTY, THIN, FULL]);
+    await played(FULL, 'uk', 900); await played(THIN, 'uk', 100); await played(EMPTY, 'uk', 10);
+    // Played long ago, or another game's: not counted.
+    await played(EMPTY, 'us', 90_000, 40);
+    expect(await order()).toEqual([FULL, THIN, EMPTY]);
+    expect(await short()).toEqual({ [FULL]: 10, [THIN]: 10, [EMPTY]: 10 });
+    // A small country is heard, but does not outweigh the big one.
+    await played(EMPTY, 'ge', 100);
+    expect(await order()).toEqual([FULL, EMPTY, THIN]);
+    await brief(FULL, 10);
+    expect(await order()).toEqual([EMPTY, THIN]);
+    // One being prepared has nothing yet, and is closed to the other games.
+    await sql`UPDATE categories SET is_active = false WHERE id = ${LATER}::uuid`;
+    await follow({ target: 200, per_day: 60, next: ['health-dddd'] });
+    expect((await order())[0]).toBe(LATER);
+    await sql`UPDATE categories SET is_active = true WHERE id = ${LATER}::uuid`;
+  });
+
+  it('keeps every fifth place for the emptiest, and shares the plays of the World Cup card among its categories', async () => {
+    const more = Array.from({ length: 8 }, (_, i) => `88888888-8888-4888-8888-88888888888${i}`);
+    try {
+      await openOrders(1);
+      await follow({ target: 200, per_day: 200 });
+      await sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
+      // The first is the card itself, the next three are inside it, the others are cards of their own.
+      const slugs = ['world-cup', 'moon-1-world-cup', 'moon-2-world-cup', 'moon-3-world-cup', 'moon-4', 'moon-5', 'moon-6', 'moon-7'];
+      await sql`INSERT INTO categories (id, slug, name, is_active) SELECT id::uuid, slug, '{"en": "Moon"}', true FROM unnest(${more}::text[], ${slugs}::text[]) AS x(id, slug)
+        ON CONFLICT (slug) DO NOTHING`;
+      const ids = (await sql<Array<{ id: string }>>`SELECT c.id::text AS id FROM unnest(${slugs}::text[]) WITH ORDINALITY AS x(slug, n) JOIN categories c ON c.slug = x.slug ORDER BY x.n`).map((r) => r.id);
+      const [card, in1, , , ...others] = ids as [string, string, string, string, ...string[]];
+      await pool(card, 100); await pool(in1, 46); await pool(ids[2]!, 60); await pool(ids[3]!, 60);
+      for (const id of others) await pool(id, 70);
+      await played(card, 'uk', 1000);
+      for (const [n, id] of others.entries()) await played(id, 'uk', 900 - n);
+      const now = await order();
+      // 900 plays on 70 questions, then the emptiest at the fifth place; the card has 200 of its 1,000 plays for 100 questions.
+      expect(now).toEqual([...others, in1, expect.any(String), expect.any(String), card]);
+    } finally {
+      await sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
+      await sql`DELETE FROM categories WHERE id = ANY(${more}::uuid[])`;
+    }
   });
 
   it('orders nothing while the rules in use would not let a question in', async () => {

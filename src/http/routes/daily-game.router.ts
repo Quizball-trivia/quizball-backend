@@ -46,7 +46,7 @@ const requireGuestTokenShape: RequestHandler = (req, _res, next) => {
 };
 
 // Per-process burst limits (the codebase has no shared express-rate-limit store), keyed by the verified player.
-const limiter = (max: number): RequestHandler => rateLimit({
+export const limiter = (max: number): RequestHandler => rateLimit({
   windowMs: 60_000,
   max,
   keyGenerator: (req) => (req.user ? `u:${req.user.id}` : req.guest ? `g:${req.guest.id}` : `ip:${req.ip}`),
@@ -75,14 +75,10 @@ const publicRead: RequestHandler = (_req, res, next) => {
 };
 
 /**
- * The routes every daily game has: every run is a server row owned by a member (bearer or session cookie) or by
- * the guest session in `x-guest-token`. A bad bearer is a 401, never a silent guest run; a stale cookie still falls
- * back to the guest session. Guests pay shared (Redis) hourly budgets; the address budget runs before the session
- * lookup, so rotating fake tokens costs a counter, not a query.
+ * Who is playing: a member (bearer or session cookie) or the guest session in `x-guest-token`. A bad bearer is a 401,
+ * never a silent guest; a stale cookie still falls back to the guest session. Guests pay shared (Redis) hourly budgets.
  */
-export function createDailyGameRouter(game: DailyGameRoutes): Router {
-  const router = Router();
-
+export function identifyPlayer(game: { name: DailyGameRoutes['name'] | 'reports'; guestBudget: { address: number; session: number }; guestSessionRequired: () => AppError }): RequestHandler {
   const guestPlay = inSequence([
     requireGuestHttpEnabled,
     guestHttpBudget(`${game.name}-address`, game.guestBudget.address, (req) => bucketIp(resolveTrustedClientIp(req))),
@@ -91,7 +87,7 @@ export function createDailyGameRouter(game: DailyGameRoutes): Router {
     guestHttpBudget(game.name, game.guestBudget.session, (req) => req.guest?.id ?? bucketIp(resolveTrustedClientIp(req))),
   ]);
 
-  const identify: RequestHandler = (req, res, next) => {
+  return (req, res, next) => {
     if (req.headers.authorization) return void authMiddleware(req, res, next);
     void optionalAuthMiddleware(req, res, (error?: unknown) => {
       if (error) return next(error);
@@ -100,6 +96,18 @@ export function createDailyGameRouter(game: DailyGameRoutes): Router {
       guestPlay(req, res, next);
     });
   };
+}
+
+/**
+ * The routes every daily game has: every run is a server row owned by a member (bearer or session cookie) or by
+ * the guest session in `x-guest-token`. A bad bearer is a 401, never a silent guest run; a stale cookie still falls
+ * back to the guest session. Guests pay shared (Redis) hourly budgets; the address budget runs before the session
+ * lookup, so rotating fake tokens costs a counter, not a query.
+ */
+export function createDailyGameRouter(game: DailyGameRoutes): Router {
+  const router = Router();
+
+  const identify = identifyPlayer(game);
 
   const playLimiter = limiter(240);
   const startLimiter = limiter(30);

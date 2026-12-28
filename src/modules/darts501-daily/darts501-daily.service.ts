@@ -7,10 +7,13 @@ import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
+import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
+import { eachOnce } from '../footballers/footballers.universe.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
+import type { Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
 import { asD501Locale, d501CategorySchema, textIn, type D501Category } from '../darts501/darts501.content.js';
 import { darts501Coverage } from '../darts501/darts501.coverage.js';
@@ -103,10 +106,11 @@ export function withBoards(
   deadlineMs = D501_READ_DEADLINE_MS,
   today: () => string = () => releaseDay(new Date()),
 ): () => Promise<ReadonlyMap<string, ServedDay>> {
-  let hydrated: { from: ReadonlyMap<string, IndexedDay>; index: ReadonlyMap<string, ServedDay> } | null = null;
+  let hydrated: { from: ReadonlyMap<string, IndexedDay>; loadedAgain: number; index: ReadonlyMap<string, ServedDay> } | null = null;
   return async () => {
     const index = await days();
-    if (hydrated?.from === index) return hydrated.index;
+    const loadedAgain = timesLoadedAgain();
+    if (hydrated?.from === index && hydrated.loadedAgain === loadedAgain) return hydrated.index;
     const served = await Promise.all([...index].map(async ([id, day]) => {
       const [directory, coverage] = await Promise.all([
         withDeadline(loadDirectory('player', day.category.release), deadlineMs, 'directory').catch(() => null),
@@ -116,7 +120,7 @@ export function withBoards(
     }));
     const out = new Map<string, ServedDay>(served.filter((entry) => entry !== null));
     if (out.size === index.size) {
-      hydrated = { from: index, index: out };
+      hydrated = { from: index, loadedAgain, index: out };
       return out;
     }
     const day = today();
@@ -223,6 +227,18 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
   const optional = <T>(what: string, read: Promise<T>): Promise<T | null> =>
     read.catch((error: unknown) => { logger.warn({ err: error, what }, 'Darts 501 calendar read failed; the days show without it'); return null; });
 
+  /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */
+  async function refused(player: DailyPlayer, dayId: string, text: string, orFinished = false): Promise<{ runId: string; refusal: Refusal } | null> {
+    const closed = await core.closedDay(dayId).catch(() => null);
+    if (!closed && !orFinished) return null;
+    const run = await deps.repo.getRun(player, dayId);
+    const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
+    if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
+    const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, new Set(), D501.start, text, null);
+    if (!read.free && read.value !== null) return null;
+    return { runId: run.id, refusal: { release: day.category.release, subject: day.category.id, resolvedPid: read.eid } };
+  }
+
   return {
     start: (dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> => core.start(dayId, player, clientContentVersion, { locale }),
 
@@ -250,17 +266,13 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
      * played, and a text the category does not score.
      */
     async report(player: DailyPlayer, dayId: string, text: string): Promise<void> {
-      const day = await core.closedDay(dayId).catch(() => null);
-      if (!day) return;
-      const run = await deps.repo.getRun(player, dayId);
-      if (!run || run.content_version !== day.contentVersion || run.state.k === 0) return;
-      const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category) }, new Set(), D501.start, text, null);
-      if (!read.free && read.value !== null) return;
-      await deps.reports.file({
-        game: 'darts501', source: 'daily', contextId: run.id, round: 0,
+      const found = await refused(player, dayId, text);
+      if (found) await deps.reports.file({
+        game: 'darts501', source: 'daily', contextId: found.runId, round: 0,
         reporter: player.kind === 'member' ? { userId: player.userId } : { guestId: player.guestId },
-      }, { release: day.category.release, subject: day.category.id, resolvedPid: read.eid }, text);
+      }, found.refusal, text);
     },
+    refused,
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),
 
@@ -341,8 +353,9 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
         note: text.note,
         unit: day.category.unit,
         asOf: day.category.asOf,
-        top: [...day.category.entries].sort((a, b) => b.value - a.value || (a.eid < b.eid ? -1 : 1)).slice(0, REVIEW_TOP).map((e) => named(e.eid, e.value)),
-        finishes: REVIEW_FROM.map((from) => ({ from, players: finishes(entries, none, from, 3).map((f) => named(f.eid, f.value)) })),
+        top: eachOnce([...day.category.entries].sort((a, b) => b.value - a.value || (a.eid < b.eid ? -1 : 1)).map((e) => e.eid), (eid) => day.directory.entity(eid))
+          .slice(0, REVIEW_TOP).map((eid) => named(eid, entries.get(eid)!)),
+        finishes: REVIEW_FROM.map((from) => ({ from, players: finishes(day.directory, entries, none, from, 3).map((f) => named(f.eid, f.value)) })),
       };
     },
 

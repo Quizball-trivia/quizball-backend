@@ -53,16 +53,19 @@ async function kickOffCategories(): Promise<SteeredCategory[]> {
   }));
 }
 
+const offered = async (types: readonly string[]): Promise<SteeredCategory[]> => {
+  const [rows, ids] = await Promise.all([bank(), lobbiesService.listOfferedCategoryIds()]);
+  return drawnFrom(rows, (r) => (ids.includes(r.id) ? some(r, types) : 0));
+};
+/** Party Quiz alone: of the three old quiz games the one that asks nothing but questions with four answers. */
+export const partyQuizCategories = (): Promise<SteeredCategory[]> => offered(['mcq_single']);
+
 /** The games a country's levels work in, by their key in HQ. The three old quiz games share one set of levels. */
 export const STEERED: Readonly<Record<string, Steered>> = {
   'zone-match': { mix: GAME, said: 'Kick Off', categories: kickOffCategories },
   quiz: {
     mix: 'quiz', said: 'the old Kickoff, Friendly and Party Quiz',
-    categories: async () => {
-      const [rows, offered] = await Promise.all([bank(), lobbiesService.listOfferedCategoryIds()]);
-      const ids = new Set(offered);
-      return drawnFrom(rows, (r) => (ids.has(r.id) ? some(r, ['mcq_single', 'put_in_order', 'clue_chain']) : 0));
-    },
+    categories: () => offered(['mcq_single', 'put_in_order', 'clue_chain']),
   },
   'free-kicks': { mix: 'free_kicks', said: 'Free Kicks', categories: async () => drawnFrom(await bank(), (r) => some(r, ['mcq_single'])) },
   'daily-challenges': {

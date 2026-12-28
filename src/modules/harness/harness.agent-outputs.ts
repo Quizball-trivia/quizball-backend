@@ -54,6 +54,10 @@ export const WORK: Readonly<Record<string, Work>> = {
   goal_draw: { sort: 'write', unit: ['goal drawn', 'goals drawn'], field: 'done' },
   goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
   goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
+  refusal_read: { sort: 'check', unit: ['refused answer read', 'refused answers read'], field: 'read' },
+  doubt_check: { sort: 'check', unit: ['doubt looked up', 'doubts looked up'] },
+  goal_read: { sort: 'check', unit: ['goal read without the drawing', 'goals read without the drawing'], field: 'done' },
+  goal_look: { sort: 'check', unit: ['animation put next to its clip', 'animations put next to their clips'], field: 'done' },
   transfer_news: { sort: 'check', unit: ['transfer read', 'transfers read'], field: 'found' },
   transfer_played: { sort: 'check', unit: ['footballer looked up', 'footballers looked up'], field: 'answered' },
   round_localize: { sort: 'translate', unit: ['puzzle translated', 'puzzles translated'] },
@@ -117,6 +121,10 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_draw': return 'Drawing a famous goal from its clip';
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
+    case 'refusal_read': return 'Reading answers our games refused, to see which were right';
+    case 'doubt_check': return `Looking up something that may be untrue${about ? ` in ${about}` : ''}`;
+    case 'goal_read': return 'Watching the clip of a goal without seeing our drawing';
+    case 'goal_look': return 'Putting a finished goal animation next to its clip';
     case 'transfer_news': return `Reading transfer news${line && BEAT_NAMES[line as Beat] ? `: ${BEAT_NAMES[line as Beat]}` : ''}`;
     case 'transfer_played': return `Looking whether ${many('footballer')} played for the new club`;
     case 'answer_hunt': return line === 'check' ? 'Checking the answers a game refused' : `Answering ${many('question')} to see which right answers a game refuses`;
@@ -170,6 +178,8 @@ const DRAWN: Readonly<Record<GoalStep, Record<ReturnType<typeof goalWord>, Said>
   draw: { passed: said('Drawn', 'good'), out: said('Could not be drawn', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Drawn again', 'plain'), back: said('Drawn again', 'plain'), ...NOTHING_YET },
   check: { passed: said('Matches the clip', 'good'), out: said('Does not match the clip', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Compared again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
   facts: { passed: said('Passed', 'good'), out: said('Told wrong', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Not proven yet, looked up again', 'plain'), back: said('Looked up again', 'plain'), ...NOTHING_YET },
+  read: { passed: said('Compared with the drawing', 'good'), out: said('Turned down', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Read again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
+  look: { passed: said('Compared with the clip', 'good'), out: said('Turned down', 'bad'), clip: said('The clip does not show the goal', 'warn'), again: said('Compared again', 'plain'), back: said('Sent back to be drawn again', 'warn'), ...NOTHING_YET },
 };
 const PLAYED: Readonly<Record<string, Said>> = { yes: said('Has played for the new club', 'good'), no: said('Has not played yet', 'plain'), unsure: said('Not sure', 'plain') };
 const IDEA: Readonly<Record<string, Said>> = { open: said('Waits for a person', 'warn'), accepted: said('Accepted', 'good'), refused: said('Refused', 'bad'), failed: said('Could not be worked out', 'bad') };
@@ -210,11 +220,12 @@ export interface Found {
   hunts: Array<{ id: string; answers: unknown; refused: unknown; checked: unknown }>;
   drafts: Array<DraftRow & { job_id: string | null }>;
   goals: GoalLine[];
+  doubts: Array<{ id: string; game: string; shelf: string; item_id: string; title: string; doubt: string; opinions: Array<{ round: number; agent: string; verdict: string; why: string; right: string }> }>;
   /** What a round of the Transfer Scout brought, by its job. */
   transfers: Array<{ job_id: string; moves: unknown; men: unknown }>;
   read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
 }
-export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], transfers: [], read: [] };
+export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], doubts: [], transfers: [], read: [] };
 
 export function questionItem(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'> {
   const live = r.stage === 'live' && r.question_id !== null;
@@ -339,6 +350,13 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
       return found.read.filter((r) => r.game === input.game && r.shelf === input.shelf && ids.has(r.item_id)).map((r) =>
         out({ ...plainItem(r.item_id, r.title, [], r.tags), lines: r.lines, madeBy: r.made_by, live: true }, reader(r), gameKey(r.game), r.shelf as ShelfKey));
     }
+    case 'doubt_check':
+      return found.doubts.filter((d) => d.id === str(input.check)).flatMap((d) => {
+        const o = d.opinions.find((x) => x.agent === input.agent && x.round === Number(input.round));
+        if (!o) return [];
+        const s = ({ fine: said('Fine', 'good'), wrong: said('Wrong', 'bad') } as Record<string, Said>)[o.verdict] ?? said('Could not find out', 'plain');
+        return [out(plainItem(d.item_id, d.title, [d.doubt]), { ...s, why: [o.why, o.right && `Right would be: ${o.right}`].filter(Boolean).join(' ') }, gameKey(d.game), d.shelf as ShelfKey)];
+      });
     case 'types_judge': case 'types_answer': case 'types_facts': case 'types_write': case 'types_read': {
       const step = job.kind.slice('types_'.length) as Step;
       const ids = new Set(arr(input.items).map((i) => str(obj(i).id)));
@@ -351,7 +369,7 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
         return out(item, { ...s, why: word === 'out' || word === 'none' ? d.reason : step === 'judge' ? str(obj(spoke.judge).why) : s.why }, 'daily-challenges', shelf);
       });
     }
-    case 'goal_draw': case 'goal_check': case 'goal_facts': {
+    case 'goal_draw': case 'goal_check': case 'goal_facts': case 'goal_read': case 'goal_look': {
       const step = job.kind.slice('goal_'.length) as GoalStep;
       return found.goals.filter((g) => g.id === str(input.board)).map((g) => {
         const word = goalWord(step, g, job.id);

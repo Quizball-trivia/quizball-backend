@@ -236,6 +236,7 @@ export async function wlBotAnswerTick(tournamentId: string): Promise<number> {
       attemptId: run.attempt_id,
       userId: bot.user_id,
       answer,
+      bot: true,
     }).catch(() => null);
     if (result?.accepted) answered += 1;
   }

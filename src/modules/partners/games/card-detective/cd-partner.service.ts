@@ -16,6 +16,9 @@ import type { PartnerPlay } from '../../partner-quota.service.js';
 import { afterPartnerSettle, settlePartnerPlay, startPartnerPlay } from '../kit.js';
 import { selectDailyFifaCardIds, type FifaCardCandidate } from '../../../daily-challenges/fifa-card-selection.js';
 import { buildFifaFaceUrl } from '../../../daily-challenges/fifa-face-url.js';
+import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
+import { contentGaps } from '../../../content-gaps/content-gaps.recorder.js';
+import { safeGap, type GapSeen } from '../../../content-gaps/content-gaps.buffer.js';
 import type { FifaCardRow } from '../../../daily-challenges/daily-challenges.types.js';
 import {
   CD_CARD_COUNT,
@@ -451,13 +454,16 @@ export const partnerCardDetectiveService = {
   },
 
   async guess(partner: PartnerPrincipal, playId: string, input: { ref: string; name: string; version: number }): Promise<{ correct: boolean; state: CdPlayState }> {
-    return act(partner, async (tx) => {
+    const seen: { gap: GapSeen | null } = { gap: null };
+    const out = await act(partner, async (tx) => {
+      seen.gap = null;
       const { row, ctx } = await lockRow(tx, partner, playId);
       if (ctx.cancelled) return { value: { correct: false, state: toState(row, partner.language, ctx) }, settled: false };
       const idle = await settleIfIdle(tx, row);
       if (idle) return { value: { correct: false, state: toState(idle.row, partner.language, afterSave(ctx, idle.end)) }, settled: true };
       const card = currentCard(row, input.ref, input.version);
       const correct = matchesCardName(input.name, card.card.accepted);
+      seen.gap = safeGap(() => ({ game: 'card_detective', boardKey: card.cardId, context: revisionOf(card.card.accepted), verdict: correct ? 'accepted' as const : 'miss' as const, text: input.name }));
       if (correct) {
         card.status = 'solved';
         card.points = card.coins;
@@ -469,6 +475,8 @@ export const partnerCardDetectiveService = {
       const saved = await save(tx, row);
       return { value: { correct, state: toState(saved.row, partner.language, afterSave(ctx, saved.end)) }, settled: Boolean(saved.end) };
     });
+    if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale: partner.language });
+    return out;
   },
 
   async skip(partner: PartnerPrincipal, playId: string, input: { ref: string; version: number }): Promise<CdPlayState> {

@@ -28,8 +28,8 @@ const text = (max: number) => z.string().trim().min(1).max(max);
 /** pt, de, fr, el and it are optional until every board carries them; `textIn` falls back to English. */
 const localized = (max: number) => z.object({ en: text(max), es: text(max), ka: text(max), tr: text(max), ru: text(max), pt: text(max).optional(), de: text(max).optional(), id: text(max).optional(), ar: text(max).optional(), it: text(max).optional(), fr: text(max).optional(), el: text(max).optional() }).strict();
 export type CxLocalized = z.infer<ReturnType<typeof localized>>;
-/** A footballer's name: Latin-script languages read the English spelling; Arabic names are optional on older boards. */
-const playerName = z.object({ en: text(CX_LIMITS.name), ka: text(CX_LIMITS.name), ru: text(CX_LIMITS.name), ar: text(CX_LIMITS.name).optional() }).strict();
+/** A footballer's name: Latin-script languages read the English spelling; Arabic and Greek names are optional on older boards. */
+const playerName = z.object({ en: text(CX_LIMITS.name), ka: text(CX_LIMITS.name), ru: text(CX_LIMITS.name), ar: text(CX_LIMITS.name).optional(), el: text(CX_LIMITS.name).optional() }).strict();
 export type CxName = z.infer<typeof playerName>;
 
 const assetUrl = z.string().max(400).regex(/^(https:\/\/|\/assets\/)/, 'Expected an https URL or a /assets/ path');
@@ -63,8 +63,8 @@ export const cxBoardSchema = z.object({
   const ids = b.tiles.map((t) => t.id);
   if (new Set(ids).size !== CX_TILES) issue('A tile id appears twice');
   if (new Set(b.tiles.map((t) => t.player)).size !== CX_TILES) issue('A footballer appears twice');
-  for (const locale of ['en', 'ka', 'ru', 'ar'] as const) {
-    if (new Set(b.tiles.map((t) => locale === 'ar' ? foldArabic(t.name.ar ?? t.name.en) : fold(t.name[locale], locale))).size !== CX_TILES) issue(`Two tiles read the same in ${locale}`);
+  for (const locale of ['en', 'ka', 'ru', 'ar', 'el'] as const) {
+    if (new Set(b.tiles.map((t) => locale === 'ar' ? foldArabic(t.name.ar ?? t.name.en) : fold(t.name[locale] ?? t.name.en, locale))).size !== CX_TILES) issue(`Two tiles read the same in ${locale}`);
   }
   const members = b.groups.flatMap((g) => g.members);
   if (new Set(members).size !== CX_TILES || members.some((id) => !ids.includes(id))) issue('Every tile must be in exactly one group');
@@ -85,7 +85,7 @@ export const cxBoardSchema = z.object({
 export type CxBoard = z.infer<typeof cxBoardSchema>;
 
 export const textIn = (value: CxLocalized, locale: string): string => value[(CX_LOCALES as readonly string[]).includes(locale) ? (locale as CxLocale) : 'en'] ?? value.en;
-export const nameIn = (name: CxName, locale: string): string => (locale === 'ka' ? name.ka : locale === 'ru' ? name.ru : locale === 'ar' ? name.ar ?? name.en : name.en);
+export const nameIn = (name: CxName, locale: string): string => (locale === 'ka' ? name.ka : locale === 'ru' ? name.ru : locale === 'ar' ? name.ar ?? name.en : locale === 'el' ? name.el ?? name.en : name.en);
 
 /** A four as a set: the same four in any order is the same try. */
 export const tryKey = (ids: readonly string[]): string => [...ids].sort().join('|');

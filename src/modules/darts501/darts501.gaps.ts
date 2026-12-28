@@ -13,8 +13,8 @@ export function dartsGap(verdict: DartVerdict, text: string, eid: string | null,
   return {
     game: 'darts501',
     boardKey: category.id,
-    // Player names carry no alias overlay; the Russian and Greek names are the only optional layers on the release.
-    context: `${category.release}|${category.coverage}|m${category.matcher}j${TENABLE_JUDGE_VERSION}d${DARTS_JUDGE_REVISION}|ru${directory?.russian ? '+' : '-'}${directory?.greek ? 'el+' : ''}|${revisionOf(category)}`,
+    // Player names carry no alias overlay; the Russian, Greek and Arabic names are the only optional layers on the release.
+    context: `${category.release}|${category.coverage}|m${category.matcher}j${TENABLE_JUDGE_VERSION}d${DARTS_JUDGE_REVISION}|ru${directory?.russian ? '+' : '-'}${directory?.greek ? 'el+' : ''}${directory?.arabic ? 'ar+' : ''}|${revisionOf(category)}`,
     verdict: gap,
     text,
     resolvedId: eid,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { listsOf, RELEASE, text, universe } from './daily-makers.fixtures.js';
 
-const { PAIR_REST_DAYS, pairClubs, pairOptions, pairsDay, pickPairs } = await import('../../src/modules/harness/harness.days.pairs.js');
+const { EASY_REST_DAYS, measured, PAIR_REST_DAYS, pairClubs, pairOptions, pairsDay, pickPairs, restOf } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
 const { clubPairKey } = await import('../../src/modules/wordgame-daily/wordgame-daily.seed.js');
 
@@ -50,16 +50,44 @@ describe('Played for Both days', () => {
     expect(pickPairs('2027-03-01', options, [], rooms, 11)!.map((o) => o.key)).toEqual(day.map((o) => o.key));
   });
 
-  it('rests a pair, also when the day fills a gap before a stored one, and gives up when too few are left', () => {
-    const used = options.slice(0, 40).map((o) => ({ day: '2027-03-01', a: o.b.key, b: o.a.key, stars: [] }));
-    const keys = new Set(used.map((s) => clubPairKey(s.a, s.b)));
-    for (const day of ['2027-02-20', '2027-03-10', '2027-08-27']) {
-      expect(pickPairs(day, options, used, new Set(), 3)!.some((o) => keys.has(o.key))).toBe(false);
+  it('rests a pair, an easy one less long, also when the day fills a gap before a stored one, and gives up when too few are left', () => {
+    const easy = options.filter((o) => o.ease >= 0.22);
+    const hard = options.filter((o) => o.ease < 0.22);
+    expect([restOf(easy[0]), restOf(hard[0])]).toEqual([EASY_REST_DAYS, PAIR_REST_DAYS]);
+    const shown = (from: typeof options) => from.map((o) => ({ day: '2027-03-01', a: o.b.key, b: o.a.key, stars: [] }));
+    for (const [from, rest] of [[easy, EASY_REST_DAYS], [hard, PAIR_REST_DAYS]] as const) {
+      const used = shown(from.slice(0, 40));
+      const keys = new Set(used.map((s) => clubPairKey(s.a, s.b)));
+      const at = (n: number) => new Date(Date.UTC(2027, 2, 1 + n)).toISOString().slice(0, 10);
+      for (const day of [at(-9), at(9), at(rest - 1)]) {
+        for (let seed = 1; seed <= 5; seed += 1) expect(pickPairs(day, options, used, new Set(), seed)!.some((o) => keys.has(o.key))).toBe(false);
+      }
+      const few = from.slice(0, 60);
+      expect(pickPairs(at(rest - 1), few, shown(few), new Set(), 3)).toBeNull();
+      expect(pickPairs(at(rest), few, shown(few), new Set(), 3)).not.toBeNull();
     }
-    const few = options.slice(0, 40);
-    expect(pickPairs('2027-08-27', few, used, new Set(), 3)).toBeNull();
-    expect(new Date(Date.UTC(2027, 2, 1 + PAIR_REST_DAYS)).toISOString().slice(0, 10)).toBe('2027-08-28');
-    expect(pickPairs('2027-08-28', few, used, new Set(), 3)).not.toBeNull();
+  });
+
+  it('opens a day with three easy pairs, and asks none that nearly nobody solves', () => {
+    const third = options[Math.floor(options.length / 5)]!.ease;
+    for (let seed = 1; seed <= 10; seed += 1) {
+      const day = pickPairs('2027-03-01', options, [], new Set(), seed)!;
+      expect(day[2]!.ease).toBeGreaterThanOrEqual(third);
+      expect(day[9]!.ease).toBeGreaterThanOrEqual(0.07);
+    }
+  });
+
+  it('believes what players did more than the estimate once many have seen a pair, whatever its place was', () => {
+    const [o] = options.slice(50);
+    const ease = (played: Parameters<typeof measured>[0]) => pairOptions(clubs, fame, measured(played)).find((x) => x.key === o!.key)!.ease;
+    const real = (place: number, seen: number, solved: number) => ({ a: o!.b.key, b: o!.a.key, place, seen, solved });
+    expect(ease([])).toBe(o!.ease);
+    expect(ease([real(0, 4, 0)])).toBeGreaterThan(o!.ease * 0.8);
+    expect(ease([real(0, 1000, 20)])).toBeLessThan(0.05);
+    expect(ease([real(0, 1000, 700)])).toBeGreaterThan(0.6);
+    // The same share in a late place, where the weaker players have left, is a harder pair.
+    expect(ease([real(8, 1000, 400)])).toBeLessThan(ease([real(0, 1000, 400)]));
+    expect(ease([real(0, 0, 0)])).toBe(o!.ease);
   });
 
   it('keeps the pairs a day has already, and fills the other places around them', () => {

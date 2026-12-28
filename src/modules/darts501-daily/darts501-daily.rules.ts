@@ -57,7 +57,7 @@ export function say(s: RunState, day: Day, text: string, pick: string | null): R
   // A finished run is never saved again (that would rewrite its completion time, the board's last tie-break).
   if (s.done) throw rejected('run_done');
   const trimmed = text.trim().slice(0, MAX_TEXT);
-  const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category) }, usedOf(s), s.r, trimmed, pick);
+  const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, usedOf(s), s.r, trimmed, pick);
   const k = s.k + 1;
   if (read.free) return { ...s, k, last: { v: read.verdict, t: trimmed, e: read.eid, x: null, b: s.r, a: s.r } };
   const dart: StoredDart = { e: read.eid, t: trimmed, v: read.verdict, x: read.value, b: s.r, a: read.after };
@@ -108,7 +108,7 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
   const text = content ? textIn(content.category, s.lc) : null;
   // Nothing is left to finish after a checkout; a run ended on 0 lives or darts shows what it missed.
   const ending = s.done && s.end !== 'checkout' && entries;
-  const finishCount = ending ? outs(entries, used, s.r) : null;
+  const finishCount = ending ? outs(content?.directory, entries, used, s.r) : null;
   return {
     day,
     category: content && text
@@ -117,13 +117,13 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
     remaining: s.r,
     darts: s.d.map(toPublic),
     maxDarts: D501.darts,
-    outs: !s.done && entries ? outs(entries, used, s.r) : null,
+    outs: !s.done && entries ? outs(content?.directory, entries, used, s.r) : null,
     last: s.last && { ...toPublic(s.last), n: s.k },
     done: s.done,
     end: s.end,
     score: completion(s)?.score ?? 0,
     finishes: ending && finishCount !== null
-      ? { count: finishCount, shown: extra.disclose ? finishes(entries, used, s.r, FINISHES).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value })) : null }
+      ? { count: finishCount, shown: extra.disclose ? finishes(content?.directory, entries, used, s.r, FINISHES).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value })) : null }
       : null,
     open: false,
     deadline: null,

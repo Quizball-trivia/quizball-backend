@@ -14,8 +14,10 @@ import {
   decideFindBodySchema,
   findParamSchema,
   findsQuerySchema,
+  closeReportSchema,
   refusedParamSchema,
   refusedQuerySchema,
+  reportsQuerySchema,
   transfersQuerySchema,
   tryAnswerBodySchema,
   trialBodySchema,
@@ -29,7 +31,6 @@ import {
   setEngTaskBodySchema,
   scoutIdeasBodySchema,
   createReportBodySchema,
-  comedianReactionBodySchema,
   dayGameParamSchema,
   dayRoundActionBodySchema,
   dayRoundParamSchema,
@@ -50,6 +51,8 @@ import {
   countryOrderParamSchema,
   countryParamSchema,
   createCountryOrderBodySchema,
+  createWishBodySchema,
+  wishCategoriesQuerySchema,
   contentMapQuerySchema,
   gameItemsParamSchema,
   gameItemsQuerySchema,
@@ -102,18 +105,25 @@ router.post('/answer-tester/finds/:id', validate({ params: findParamSchema, body
 router.get('/transfers', validate({ query: transfersQuerySchema }), harnessController.transfers);
 router.get('/transfers/scout', harnessController.transferScout);
 router.get('/refused', validate({ query: refusedQuerySchema }), harnessController.refused);
+router.get('/player-reports', validate({ query: reportsQuerySchema }), harnessController.playerReports);
+router.put('/player-reports/fine', validate({ body: closeReportSchema }), harnessController.playerReportFine);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);
 router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
 router.put('/content/games/:game/:shelf/mark', validate({ params: gameItemsParamSchema, body: setMarkBodySchema }), harnessController.setMark);
+router.get('/content/desk', harnessController.desk);
+router.get('/content/wishes/categories', validate({ query: wishCategoriesQuerySchema }), harnessController.wishCategories);
+router.post('/content/wishes', validate({ body: createWishBodySchema }), harnessController.createWish);
+router.post('/content/wishes/:id/cancel', validate({ params: idParamSchema }), harnessController.cancelWish);
 router.get('/content/marks', validate({ query: marksQuerySchema }), harnessController.marks);
 router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body: settleMarkBodySchema }), harnessController.settleMark);
 router.get('/market-mix', harnessController.marketMix);
 router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
 router.get('/countries', validate({ query: countryDaysQuerySchema }), harnessController.countries);
 router.get('/countries/:market', validate({ params: countryParamSchema, query: countryDaysQuerySchema }), harnessController.country);
+router.get('/countries/:market/asked', validate({ params: countryParamSchema }), harnessController.countryAsked);
 router.get('/countries/:market/games/:game', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema }), harnessController.countryGame);
 router.put('/countries/:market/games/:game/levels', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema, body: setCountryLevelsBodySchema }), harnessController.setCountryLevels);
 router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);
@@ -141,9 +151,6 @@ router.post('/outreach/replies/:id', validate({ params: idParamSchema, body: dec
 router.get('/reports', harnessController.reports);
 router.post('/reports', validate({ body: createReportBodySchema }), harnessController.createReport);
 router.post('/reports/:id/archive', validate({ params: idParamSchema }), harnessController.archiveReport);
-router.get('/comedian', harnessController.comedian);
-router.post('/comedian', harnessController.askComedian);
-router.post('/comedian/:id/reaction', validate({ params: idParamSchema, body: comedianReactionBodySchema }), harnessController.reactToComedian);
 router.post('/games/changes/:id/build', validate({ params: idParamSchema }), harnessController.buildGameChange);
 router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: mergeGameChangeBodySchema }), harnessController.mergeGameChange);
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);

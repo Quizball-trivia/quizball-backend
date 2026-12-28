@@ -7,7 +7,7 @@ import {
 import { farApart, lettersOf, NAME_RULES, nameList, readName, slipsFrom, withoutFirstNames, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { EarIndex, type Heard } from '../name-reader/name-ear.js';
 import { boundedTypoDistance, compact, normalizeAnswer } from '../name-reader/name-text.js';
-import { scriptOf, type FootballerNames } from './footballers.names.js';
+import { currentFootballerNames, scriptOf, type FootballerNames } from './footballers.names.js';
 
 /**
  * The build of the names' own indexes (what `normalizeName` makes of a name, what a release's snapshot holds): a release
@@ -24,6 +24,22 @@ export interface UniversePlayer {
   /** Orders namesakes: the best known is tried first. */
   fame: number;
   aliases: string[];
+  /** Every record of this footballer when the release holds him more than once (himself included). */
+  records?: readonly string[];
+}
+
+/** Used under one record, a footballer is used under all of his. */
+export const everyRecord = (ids: Iterable<string>, of: (id: string) => { records?: readonly string[] } | undefined): Set<string> =>
+  new Set([...ids].flatMap((id) => of(id)?.records ?? [id]));
+
+/** The list with each footballer once, under the record that comes first. */
+export function eachOnce(ids: readonly string[], of: (id: string) => { records?: readonly string[] } | undefined): string[] {
+  const seen = new Set<string>();
+  return ids.filter((id) => {
+    if (seen.has(id)) return false;
+    for (const record of of(id)?.records ?? [id]) seen.add(record);
+    return true;
+  });
 }
 
 /**
@@ -83,8 +99,9 @@ export interface NearName {
 /** How well known a footballer must be for a misspelt surname alone to be read as theirs. */
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
-/** One view of the index as the reader takes it. */
-const namesOf = (universe: Universe): FootballerNames => ({
+/** One view of the index as the reader takes it, with the spelling list the other games read by (none before it is loaded). */
+const namesOf = (universe: Universe, { spelled, spellingsOf }: Partial<FootballerNames>): FootballerNames => ({
+  ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
   holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
@@ -285,6 +302,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
+  const oneMan = (a: string, b: string): boolean => a === b || (players[indexOf.get(a)!].records?.includes(b) ?? false);
+
   const understoodIn = (text: string, member: Member): string[] => {
     const key = normalizeName(text);
     if (!key) return [];
@@ -303,7 +322,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const all = nearIn(text, member).map((man) => ({ ...man, fame: players[indexOf.get(man.pid)!].fame, far: man.careful || man.distance > 1 }));
     const near = all.filter((man) => (long || !man.careful)
       && man.fame >= (long && !man.careful ? MISSPELT_MIN_FAME : NAME_RULES.household)
-      && !(man.far && all.some((other) => other.form !== man.form && other.distance <= man.distance && other.fame * 2 > man.fame)));
+      && !(man.far && all.some((other) => other.form !== man.form && !oneMan(other.pid, man.pid) && other.distance <= man.distance && other.fame * 2 > man.fame)));
     const nearest = near.filter((man) => man.distance === near[0].distance);
     const found = new Set([...nearest.map((man) => man.pid), ...(near[0]?.distance === 0 ? [] : resolveIn(text, member))].map((pid) => indexOf.get(pid)!));
     // Nobody is spelt so: whoever it sounds like.
@@ -320,10 +339,16 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       if (!p) return { names: [], pid };
       return { names: [p.name, p.game], aliases: withoutFirstNames([p.name, p.game], p.aliases), pid };
     };
+    let reading: { shared: FootballerNames | null; names: FootballerNames } | null = null;
+    const readAs = (): FootballerNames => {
+      const shared = currentFootballerNames();
+      if (reading?.shared !== shared) reading = { shared, names: namesOf(universe, shared ?? {}) };
+      return reading!.names;
+    };
     const pickAmong = (text: string, among: readonly string[]): string | null => {
       let list = lists.get(among);
       if (!list) lists.set(among, (list = nameList(among.map(entryOf), { people: true })));
-      const read = readName(list, text, namesOf(universe));
+      const read = readName(list, text, readAs());
       const pids = (read.kind === 'one' ? [read.index] : read.kind === 'several' ? read.indexes : []).map((i) => indexOf.get(among[i])!);
       return pids.length > 0 ? pidOf(Math.min(...pids)) : null;
     };

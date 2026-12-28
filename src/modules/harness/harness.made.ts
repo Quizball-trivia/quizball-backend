@@ -5,7 +5,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
-import { poolIdOf } from './harness.content-care.js';
+import { poolIdOf, whyNotInKickOff, type KickOffWhy } from './harness.content-care.js';
 import { draftItem, endedBy, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
 import { agentsNow } from './harness.flow.js';
 import { GOAL_AGENT, GOAL_STEPS, goalItem, goalPlace, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
@@ -19,7 +19,7 @@ import { contentMarks } from './harness.marks.js';
 export type MadeState = 'moving' | 'live' | 'out' | 'person';
 /** `now`: an agent is on it; `waits`: its turn, nobody is on it; `next`: later; `none`: this kind has no such step. */
 export type StepState = 'done' | 'now' | 'waits' | 'out' | 'next' | 'none';
-export const STEPS = ['write', 'facts', 'quality', 'languages', 'game'] as const;
+export const STEPS = ['write', 'quality', 'facts', 'languages', 'game'] as const;
 export type StepKey = (typeof STEPS)[number];
 export interface MadeStep { key: StepKey; state: StepState; /** The agent, by its name. */ who: string; /** The AI it ran on. */ model: string; at: string | null; says: string }
 export interface MadeItem { id: string; game: string; gameName: string; /** A question of the bank that Kick Off asks too. */ inKickOff: boolean; state: MadeState; at: string; shelf: ShelfKey | null; item: ShelfItem; steps: MadeStep[] }
@@ -60,8 +60,8 @@ const DAY_MS = 86_400_000;
 export const dayInGeorgia = (now: Date) => new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
 const bounds = (day: string) => { const from = new Date(`${day}T00:00:00+04:00`); return { from, to: new Date(from.getTime() + DAY_MS) }; };
 
-/** Where a question of the bank is, by its stage: what is done, and whose turn it is. */
-const BANK_TURN: Readonly<Record<string, StepKey[]>> = { draft: ['write'], validated: ['facts', 'quality'], verified: ['languages'], localized: ['languages'], approved: ['game'] };
+/** Where a question of the bank is, by its stage: what is done, and whose turn it is. `checking`: the judge passed it, its facts are being looked up. */
+const BANK_TURN: Readonly<Record<string, StepKey[]>> = { draft: ['write'], validated: ['quality', 'facts'], checking: ['facts'], verified: ['languages'], localized: ['languages'], approved: ['game'] };
 const ROUND_TURN: Readonly<Record<string, StepKey[]>> = { planned: ['write'], written: ['facts'], checked: ['languages'], localized: ['languages'], ready: ['game'] };
 /** The Daily questions maker reads a waiting draft first and looks up its facts after that. */
 const TYPES_TURN: Readonly<Record<string, StepKey[]>> = { judge: ['quality'], answer: ['facts'], facts: ['facts'], write: ['languages'], read: ['languages'], ready: ['game'] };
@@ -111,10 +111,12 @@ export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (jo
     }
     // Stopped until a person says what now: at a checker's word against it, or where a check never came back.
     if (t.state === 'person' && key !== 'write') {
-      const checked = key !== 'languages' || (passed('fact') && passed('quality'));
+      const judged = passed('quality') || t.without?.includes('quality');
+      const checked = key === 'quality' || (judged && (key === 'facts' || passed('fact')));
       return word ? { ...base, state: word.decision === 'pass' ? 'done' : 'out', says } : { ...base, state: checked ? 'waits' : 'next', says: checked ? whyFailed(t.note ?? '') : '' };
     }
-    // Facts and quality are asked at the same time: one may be back while the other waits.
+    // The facts of a question are looked up only when the quality judge passed it.
+    if (key === 'facts' && t.turn.includes('quality') && !passed('quality') && !open.length && !word) return { ...base, state: 'next', says };
     if (t.turn.includes(key) && (open.length > 0 || !word || word.decision !== 'pass')) return { ...base, state: 'waits', says };
     return { ...base, state: reached === -1 || i < reached || word?.decision === 'pass' ? 'done' : 'next', says };
   });
@@ -140,7 +142,7 @@ const listOf = (from: Date, to: Date) => sql`
   UNION ALL SELECT 'sky', id::text, 'sky-shot', created_at, CASE status WHEN 'ready' THEN 'live' WHEN 'dropped' THEN 'out' ELSE 'person' END FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${from} AND created_at < ${to}
   UNION ALL SELECT 'types', id::text, 'daily-challenges', updated_at, CASE WHEN state = 'published' THEN 'live' WHEN state IN ('refused', 'dropped', 'undone') THEN 'out' ELSE 'moving' END
     FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to}
-  UNION ALL SELECT 'goals', id::text, 'guess-the-goal', updated_at, CASE WHEN state = 'live' THEN 'live' WHEN state = 'waiting' THEN 'person' WHEN state IN ('draw', 'check', 'facts') THEN 'moving' ELSE 'out' END
+  UNION ALL SELECT 'goals', id::text, 'guess-the-goal', updated_at, CASE WHEN state = 'live' THEN 'live' WHEN state = 'waiting' THEN 'person' WHEN state IN ('draw', 'check', 'facts', 'read', 'look') THEN 'moving' ELSE 'out' END
     FROM harness.goal_boards WHERE created_at >= ${from} AND created_at < ${to}`;
 
 async function bankItems(ids: string[], jobs: readonly JobRow[], names: Names): Promise<Map<string, Pick<MadeItem, 'shelf' | 'item' | 'steps'>>> {
@@ -182,8 +184,8 @@ async function kickoffItems(ids: string[]): Promise<Map<string, Pick<MadeItem, '
     return [r.item_id, {
       shelf: live ? 'kickoff' as const : null, item: kickoffItem({ ...r, enabled: live }),
       steps: [
-        step('write', 'done', 'Kick Off Writer', r.created_at), step('facts', out ? 'out' : live ? 'done' : r.status === 'asked' ? 'now' : 'waits', 'Both Answer Checkers', r.decided_at, out ? r.note ?? '' : ''),
-        step('quality', 'none'), step('languages', 'done', 'Kick Off Writer', r.created_at), step('game', live ? 'done' : 'next', '', live ? r.decided_at : null),
+        step('write', 'done', 'Kick Off Writer', r.created_at), step('quality', 'none'), step('facts', out ? 'out' : live ? 'done' : r.status === 'asked' ? 'now' : 'waits', 'Both Answer Checkers', r.decided_at, out ? r.note ?? '' : ''),
+        step('languages', 'done', 'Kick Off Writer', r.created_at), step('game', live ? 'done' : 'next', '', live ? r.decided_at : null),
       ],
     }];
   }));
@@ -194,7 +196,7 @@ async function skyItems(ids: string[]): Promise<Map<string, Pick<MadeItem, 'shel
   const { items } = await SHELVES.sky.items('sky-shot', { page: 0, ids });
   return new Map(items.map((item) => {
     const step = (key: StepKey, state: StepState, who = ''): MadeStep => ({ key, state, who, model: '', at: state === 'done' ? item.madeAt : null, says: '' });
-    return [item.id, { shelf: 'sky' as const, item, steps: [step('write', 'done', 'Sky Shot builder'), step('facts', 'done', 'Sky Shot builder'), step('quality', 'none'), step('languages', item.missing.length ? 'waits' : 'done', 'Sky Shot builder'), step('game', item.live ? 'done' : 'waits')] }];
+    return [item.id, { shelf: 'sky' as const, item, steps: [step('write', 'done', 'Sky Shot builder'), step('quality', 'none'), step('facts', 'done', 'Sky Shot builder'), step('languages', item.missing.length ? 'waits' : 'done', 'Sky Shot builder'), step('game', item.live ? 'done' : 'waits')] }];
   }));
 }
 
@@ -218,7 +220,7 @@ export function typesSteps(r: TypesRow, nameOf: (slug: string) => string): MadeS
   };
   const through = place === TYPE_STEPS.length;
   return [
-    { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('facts'), step('quality'), step('languages'),
+    { key: 'write', state: 'done', who: 'A draft that waited', model: '', at: r.written_at?.toISOString() ?? null, says: '' }, step('quality'), step('facts'), step('languages'),
     { key: 'game', state: r.state === 'published' ? 'done' : !through ? 'next' : out ? 'out' : 'waits', who: '', model: '', at: (through && out ? r.updated_at : r.published_at)?.toISOString() ?? null, says: through && out ? (r.undone_by ? `Taken out: ${r.undone_by}` : r.reason) : '' },
   ];
 }
@@ -245,8 +247,9 @@ export function goalSteps(r: GoalLine & { running: boolean }, nameOf: (slug: str
     return here ? (out ? { ...base, state: 'out', at, says: r.reason } : { ...base, state: r.running ? 'now' : 'waits' }) : { ...base, state: GOAL_STEPS.indexOf(of) < place ? 'done' : 'next', says: String(spoke[of]?.why ?? '') };
   };
   const [through, live, waits] = [place === GOAL_STEPS.length, r.state === 'live', r.state === 'waiting'];
+  const reached = GOAL_STEPS[place];
   return [
-    step('write', 'draw'), step('facts', 'facts'), step('quality', 'check'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
+    step('write', 'draw'), step('quality', reached === 'read' || reached === 'look' ? reached : 'check'), step('facts', 'facts'), { key: 'languages', state: 'none', who: '', model: '', at: null, says: '' },
     { key: 'game', state: live ? 'done' : waits ? 'waits' : through ? 'out' : 'next', who: '', model: '', at: through && !waits ? at : null, says: waits ? 'Waits for a person to look at it next to the clip' : through && !live ? r.reason || `Taken out: ${r.decided_by ?? ''}` : '' },
   ];
 }
@@ -260,10 +263,10 @@ async function goalItems(ids: string[], names: Names): Promise<Map<string, Pick<
   return new Map(rows.map((r) => [r.id, { shelf: 'goals' as const, item: goalItem(r), steps: goalSteps(r, names.agent) }]));
 }
 
-const GOALS_TURN: Readonly<Record<string, StepKey[]>> = { draw: ['write'], check: ['quality'], facts: ['facts'], waiting: ['game'] };
+const GOALS_TURN: Readonly<Record<string, StepKey[]>> = { draw: ['write'], check: ['quality'], facts: ['facts'], read: ['quality'], look: ['quality'], waiting: ['game'] };
 const TURNS: Readonly<Record<string, Readonly<Record<string, StepKey[]>>>> = { bank: BANK_TURN, round: ROUND_TURN, types: TYPES_TURN, goals: GOALS_TURN };
 const turnOf = (turns: Readonly<Record<string, StepKey[]>>, stage: string): StepKey => turns[stage]?.[0] ?? 'write';
-/** Pure: how many are at each step. A question waits for its facts and its quality at once: it is counted at the first. */
+/** Pure: how many are at each step. */
 export function lineOf(rows: ReadonlyArray<{ source: string; stage: string; n: number }>): Record<StepKey, number> {
   const line = Object.fromEntries(STEPS.map((k) => [k, 0])) as Record<StepKey, number>;
   for (const r of rows) line[turnOf(TURNS[r.source] ?? {}, r.stage)] += r.n;
@@ -277,10 +280,11 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
   const since = new Date(bounds(dayInGeorgia(new Date())).from.getTime() - (WEEKS_DAYS - 1) * DAY_MS);
   const [line, out, days] = await boundedAll([
     () => sql<Array<{ source: string; stage: string; n: number }>>`
-      SELECT 'bank' AS source, stage, count(*)::int AS n FROM harness.items WHERE stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
+      SELECT 'bank' AS source, CASE WHEN i.stage = 'validated' AND EXISTS (SELECT 1 FROM harness.jobs j WHERE j.item_id = i.id AND j.kind = 'fact_check' AND j.status IN ('queued', 'running')) THEN 'checking' ELSE i.stage END AS stage, count(*)::int AS n
+        FROM harness.items i WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
       UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2
       UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2
-      UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'waiting') GROUP BY 2`,
+      UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') GROUP BY 2`,
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
       SELECT CASE WHEN EXISTS (SELECT 1 FROM harness.events e WHERE e.item_id = i.id AND e.type = 'editor' AND e.data ->> 'action' IN ('reject', 'flag')) THEN 'person' ELSE v.kind END AS by, count(*)::int AS n FROM harness.items i
@@ -333,6 +337,21 @@ async function jobsOn(items: string[], rounds: string[], from: Date): Promise<{ 
   return { jobs: [...jobs], models: new Map(runs.map((r) => [r.job_id, r.model])) };
 }
 
+const WHY_NOT: Readonly<Record<KickOffWhy, string>> = {
+  waits: 'Kick Off takes it in after two AIs have answered it without seeing our answer. It waits for its turn there.',
+  held: 'Not for Kick Off now: a show or the league keeps it.',
+  off: 'Kick Off had it and does not ask it any more.',
+  practice: 'Not for Kick Off: it is one of the questions kept for the practice games.',
+  shape: 'Not for Kick Off: it has a picture, or it is not for ranked games.',
+  'said-no': 'The two AIs that check for Kick Off did not both say yes to it.',
+  'not-good': 'The quality check did not find it good enough for Kick Off.',
+  'not-judged': 'It was written before the rules of Kick Off, and its quality has not been judged by them yet.',
+  'no-category': 'Kick Off does not have its category.',
+  full: 'Its category is full in Kick Off.',
+};
+/** Pure: a ready question of the bank that Kick Off does not ask. Only one that is in the queue waits. */
+export const notInKickOff = (why: KickOffWhy | undefined): Pick<MadeStep, 'state' | 'says'> => ({ state: why === 'waits' ? 'waits' : 'done', says: `The games that ask the whole bank have it. ${why ? WHY_NOT[why] : 'Kick Off does not ask it.'}` });
+
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
   const only = query.game && shownAs(query.game);
@@ -352,6 +371,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const found = { bank, round, kickoff, sky, types, goals };
   const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
   const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
+  const whyNot = await whyNotInKickOff([...bank.values()].filter((b) => b.item.live && !inKickOff.has(poolIdOf(b.item.id))).map((b) => b.item.id));
   const key = (game: string) => gameKey(game) ?? game;
   // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
   const shown = (game: string) => shownAs(key(game));
@@ -372,7 +392,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
       const x = found[l.source].get(l.id);
       if (!x) return [];
       const inIt = l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id));
-      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, says: 'In the question bank, but not in Kick Off (yet)' } : s)) : x.steps;
+      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(whyNot.get(x.item.id)) } : s)) : x.steps;
       return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: inIt, state: l.state, at: l.at.toISOString(), ...x, steps }];
     }),
   };

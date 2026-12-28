@@ -36,33 +36,33 @@ const BANK = 'the question bank';
 export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   ranked: { content: 'Multiple-choice questions by category', madeIn: 'hq', how: 'Content Planner, Question Maker, Fact Checker and Quality Judge, Localizer, Locale Checker', shares: ['Friendly Kickoff', 'Daily challenges', 'Monday show', 'Partner games'], ranked: true, pool: 'Drawn from the question bank' },
   friendly: { content: 'The same questions as Old Kickoff', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
-  'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hand', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
-  'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers are updated by a nightly check that adds only what our records prove', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
-  auction: { content: 'Packs of footballers', madeIn: 'hand', how: 'Packs a person puts together, and a footballer can be in several; positions, values and ratings are worked out from our records. The older Auction, still in old phone apps, uses clue cards', shares: [], pool: 'Packs of footballers' },
-  buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hq', how: 'HQ makes each day itself from the rounds a person loaded, the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Friend duels', 'Football Tic Tac Toe'] },
+  'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hq', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
+  'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers grow every night from the football database, and a right answer our list does not know is looked up while the player waits', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
+  auction: { content: 'Packs of footballers', madeIn: 'hand', how: 'Packs a person puts together; every day a program compares each footballer with the football database, corrects his clubs and brings in new ones; positions, values and ratings are worked out from our records. The older Auction, still in old phone apps, uses clue cards', shares: [], pool: 'Packs of footballers' },
+  buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hq', how: 'HQ makes each day itself from the rounds a person loaded, the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Friend duels', 'Football Tic Tac Toe'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
-  tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead (off until its switch is turned on)', shares: ['Tenable rooms', 'the footballer data'] },
-  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hand', how: 'Built from files, loaded by a person. Friends and online play a set of their own; for friends HQ adds the boards of days played more than a month ago that the Quality Reader calls good (off until its switch is turned on)', shares: ['Darts 501 rooms'] },
+  tenable: { content: 'A top-10 list', madeIn: 'hq', how: 'HQ gives each day a list from those a script works out from match records, a different kind every day, and keeps a month ahead', shares: ['Tenable rooms', 'the footballer data'] },
+  darts501: { content: 'A category of footballers and their numbers', madeIn: 'hq', how: 'A program counts every day which boards the football database can make, checks them and adds new days. Friends and online play a set of their own; for friends HQ adds the boards of days played more than a month ago that the Quality Reader calls good', shares: ['Darts 501 rooms'] },
   draft: { content: 'A league, an era and a formation to draft in', madeIn: 'hq', how: 'HQ draws each day itself from the player pack, to the end of the game’s calendar', shares: ['Draft rooms'] },
-  conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
-  'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead (off until its switch is turned on)', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
+  conexiones: { content: 'A board of 16 footballers in four groups', madeIn: 'hq', how: 'HQ makes each board itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Connections rooms', 'Football Tic Tac Toe'] },
+  'dato-falso': { content: 'Ten footballers, each with one false fact', madeIn: 'hq', how: 'HQ makes each day itself from the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Odd One Out rooms', 'Football Tic Tac Toe'] },
   codenames: { content: 'A board of 25 words in each language, and its four clues', madeIn: 'hq', how: 'HQ deals each day’s boards itself from the checked word lists and keeps a month ahead', shares: ['Codenames rooms'] },
   'football-race': { content: 'A race of four teams over real numbers', madeIn: 'hq', how: 'HQ deals each day’s four nations itself from the tournament data and keeps a month ahead', shares: ['Horserace rooms'] },
-  'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hq', how: 'HQ picks each day’s pairs itself from the checked Tic Tac Toe answers and keeps a month ahead (off until its switch is turned on)', shares: ['Name Chain', 'the footballer data', 'Football Tic Tac Toe'] },
-  'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder on the HQ server writes questions and answers (Opus), two separate reviews check each one (Opus: facts; Astra 6.3: players and languages), approved ones go into the library, days of seven are built from it; HQ shows every answer with its source', shares: [] },
+  'shared-player': { content: 'Ten pairs of clubs', madeIn: 'hq', how: 'HQ picks each day’s pairs itself from the checked Tic Tac Toe answers and keeps a month ahead; right answers found later are added every night', shares: ['Name Chain', 'the footballer data', 'Football Tic Tac Toe'] },
+  'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder writes questions and answers, two separate AI readers check each one, and days of seven are built from the good ones; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
-  'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves (off until its switch is turned on). Closest Wins, Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
-  aproximado: { content: 'Number questions about football', madeIn: 'hand', how: 'HQ takes the good, checked number questions of Kick Off by itself (off until its switch is turned on), beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
+  'daily-challenges': { content: 'Questions by type, and card sets', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves. Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
+  aproximado: { content: 'Number questions about football', madeIn: 'hq', how: 'HQ takes the good, checked number questions of Kick Off by itself, beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
-  duels: { content: 'Rounds of the daily games', madeIn: 'hand', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good (off until its switch is turned on), beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
+  duels: { content: 'Rounds of the daily games', madeIn: 'hq', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good, beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
   'free-kicks': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
-  'squad-spin': { content: 'A file of squads', madeIn: 'hand', how: 'One content file loaded by a person', shares: [], pool: 'Fixed content' },
-  'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hq', how: 'Goal maker draws each goal from its video clip, then a person looks at it (off until its switch is turned on)', shares: [], pool: 'Fixed content' },
+  'squad-spin': { content: 'Squads, and who fits each prize', madeIn: 'hq', how: 'A program works the squads out from the football database and adds new footballers every night', shares: ['the footballer data'], pool: 'Fixed content' },
+  'guess-the-goal': { content: 'Famous goals as animations', madeIn: 'hq', how: 'Goal maker draws each goal from its video clip, then a person looks at it', shares: [], pool: 'Fixed content' },
   orshabatoba: { content: 'A pack of questions for each show', madeIn: 'hq', how: 'Built from the question bank, Show Checker, then a person approves', shares: [BANK] },
   'weekend-league': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: [BANK], pool: 'Drawn from the question bank' },
-  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Kickoff uses the question bank. The daily games draw from a set of their own: HQ adds the new Daily Challenges questions that fit them (off until its switch is turned on), beside what a person copied', shares: ['Old Kickoff (phone app)', 'Daily challenges'], pool: 'Drawn from the question bank' },
+  'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Kickoff uses the question bank. The daily games draw from a set of their own: HQ adds the new Daily Challenges questions that fit them, beside what a person copied', shares: ['Old Kickoff (phone app)', 'Daily challenges'], pool: 'Drawn from the question bank' },
 };
 
 /** Games that play questions out of the question bank. */
@@ -231,7 +231,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'n
 /** The English of a translated text (or the text itself when it is not translated). */
 const en = (v: unknown): string => (typeof v === 'string' ? v : str(obj(v).en));
 const langs = (v: unknown): string[] => Object.keys(obj(v)).filter((k) => /^[a-z]{2}$/.test(k)).sort();
-const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 400));
+const clean = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean);
+/** Pure: the lines of a section as a page shows them. The readers themselves cut nothing: the Doubt Checker needs the whole text. */
+export const pageLines = (lines: readonly string[]): string[] => lines.map((l) => l.slice(0, 400));
 
 export interface DayReader {
   /** The day's payload column. */
@@ -292,11 +294,11 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
   },
   tenable: {
     column: 'list',
-    entities: (p) => arr(p.slots).map((s) => str(obj(s).eid)),
+    entities: (p) => arr(p.slots).map(obj).flatMap((s) => [str(s.eid), ...arr(s.also).map(str)]),
     read: (p, name) => ({
       languages: langs(p.title),
       sections: [
-        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}`)) },
+        { title: en(p.title), lines: clean(arr(p.slots).map(obj).map((s, i) => `${i + 1}. ${name(str(s.eid))}${obj(s.figure).value !== undefined ? ` (${str(obj(s.figure).value)})` : ''}${arr(s.also).length ? `, also right: ${arr(s.also).map((e) => name(str(e))).join(', ')}` : ''}`)) },
         ...(en(p.note) ? [{ title: 'The rule of the list', lines: clean([en(p.note)]) }] : []),
       ],
     }),
@@ -418,7 +420,10 @@ export async function entityNames({ kind, release }: { kind: string; release: st
   // Footballers from the footballer release; clubs, nations and managers from the entities of their kind.
   const found = kind === 'player'
     ? await sql<Array<{ id: string; name: string }>>`SELECT pid AS id, name FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${wanted})`
-    : await sql<Array<{ id: string; name: string }>>`SELECT eid AS id, name FROM tenable_entities WHERE release_id = ${release} AND kind = ${kind} AND eid = ANY(${wanted})`;
+    // As the game shows them: an English row corrects a release's own name (tenable.names.ts).
+    : await sql<Array<{ id: string; name: string }>>`
+        SELECT e.eid AS id, coalesce(d.name, e.name) AS name FROM tenable_entities e LEFT JOIN tenable_display_names d ON d.locale = 'en' AND d.kind = e.kind AND d.eid = e.eid
+         WHERE e.release_id = ${release} AND e.kind = ${kind} AND e.eid = ANY(${wanted})`;
   return new Map(found.map((f) => [f.id, f.name]));
 }
 
@@ -448,7 +453,7 @@ export function dayView(
   const { sections, languages } = reader.read(payload, (id) => names.get(id) ?? id, obj(row.extra));
   return {
     game: game.key, name: game.name, day, stored: true, number: row.number,
-    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: s.lines.slice(0, 40) })),
+    sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: pageLines(s.lines.slice(0, 40)) })),
     languages, storedAt: new Date(row.stored_at).toISOString(),
   };
 }

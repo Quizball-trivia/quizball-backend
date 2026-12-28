@@ -215,7 +215,7 @@ describe.skipIf(!url)('Card Detective days on real Postgres', { timeout: 60_000 
     const fewer = await cardPool(db.sql, '2027-03-01');
     expect(fewer.unwritten).toBeGreaterThan(20);
     expect(fewer.unused).toBe(200 - fewer.unwritten);
-    await db.sql`UPDATE fifa_cards SET accepted = accepted || 'زرب' WHERE cardinality(accepted) = 3`;
+    await db.sql`UPDATE fifa_cards SET accepted = accepted || 'زرب'::text WHERE cardinality(accepted) = 3`;
     const game = (await contentMap.overview(14, NOW)).games.find((g) => g.key === 'card-detective');
     expect(game).toMatchObject({ canBuildDays: true, madeIn: 'hq', lasts: { days: 29, says: expect.stringContaining('No new cards') } });
   });

@@ -3,6 +3,7 @@ export { lobbiesService } from './lobbies.service.js';
 export { lobbiesController } from './lobbies.controller.js';
 export type { LobbyRow } from './lobbies.types.js';
 export {
+  inviteRoomParamSchema,
   listPublicLobbiesQuerySchema,
   listPublicLobbiesResponseSchema,
   publicLobbyResponseSchema,

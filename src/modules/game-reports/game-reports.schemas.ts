@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { newGameKeys } from '../games/new-games.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 
 export const REPORT_KINDS = ['answer_right', 'question_wrong', 'translation_wrong', 'picture_or_name_wrong', 'other'] as const;
@@ -8,7 +9,7 @@ export type ReportKind = (typeof REPORT_KINDS)[number];
 export const REPORT_GAMES = [
   'zone-match', 'auction', 'pistas', 'minuto', 'darts501', 'conexiones', 'dato-falso', 'buscaminas', 'football-race', 'codenames', 'draft', 'sky-shot',
   'daily-challenges', 'aproximado', 'free-kicks', 'squad-spin', 'guess-the-goal', 'tenable', 'shared-player', 'name-chain', 'grid-daily', 'football-grid', 'ultimo',
-  'career-path', 'countdown', 'football-treble', 'party-quiz',
+  'career-path', 'countdown', 'football-treble', 'party-quiz', ...newGameKeys,
 ] as const;
 export type ReportGame = (typeof REPORT_GAMES)[number];
 

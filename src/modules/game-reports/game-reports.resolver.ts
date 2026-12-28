@@ -7,6 +7,8 @@ import { darts501DailyService } from '../darts501-daily/darts501-daily.service.j
 import { normalizeTyped } from '../footballers/footballers.text.js';
 import { gridDailyService } from '../grid-daily/grid-daily.service.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
+import { newGameKeys } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
 import { roomService } from '../room/room.service.js';
 import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
 import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
@@ -29,7 +31,7 @@ export type Resolved = {
 export type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref' | 'kind' | 'typed'>;
 
 /** The games with a day of parts, each asked by itself: part i is round i (in Codenames: the board of a language). */
-const DAYS_BY_PART = new Set(['buscaminas', 'minuto', 'pistas', 'dato-falso', 'shared-player', 'codenames']);
+const DAYS_BY_PART = new Set(['buscaminas', 'minuto', 'pistas', 'dato-falso', 'shared-player', 'codenames', ...newGameKeys]);
 /** A day that is one puzzle. HQ keeps what is said of it at its first part. */
 const DAYS_WHOLE = new Set(['tenable', 'darts501', 'conexiones']);
 /** Drawn from records, with no text of its own that could be wrong: kept with its day only. */
@@ -65,6 +67,8 @@ async function runOf(game: string, day: string, player: DailyPlayer): Promise<Ru
 const sizeOf = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
 /** Pure: how many rounds of a daily run were in front of the player; a game that is one puzzle has one, once it was begun. */
 export function roundsOfRun(game: string, { state, done }: Pick<Run, 'state' | 'done'>): number {
+  const code = codeOf(game);
+  if (code) return code.seen(state);
   const begun = (yes: boolean) => (yes || done ? 1 : 0);
   switch (game) {
     case 'tenable': case 'darts501': return begun(Number(state.k ?? 0) > 0);

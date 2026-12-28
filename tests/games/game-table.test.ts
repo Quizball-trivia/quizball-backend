@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { AGENT_AI, gameRows, type Duty, type DutyKey, type GameRow } from '../../src/modules/games/game-table.js';
 
+const { newGameKeys } = await import('../../src/modules/games/new-games.js');
 const { ROOM_GAMES, ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
 const { DUEL_GAMES } = await import('../../src/modules/duel/duel.types.js');
 const { DAILY_RUN_TABLES, PLAY_GAME_SLUGS } = await import('../../src/modules/play/play.games.js');
@@ -185,12 +186,13 @@ function playable(): Array<{ id: string; list: string; field: keyof GameRow['ids
   const of = (ids: Iterable<string>, list: string, field: keyof GameRow['ids']) => [...ids].map((id) => ({ id, list, field }));
   const tables = readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).flatMap((f) =>
     [...readFileSync(`supabase/migrations/${f}`, 'utf8').matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?(?:(\w+)\.)?([a-z0-9_]+_(?:days|runs)(?:_%1\$s)?)\b/gi)]
-      .filter((m) => !m[1] || m[1] === 'public').map((m) => m[2]!.replace('%1$s', '*')));
+      .filter((m) => !m[1] || m[1] === 'public').map((m) => m[2]!.replace('%1$s', '*'))
+      .concat([...readFileSync(`supabase/migrations/${f}`, 'utf8').matchAll(/^SELECT harness\.add_daily_game\('([a-z0-9-]+)'/gm)].flatMap((m) => ['days', 'runs'].map((t) => `${m[1]!.replaceAll('-', '_')}_${t}`))));
   const mounts = readFileSync('src/http/routes/index.ts', 'utf8');
   const files = new Map([...mounts.matchAll(/import \{ (\w+) \} from '\.\/([\w.-]+)\.js'/g)].map((m) => [m[1]!, `src/http/routes/${m[2]}.ts`]));
   const played = [...mounts.matchAll(/router\.use\('\/api\/v1\/([a-z0-9-]+)', (\w+)\)/g)].filter(([, , routes]) => files.has(routes!) && STARTS.test(readFileSync(files.get(routes!)!, 'utf8'))).map((m) => m[1]!);
   return [
-    ...of(played.filter((p) => p !== 'guest'), 'the routes', 'hq'),
+    ...of([...played.filter((p) => p !== 'guest'), ...newGameKeys], 'the routes', 'hq'),
     ...of(ROOM_GAMES, 'ROOM_GAMES', 'room'), ...of(DUEL_GAMES, 'DUEL_GAMES', 'duel'), ...of(PRACTICE_GAMES, 'PRACTICE_GAMES', 'practice'), ...of(Object.keys(DAILY_CHALLENGE_DEFINITIONS), 'the daily challenges', 'daily'), ...of(PLAY_GAME_SLUGS, 'PLAY_GAME_SLUGS', 'cards'),
     ...of(REPORT_GAMES, 'REPORT_GAMES', 'reports'), ...of(GAMES.map((g) => g.key), 'GAMES', 'hq'), ...of(new Set(tables.filter((t) => !NOT_A_GAME.has(t))), 'the migrations', 'tables'),
   ];

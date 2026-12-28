@@ -1,4 +1,5 @@
 import { BOARD_READING } from '../football-grid/football-grid.reading.js';
+import { newGames } from '../games/new-games.js';
 import type { ShelfKey } from './harness.game-shelves.js';
 
 // What the Quality Reader (harness.quality.ts) is told about each game: how it is played and what makes one of its
@@ -71,6 +72,7 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'dato-falso', shelf: 'room', name: 'Odd One Out: cards for friends', about: ODD },
   { game: 'shared-player', shelf: 'days', name: 'Played for Both: days', about: BOTH },
   { game: 'shared-player', shelf: 'room', name: 'Played for Both: pairs for friends', about: BOTH },
+  ...newGames.map((g): ReadPlace => ({ game: g.key, shelf: 'days', name: g.name, about: `${g.reading.about} GOOD: ${g.reading.good}` })),
   { game: 'aproximado', shelf: 'room', name: 'Closest Wins', about: CLOSEST },
   { game: 'grid-daily', shelf: 'days', name: 'Daily Tic Tac Toe', about: BOARD_READING.about },
   { game: 'football-grid', shelf: 'boards', name: 'Tic Tac Toe', about: BOARD_READING.about },

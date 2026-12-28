@@ -6,7 +6,10 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { boardLines } from '../football-grid/football-grid.reading.js';
 import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
 import { DAY_GAMES } from './harness.days.js';
+import { byNewGame } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
 import { isDrawnGame } from './harness.days.drawn.js';
+import { newDayReader } from './harness.days.new.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 
@@ -65,6 +68,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   orshabatoba: { content: 'A pack of questions for each show', madeIn: 'hq', how: 'Built from the question bank, Show Checker, then a person approves', shares: [BANK] },
   'weekend-league': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: [BANK], pool: 'Drawn from the question bank' },
   'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Kickoff uses the question bank. The daily games draw from a set of their own: HQ adds the new Daily Challenges questions that fit them, beside what a person copied', shares: ['Old Kickoff (phone app)', 'Daily challenges'], pool: 'Drawn from the question bank' },
+  ...byNewGame((g) => ({ content: g.content, madeIn: 'hq' as const, how: g.how, shares: [...g.shares] })),
 };
 
 /** Games that play questions out of the question bank. */
@@ -411,6 +415,7 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
       ? { title: `${rows.join(', ')} × ${columns.join(', ')}`, lines: boardLines(rows as string[], columns as string[], arr(cells) as number[]) }
       : { title: '', lines: [p.reserved ? 'A board is reserved for this day and not published yet.' : 'A board from the Tic Tac Toe pool.'] }] }),
   },
+  ...byNewGame((g) => newDayReader(codeOf(g.key)!)),
 };
 
 /** Pure: the directory a day's ids are read from. A day of club pairs names footballers; a list or a category says its kind. */

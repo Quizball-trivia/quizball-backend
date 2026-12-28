@@ -5,6 +5,7 @@ import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth.js';
 import { guestHttpBudget, requireGuestHttpEnabled } from '../middleware/guest-http-budget.js';
 import { validate } from '../middleware/validate.js';
 import { resolveTrustedClientIp } from '../client-ip.js';
+import type { NewGameKey } from '../../modules/games/new-games.js';
 import { bucketIp } from '../../core/ip-bucket.js';
 import { AuthenticationError, type AppError } from '../../core/errors.js';
 import { guestAuthMiddleware } from '../../modules/guest/guest.middleware.js';
@@ -14,7 +15,7 @@ type Handler = RequestHandler;
 
 export interface DailyGameRoutes {
   /** Budget names prefix the shared Redis counters (`<name>-address`, `<name>`). */
-  name: 'pistas' | 'ultimo' | 'minuto' | 'shared-player' | 'name-chain' | 'grid-daily' | 'tenable' | 'football-race' | 'codenames' | 'dato-falso' | 'conexiones' | 'darts501' | 'football-draft' | 'sky-shot';
+  name: 'pistas' | 'ultimo' | 'minuto' | 'shared-player' | 'name-chain' | 'grid-daily' | 'tenable' | 'football-race' | 'codenames' | 'dato-falso' | 'conexiones' | 'darts501' | 'football-draft' | 'sky-shot' | NewGameKey;
   /** Hourly guest budgets: per address (before the session lookup) and per guest session. */
   guestBudget: { address: number; session: number };
   guestSessionRequired: () => AppError;

@@ -1,6 +1,9 @@
 // One row for each game: the names it has in our lists, and who does each of the things a game needs to run without a
-// person. Nothing is imported here, so every module may read it. A new game starts with its row; tests/games/game-table.test.ts
+// person. Only plain data stands here, so every module may read it. A new daily game goes into new-games.ts and has its row by
+// itself; any other new game starts with its row. tests/games/game-table.test.ts
 // says in a sentence what is still missing, and which game can be played without having a row at all.
+
+import { newGames, type ListedGame } from './new-games.js';
 
 /** Whose AI each agent of HQ is that checks or writes facts, as the migrations set them up. A person may move a seat in HQ; no test sees that. */
 export const AGENT_AI: Readonly<Record<string, 'claude' | 'codex'>> = {
@@ -330,5 +333,13 @@ export const GAME_TABLE = {
 } as const satisfies Readonly<Record<string, GameRow>>;
 export type GameKey = keyof typeof GAME_TABLE;
 
-/** The rows as plain data, in their order. */
-export const gameRows = (): Array<GameRow & { key: string }> => Object.entries(GAME_TABLE as Readonly<Record<string, GameRow>>).map(([key, row]) => ({ key, ...row }));
+const newRow = (g: ListedGame): GameRow & { key: string } => ({
+  key: g.key, name: g.name, ids: { hq: g.key, cards: [g.key], reports: [g.key], tables: [g.days, g.runs] },
+  duties: {
+    writer: maker('draw'), facts: code(g.facts.test, g.facts.source), sense: listed, languages: place('src/modules/harness/harness.days.new.ts#lackingLanguages(content)'), refill: maker('draw'), alarm: STOCK, page: listed,
+    reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ALONE,
+  },
+});
+
+/** The rows as plain data, in their order: the table, then the games of new-games.ts. */
+export const gameRows = (): Array<GameRow & { key: string }> => [...Object.entries(GAME_TABLE as Readonly<Record<string, GameRow>>).map(([key, row]) => ({ key, ...row })), ...newGames.map(newRow)];

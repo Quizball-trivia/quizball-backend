@@ -2,6 +2,7 @@ import { sql } from '../../db/index.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { contentMap, type ContentGame } from './harness.content-map.js';
+import { byNewGame, newGameKeys } from '../games/new-games.js';
 import { DAILY_GAMES } from './harness.runway.js';
 import { builderStatus } from '../sky-shot/sky-shot.builder.js';
 import { makerIsOn } from './harness.maker-switches.js';
@@ -129,7 +130,7 @@ export const MAKERS: readonly MakerDef[] = [
   },
   {
     key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. An AI editor reads every day of the games made from football facts first, and code checks every Horserace and Football Draft day; Codenames boards are read once they are stored, before their day, and one is changed only when code finds a fault in it or a second AI of another maker agrees that it is bad.',
-    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', with: ['day-judge-second'], games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable', 'codenames'] }],
+    steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', with: ['day-judge-second'], games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable', 'codenames', ...newGameKeys] }],
   },
   { key: 'darts', name: 'Darts board maker', run: 'outside', outside: 'darts-days', store: 'calendar', what: 'Counts every day which boards the football database can make, checks them against every rule and adds new days.', steps: [] },
   { key: 'cards', name: 'Auction keeper', run: 'outside', outside: 'auction-keeper-prod', store: 'pools', what: 'Compares every footballer in Auction with the football database each day: right club, right packs, and new footballers.', steps: [] },
@@ -203,6 +204,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
   'shared-player': tested(keptUp(madeDay('shared-player', 'answers', 'answers', 'matchdata'))),
   codenames: day('draw', 'memory'),
+  ...byNewGame((g) => madeDay(g.key, g.from, g.from)),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'cards', reads: ['facts', 'pictures'] }, { maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),

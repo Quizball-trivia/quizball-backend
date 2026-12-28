@@ -26,6 +26,8 @@ const NIGHT = { from: 23, hours: 12 };
 /** Rounds in a row with one objection after which a question waits for a person instead of being asked first again. */
 const DOUBTS = 3;
 const DOUBTED_PER_ROUND = 4;
+/** `asked_at` of a question players reported (harness.player-reports.ts): it goes before all others, until a round with it comes to nothing. */
+export const REPORTED = new Date(0);
 /** The most one night takes off; what is over is asked again. */
 export const BANK_OFF_PER_NIGHT = 20;
 const GIVE_UP_HOURS = 6;
@@ -90,9 +92,9 @@ export function nightsOf(rounds: readonly Told[]): Night[] {
 }
 
 /**
- * The next questions: those one checker objected to, then those never asked (the newest first), then those edited since
- * they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single right option), or that
- * was edited without changing anything a player reads, is noted as having had its turn and takes no place.
+ * The next questions: those players reported, those one checker objected to, then those never asked (the newest first),
+ * then those edited since they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single
+ * right option), or that was edited without changing anything a player reads, is noted as having had its turn and takes no place.
  */
 async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   const out: Row[] = [];
@@ -134,12 +136,12 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
        WHERE game = ${GAME} AND status IN ('failed', 'held') AND created_at > now() - make_interval(days => ${TRIED_DAYS}) AND NOT a ? 'test' AND NOT a ? 'repair'
     ), pick AS (
       SELECT q.id, w.doubts, w.asked_at, ${changed} AS updated_at, q.created_at, t.id IS NOT NULL AS tried,
-             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN 0 WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
+             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN CASE WHEN w.asked_at = ${REPORTED} AND t.id IS NULL THEN -1 ELSE 0 END WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id LEFT JOIN tried t ON t.id = q.id::text
        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
-    ), chosen AS (SELECT * FROM ranked WHERE turn > 0 OR place <= ${DOUBTED_PER_ROUND} ORDER BY turn, place LIMIT ${limit})
+    ), chosen AS (SELECT * FROM ranked WHERE turn <> 0 OR place <= ${DOUBTED_PER_ROUND} ORDER BY turn, place LIMIT ${limit})
     SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, q.id = ANY(${again}::uuid[]) AS again
       FROM chosen p JOIN questions q ON q.id = p.id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY p.turn, p.place`;

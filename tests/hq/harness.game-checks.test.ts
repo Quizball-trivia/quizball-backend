@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { GAME_CHECKS, gameNeeds, gamesWithoutChecks } = await import('../../src/modules/harness/harness.game-checks.js');
+const { REPORT_GAMES } = await import('../../src/modules/game-reports/game-reports.schemas.js');
+const { GAME_SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { GAMES } = await import('../../src/modules/harness/harness.games.js');
 const { ROUTES } = await import('../../src/modules/harness/harness.flow.js');
 const { madeAlone } = await import('../../src/modules/harness/harness.game-lines.js');
@@ -31,6 +33,20 @@ describe('what every game must have', () => {
     expect(needs('daily-challenges', refused({ 'who-am-i': [10, 10, 0] })).answers!.state).toBe('missing');
     expect(needs('tenable').answers).toMatchObject({ state: 'missing', says: 'The daily check has said nothing for days' });
     expect(needs('zone-match').answers!.state).toBe('none');
+  });
+
+  it('says who reads what players report, for every game with the flag', () => {
+    const off = (id: string) => id !== 'report-reader';
+    for (const key of [...REPORT_GAMES.filter((g) => GAME_CHECKS[g]), 'duels']) {
+      const person = needs(key).reports!.says.includes('A person reads');
+      expect(needs(key).reports!.state, key).toBe('ok');
+      expect(needs(key, refused({}), off).reports, key).toMatchObject({ state: 'missing', says: expect.stringContaining('nobody reads') });
+      // The checkers can read only what HQ keeps on a shelf they are given.
+      expect(person || (GAME_SHELVES[key] ?? []).some((s) => !['boards', 'packs', 'refused', 'stopped'].includes(s)), key).toBe(true);
+    }
+    expect(needs('auction').reports!.says).toContain('A person reads');
+    expect(needs('zone-match').reports!.says).toContain('Two AIs');
+    expect(needs('ranked').reports).toMatchObject({ state: 'missing', says: 'No button in the game' });
   });
 
   it('knows who makes a game without a person', () => {

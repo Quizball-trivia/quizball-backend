@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { REPORT_GAMES } from '../game-reports/game-reports.schemas.js';
 import { GAMES, type GameState } from './harness.games.js';
 
 // What every game must have before it can run without a person: something that makes its content, somebody who checks it
@@ -17,7 +18,7 @@ interface GameChecks {
   typed: readonly string[] | null;
   /** A loop of its own reads the typed answers again: its id in harness.makers.list.ts, and what it does. */
   readBy?: { maker: string; says: string };
-  /** How a player reports a mistake from inside the game. Null: only by writing to us. */
+  /** Another way to report a mistake than the flag, which the games of REPORT_GAMES have. */
   reports: string | null;
 }
 
@@ -61,6 +62,21 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   'partner-games': { checkedBy: 'Checked in our own games first', typed: [], reports: null },
 };
 
+/**
+ * The games with the flag whose reports only a person can read: the checkers get no text to look up (a name on a card, a
+ * day drawn from records). For "I was right" there is the daily check of refused answers.
+ */
+const PERSON_READS: ReadonlySet<string> = new Set(['auction', 'football-grid', 'draft', 'football-race', 'name-chain', 'grid-daily', 'football-treble']);
+/** Duels are played with the flag of the game they are made of. */
+const flagged = (key: string) => key === 'duels' || (REPORT_GAMES as readonly string[]).includes(key);
+
+/** Pure: how players say that something is wrong, and who reads it. `reads`: the Report Reader is switched on. */
+function reportsOf(key: string, extra: string | null, reads: boolean): Need {
+  if (!flagged(key)) return extra ? { key: 'reports', state: 'ok', says: extra } : { key: 'reports', state: 'missing', says: 'No button in the game' };
+  if (!reads) return { key: 'reports', state: 'missing', says: 'A flag in the game on the website, but nobody reads the reports: the Report Reader is switched off' };
+  return { key: 'reports', state: 'ok', says: `A flag in the game on the website. ${PERSON_READS.has(key) ? 'A person reads the reports: HQ, Content, Refused answers' : 'Two AIs of different makers check what is reported, every night'}` };
+}
+
 /** What the last days of the refused-answer check say of one game. */
 export interface RefusedLately { day: string; refused: number; judged: number; right: number }
 
@@ -87,7 +103,7 @@ export function gameNeeds(key: string, { alone, makes, refused, runs = () => tru
     { key: 'made', state: alone ? 'ok' : 'missing', says: makes },
     c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
     answers,
-    c.reports ? { key: 'reports', state: 'ok', says: c.reports } : { key: 'reports', state: 'missing', says: 'No button in the game' },
+    reportsOf(key, c.reports, runs('report-reader')),
   ];
 }
 

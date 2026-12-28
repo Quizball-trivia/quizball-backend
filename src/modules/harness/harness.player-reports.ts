@@ -13,7 +13,7 @@ import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { asOne } from './harness.quality.js';
-import { changedAt, nightOf, twoWay } from './harness.question-checker.js';
+import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 
 // The Report Reader: what players say is wrong (public.game_reports, the flag in every game) is read every night.
 // "My answer was right" waits for the refused-answer check, which fetches it. The rest is put together per item:
@@ -34,8 +34,8 @@ const LETTERS = 'ABCD';
 export const OLD_PER_NIGHT = 400;
 /** What players' answers say without a word: nearly nobody is right, or over half pick the same wrong option. */
 const STRANGE = { answers: 30, right: 0.1, wrong: 0.5, perNight: 10 };
-/** Bank questions put first in the Question Checker's rounds a night; it asks about four doubted ones a round. */
-const TO_CHECKER_PER_NIGHT = 20;
+/** Bank questions put first in the Question Checker's rounds a night, of the 360 it asks about. */
+const TO_CHECKER_PER_NIGHT = 60;
 const PER_ROUND = 8;
 const ASKED_PER_NIGHT = 40;
 /** What the reader's own rounds may cost in a Georgian day (owner: $5). */
@@ -55,7 +55,8 @@ const NAMED_AT_ONCE = 40;
 const GIVE_UP_HOURS = 6;
 /** Rounds that came to nothing before an item waits for a person; days the Question Checker has for one. */
 const TRIES = 3;
-const CHECKER_DAYS = 14;
+const CHECKER_DAYS = 2;
+const TOO_LATE = `The Question Checker did not get to it in ${CHECKER_DAYS} days`;
 /** New reports taken in at once, and answers handed out at once; the rest a minute later. */
 export const BATCH = 500;
 /** How long a report keeps who wrote it and their words, whoever has read it. */
@@ -234,17 +235,28 @@ export async function handToChecker(tx: Db, rows: readonly ItemRow[], banks: Rea
   let handed = 0;
   for (const r of rows.slice(0, Math.max(0, TO_CHECKER_PER_NIGHT - state!.tonight))) {
     const id = banks.get(keyOf(r))!;
-    const [now] = await tx<Array<{ status: string; doubts: number; title: string }>>`
+    const [now] = await tx<Array<{ status: string; doubts: number; title: string; picture: boolean }>>`
       INSERT INTO harness.question_watch AS w (question_id, asked_at, seen_at, doubts)
-      SELECT q.id, 'epoch', ${changedAt()}, 1 FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid AND q.status = 'published' AND q.visibility = 'public'
-      ON CONFLICT (question_id) DO UPDATE SET asked_at = 'epoch', doubts = greatest(w.doubts, 1)
-      RETURNING w.doubts, (SELECT status FROM questions WHERE id = w.question_id) AS status, (SELECT left(coalesce(prompt->>'en', ''), 600) FROM questions WHERE id = w.question_id) AS title`;
+      SELECT q.id, ${REPORTED}, ${changedAt()}, 1 FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid AND q.status = 'published' AND q.visibility = 'public'
+      ON CONFLICT (question_id) DO UPDATE SET asked_at = excluded.asked_at, doubts = greatest(w.doubts, 1)
+      RETURNING w.doubts, (SELECT status FROM questions WHERE id = w.question_id) AS status, (SELECT left(coalesce(prompt->>'en', ''), 600) FROM questions WHERE id = w.question_id) AS title,
+        (SELECT payload ? 'image' FROM question_payloads WHERE question_id = w.question_id) AS picture`;
     if (!now) { await settleItem(tx, r, 'gone', 'It is no longer in the game'); continue; }
+    if (now.picture) { await settleItem(tx, r, 'person', 'It has a picture, and the checkers see only text', now.title); continue; }
     if (now.doubts >= 3) { await settleItem(tx, r, 'person', 'The Question Checker could not agree about it before', now.title); continue; }
     await tx`UPDATE harness.report_items SET state = 'asked', asked_at = now(), decided_at = NULL, round_id = NULL, title = ${now.title} WHERE ${asRead(r)}`;
     handed += 1;
   }
   return handed;
+}
+
+/** Hands to a person what was reported days ago and could not even be handed on: the checker is off, or too much was reported. */
+export async function handLateToPerson(tx: Db, rows: readonly ItemRow[]): Promise<void> {
+  // (One opened again was asked about before, so its first report says nothing about how long it waits now.)
+  const late = rows.length ? await tx<ItemRow[]>`
+    SELECT i.game, i.shelf, i.item_id, i.state, i.kinds, i.players, i.tries, i.asked_at FROM harness.report_items i JOIN jsonb_to_recordset(${tx.json(rows.map(({ game, shelf, item_id }) => ({ game, shelf, item_id })) as never)}) AS k(game text, shelf text, item_id text) USING (game, shelf, item_id)
+     WHERE i.state = 'waiting' AND i.decided_at IS NULL AND CASE WHEN i.asked_at IS NULL THEN i.first_at ELSE i.last_at END < now() - make_interval(days => ${CHECKER_DAYS})` : [];
+  for (const r of late) await settleItem(tx, r, 'person', TOO_LATE, (await readItem(r.game, r.shelf, r.item_id).catch(() => null))?.title);
 }
 
 /** What the Question Checker has said since of the questions handed to it. */
@@ -262,7 +274,7 @@ async function settleHanded(tx: Db): Promise<void> {
     else if (q.status !== 'published') await settleItem(tx, r, 'gone', 'It is no longer in the game');
     else if (q.asked && q.doubts === 0) { const left = leftOver(r.kinds, true); await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right'); }
     else if (q.asked && q.doubts >= 3) await settleItem(tx, r, 'person', q.notes ?? 'The checkers do not agree about it');
-    else if (Date.now() - r.asked_at!.getTime() > CHECKER_DAYS * 86_400_000) await settleItem(tx, r, 'person', q.notes ?? `The Question Checker did not get to it in ${CHECKER_DAYS} days`);
+    else if (Date.now() - r.asked_at!.getTime() > CHECKER_DAYS * 86_400_000) await settleItem(tx, r, 'person', q.notes ?? TOO_LATE);
   }
 }
 
@@ -550,6 +562,7 @@ export const playerReports = {
           else (isBank ? bank : ask).push(r);
         }
         const handed = await handToChecker(tx, bank, banks, since);
+        await handLateToPerson(tx, bank);
         const asked = await startRound(tx, ask, now, since);
         await nameItems(tx);
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;

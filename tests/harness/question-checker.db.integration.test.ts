@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { REPORTED, questionChecker, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { gptGap, gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
@@ -278,6 +278,27 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await questionChecker.status()).doubts).toEqual([]);
     expect(await db.sql`SELECT verdict FROM content_checks WHERE game = 'bank' AND checker = 'person' AND item_id = ${ids[5]!}`).toHaveLength(1);
     expect(await statusOf(ids[5]!)).toBe('published');
+  });
+
+  it('asks what players reported before everything else, however much is doubted, and a round that fails with it holds nothing up', async () => {
+    await db.sql`UPDATE harness.policies SET value = '6'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    try {
+      const watch = (id: string, at: Date) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+      for (const id of ids.slice(0, 5)) await watch(id, new Date('2026-12-01T00:00:00Z'));
+      const reported = ids.slice(6, 11);
+      for (const id of reported) await watch(id, REPORTED);
+      const asked = async () => (await round())!.asked.filter((a) => !a.test).map((a) => a.id);
+      await questionChecker.runDue(MIDNIGHT);
+      const first = await asked();
+      expect(first).toHaveLength(6);
+      expect(first).toEqual(expect.arrayContaining(reported));
+      await db.sql`UPDATE harness.content_rounds SET status = 'failed', created_at = created_at - interval '1 day' WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
+      await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));
+      const next = await asked();
+      expect(next.filter((id) => ids.slice(0, 5).includes(id))).toHaveLength(4);
+      expect(next.filter((id) => reported.includes(id))).toEqual([]);
+    } finally { await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`; }
   });
 
   it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {

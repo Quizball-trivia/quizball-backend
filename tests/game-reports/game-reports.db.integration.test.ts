@@ -421,6 +421,11 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await db.sql`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}`)[0].doubts).toBe(1);
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('asked');
+    // Two days without a turn, and a person looks.
+    await db.sql`UPDATE harness.report_items SET asked_at = now() - interval '49 hours'`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: 'The Question Checker did not get to it in 2 days' });
+    await db.sql`UPDATE harness.report_items SET state = 'asked', decided_at = NULL, asked_at = now() - interval '1 hour'`;
     await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}`;
     await db.sql`UPDATE harness.question_watch SET asked_at = now(), doubts = 2, off_at = now(), off_reason = 'Codex: wrong' WHERE question_id = ${id}`;
     await playerReports.runDue(NIGHT);
@@ -490,6 +495,15 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     }
   });
 
+  it('gives a reported question with a picture to a person: the checkers see only text', async () => {
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "https://pictures.example/a.png"}' WHERE question_id = ${id}`;
+    await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+    await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: 'It has a picture, and the checkers see only text' });
+  });
+
   it('leaves a bank question waiting while the Question Checker is off', async () => {
     const [id, me, attempt] = [await question(), await user(), randomUUID()];
     await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;
@@ -498,6 +512,17 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('waiting');
     expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
+    // Nobody got to it in two days: a person looks.
+    await db.sql`UPDATE harness.report_items SET first_at = now() - interval '47 hours', last_at = now()`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0].state).toBe('waiting');
+    await db.sql`UPDATE harness.report_items SET first_at = now() - interval '49 hours'`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: 'The Question Checker did not get to it in 2 days' });
+    // Reported again after it was asked about once: its first report is long ago, its waiting begins now.
+    await db.sql`UPDATE harness.report_items SET state = 'waiting', decided_at = NULL, asked_at = now() - interval '20 days', first_at = now() - interval '30 days', last_at = now()`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0].state).toBe('waiting');
   });
 
   const reportCards = async () => {

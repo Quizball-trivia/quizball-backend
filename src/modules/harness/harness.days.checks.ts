@@ -66,14 +66,15 @@ const KNOWN_SEASONS = 3;
 /** The footballers of a pack fans know: its legends, and those with several strong seasons. */
 export function knownPeople(pack: DraftPack): Set<string> {
   const teams = new Map(pack.leagues.map((l) => [l.id, l.teams]));
-  const strong = new Map<string, number>();
+  const strong = new Map<string, Set<number>>();
   const known = new Set<string>();
   for (const c of pack.clubs) for (const [, pos, , apps, goals, assists, cleanSheets, minutesShare, person, legend] of c.players) {
     if (legend) known.add(person);
     const { total } = rateSeason({ pos, minutesShare, apps, goals, assists, cleanSheets, finish: c.finish, teams: teams.get(c.league) ?? 20, legend: !!legend });
-    if (total >= KNOWN_RATING) strong.set(person, (strong.get(person) ?? 0) + 1);
+    // A season spent at two clubs is one season.
+    if (total >= KNOWN_RATING) strong.set(person, (strong.get(person) ?? new Set()).add(c.year));
   }
-  for (const [person, n] of strong) if (n >= KNOWN_SEASONS) known.add(person);
+  for (const [person, years] of strong) if (years.size >= KNOWN_SEASONS) known.add(person);
   return known;
 }
 

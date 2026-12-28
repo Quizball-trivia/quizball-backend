@@ -78,6 +78,13 @@ describe('What code says of a Football Draft day', () => {
     }, 30_000);
   });
   it('knows legends', () => expect(knownPeople(pack).has('person-0-11')).toBe(true));
+  it('knows a footballer of three strong seasons, where two clubs in one season are one', () => {
+    const club = pack.clubs[0]!;
+    const row = (clubId: string, year: number) => ({ ...club, clubId, year, finish: 1, players: [['Invented Star', 'FWD', null, 14, 30, 15, 0, 1, 'star', 0, 'CF', 0]] }) as never;
+    const known = (...clubs: never[]) => knownPeople({ ...pack, clubs }).has('star');
+    expect(known(row('sol-0', 2001), row('sol-1', 2001), row('sol-0', 2002))).toBe(false);
+    expect(known(row('sol-0', 2001), row('sol-1', 2002), row('sol-0', 2003))).toBe(true);
+  });
 });
 
 const deckOf = (lang: string, word = (i: number) => `Zor${i}x`) => Array.from({ length: 160 }, (_, i) => ({ id: `${lang}-${i}`, lang, word: word(i), football: `pitch ${i}`, other: `home ${i}`, clues: [`Quib${Math.floor(i / 4)}k`, `Vlem${i % 40}k`] })) as never;

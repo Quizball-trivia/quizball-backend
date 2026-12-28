@@ -30,7 +30,7 @@ const need = (name: string): string => { const v = arg(name); if (!v || v.starts
 const wanted = need('target') as PistasSeedTarget;
 if (!SEED_TARGETS.includes(wanted)) throw new Error('--target must be local, staging or production');
 const target = resolvePistasSeedTarget(process.env.DATABASE_URL, wanted);
-const planId = process.argv[2] === 'undo' ? arg('plan-id') : undefined;
+const planId = process.argv[2] === 'undo' && process.argv.includes('--plan-id') ? need('plan-id') : undefined;
 const file = planId ? '' : resolve(need('plan'));
 if (file.startsWith(resolve(dirname(fileURLToPath(import.meta.url)), '..') + sep)) throw new Error('the plan holds answers: --plan has to lie outside this repository');
 const what = process.argv[2];

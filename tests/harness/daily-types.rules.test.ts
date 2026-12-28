@@ -414,6 +414,17 @@ describe('from one step to the next', () => {
     // Through all of them: live, taken out later, or changed by somebody before it went live.
     for (const r of [{ state: 'published', said: {} }, { state: 'undone', said: {} }, { state: 'dropped', said: { ended: 'ready' } }]) expect([R.placeOf(r), words(r)]).toEqual([5, 'passed passed passed passed passed']);
   });
+  it('a name the translator had to write again is no answer any more', () => {
+    const asked = R.toWrite(career())!;
+    const texts = Object.fromEntries(Object.entries(asked.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) as Record<string, J>;
+    const first = R.written(career(), asked, { ...texts, name: { ...texts.name, ka: 'Zed Sun' } });
+    expect((first.payload as J).accepted_answers).toContain('Zed Sun');
+    const again = R.written(first, R.toWrite(first)!, { name: { ka: texts.name!.ka } });
+    expect(R.languageFaults(again)).toEqual([]);
+    expect((again.payload as J).accepted_answers).toContain(texts.name!.ka);
+    expect((again.payload as J).accepted_answers).not.toContain('Zed Sun');
+    expect((again.payload as J).accepted_answers).toContain('Vexo Lunardi');
+  });
   it('has a weak translation written again instead of dropping the question', () => {
     const d = statement();
     const texts = { q: { ...inAll('Dust United won the 2041 Moon Cup final.'), ka: 'left out the year მთვარე' } };
@@ -512,37 +523,52 @@ describe('a line-up of Missing XI', () => {
     expect(says({})).toBe('');
     expect(says({ score_checked: undefined })).toMatch(/score was not checked/);
     expect(says({ date: null })).toMatch(/on which day/);
-    expect(says({ verified: { source: 'wikipedia' } })).toMatch(/Only one source/);
+    expect(says({ verified: { source: 'wikipedia', checkedAt: '2041-07-02' } })).toMatch(/Only one source/);
+    expect(says({ formation: '4-3-3' })).toMatch(/formation is not the one/);
     expect(says({ formation: '4-3-2' })).toMatch(/formation is not the one/);
     expect(says({ formation: '3-5-2' })).toMatch(/formation is not the one/);
     expect(says(slots(3, { x: 38 }))).toMatch(/stand in one place/);
     expect(says(slots(3, { number: 1 }))).toMatch(/wear one number/);
     expect(says(slots(3, { position: 'GK' }))).toMatch(/one goalkeeper/);
     expect(says(slots(3, { accepted_answers: ['Somebody Else'] }))).toMatch(/not an answer it takes: Nico Comet/);
-    expect(R.shapeFaults(lineUp(men().slice(0, 10))).join(' ')).toMatch(/10 men/);
+    // The game finds a man by his place's id, and takes at most 100 letters of it.
+    expect(says(slots(3, { id: 's0' }))).toMatch(/have one id/);
+    expect(says(slots(3, { id: 's'.repeat(101) }))).toMatch(/none a player can send/);
+    expect(R.shapeFaults(lineUp(men().slice(0, 10))).join(' ')).toMatch(/not stored the way/);
   });
   it('is the same as another only for the same team on the same day', () => {
     const live = before(lineUp());
     expect(R.sameQuestion(live, before(lineUp()))).toBe(true);
     expect(R.sameQuestion(live, before(lineUp(undefined, { date: '2041-06-20' })))).toBe(false);
     expect(R.sameQuestion(live, before(lineUp(undefined, { team: { en: 'Dust United' }, opponent: { en: 'Orbit Town' } })))).toBe(false);
+    // The same match under another name, or by the clock of another part of the world.
+    expect(R.sameQuestion(live, before(lineUp(undefined, { match_label: { en: 'Moon Cup 2041, the last match' }, date: '2041-07-01' })))).toBe(true);
     // An old one that does not say its day: its match and its men do.
     expect(R.sameQuestion(before(lineUp(undefined, { date: undefined })), live)).toBe(true);
   });
   it('is asked blind by the match alone, and stops when the checker has another eleven', () => {
     const asked = JSON.stringify(R.blindAsk(lineUp(), 's'));
-    for (const m of men()) expect(asked).not.toContain(m.split(' ')[1]);
+    for (const m of men()) expect(asked).not.toContain(m);
     const read = (answer: string[]) => R.readBlind(lineUp(), 's', { verdict: 'ok', how: 'known', answer, also: [], url: '', note: '' });
     expect(read(men())).toMatchObject({ say: 'go', with: { more: [], less: [] } });
-    expect(read([...men().slice(0, 10), 'Zed Sun'])).toMatchObject({ say: 'go', with: { more: ['Zed Sun'], less: ['Vexo Lunardi'] } });
+    // One other man is asked about once more, and never goes on; the same surname with another first name is another man.
+    expect(read([...men().slice(0, 10), 'Zed Sun'])).toMatchObject({ say: 'again', why: expect.stringContaining('without Vexo Lunardi; with Zed Sun') });
+    expect(read([...men().slice(0, 10), 'Zed Lunardi']).say).toBe('again');
+    // As fans write them: a surname, a first letter.
+    expect(read([...men().slice(0, 9).map((m) => m.split(' ')[1]!), 'U. Ray', 'Lunardi']).say).toBe('go');
+    // One name of the checker's stands for one man only.
+    const two = lineUp([...men().slice(0, 9), 'Ivo Ray', 'Ugo Ray']);
+    const both = (answer: string[]) => R.readBlind(two, 's', { verdict: 'ok', how: 'known', answer, also: [], url: '', note: '' }).say;
+    expect(both([...men().slice(0, 9), 'Ray', 'Ivo Ray'])).toBe('go');
+    expect(both([...men().slice(0, 9), 'Ray', 'Zed Sun'])).toBe('again');
     expect(read([...men().slice(0, 8), 'Zed Sun', 'Yan Sky', 'Xan Sea']).say).toBe('no');
     expect(read(men().slice(0, 9)).say).toBe('again');
   });
-  it('asks the fact checker for the match, the eleven, the shirts and the places, and about the man in doubt', () => {
-    const { claims } = R.claimsOf(lineUp(), { ...nothing, more: ['Zed Sun'], less: ['Vexo Lunardi'] });
+  it('asks the fact checker for the match, the eleven, the shirts and the places, each on a page', () => {
+    const { claims } = R.claimsOf(lineUp());
     expect(claims.map((c) => c.about)).toEqual(['match', 'eleven', 'shirts', 'places']);
     expect(claims[0]).toMatchObject({ need: 2, text: expect.stringContaining('1-1 (4-2)') });
-    expect(claims[1]).toMatchObject({ need: 10, text: expect.stringContaining('another checker has Zed Sun') });
+    expect(claims[1]!.need).toBe(10);
     expect(claims[1]!.must).toHaveLength(11);
   });
   it('stops on a wrong shirt or man, and only loses a name that is another person\'s', () => {
@@ -563,6 +589,14 @@ describe('a line-up of Missing XI', () => {
     expect(R.languageFaults(d)).toEqual([]);
     p.match_label.ka = p.match_label.ka.replace('2041', '');
     expect(JSON.stringify(R.languageFaults(d))).toMatch(/2041 is missing/);
+  });
+  it('has its match written in every language, never left in English', () => {
+    const asked = R.toWrite(lineUp())!;
+    expect(asked.names).not.toContain('match');
+    const texts = Object.fromEntries(Object.entries(asked.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) as Record<string, J>;
+    const { es: _, ...less } = texts.match!;
+    expect(R.languageFaults(R.written(lineUp(), asked, { ...texts, match: less }))).toEqual([{ key: 'match', lang: 'es', why: 'missing' }]);
+    expect(R.languageFaults(R.written(lineUp(), asked, { ...texts, match: { ...less, es: 'Moon Cup 2041 Final' } }))).toEqual([{ key: 'match', lang: 'es', why: 'left in English' }]);
   });
   it('is taken only once its own switch is on', () => { expect(R.OWN_SWITCH.missing_xi).toBe('types.missing_xi'); });
 });

@@ -241,10 +241,14 @@ function lineUpFaults(p: J): string[] {
   if (!/^\d{1,2}-\d{1,2}( \(\d{1,2}-\d{1,2}\))?$/.test(String(p.score ?? '')) || typeof p.score_checked !== 'string') faults.push('Its score was not checked');
   if (!seen.source || list(seen.also).length === 0) faults.push('Only one source has this eleven');
   if (men.filter((m) => m.position === 'GK').length !== 1) faults.push('It does not have one goalkeeper');
-  if (lines.some((x) => !(x >= 1)) || lines.reduce((sum, x) => sum + x, 0) !== 10 || lines[0] !== men.filter((m) => m.position !== 'GK' && m.y === Math.max(...men.filter((x) => x.position !== 'GK').map((x) => Number(x.y)))).length) faults.push('Its formation is not the one on the picture');
+  const field = men.filter((m) => m.position !== 'GK').map((m) => Number(m.y));
+  const rows = [...new Set(field)].sort((x, y) => y - x).map((y) => field.filter((v) => v === y).length);
+  if (rows.join() !== lines.join()) faults.push('Its formation is not the one on the picture');
   if (new Set(men.map((m) => `${m.x}:${m.y}`)).size < men.length || men.some((m) => [m.x, m.y].some((v) => !(Number(v) >= 0 && Number(v) <= 100)))) faults.push('Two men stand in one place, or one outside the pitch');
   const shirts = men.map((m) => m.number).filter((x) => x !== null);
   if (new Set(shirts).size < shirts.length) faults.push('Two men wear one number');
+  const ids = men.map((m) => String(m.id ?? ''));
+  if (new Set(ids).size < ids.length || ids.some((x) => !x || x.length > 100)) faults.push('Two places have one id, or one has none a player can send');
   const unnamed = men.find((m) => !fuzzyMatchesAnswerV2(en(m.name), list(m.accepted_answers)));
   if (unnamed) faults.push(`The name it shows is not an answer it takes: ${en(unnamed.name)}`);
   return faults;
@@ -252,7 +256,7 @@ function lineUpFaults(p: J): string[] {
 
 // ── repeats ────────────────────────────────────────────────────────────────
 
-export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** The day of its match, where it has one. */ day?: string }
+export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Whose line-up it is, and the day of its match where it has one. */ side?: string; day?: string }
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa these those order by from first last most team teams club clubs player players name'.split(' '));
 const wordSet = (s: string) => new Set(normalizeAnswer(s).split(' ').filter((w) => w && !STOP.has(w)));
 const YEARS = /\b(1[89]|20)\d\d\b/g;
@@ -271,7 +275,7 @@ const properOf = (s: string) => new Set((s.replace(/^\P{L}*\p{L}+/u, '').match(/
 export function asBefore(id: string, d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): Before {
   const texts = slotsOf(d);
   const p = obj(d.payload);
-  if (d.kind === 'missing_xi') return { id, kind: d.kind, title: `${en(p.team)} v ${en(p.opponent)}, ${en(p.match_label)}`, names: texts.slice(3).map((s) => s.text.en ?? '').filter(Boolean), accepted: [], ...(typeof p.date === 'string' ? { day: p.date } : {}) };
+  if (d.kind === 'missing_xi') return { id, kind: d.kind, title: `${en(p.team)} v ${en(p.opponent)}, ${en(p.match_label)}`, names: texts.slice(3).map((s) => s.text.en ?? '').filter(Boolean), accepted: [], side: normalizeAnswer(en(p.team)), ...(typeof p.date === 'string' ? { day: p.date } : {}) };
   return {
     id, kind: d.kind, title: d.kind === 'career_path' || d.kind === 'clue_chain' ? en(p.display_answer) : texts[0]?.text.en ?? '', accepted: list(p.accepted_answers),
     names: (d.kind === 'imposter_multi_select' ? rightOptions(p).map((i) => texts[i + 1]?.text.en ?? '') : d.kind === 'career_path' ? [] : texts.slice(1).map((s) => s.text.en ?? '')).filter(Boolean),
@@ -300,14 +304,15 @@ export async function ready(all: readonly Before[]): Promise<readonly Before[]> 
   }
   return all;
 }
+const DAY = 86_400_000;
 /** Pure: whether two questions of a kind ask the same thing, the second one perhaps in other words. */
 export function sameQuestion(a: Before, b: Before): boolean {
   if (a.kind !== b.kind) return false;
   const [x, y] = [keys(a), keys(b)];
   // One question per footballer: with his name found, the clues hardly matter. As samePlayer: the shown name of one is a name of the other.
   if (a.kind === 'career_path' || a.kind === 'clue_chain') return y.called.has(x.who) || x.called.has(y.who);
-  // The same team on the same day. The oldest line-ups do not say the day: there the match and its men do.
-  if (a.kind === 'missing_xi') return x.who === y.who && (a.day && b.day ? a.day === b.day : [...x.names].filter((v) => y.names.has(v)).length >= 9);
+  // A team plays once a day, and its evening is the next day elsewhere. The oldest line-ups do not say the day: there the match and its men do.
+  if (a.kind === 'missing_xi') return a.side === b.side && (a.day && b.day ? Math.abs(Date.parse(a.day) - Date.parse(b.day)) <= DAY : x.who === y.who && [...x.names].filter((v) => y.names.has(v)).length >= 9);
   if (x.years.length > 0 && y.years.length > 0 && !x.years.some((v) => y.years.includes(v))) return false;
   if (x.proper.size > 0 && y.proper.size > 0 && ![...x.proper].some((v) => y.proper.has(v))) return false;
   const shared = [...x.names].filter((v) => y.names.has(v)).length;
@@ -393,6 +398,28 @@ export function sameName(theirs: string, accepted: readonly string[], display: s
   // One word alone may be somebody else's first name or surname.
   return short.length >= 2 && short.every((w) => long.includes(w));
 }
+/** Pure: whether a name the checker gave is this man of a line-up. A surname alone is enough, one with another first name before it is not. */
+function thisMan(m: J, theirs: string): boolean {
+  const shown = en(m.name);
+  const words = (s: string) => normalizeAnswer(s).split(' ').filter(Boolean);
+  const [x, y] = [words(theirs), words(shown)];
+  const names = list(m.accepted_answers);
+  if (x.length < 2 || y.length < 2) return sameName(theirs, names, shown) || x.at(-1) === y.at(-1) || (y.length === 1 && x.includes(y[0]!));
+  return sameName(theirs, names.filter((n) => words(n).length > 1), shown) || (x.at(-1) === y.at(-1) && x[0]![0] === y[0]![0]);
+}
+/** Pure: every man with a name of the checker's that is his alone, and who is left over on both sides. */
+function eachHisOwn(men: readonly J[], theirs: readonly string[]): { less: string[]; more: string[] } {
+  const of = new Map<number, number>();
+  const place = (i: number, tried: Set<number>): boolean => theirs.some((x, j) => {
+    if (tried.has(j) || !thisMan(men[i]!, x)) return false;
+    tried.add(j);
+    if (of.has(j) && !place(of.get(j)!, tried)) return false;
+    of.set(j, i);
+    return true;
+  });
+  const less = men.filter((_, i) => !place(i, new Set())).map((m) => en(m.name));
+  return { less, more: theirs.filter((_, j) => !of.has(j)) };
+}
 const lettersOf = (v: unknown) => (typeof v === 'string' ? v : list(v).join('')).toUpperCase().replace(/[^A-L]/g, '');
 const say = (note: unknown, or: string) => (typeof note === 'string' && note.trim() ? note.trim().slice(0, 300) : or);
 
@@ -454,12 +481,10 @@ export function readBlind(d: TypeDraft, salt: string, a: BlindAnswer | null | un
       const men = arr(p.slots).map(obj);
       const theirs = [...new Set(list(a.answer))];
       if (theirs.length !== 11) return { say: 'again', why: `The checker named ${theirs.length} men, not eleven` };
-      // A surname alone is enough here: it is one of eleven men who are known.
-      const mine = (m: J, x: string) => sameName(x, list(m.accepted_answers), en(m.name)) || normalizeAnswer(lastWord(x)) === normalizeAnswer(lastWord(en(m.name)));
-      const less = men.filter((m) => !theirs.some((x) => mine(m, x))).map((m) => en(m.name));
-      const more = theirs.filter((x) => !men.some((m) => mine(m, x)));
-      if (less.length > 2) return no(`The checker's eleven is another one: without ${less.slice(0, 5).join(', ')}; with ${more.slice(0, 5).join(', ')}`);
-      return { say: 'go', with: { ...NOTHING, more, less } };
+      const { less, more } = eachHisOwn(men, theirs);
+      const why = `The checker's eleven is another one: without ${less.slice(0, 5).join(', ')}; with ${more.slice(0, 5).join(', ')}`;
+      // One man may be a slip of the checker, so somebody is asked once more; two different elevens never go on.
+      return less.length === 0 ? { say: 'go', with: NOTHING } : less.length > 2 ? no(why) : { say: 'again', why };
     }
   }
 }
@@ -566,29 +591,28 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: 
         { about: 'whole', must: [], follows: true, text: `Nobody and nothing else belongs to the list than: ${[...ours, ...differs.more].join(', ')}. ("is": who or what is missing there, and nothing else.)` },
       ] };
     }
-    case 'missing_xi': return { question: `Name the eleven: ${asShown(d).title}, ${String(p.date)}`, claims: lineUpClaims(p, differs) };
+    case 'missing_xi': return { question: `Name the eleven: ${asShown(d).title}, ${String(p.date)}`, claims: lineUpClaims(p) };
   }
 }
 
 /** The page has to name this many of the eleven: one man may be written another way there. */
 const MEN_ON_THE_PAGE = 10;
 /** Pure: what has to be true of a line-up. */
-function lineUpClaims(p: J, differs: Differs): Claim[] {
+function lineUpClaims(p: J): Claim[] {
   const men = arr(p.slots).map(obj);
   const [team, against] = [en(p.team), en(p.opponent)];
   const latin = (m: J) => list(m.accepted_answers).filter((x) => /\p{Script=Latin}/u.test(x));
   const all = { must: men.map((m) => spelled(en(m.name), ...latin(m))), need: MEN_ON_THE_PAGE };
   const line = (y: unknown) => men.filter((m) => m.y === y).sort((a, b) => Number(a.x) - Number(b.x)).map((m) => `${en(m.name)} (${String(m.position)})`).join(', ');
   const heights = [...new Set(men.filter((m) => m.position !== 'GK').map((m) => Number(m.y)))].sort((a, b) => b - a);
-  const asked = differs.less.length ? ` (Look closely at ${differs.less.join(', ')}${differs.more.length ? `: another checker has ${differs.more.join(', ')} there` : ''}.)` : '';
   // A nickname or another man's name is worth a look; a part of his own name is not.
   const words = (s: string) => normalizeAnswer(s).split(' ');
   const strange = men.map((m) => ({ who: en(m.name), names: latin(m).filter((x) => !words(x).every((w) => words(en(m.name)).includes(w))) })).filter((x) => x.names.length > 0);
   return [
     { about: 'match', must: [...namesOn(team), ...namesOn(against)], need: 2, text: `${team} played ${against} on ${String(p.date)} (${en(p.match_label)}; a day earlier or later is fine where the clock differs). The result, ${team} first, was ${String(p.score)}${String(p.score).includes('(') ? ', the penalty shoot-out in brackets' : ''}.` },
-    { about: 'eleven', ...all, text: `These eleven started for ${team}, and nobody else: ${men.map((m) => en(m.name)).join(', ')}.${asked} ("is": who did not start, and who did.)` },
+    { about: 'eleven', ...all, text: `These eleven started for ${team}, and nobody else: ${men.map((m) => en(m.name)).join(', ')}. ("is": who did not start, and who did.)` },
     { about: 'shirts', ...all, text: `They wore these numbers: ${men.map((m) => `${en(m.name)} ${m.number === null ? '(we do not say)' : String(m.number)}`).join(', ')}. ("is": the right ones.)` },
-    { about: 'places', ...all, loose: true, text: `They stood like this, each line from the team's left to its right. Goalkeeper: ${en(men.find((m) => m.position === 'GK')?.name)}. From the back: ${heights.map(line).join('; ')}. ("false" only when somebody stands in quite another part of the pitch, such as a defender among the forwards or a man on the wrong side; pages draw the same team a little differently.)` },
+    { about: 'places', ...all, text: `They stood like this, each line from the team's left to its right. Goalkeeper: ${en(men.find((m) => m.position === 'GK')?.name)}. From the back: ${heights.map(line).join('; ')}. ("false" only when somebody stands in quite another part of the pitch, such as a defender among the forwards or a man on the wrong side; pages draw the same team a little differently.)` },
     ...(strange.length ? [{ about: 'names', must: all.must, changes: true as const, loose: true as const, text: `Each of these may be taken as an answer for the man before it, because fans who say it mean him: ${strange.map((x) => `${x.who}: ${x.names.join(', ')}`).join('; ')}. (A spelling mistake is fine. "is": those that are another person's name for most fans, or never his, separated by " | ".)` }] : []),
   ];
 }
@@ -756,7 +780,8 @@ export function languageFaults(d: TypeDraft): Array<{ key: string; lang: string;
   for (const lang of OTHERS) for (const s of slots) {
     const [english, here] = [s.text.en ?? '', s.text[lang] ?? ''];
     if (!here) { add(s.key, lang, 'missing'); continue; }
-    if (s.role === 'sentence') {
+    // "World Cup 2010 Final" is a name with common words in it, so it is written anew like a sentence.
+    if (s.role === 'sentence' || s.key === 'match') {
       if (OWN_LETTERS[lang] ? latinWord(english) && !OWN_LETTERS[lang]!.test(here) : wordsIn(english) >= 3 && sameText(here, lang) === sameText(english, lang)) add(s.key, lang, 'left in English');
     }
     const year = s.role === 'sentence' || s.key === 'match' ? yearLost(english, here) : null;
@@ -795,7 +820,7 @@ export function toWrite(d: TypeDraft): J | null {
   return {
     game: TYPE_KINDS[d.kind].game, languages: OTHERS.filter((l) => wanted.some((f) => f.lang === l)),
     texts: Object.fromEntries(mine.map((s) => [s.key, s.text.en])), max: Object.fromEntries(mine.map((s) => [s.key, roomFor(s.role, s.max)])),
-    names: mine.filter((s) => s.role === 'name' || s.role === 'option').map((s) => s.key), ...(faults.length ? { faults } : {}),
+    names: mine.filter((s) => (s.role === 'name' || s.role === 'option') && s.key !== 'match').map((s) => s.key), ...(faults.length ? { faults } : {}),
   };
 }
 

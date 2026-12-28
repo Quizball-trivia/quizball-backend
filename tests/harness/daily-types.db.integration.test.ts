@@ -117,6 +117,27 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await line(id)).state).toBe('judge');
   });
 
+  it('a kind switched off on its way waits where it stands, and the others in its call go on without it', async () => {
+    const [id, other] = [await add(lineUp()), await add(statement(), { age: 1 })];
+    await dailyTypes.runDue(late());
+    await set('types.missing_xi', false);
+    await dailyTypes.runDue(late());
+    expect(await line(id)).toMatchObject({ state: 'judge', job_id: null, lost: 0 });
+    const [job] = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge' AND status = 'queued'`;
+    expect(job!.input.items).toHaveLength(1);
+    await through();
+    expect((await line(other)).state).toBe('published');
+    // Through all its steps, but not into the game while the switch is off.
+    await s()`UPDATE harness.type_drafts SET state = 'ready' WHERE question_id = ${id}`;
+    await dailyTypes.runDue(late());
+    expect((await line(id)).state).toBe('ready');
+    expect((await question(id)).status).toBe('draft');
+    await s()`UPDATE harness.type_drafts SET state = 'judge' WHERE question_id = ${id}`;
+    await set('types.missing_xi', true);
+    await through();
+    expect((await line(id)).state).toBe('published');
+  });
+
   it('refuses a line-up the game has already, by its team and its day', async () => {
     await add(lineUp(), { status: 'published' });
     const again = await add(lineUp(undefined, { match_label: { en: 'Moon Cup 2041, the last match' } }));

@@ -652,6 +652,31 @@ describe('sky shot judge', () => {
       expect(search).not.toHaveBeenCalled();
     });
 
+    it('asks the model once for players who type it at the same moment, and counts each of them', async () => {
+      const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await new Promise((r) => setTimeout(r, 30)); return says('yes')(...args); });
+      const take = vi.fn(async () => true);
+      const admitted = vi.fn();
+      const { asked, deps } = fixture({ recall, take });
+      const three = await Promise.all([1, 2, 3].map(() => judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, admitted }, deps)));
+      expect(three).toEqual(Array(3).fill(expect.objectContaining({ fits: true, tier: 3 })));
+      expect([recall, take, admitted].map((fn) => fn.mock.calls.length)).toEqual([1, 1, 1]);
+      await vi.waitFor(() => expect(asked.get('clubs-0|brenmoor')).toBe(3));
+    });
+
+    it('still searches when somebody else\'s doubt was stored while the model was asked', async () => {
+      const search = vi.fn(async () => found);
+      const race = (): JudgeDeps => {
+        const { rows, deps } = fixture({ search });
+        return { ...deps, recall: async (...args) => {
+          rows.set('clubs-0|brenmoor', { typed: 'brenmoor', fits: false, name: null, tier: null, answerId: null, refused: false, unsure: true, searched: false, source: null, model: null } as unknown as NewJudgement);
+          return says('yes')(...args);
+        } };
+      };
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, race())).toBe('later');
+      expect(await settle(race())).toMatchObject({ verdict: { fits: true, tier: 4 } });
+      expect(search).toHaveBeenCalledTimes(1);
+    });
+
     it('says "not now" and keeps the doubt while the checker is busy, away or out of searches', async () => {
       for (const over of [{ search: async () => null }, { take: async (step: string) => step === 'recall' }] as Array<Partial<JudgeDeps>>) {
         const { rows, deps } = fixture({ recall: says('unsure'), ...over });

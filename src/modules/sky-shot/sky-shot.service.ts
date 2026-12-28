@@ -188,7 +188,9 @@ export function createSkyShotService(deps: SkyShotDeps) {
         : Promise.resolve(null);
       // The whole check, stored lookups included, ends inside the hold: a verdict after it would be thrown away.
       const checked = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
-      let verdict = checked === null && held.again ? 'later' : checked === null && deps.checking && !deps.checking() ? undefined : checked;
+      const found = checked !== null && checked !== 'later' && checked.fits;
+      // Typed again: only a "right" is told now. A "wrong" reaches the run by itself, without blocking the box.
+      let verdict = held.again && !found ? 'later' : checked === null && deps.checking && !deps.checking() ? undefined : checked;
       // In line before the run says it waits: a server that stops in between leaves a lookup nobody needs, never a player
       // who waits for nothing. A verdict that is faster than the write below finds the run held, and comes again.
       if (verdict === 'later' && prompt && !held.again) {
@@ -209,7 +211,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
         // Judged as of the moment it was typed, against the clock as it was then (the hold's time taken off again).
         const released = rules.release(s);
         // Found out while it was typed again: the first time counts, it had more time left.
-        const out = held.again && verdict && verdict !== 'later' && verdict.fits
+        const out = held.again && verdict && verdict !== 'later'
           ? { state: rules.confirm(released, s.r, answerKey(text), current, verdict), result: 'ok' as const }
           : rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
         said = { prompt: current, result: out.result, locale: s.lc };

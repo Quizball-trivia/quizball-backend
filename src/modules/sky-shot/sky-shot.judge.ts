@@ -208,6 +208,15 @@ async function careerFact(prompt: SkyShotPrompt, matcher: Matcher, typed: string
   return within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left));
 }
 
+/** Players of one pool who type the same new answer at the same moment share one question to the model (in this process). */
+const askingNow = new Map<string, Promise<Verdict | null | 'later'>>();
+
+/** Null can also mean that somebody else's doubt of the same answer was stored first: that one still wants its search. */
+async function leftOpen(prompt: SkyShotPrompt, key: string, deps: JudgeDeps): Promise<boolean> {
+  const row = await (deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key));
+  return row !== null && isDoubt(prompt, row);
+}
+
 /**
  * The daily game's verdict while the player waits: the stored one, or what the model knows. 'later': a search has to
  * settle it, or the model was too slow; the player goes on. Null: nobody can (it was searched already, or no check is
@@ -229,13 +238,29 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   }
   const fact = await careerFact(prompt, matcher, typed, left());
   if (fact) return fact;
-  if (!mayAsk || !(await deps.take('recall', opts.pool))) return null;
+  if (!mayAsk) return null;
+  const flight = `${prompt.id}|${key}|${opts.pool}`;
+  const running = askingNow.get(flight);
+  if (running) {
+    // This player is counted once the verdict is stored.
+    void running.then(() => deps.store.touch(prompt.id, key)).catch(() => undefined);
+    const shared = await within(running.then((verdict) => ({ verdict })), left());
+    return shared ? shared.verdict : 'later';
+  }
+  const work = askNow(prompt, matcher, typed, key, left, opts, deps).finally(() => askingNow.delete(flight));
+  askingNow.set(flight, work);
+  return work;
+}
+
+async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, left: () => number, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
+  if (!(await deps.take('recall', opts.pool))) return null;
   opts.admitted?.();
   const said = await fromMemory(prompt, matcher, typed, key, left(), deps, () => false);
-  if (said && 'verdict' in said) return said.verdict;
+  const later = () => (deps.enabled() ? 'later' as const : null);
+  if (said && 'verdict' in said) return said.verdict ?? (await leftOpen(prompt, key, deps) ? later() : null);
   // The doubt is stored: whoever types the same next does not wait for the model again.
   const stands = said && await saveReading(prompt, matcher, typed, key, said.doubt, false, false, deps);
-  return stands ?? (deps.enabled() ? 'later' : null);
+  return stands ?? later();
 }
 
 /**
@@ -250,8 +275,8 @@ export async function settleLater(prompt: SkyShotPrompt, matcher: Matcher, typed
     if (!deps.enabled() || !(await deps.take('recall', pool))) return null;
     const said = await fromMemory(prompt, matcher, typed, key, RECALL_LATER_MS, deps, () => false);
     if (!said) return null;
-    if ('verdict' in said) return said;
-    await saveReading(prompt, matcher, typed, key, said.doubt, false, false, deps);
+    if ('doubt' in said) await saveReading(prompt, matcher, typed, key, said.doubt, false, false, deps);
+    else if (said.verdict || !(await leftOpen(prompt, key, deps))) return said;
   }
   if (!deps.enabled() || !(await deps.take('search', pool))) return null;
   const found = await deps.search(questionOf(prompt), typed, SEARCH_MS);

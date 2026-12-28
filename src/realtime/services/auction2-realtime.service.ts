@@ -61,6 +61,7 @@ import {
   findAuction2SeatByUserId,
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
+import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
 import { firstTimeSaid } from '../../modules/emotes/emotes.service.js';
@@ -182,14 +183,21 @@ const tacticsEndAtMs = (state: Auction2MatchState): number => (
   FAST ? 0 : Date.parse(state.tacticsEndsAt ?? state.updatedAt)
 );
 
+/** Sockets whose page applies `auction2:patch`: they are spared the whole table (tens of kilobytes, a hundred in the league) after every bid. */
+const PATCH_READERS = 'auction2:patch-readers';
+
 function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction2StateEvent): void {
-  io.to(room(state.matchId)).emit('auction2:state', {
-    matchId: state.matchId,
-    state: toPublicAuction2MatchState(state),
-    stateVersion: state.version,
-    serverNow: new Date().toISOString(),
-    event,
-  });
+  const next = toPublicAuction2MatchState(state);
+  const meta = { matchId: state.matchId, stateVersion: state.version, serverNow: new Date().toISOString(), event };
+  // At the start nobody holds a state to change.
+  const before = event.type === 'match_started' ? undefined : auction2StateStore.before(state);
+  if (before) {
+    // To the whole table: a page that does not know the message ignores it, and it is small.
+    io.to(room(state.matchId)).emit('auction2:patch', { ...meta, fromVersion: before.version, ops: diffState(toPublicAuction2MatchState(before), next) });
+    io.to(room(state.matchId)).except(PATCH_READERS).emit('auction2:state', { ...meta, state: next });
+    return;
+  }
+  io.to(room(state.matchId)).emit('auction2:state', { ...meta, state: next });
 }
 
 function emitError(socket: QuizballSocket, error: unknown): void {
@@ -1202,9 +1210,11 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   return true;
 }
 
-export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string): Promise<void> {
+export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string, patches = false): Promise<void> {
   try {
     const userId = requireUserId(socket);
+    // Before the state is read: nothing saved after it may miss this page.
+    if (patches) await socket.join(PATCH_READERS);
     if (!matchId) {
       // A screen that just mounted asking "am I in a match?": no match is an answer, not an error.
       const active = await auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null);

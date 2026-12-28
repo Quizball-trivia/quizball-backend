@@ -22,6 +22,7 @@ const store = vi.hoisted(() => {
   const states = new Map<string, unknown>();
   const userIndex = new Map<string, string>();
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const replaced = new WeakMap<object, object>();
   const api = {
     states,
     userIndex,
@@ -51,8 +52,10 @@ const store = vi.hoisted(() => {
       const mutation = await mutator(clone(current));
       if (mutation.kind === 'skip') return mutation.result;
       const saved = await api.save({ ...mutation.state, version: (current as any).version + 1 }, { now: options.now?.() });
+      replaced.set(saved, current as object);
       return mutation.map(saved);
     },
+    before: (saved: object): any => replaced.get(saved),
     async delete(matchId: string) { states.delete(matchId); },
     async clearIndexes() {},
     async clearUserMatchIndex(userId: string, expected?: string) {
@@ -172,12 +175,15 @@ function makePool(perSeatMultiple = 2): Auction2CardPool {
   return out;
 }
 
-interface Emitted { target: string; event: string; payload: any }
+interface Emitted { target: string; event: string; payload: any; except?: string }
 
 function makeIo(connected: Map<string, { id: string; data: Record<string, unknown>; leave: () => void }[]>) {
   const emitted: Emitted[] = [];
   const io = {
-    to: (target: string) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload }); } }),
+    to: (target: string) => ({
+      emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload }); },
+      except: (except: string) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload, except }); } }),
+    }),
     in: (target: string) => ({
       fetchSockets: async () => (target.startsWith('user:') ? connected.get(target.slice(5)) ?? [] : []),
       socketsLeave: () => undefined,
@@ -352,6 +358,52 @@ describe('auction 2.0 realtime', () => {
     // The human never bid, so every one of his players was a forced signing — and he still has eleven.
     const human = final!.seats.find((seat) => seat.userId === 'u1')!;
     expect(final!.completedLots.filter((lot) => lot.winnerSeatId === human.seatId)).toHaveLength(11);
+  });
+
+  it('tells a page that reads patches only what changed, and from those it rebuilds every state the others get', async () => {
+    const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
+    const { io, emitted } = makeIo(connected);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    connected.get('u1')![0].data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+
+    const table = emitted.filter((e) => e.target === `match:${started.matchId}` && (e.event === 'auction2:state' || e.event === 'auction2:patch'));
+    // The start goes whole to everybody: nobody holds the match yet.
+    expect(table[0]).toMatchObject({ event: 'auction2:state', payload: { event: { type: 'match_started' } } });
+    expect(table[0].except).toBeUndefined();
+    let held = structuredClone(table[0].payload.state);
+    let patched = 0;
+    let whole = 0;
+    for (const { event, payload, except } of table.slice(1)) {
+      if (event === 'auction2:patch') {
+        const wire = JSON.parse(JSON.stringify(payload));
+        expect(wire.fromVersion).toBe(held.version);
+        for (const { path, ...op } of wire.ops) {
+          const parent = path.slice(0, -1).reduce((node: any, key: string | number) => node[key], held);
+          if ('value' in op) parent[path.at(-1)] = op.value;
+          else delete parent[path.at(-1)];
+        }
+        patched += JSON.stringify(wire).length;
+        continue;
+      }
+      expect(except).toBe('auction2:patch-readers');
+      expect(held).toEqual(JSON.parse(JSON.stringify(payload.state)));
+      whole += JSON.stringify(payload).length;
+    }
+    expect(held.phase).toBe('finished');
+    expect(patched).toBeLessThan(whole / 8);
+  });
+
+  it('spares the whole table only to a socket that says it reads patches', async () => {
+    const { io } = makeIo(new Map());
+    const page = makeSocket('u1');
+    const join = vi.fn();
+    page.raw.join = join as never;
+    await service.handleAuction2Sync(io, page.socket);
+    expect(join).not.toHaveBeenCalled();
+    await service.handleAuction2Sync(io, page.socket, undefined, true);
+    expect(join).toHaveBeenCalledWith('auction2:patch-readers');
   });
 
   it('never tells a client a rating before the sale, or which seats are bots', async () => {

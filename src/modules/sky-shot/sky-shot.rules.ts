@@ -134,6 +134,19 @@ const withoutHold = (s: RunState): RunState => {
 /** An answer is with the judge at `now`: nothing else may settle the kick, and the day's cutoff waits for it. */
 export const pending = (s: RunState, now: number): boolean => s.jg !== undefined && now <= s.jg;
 
+/** This answer of the open kick is being looked up already. */
+export const waitsFor = (s: RunState, typed: string): boolean => {
+  const key = answerKey(typed);
+  return s.open && !!s.ck?.some((c) => c.k === s.r && c.key === key && !c.st);
+};
+
+/**
+ * What the day's cutoff waits for: an answer with the judge, or one still looked up that would finish the run. Typed in
+ * time, it counts from then, so the run keeps its rank until its verdict is in.
+ */
+export const undecided = (s: RunState, now: number): boolean =>
+  pending(s, now) || (s.open && s.r === KICKS_PER_DAY - 1 && !!s.ck?.some((c) => c.k === s.r && !c.st && now - c.at <= CHECK_LIFE_MS));
+
 /** The run as it was before the hold: the time put back for it taken off again. */
 export function release(s: RunState): RunState {
   const put = s.jp ?? 0;

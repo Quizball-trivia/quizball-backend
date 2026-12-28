@@ -3,7 +3,7 @@ import { logger } from '../../core/logger.js';
 import { startSweepInterval } from '../../core/sweep-interval.js';
 import type { CheckPool } from './sky-shot.judge.js';
 import type { Matcher } from './sky-shot.match.js';
-import type { SkyShotPrompt, Verdict } from './sky-shot.rules.js';
+import { CHECK_LIFE_MS, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
  * The background check of Longshot answers. A web search takes 7 to 10 seconds, so nobody waits for one: the answer is
@@ -95,8 +95,10 @@ export function createLookups(deps: LookupDeps) {
           await work(row);
         } catch (error) {
           logger.warn({ err: error, question: row.question_id }, 'Sky Shot background check failed');
-          if (row.tries < TRIES) await free(row, RETRY_S * row.tries);
-          else await handOut(row, null);
+          // The verdict may be there already and only did not reach every run: never handed out as "nobody knows". Past
+          // the life of a check the runs say so themselves.
+          if (row.age_ms < CHECK_LIFE_MS) await free(row, RETRY_S * Math.min(row.tries, 6));
+          else await sql`DELETE FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key}`;
         }
       }
     } finally { running -= 1; }

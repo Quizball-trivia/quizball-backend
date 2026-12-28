@@ -178,7 +178,7 @@ describe('an answer looked up in the background', () => {
     const next = async () => { const out = await fx.service.next(member, run.id, run.version); run = out.run; return out; };
     const answer = async (typed: string) => { const out = await fx.service.answer(member, run.id, run.version, typed); run = out.run; return out; };
     await next();
-    return { ...fx, clock, lookUp, next, answer, confirm: (n: number, verdict: Parameters<typeof fx.service.confirm>[3] = right) => fx.service.confirm('run', `clubs-${n}`, 'brenmoor', verdict) };
+    return { ...fx, clock, lookUp, judge, next, answer, confirm: (n: number, verdict: Parameters<typeof fx.service.confirm>[3] = right) => fx.service.confirm('run', `clubs-${n}`, 'brenmoor', verdict) };
   };
 
   it('is put in line once the run holds it, and settles the open kick as of the moment it was typed', async () => {
@@ -231,5 +231,52 @@ describe('an answer looked up in the background', () => {
     g.clock.t += 60_000;
     expect(await g.confirm(0)).toBe('done');
     expect(g.row().state.res).toMatchObject([{ pts: 85 }]);
+  });
+
+  it('is put in line before the run says it waits, and a verdict faster than that comes again', async () => {
+    const g = await game();
+    let early: string | undefined;
+    g.lookUp.mockImplementationOnce(async () => { early = await g.confirm(0); return undefined; });
+    await g.answer('Brenmoor');
+    expect(early).toBe('held');
+    expect(await g.confirm(0)).toBe('done');
+    expect(g.row().state.res).toMatchObject([{ pts: 85 }]);
+  });
+
+  it('never leaves a player waiting for an answer that could not be put in line', async () => {
+    const g = await game();
+    g.lookUp.mockRejectedValueOnce(new Error('no database'));
+    expect(await g.answer('Brenmoor')).toMatchObject({ result: 'unsure', state: { checks: [] } });
+    expect(await g.answer('Brenmoor')).toMatchObject({ result: 'unsure', state: { checks: [{ status: 'waiting' }] } });
+  });
+
+  it('answers the same text typed again at once, without another check', async () => {
+    const g = await game();
+    for (let n = 0; n < 6; n += 1) expect(await g.answer(n % 2 ? 'BRENMOOR' : 'Brenmoor')).toMatchObject({ result: 'unsure', state: { checks: [{ text: 'Brenmoor' }] } });
+    expect(g.judge).toHaveBeenCalledTimes(1);
+    expect(g.lookUp).toHaveBeenCalledTimes(1);
+    expect(await g.answer('Ostra')).toMatchObject({ state: { checks: [{ text: 'Brenmoor' }, { text: 'Ostra' }] } });
+  });
+
+  it.each([['right', right, true], ['wrong', { fits: false as const }, false]])('keeps the rank of a last answer typed before midnight until its verdict: %s', async (_name, verdict, ranked) => {
+    const g = await game();
+    for (let n = 0; n < KICKS_PER_DAY - 1; n += 1) { await g.answer('Northfield'); await g.next(); }
+    const midnight = Date.parse('2026-12-23T03:00:00Z');
+    // As the database does: a ranked run takes nothing that happened after its day.
+    const save = g.repo.saveState.getMockImplementation()!;
+    g.repo.saveState.mockImplementation(async (tx, id, data, at) => ((g.row() as unknown as { ranked: boolean }).ranked && (at?.getTime() ?? g.clock.t) >= midnight ? null as never : save(tx, id, data, at)));
+    // The last kick was opened and answered just before the day ended.
+    const state = g.row().state;
+    state.dl = midnight + 20_000;
+    g.clock.t = midnight - 5_000;
+    await g.answer('Brenmoor');
+    // The page is opened again after midnight, while the clock still runs and after it ran out.
+    for (const at of [midnight + 1_000, midnight + 40_000]) {
+      g.clock.t = at;
+      expect((await g.service.start(day, member)).state.ranked).toBe(true);
+    }
+    await g.confirm(KICKS_PER_DAY - 1, verdict);
+    expect(g.repo.saveState.mock.lastCall?.[3]).toEqual(new Date(midnight - 5_000));
+    expect((await g.service.start(day, member)).state).toMatchObject({ ranked, done: true, score: 30 * (KICKS_PER_DAY - 1) + (ranked ? 85 : 0) });
   });
 });

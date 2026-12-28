@@ -275,8 +275,9 @@ async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, ke
  */
 export async function settleLater(prompt: SkyShotPrompt, matcher: Matcher, typed: string, pool: CheckPool, deps: JudgeDeps = live): Promise<{ verdict: Verdict | null } | null> {
   const key = answerKey(typed);
-  // The question the player did not wait for may still be on its way.
-  await askingNow.get(askingKey(prompt, key, pool))?.catch(() => undefined);
+  // The question the player did not wait for may still be on its way (waited for no longer than the lease allows).
+  const running = askingNow.get(askingKey(prompt, key, pool));
+  if (running) await within(running.catch(() => null), RECALL_LATER_MS);
   const known = await (deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key));
   if (known && !isDoubt(prompt, known)) return { verdict: storedVerdict(prompt, matcher, known) };
   if (!known) {

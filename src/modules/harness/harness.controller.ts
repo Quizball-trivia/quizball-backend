@@ -5,11 +5,14 @@ import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
 import { gameLines } from './harness.game-lines.js';
 import { AuthorizationError, NotFoundError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
+import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
+import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
@@ -23,6 +26,7 @@ import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks
 import { countries } from './harness.countries.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
+import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
   ApplyAskBody,
@@ -31,6 +35,7 @@ import type {
   CountryOrderParam,
   CountryParam,
   CreateCountryOrderBody,
+  CreateWishBody,
   SetCountryLevelsBody,
   CreateGameChangeBody,
   AcceptIdeaBody,
@@ -39,7 +44,6 @@ import type {
   SetEngTaskBody,
   ScoutIdeasBody,
   CreateReportBody,
-  ComedianReactionBody,
   ReplanGameChangeBody,
   ApproveShowPackBody,
   SendShowEmailBody,
@@ -96,16 +100,6 @@ export const harnessController = {
   async createReport(req: Request, res: Response): Promise<void> {
     res.status(201).json(await harnessService.createReport((req.validated.body as CreateReportBody).agent, userId(req)));
   },
-  /** The comedian who opens the HQ home page: his newest sets, and how the reader marked them. */
-  async comedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.comedian(userId(req)));
-  },
-  async askComedian(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await harnessService.askComedian(userId(req)));
-  },
-  async reactToComedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.reactToComedian((req.validated.params as IdParam).id, (req.validated.body as ComedianReactionBody).reaction, userId(req)));
-  },
   async archiveReport(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.archiveReport((req.validated.params as IdParam).id, userId(req)));
   },
@@ -138,6 +132,24 @@ export const harnessController = {
   async setCountryLevels(req: Request, res: Response): Promise<void> {
     const { market, game } = req.validated.params as CountryGameParam;
     res.json(await countries.setLevels(market, game, req.validated.body as SetCountryLevelsBody, (req.validated.query as CountryDaysQuery).days, userId(req)));
+  },
+  /** Every game: what a person can ask for in it, and what was asked for lately. */
+  async desk(_req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.desk());
+  },
+  /** What was asked for one country. */
+  async countryAsked(req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.askedFor((req.validated.params as CountryParam).market));
+  },
+  /** The categories new questions can go to. */
+  async wishCategories(req: Request, res: Response): Promise<void> {
+    res.json({ categories: await countryOrders.categories((req.validated.query as { order: OrderGame }).order) });
+  },
+  async createWish(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await contentWishes.create(req.validated.body as CreateWishBody, userId(req)));
+  },
+  async cancelWish(req: Request, res: Response): Promise<void> {
+    res.json(await contentWishes.cancel((req.validated.params as IdParam).id, userId(req)));
   },
   async createCountryOrder(req: Request, res: Response): Promise<void> {
     res.status(201).json(await countryOrders.create((req.validated.params as CountryParam).market, req.validated.body as CreateCountryOrderBody, userId(req)));
@@ -238,6 +250,20 @@ export const harnessController = {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await refusedAnswers.receive(req.validated.body as RefusedReport));
   },
+  /** The same machine: refused answers for the outside readers, and what they said of the ones before. */
+  async refusalReads(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await refusalReads.exchange(req.validated.body as RefusalReadsBody));
+    },
+  /** The same computer: the answers players say were right, to be judged with the refused ones; and which of them it has. */
+  async reportedAnswers(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.answers((req.validated.query as { limit: number }).limit));
+  },
+  async reportedAnswersRead(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.answersRead((req.validated.body as { ids: string[] }).ids));
+  },
   /** A machine: who joined which club this season, from the Transfer Watcher. */
   async receiveTransfers(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
@@ -257,7 +283,15 @@ export const harnessController = {
   },
   /** Typed answers our games refused: per day and game, and the ones that were right or need a look. */
   async refused(req: Request, res: Response): Promise<void> {
-    res.json(await refusedAnswers.list(req.validated.query as RefusedQuery));
+    const [list, reports] = [await refusedAnswers.list(req.validated.query as RefusedQuery), await playerReports.summary().catch((err: unknown) => { logger.warn({ err }, 'Players’ reports unavailable'); return null; })];
+    res.json({ ...list, reports });
+  },
+  /** What players reported in the games, a page at a time, and "It is fine" for one of them. */
+  async playerReports(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.list(req.validated.query as ReportsQuery));
+  },
+  async playerReportFine(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.fine(req.validated.body as CloseReport, req.user?.id));
   },
   async decideRefused(req: Request, res: Response): Promise<void> {
     res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));

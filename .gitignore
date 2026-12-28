@@ -38,6 +38,10 @@ scripts/*
 !scripts/content-checks-load.ts
 # Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
 !scripts/zone-match-deal-check.ts
+# Languages missing in stored days of the daily games: texts come from HQ's jobs, never from this file.
+!scripts/day-languages.ts
+!scripts/kickoff-out-of-practice.ts
+!scripts/kickoff-local-categories.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
@@ -137,6 +141,7 @@ node_modules
 !scripts/football-grid-content-generator/**
 !scripts/football-grid-content.ts
 !scripts/buscaminas-seed-days.ts
+!scripts/remake-days.ts
 # Pistas futboleras day seeder (code only; the day files stay private and are passed with --file).
 !scripts/pistas-seed-days.ts
 !scripts/ultimo-seed-days.ts

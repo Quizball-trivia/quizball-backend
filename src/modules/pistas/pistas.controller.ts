@@ -22,7 +22,7 @@ export const pistasController = {
   },
   async guess(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as GuessRequest;
-    res.json(await pistasService.guess(playerOf(req), body.runId, body.version, body.guess));
+    res.json(await pistasService.guess(playerOf(req), body.runId, body.version, body.guess, body.locale));
   },
   async giveUp(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as MoveRequest;

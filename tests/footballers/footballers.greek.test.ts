@@ -146,6 +146,7 @@ describe('Greek names: loading and rooms', () => {
     db.sql.mockImplementation(async (strings: TemplateStringsArray) => {
       const text = strings.join('?');
       if (text.includes('FROM wordgame_el_versions')) return [{ players: 1 }];
+      if (text.includes('FROM footballer_same_man')) return [{ pid: null, same_as: null }];
       return [{ pid: 'p-nesto', name_el: 'Νέστο Βάλντι', game_name_el: 'Νέστος', aliases_el: ['Νέστωρ'], fame: 60 }];
     });
   });

@@ -73,7 +73,7 @@ const MIN_KNOWN = 32;
 const BORN_ELSEWHERE = 2;
 const LONGEST_REST = 60;
 type Slot = readonly Kind[];
-const RANKED: readonly Slot[] = [['club'], ['club'], ['trophy'], ['season'], ['season', 'cup', 'born']];
+const RANKED: readonly Slot[] = [['club'], ['club'], ['trophy'], ['season'], ['season', 'cup']];
 const EASY: readonly Slot[] = [['club'], ['club', 'trophy'], ['season'], ['cup', 'season'], ['season', 'league']];
 const MEDIUM: readonly Slot[] = [['season'], ['season', 'final'], ['league'], ['league', 'season'], ['final'], ['cup'], ['mates'], ['manager'], ['mates', 'born', 'trophy'], ['club', 'manager']];
 /** Only when nothing else is left: everybody knows who plays for which country, and nobody enjoys birth years and heights. */
@@ -459,12 +459,19 @@ export function temptingMines(
 /** The last day a person loaded: claims and cards are taken from the days up to it, never from the days made here. */
 const LAST_LOADED = '2027-02-22';
 
+/** The days a person loaded, as they were loaded: of one that was made again since, the first one that was there. */
+const loadedDays = (tx: Db) => tx`
+  SELECT DISTINCT ON (day) day, board, answers FROM (
+    SELECT day, content AS board, apart->'answers' AS answers, id FROM harness.replaced_days WHERE game = 'buscaminas'
+    UNION ALL SELECT day, board, answers, NULL FROM buscaminas_days) l
+   WHERE day <= ${LAST_LOADED}::date ORDER BY day, id NULLS LAST`;
+
 /** What days are made of: the claims asked before, the rounds shown around these days, and every footballer with a picture card. */
-async function facts(tx: Db, days: readonly string[], today: string) {
+async function facts(tx: Db, days: readonly string[], today: string, again: ReadonlySet<string> = new Set()) {
   const rounds = await tx<Array<{ prompt: unknown; yes: string[] | null; no: string[] | null }>>`
     WITH loaded AS MATERIALIZED (
       SELECT x.r->'prompt' AS prompt, x.r->'cards' AS cards, d.answers->(x.r->>'id') AS answers
-        FROM (SELECT board, answers FROM buscaminas_days WHERE day <= ${LAST_LOADED}::date) d, jsonb_array_elements(d.board->'rounds') AS x(r)),
+        FROM (${loadedDays(tx)}) d, jsonb_array_elements(d.board->'rounds') AS x(r)),
     texts AS (
       SELECT DISTINCT ON (prompt->>'en') prompt->>'en' AS key, prompt FROM loaded
        ORDER BY prompt->>'en', (SELECT count(*) FROM jsonb_object_keys(prompt)) DESC),
@@ -475,14 +482,14 @@ async function facts(tx: Db, days: readonly string[], today: string) {
   const shown: ShownRound[] = (await tx<Array<{ day: string; key: string; cards: string[] }>>`
     SELECT d.day::text AS day, x.r->'prompt'->>'en' AS key, ARRAY(SELECT c->>'id' FROM jsonb_array_elements(x.r->'cards') c) AS cards
       FROM buscaminas_days d, jsonb_array_elements(d.board->'rounds') AS x(r)
-     WHERE d.day BETWEEN ${addDays(days[0]!, -LONGEST_REST)}::date AND ${addDays(days.at(-1)!, LONGEST_REST)}::date`).map((r) => ({ ...r }));
+     WHERE d.day BETWEEN ${addDays(days[0]!, -LONGEST_REST)}::date AND ${addDays(days.at(-1)!, LONGEST_REST)}::date`).filter((r) => !again.has(r.day));
   const duels = new Set((await tx<Array<{ es: string | null }>>`SELECT payload->'prompt'->>'es' AS es FROM duel_pool WHERE game = 'buscaminas' AND day_part IS NULL`).map((r) => normalizeAnswer(r.es ?? '')));
 
   const release = await newestRelease(tx);
   const known = await tx<Array<{ id: string; name: string; img: string; pid: string | null; fame: number | null }>>`
     WITH dealt AS (
       SELECT DISTINCT ON (c->>'id') c->>'id' AS id, c->>'name' AS name, c->>'img' AS img
-        FROM (SELECT day, board FROM buscaminas_days WHERE day <= ${LAST_LOADED}::date) d, jsonb_array_elements(d.board->'rounds') r, jsonb_array_elements(r->'cards') c
+        FROM (${loadedDays(tx)}) d, jsonb_array_elements(d.board->'rounds') r, jsonb_array_elements(r->'cards') c
        ORDER BY c->>'id', d.day DESC)
     SELECT dealt.id, dealt.name, dealt.img, p.id::text AS pid, w.fame FROM dealt
       LEFT JOIN football_players p ON p.transfermarkt_id::text = dealt.id
@@ -505,7 +512,7 @@ async function facts(tx: Db, days: readonly string[], today: string) {
 const windowOf = (today: string, day: string): string => [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
 
 export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
-  const { asked, shown, duels, cards, lists, links } = await facts(tx, days, today);
+  const { asked, shown, duels, cards, lists, links } = await facts(tx, days, today, new Set(days));
 
   // Rounds that stay in their day. Known before any day is made: another day must not ask them.
   const before = [...shown];

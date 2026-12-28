@@ -74,14 +74,16 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
        WHERE d.day = ${key} AND (d.day::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires') > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM pistas_runs r WHERE r.day = d.day)`);
   }
   if (table === 'shared_player_days') {
-    const [row] = await tx<Array<{ pairs: Rec }>>`SELECT pairs FROM shared_player_days WHERE day = ${key} FOR UPDATE`;
+    // Found by the pair, not by the day: days change places when the team asks for one (harness.wishes.days.ts).
+    const [row] = await tx<Array<{ day: string; pairs: Rec }>>`SELECT day::text AS day, pairs FROM shared_player_days WHERE pairs->'pairs' @> ${tx.json([{ id: at }])} ORDER BY day DESC LIMIT 1 FOR UPDATE`;
     const items = list(byId(row?.pairs.pairs, at)?.accepted);
-    const changed = items ? edit(items, added, how) : [];
+    if (!items) return null;
+    const changed = edit(items, added, how);
     if (!changed.length) return none;
     sharedPlayerPackSchema.parse(row!.pairs);
     return done(changed, await tx`
       UPDATE shared_player_days d SET pairs = ${tx.json(row!.pairs as never)}, content_version = ${wordgameHash(row!.pairs)}, updated_at = now()
-       WHERE d.day = ${key} AND (d.day::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires') > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM shared_player_runs r WHERE r.day = d.day)`);
+       WHERE d.day = ${row!.day} AND (d.day::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires') > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM shared_player_runs r WHERE r.day = d.day)`);
   }
   if (table === 'room_pool') {
     const [row] = await tx<Array<{ payload: Rec }>>`SELECT payload FROM room_pool WHERE game = ${at} AND item_id = ${key} FOR UPDATE`;

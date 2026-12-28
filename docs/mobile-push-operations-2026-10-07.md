@@ -55,7 +55,7 @@ Migration `20261226260000_mobile_push_friends_and_streak.sql` adds the kinds `st
 
 ## A friend passes you, the Monday show, streak milestones (December 27)
 
-Migration `20261228110000_mobile_push_passed_and_show.sql` adds the kinds `passed` and `show` and two preferences (`friend_passed_enabled`, `show_reminders_enabled`, both off by default).
+Migration `20261229150100_mobile_push_passed_and_show.sql` adds the kinds `passed` and `show` and two preferences (`friend_passed_enabled`, `show_reminders_enabled`, both off by default).
 
 - **Order:** migration first (the new server reads both columns for every preference change), then every server, then the app update that offers the switches. A server from before this change refuses the new switches and cancels the new kinds, so turn delivery on only after the last old one has stopped.
 - **Friend passes you:** when a rated match settles, the friends its players went past in that game's ranking are told: only placed players, never bots or guests, never somebody who sat in the same match, never for a placement game. At most one in 24 hours, and one per friend and game while the event is kept (30 days). Held back between 22:00 and 9:00, and cancelled if the friend is no longer ahead by then. Depends on `PUSH_DELIVERY_ENABLED` alone. Game names: `mobile-push.games.ts` (a test keeps it equal to `RANKED_GAMES`).

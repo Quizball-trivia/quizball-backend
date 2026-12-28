@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The pool is the database's: here an invented one that can be made to fail.
-const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12, cups: 0 }));
+const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12, cups: 0, numbersOnly: false }));
 vi.mock('../../src/db/index.js', () => ({
   sql: async (strings: TemplateStringsArray) => {
     db.reads += 1;
@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({
     if (query.includes('FROM categories')) return ids.map((id, i) => ({ id, slug: i === 0 && db.cups > 0 ? 'world-cup' : i < db.cups ? `world-cup-moon-${i}` : id }));
     return query.includes("ARRAY['mcq']")
       ? ids.map((id) => ({ id, category: { id, name: { en: id } }, questions: 40 }))
-      : ids.map((id) => ({ id, n: 20 }));
+      : [...ids.map((id) => ({ id, n: 20 })), ...(db.numbersOnly ? [{ id: 'krill', n: 12 }] : [])];
   },
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ categoryStatsRepo: { globalAccuracy: async () => new Map() } }));
@@ -26,11 +26,13 @@ describe('Kick Off category catalog', () => {
     db.reads = 0;
     db.ids = 12;
     db.cups = 0;
+    db.numbersOnly = false;
     zoneCategoryCatalog.forget();
   });
 
   it('serves the last catalog read when a read fails, and reads again next time', async () => {
     expect((await zoneCategoryCatalog.get()).dealable).toHaveLength(12);
+    expect((await zoneCategoryCatalog.read()).oldSince).toBeNull();
     zoneCategoryCatalog.forget();
     db.fail = true;
     const stale = await zoneCategoryCatalog.get();
@@ -38,6 +40,12 @@ describe('Kick Off category catalog', () => {
     const before = db.reads;
     await zoneCategoryCatalog.get();
     expect(db.reads).toBeGreaterThan(before);
+    const old = await zoneCategoryCatalog.read();
+    expect(old.oldSince).toBeLessThanOrEqual(Date.now());
+    db.fail = false;
+    expect((await zoneCategoryCatalog.read()).oldSince).toBeNull();
+    // Somebody else's good read since says nothing about the one held.
+    expect(old.oldSince).not.toBeNull();
   });
 
   it('reads once more when a replica with no catalog yet fails its first read', async () => {
@@ -54,6 +62,13 @@ describe('Kick Off category catalog', () => {
     db.ids = 13;
     await before;
     expect((await zoneCategoryCatalog.get()).dealable).toHaveLength(13);
+  });
+
+  it('says which categories still fill up, also one that has only number questions', async () => {
+    db.numbersOnly = true;
+    const { categories, filling } = await zoneCategoryCatalog.get();
+    expect(categories).toHaveLength(12);
+    expect(filling).toEqual([{ id: 'krill', questions: 0, numbers: 12 }]);
   });
 
   it('joins the World Cup categories, but never when that would leave too few to deal a match', async () => {

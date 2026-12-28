@@ -57,7 +57,7 @@ export const GAMES: readonly GameDef[] = [
   // ── the match ──
   { key: 'ranked', name: 'Old Kickoff (phone app)', group: 'match', what: 'The first 1v1 quiz match. Off the website since 22 December 2026; the phone app still plays it.', route: '/game', preview: { kind: 'demo', slug: 'match' }, modes: ['ranked'], state: on },
   { key: 'friendly', name: 'Friendly Kickoff', group: 'match', what: 'The same match against a friend, with no ranking points.', route: '/play/friend', preview: { kind: 'demo', slug: 'match' }, modes: ['friendly'], state: on },
-  { key: 'zone-match', name: 'Kick Off (Quiz Match)', group: 'match', what: 'The main 1v1 quiz match: ban and pick categories, then win duels over zones of the pitch.', route: '/ranked2', preview: null, modes: ['room_zone_match'], state: () => flag(!roomOff('zone_match')) },
+  { key: 'zone-match', name: 'Kick Off', group: 'match', what: 'The main 1v1 quiz match: ban and pick categories, then win duels over zones of the pitch.', route: '/ranked2', preview: null, modes: ['room_zone_match'], state: () => flag(!roomOff('zone_match')) },
   { key: 'football-grid', name: 'Football Tic Tac Toe', group: 'match', what: 'A 3×3 grid: name a player who fits both the row and the column, three in a row wins.', route: '/tic-tac-toe', preview: { kind: 'demo', slug: 'mini-football-grid' }, modes: ['grid'],
     // Playable when its boards are on and there is a way in: the queue or a friend lobby.
     state: () => flag(config.FOOTBALL_GRID_CONTENT_ENABLED && (config.FOOTBALL_GRID_QUEUE_ENABLED || config.FOOTBALL_GRID_LOBBY_ENABLED)) },

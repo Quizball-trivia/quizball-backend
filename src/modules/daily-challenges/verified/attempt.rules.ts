@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
 import { fuzzyMatchesAnswer, matchesName, matchesUnseenName, normalizeAnswer } from './answer-matching.js';
 import { readCountdown } from './countdown.read.js';
+import { looksPrivate, storable } from '../../content-gaps/content-gaps.buffer.js';
 import type { PassChainUnread } from '../pass-chain.resolve.js';
 import { CD_CLUE_COSTS, freeCluesFor, isClueKey, type CdClueKey } from '../../partners/games/card-detective/cd-partner.rules.js';
 
@@ -71,6 +72,8 @@ export interface AttemptRules<I = any, S extends ItemStateBase = any, A = any, R
   act(item: I, s: S, action: A, ctx: StepContext<R>): StepResult<S, R> | Promise<StepResult<S, R>>;
   /** The answers a typed text was judged against, for the record of refused texts (content gaps); null for any other step. */
   typed?(item: I, action: A): TypedAgainst | null;
+  /** Where the box is read while it is typed in: what stayed unmatched, asked once, when the item closes. */
+  leftover?(item: I, s: S): TypedAgainst[];
   close(item: I, s: S, cause: EndCause, run: R, ctx: { index: number; itemCount: number }): { state: S; run?: R; runEnds?: boolean };
   /** The answer fields of a resolved item, named as the legacy session named them. */
   reveal(item: I, s: S): unknown;
@@ -391,6 +394,10 @@ interface CountdownState extends ItemStateBase {
   found: string[];
   /** Distinct guesses tried (the game checks while you type: a repeat is free). */
   tried: string[];
+  /** As typed, every guess that was refused and names no answer found before it (none in an attempt started before this was kept). */
+  refused?: string[];
+  /** Something like a phone number or an email was typed. */
+  hidden?: boolean;
 }
 
 const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess'; text: string } | { type: 'skip' }, Record<string, never>> = {
@@ -415,15 +422,29 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     // A guess typed is a round played, found or not (the game checks while you type, so a word, not a prefix of one).
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
     const id = readCountdown(action.text, item.answerGroups, s.found);
-    if (!id) return { state: next, feedback: { accepted: false } };
+    if (!id) {
+      // Contact details typed by mistake: from then on nothing refused in this round is kept, only how many guesses it was.
+      const typed = storable(action.text, 120);
+      if (s.hidden || looksPrivate(typed)) return { state: { ...next, hidden: true, refused: [], tried: [...s.tried, ''].map((_, i) => `#${i}`) }, feedback: { accepted: false } };
+      const known = seen || s.found.some((one) => readCountdown(action.text, item.answerGroups, s.found.filter((other) => other !== one)) === one);
+      return { state: known ? next : { ...next, refused: [...(s.refused ?? []), typed] }, feedback: { accepted: false } };
+    }
+    // It fitted two answers at first and one now that the other is found: no refusal any more.
+    const refused = s.refused?.filter((text) => normalizeAnswer(text) !== key);
     const found = [...s.found, id];
     const display = item.answerGroups.find((g) => g.id === id)?.display ?? '';
     // Every answer found ends the round early, like running out of answers to type.
     const done = found.length >= item.answerGroups.length;
     return {
-      state: { ...next, found, answered: true, ...(done ? { resolved: true, cause: 'answered' as const } : {}) },
+      state: { ...next, found, ...(refused ? { refused } : {}), answered: true, ...(done ? { resolved: true, cause: 'answered' as const } : {}) },
       feedback: { accepted: true, display },
     };
+  },
+  leftover(item, s) {
+    // "ron", "rona", "ronal" are one name being typed: only the longest of them was an answer.
+    const whole = (key: string) => key.length >= 3 && !s.tried.some((other) => other !== key && other.startsWith(key));
+    const answers = item.answerGroups.flatMap((g) => g.acceptedAnswers);
+    return (s.refused ?? []).filter((text) => whole(normalizeAnswer(text))).map((text) => ({ unit: item.id, answers, text }));
   },
   close: (_item, s, cause) => ({ state: { ...s, resolved: true, cause } }),
   reveal: (item, s) => ({

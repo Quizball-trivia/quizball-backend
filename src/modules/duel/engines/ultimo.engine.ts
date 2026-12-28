@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { revisionOf } from '../../content-gaps/content-gaps.context.js';
-import { matchAnswer, turnMsFor, ultimoCategorySchema, UL_ANSWER_MAX_LENGTH, UL_MAX_MISSES, type UltimoCategory } from '../../ultimo/ultimo.match.js';
+import { matchOpenAnswer, turnMsFor, ultimoCategorySchema, UL_ANSWER_MAX_LENGTH, UL_MAX_MISSES, type UltimoCategory } from '../../ultimo/ultimo.match.js';
 import {
   other, reject,
   textFor, type DuelCtx, type DuelEngine, type EngineOutcome, type Scores, type Seat, type Step,
@@ -92,7 +92,7 @@ export const ultimoDuelEngine: DuelEngine<UltimoDuelContent, UltimoDuelState, Ul
     if (command.cat !== s.c || command.k !== s.k) reject('stale_turn');
     if (seat !== s.turn) reject('not_your_turn');
     const category: UltimoCategory = content.rounds[s.c];
-    const match = matchAnswer(category, command.text);
+    const match = matchOpenAnswer(category, command.text, s.said.map((x) => x.a));
     const k = s.k + 1;
     if (match.kind === 'ambiguous') {
       return { state: { ...s, k, last: { seat, kind: 'ambiguous', text: command.text, a: null } }, phase: 'keep' };

@@ -17,5 +17,7 @@ export class NameHolders {
     return typeof value === 'number' ? [value] : value;
   }
 
+  has(key: string) { return this.values.has(key); }
+
   keys() { return this.values.keys(); }
 }

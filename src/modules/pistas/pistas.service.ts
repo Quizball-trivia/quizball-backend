@@ -65,7 +65,7 @@ export function createPistasService(deps: PistasDeps) {
       return core.mutate(player, runId, version, (s) => ({ state: rules.reveal(s) }));
     },
 
-    async guess(player: Player, runId: string, version: number, text: string): Promise<RunResponse & { correct?: boolean }> {
+    async guess(player: Player, runId: string, version: number, text: string, locale?: string): Promise<RunResponse & { correct?: boolean }> {
       // A refused guess may be a right answer the round does not list yet (Pistas holds one accepted list, no directory).
       const seen: { gap: GapSeen | null } = { gap: null };
       const response = await core.mutate<{ correct: boolean }>(player, runId, version, (s, day) => {
@@ -74,7 +74,7 @@ export function createPistasService(deps: PistasDeps) {
         seen.gap = safeGap(() => ({ game: 'pistas', boardKey: round.id, context: revisionOf(round, (r: typeof round) => r.accepted), verdict: result.correct ? 'accepted' as const : 'miss' as const, text }));
         return { state: result.state, extra: { correct: result.correct } };
       });
-      if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });
+      if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily', locale });
       return response;
     },
 

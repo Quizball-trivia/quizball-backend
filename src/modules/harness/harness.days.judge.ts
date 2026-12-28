@@ -149,12 +149,18 @@ async function close(tx: Db, reading: Reading, status: 'done' | 'failed', result
 const event = (tx: Db, level: 'info' | 'warn', message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_judge', ${level}, ${message.slice(0, 1000)})`;
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+const roomsSeen = (maker: Pick<DayMaker, 'rooms'>): string => `(SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1${maker.rooms.table === 'duel_pool' ? ' AND day_part IS NULL' : ''})`;
 /** What a new day must not repeat, as it is now: the stored days and what the rooms ask, but for rounds they took from past days. */
 export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms'>): Promise<string> {
   const [row] = await tx.unsafe<Array<{ seen: string }>>(`
     SELECT md5(concat_ws('|', (SELECT string_agg(day || ':' || content_version, ',' ORDER BY day) FROM public.${maker.table}),
-      (SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1${maker.rooms.table === 'duel_pool' ? ' AND day_part IS NULL' : ''}))) AS seen`, [maker.rooms.game]);
+      ${roomsSeen(maker)})) AS seen`, [maker.rooms.game]);
   return row!.seen;
+}
+/** Only what the rooms ask. */
+export async function roomsNow(tx: Db, maker: Pick<DayMaker, 'rooms'>): Promise<string> {
+  const [row] = await tx.unsafe<Array<{ seen: string | null }>>(`SELECT ${roomsSeen(maker)} AS seen`, [maker.rooms.game]);
+  return row!.seen ?? '';
 }
 
 /** HQ stores this game no longer: a day still with the judge must not appear when it does again, perhaps with a repaired script. */
@@ -192,10 +198,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   // A day somebody loaded meanwhile is theirs, and yesterday is too late.
   open.made = withAnswer(open.made, open.answer);
   const wanted = open.made.filter((m) => missing.includes(m.day));
-  const before = new Map((await tx<Array<{ day: string; n: number }>>`
-    SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
-     WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map((r) => [r.day, r.n]));
-  const said = decideDays(wanted, before);
+  const said = decideDays(wanted, await triesOf(tx, game));
   // Somebody loaded a day or a room question meanwhile, so these could ask the same: they are put together again from what
   // was good, against what is there now.
   const changed = open.seen !== (await seenNow(tx, maker));
@@ -205,9 +208,51 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
   const back = new Set(again.map((a) => a.day)).size;
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
-  if (changed) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
+  if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
   return { store: store.map((s) => s.row), make: null };
+}
+
+/** How often each day was sent back lately. */
+const triesOf = async (tx: Db, game: string): Promise<Map<string, number>> => new Map((await tx<Array<{ day: string; n: number }>>`
+  SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
+   WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map((r) => [r.day, r.n]));
+
+/** What days that are made again though they are stored may not hold, and what stays of those sent back (harness.days.remake.ts). */
+export async function toMake(tx: Db, game: string, maker: DayMaker, days: readonly string[]): Promise<{ avoid: Set<string>; kept: Map<string, StayedDay> }> {
+  const avoid = await turnedDown(tx, game, maker);
+  return { avoid, kept: await stayed(tx, game, days, avoid) };
+}
+
+/** Whether the judge has room for a reading of stored days: none open, and some left today for the days that are missing. */
+export async function hasRoom(tx: Db, game: string): Promise<boolean> {
+  const [row] = await tx<Array<{ open: boolean; n: number }>>`
+    SELECT coalesce(bool_or(status = 'reading'), false) AS open, (count(*) FILTER (WHERE created_at > now() - interval '24 hours'))::int AS n FROM harness.day_readings WHERE game = ${game}`;
+  return !row!.open && row!.n < READINGS_A_DAY - 2;
+}
+export const openReadingId = async (tx: Db, game: string): Promise<string | null> => (await openReading(tx, game))?.id ?? null;
+
+/**
+ * The judge's answer on days that are stored already and made again: which may take their place and which not. The game's own
+ * round may have closed the reading before, because none of its days was missing. Runs under the game's own lock.
+ */
+export async function answerOn(tx: Db, game: string, id: string, days: Reading['made']): Promise<'waits' | 'failed' | { good: string[]; again: string[] }> {
+  const [row] = await tx<Array<Reading & { status: string; result: Result | null; dead: boolean }>>`
+    SELECT id, number, made, answer, seen, false AS old, status, result,
+           EXISTS (SELECT 1 FROM harness.jobs j WHERE j.kind = 'day_judge' AND j.input->>'reading' = r.id::text AND j.status IN ('failed', 'cancelled')) AS dead
+      FROM harness.day_readings r WHERE id = ${id} AND game = ${game} FOR UPDATE`;
+  if (!row || row.status === 'failed') return 'failed';
+  if (!row.answer) {
+    if (row.status === 'reading' && !row.dead) return 'waits';
+    if (row.status === 'reading') await close(tx, row, 'failed', null, 'the judge gave up');
+    return 'failed';
+  }
+  if (row.result && (row.result.stored.length || row.result.again.length)) return { good: row.result.stored, again: [...new Set(row.result.again.map((a) => a.day))] };
+  const made = withAnswer(days, row.answer);
+  const { store, let: kept, again } = decideDays(made, await triesOf(tx, game));
+  const back = new Set(again.map((a) => a.day));
+  await close(tx, { ...row, made }, 'done', { stored: store.map((s) => s.day), kept, again }, null, back);
+  return { good: store.map((s) => s.day), again: [...back] };
 }
 
 /** Hands newly made days to the judge; those that hold nothing he has not read are returned, to be stored. Nothing when another server was first. Runs under the game's own lock. */

@@ -1,13 +1,13 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import {
-  firstLetter, firstLetterCyrillic, firstLetterGreek, lastLetter, lastLetterCyrillic, lastLetterGreek, normalizeName, normalizeNameCyrillic, normalizeNameGreek, normalizeNameArabic,
-  surnameOf, surnameOfCyrillic, surnameOfGreek, TYPO_MIN_LENGTH, withinOneEdit,
+  firstLetterOfCyrillicKey, firstLetterOfGreekKey, firstLetterOfKey, lastLetterCyrillic, lastLetterOfGreekKey, lastLetterOfKey, normalizeName, normalizeNameCyrillic, normalizeNameGreek, normalizeNameArabic,
+  surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey, TYPO_MIN_LENGTH, withinOneEdit,
 } from './footballers.text.js';
 import { farApart, lettersOf, NAME_RULES, nameList, readName, slipsFrom, withoutFirstNames, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { EarIndex, type Heard } from '../name-reader/name-ear.js';
 import { boundedTypoDistance, compact, normalizeAnswer } from '../name-reader/name-text.js';
-import { scriptOf, type FootballerNames } from './footballers.names.js';
+import { currentFootballerNames, scriptOf, type FootballerNames } from './footballers.names.js';
 
 /**
  * The build of the names' own indexes (what `normalizeName` makes of a name, what a release's snapshot holds): a release
@@ -24,6 +24,22 @@ export interface UniversePlayer {
   /** Orders namesakes: the best known is tried first. */
   fame: number;
   aliases: string[];
+  /** Every record of this footballer when the release holds him more than once (himself included). */
+  records?: readonly string[];
+}
+
+/** Used under one record, a footballer is used under all of his. */
+export const everyRecord = (ids: Iterable<string>, of: (id: string) => { records?: readonly string[] } | undefined): Set<string> =>
+  new Set([...ids].flatMap((id) => of(id)?.records ?? [id]));
+
+/** The list with each footballer once, under the record that comes first. */
+export function eachOnce(ids: readonly string[], of: (id: string) => { records?: readonly string[] } | undefined): string[] {
+  const seen = new Set<string>();
+  return ids.filter((id) => {
+    if (seen.has(id)) return false;
+    for (const record of of(id)?.records ?? [id]) seen.add(record);
+    return true;
+  });
 }
 
 /**
@@ -83,28 +99,31 @@ export interface NearName {
 /** How well known a footballer must be for a misspelt surname alone to be read as theirs. */
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
-/** One view of the index as the reader takes it. */
-const namesOf = (universe: Universe): FootballerNames => ({
+/** One view of the index as the reader takes it, with the spelling list the other games read by (none before it is loaded). */
+const namesOf = (universe: Universe, { spelled, spellingsOf }: Partial<FootballerNames>): FootballerNames => ({
+  ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
   holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
 interface Alphabet {
   letters: readonly string[];
   normalize(raw: string): string;
-  first(name: string): string;
-  last(name: string): string;
-  surname(name: string): string;
+  /** These read a name that is normalised already: normalising is most of the work, and a name is asked for all of them. */
+  first(key: string): string;
+  /** `name`: the same as it is written, for a rule about a letter that normalising folds. */
+  last(key: string, name: string): string;
+  surname(key: string): string;
 }
-const LATIN: Alphabet = { letters: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'], normalize: normalizeName, first: firstLetter, last: lastLetter, surname: surnameOf };
-const CYRILLIC: Alphabet = { letters: [...'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ'], normalize: normalizeNameCyrillic, first: firstLetterCyrillic, last: lastLetterCyrillic, surname: surnameOfCyrillic };
-const GREEK: Alphabet = { letters: [...'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'], normalize: normalizeNameGreek, first: firstLetterGreek, last: lastLetterGreek, surname: surnameOfGreek };
+const LATIN: Alphabet = { letters: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'], normalize: normalizeName, first: firstLetterOfKey, last: lastLetterOfKey, surname: surnameOfKey };
+const CYRILLIC: Alphabet = { letters: [...'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ'], normalize: normalizeNameCyrillic, first: firstLetterOfCyrillicKey, last: (_key, name) => lastLetterCyrillic(name), surname: surnameOfCyrillicKey };
+const GREEK: Alphabet = { letters: [...'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ'], normalize: normalizeNameGreek, first: firstLetterOfGreekKey, last: lastLetterOfGreekKey, surname: surnameOfGreekKey };
 
 const ARABIC: Alphabet = {
   letters: [...'ابتثجحخدذرزسشصضطظعغفقكلمنهوي'],
   normalize: normalizeNameArabic,
-  first: (name) => normalizeNameArabic(name).replace(/[^ء-غف-ي]/gu, '').charAt(0),
-  last: (name) => normalizeNameArabic(name).replace(/[^ء-غف-ي]/gu, '').slice(-1).replace('ة', 'ه'),
-  surname: (name) => normalizeNameArabic(name).split(' ').at(-1) ?? '',
+  first: (key) => key.replace(/[^ء-غف-ي]/gu, '').charAt(0),
+  last: (key) => key.replace(/[^ء-غف-ي]/gu, '').slice(-1).replace('ة', 'ه'),
+  surname: (key) => key.slice(key.lastIndexOf(' ') + 1),
 };
 
 export function buildArabicIndex(version: string, rows: readonly UniversePlayer[]): ScopableIndex {
@@ -144,7 +163,7 @@ export function loadPlayerIndex(version: string, rows: readonly UniversePlayer[]
 }
 
 function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alphabet: Alphabet): Generator<void, ScopableIndex> {
-  const { normalize: normalizeName, first: firstLetter, last: lastLetter, surname: surnameOf } = alphabet;
+  const { normalize: normalizeName, surname: surnameOfKey } = alphabet;
   // Best known first, ties by id: the order (and so every "best known" pick) depends only on the release.
   const players = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0));
   const indexOf = new Map<string, number>();
@@ -168,15 +187,16 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     if (i % 256 === 0 && players.length > 256) yield;
     if (indexOf.has(p.pid)) throw new Error('Duplicate footballer id in the release');
     indexOf.set(p.pid, i);
-    starts.push([...new Set([firstLetter(p.name), firstLetter(p.game), firstLetter(surnameOf(p.name))])].filter(Boolean));
-    lasts.push(lastLetter(p.game));
     const key = normalizeName(p.name);
+    const game = p.game === p.name ? key : normalizeName(p.game);
+    const others = [game, ...p.aliases.map(normalizeName)];
+    const surname = surnameOfKey(key);
+    starts.push([...new Set([alphabet.first(key), alphabet.first(game), alphabet.first(surname)])].filter(Boolean));
+    lasts.push(alphabet.last(game, p.game));
     exact.add(key, i);
-    exact.add(normalizeName(p.game), i);
-    for (const alias of p.aliases) exact.add(normalizeName(alias), i);
-    const surname = surnameOf(p.name);
+    for (const other of others) exact.add(other, i);
     if (surname.length >= 3 && !exact.get(surname)?.includes(i)) surnames.add(surname, i);
-    for (const other of new Set([p.game, ...p.aliases].map(surnameOf))) {
+    for (const other of new Set(others.map(surnameOfKey))) {
       if (other.length >= 3 && other !== surname && !exact.get(other)?.includes(i)) otherSurnames.add(other, i);
     }
     for (const letter of starts[i]) {
@@ -205,7 +225,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     if (p.fame >= MISSPELT_MIN_FAME) for (const name of spelled) if (name.includes(' ')) firstNames.add(name.slice(0, name.indexOf(' ')), i);
     // A misspelt first name means only a star ("Teo" is a hundred men).
     const others = p.fame >= NAME_RULES.household * 2 ? p.aliases : withoutFirstNames([p.name, p.game], p.aliases);
-    for (const words of new Set([p.name, p.game, ...others, surnameOf(p.name)].map(normalizeName))) {
+    for (const words of new Set([...[p.name, p.game, ...others].map(normalizeName), surnameOfKey(spelled[0])])) {
       const form = compact(words);
       if (form.length < 4) continue;
       const id = form.charAt(0) + form.length;
@@ -224,7 +244,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   if (alphabet === LATIN) for (const [i, p] of players.entries()) {
     if (p.fame < NAME_RULES.wellKnown) break;
     if (i > 0 && i % 256 === 0) yield;
-    ear.add(i, [p.name, p.game].map(normalizeName), [surnameOf(p.name)]);
+    const own = [p.name, p.game].map(normalizeName);
+    ear.add(i, own, [surnameOfKey(own[0])]);
   }
   yield* ear.ready();
 
@@ -281,6 +302,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
+  const oneMan = (a: string, b: string): boolean => a === b || (players[indexOf.get(a)!].records?.includes(b) ?? false);
+
   const understoodIn = (text: string, member: Member): string[] => {
     const key = normalizeName(text);
     if (!key) return [];
@@ -299,7 +322,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const all = nearIn(text, member).map((man) => ({ ...man, fame: players[indexOf.get(man.pid)!].fame, far: man.careful || man.distance > 1 }));
     const near = all.filter((man) => (long || !man.careful)
       && man.fame >= (long && !man.careful ? MISSPELT_MIN_FAME : NAME_RULES.household)
-      && !(man.far && all.some((other) => other.form !== man.form && other.distance <= man.distance && other.fame * 2 > man.fame)));
+      && !(man.far && all.some((other) => other.form !== man.form && !oneMan(other.pid, man.pid) && other.distance <= man.distance && other.fame * 2 > man.fame)));
     const nearest = near.filter((man) => man.distance === near[0].distance);
     const found = new Set([...nearest.map((man) => man.pid), ...(near[0]?.distance === 0 ? [] : resolveIn(text, member))].map((pid) => indexOf.get(pid)!));
     // Nobody is spelt so: whoever it sounds like.
@@ -316,10 +339,16 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       if (!p) return { names: [], pid };
       return { names: [p.name, p.game], aliases: withoutFirstNames([p.name, p.game], p.aliases), pid };
     };
+    let reading: { shared: FootballerNames | null; names: FootballerNames } | null = null;
+    const readAs = (): FootballerNames => {
+      const shared = currentFootballerNames();
+      if (reading?.shared !== shared) reading = { shared, names: namesOf(universe, shared ?? {}) };
+      return reading!.names;
+    };
     const pickAmong = (text: string, among: readonly string[]): string | null => {
       let list = lists.get(among);
       if (!list) lists.set(among, (list = nameList(among.map(entryOf), { people: true })));
-      const read = readName(list, text, namesOf(universe));
+      const read = readName(list, text, readAs());
       const pids = (read.kind === 'one' ? [read.index] : read.kind === 'several' ? read.indexes : []).map((i) => indexOf.get(among[i])!);
       return pids.length > 0 ? pidOf(Math.min(...pids)) : null;
     };
@@ -341,7 +370,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       pickAmong,
       named: (text) => (exact.get(normalizeName(text)) ?? []).filter((i) => isIn(member, i)).map(pidOf),
       surnamed: (text) => {
-        const key = surnameOf(text);
+        const key = surnameOfKey(normalizeName(text));
         return [exact, surnames, otherSurnames].flatMap((held) => held.get(key) ?? []).filter((i) => isIn(member, i)).map(pidOf);
       },
       near: (text) => nearIn(text, member),

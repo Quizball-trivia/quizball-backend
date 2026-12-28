@@ -65,6 +65,9 @@ export const EDITABLE_POLICIES = {
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),
+  // The Doubt Checker (harness.doubts.ts): whether two AIs settle what the reader found untrue, and how many a day.
+  'doubts.on': z.boolean(),
+  'doubts.per_day': z.number().int().min(0).max(100),
   // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
   'closest_wins.kick_off': z.boolean(),
   // Friend duels take the good rounds of days played long ago (harness.duel-days.ts).
@@ -79,14 +82,17 @@ export const EDITABLE_POLICIES = {
   // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
   'goals.on': z.boolean(),
   'goals.per_day': z.number().int().min(0).max(20),
+  // Whether its gate puts goals in the game without a person, and how many a day at most.
+  'goals.auto': z.boolean(),
+  'goals.auto_per_day': z.number().int().min(0).max(5),
+  // The most AI calls for one goal in its whole life, and for all goals in one day.
+  'goals.calls_per_goal': z.number().int().min(1).max(60),
+  'goals.calls_per_day': z.number().int().min(0).max(300),
+  // At how many goals that wait for a person the maker draws no more.
+  'goals.most_waiting': z.number().int().min(0).max(100),
   // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
   'transfers.on': z.boolean(),
   'transfers.per_day': z.number().int().min(0).max(8),
-  // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
-  'comedian.name': z.string().trim().max(40),
-  'comedian.notes': z.string().trim().max(2000),
-  // How he talks: a description of a manner of speaking (may be empty: then he is the character the worker knows).
-  'comedian.voice': z.string().trim().max(6000),
 } as const;
 
 export const policyKeyParamSchema = z.object({
@@ -155,6 +161,17 @@ export const createCountryOrderBodySchema = z.object({
   difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
   count: z.number().int().min(1).max(40),
 });
+/** HQ → Content → Games → Ask for content (harness.wishes.ts). */
+export const createWishBodySchema = z.object({
+  game: z.string().regex(/^[a-z0-9_-]{1,40}$/),
+  market: marketCode.nullable(),
+  amount: z.number().int().min(1).max(40),
+  about: z.string().trim().max(300).optional(),
+  categoryId: z.string().uuid().optional(),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+}).strict();
+export const wishCategoriesQuerySchema = z.object({ order: z.enum(['kick-off', 'quiz']) });
+export type CreateWishBody = z.infer<typeof createWishBodySchema>;
 export type CountryParam = z.infer<typeof countryParamSchema>;
 export type CountryGameParam = z.infer<typeof countryGameParamSchema>;
 export type CountryOrderParam = z.infer<typeof countryOrderParamSchema>;
@@ -239,12 +256,6 @@ export type CreateGameChangeBody = z.infer<typeof createGameChangeBodySchema>;
 
 export const createReportBodySchema = z.object({ agent: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/) });
 export type CreateReportBody = z.infer<typeof createReportBodySchema>;
-
-// ── the comedian (HQ home page) ──
-
-/** null takes the mark back. */
-export const comedianReactionBodySchema = z.object({ reaction: z.enum(['laughed', 'crickets']).nullable() });
-export type ComedianReactionBody = z.infer<typeof comedianReactionBodySchema>;
 
 export const replanGameChangeBodySchema = z.object({ request: chars(10, 6000) });
 export type ReplanGameChangeBody = z.infer<typeof replanGameChangeBodySchema>;

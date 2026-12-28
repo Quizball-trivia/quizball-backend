@@ -164,8 +164,9 @@ describe('pistas routes: identity', () => {
   it('moves pass the player, run id, version (and guess) through; /current reads the player\'s own run, never cached', async () => {
     await post('/reveal', move).set('x-guest-token', GUEST_B);
     expect(service.reveal).toHaveBeenLastCalledWith({ kind: 'guest', guestId: 'guest-b' }, RUN_ID, 3);
-    const guessed = await post('/guess', { ...move, guess: 'Dé Lorén' }).set('authorization', 'Bearer good');
-    expect(service.guess).toHaveBeenLastCalledWith({ kind: 'member', userId: 'user-a' }, RUN_ID, 3, 'Dé Lorén');
+    const guessed = await post('/guess', { ...move, guess: 'Dé Lorén', locale: 'el' }).set('authorization', 'Bearer good');
+    expect(service.guess).toHaveBeenLastCalledWith({ kind: 'member', userId: 'user-a' }, RUN_ID, 3, 'Dé Lorén', 'el');
+    expect((await post('/guess', { ...move, guess: 'x', locale: 5 }).set('authorization', 'Bearer good')).status).toBe(200);
     expect(guessed.body).toMatchObject({ correct: false });
     await post('/giveup', move).set('x-guest-token', GUEST_A);
     expect(service.giveUp).toHaveBeenLastCalledWith({ kind: 'guest', guestId: 'guest-a' }, RUN_ID, 3);

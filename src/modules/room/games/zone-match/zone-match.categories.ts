@@ -40,9 +40,14 @@ export interface ZoneCategoryCatalog {
   choosable: boolean;
   /** Every category a random deal can fill (ten questions and its number questions), draftable or not. */
   dealable?: string[];
+  /** Categories with questions here but too few of a kind to be drafted, for HQ. */
+  filling?: Array<{ id: string; questions: number; numbers: number }>;
   /** Categories a match shows as one (the World Cup). */
   merged?: MergedTopic | null;
 }
+
+/** `oldSince`: when the catalog given was read, if it could not be read again since. */
+interface CatalogRead { value: ZoneCategoryCatalog; oldSince: number | null }
 
 let cached: { at: number; value: ZoneCategoryCatalog } | null = null;
 /** The last catalog read (up to an hour old), kept through forget(): a failed read serves it, so random deals still fill twelve categories. */
@@ -50,7 +55,7 @@ let lastGood: { at: number; value: ZoneCategoryCatalog } | null = null;
 const LAST_GOOD_MS = 60 * 60_000;
 /** Bumped by forget(): a read begun before a change is not kept as the catalog after it. */
 let generation = 0;
-let inflight: Promise<ZoneCategoryCatalog> | null = null;
+let inflight: Promise<CatalogRead> | null = null;
 
 async function load(): Promise<ZoneCategoryCatalog> {
   // The same shape checks the dealer's schema makes on the fields that matter (4 options, an index in range, English
@@ -96,6 +101,9 @@ async function load(): Promise<ZoneCategoryCatalog> {
       };
     })
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));
+  const written = new Map(rows.map((r) => [r.id, r.questions]));
+  const filling = [...new Set([...written.keys(), ...stats.keys()])].map((id) => ({ id, questions: written.get(id) ?? 0, numbers: statsOf(id) }))
+    .filter((c) => c.questions < ZONE_PICKABLE_MIN || c.numbers < ZONE_PICKABLE_STATS_MIN);
   const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
   const ready = dealable.length >= MATCH_CATEGORIES;
   // Without the slugs every category stands on its own, as before.
@@ -109,7 +117,7 @@ async function load(): Promise<ZoneCategoryCatalog> {
   // Joined only while enough cards are left for both kinds of deal: a match that can start always beats a tidier screen.
   const left = (ids: string[]) => ids.filter((id) => id === topic?.into || !topic?.ids.includes(id)).length;
   const merged = topic && left(categories.map((c) => c.id)) >= ZONE_DRAFT_MIN && left(dealable) >= MATCH_CATEGORIES ? topic : null;
-  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, merged };
+  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, filling, merged };
 }
 
 /**
@@ -134,24 +142,27 @@ export const zoneCategoryCatalog = {
     generation += 1;
   },
   async get(): Promise<ZoneCategoryCatalog> {
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
+    return (await zoneCategoryCatalog.read()).value;
+  },
+  async read(): Promise<CatalogRead> {
+    if (cached && Date.now() - cached.at < CACHE_MS) return { value: cached.value, oldSince: null };
     if (inflight) return inflight;
     const started = generation;
     // A replica with no catalog yet tries a failed read once more before dealing without one.
     const read = load().catch((error: unknown) => (lastGood ? Promise.reject(error) : load()));
-    const current: Promise<ZoneCategoryCatalog> = read
+    const current: Promise<CatalogRead> = read
       .then((value) => {
         if (started === generation) {
           cached = { at: Date.now(), value };
           lastGood = { at: Date.now(), value };
         }
-        return value;
+        return { value, oldSince: null };
       })
       .catch((error: unknown) => {
         if (!lastGood || Date.now() - lastGood.at > LAST_GOOD_MS) throw error;
         // Not cached: the next call reads again.
         logger.warn({ err: error }, 'Zone match catalog read failed: serving the last one read');
-        return lastGood.value;
+        return { value: lastGood.value, oldSince: lastGood.at };
       })
       .finally(() => {
         if (inflight === current) inflight = null;

@@ -52,7 +52,7 @@ beforeAll(async()=>{
   await sql.unsafe(`ALTER TABLE mobile_push_devices DROP CONSTRAINT mobile_push_devices_locale_check;`);
   const friends=await readFile(new URL('../../supabase/migrations/20261226260000_mobile_push_friends_and_streak.sql',import.meta.url),'utf8');
   await sql.begin(async tx=>{await tx.unsafe(friends);});
-  const passed=await readFile(new URL('../../supabase/migrations/20261228110000_mobile_push_passed_and_show.sql',import.meta.url),'utf8');
+  const passed=await readFile(new URL('../../supabase/migrations/20261229150100_mobile_push_passed_and_show.sql',import.meta.url),'utf8');
   await sql.begin(async tx=>{await tx.unsafe(passed);});
 });
 beforeEach(async()=>{

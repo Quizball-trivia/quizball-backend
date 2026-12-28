@@ -185,12 +185,19 @@ export function findAuctionSeatByUserId(
   return state.seats.find((seat) => seat.userId === userId) ?? null;
 }
 
-/** Released roster accounts support friend requests. Never expose bot status via this affordance. */
+/**
+ * Released roster accounts support friend requests. Never expose bot status via this affordance.
+ * `rooms`: after a friend room too, where a guest has no account to add. Only for Auction 2.0: the older auction fills
+ * empty room seats with computer players that have no account, so a missing button would tell which they are.
+ */
 export function auctionFriendAction(
   state: { phase: string; origin?: AuctionMatchOrigin },
-  seat: Pick<AuctionPlayer, 'userId'>,
+  seat: Pick<AuctionPlayer, 'userId' | 'isGuest'>,
+  rooms = false,
 ): { canAddFriend?: true } {
-  return state.phase === 'finished' && (state.origin ?? 'queue') === 'queue' && seat.userId
+  const origin = state.origin ?? 'queue';
+  const addable = origin === 'queue' || (rooms && origin === 'lobby' && !seat.isGuest);
+  return state.phase === 'finished' && addable && seat.userId
     ? { canAddFriend: true }
     : {};
 }

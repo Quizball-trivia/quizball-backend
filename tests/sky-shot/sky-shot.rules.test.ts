@@ -682,6 +682,7 @@ describe('sky shot judge', () => {
       const { deps } = fixture({ take: async () => { await new Promise((r) => setTimeout(r, 1_700)); return true; } });
       expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_550, admitted }, deps)).toBe('later');
       expect(admitted).toHaveBeenCalled();
+      expect(await settle(deps)).toMatchObject({ verdict: { fits: true } });
     });
 
     it('still searches when somebody else\'s doubt was stored while the model was asked', async () => {
